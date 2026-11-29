@@ -27,7 +27,9 @@ text, titles and file names never reach them.
 ## MCP down
 
 **Severity:** critical, online. The collector's probe of the MCP server's `/healthz` has not
-answered 2xx for 2 minutes, or the probe stopped reporting while the collector is up.
+answered 2xx for 2 minutes, or the probe stopped reporting while the collector is up. It fires
+only for an MCP server that passed the probe in the last 7 days: a stack that runs without the
+optional MCP server stays quiet, and an outage longer than 7 days stops firing.
 
 1. Check the MCP container: `docker ps --filter name=harborrag-mcp`. A restarting or missing
    container is the outage.

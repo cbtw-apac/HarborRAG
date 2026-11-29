@@ -1049,8 +1049,11 @@ reads them. The control-plane migrations create both roles without a password
 and grant `harborrag_mcp_read` exactly the tables in `MCP_READER_TABLES`, in
 `packages/harborrag-adapters/src/harborrag_adapters/repositories/database/control_plane/reader_grants.py`.
 A table that a later migration adds stays closed to the role until a migration
-grants it. At start-up the server lists the tables its login can read and
-refuses to start when one is outside that list.
+grants it. The migrations also remove any `SUPERUSER`, `CREATEDB`, `CREATEROLE`,
+`REPLICATION` or `BYPASSRLS` attribute from both roles, and revoke `CREATE` on
+schema `public` from `PUBLIC`. At start-up the server lists the tables its login
+can read and refuses to start when one is outside that list. Tables and views
+that an extension owns, such as `pg_stat_statements`, are not counted.
 `deploy/compose/minio/mcp-reader-policy.json` is the MinIO policy.
 
 ### Set the passwords
@@ -1095,8 +1098,17 @@ Outside a checkout, apply the control-plane migrations first, then:
 3. Give the server a `HARBORRAG_CONTROL_DB_URL` for `harborrag_mcp` and that
    user's object-store keys.
 
-The role that runs the migrations needs `CREATEROLE` while either role is
-missing or its setting or membership has to change, as on the first upgrade.
+The role that runs the migrations needs these privileges on the first upgrade:
+
+- `CREATEROLE`, while either role is missing or its setting, an attribute or
+  its membership has to change. Removing `SUPERUSER`, `REPLICATION` or
+  `BYPASSRLS` from either role needs a superuser.
+- Ownership, or membership in the owner, of each table in `public` on which
+  either role holds a grant. The Compose Postgres owner has it.
+- Ownership of schema `public`, to revoke `CREATE` from `PUBLIC`. Without it,
+  Postgres only warns and `PUBLIC` keeps `CREATE`; revoke it as the schema's
+  owner. Postgres 15 and later create `public` without that grant.
+
 A default privilege that grants future tables to either role, and that this
 role may not remove, stops the migration with the `ALTER DEFAULT PRIVILEGES`
 clause to run as a superuser.

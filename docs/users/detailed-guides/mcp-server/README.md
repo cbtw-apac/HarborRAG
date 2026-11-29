@@ -65,11 +65,11 @@ code as `error_code`.
 | `error_code` | Meaning | What to do |
 | --- | --- | --- |
 | `invalid_request` | An argument is wrong; the message says which. | Fix the argument and call again. |
-| `query_too_broad` | A graph query outlived the store's deadline. | Narrow it as the message suggests. |
+| `query_too_broad` | A graph query outlived the store's deadline, and the tool's arguments can narrow it. | Narrow it as the message suggests. |
 | `not_enabled` | The deployment has not turned this feature on, such as entity search. | Use another tool, or ask the operator. |
 | `no_indexed_content` | Nothing has been ingested for this tenant yet. | Ingest a source, then search again. |
 | `not_configured` | The server has no backend for this tool. | Ask the operator; retrying does not help. |
-| `backend_unavailable` | A store or model the tool needs failed. | Retry later; the operator sees the cause in the server logs. |
+| `backend_unavailable` | A store or model the tool needs failed or timed out. | Retry later; the operator sees the cause in the server logs. |
 
 The message never contains stored content, store names or provider details. A
 call refused before the tool runs, for example because an argument breaks the

@@ -100,16 +100,23 @@ def tool_failure(
     error: Exception,
     logger: logging.Logger,
     message: str | None = None,
+    *,
+    narrowing_hint: str | None = None,
 ) -> dict[str, object]:
     """Log a caught error once with its cause and return the tool's failure payload.
+
+    A deadline is the caller's to fix only when the tool can say what to narrow. With a
+    ``narrowing_hint`` it is ``query_too_broad``; without one it is the backend's, so it
+    is ``backend_unavailable`` and counts against MCP availability.
 
     Args:
         tool: The tool's registered name.
         error: The error the tool caught.
         logger: The tool module's logger.
-        message: What the caller is told when the error's own text must not be shown:
-            a deadline's narrowing hint, or the generic message for a backend failure.
+        message: What the caller is told when the error's own text must not be shown.
             Defaults to ``<tool> failed``.
+        narrowing_hint: What the caller is told after a deadline, naming the arguments
+            that bound the search. Only tools whose arguments can narrow it pass one.
 
     Returns:
         The failure payload, with the error's code.
@@ -118,8 +125,10 @@ def tool_failure(
         if isinstance(error, error_type):
             log_failure(logger, TOOL_FAILED_EVENT, error, kind, 2, tool=tool, error_code=code.value)
             return failure(str(error), code)
-    if isinstance(error, HarborDeadlineExceeded):
-        code, kind = ToolErrorCode.QUERY_TOO_BROAD, FailureKind.CALLER
+    if isinstance(error, HarborDeadlineExceeded) and narrowing_hint is not None:
+        code, kind, message = ToolErrorCode.QUERY_TOO_BROAD, FailureKind.CALLER, narrowing_hint
+    elif isinstance(error, HarborDeadlineExceeded):
+        code, kind = ToolErrorCode.BACKEND_UNAVAILABLE, FailureKind.EXPECTED
     else:
         code, kind = ToolErrorCode.BACKEND_UNAVAILABLE, FailureKind.UNEXPECTED
     log_failure(logger, TOOL_FAILED_EVENT, error, kind, 2, tool=tool, error_code=code.value)

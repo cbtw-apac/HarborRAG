@@ -20,6 +20,7 @@ from harborrag_core.security import AccessContext
 from harborrag_mcp_server.server.base import BaseMcpServer, tool_reported_error
 from harborrag_mcp_server.server.http_auth import authorize_claimed_tenant
 from harborrag_mcp_server.server.server import McpServer, is_caller_correctable
+from harborrag_runtime.observability.mcp_telemetry import AuthFailureReason, shared_mcp_telemetry
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -437,7 +438,7 @@ def _request_principal_id(tenant_id: object | None = None) -> str:
 
     Raises:
         PermissionError: The token is neither a reader nor an owner, or it does
-            not grant ``tenant_id``.
+            not grant ``tenant_id``. Each refusal is counted as an auth failure.
     """
     from fastmcp.server.dependencies import get_access_token
 
@@ -446,9 +447,14 @@ def _request_principal_id(tenant_id: object | None = None) -> str:
         return _LOCAL_PRINCIPAL
     claims = token.claims or {}
     if claims.get("role") not in _TOOL_ROLES:
+        shared_mcp_telemetry().record_auth_failure(AuthFailureReason.ROLE_DENIED)
         raise PermissionError("MCP tools require a reader or owner token")
     if isinstance(tenant_id, str):
-        authorize_claimed_tenant(claims, tenant_id)
+        try:
+            authorize_claimed_tenant(claims, tenant_id)
+        except PermissionError:
+            shared_mcp_telemetry().record_auth_failure(AuthFailureReason.TENANT_DENIED)
+            raise
     return _principal_of(token)
 
 

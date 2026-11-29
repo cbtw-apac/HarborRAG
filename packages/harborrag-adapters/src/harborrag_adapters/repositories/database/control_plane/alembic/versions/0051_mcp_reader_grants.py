@@ -7,14 +7,19 @@ and on nothing else, and ``harborrag_mcp`` reads through its membership. Both ro
 are created without a password when they are missing; the operator, or
 ``scripts/deployment/dev.sh mcp-access``, gives ``harborrag_mcp`` its login. Default
 privileges that grant tables to either role are removed, so a table a later revision
-adds stays closed until a revision grants it. The table list is frozen here on
-purpose. The MCP server keeps its own copy in ``control_plane.reader_grants``, and a
-test keeps the two equal. SQLite has no roles, so nothing runs there.
+adds stays closed until a revision grants it. As the role script did, both roles lose
+any SUPERUSER, CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS attribute, and PUBLIC
+loses CREATE on schema ``public``. The table list is frozen here on purpose. The MCP
+server keeps its own copy in ``control_plane.reader_grants``, and a test keeps the two
+equal. SQLite has no roles, so nothing runs there.
 
-The migrating role needs CREATEROLE when a role is missing or when the role setting or
-the membership has to change. Only a member of the role that owns a default privilege,
-or a superuser, can remove it; one the migrating role cannot remove stops the upgrade
-with the clause to run.
+The migrating role needs CREATEROLE when a role is missing or when the role setting, an
+attribute or the membership has to change, and a superuser to remove SUPERUSER,
+REPLICATION or BYPASSRLS. It must own, or be a member of the owner of, each public table
+on which either role holds a grant. Only the owner of schema ``public`` can revoke
+PUBLIC's CREATE; for any other role Postgres warns and keeps the grant. Only a member of
+the role that owns a default privilege, or a superuser, can remove it; one the migrating
+role cannot remove stops the upgrade with the clause to run.
 
 Revision ID: 0051
 Revises: 0050
@@ -22,9 +27,9 @@ Revises: 0050
 Phase: contract
 Reversible: yes; the downgrade revokes the allow-list grants and restores nothing
             broader, so the MCP login reads no table until the previous release's
-            ``dev.sh mcp-access`` runs its role script again
-Touches: role grants on every public table, roles harborrag_mcp and harborrag_mcp_read;
-         no rows
+            ``dev.sh mcp-access`` runs its role script again; PUBLIC keeps no CREATE
+Touches: grants on the public tables the MCP roles hold or read, roles harborrag_mcp
+         and harborrag_mcp_read, CREATE on schema public; no rows
 Locks: none on table data; each GRANT and REVOKE updates the table's catalog entry, with
        lock_timeout 5s
 Deploy: before the application release; the new MCP server refuses to start while its
@@ -90,6 +95,37 @@ END
 $$
 """
 
+_RESTRICT_ROLES = """
+DO $$
+DECLARE
+    member record;
+BEGIN
+    FOR member IN
+        SELECT rolname, concat_ws(
+            ' ',
+            CASE WHEN rolsuper THEN 'NOSUPERUSER' END,
+            CASE WHEN rolcreatedb THEN 'NOCREATEDB' END,
+            CASE WHEN rolcreaterole THEN 'NOCREATEROLE' END,
+            CASE WHEN rolreplication THEN 'NOREPLICATION' END,
+            CASE WHEN rolbypassrls THEN 'NOBYPASSRLS' END
+        ) AS attributes
+        FROM pg_catalog.pg_roles
+        WHERE rolname IN ('harborrag_mcp', 'harborrag_mcp_read')
+    LOOP
+        IF member.attributes <> '' THEN
+            EXECUTE format('ALTER ROLE %I %s', member.rolname, member.attributes);
+        END IF;
+    END LOOP;
+    IF EXISTS (
+        SELECT FROM pg_catalog.pg_namespace AS space, aclexplode(space.nspacl) AS item
+        WHERE space.nspname = 'public' AND item.grantee = 0 AND item.privilege_type = 'CREATE'
+    ) THEN
+        REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    END IF;
+END
+$$
+"""
+
 _REMOVE_DEFAULT_PRIVILEGES = """
 DO $$
 DECLARE
@@ -148,12 +184,42 @@ $$
 
 _TABLE_ARRAY = "ARRAY[" + ", ".join(f"'{name}'" for name in _MCP_READER_TABLES) + "]::text[]"
 
+
+def _tables_granted_to(roles: str) -> str:
+    """Return a query for the public tables on which any of ``roles`` holds a grant."""
+    return f"""
+        SELECT c.relname
+        FROM pg_catalog.pg_class AS c
+        JOIN pg_catalog.pg_namespace AS space ON space.oid = c.relnamespace
+        WHERE space.nspname = 'public'
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND (
+              EXISTS (
+                  SELECT FROM aclexplode(c.relacl) AS item
+                  JOIN pg_catalog.pg_roles AS grantee ON grantee.oid = item.grantee
+                  WHERE grantee.rolname IN ({roles})
+              )
+              OR EXISTS (
+                  SELECT FROM pg_catalog.pg_attribute AS a
+                  CROSS JOIN LATERAL aclexplode(a.attacl) AS item
+                  JOIN pg_catalog.pg_roles AS grantee ON grantee.oid = item.grantee
+                  WHERE a.attrelid = c.oid AND grantee.rolname IN ({roles})
+              )
+          )
+    """
+
+
 _GRANT_TABLES = f"""
 DO $$
 DECLARE
     table_name text;
 BEGIN
-    REVOKE ALL ON ALL TABLES IN SCHEMA public FROM harborrag_mcp, harborrag_mcp_read;
+    FOR table_name IN {_tables_granted_to("'harborrag_mcp', 'harborrag_mcp_read'")}
+    LOOP
+        EXECUTE format(
+            'REVOKE ALL ON TABLE public.%I FROM harborrag_mcp, harborrag_mcp_read', table_name
+        );
+    END LOOP;
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO harborrag_mcp_read', current_database());
     GRANT USAGE ON SCHEMA public TO harborrag_mcp_read;
     FOREACH table_name IN ARRAY {_TABLE_ARRAY}
@@ -166,12 +232,15 @@ END
 $$
 """
 
-_REVOKE_TABLES = """
+_REVOKE_TABLES = f"""
 DO $$
+DECLARE
+    table_name text;
 BEGIN
-    IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'harborrag_mcp_read') THEN
-        REVOKE ALL ON ALL TABLES IN SCHEMA public FROM harborrag_mcp_read;
-    END IF;
+    FOR table_name IN {_tables_granted_to("'harborrag_mcp_read'")}
+    LOOP
+        EXECUTE format('REVOKE ALL ON TABLE public.%I FROM harborrag_mcp_read', table_name);
+    END LOOP;
 END
 $$
 """
@@ -188,6 +257,7 @@ def upgrade() -> None:
         return
     op.execute(_LOCK_TIMEOUT)
     op.execute(_CREATE_ROLES)
+    op.execute(_RESTRICT_ROLES)
     op.execute(_REMOVE_DEFAULT_PRIVILEGES)
     op.execute(_GRANT_TABLES)
 

@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 from opentelemetry import trace
+from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
+from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
@@ -21,8 +23,10 @@ from prometheus_client import CollectorRegistry, generate_latest
 
 from harborrag_adapters.connectors.policies.network import ResponseObservation
 from harborrag_core.domain.parser import ParsedDocument
+from harborrag_core.observability.log_events import log_failure
 from harborrag_core.observability.process_logging import configure_logging
 from harborrag_engine.retrieval.service.contracts import RetrievalStep
+from harborrag_runtime.errors import MissingOptionalDependencyError
 from harborrag_runtime.observability.chat_telemetry import (
     ChatTelemetry,
     ChatTurnStatus,
@@ -32,6 +36,7 @@ from harborrag_runtime.observability.export import (
     ENDPOINT_ENV_VAR,
     SDK_DISABLED_ENV_VAR,
     TelemetryService,
+    TracebackFreeFilter,
     TraceContextFilter,
     configure_telemetry_export,
     export_enabled,
@@ -113,12 +118,28 @@ def test_export_installs_each_provider_once_with_the_service_identity() -> None:
         "assert attributes['deployment.environment'] == 'test', attributes\n"
         "assert type(metrics.get_meter_provider()).__name__ == 'MeterProvider'\n"
         "assert type(get_logger_provider()).__name__ == 'LoggerProvider'\n"
+        "import logging\n"
+        "from harborrag_runtime.observability.export import TracebackFreeFilter\n"
+        "(otlp,) = [h for h in logging.getLogger('harborrag').handlers "
+        "if type(h).__name__ == 'LoggingHandler']\n"
+        "assert any(isinstance(f, TracebackFreeFilter) for f in otlp.filters), otlp.filters\n"
     )
     completed = subprocess.run(  # noqa: S603 - the test's own interpreter and script
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=60, check=False
     )
 
     assert completed.returncode == 0, completed.stderr
+
+
+def test_an_endpoint_without_the_otlp_exporter_names_the_missing_extra(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "opentelemetry.exporter.otlp.proto.http", None)
+
+    with pytest.raises(MissingOptionalDependencyError, match="opentelemetry"):
+        configure_telemetry_export(
+            TelemetryService.API, environ={ENDPOINT_ENV_VAR: "http://127.0.0.1:9"}
+        )
 
 
 def test_console_lines_carry_the_active_trace_and_span_ids(tracer: trace.Tracer) -> None:
@@ -140,6 +161,34 @@ def test_console_lines_carry_the_active_trace_and_span_ids(tracer: trace.Tracer)
         f"trace_id={trace_id} span_id={trace.format_span_id(span.get_span_context().span_id)}"
     )
     assert "trace_id=" not in outside
+
+
+def test_an_exported_failure_names_its_cause_without_the_message_or_traceback() -> None:
+    exporter = InMemoryLogRecordExporter()
+    provider = LoggerProvider()
+    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+    otlp = LoggingHandler(logger_provider=provider)
+    otlp.addFilter(TracebackFreeFilter())
+    stream = io.StringIO()
+    console = logging.StreamHandler(stream)
+    logger = logging.getLogger("harborrag.test.export")
+    logger.addHandler(otlp)
+    logger.addHandler(console)
+    try:
+        try:
+            raise ConnectionError("postgresql://user:secret@db/harborrag refused")
+        except ConnectionError as error:
+            log_failure(logger, "test.store_failed", error)
+    finally:
+        logger.removeHandler(otlp)
+        logger.removeHandler(console)
+
+    (exported,) = exporter.get_finished_logs()
+    attributes = dict(exported.log_record.attributes or {})
+    assert attributes["error_type"] == "ConnectionError"
+    assert not any(key.startswith("exception.") for key in attributes)
+    assert "secret" not in str(exported.log_record.body)
+    assert "Traceback" in stream.getvalue()
 
 
 def test_a_successful_tool_call_counts_its_results_size_and_duration(

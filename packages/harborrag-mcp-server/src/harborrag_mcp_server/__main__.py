@@ -45,6 +45,7 @@ from harborrag_mcp_server.server.http import (
     validate_http_bind,
     validate_local_http_settings,
 )
+from harborrag_mcp_server.server.http_auth import McpAuthRefusalCounter
 from harborrag_mcp_server.server.request_limits import (
     CredentialLimiter,
     request_limits_from_environment,
@@ -486,6 +487,8 @@ def main(argv: Sequence[str] | None = None, *, ui: bool = False) -> int:
             _register_routes(
                 transport, arguments, server.registry, server.configuration, server.auth, ui=ui
             )
+            from starlette.middleware import Middleware
+
             transport.run(
                 transport="http",
                 host=arguments.host,
@@ -495,6 +498,7 @@ def main(argv: Sequence[str] | None = None, *, ui: bool = False) -> int:
                 host_origin_protection=True if arguments.allowed_hosts else "auto",
                 allowed_hosts=list(arguments.allowed_hosts) or None,
                 allowed_origins=list(served_origins(arguments.allowed_hosts)) or None,
+                middleware=[Middleware(McpAuthRefusalCounter, path=arguments.path)],
             )
         else:
             transport.run(transport="stdio", show_banner=False)

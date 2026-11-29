@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from harborrag_core.chunking import RelationType
-from harborrag_core.contracts.errors import HarborDeadlineExceeded, HarborValidationError
+from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.retrieval import GraphDirection
 from harborrag_engine.ingestion.projections.graph.source_projector_support import (
     source_provider_id,
@@ -73,12 +73,13 @@ def backend_failure(tool_name: str, exc: Exception, *, narrow: str) -> dict[str,
     tool's search. Every other backend error stays opaque so provider internals do not
     leak to callers.
     """
-    message = (
-        f"graph query timed out; narrow {narrow}"
-        if isinstance(exc, HarborDeadlineExceeded)
-        else "graph retrieval backend failed"
+    return tool_failure(
+        tool_name,
+        exc,
+        logger,
+        "graph retrieval backend failed",
+        narrowing_hint=f"graph query timed out; narrow {narrow}",
     )
-    return tool_failure(tool_name, exc, logger, message)
 
 
 def completion(

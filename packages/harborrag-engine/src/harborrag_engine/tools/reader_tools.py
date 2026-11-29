@@ -286,7 +286,7 @@ class ResolveGraphNodesTool(ReaderTool):
                 "resolve_graph_nodes",
                 exc,
                 logger,
-                "graph query timed out; narrow with source_ids or entity_types, "
+                narrowing_hint="graph query timed out; narrow with source_ids or entity_types, "
                 "or use a node_key or provider_id selector",
             )
         except Exception as exc:  # noqa: BLE001 - the tool's boundary; tool_failure logs it

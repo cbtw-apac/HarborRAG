@@ -25,6 +25,7 @@ from harborrag_mcp_server.audit import DEFAULT_AUDIT_PATH, McpAuditLog
 from harborrag_mcp_server.policy import McpToolPolicy
 from harborrag_mcp_server.server.base import BaseMcpServer, tool_reported_error
 from harborrag_runtime.observability.mcp_telemetry import (
+    UNKNOWN_TOOL,
     McpTelemetry,
     ToolCallStatus,
     shared_mcp_telemetry,
@@ -179,7 +180,8 @@ class McpServer(BaseMcpServer):
         The tenant value is stripped once, so configuration, audit, schema
         validation and the access context all see the same tenant. Audit events
         are written off the event loop, because each one is flushed to disk. The
-        call is traced, and its outcome, duration and result size are counted.
+        call is traced, and its outcome, duration and result size are counted under the
+        tool's name, or under ``unknown`` when no registered tool has that name.
 
         Args:
             name: The tool to run.
@@ -195,7 +197,7 @@ class McpServer(BaseMcpServer):
             ValueError: The tool is unknown, or the arguments break its schema or budget.
         """
         tenant_id = str(context.access.tenant_id) if context is not None else None
-        with self.telemetry.tool_call(name, tenant_id=tenant_id) as call:
+        with self.telemetry.tool_call(self._tool_label(name), tenant_id=tenant_id) as call:
             try:
                 result = await self._run_tool(
                     name, arguments, principal_id=principal_id, context=context
@@ -215,6 +217,11 @@ class McpServer(BaseMcpServer):
                 else ToolCallStatus.OK,
             )
             return result
+
+    def _tool_label(self, name: str) -> str:
+        """Return ``name`` when a registered tool has it, else ``UNKNOWN_TOOL``."""
+        registered = self.tools or ()
+        return name if any(tool.spec.name == name for tool in registered) else UNKNOWN_TOOL
 
     async def _run_tool(  # noqa: C901 - audit and policy checks share one boundary
         self,

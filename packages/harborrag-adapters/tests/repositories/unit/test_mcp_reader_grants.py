@@ -103,11 +103,26 @@ def test_upgrade_grants_only_reads_and_sets_no_password() -> None:
     granted = set(re.findall(r"\bGRANT (\w+) ON\b", statements))
     assert granted == {"CONNECT", "USAGE", "SELECT"}
     assert "GRANT HARBORRAG_MCP_READ TO HARBORRAG_MCP" in statements
-    assert "REVOKE ALL ON ALL TABLES IN SCHEMA PUBLIC FROM HARBORRAG_MCP, HARBORRAG_MCP_READ" in (
-        statements
-    )
-    for clause in ("PASSWORD", "LOGIN PASSWORD", "NOREPLICATION", "NOBYPASSRLS", "ON TABLES TO"):
+    assert "REVOKE ALL ON TABLE PUBLIC.%I FROM HARBORRAG_MCP, HARBORRAG_MCP_READ" in statements
+    assert "ON ALL TABLES" not in statements
+    for clause in ("PASSWORD", "ON TABLES TO"):
         assert clause not in statements
+
+
+def test_upgrade_removes_role_attributes_only_where_they_are_set() -> None:
+    """A CREATEROLE migrator may not name SUPERUSER at all, even to turn it off."""
+    statements = _upgrade_sql().upper()
+
+    assert not re.search(r"ALTER ROLE HARBORRAG_MCP\w* NO", statements)
+    for column, clause in (
+        ("ROLSUPER", "NOSUPERUSER"),
+        ("ROLCREATEDB", "NOCREATEDB"),
+        ("ROLCREATEROLE", "NOCREATEROLE"),
+        ("ROLREPLICATION", "NOREPLICATION"),
+        ("ROLBYPASSRLS", "NOBYPASSRLS"),
+    ):
+        assert f"CASE WHEN {column} THEN '{clause}' END" in statements
+    assert "REVOKE CREATE ON SCHEMA PUBLIC FROM PUBLIC" in statements
 
 
 def test_downgrade_restores_no_broader_grant() -> None:
@@ -116,8 +131,8 @@ def test_downgrade_restores_no_broader_grant() -> None:
     _migration(op).downgrade()
 
     statements = "\n".join(op.statements).upper()
-    assert "REVOKE ALL ON ALL TABLES IN SCHEMA PUBLIC FROM HARBORRAG_MCP_READ" in statements
-    assert "GRANT" not in statements
+    assert "REVOKE ALL ON TABLE PUBLIC.%I FROM HARBORRAG_MCP_READ" in statements
+    assert not re.search(r"\bGRANT\b", statements)
 
 
 class _Connection:
@@ -168,3 +183,14 @@ async def test_tables_beyond_reader_grants_is_empty_when_only_allowed_tables_are
 async def test_tables_beyond_reader_grants_names_an_unreachable_database() -> None:
     with pytest.raises(HarborUnavailableError, match="grants cannot be read"):
         await tables_beyond_reader_grants(_UnreachableEngine())  # type: ignore[arg-type]  # a stand-in engine
+
+
+@pytest.mark.asyncio
+async def test_tables_beyond_reader_grants_leaves_out_relations_an_extension_owns() -> None:
+    """``pg_stat_statements`` and PostGIS put views anyone may read in ``public``."""
+    connection = _Connection(())
+
+    await tables_beyond_reader_grants(_Engine(connection))  # type: ignore[arg-type]  # a stand-in engine
+
+    assert connection.statement is not None
+    assert "d.deptype = 'e'" in str(connection.statement)

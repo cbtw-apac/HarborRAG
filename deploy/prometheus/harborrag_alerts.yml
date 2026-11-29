@@ -12,18 +12,23 @@ groups:
 
   - name: harborrag-online
     rules:
+      # Only an MCP server that passed a check in the last 7 days counts as down, so a
+      # stack that runs without the optional MCP server stays quiet.
       - alert: HarborRAGMcpDown
         expr: |
-          max by (http_url) (httpcheck_status{http_status_class="2xx"}) < 1
-          or
-          (absent(httpcheck_status{http_status_class="2xx"}) and on () (up{job="otel-collector"} == 1))
+          (
+            max by (http_url) (max_over_time(httpcheck_status{http_status_class="2xx"}[7d])) == 1
+            unless on (http_url)
+            max by (http_url) (httpcheck_status{http_status_class="2xx"}) == 1
+          )
+          and on () (up{job="otel-collector"} == 1)
         for: 2m
         labels:
           severity: critical
           side: online
         annotations:
           summary: The MCP server fails its health check
-          description: "The collector's probe of {{ $labels.http_url }} has not answered 2xx for 2 minutes."
+          description: "The collector's probe of {{ $labels.http_url }}, which passed in the last 7 days, has not answered 2xx for 2 minutes."
           dashboard: harborrag-online-overview
           runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#mcp-down
 

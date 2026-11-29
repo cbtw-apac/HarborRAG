@@ -40,6 +40,8 @@ triplet and path searches ``triplets`` and ``paths``. A subgraph counts its
 ``relations``, because its ``nodes`` always hold the start node.
 """
 UNKNOWN_TENANT = "none"
+UNKNOWN_TOOL = "unknown"
+"""The ``tool`` label of a call that names no registered tool, so callers cannot add series."""
 ERROR_CODE_LABEL = "error_code"
 OTHER_REASON = "other"
 UNSPECIFIED_REASON = "unspecified"
@@ -163,7 +165,7 @@ class McpTelemetry:
                 call's metrics, ``none`` when unknown.
 
         Yields:
-            The observation the caller fills in before the block ends.
+            ToolCallObservation: The observation the caller fills in before the block ends.
         """
         observation = ToolCallObservation()
         started = perf_counter()

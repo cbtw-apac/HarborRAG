@@ -47,8 +47,9 @@ async def test_call_tool_counts_each_call_by_how_it_ended() -> None:
     await server.call_tool("reported")
     with pytest.raises(RuntimeError):
         await server.call_tool("crashing")
-    with pytest.raises(ValueError, match="Unknown MCP tool"):
-        await server.call_tool("missing")
+    for made_up in ("missing", "x-1", "x-2"):
+        with pytest.raises(ValueError, match="Unknown MCP tool"):
+            await server.call_tool(made_up)
 
     data = reader.get_metrics_data()
     assert data is not None
@@ -66,7 +67,7 @@ async def test_call_tool_counts_each_call_by_how_it_ended() -> None:
         ("found", "ok"): 1,
         ("reported", "tool_error"): 1,
         ("crashing", "error"): 1,
-        ("missing", "refused"): 1,
+        ("unknown", "refused"): 3,
     }
     (results,) = metrics["harborrag.retrieval.results"]
     assert dict(results.attributes) == {"tool": "found", "tenant": "none"}

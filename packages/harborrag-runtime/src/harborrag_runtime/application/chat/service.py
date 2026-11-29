@@ -12,9 +12,13 @@ from uuid import uuid4
 
 from harborrag_core.contracts.errors import (
     ChatModelUnavailableError,
+    HarborAuthError,
+    HarborConflictError,
     HarborConnectionError,
     HarborError,
+    HarborNoIndexedContentError,
     HarborNotFoundError,
+    HarborSecurityError,
     HarborUnavailableError,
     HarborValidationError,
     UnknownReferenceError,
@@ -63,6 +67,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger("harborrag.runtime.application.chat.service")
 
 _MODEL_FAILURES = (HarborChatError, HarborConnectionError, HarborUnavailableError)
+_CALLER_FAILURES = (
+    HarborValidationError,
+    HarborNotFoundError,
+    HarborNoIndexedContentError,
+    HarborConflictError,
+    HarborSecurityError,
+    HarborAuthError,
+)
+"""Failures that end a chat turn as ``refused``: the API answers each with a 4xx status."""
 
 
 class ChatApplicationService:
@@ -191,7 +204,7 @@ class ChatApplicationService:
             validate: Checks the completion before it is stored.
 
         Yields:
-            The passages found, the answer text, then the completion.
+            TurnEvent: The passages found, the answer text, then the completion.
 
         Raises:
             HarborNotFoundError: The session does not exist for this caller.
@@ -257,11 +270,11 @@ class ChatApplicationService:
             numbering = CitationNumbering(() if response is None else prepared.results)
             text = numbering.feed(response.text if response is not None else refusal or "")
             text += numbering.finish()
+            if not text.strip():
+                raise ChatModelUnavailableError("The chat model returned no answer")
             citation_check = numbering.check()
             if citation_check is not None:
                 self._telemetry.record_citation_check(citation_check)
-            if not text.strip():
-                raise ChatModelUnavailableError("The chat model returned no answer")
             yield AnswerDelta(text)
             calls = [check.response] if check is not None else []
             if response is not None:
@@ -419,10 +432,13 @@ class ChatApplicationService:
 
 
 def _failure_status(error: Exception) -> ChatTurnStatus:
-    """Return ``ERROR`` for a server-side failure and ``REFUSED`` for the caller's mistake."""
-    if isinstance(error, HarborUnavailableError | HarborConnectionError):
-        return ChatTurnStatus.ERROR
-    return ChatTurnStatus.REFUSED if isinstance(error, HarborError) else ChatTurnStatus.ERROR
+    """Return ``REFUSED`` for a failure the caller can fix and ``ERROR`` for any other.
+
+    A caller fixes a bad request, a missing or busy resource, an empty scope or a denied
+    credential. A configuration, secret, deadline, rate-limit or backend failure is the
+    server's.
+    """
+    return ChatTurnStatus.REFUSED if isinstance(error, _CALLER_FAILURES) else ChatTurnStatus.ERROR
 
 
 def _access(identity: MemoryIdentity) -> MemoryAccess:

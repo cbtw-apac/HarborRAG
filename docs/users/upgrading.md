@@ -411,9 +411,11 @@ What the migrations change for stored data:
 - `0051` creates the MCP server's `harborrag_mcp` login role and the `harborrag_mcp_read`
   role it reads through, when they are missing, and grants `harborrag_mcp_read` `SELECT`
   on the tables the MCP server reads, by name. It removes every other table grant the
-  two roles hold, and the default privileges that granted them each new table. A
-  downgrade revokes the named grants, so the MCP server reads nothing until the previous
-  release's `mcp-access` runs.
+  two roles hold, the default privileges that granted them each new table, any
+  `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS` attribute they
+  hold, and `PUBLIC`'s `CREATE` on schema `public`. A downgrade revokes the named
+  grants, so the MCP server reads nothing until the previous release's `mcp-access`
+  runs.
 
 Upgrade in this order:
 
@@ -452,8 +454,11 @@ Upgrade in this order:
     when they are blank, sets the `harborrag_mcp` role's password, and creates or
     refreshes the `harborrag-mcp` MinIO user. Later upgrades keep the role's grants up to
     date through the migrations, so run it again only after `dev.sh down --volumes` or to
-    change a password. The role that runs the migrations needs `CREATEROLE` for this
-    upgrade; the Compose Postgres owner has it. Elsewhere, set the password as
+    change a password. For this upgrade the role that runs the migrations needs
+    `CREATEROLE` and must own each table in `public` that the MCP role was granted; the
+    Compose Postgres owner meets both. See
+    [what the migrating role needs](detailed-guides/mcp-server/setup-and-integration.md#set-the-passwords).
+    Elsewhere, set the password as
     [Read-only database and object-store accounts](detailed-guides/mcp-server/setup-and-integration.md#read-only-database-and-object-store-accounts)
     shows.
 6. Start the MCP servers, rebuilt, and the other API replicas. In a checkout, run

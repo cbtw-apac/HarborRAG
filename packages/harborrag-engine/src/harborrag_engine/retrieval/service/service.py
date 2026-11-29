@@ -274,8 +274,9 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             selected = replace(selected, filters=chunk_filter)
         field_filter, chunk_filter = split_field_filters(chunk_filter)
         traced: tuple[str, ...] | None = None
-        try:
-            with step(RetrievalStep.VECTOR_QUERY):
+        missing_index: StorageNotFoundError | None = None
+        with step(RetrievalStep.VECTOR_QUERY):
+            try:
                 if field_filter is not None:
                     traced = await self._traced_items(field_filter, context)
                     chunk_filter = SourceFieldTrace.scope(traced, chunk_filter)
@@ -295,12 +296,14 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                     if traced != ()
                     else AuthoritativeSearchResult((), _NO_CANDIDATES)
                 )
-        except StorageNotFoundError as exc:
+            except StorageNotFoundError as exc:
+                missing_index = exc
+        if missing_index is not None:
             logger.info(
                 "Retrieval found no index for the tenant",
                 extra={"request_id": request_id, "tenant_id": tenant_id},
             )
-            raise no_indexed_content() from exc
+            raise no_indexed_content() from missing_index
         candidates = search.candidates
         with step(RetrievalStep.GRAPH_EXPAND):
             if self._entities is not None and traced != ():
@@ -502,7 +505,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         for close in reversed(self._close_resources):
             try:
                 await close()
-            except BaseException as error:
+            except BaseException as error:  # noqa: BLE001 - every close runs; failures are re-raised as a group
                 results.append(error)
         errors = [result for result in results if isinstance(result, Exception)]
         fatal = [

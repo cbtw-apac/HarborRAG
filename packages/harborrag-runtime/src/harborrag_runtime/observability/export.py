@@ -4,7 +4,9 @@ Nothing is installed unless ``OTEL_EXPORTER_OTLP_ENDPOINT`` is set, so a process
 without the observability stack creates no exporter, sends nothing and logs nothing about
 telemetry. Only long-running process entry points call it, after ``configure_logging``.
 Nothing here logs from a handler, a filter or an exporter: they run for every record, so a
-log written there would feed itself.
+log written there would feed itself. Exported log records never carry an exception's message
+or traceback: those can hold connection strings, paths or document text, and only the console
+prints them.
 
 Typical usage example:
 
@@ -14,6 +16,8 @@ Typical usage example:
 
 from __future__ import annotations
 
+import copy
+import importlib
 import logging
 import os
 from collections.abc import Mapping
@@ -40,6 +44,7 @@ METRIC_EXPORT_INTERVAL_ENV_VAR = "OTEL_METRIC_EXPORT_INTERVAL"
 ENVIRONMENT_ENV_VAR = "HARBORRAG_ENV"
 DEFAULT_METRIC_EXPORT_INTERVAL_MS = 15_000
 DEPLOYMENT_ENVIRONMENT = "deployment.environment"
+_OTLP_EXPORTER_MODULE = "opentelemetry.exporter.otlp.proto.http"
 
 logger = logging.getLogger("harborrag.runtime.observability.export")
 
@@ -75,6 +80,25 @@ class TraceContextFilter(logging.Filter):
             setattr(record, TRACE_ID_FIELD, trace.format_trace_id(context.trace_id))
             setattr(record, SPAN_ID_FIELD, trace.format_span_id(context.span_id))
         return True
+
+
+class TracebackFreeFilter(logging.Filter):
+    """Hand a handler a copy of each record without its exception or stack.
+
+    The OpenTelemetry log handler exports an exception's message and traceback as
+    attributes. The copy keeps the event's own fields, such as ``error_type``, and the
+    original record, which other handlers print, is left unchanged.
+    """
+
+    def filter(self, record: logging.LogRecord) -> logging.LogRecord:
+        """Return ``record``, or a copy of it without ``exc_info`` and ``stack_info``."""
+        if record.exc_info is None and record.exc_text is None and record.stack_info is None:
+            return record
+        clean = copy.copy(record)
+        clean.exc_info = None
+        clean.exc_text = None
+        clean.stack_info = None
+        return clean
 
 
 def export_enabled(environ: Mapping[str, str] | None = None) -> bool:
@@ -121,6 +145,8 @@ def configure_telemetry_export(
         return False
     try:
         from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
+
+        importlib.import_module(_OTLP_EXPORTER_MODULE)
     except ImportError as exc:
         raise MissingOptionalDependencyError(
             f"{ENDPOINT_ENV_VAR} is set but OpenTelemetry export requires "
@@ -176,7 +202,7 @@ def _install_metrics(resource: Resource, values: Mapping[str, str]) -> None:
 
 
 def _install_logs(resource: Resource) -> None:
-    """Export ``harborrag`` log records and stamp console lines with their trace IDs."""
+    """Export ``harborrag`` log records, without tracebacks, and stamp console lines with trace IDs."""
     from opentelemetry._logs import get_logger_provider, set_logger_provider
     from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
     from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
@@ -190,4 +216,6 @@ def _install_logs(resource: Resource) -> None:
     provider = LoggerProvider(resource=resource)
     provider.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))
     set_logger_provider(provider)
-    root.addHandler(LoggingHandler(level=root.level, logger_provider=provider))
+    handler = LoggingHandler(level=root.level, logger_provider=provider)
+    handler.addFilter(TracebackFreeFilter())
+    root.addHandler(handler)
