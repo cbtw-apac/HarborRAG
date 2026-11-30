@@ -67,6 +67,7 @@ class Runs:
     active: IngestionTask | None = None
     tasks: dict[str, IngestionTask] = field(default_factory=dict)
     counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    failure_stages: dict[str, dict[str, int]] = field(default_factory=dict)
     progress_calls: list[str] = field(default_factory=list)
     batch_calls: list[tuple[str, ...]] = field(default_factory=list)
     scopes: dict[str, list[str]] = field(default_factory=dict)
@@ -108,6 +109,14 @@ class Runs:
         """Return the scripted progress per task and remember the call."""
         self.batch_calls.append(tuple(task_ids))
         return {task_id: self.counts.get(task_id, {"published": 1}) for task_id in task_ids}
+
+    async def failure_stages_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        """Return the scripted failure steps of the tasks that have any."""
+        return {
+            task_id: self.failure_stages[task_id]
+            for task_id in task_ids
+            if task_id in self.failure_stages
+        }
 
     async def source_scope_ids_by_connection(
         self, *, tenant_id: str, connection_ids: Sequence[str]

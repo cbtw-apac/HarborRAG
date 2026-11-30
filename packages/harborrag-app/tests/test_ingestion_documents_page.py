@@ -70,6 +70,9 @@ class _Runs:
     async def progress(self, task_id: str) -> dict[str, int]:
         return {}
 
+    async def failure_stages_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        return {}
+
     async def document_results_page(  # noqa: PLR0913 - mirrors the registry
         self,
         task_id: str,

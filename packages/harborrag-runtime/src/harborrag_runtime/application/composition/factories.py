@@ -55,6 +55,9 @@ class TaskRegistry(PublicTaskStore, Protocol):
     async def connection_document_count(self, *, tenant_id: str, connection_id: str) -> int:
         """Count the documents the connection's runs have recorded."""
 
+    async def failure_stages_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        """Return failed-document counts by internal failure step for each of ``task_ids``."""
+
     async def source_scope_ids_by_connection(
         self, *, tenant_id: str, connection_ids: Sequence[str]
     ) -> dict[str, list[str]]:
