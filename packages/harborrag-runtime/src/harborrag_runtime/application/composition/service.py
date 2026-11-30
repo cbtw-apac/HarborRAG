@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from typing import cast
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_core.contracts.errors import HarborUnavailableError
@@ -24,6 +25,7 @@ from harborrag_runtime.composition import CompositionRoot, ControlPlaneRepositor
 from harborrag_runtime.config.connectors.importing import import_connectors_once
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config_store.defaults import registry_for
+from harborrag_runtime.temporal.optional import load_temporal_attribute
 
 from ..chat import ChatApplicationService, ChatClientMixin
 from ..control_plane.connections import ConnectionService
@@ -33,6 +35,7 @@ from ..control_plane.effect_recovery import (
     recover_pending_control_plane_effects,
 )
 from ..control_plane.projects import ProjectService
+from ..control_plane.schedules import ConnectionScheduleService
 from ..control_plane.settings_import import SeedOutcome, SettingsImporter, seed_settings_once
 from ..control_plane.settings_service import SettingsService
 from ..control_plane.tenants import tenant_has_data, tenants_with_data
@@ -55,7 +58,6 @@ from ..ingestion.starter import IngestionStarter
 from ..memory import (
     ConversationSessionService,
     MemoryAdminClientMixin,
-    MemoryExtractionQueue,
     conversation_memory,
     long_term_memories,
     long_term_memory_index,
@@ -82,9 +84,7 @@ class AppService(
     """Application service that keeps transport concerns outside the ingestion execution path.
 
     Each process holds a random instance ID, stable for its lifetime, that identifies it as a
-    lease holder to the ingestion progress bridge and the recovery loops. The memory
-    extraction pool runs off the request path because extraction costs a model call; the API
-    lifespan starts and drains it and the CLI never does.
+    lease holder to the ingestion progress bridge and the recovery loops.
 
     Args:
         composition: Runtime composition root that owns the repositories and gateways.
@@ -132,15 +132,6 @@ class AppService(
         usage = model_usage_records(self._composition)
         self._sessions = ConversationSessionService(memory)
         locks = SessionLocks(memory)
-        self._extraction: MemoryExtractionQueue | None = (
-            MemoryExtractionQueue(
-                runtime_provider=self._resources.runtime_sdk,
-                memories=memories,
-                index=index,
-            )
-            if self._settings.memory_extraction_enabled and memories is not None
-            else None
-        )
         self._memory_admin = MemoryAdministrationService(
             conversations=memory,
             memories=memories,
@@ -156,9 +147,6 @@ class AppService(
             memory=memory,
             locks=locks,
             projects=projects,
-            memories=memories,
-            index=index,
-            extraction=self._extraction,
             usage=usage,
             config=getattr(getattr(composition, "control_plane", None), "config", None),
             catalog=ControlPlaneConnectionCatalog(
@@ -173,6 +161,8 @@ class AppService(
             removal=self._resources.connection_removal,
             destination_policy=DestinationPolicy.from_environ(),
             instance_id=self._instance_id,
+            settings=self._settings,
+            schedule_removal=lambda key: self._schedule_service.remove_for_connection(key),
         )
         self._ingestion_operations = IngestionOperations(
             connections=lambda: self._control_plane().connections,
@@ -198,6 +188,12 @@ class AppService(
             projects=self._project_service,
             connections=self._connection_service,
             runs=self._ingestion_operations,
+        )
+        self._schedule_service = ConnectionScheduleService(
+            control_plane=self._control_plane,
+            runs=self._resources.task_registry,
+            starter=self._ingestion_starter,
+            timers=self._resources.schedule_timers,
         )
         self._ingestion_follower = IngestionFollower(
             runs=self._ingestion_operations, events=self.stream_ingestion_events
@@ -254,6 +250,28 @@ class AppService(
     def project_service(self) -> ProjectService:
         """Project use cases behind the ``/v1/admin/projects`` routes."""
         return self._project_service
+
+    @property
+    def schedule_service(self) -> ConnectionScheduleService:
+        """Schedule use cases behind the ``/v1/admin/schedules`` routes."""
+        return self._schedule_service
+
+    async def run_schedule_slots(self) -> None:
+        """Run the worker that fires schedule slots in this process until cancelled.
+
+        Slots start runs through ``POST /v1/admin/ingestions``, which only the API
+        composes, so their worker runs here and not on the ingestion worker.
+
+        Raises:
+            RuntimeConnectionError: Temporal cannot be reached; the caller retries.
+        """
+        serve = cast(  # the loader returns object; the module defines this coroutine function
+            "Callable[[RuntimeSettings, ConnectionScheduleService], Awaitable[None]]",
+            load_temporal_attribute(
+                "harborrag_runtime.temporal.schedule_slots", "serve_schedule_slots"
+            ),
+        )
+        await serve(self._settings, self._schedule_service)
 
     async def import_connectors_once(self) -> int:
         """Import ``connectors.yaml`` on the first start of a fresh install."""
@@ -446,10 +464,9 @@ class AppService(
         await self._composition.start()
 
     async def aclose(self) -> None:
-        """Close the connection service, memory extraction, resources and composition in turn."""
+        """Close the connection service, resources and composition in turn."""
         try:
             await self._connection_service.aclose()
-            await self.drain_memory_extraction()
         finally:
             try:
                 await self._resources.aclose()

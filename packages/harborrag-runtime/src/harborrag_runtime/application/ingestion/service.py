@@ -13,7 +13,6 @@ from harborrag_core.contracts.errors import (
     IngestionActionStateError,
     IngestionAlreadyCompletedError,
     IngestionAlreadyPausedError,
-    IngestionAlreadyRunningError,
     IngestionIdempotencyConflictError,
     IngestionNotFoundError,
     IngestionRetryConflictError,
@@ -313,11 +312,14 @@ class IngestionApplicationService:
     async def resume(self, task_id: str, *, actor: str | None = None) -> dict[str, object]:
         """Resume a paused run's workflow and record who asked.
 
+        A running run is resumed too when its workflow holds a pause it has not
+        applied yet, such as one sent during discovery.
+
         Raises:
             IngestionNotFoundError: No such run.
-            IngestionActionStateError: The run is a retry run, which can only be cancelled.
+            IngestionActionStateError: The run is a retry run, which can only be cancelled,
+                or it is running with no pause pending.
             IngestionAlreadyCompletedError: The run already ended.
-            IngestionAlreadyRunningError: The run is already running.
             HarborConnectionError: The workflow service could not take the request.
         """
         store = await self._task_store_provider()
@@ -325,8 +327,8 @@ class IngestionApplicationService:
         _refuse_retry_run(task, "resumed")
         if task.status in TERMINAL_STATES:
             raise IngestionAlreadyCompletedError("The ingestion task is already complete.")
-        if task.status is IngestionTaskState.RUNNING:
-            raise IngestionAlreadyRunningError("The ingestion task is already running.")
+        if task.status is IngestionTaskState.RUNNING and not await self._pause_pending(task_id):
+            raise IngestionActionStateError("cannot resume an ingestion that is running")
         try:
             await (await self._client_provider()).resume(task_id)
         except WorkflowOperationError as error:
@@ -337,6 +339,21 @@ class IngestionApplicationService:
             "status": STATUS_NAMES[IngestionTaskState.RUNNING],
             "message": "Resume requested",
         }
+
+    async def _pause_pending(self, task_id: str) -> bool:
+        """Whether the run's workflow reports a pause it has not applied yet.
+
+        The workflow takes a pause at its next batch boundary, so one sent during
+        discovery leaves the run RUNNING for hours. An unknown answer counts as none.
+        """
+        try:
+            status = await (await self._client_provider()).get_status(task_id)
+        except Exception:  # noqa: BLE001 - an unknown answer keeps the already-running refusal
+            logger.debug(
+                "Could not read the workflow status of ingestion %s", task_id, exc_info=True
+            )
+            return False
+        return status.paused and not status.cancel_requested
 
     async def cancel(self, task_id: str, *, actor: str | None = None) -> dict[str, object]:
         """Cancel an unfinished run and record who asked.
@@ -368,8 +385,8 @@ class IngestionApplicationService:
 
         A run whose workflow is gone or closed, such as one whose history passed the
         namespace retention, is recorded as cancelled here, since no workflow is left
-        to record it. A queued source run is left queued: its workflow may not be
-        submitted yet.
+        to record it. So is a queued source run whose workflow start was never
+        confirmed; a start that races the cancel is refused by the run's first activity.
 
         Raises:
             HarborConnectionError: Temporal could not take the request.
@@ -379,13 +396,35 @@ class IngestionApplicationService:
             await (await self._client_provider()).cancel(task.task_id, kind)
         except WorkflowOperationError as error:
             reason = _GONE_WORKFLOW_REASONS.get(type(error))
-            if reason is None or _may_await_submission(task, kind):
+            if reason is None:
                 raise HarborConnectionError(
                     "Ingestion cancellation is temporarily unavailable."
                 ) from error
-            await store.close_abandoned(task.task_id, IngestionTaskState.CANCELLED, reason=reason)
+            if _may_await_submission(task, kind):
+                await self._cancel_unsubmitted(store, task.task_id, reason=reason)
+            else:
+                await store.close_abandoned(
+                    task.task_id, IngestionTaskState.CANCELLED, reason=reason
+                )
             return await self._required_task(store, task.task_id)
         return task
+
+    async def _cancel_unsubmitted(
+        self, store: PublicTaskStore, task_id: str, *, reason: str
+    ) -> None:
+        """Record a queued run with no workflow as cancelled, holding its submission claim if free.
+
+        The claim keeps recovery from starting the run meanwhile. A claim another
+        pass holds does not stop the cancel: a recovery whose start failed keeps it
+        until it goes stale, minutes later, and any start that does go through gets
+        no further than the run's first activity, which refuses a cancelled run.
+        """
+        claim = await store.claim_submission(task_id)
+        try:
+            await store.close_abandoned(task_id, IngestionTaskState.CANCELLED, reason=reason)
+        finally:
+            if claim is not None:
+                await self._release_claim(store, task_id, claim)
 
     async def settle_if_ended(self, task_id: str) -> bool:
         """Record the end of a run whose workflow ended without recording it.
@@ -543,5 +582,9 @@ def _refuse_retry_run(task: IngestionTask, past: str) -> None:
 
 
 def _may_await_submission(task: IngestionTask, kind: RunKind) -> bool:
-    """Whether ``task`` is a queued source run, whose workflow may not be submitted yet."""
-    return kind is RunKind.SOURCE and task.status is IngestionTaskState.PENDING
+    """Whether ``task`` is a queued source run whose workflow start was never confirmed."""
+    return (
+        kind is RunKind.SOURCE
+        and task.status is IngestionTaskState.PENDING
+        and task.summary.get(_SUBMISSION_STATE_KEY) != _SUBMITTED
+    )

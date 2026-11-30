@@ -3,25 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime
-from enum import StrEnum
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from harborrag_app.operations.schemas.common import ApiModel, VerbatimText
 from harborrag_app.operations.schemas.connections import IngestionOut
-
-
-class IngestionStatus(StrEnum):
-    """Lifecycle states of an ingestion run."""
-
-    PENDING = "PENDING"
-    RUNNING = "RUNNING"
-    PAUSED = "PAUSED"
-    SUCCESS = "SUCCESS"
-    PARTIAL = "PARTIAL"
-    FAILED = "FAILED"
-    CANCELLED = "CANCELLED"
 
 
 class IngestionPage(ApiModel):
@@ -37,6 +24,10 @@ class IngestionListQuery(ApiModel):
     project_id: str | None = None
     connection_ref: str | None = None
     status: Literal["queued", "running", "paused", "succeeded", "failed", "cancelled"] | None = None
+    trigger: Literal["user", "api_key", "schedule"] | None = Field(
+        default=None, description="Who or what started the run"
+    )
+    schedule_id: str | None = Field(default=None, description="Only runs this schedule started")
     created_after: AwareDatetime | None = None
     cursor: str | None = None
     limit: int = Field(default=20, ge=1, le=100)

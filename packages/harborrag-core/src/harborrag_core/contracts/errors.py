@@ -5,16 +5,8 @@ class HarborError(Exception):
     """Base HarborRAG error."""
 
 
-class HarborImportError(HarborError):
-    """Raised when a required module is not installed."""
-
-
 class HarborConnectionError(HarborError):
     """Raised when there is a connection error to an external service."""
-
-
-class HarborNotSupportedError(HarborError):
-    """Raised when a feature or operation is not supported."""
 
 
 class HarborConfigurationError(HarborError):
@@ -177,6 +169,18 @@ class IngestionNotFoundError(HarborNotFoundError):
     """The named ingestion does not exist for the caller's tenant."""
 
     error_code = "not_found"
+
+
+class ScheduleNotFoundError(HarborNotFoundError):
+    """The named schedule does not exist for the caller's tenant."""
+
+    error_code = "not_found"
+
+
+class ScheduleIdTakenError(HarborConflictError):
+    """A create-only write named a ``schedule_id`` the tenant already uses."""
+
+    error_code = "already_exists"
 
 
 class IngestionAlreadyCompletedError(HarborConflictError):

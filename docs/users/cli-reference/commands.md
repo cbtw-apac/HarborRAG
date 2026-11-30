@@ -57,13 +57,20 @@ These operations have no command.
 | Operation | HTTP route | Why it has no command |
 | --- | --- | --- |
 | `create_chat_session` | `POST /v1/chat/sessions` | Chat sessions belong to the web chat; `chat --session-id` continues one |
+| `delete_schedule` | `DELETE /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
+| `get_schedule` | `GET /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
 | `healthz` | `GET /healthz` | Liveness probe for the orchestrator |
 | `list_chat_sessions` | `GET /v1/chat/sessions` | Browsing chat history is a web console view |
 | `list_conversation_messages` | `GET /v1/chat/sessions/{session_id}/messages` | Reading back a session's messages is a web console view |
 | `list_ingestion_documents` | `GET /v1/admin/ingestions/{ingestion_id}/documents` | Per-document drill-down of a run is a web console view |
+| `list_schedules` | `GET /v1/admin/schedules` | Schedules are managed over HTTP; no `schedules` command yet |
 | `list_searchable_connections` | `GET /v1/projects/{project_id}/connections` | Feeds the chat's connection picker for readers |
+| `pause_schedule` | `POST /v1/admin/schedules/{schedule_id}/pause` | Schedules are managed over HTTP; no `schedules` command yet |
+| `put_schedule` | `PUT /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
 | `readyz` | `GET /readyz` | Readiness probe for the orchestrator; `doctor` runs the same checks locally |
+| `resume_schedule` | `POST /v1/admin/schedules/{schedule_id}/resume` | Schedules are managed over HTTP; no `schedules` command yet |
 | `stream_ingestion` | `GET /v1/admin/ingestions/{ingestion_id}/events` | Server-sent events for the web console; `ingestions get --watch` polls |
+| `trigger_schedule` | `POST /v1/admin/schedules/{schedule_id}/trigger` | Schedules are managed over HTTP; no `schedules` command yet |
 
 ## harborrag auth keys create
 
@@ -212,7 +219,8 @@ harborrag connections list [OPTIONS]
 | --- | --- | --- | --- |
 | `--project-id` | text |  | Only this project's connections. |
 | `--source-type` | text |  | Only connections of this type. |
-| `--status` | `active`, `needs_reauth`, `error` |  | Only connections in this status. |
+| `--status` | `active`, `needs_reauth`, `error`, `deleting` |  | Only connections in this status. |
+| `--scheduled, --no-scheduled` | boolean |  | Only connections with an active schedule, or only those without one. |
 | `--limit` | integer range | `20` | Page size, 1 to 100. |
 | `--cursor` | text |  | next_cursor of the previous page. |
 | `--all` | boolean | `false` | Follow next_cursor and print every page as one. |
@@ -372,6 +380,8 @@ harborrag ingestions list [OPTIONS]
 | `--project-id` | text |  | Only this project's runs. |
 | `--connection-ref` | text |  | Only this connection, e.g. engineering/jira-main. |
 | `--status` | text |  | Only runs that are queued, running, paused, succeeded, failed or cancelled. |
+| `--trigger` | text |  | Only runs a user, an api_key or a schedule started. Runs from schedules.yaml count as user. |
+| `--schedule-id` | text |  | Only runs this schedule started. |
 | `--created-after DATE_TIME` | text |  | Only runs started after this time. |
 | `--limit` | integer range | `20` | Page size, 1 to 100. |
 | `--cursor` | text |  | next_cursor of the previous page. |
@@ -401,7 +411,7 @@ harborrag ingestions pause [OPTIONS] INGESTION_ID
 
 ## harborrag ingestions resume
 
-Resume a paused run; 409 invalid_state when its status does not allow it.
+Resume a paused run, or a running one with a pending pause; else 409 invalid_state.
 
 ```text
 harborrag ingestions resume [OPTIONS] INGESTION_ID
@@ -448,7 +458,7 @@ harborrag ingestions start [OPTIONS] REF
 | `--updated-after DATE_TIME` | text |  | Re-read items changed since then, with a UTC offset: 2026-11-01T00:00:00Z. |
 | `--item-refs A,B` | text |  | Only these items, e.g. DEMO-1 (not in v2.0.0). |
 | `--wait` | boolean | `false` | Follow the run; exit 8 when it fails or is cancelled. |
-| `--inline` | boolean | `false` | Run the pipeline in this process without Temporal (development). |
+| `--inline` | boolean | `false` | Run the pipeline in this process without Temporal (development); 409 already_running when the connection has an active run. |
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |

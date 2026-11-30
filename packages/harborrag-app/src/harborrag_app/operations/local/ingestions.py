@@ -89,6 +89,8 @@ class IngestionOps:
             project_id=query.project_id,
             connection_ref=query.connection_ref,
             status=query.status,
+            trigger=query.trigger,
+            schedule_id=query.schedule_id,
             created_after=query.created_after,
             cursor=query.cursor,
             limit=query.limit,
@@ -158,7 +160,7 @@ class IngestionOps:
         return await self._act(scope, ingestion_id, "pause")
 
     async def resume_ingestion(self, scope: Scope, ingestion_id: str) -> IngestionOut:
-        """Resume a paused run.
+        """Resume a paused run, or a running one whose pause has not been applied yet.
 
         Raises:
             IngestionNotFoundError: No such run in the tenant.
