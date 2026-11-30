@@ -47,7 +47,7 @@ jobs:
             '{event_type: "harborrag-docs-sync",
               client_payload: (
                 {
-                  source_repo:"cbtw-apac/HarborRAG", ref:$ref, sha:"xyz",
+                  source_repo:"cbtw-apac/HarborRAG", ref:"", sha:$sha,
                   product_version:$ver, channel:$ch, reason:$reason, run_url:$run
                 }
                 +
