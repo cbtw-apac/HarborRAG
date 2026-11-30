@@ -100,6 +100,7 @@ def test_worker_registration_inventory_is_complete() -> None:
         "finalize_retry_failures",
         "finalize_source_ingestion",
         "parse_and_normalize",
+        "pause_batch_execution",
         "pause_source_ingestion",
         "pause_workflow_execution",
         "persist_canonical",

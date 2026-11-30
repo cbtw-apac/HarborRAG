@@ -47,6 +47,7 @@ def worker_registrations(
                 activities.pause_source_ingestion,
                 activities.resume_source_ingestion,
                 activities.pause_workflow_execution,
+                activities.pause_batch_execution,
                 activities.unpause_workflow_execution,
                 activities.record_source_failure,
                 activities.finalize_source_ingestion,
