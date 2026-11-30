@@ -67,6 +67,30 @@ async def test_progress_for_tasks_groups_by_task_and_leaves_out_empty_ones(
     assert await control.tasks.progress_for_tasks([]) == {}
 
 
+async def test_failure_stages_for_tasks_counts_failed_documents_by_step(
+    control: IngestionControlPlaneDatabase,
+) -> None:
+    for document_id, stage in (
+        ("document-e", "EncodeChunks"),
+        ("document-f", "EncodeChunks"),
+        ("document-g", "PublishVersion"),
+    ):
+        await control.tasks.record_document_result(
+            TaskDocumentResult(
+                task_id="task-2",
+                document_id=DocumentId(document_id),
+                status="failed",
+                result={"failure_stage": stage},
+            )
+        )
+
+    counts = await control.tasks.failure_stages_for_tasks(["task-1", "task-2", "task-2"])
+
+    # task-1's one failure recorded no step; it counts under "".
+    assert counts == {"task-1": {"": 1}, "task-2": {"EncodeChunks": 2, "PublishVersion": 1}}
+    assert await control.tasks.failure_stages_for_tasks([]) == {}
+
+
 async def test_document_result_reads_one_outcome(control: IngestionControlPlaneDatabase) -> None:
     failed = await control.tasks.document_result("task-1", "document-c")
     skipped = await control.tasks.document_result("task-1", "document-d")

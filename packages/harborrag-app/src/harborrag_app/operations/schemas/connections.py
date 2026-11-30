@@ -217,6 +217,15 @@ class CountersOut(BaseModel):
     failed: int
 
 
+class StageOut(BaseModel):
+    """How far an ingestion's finished documents got through one pipeline stage."""
+
+    stage: Literal["capture", "interpret", "commit", "derive", "publish"]
+    done: int = Field(description="Finished documents that passed the stage")
+    failed: int = Field(description="Documents that failed in the stage")
+    total: int = Field(description="Documents the stages run on: discovered minus skipped")
+
+
 class TriggeredByOut(BaseModel):
     """Who started an ingestion, read from the credential."""
 
@@ -242,7 +251,12 @@ class IngestionOut(BaseModel):
     mode: Literal["incremental", "force"]
     status: Literal["queued", "running", "paused", "succeeded", "failed", "cancelled"]
     counters: CountersOut
-    stages: list[dict[str, Any]]
+    stages: list[StageOut] = Field(
+        description=(
+            "Per-stage progress in pipeline order, counted from finished documents, "
+            "so a running ingestion lags by the documents in flight"
+        )
+    )
     error_category: str | None
     triggered_by: TriggeredByOut
     settings_revision: str = Field(

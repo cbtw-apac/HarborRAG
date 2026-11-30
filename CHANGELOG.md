@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+#### harborrag-app
+
+- An ingestion's `stages` now lists the five pipeline stages (`capture`, `interpret`, `commit`, `derive`, `publish`), with how many documents finished each stage, failed in it, and the total. Before, the list was always empty
+
 ### Fixed
 
 #### harborrag-runtime
