@@ -18,7 +18,7 @@ documents.
 | Find a terminal command or flag | [CLI reference](cli-reference/README.md) |
 | Change how HarborRAG parses, indexes or searches | [Configuration](configuration/README.md), [runtime settings](configuration/runtime-settings.md) |
 | Decide who can access indexed documents | [Tenant access](configuration/workspace-mode.md#read-access-inside-a-tenant) |
-| Fix an error or update a deployment | [Troubleshooting](troubleshooting/README.md), [upgrading](upgrading.md) |
+| Fix an error or update a deployment | [Troubleshooting](troubleshooting/README.md), [upgrading](upgrading/README.md) |
 
 ## Going deeper
 

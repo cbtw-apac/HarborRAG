@@ -329,7 +329,7 @@ Every option is in the
 ## Migration
 
 This is a breaking HTTP change; stored sessions and history are preserved.
-[Upgrading: Chat](../upgrading-2-0-0-clients.md#chat) lists every route, field and event that
+[Upgrading: Chat](../upgrading/2.0.0-reference.md#chat) lists every route, field and event that
 changed, including the removed `/v1/agent/*` routes, `max_steps` and
 `response.agent.progress`, and the new session and completion shapes. Also
 replace these in clients:

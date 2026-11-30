@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Some migrations delete data that a downgrade cannot restore. Start one API process, wait
 for `/readyz`, then start the workers, provision MCP reader accounts, and re-ingest each
 connection in `force` mode. Check the renamed CLI commands before restarting automation.
-Follow the [upgrade checklist](docs/users/upgrading.md#200a2-to-200).
+Follow the [upgrade checklist](docs/users/upgrading/2.0.0.md).
 
 ### Added
 
@@ -63,40 +63,40 @@ Follow the [upgrade checklist](docs/users/upgrading.md#200a2-to-200).
 
 - A new source run can show `Paused` or `Canceled` in Temporal as well as HarborRAG. Native pause requires `workflow.native_pause`, Temporal Server 1.32.2+, and Python SDK 1.37+. Use the HarborRAG CLI or API to control the run. [#147](https://github.com/cbtw-apac/HarborRAG/pull/147)
 - Cancellation during discovery, document processing, or retry preserves run status and counters. Scheduled runs skip a connection that already has an active or paused run. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
-- Document retries now heartbeat. Upgrade workers serving `harborrag-io` before or alongside workers serving `harborrag-transform` so retries can finish. [Worker upgrade order](docs/users/upgrading.md#upgrade-the-services-in-order) · [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- Document retries now heartbeat. Upgrade workers serving `harborrag-io` before or alongside workers serving `harborrag-transform` so retries can finish. [Worker upgrade order](docs/users/upgrading/2.0.0.md#upgrade-the-services-in-order) · [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
 - Startup reports both schema revisions if a newer build has already migrated the control database. [#109](https://github.com/cbtw-apac/HarborRAG/pull/109)
 
 ### Changed
 
 #### harborrag-app
 
-- **Breaking.** Replace `source` and `ingest` commands with `connections` and `ingestions`. Pass `PROJECT_ID/CONNECTION_ID` and use `-o json` for machine-readable output. Update scripts that read the old JSON envelope or exit codes. [CLI migration guide](docs/users/upgrading-2-0-0-automation.md#update-scripts-for-cli-v200) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133)
-- **Breaking.** Chat completions accept `message`, return numbered citations and usage, and create a one-off answer when `session_id` is omitted. Chat sessions and ingestion routes also have new response and event formats. [HTTP client changes](docs/users/upgrading-2-0-0-clients.md) · [#114](https://github.com/cbtw-apac/HarborRAG/pull/114)
+- **Breaking.** Replace `source` and `ingest` commands with `connections` and `ingestions`. Pass `PROJECT_ID/CONNECTION_ID` and use `-o json` for machine-readable output. Update scripts that read the old JSON envelope or exit codes. [CLI migration guide](docs/users/upgrading/2.0.0.md#update-scripts-for-cli-v200) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133)
+- **Breaking.** Chat completions accept `message`, return numbered citations and usage, and create a one-off answer when `session_id` is omitted. Chat sessions and ingestion routes also have new response and event formats. [HTTP client changes](docs/users/upgrading/2.0.0-reference.md#http-api-changes) · [#114](https://github.com/cbtw-apac/HarborRAG/pull/114)
 - **Breaking.** `auth keys create` and `auth keys revoke --owner` require an explicit tenant. Automation that issues or revokes reader keys must pass `--tenant`. [#133](https://github.com/cbtw-apac/HarborRAG/pull/133)
 
 #### harborrag-engine
 
-- **Breaking.** Replace `updated_at` with `last_modified` in saved search filters and evidence consumers. [Evidence filter changes](docs/users/upgrading-2-0-0-clients.md#evidence-filters) · [#143](https://github.com/cbtw-apac/HarborRAG/pull/143)
+- **Breaking.** Replace `updated_at` with `last_modified` in saved search filters and evidence consumers. [Evidence filter changes](docs/users/upgrading/2.0.0.md#evidence-filters) · [#143](https://github.com/cbtw-apac/HarborRAG/pull/143)
 
 #### harborrag-runtime
 
 - Connections are stored in the control database. Fresh installations import the example YAML once. Edit connections through the API or CLI after startup. [#107](https://github.com/cbtw-apac/HarborRAG/pull/107) [#111](https://github.com/cbtw-apac/HarborRAG/pull/111) [#112](https://github.com/cbtw-apac/HarborRAG/pull/112)
-- **Breaking.** Configuration files moved into domain directories. Model credentials are set per model family, and the API, workers, and CLI now share `HARBORRAG_TENANT_ID`. [Configuration checklist](docs/users/upgrading-2-0-0-configuration.md) · [#114](https://github.com/cbtw-apac/HarborRAG/pull/114) [#133](https://github.com/cbtw-apac/HarborRAG/pull/133) [#137](https://github.com/cbtw-apac/HarborRAG/pull/137)
+- **Breaking.** Configuration files moved into domain directories. Model credentials are set per model family, and the API, workers, and CLI now share `HARBORRAG_TENANT_ID`. [Configuration checklist](docs/users/upgrading/2.0.0.md#update-the-configuration) · [#114](https://github.com/cbtw-apac/HarborRAG/pull/114) [#133](https://github.com/cbtw-apac/HarborRAG/pull/133) [#137](https://github.com/cbtw-apac/HarborRAG/pull/137)
 - **Breaking.** Ingestion requires the code grammars included with the worker image and the `local` and `production` extras. Custom installations need them before the next run. [#108](https://github.com/cbtw-apac/HarborRAG/pull/108)
-- **Breaking.** Update custom integrations for the new Python import paths, service methods, and logger names. [Python and logging changes](docs/users/upgrading-2-0-0-automation.md#python-import-paths-and-service-methods) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
-- **Breaking.** Review each connection’s file-type allowlist before its first full sync. Files outside the new defaults can leave the index. [Connection upgrade steps](docs/users/upgrading-2-0-0-operations.md#connections) · [#107](https://github.com/cbtw-apac/HarborRAG/pull/107)
+- **Breaking.** Update custom integrations for the new Python import paths, service methods, and logger names. [Python and logging changes](docs/users/upgrading/2.0.0-reference.md#python-import-paths-and-service-methods) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- **Breaking.** Review each connection’s file-type allowlist before its first full sync. Files outside the new defaults can leave the index. [Connection upgrade steps](docs/users/upgrading/2.0.0-reference.md#connections) · [#107](https://github.com/cbtw-apac/HarborRAG/pull/107)
 - **Breaking.** SharePoint rejects a page size above 100. Set older connections that use 200 to 100 or less before their next sync. [#135](https://github.com/cbtw-apac/HarborRAG/pull/135)
 
 #### Deployment
 
-- The API migrates legacy source rows into connections and removes retired agent data. Check database lock requirements and take a backup before migration. [Migration table](docs/users/upgrading-2-0-0-operations.md#control-database-migrations) · [#111](https://github.com/cbtw-apac/HarborRAG/pull/111) [#130](https://github.com/cbtw-apac/HarborRAG/pull/130) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- The API migrates legacy source rows into connections and removes retired agent data. Check database lock requirements and take a backup before migration. [Migration table](docs/users/upgrading/2.0.0.md#control-database-migrations) · [#111](https://github.com/cbtw-apac/HarborRAG/pull/111) [#130](https://github.com/cbtw-apac/HarborRAG/pull/130) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
 - The documentation dispatch workflow can notify a downstream documentation repository on a main-branch documentation change or a HarborRAG release. [#127](https://github.com/cbtw-apac/HarborRAG/pull/127)
 - MCP containers join the local data network and publish HTTP on loopback. Docker Desktop users can run them without enabling host networking. [#137](https://github.com/cbtw-apac/HarborRAG/pull/137)
 - **Breaking.** If Qdrant uses a nondefault HTTP port and gRPC is preferred, set `HARBORRAG_QDRANT_GRPC_PORT` explicitly. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
 
 #### Documentation
 
-- The [Quick Start](docs/getting-started/quick-start.md) walks from a local checkout to a cited answer. The [MCP guide](docs/users/detailed-guides/mcp-server/setup-and-integration.md) and [upgrade guide](docs/users/upgrading.md) now link to separate client, configuration, and operations instructions.
+- The [Quick Start](docs/getting-started/quick-start.md) walks from a local checkout to a cited answer. The [MCP guide](docs/users/detailed-guides/mcp-server/setup-and-integration.md) and [upgrade guide](docs/users/upgrading/README.md) now link to separate client, configuration, and operations instructions.
 - Clarified model and connector setup, Docker Desktop use, and MCP search filters. [#110](https://github.com/cbtw-apac/HarborRAG/pull/110) [#118](https://github.com/cbtw-apac/HarborRAG/pull/118)
 
 ### Removed
@@ -107,7 +107,7 @@ Follow the [upgrade checklist](docs/users/upgrading.md#200a2-to-200).
 
 #### harborrag-runtime
 
-- **Breaking.** Legacy SDK knowledge methods, unused storage and parser aliases, and the unused memory extraction queue have been removed. [Removed symbols and replacements](docs/users/upgrading-2-0-0-automation.md#removed-symbols-and-their-replacements) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- **Breaking.** Legacy SDK knowledge methods, unused storage and parser aliases, and the unused memory extraction queue have been removed. [Removed symbols and replacements](docs/users/upgrading/2.0.0-reference.md#removed-symbols-and-their-replacements) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
 
 ### Security
 
@@ -116,7 +116,7 @@ Follow the [upgrade checklist](docs/users/upgrading.md#200a2-to-200).
 - **Breaking.** Connectors constructed in Python require explicit credentials. GitHub and SharePoint enforce the configured source root, and outbound requests validate the destination before following redirects. [#117](https://github.com/cbtw-apac/HarborRAG/pull/117) [#120](https://github.com/cbtw-apac/HarborRAG/pull/120) [#124](https://github.com/cbtw-apac/HarborRAG/pull/124) [#139](https://github.com/cbtw-apac/HarborRAG/pull/139)
 - **Breaking.** For model endpoints that require authentication, set an explicit API key on the deployment. A keyless configuration no longer forwards a provider key from the process environment. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
 - SharePoint sign-in errors redact client secrets and tenant details. Model validation, parser failures, and database diagnostics also omit sensitive inputs. [#123](https://github.com/cbtw-apac/HarborRAG/pull/123) [#143](https://github.com/cbtw-apac/HarborRAG/pull/143) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
-- Jira role- or group-restricted comments are excluded from ingestion. Run each Jira connection once without a date filter to remove previously indexed restricted comments from active search. [Jira refresh instructions](docs/users/upgrading-2-0-0-operations.md#run-each-jira-connection-once-in-full) · [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- Jira role- or group-restricted comments are excluded from ingestion. Run each Jira connection once without a date filter to remove previously indexed restricted comments from active search. [Jira refresh instructions](docs/users/upgrading/2.0.0.md#run-each-jira-connection-once-in-full) · [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
 
 #### harborrag-app
 
@@ -129,7 +129,7 @@ Follow the [upgrade checklist](docs/users/upgrading.md#200a2-to-200).
 
 #### Deployment
 
-- **Breaking.** Migration `0049` clears legacy plaintext credentials and marks affected connections as errors. Re-enter the fields named in each connection’s status before running it. [Recovery steps](docs/users/upgrading-2-0-0-operations.md#set-cleared-credentials-again) · [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- **Breaking.** Migration `0049` clears legacy plaintext credentials and marks affected connections as errors. Re-enter the fields named in each connection’s status before running it. [Recovery steps](docs/users/upgrading/2.0.0.md#set-cleared-credentials-again) · [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
 - **Breaking.** MCP and Explorer use read-only PostgreSQL and MinIO accounts. On Compose, run `scripts/deployment/dev.sh mcp-access` after upgrading and after recreating data volumes. MCP HTTP also limits requests per credential and checks the host and origin. [#137](https://github.com/cbtw-apac/HarborRAG/pull/137) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
 - **Breaking.** Remote Qdrant, FalkorDB, and Temporal require TLS in staging and production. Insecure-remote overrides apply only in development. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
 
@@ -137,12 +137,12 @@ Follow the [upgrade checklist](docs/users/upgrading.md#200a2-to-200).
 
 Graph and vector indexing still share a failure path. Permanently rejected documents may be fetched
 again on the next run. Large graph searches, bulk retries, and replay of some closed alpha1
-workflows also have restrictions. [Known limitations and affected operations](docs/users/upgrading-2-0-0-operations.md#known-limitations)
+workflows also have restrictions. [Known limitations and affected operations](docs/users/upgrading/2.0.0-reference.md#known-limitations)
 
 ## [2.0.0a2] - 2026-10-26
 
 Stored data is not migrated from 2.0.0a1: back up the control database and re-ingest every
-source. Follow the [upgrade guide](docs/users/upgrading.md) before upgrading; entries marked
+source. Follow the [upgrade guide](docs/users/upgrading/README.md) before upgrading; entries marked
 **Breaking** need action.
 
 ### Added

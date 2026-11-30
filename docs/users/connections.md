@@ -72,7 +72,7 @@ YAML key becomes the connection's `connection_id` and its `source_key`, so the e
 failed one too, and the file is never read again. After that, change connections
 through the API or the `harborrag connections` commands. The file format is in
 [Connector configuration](configuration/connector-config.md); moving from 1.x is in
-[Upgrading](upgrading.md).
+[Upgrading](upgrading/README.md).
 
 ## Before you start
 

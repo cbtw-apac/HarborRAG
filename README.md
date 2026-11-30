@@ -51,7 +51,7 @@ document titles below it so you can check where the instructions came from.
 | Ask questions from an application | [Chat HTTP API](docs/users/chat/README.md) |
 | Use my own model provider | [Model configuration](docs/users/configuration/model-config.md) |
 | Fix a setup or indexing problem | [Troubleshooting](docs/users/troubleshooting/README.md) |
-| Run or upgrade a deployment | [Deployment](docs/developers/deployment/README.md) · [Upgrading](docs/users/upgrading.md) |
+| Run or upgrade a deployment | [Deployment](docs/developers/deployment/README.md) · [Upgrading](docs/users/upgrading/README.md) |
 
 **HarborRAG is in alpha.** This README describes the current checkout.
 See the [release notes](CHANGELOG.md) for changes included in your version.

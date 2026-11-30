@@ -45,11 +45,10 @@
 ## Troubleshoot and upgrade
 
 - [Troubleshooting](users/troubleshooting/README.md)
-- [Upgrading](users/upgrading.md)
-  - [2.0.0 Configuration](users/upgrading-2-0-0-configuration.md)
-  - [2.0.0 Migration and Recovery](users/upgrading-2-0-0-operations.md)
-  - [2.0.0 CLI and Automation](users/upgrading-2-0-0-automation.md)
-  - [2.0.0 HTTP and MCP Clients](users/upgrading-2-0-0-clients.md)
+- [Upgrading](users/upgrading/README.md)
+  - [Upgrade to 2.0.0](users/upgrading/2.0.0.md)
+  - [2.0.0 Upgrade Reference](users/upgrading/2.0.0-reference.md)
+  - [Upgrade to 2.0.0a2](users/upgrading/2.0.0a2.md)
 
 ## Developer guides
 
@@ -59,6 +58,7 @@
   - [Data Lifecycle](developers/architecture/data-lifecycle.md)
   - [Runtime Reliability](developers/architecture/runtime-reliability.md)
   - [Projection Rebuild](developers/architecture/projection-rebuild.md)
+  - [Tenant Isolation](developers/architecture/tenant-isolation.md)
 - [Extending HarborRAG](developers/extending/README.md)
 - [Testing](developers/testing/README.md)
 - [Deployment](developers/deployment/README.md)

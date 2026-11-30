@@ -77,7 +77,7 @@ When upgrading an existing checkout:
   [Run the monitoring stack](#run-the-monitoring-stack).
 
 Compose refuses to start an affected service when one of these required values is absent.
-[Upgrading](../../users/upgrading.md) lists the other steps each release needs.
+[Upgrading](../../users/upgrading/README.md) lists the other steps each release needs.
 
 ## Run the data services
 
