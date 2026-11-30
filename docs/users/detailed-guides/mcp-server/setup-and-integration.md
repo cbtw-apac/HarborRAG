@@ -10,6 +10,8 @@ such as `list_sources`, `vector_search`, and `fetch_evidence`.
 
 - Follow the [Quick Start](../../../getting-started/quick-start.md) to clone
   HarborRAG, start the stack, and ingest a source. Leave the data services running.
+- On Windows, run the HarborRAG shell commands in your WSL 2 distribution. Your
+  assistant or IDE can run in Windows or inside WSL.
 - From the checkout root, grant the MCP server its own read-only Postgres and
   MinIO credentials. Run this after the stack starts and repeat it after upgrades.
 
@@ -41,8 +43,9 @@ scripts/deployment/mcp.sh --check
 
 ### Connect an MCP client
 
-Copy the absolute path to `scripts/deployment/mcp.sh` in your checkout, then
-use the [setup instructions for your client](clients.md). The client launches
+Choose the launch command for [macOS, Linux, or a client inside WSL 2](clients.md#macos-linux-or-a-client-running-inside-wsl-2)
+or for a [native Windows client](clients.md#a-native-windows-client-with-harborrag-in-wsl-2),
+then add it to your client's settings. The client launches
 the wrapper when it needs tools. Use `--check` only for the terminal diagnostic.
 
 ## Local HTTP and status UI

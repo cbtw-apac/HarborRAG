@@ -18,21 +18,74 @@ and object-store access.
 
 ## Connect over stdio
 
-Use an absolute path to the checkout's `scripts/deployment/mcp.sh` as the
-client's command, with no arguments. The client starts it when needed. Stdio
-doesn't open a port or use an MCP token. The client must run where it can reach
-that path, Bash, Docker, and the Docker daemon running HarborRAG.
+The client starts HarborRAG on demand and exchanges MCP messages over pipes.
+The launcher needs Bash and access to the Docker daemon running your stack.
+Choose the command based on where the **client process** runs.
 
-Replace `/path/to/HarborRAG` with your checkout path and merge the `harborrag`
-entry into the client's existing settings. If you installed the reader as a
+### macOS, Linux, or a client running inside WSL 2
+
+On macOS, start Docker Desktop. On Linux, check that the user running the
+client can access Docker. In WSL 2, enable Docker Desktop integration for the
+distribution containing the checkout. From the checkout root, run these
+commands in Terminal or a Linux shell.
+
+```sh
+docker info >/dev/null
+scripts/deployment/mcp.sh --check
+printf '%s/scripts/deployment/mcp.sh\n' "$(pwd -P)"
+```
+
+The check should list `list_sources`. Copy the absolute path printed by the
+last command into the client example below, for example
+`/Users/alex/HarborRAG/scripts/deployment/mcp.sh` on macOS. Keep the entire
+path in one JSON string, including any spaces.
+
+### A native Windows client with HarborRAG in WSL 2
+
+Run the HarborRAG quick start inside your WSL 2 distribution and enable that
+distribution under **Docker Desktop → Settings → Resources → WSL Integration**.
+In the WSL checkout, use `pwd -P` to find its Linux path. Then run the following
+in **PowerShell**, substituting the installed distribution name and checkout
+path. The second command should list the HarborRAG tools.
+[Docker Desktop WSL integration](https://docs.docker.com/desktop/features/wsl/) ·
+[WSL commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands).
+
+```powershell
+wsl.exe --list --verbose
+wsl.exe --distribution Ubuntu --exec "/home/alex/HarborRAG/scripts/deployment/mcp.sh" --check
+```
+
+In your client's `harborrag` entry, use these launch fields. Keep the other
+fields and enclosing object from the example for your client. For a CLI
+registration, put the same executable and arguments after the CLI's `--`
+separator. The diagnostic flag `--check` belongs only in the terminal test.
+
+```json
+{
+  "command": "wsl.exe",
+  "args": ["--distribution", "Ubuntu", "--exec", "/home/alex/HarborRAG/scripts/deployment/mcp.sh"]
+}
+```
+
+For example, register a native Windows Claude Code client from PowerShell with
+`claude mcp add --transport stdio harborrag -- wsl.exe --distribution Ubuntu --exec "/home/alex/HarborRAG/scripts/deployment/mcp.sh"`.
+
+### Client settings
+
+Merge the `harborrag` entry into the client's existing settings, using the
+launcher for your platform above. In settings file locations below, `~` means
+the home directory of the user running the client (`$env:USERPROFILE` for a
+native Windows app). If you installed the reader as a
 Python package, set the command to the absolute path of `harborrag-mcp` and
 pass `--env-file` and the path to the operator-provided environment file as
 separate arguments. See [launcher options](server-operations.md#run-the-wrapper-and-forward-server-options).
 
 ### Claude Desktop
 
-Open **Settings → Developer → Edit Config**. Add the entry to
-`claude_desktop_config.json`, then restart Claude Desktop.
+Open **Settings → Developer → Edit Config**. On macOS, this opens
+`~/Library/Application Support/Claude/claude_desktop_config.json`. On Windows,
+it opens `%APPDATA%\Claude\claude_desktop_config.json`. Add the entry using
+your platform's launch fields, then fully quit and reopen Claude Desktop.
 [Claude Desktop local MCP setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
 
 ```json
@@ -176,6 +229,33 @@ or an IDE running on another host cannot reach your laptop at `127.0.0.1`.
 See [server security boundaries](server-operations.md#security-boundaries)
 for operator guidance.
 
+### Supply the token on your client machine
+
+The HTTP examples below read `HARBORRAG_MCP_TOKEN` from the client process.
+Start the server in the shell that runs HarborRAG (inside WSL 2 on Windows).
+On Windows, open `http://127.0.0.1:8010/healthz` in a Windows browser to
+confirm the published port is reachable before configuring the client.
+
+Use a masked prompt in the terminal where you will launch the client.
+On macOS, Linux, or WSL, start **Bash** first if you use a different shell.
+
+```bash
+read -r -s -p 'HarborRAG MCP token: ' HARBORRAG_MCP_TOKEN
+printf '\n'
+export HARBORRAG_MCP_TOKEN
+```
+
+For a native Windows client, use **PowerShell 7.1 or later**.
+[PowerShell masked input](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/read-host#-maskinput).
+
+```powershell
+$env:HARBORRAG_MCP_TOKEN = Read-Host 'HarborRAG MCP token' -MaskInput
+```
+
+Fully quit any existing client instance, then launch the client from that
+same terminal so it inherits the variable. Repeat the prompt when starting
+from a new terminal.
+
 ### Cursor over HTTP
 
 Make `HARBORRAG_MCP_TOKEN` available in the environment that launches Cursor.
@@ -218,18 +298,12 @@ Add this entry to your Copilot `mcp-config.json` and provide
 
 ### Codex over HTTP
 
-Use the URL and set the name of the environment variable that holds the token.
-The example uses a hidden Bash prompt, so the token stays out of the command
-history and Codex configuration. Start Codex from the same shell and use
-`/mcp` to check the connection.
+After setting the token in your client shell, register the URL from Bash or
+PowerShell. Start Codex from that shell and use `/mcp` to check the connection.
 [Codex Streamable HTTP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 
-```bash
-read -r -s -p 'HarborRAG MCP token: ' HARBORRAG_MCP_TOKEN
-printf '\n'
-export HARBORRAG_MCP_TOKEN
-codex mcp add harborrag-http --url http://127.0.0.1:8010/mcp \
-  --bearer-token-env-var HARBORRAG_MCP_TOKEN
+```sh
+codex mcp add harborrag-http --url http://127.0.0.1:8010/mcp --bearer-token-env-var HARBORRAG_MCP_TOKEN
 ```
 
 ## Verify the connection
@@ -247,6 +321,8 @@ codex mcp add harborrag-http --url http://127.0.0.1:8010/mcp \
 | What you see | What to check |
 | --- | --- |
 | Stdio server missing or exits | From the checkout root, run `scripts/deployment/mcp.sh --check`. If it lists tools, check the client log for an incorrect command path or lack of Docker access. Restart the client after changing its configuration. |
+| The macOS app reports `docker: command not found` | Run `command -v docker` in Terminal. Include its directory in the launcher’s `PATH` in the client settings, or use the HTTP setup with the server started from Terminal. |
+| Windows reports a missing command or file | Run the PowerShell `wsl.exe` check above. Match the distribution name and the absolute path from inside that distribution, then restart the client. |
 | HTTP connection refused | Confirm the wrapper started and `http://127.0.0.1:8010/healthz` responds on the client machine. See [startup diagnostics](server-operations.md#checks-before-the-http-server-starts). |
 | HTTP rejects authentication | Check that the client sends `Authorization: Bearer <token>` to `/mcp` and that the credential matches the server's auth mode. |
 | The tool connects but `sources` is empty | Check that the tenant matches your credential and that the source is published and readable under the [corpus access policy](server-operations.md#shared-corpus-access). |
