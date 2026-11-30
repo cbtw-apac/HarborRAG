@@ -70,6 +70,7 @@ what behaves differently afterwards and what scripts and clients must change.
 | `config/mcp.yaml` | `config/mcp/server.yaml` |
 | `config/mcp_keys.yaml` | `config/mcp/keys.yaml` |
 | `config/mcp_keys.example.yaml` | `config/mcp/keys.example.yaml` |
+| `config/mcp_keys.example.yaml` | `config/mcp/keys.example.yaml` |
 
 `config/settings.yaml` and `config/temporal.yaml` stay where they are.
 `config/temporal.example.yaml` and `config/models.example.yaml` are
