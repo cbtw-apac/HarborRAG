@@ -44,10 +44,10 @@ jobs:
             --arg ver "$VERSION" --arg ch "$CHANNEL" \
             --arg reason "$REASON" \
             --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            '{event_type: "harborrag-docs",
+            '{event_type: "harborrag-docs-sync",
               client_payload: (
                 {
-                  source_repo:"cbtw-apac/HarborRAG", ref:$ref, sha:$sha,
+                  source_repo:"cbtw-apac/HarborRAG", ref:$ref, sha:"xyz",
                   product_version:$ver, channel:$ch, reason:$reason, run_url:$run
                 }
                 +
