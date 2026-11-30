@@ -57,8 +57,9 @@ HarborRAG MCP preflight failed: HarborUnavailableError: settings store is unreac
 
 `InvalidPasswordError` (a wrong or missing password) and
 `InvalidAuthorizationSpecificationError` (a role that may not log in yet) both
-mean the same step: run `scripts/deployment/dev.sh mcp-access`, then start the
-server again. Compose stops earlier, with
+mean the same step: run `scripts/deployment/dev.sh mcp-access` (or
+`scripts/deployment/dev.sh up`, which ends with it), then start the server
+again. Compose stops earlier, with
 `run scripts/deployment/dev.sh mcp-access to set POSTGRES_MCP_PASSWORD`, when
 `env/.env.database` has no such value.
 
@@ -384,7 +385,9 @@ people, conversations or jobs; the server never reads them.
 
 ### Create or refresh the accounts
 
-Run this after the stack has started, and again after every upgrade:
+`scripts/deployment/dev.sh up` and `scripts/deployment/dev.sh api` do this as
+their last step, once the API is healthy and has migrated the database. To run
+the step on its own, for example on a stack started another way, use:
 
 ```bash
 scripts/deployment/dev.sh mcp-access
@@ -407,9 +410,10 @@ environment and pipes, never on a command line. Every step is safe to repeat.
 
 - **Why after every upgrade.** Tables that later migrations create are
   readable by default, and a rerun applies the new release's list of tables
-  the role must not read.
+  the role must not read. `dev.sh up` reruns it on every start.
 - **A fresh database volume** runs the role script on its first start, without
-  a password, so the role exists but cannot log in until `mcp-access` runs.
+  a password, so the role exists but cannot log in until the step runs, which
+  `dev.sh up` does after `dev.sh down --volumes`.
 - **To change a password,** edit its value in `env/.env.database`, run
   `scripts/deployment/dev.sh mcp-access`, then restart the server with
   `scripts/deployment/mcp.sh down` and `scripts/deployment/mcp.sh --http`.

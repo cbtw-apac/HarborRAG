@@ -18,6 +18,12 @@ DEV_SCRIPT = ROOT / "scripts/deployment/dev.sh"
 MCP_SCRIPT = ROOT / "scripts/deployment/mcp.sh"
 MCP_LAUNCHER = ROOT / "scripts/deployment/common/mcp-launcher.sh"
 DEV_CHECKS = ROOT / "scripts/deployment/common/dev-checks.sh"
+# Files dev.sh reads when 'up' or 'api' refreshes the MCP server's read-only accounts.
+MCP_ACCESS_INPUTS = (
+    "deploy/compose/postgres/mcp-reader-role.sql",
+    "deploy/compose/minio/mcp-reader-policy.json",
+    "scripts/deployment/common/mcp-minio-user.sh",
+)
 
 
 def test_development_entrypoint_orchestrates_explicit_components() -> None:
@@ -183,6 +189,20 @@ def test_api_subcommand_validates_configuration_and_never_starts_worker() -> Non
     assert "start_worker" not in api_function
     assert "temporal_compose" not in api_function
 
+
+
+def test_api_start_refreshes_mcp_accounts_after_the_api_is_healthy() -> None:
+    script = DEV_SCRIPT.read_text(encoding="utf-8")
+    api_function = script.split("start_api() {", 1)[1].split("stop_stack() {", 1)[0]
+
+    # The grant needs the migrated tables, so it must follow the healthy --wait start.
+    assert "grant_mcp_store_access" in api_function
+    assert api_function.index("--wait-timeout") < api_function.index("grant_mcp_store_access")
+    # Both entry points that start the API reach it.
+    up_branch = script.split("    up)\n", 1)[1].split("    down)\n", 1)[0]
+    api_branch = script.split("    api)\n", 1)[1].split("    mcp-access)\n", 1)[0]
+    assert "start_api" in up_branch
+    assert "start_api" in api_branch
 
 def test_mcp_entrypoint_runs_the_server_container_without_other_services() -> None:
     entrypoint = MCP_SCRIPT.read_text(encoding="utf-8")
@@ -763,10 +783,15 @@ def _bootstrap_project(
 
 
 def _copy_dev_checks(script: Path) -> None:
-    """Place dev.sh's sourced checks next to a copied dev.sh."""
+    """Place dev.sh's sourced checks, and the MCP account inputs it pipes, by a copied dev.sh."""
     checks = script.parent / "common/dev-checks.sh"
     checks.parent.mkdir(exist_ok=True)
     checks.write_text(DEV_CHECKS.read_text(encoding="utf-8"), encoding="utf-8")
+    project = script.parents[2]
+    for relative in MCP_ACCESS_INPUTS:
+        target = project / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT / relative).read_bytes())
 
 
 @pytest.mark.parametrize("folder_exists", [True, False])

@@ -25,15 +25,17 @@ Usage: scripts/deployment/dev.sh [--build] COMMAND [OPTION...]
 Commands:
   bootstrap          Create missing protected env files, then stop for review
   up [--no-worker] [--build] [--device cpu|gpu]
-                     Start data, Temporal, worker (default), and API
+                     Start data, Temporal, worker (default), and API, then
+                     refresh the MCP server's read-only accounts
   down [--volumes]   Stop API, Temporal/worker, and data services
   data               Start only PostgreSQL, Qdrant, FalkorDB, Redis, and MinIO
   temporal           Start only Temporal server services; never starts a worker
   worker [--build] [--device cpu|gpu]
                      Start only the ingestion worker; reuse its image by default
-  api [--build]      Start only the API; reuse its image and never start a worker
+  api [--build]      Start only the API, then refresh the MCP server's read-only
+                     accounts; reuse its image and never start a worker
   mcp-access         Create or refresh the MCP server's read-only PostgreSQL role
-                     and MinIO user; run it after 'up' and after every upgrade
+                     and MinIO user; 'up' and 'api' already run it
   sharepoint-login [--logout] [--device cpu|gpu]
                      Sign the worker in to SharePoint (auth_mode: device_code);
                      the token stays in the harborrag-sharepoint-tokens volume
@@ -394,6 +396,11 @@ start_api() {
     echo "HarborRAG API is healthy at http://127.0.0.1:${api_port}/healthz"
     echo "Swagger UI: http://127.0.0.1:${api_port}/docs (when HARBORRAG_DOCS_ENABLED)"
     echo "Prometheus metrics: http://127.0.0.1:9465/metrics with HARBORRAG_METRICS_SCRAPE_TOKEN from ${API_ENV_FILE} as the bearer token"
+
+    # A healthy API has run the migrations, so every table exists. Refreshing the MCP
+    # accounts here covers a fresh database volume (whose role cannot log in yet) and
+    # the tables an upgrade adds; the step is idempotent.
+    grant_mcp_store_access
 }
 
 stop_stack() {

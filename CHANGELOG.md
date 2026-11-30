@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `scripts/deployment/dev.sh up` and `dev.sh api` now create or refresh the MCP server's read-only PostgreSQL and MinIO accounts once the API is healthy. The MCP server no longer fails with `InvalidPasswordError` after `dev.sh down --volumes` or an upgrade until `dev.sh mcp-access` is run by hand.
+
 ## [2.0.0] - 2026-11-30
 
 **Upgrading from 2.0.0a2?** Back up the control database before starting the new API.

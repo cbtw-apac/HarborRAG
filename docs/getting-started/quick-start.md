@@ -255,7 +255,8 @@ When a document changes, run `ingestions start` again before asking about its ne
 
 You ran HarborRAG locally, indexed the example documents and asked a question with
 citations. Stop the stack with `scripts/deployment/dev.sh down`. Add `--volumes` only
-when you want to discard the stored data.
+when you want to discard the stored data; the next `scripts/deployment/dev.sh up` then
+starts from empty databases and sets up the MCP server's read-only accounts again.
 
 ### Where to go next
 

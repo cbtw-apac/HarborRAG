@@ -12,8 +12,10 @@ such as `list_sources`, `vector_search`, and `fetch_evidence`.
   HarborRAG, start the stack, and ingest a source. Leave the data services running.
 - On Windows, run the HarborRAG shell commands in your WSL 2 distribution. Your
   assistant or IDE can run in Windows or inside WSL.
-- From the checkout root, grant the MCP server its own read-only Postgres and
-  MinIO credentials. Run this after the stack starts and repeat it after upgrades.
+- The MCP server reads with its own read-only Postgres and MinIO accounts.
+  `scripts/deployment/dev.sh up` creates or refreshes them as its last step, so
+  there is nothing to run after the Quick Start. If you started the stack
+  another way, grant them from the checkout root:
 
   ```bash
   scripts/deployment/dev.sh mcp-access

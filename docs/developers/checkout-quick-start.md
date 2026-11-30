@@ -263,8 +263,9 @@ That performs a real MCP handshake and prints the eleven advertised retrieval to
 opening provider connections.
 
 The MCP server reads Postgres and MinIO with read-only accounts of its own, not the owner
-credentials in `env/.env.database`. Create them once, before the first `mcp.sh` start other
-than `--check`, and again after each upgrade:
+credentials in `env/.env.database`. `dev.sh up` and `dev.sh api` create or refresh them once
+the API is healthy, including after an upgrade or `dev.sh down --volumes`. When you start the
+data services some other way, run the step yourself after the migrations:
 
 ```bash
 scripts/deployment/dev.sh mcp-access

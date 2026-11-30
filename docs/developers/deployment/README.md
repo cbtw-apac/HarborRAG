@@ -63,10 +63,11 @@ When upgrading an existing checkout:
 
 - Add `HARBORRAG_SECRETS_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` and `MINIO_ROOT_PASSWORD` to the
   existing protected `env/.env.database` before the next start.
-- After `scripts/deployment/dev.sh up`, run `scripts/deployment/dev.sh mcp-access` before you
-  start the MCP server. It writes `POSTGRES_MCP_PASSWORD` and `MINIO_MCP_PASSWORD` to
-  `env/.env.database` when they are blank, and creates or refreshes the read-only accounts the
-  server connects with. Run it after every upgrade and after `dev.sh down --volumes`; see
+- `scripts/deployment/dev.sh up` (and `dev.sh api`) ends by creating or refreshing the
+  read-only accounts the MCP server connects with, once the API has migrated the database. It
+  writes `POSTGRES_MCP_PASSWORD` and `MINIO_MCP_PASSWORD` to `env/.env.database` when they are
+  blank. `scripts/deployment/dev.sh mcp-access` runs the same step on its own, for a stack you
+  started another way; see
   [Read-only database and object-store accounts](../../users/detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts).
 - Monitoring uses a separate `env/.env.monitoring`. Create it from
   `env-example/.env.monitoring.example` and set `GRAFANA_ADMIN_PASSWORD`, as in
