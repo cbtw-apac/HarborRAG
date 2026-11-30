@@ -107,7 +107,11 @@ in [Connections](../../docs/users/connections.md#post-v1adminingestions). Values
 on Temporal:
 
 - Use the HarborRAG API or CLI to pause or resume an ingestion. HarborRAG pauses
-  document dispatch before pausing the root execution `harborrag-source:<ingestion_id>`.
+  document dispatch, then natively pauses the active batch
+  `harborrag-source-batch:<ingestion_id>:<n>` and the root execution
+  `harborrag-source:<ingestion_id>`, so both read `Paused`. Resume and cancel release both.
+  Temporal rejects queries to a paused execution, and cancelling or terminating the root
+  from the Temporal UI leaves its paused batch paused until you terminate it too.
   The Compose stack enables `workflow.native_pause` with Temporal Server 1.32.2,
   Python SDK 1.37, and `frontend.WorkflowPauseEnabled` for its default namespace.
   Older deployments and runs created with the setting off use cooperative pause, so

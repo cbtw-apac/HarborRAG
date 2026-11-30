@@ -61,6 +61,7 @@ _INGESTION_STATUS_MEMO = "HarborRAGIngestionStatus"
 _NATIVE_GRACEFUL_CANCEL_PATCH = "harborrag-source-native-graceful-cancel"
 _SCHEDULED_CHILD_CANCEL_PATCH = "harborrag-scheduled-child-cancel"
 _NATIVE_PAUSE_QUEUE_TIMEOUT_PATCH = "harborrag-native-pause-queue-timeout"
+_NATIVE_BATCH_PAUSE_PATCH = "harborrag-native-batch-pause"
 
 
 @workflow.defn(name="harborrag.scheduled_source_ingestion")
@@ -565,6 +566,7 @@ class SourceIngestionWorkflow:
             await self._signal_batch(handle, "pause")
             if not workflow.patched(_SIGNAL_ONLY_BATCH_PAUSE_PATCH):
                 await self._control_batch(handle, request, "harborrag.pause_workflow_execution")
+            await self._apply_native_batch_pause(handle, request)
             await self._apply_native_pause(request)
             if not self._relay_stopping:
                 self._pause_relay_applied = True
@@ -611,6 +613,39 @@ class SourceIngestionWorkflow:
             start_to_close_timeout=timedelta(minutes=2),
             retry_policy=temporal_retry_policy(request.workflow_options.retries.discovery),
         )
+
+    async def _apply_native_batch_pause(
+        self,
+        handle: workflow.ChildWorkflowHandle[Any, DocumentDispatchSummary],
+        request: SourceIngestionInput,
+    ) -> None:
+        """Natively pause the signal-paused batch before the root, so both read ``Paused``.
+
+        The relay's resume branch unpauses the batch again, and a graceful cancel goes
+        through that branch too, so the batch is never left natively paused.
+        """
+        if (
+            self._relay_stopping
+            or not (self._native_pause_pending and self._paused)
+            or not workflow.patched(_NATIVE_BATCH_PAUSE_PATCH)
+        ):
+            return
+        try:
+            await workflow.execute_activity(
+                "harborrag.pause_batch_execution",
+                WorkflowExecutionControlInput(workflow_id=handle.id),
+                task_queue=request.workflow_options.task_queues.discovery,
+                start_to_close_timeout=timedelta(seconds=5),
+                schedule_to_close_timeout=timedelta(seconds=10),
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+        except ActivityError as error:
+            if is_cancelled_exception(error):
+                raise
+            workflow.logger.warning(
+                "Native batch pause failed; cooperative pause remains applied task_id=%s",
+                request.task_id,
+            )
 
     async def _apply_native_pause(self, request: SourceIngestionInput) -> None:
         """Pause the root execution after its own state and the active batch are paused."""

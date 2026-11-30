@@ -41,6 +41,7 @@ from .activity_observability import ActivityObservability
 from .conversion import to_artifact_reference, to_source_request, to_workflow_artifact
 from .heartbeats import heartbeat_while, last_heartbeat_detail
 from .schemas import (
+    SourceBatchStatus,
     SourceCancellationInput,
     SourceCancellationResult,
     SourceDiscoveryResult,
@@ -152,6 +153,52 @@ class SourceActivitiesMixin:
             ),
         )
         return status.native_pause_pending and status.paused and not status.cancel_requested
+
+    @activity.defn(name="harborrag.pause_batch_execution")
+    async def pause_batch_execution(self, request: WorkflowExecutionControlInput) -> None:
+        """Natively pause a source batch child that its signal already paused.
+
+        Mirrors the root's native pause so the Temporal UI shows the batch ``Paused`` too.
+        It is skipped where native pause can strand a run (server < 1.32.2 or SDK < 1.37),
+        and for a batch that a resume or cancel already released. A closed batch has
+        nothing to pause.
+        """
+        if self._temporal_client is None:
+            raise RuntimeError("Temporal client is required for workflow pause control")
+        client = self._temporal_client
+        info = activity.info()
+        try:
+            async with asyncio.timeout(_NATIVE_PAUSE_RPC_BUDGET_SECONDS):
+                if not await self._supports_native_pause(client):
+                    return
+                status = cast(
+                    SourceBatchStatus,
+                    await client.get_workflow_handle(request.workflow_id).query(
+                        "get_status",
+                        result_type=SourceBatchStatus,
+                        rpc_timeout=_NATIVE_PAUSE_RPC_TIMEOUT,
+                    ),
+                )
+                if not status.paused or status.cancel_requested:
+                    return
+                await client.workflow_service.pause_workflow_execution(
+                    PauseWorkflowExecutionRequest(
+                        namespace=client.namespace,
+                        workflow_id=request.workflow_id,
+                        identity="harborrag-runtime",
+                        reason="Source ingestion pause requested",
+                        request_id=f"{info.workflow_id}:{info.activity_id}",
+                    ),
+                    timeout=_NATIVE_PAUSE_RPC_TIMEOUT,
+                )
+        except RPCError as error:
+            if error.status in {
+                RPCStatusCode.FAILED_PRECONDITION,
+                RPCStatusCode.NOT_FOUND,
+                RPCStatusCode.UNIMPLEMENTED,
+            }:
+                return
+            raise
 
     @staticmethod
     async def _supports_native_pause(client: Client) -> bool:
