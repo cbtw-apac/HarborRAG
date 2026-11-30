@@ -146,7 +146,7 @@ unlocks the next:
 For an unbound owner token, the list holds every tenant that has a source
 scope in the database. It also holds the tenants from the server settings:
 `HARBORRAG_TENANT_ID` (`DEFAULT` when unset),
-`HARBORRAG_CORPUS_SHARED_TENANT_ID` and the tenants that
+`HARBORRAG_CORPUS_SHARED_TENANT_ID` (unless it is `*`) and the tenants that
 `config/mcp/server.yaml` overrides. If the database does not answer within two
 seconds, the list holds the settings tenants only and the server logs a
 warning.
@@ -272,12 +272,13 @@ strictly at startup and reads it again whenever it changes:
 
 `HARBORRAG_CORPUS_ACCESS_MODE=source_acl` is the code default: a caller reads
 only the documents whose current source and document permission snapshots allow
-it. The shipped `env-example/.env.mcp.example` sets `tenant_shared` for the
-`DEFAULT` tenant, so every caller of that tenant reads its whole published
-corpus. Use `tenant_shared` only for a tenant whose published corpus is
-intentionally shared among all its readers, and name that tenant with
-`HARBORRAG_CORPUS_SHARED_TENANT_ID`. Other tenants keep `source_acl`, even in
-the same process. Remove the two lines to return `DEFAULT` to `source_acl`.
+it. The shipped `env-example/.env.mcp.example` sets `tenant_shared` with
+`HARBORRAG_CORPUS_SHARED_TENANT_ID=*`, so a tool call reads the whole published
+corpus of whichever tenant it names. To share only one tenant, name it instead
+of `*`; other tenants then keep `source_acl`, even in the same process. Use
+`tenant_shared` only for tenants whose published corpus is intentionally shared
+among all their readers. Remove the two lines to return every tenant to
+`source_acl`.
 
 A reader key's tenant must match each tool call's `tenant_id`; a caller cannot
 select another tenant. Both HTTP modes bind to loopback; put TLS and any remote
@@ -285,10 +286,10 @@ access at a reverse proxy on the same host, and list the proxy's host name in
 `HARBORRAG_MCP_ALLOWED_HOSTS`.
 
 The owner token (`HARBORRAG_MCP_BEARER_TOKEN`) authenticates a connection but
-does not grant corpus access by itself. On the shared tenant it reads the whole
-corpus when a tool call names that tenant. On any other tenant it reads only
-what its principal holds permissions for, which is nothing until permissions
-are imported. Restart the MCP server after you change the corpus lines; a
+does not grant corpus access by itself. On a shared tenant (any tenant under
+`*`) it reads the whole corpus when a tool call names that tenant. On any other
+tenant it reads only what its principal holds permissions for, which is nothing
+until permissions are imported. Restart the MCP server after you change the corpus lines; a
 running server keeps its previous access policy.
 
 `HARBORRAG_MCP_READER_TENANT_ID` limits what the owner token reads, not what it

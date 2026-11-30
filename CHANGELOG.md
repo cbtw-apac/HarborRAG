@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+#### harborrag-runtime
+
+- `HARBORRAG_CORPUS_SHARED_TENANT_ID=*` shares the corpus of every tenant under `tenant_shared`, so an MCP tool call, chat request or CLI `--tenant` reads the whole published corpus of the tenant it names. The API and MCP env templates now set `*`. The code default stays `source_acl`, and which tenants a credential may name is unchanged. A shared tenant ID that is neither `*` nor a valid tenant ID now stops startup instead of matching no tenant.
+
 ### Fixed
 
 #### harborrag-runtime

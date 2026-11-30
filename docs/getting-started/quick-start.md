@@ -241,9 +241,10 @@ reads the same file on its next run.
 
 ```dotenv
 HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared
-HARBORRAG_CORPUS_SHARED_TENANT_ID=DEFAULT
+HARBORRAG_CORPUS_SHARED_TENANT_ID=*
 ```
 
+`*` shares every tenant; name one tenant, such as `DEFAULT`, to share only that one.
 For deployments where readers need individual source permissions, see
 [Read access inside a tenant](../users/configuration/workspace-mode.md#read-access-inside-a-tenant).
 

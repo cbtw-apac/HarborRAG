@@ -507,13 +507,13 @@ its numbered citations; `-o json` prints the completion body.
 The CLI reads the corpus mode from the API's env file, so it answers from the same
 documents as HTTP chat. The shipped `env-example/.env.api.example` sets
 `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-`HARBORRAG_CORPUS_SHARED_TENANT_ID=DEFAULT`. From a checkout the CLI reads exactly
+`HARBORRAG_CORPUS_SHARED_TENANT_ID=*`. From a checkout the CLI reads exactly
 those two lines of `env/.env.api` (the file named by `API_ENV_FILE` when you set it),
 plus the `HARBORRAG_TENANT_ID` line as its default tenant, and nothing else in that
-file. An exported variable outranks the file. Only the shared tenant reads the whole
-corpus; any other tenant stays on `source_acl`, where a caller with no source
-permissions gets no sources. To return the `DEFAULT` tenant to `source_acl`, remove
-both lines and restart the API. An `env/.env.api` created from an older template has
+file. An exported variable outranks the file. With `*` every tenant reads its whole
+corpus; with one tenant named instead, only that tenant does and any other stays on
+`source_acl`, where a caller with no source permissions gets no sources. To return
+every tenant to `source_acl`, remove both lines and restart the API. An `env/.env.api` created from an older template has
 neither line: add them, then restart the API. `harborrag doctor` shows the
 `corpus mode` for the tenant the CLI acts in.
 
