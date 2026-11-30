@@ -53,7 +53,7 @@ document titles below it so you can check where the instructions came from.
 | Fix a setup or indexing problem | [Troubleshooting](docs/users/troubleshooting/README.md) |
 | Run or upgrade a deployment | [Deployment](docs/developers/deployment/README.md) · [Upgrading](docs/users/upgrading/README.md) |
 
-**HarborRAG is in alpha.** This README describes the current checkout.
+This README describes HarborRAG 2.0.0.
 See the [release notes](CHANGELOG.md) for changes included in your version.
 
 ## Contributing and support

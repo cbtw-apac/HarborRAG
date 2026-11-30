@@ -117,7 +117,7 @@ uv run harborrag --version
 ```
 
 ```text
-harborrag 2.0.0a2
+harborrag 2.0.0
 ```
 
 `--version` reads no project, environment file or database, so it works from any

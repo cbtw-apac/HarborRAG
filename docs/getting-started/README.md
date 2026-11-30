@@ -4,7 +4,7 @@ Start with the [Quick Start](quick-start.md) to get your first cited answer in a
 half an hour. You'll run HarborRAG locally in Docker and ask a question about the
 repository's documentation.
 
-HarborRAG is an alpha retrieval-augmented generation (RAG) framework for engineering
+HarborRAG is a retrieval-augmented generation (RAG) framework for engineering
 knowledge. It indexes documents from your team's tools and grounds answers in the
 current versions of those documents.
 
