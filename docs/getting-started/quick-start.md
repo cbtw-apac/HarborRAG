@@ -132,8 +132,8 @@ on `127.0.0.1` only, so nothing outside your machine can reach it.
 scripts/deployment/dev.sh up
 ```
 
-`up` starts the data services, the Temporal workflow engine, the ingestion workers
-and the HarborRAG API. The first run takes several minutes to build the worker and API
+`up` starts the data services, the Temporal workflow engine, the HarborRAG API and
+then the ingestion workers. The first run takes several minutes to build the worker and API
 images. Look for this line when the API is up.
 
 ```text

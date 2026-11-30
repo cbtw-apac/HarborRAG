@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- `scripts/deployment/dev.sh up` and `dev.sh api` now create or refresh the MCP server's read-only PostgreSQL and MinIO accounts once the API is healthy. The MCP server no longer fails with `InvalidPasswordError` after `dev.sh down --volumes` or an upgrade until `dev.sh mcp-access` is run by hand.
-
 ## [2.0.0] - 2026-11-30
 
 **Upgrading from 2.0.0a2?** Back up the control database before starting the new API.
@@ -95,6 +91,7 @@ Follow the [upgrade checklist](docs/users/upgrading/2.0.0.md).
 
 #### Deployment
 
+- `scripts/deployment/dev.sh up` and `dev.sh api` create or refresh the MCP server's read-only PostgreSQL and MinIO accounts once the API is healthy, so `dev.sh mcp-access` is no longer needed after `dev.sh down --volumes` or an upgrade. A failure there prints a warning and does not fail the start. `dev.sh up` now starts the API, which runs the migrations, before the workers.
 - The API migrates legacy source rows into connections and removes retired agent data. Check database lock requirements and take a backup before migration. [Migration table](docs/users/upgrading/2.0.0.md#control-database-migrations) · [#111](https://github.com/cbtw-apac/HarborRAG/pull/111) [#130](https://github.com/cbtw-apac/HarborRAG/pull/130) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
 - The documentation dispatch workflow can notify a downstream documentation repository on a main-branch documentation change or a HarborRAG release. [#127](https://github.com/cbtw-apac/HarborRAG/pull/127)
 - MCP containers join the local data network and publish HTTP on loopback. Docker Desktop users can run them without enabling host networking. [#137](https://github.com/cbtw-apac/HarborRAG/pull/137)

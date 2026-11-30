@@ -190,19 +190,21 @@ def test_api_subcommand_validates_configuration_and_never_starts_worker() -> Non
     assert "temporal_compose" not in api_function
 
 
-
 def test_api_start_refreshes_mcp_accounts_after_the_api_is_healthy() -> None:
     script = DEV_SCRIPT.read_text(encoding="utf-8")
     api_function = script.split("start_api() {", 1)[1].split("stop_stack() {", 1)[0]
 
     # The grant needs the migrated tables, so it must follow the healthy --wait start.
-    assert "grant_mcp_store_access" in api_function
-    assert api_function.index("--wait-timeout") < api_function.index("grant_mcp_store_access")
+    assert "refresh_mcp_store_access" in api_function
+    assert api_function.index("--wait-timeout") < api_function.index("refresh_mcp_store_access")
     # Both entry points that start the API reach it.
     up_branch = script.split("    up)\n", 1)[1].split("    down)\n", 1)[0]
     api_branch = script.split("    api)\n", 1)[1].split("    mcp-access)\n", 1)[0]
     assert "start_api" in up_branch
     assert "start_api" in api_branch
+    # The API migrates the control database, so up starts it before the workers.
+    assert up_branch.index('start_api "') < up_branch.index('start_worker "')
+
 
 def test_mcp_entrypoint_runs_the_server_container_without_other_services() -> None:
     entrypoint = MCP_SCRIPT.read_text(encoding="utf-8")
@@ -848,6 +850,72 @@ esac
         assert result.returncode == 2
         assert "Local connector source directory does not exist" in result.stderr
         assert api_up == []
+
+
+@pytest.mark.parametrize("grant_fails", [False, True])
+def test_dev_api_refreshes_mcp_accounts_without_failing_a_healthy_start(
+    tmp_path: Path, grant_fails: bool
+) -> None:
+    project = tmp_path / "project"
+    script = project / "scripts/deployment/dev.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(DEV_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    _copy_dev_checks(script)
+    environment = project / "env"
+    environment.mkdir()
+    for filename in (".env.temporal", ".env.parser", ".env.models", ".env.api"):
+        (environment / filename).write_text("", encoding="utf-8")
+    (environment / ".env.database").write_text(
+        "HARBORRAG_SECRETS_ENCRYPTION_KEY=test-encryption-key\nPOSTGRES_DB=harborrag\n",
+        encoding="utf-8",
+    )
+    (environment / ".env.connector").write_text("LOCAL_SOURCE_PATH=./notes\n", encoding="utf-8")
+    (project / "notes").mkdir()
+    fake_bin = project / "fake-bin"
+    fake_bin.mkdir()
+    docker_log = project / "docker.log"
+    fake_docker = fake_bin / "docker"
+    fake_docker.write_text(
+        """#!/usr/bin/env sh
+printf '%s\\n' "$*" >> "$DEV_DOCKER_LOG"
+case " $* " in
+  *" config --services "*) printf 'api\\n' ;;
+  *" exec "*" postgres "*) cat >/dev/null; [ -z "$GRANT_FAILS" ] || exit 1 ;;
+  *" exec "*" minio "*) cat >/dev/null ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", str(script), "api"],
+        cwd=project,
+        env={
+            **os.environ,
+            "DEV_DOCKER_LOG": str(docker_log),
+            "GRANT_FAILS": "1" if grant_fails else "",
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        },
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    calls = docker_log.read_text(encoding="utf-8")
+    assert result.returncode == 0, result.stderr
+    assert "HarborRAG API is healthy" in result.stdout
+    assert calls.index("docker-compose.yml up") < calls.index("exec -T -e POSTGRES_MCP_PASSWORD")
+    # The MCP restart hint belongs to an explicit mcp-access, not to every API start.
+    assert "mcp.sh --http" not in result.stdout
+    if grant_fails:
+        # errexit stops the child at the failed step, so MinIO is never touched.
+        assert "MINIO_MCP_PASSWORD minio" not in calls
+        assert "could not refresh the MCP server's read-only accounts" in result.stderr
+        assert "mcp-access" in result.stderr
+    else:
+        assert "MINIO_MCP_PASSWORD minio" in calls
+        assert "could not refresh" not in result.stderr
 
 
 @pytest.mark.parametrize(

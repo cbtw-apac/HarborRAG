@@ -165,7 +165,16 @@ grant_mcp_store_access() {
         bash -c "$(<"${ROOT_DIR}/scripts/deployment/common/mcp-minio-user.sh")" \
         <"${ROOT_DIR}/deploy/compose/minio/mcp-reader-policy.json"
     echo "The MCP server reads as harborrag_mcp in PostgreSQL and harborrag-mcp in MinIO."
-    echo "Start or restart it to use them: scripts/deployment/mcp.sh --http"
+}
+
+# Best effort after the API is healthy: a failure here must not fail a start whose API is
+# already up. It runs as a child 'mcp-access' so errexit still stops it at the first failed
+# step; called through 'if !' in this shell, bash would ignore errexit inside the function.
+refresh_mcp_store_access() {
+    if ! HARBORRAG_MCP_ACCESS_FROM_START=1 bash "${BASH_SOURCE[0]}" mcp-access; then
+        echo "Warning: could not refresh the MCP server's read-only accounts; the API is up." >&2
+        echo "Fix the error above, then run '$0 mcp-access' before starting the MCP server." >&2
+    fi
 }
 
 ensure_environment_file() {
@@ -400,7 +409,7 @@ start_api() {
     # A healthy API has run the migrations, so every table exists. Refreshing the MCP
     # accounts here covers a fresh database volume (whose role cannot log in yet) and
     # the tables an upgrade adds; the step is idempotent.
-    grant_mcp_store_access
+    refresh_mcp_store_access
 }
 
 stop_stack() {
@@ -500,10 +509,12 @@ case "${command}" in
         fi
         start_data
         start_temporal
+        # The API migrates the control database on start; workers follow once it is
+        # healthy, the order the upgrade guide requires.
+        start_api "${rebuild_images}"
         if ((start_worker_flag)); then
             start_worker "${rebuild_images}"
         fi
-        start_api "${rebuild_images}"
         ;;
     down)
         stop_stack "$@"
@@ -545,6 +556,9 @@ case "${command}" in
     mcp-access)
         [[ "$#" -eq 0 ]] || fail "mcp-access accepts no options."
         grant_mcp_store_access
+        # A start that refreshes the accounts in passing does not imply the MCP server is used.
+        [[ -n "${HARBORRAG_MCP_ACCESS_FROM_START:-}" ]] ||
+            echo "Start or restart the MCP server to use them: scripts/deployment/mcp.sh --http"
         ;;
     sharepoint-login)
         login_args=()

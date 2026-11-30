@@ -57,9 +57,10 @@ HarborRAG MCP preflight failed: HarborUnavailableError: settings store is unreac
 
 `InvalidPasswordError` (a wrong or missing password) and
 `InvalidAuthorizationSpecificationError` (a role that may not log in yet) both
-mean the same step: run `scripts/deployment/dev.sh mcp-access` (or
-`scripts/deployment/dev.sh up`, which ends with it), then start the server
-again. Compose stops earlier, with
+mean the same step: run `scripts/deployment/dev.sh mcp-access`, then start the
+server again. `scripts/deployment/dev.sh up` and `dev.sh api` run it on every
+start, so this usually means the stack was started another way, or the step
+printed a warning at the end of the start. Compose stops earlier, with
 `run scripts/deployment/dev.sh mcp-access to set POSTGRES_MCP_PASSWORD`, when
 `env/.env.database` has no such value.
 
@@ -398,8 +399,12 @@ It prints:
 ```text
 Granting the MCP server read-only access to PostgreSQL and MinIO...
 The MCP server reads as harborrag_mcp in PostgreSQL and harborrag-mcp in MinIO.
-Start or restart it to use them: scripts/deployment/mcp.sh --http
+Start or restart the MCP server to use them: scripts/deployment/mcp.sh --http
 ```
+
+When `up` or `api` runs the step, it prints only the first two lines. If the step
+fails there, for example because MinIO is down, the start still succeeds and ends
+with a warning that tells you to run `scripts/deployment/dev.sh mcp-access` yourself.
 
 A password that is still blank, as in an `env/.env.database` older than these
 accounts, is generated first, with a line such as
