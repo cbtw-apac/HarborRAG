@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
@@ -146,7 +146,7 @@ class ConnectionService:
             limit=limit,
             cursor=cursor,
         )
-        views = await read_connection_views(await self._runs(), connections, batch=True)
+        views = await self._views(connections, batch=True)
         return views, next_cursor
 
     async def searchable(self, *, tenant_id: str, project_id: str) -> list[dict[str, Any]]:
@@ -605,8 +605,26 @@ class ConnectionService:
 
     async def _view(self, connection: Connection) -> dict[str, Any]:
         """Return the API view with the latest run and document count."""
-        views = await read_connection_views(await self._runs(), [connection], batch=False)
+        views = await self._views([connection], batch=False)
         return views[0]
+
+    async def _views(
+        self, connections: Sequence[Connection], *, batch: bool
+    ) -> list[dict[str, Any]]:
+        """Return views with connector defaults merged into the stored tuning overrides."""
+        views = await read_connection_views(await self._runs(), connections, batch=batch)
+        for connection, view in zip(connections, views, strict=True):
+            spec = source_types.get(connection.source_type)
+            defaults = source_types.connector_defaults(connection.source_type)
+            view["advanced"] = {
+                **{
+                    name: defaults[name]
+                    for name in spec.tuning_model.model_fields
+                    if name in defaults
+                },
+                **connection.tuning,
+            }
+        return views
 
     async def _retire_replaced(self, connection: Connection, refs: list[str]) -> None:
         """Delete replaced stored secrets now, or once the running ingestion finishes."""
