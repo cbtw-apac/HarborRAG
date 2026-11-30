@@ -377,7 +377,7 @@ Runs in the tenant, newest first. Filter with `project_id`, `connection_ref`
 ### `GET /v1/admin/ingestions/{ingestion_id}`
 
 One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `status`,
-`counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (empty),
+`counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (see below),
 `error_category`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
 `trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
 
@@ -389,6 +389,22 @@ three kinds:
   [`GET /v1/admin/ingestions/{ingestion_id}/documents`](#get-v1adminingestionsingestion_iddocuments));
 - items skipped at discovery, such as files outside a local connection's
   `allowed_extensions`, which also count in `counters.discovered`.
+
+`stages` has one `{"stage", "done", "failed", "total"}` entry for each pipeline stage,
+in order: `capture`, `interpret`, `commit`, `derive`, `publish`. These are the same
+stage names that the documents page and the failure inbox use.
+
+- `total` is `counters.discovered` minus `counters.skipped`: the documents that go
+  through the pipeline.
+- `failed` counts the documents that failed in that stage.
+- `done` counts the documents that got past the stage: every published document, plus
+  each failed document that failed in a later step. Chunking belongs to `interpret` but
+  runs after both `commit` steps, so a document that fails while chunking still counts
+  as done in `commit`.
+
+The counts come from documents that have finished. A document still in the pipeline
+does not count anywhere yet, so while a run is going the counts trail what is actually
+happening. They are exact once the run ends.
 
 ### `POST /v1/admin/ingestions/{ingestion_id}/pause`, `/resume`, `/cancel`
 

@@ -50,6 +50,7 @@ class _Runs:
 
     def __init__(self) -> None:
         self.tasks: list[IngestionTask] = []
+        self.failure_stages: dict[str, dict[str, int]] = {}
 
     def add(
         self, task_id: str, *, tenant: str, source_key: str, status: IngestionTaskState, age: int
@@ -68,10 +69,18 @@ class _Runs:
         return next((task for task in self.tasks if task.task_id == task_id), None)
 
     async def progress(self, task_id: str) -> dict[str, int]:
-        return {"published": 1}
+        failed = sum(self.failure_stages.get(task_id, {}).values())
+        return {"published": 1} | ({"failed": failed} if failed else {})
 
     async def progress_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
-        return {task_id: {"published": 1} for task_id in task_ids}
+        return {task_id: await self.progress(task_id) for task_id in task_ids}
+
+    async def failure_stages_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        return {
+            task_id: self.failure_stages[task_id]
+            for task_id in task_ids
+            if task_id in self.failure_stages
+        }
 
     async def list_tasks(  # noqa: PLR0913 - mirrors the registry
         self,
@@ -164,6 +173,25 @@ def test_list_returns_the_ingestion_shape_newest_first_for_the_tenant(client: Te
     assert set(response.json()["items"][0]) == _KEYS
     assert response.json()["items"][0]["connection_id"] == "demo-wiki"
     assert response.json()["next_cursor"] is None
+
+
+def test_stages_carry_each_run_s_failure_steps(client: TestClient, runs: _Runs) -> None:
+    runs.failure_stages["ing_bad"] = {"EncodeChunks": 2}
+    expected = [
+        {"stage": "capture", "done": 3, "failed": 0, "total": 3},
+        {"stage": "interpret", "done": 3, "failed": 0, "total": 3},
+        {"stage": "commit", "done": 3, "failed": 0, "total": 3},
+        {"stage": "derive", "done": 1, "failed": 2, "total": 3},
+        {"stage": "publish", "done": 1, "failed": 0, "total": 3},
+    ]
+
+    listed = {item["ingestion_id"]: item for item in client.get(_LIST).json()["items"]}
+    one = client.get(f"{_LIST}/ing_bad").json()
+
+    # One published document plus the two failures at EncodeChunks.
+    assert listed["ing_bad"]["stages"] == expected
+    assert one["stages"] == expected
+    assert [entry["failed"] for entry in listed["ing_old"]["stages"]] == [0, 0, 0, 0, 0]
 
 
 def test_status_filter_keeps_one_status(client: TestClient) -> None:

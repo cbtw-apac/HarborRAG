@@ -77,6 +77,9 @@ class IngestionRuns(Protocol):
     async def progress_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
         """Return the document counts by result status for each of ``task_ids``."""
 
+    async def failure_stages_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        """Return failed-document counts by internal failure step for each of ``task_ids``."""
+
     async def document_results_page(  # noqa: PLR0913 - the registry's page filters
         self,
         task_id: str,
@@ -247,12 +250,15 @@ class IngestionOperations:
             created_after=created_after,
             limit=limit,
         )
-        counts = await runs.progress_for_tasks([task.task_id for task in page.items])
+        task_ids = [task.task_id for task in page.items]
+        counts = await runs.progress_for_tasks(task_ids)
+        failures = await runs.failure_stages_for_tasks(task_ids)
         items = [
             ingestion_view(
                 task,
                 connection=index.get(str(task.request.get("connection_id"))),
                 progress=counts.get(task.task_id),
+                failure_stages=failures.get(task.task_id),
                 links=self._links,
             )
             for task in page.items
@@ -284,6 +290,7 @@ class IngestionOperations:
             task,
             connection=connection,
             progress=await runs.progress(ingestion_id),
+            failure_stages=(await runs.failure_stages_for_tasks([ingestion_id])).get(ingestion_id),
             links=self._links,
         )
 
