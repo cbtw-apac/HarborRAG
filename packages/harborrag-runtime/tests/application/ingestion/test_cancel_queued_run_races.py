@@ -20,7 +20,6 @@ from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 from temporalio.testing import ActivityEnvironment
 
 from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
-from harborrag_core.contracts.errors import HarborConnectionError
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
 from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission
 from harborrag_runtime.application.ingestion.service import IngestionApplicationService
@@ -97,8 +96,8 @@ async def _queue_unstarted(
     temporal.start_ingestion = AsyncMock(  # type: ignore[method-assign]
         side_effect=WorkflowSubmissionError("temporal unreachable")
     )
-    with pytest.raises(HarborConnectionError):
-        await service.submit(public_ingestion_command(), idempotency_key=None)
+    accepted = await service.submit(public_ingestion_command(), idempotency_key=None)
+    assert accepted["status"] == "PENDING"
     del temporal.start_ingestion
     (task,) = await control.tasks.pending_submissions()
     temporal.statuses[task.task_id] = WorkflowNotFoundError("task not found")

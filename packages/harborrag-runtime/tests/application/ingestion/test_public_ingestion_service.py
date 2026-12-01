@@ -89,8 +89,8 @@ async def test_pending_registration_retries_ambiguous_temporal_submission(
 
     temporal.start_ingestion = flaky_start  # type: ignore[method-assign]
 
-    with pytest.raises(HarborConnectionError):
-        await service.submit(_command(), idempotency_key="retryable-submit")
+    first = await service.submit(_command(), idempotency_key="retryable-submit")
+    assert first["status"] == "PENDING"
 
     pending = await control.tasks.get("00000000-0000-4000-8000-000000000001")
     assert pending is not None
@@ -127,8 +127,8 @@ async def test_recovery_submits_pending_task_without_client_idempotency_key(
 
     temporal.start_ingestion = flaky_start  # type: ignore[method-assign]
 
-    with pytest.raises(HarborConnectionError):
-        await service.submit(_command(), idempotency_key=None)
+    first = await service.submit(_command(), idempotency_key=None)
+    assert first["status"] == "PENDING"
 
     recovered = await service.recover_pending_submissions()
     pending = await control.tasks.get("00000000-0000-4000-8000-000000000001")
@@ -137,6 +137,111 @@ async def test_recovery_submits_pending_task_without_client_idempotency_key(
     assert pending is not None
     assert pending.summary["submission_state"] == "submitted"
     assert [source.task_id for source in temporal.started] == [pending.task_id]
+
+
+@pytest.mark.asyncio
+async def test_submit_is_accepted_when_the_workflow_service_is_unreachable(
+    service_resources: tuple[
+        IngestionApplicationService,
+        IngestionControlPlaneDatabase,
+        FakeTemporalClient,
+    ],
+) -> None:
+    """A workflow start that fails must not turn a durably-queued run into an error response."""
+    service, control, temporal = service_resources
+
+    async def failing_start(source: SourceIngestionInput) -> RuntimeWorkflowRef:
+        raise WorkflowSubmissionError("temporal unreachable")
+
+    temporal.start_ingestion = failing_start  # type: ignore[method-assign]
+
+    accepted = await service.submit(_command(), idempotency_key=None)
+
+    assert accepted["status"] == "PENDING"
+    assert accepted["task_id"]
+    pending = await control.tasks.get(str(accepted["task_id"]))
+    assert pending is not None
+    assert pending.status is IngestionTaskState.PENDING
+    assert pending.summary.get("submission_state") is None
+    assert temporal.started == []
+
+
+@pytest.mark.asyncio
+async def test_submit_is_accepted_when_the_workflow_client_cannot_even_connect(
+    service_resources: tuple[
+        IngestionApplicationService,
+        IngestionControlPlaneDatabase,
+        FakeTemporalClient,
+    ],
+) -> None:
+    """A cold client that fails to connect to Temporal is the same queued-not-failed case."""
+    service, control, temporal = service_resources
+
+    async def failing_start(source: SourceIngestionInput) -> RuntimeWorkflowRef:
+        raise RuntimeConnectionError("Could not connect to Temporal gRPC frontend")
+
+    temporal.start_ingestion = failing_start  # type: ignore[method-assign]
+
+    accepted = await service.submit(_command(), idempotency_key=None)
+
+    assert accepted["status"] == "PENDING"
+    pending = await control.tasks.get(str(accepted["task_id"]))
+    assert pending is not None
+    assert pending.status is IngestionTaskState.PENDING
+    assert pending.summary.get("submission_state") is None
+
+
+@pytest.mark.asyncio
+async def test_recovery_fails_a_submission_stale_past_the_timeout_instead_of_retrying_it(
+    service_resources: tuple[
+        IngestionApplicationService,
+        IngestionControlPlaneDatabase,
+        FakeTemporalClient,
+    ],
+) -> None:
+    service, control, temporal = service_resources
+
+    async def failing_start(source: SourceIngestionInput) -> RuntimeWorkflowRef:
+        raise WorkflowSubmissionError("temporal unreachable")
+
+    temporal.start_ingestion = failing_start  # type: ignore[method-assign]
+    accepted = await service.submit(_command(), idempotency_key=None)
+    task_id = str(accepted["task_id"])
+    service._settings.ingestion_submission_timeout_seconds = 0.0  # type: ignore[attr-defined]
+
+    recovered = await service.recover_pending_submissions()
+
+    assert recovered == 0
+    assert temporal.started == []
+    failed = await control.tasks.get(task_id)
+    assert failed is not None
+    assert failed.status is IngestionTaskState.FAILED
+    assert failed.summary["error_code"] == "dependency_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_recovery_still_retries_a_submission_within_the_timeout_window(
+    service_resources: tuple[
+        IngestionApplicationService,
+        IngestionControlPlaneDatabase,
+        FakeTemporalClient,
+    ],
+) -> None:
+    service, control, temporal = service_resources
+
+    async def failing_start(source: SourceIngestionInput) -> RuntimeWorkflowRef:
+        raise WorkflowSubmissionError("temporal unreachable")
+
+    temporal.start_ingestion = failing_start  # type: ignore[method-assign]
+    accepted = await service.submit(_command(), idempotency_key=None)
+    task_id = str(accepted["task_id"])
+
+    recovered = await service.recover_pending_submissions()
+
+    assert recovered == 0
+    still_pending = await control.tasks.get(task_id)
+    assert still_pending is not None
+    assert still_pending.status is IngestionTaskState.PENDING
 
 
 async def _unsubmitted_task(
@@ -150,8 +255,8 @@ async def _unsubmitted_task(
         raise WorkflowSubmissionError("temporarily unavailable")
 
     temporal.start_ingestion = failing_start  # type: ignore[method-assign]
-    with pytest.raises(HarborConnectionError):
-        await service.submit(_command(), idempotency_key=None)
+    accepted = await service.submit(_command(), idempotency_key=None)
+    assert accepted["status"] == "PENDING"
     temporal.start_ingestion = original_start  # type: ignore[method-assign]
     return "00000000-0000-4000-8000-000000000001"
 
@@ -224,6 +329,34 @@ async def test_recovery_releases_the_claim_when_it_cannot_connect(
     submitted = await control.tasks.get(task_id)
     assert submitted is not None
     assert submitted.summary["submission_state"] == "submitted"
+
+
+@pytest.mark.asyncio
+async def test_cancelling_an_unsubmitted_run_succeeds_even_when_the_workflow_client_is_unreachable(
+    service_resources: tuple[
+        IngestionApplicationService,
+        IngestionControlPlaneDatabase,
+        FakeTemporalClient,
+    ],
+) -> None:
+    """A queued run with no workflow yet has nothing to ask Temporal about, so cancel must not
+    depend on Temporal being reachable at all -- not even to connect.
+    """
+    service, control, temporal = service_resources
+    task_id = await _unsubmitted_task(service, temporal)
+
+    async def unreachable() -> FakeTemporalClient:
+        raise RuntimeConnectionError("Temporal is unreachable")
+
+    service._client_provider = unreachable  # type: ignore[method-assign]
+
+    result = await service.cancel(task_id, actor="ops@laptop")
+
+    assert result["status"] == "CANCELLED"
+    cancelled = await control.tasks.get(task_id)
+    assert cancelled is not None
+    assert cancelled.status is IngestionTaskState.CANCELLED
+    assert cancelled.summary["error_code"] == "workflow_not_found"
 
 
 @pytest.mark.asyncio

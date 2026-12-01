@@ -69,6 +69,14 @@ class PublicTaskStore(Protocol):
     async def pending_submissions(self, *, limit: int = 100) -> tuple[IngestionTask, ...]:
         """Return up to ``limit`` tasks whose workflow start was never confirmed."""
 
+    async def fail_if_unsubmitted(
+        self,
+        task_id: str,
+        *,
+        summary: Mapping[str, object],
+    ) -> IngestionTaskState | None:
+        """Fail a PENDING task whose start was never submitted; return its state, atomically."""
+
     async def claim_submission(self, task_id: str) -> str | None:
         """Claim a pending task for a start attempt; ``None`` when owned or already started."""
 
