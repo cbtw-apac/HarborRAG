@@ -239,7 +239,7 @@ admission fast path, not an error: it skips parsing, chunking and encoding. Use
 
 [Quick Start step 6](../getting-started/quick-start.md#6-ask-a-question) explains the corpus
 mode: the `env/.env.api` template sets `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-`HARBORRAG_CORPUS_SHARED_TENANT_ID=DEFAULT`, and the CLI reads those two lines from that
+`HARBORRAG_CORPUS_SHARED_TENANT_ID=*` (every tenant), and the CLI reads those two lines from that
 file. An `env/.env.api` copied from an older template needs them added, or chat from a
 checkout finds no passages; `uv run harborrag doctor` shows the mode in its `corpus mode` row.
 

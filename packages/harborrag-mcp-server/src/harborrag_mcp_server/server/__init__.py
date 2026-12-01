@@ -11,7 +11,7 @@ from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.contracts.tools import ToolInvocationContext, ToolSpec
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.schemas.ids import TenantId
-from harborrag_core.security import AccessContext
+from harborrag_core.security import AccessContext, corpus_mode_for_tenant
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.server.base import BaseMcpServer, tool_reported_error
 from harborrag_mcp_server.server.http_auth import authorize_claimed_tenant
@@ -404,7 +404,7 @@ def _request_context(
         access=AccessContext(
             principal_id=principal,
             tenant_id=TenantId(bound_tenant),
-            corpus_mode=corpus_mode if bound_tenant == shared_tenant_id else "source_acl",
+            corpus_mode=corpus_mode_for_tenant(corpus_mode, shared_tenant_id, bound_tenant),
         )
     )
 

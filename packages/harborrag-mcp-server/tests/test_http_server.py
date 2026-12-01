@@ -387,6 +387,20 @@ async def test_tenant_choices_fall_back_to_the_configured_tenants(
     assert await registry.tenant_choices() == ["DEFAULT"]
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_tenant_choices_never_offer_the_shared_wildcard(tmp_path) -> None:
+    registry = McpServer(
+        audit=McpAuditLog(path=tmp_path / "audit.jsonl"),
+        known_tenants=("DEFAULT",),
+        corpus_mode="tenant_shared",
+        shared_tenant_id="*",
+        tenant_directory=_TenantDirectory(["DEFAULT", "finance"]),
+    )
+
+    assert await registry.tenant_choices() == ["DEFAULT", "finance"]
+
+
 @pytest.mark.asyncio
 async def test_tool_playground_api_applies_effective_tenant_configuration(tmp_path) -> None:
     audit = McpAuditLog(path=tmp_path / "audit.jsonl")

@@ -227,14 +227,19 @@ the MCP tools use one of two corpus access modes:
   permission snapshots allow it for both the document's source and the document. Missing
   or expired snapshots deny access. Connectors do not synchronize these snapshots, and no
   command, route or tool imports them, so a tenant on `source_acl` reads nothing.
-- `tenant_shared`: every principal in one configured tenant reads all of that tenant's
+- `tenant_shared`: every principal in a shared tenant reads all of that tenant's
   published documents. Set `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and name the
   tenant in `HARBORRAG_CORPUS_SHARED_TENANT_ID`; every other tenant stays on
-  `source_acl`, even in the same process.
+  `source_acl`, even in the same process. Set `HARBORRAG_CORPUS_SHARED_TENANT_ID=*`
+  instead to share every tenant: a request then reads the whole corpus of the tenant it
+  names. `*` widens what a caller reads inside a tenant, not which tenants it may name;
+  that is still decided by its credential, so a reader key bound to one tenant reads
+  only that tenant.
 
-The shipped `env-example/.env.api.example`, `env-example/.env.temporal.example` and
-`env-example/.env.mcp.example` set `tenant_shared` for `DEFAULT`; without those two lines
-a tenant is on `source_acl`.
+The shipped `env-example/.env.api.example` and `env-example/.env.mcp.example` set
+`tenant_shared` for every tenant (`*`), and `env-example/.env.temporal.example` sets it
+for the worker's own tenant, `DEFAULT`. Without those two lines every tenant is on
+`source_acl`.
 
 | Reader | Reads the two variables from |
 | --- | --- |

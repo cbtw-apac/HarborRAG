@@ -16,7 +16,7 @@ from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.contracts.tools import BaseTool, ToolInvocationContext, ToolSpec
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.schemas.ids import TenantId
-from harborrag_core.security import AccessContext
+from harborrag_core.security import ALL_TENANTS, AccessContext, corpus_mode_for_tenant
 from harborrag_engine.tools.budgets import ToolBudget
 from harborrag_engine.tools.catalog import build_reader_tool_catalog
 from harborrag_engine.tools.dispatcher import ToolInvoker
@@ -67,7 +67,8 @@ class McpServer(BaseMcpServer):
         invoker: Runs the tools. It must share the catalog in ``tools``.
         corpus_mode: Access mode for calls to ``shared_tenant_id``. Other tenants
             use source ACLs.
-        shared_tenant_id: The tenant whose published corpus is shared.
+        shared_tenant_id: The tenant whose published corpus is shared, or ``*``
+            to share the corpus of every tenant a call names.
         config_provider: Source of the tenant-level ``retrieval.top_k`` override.
         known_tenants: Tenants this deployment was started with.
         tenant_directory: Finds the tenants that hold content. It crosses tenants,
@@ -125,7 +126,11 @@ class McpServer(BaseMcpServer):
             sorted.
         """
         overridden = self.configuration.snapshot().tenants if self.configuration else {}
-        shared = (self.shared_tenant_id,) if self.shared_tenant_id else ()
+        shared = (
+            (self.shared_tenant_id,)
+            if self.shared_tenant_id and self.shared_tenant_id != ALL_TENANTS
+            else ()
+        )
         with_content = await self._tenants_with_content()
         return sorted({*self.known_tenants, *shared, *overridden, *with_content})
 
@@ -306,8 +311,8 @@ class McpServer(BaseMcpServer):
                 access=AccessContext(
                     principal_id=principal_id,
                     tenant_id=TenantId(tenant_id or "local"),
-                    corpus_mode=(
-                        self.corpus_mode if tenant_id == self.shared_tenant_id else "source_acl"
+                    corpus_mode=corpus_mode_for_tenant(
+                        self.corpus_mode, self.shared_tenant_id, tenant_id
                     ),
                 ),
             )

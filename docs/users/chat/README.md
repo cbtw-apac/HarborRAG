@@ -278,20 +278,21 @@ Renaming and deleting a session come back in v2.1.
 
 The CLI reads the corpus mode from the API's env file, so it answers from the
 same documents as HTTP chat. The shipped `env-example/.env.api.example` sets
-`tenant_shared` for the `DEFAULT` tenant, and from a repository checkout the CLI
+`tenant_shared` for every tenant (`*`), and from a repository checkout the CLI
 reads exactly these two lines of `env/.env.api` (the file named by `API_ENV_FILE`
 when you set it), plus its `HARBORRAG_TENANT_ID` line as the default tenant, and nothing
 else in that file:
 
 ```bash
 HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared
-HARBORRAG_CORPUS_SHARED_TENANT_ID=DEFAULT
+HARBORRAG_CORPUS_SHARED_TENANT_ID=*
 ```
 
-A variable exported in your shell outranks the file. Only the shared tenant reads
-the whole corpus; any other tenant, for example one picked with `--tenant`, stays
-on `source_acl`, where a caller with no source permissions gets no sources. To
-return the `DEFAULT` tenant to `source_acl`, remove both lines from
+A variable exported in your shell outranks the file. `*` shares every tenant, so a
+tenant picked with `--tenant` also reads its whole corpus. Name one tenant instead
+of `*` to share only that tenant; any other then stays on `source_acl`, where a
+caller with no source permissions gets no sources. To return every tenant to
+`source_acl`, remove both lines from
 `env/.env.api` and restart the API. An `env/.env.api` created from an older
 template has neither line: add them, then restart the API. `harborrag doctor` shows
 the `corpus mode` the CLI will use for the tenant it acts in.
