@@ -104,12 +104,8 @@ class SourceActivitiesMixin:
         )
 
     @activity.defn(name="harborrag.pause_workflow_execution")
-    async def pause_workflow_execution(self, request: WorkflowExecutionControlInput) -> None:
-        """Pause the workflow execution.
-
-        A batch that already closed (or is already paused) has nothing to pause; retrying would only
-        hold up the source workflow's relay.
-        """
+    async def pause_workflow_execution(self, request: WorkflowExecutionControlInput) -> bool:
+        """Return whether Temporal accepted the native pause for this execution."""
         if self._temporal_client is None:
             raise RuntimeError("Temporal client is required for workflow pause control")
         info = activity.info()
@@ -118,7 +114,7 @@ class SourceActivitiesMixin:
                 if request.run_id and not await self._should_pause_source(
                     self._temporal_client, request
                 ):
-                    return
+                    return False
                 await self._temporal_client.workflow_service.pause_workflow_execution(
                     PauseWorkflowExecutionRequest(
                         namespace=self._temporal_client.namespace,
@@ -136,8 +132,9 @@ class SourceActivitiesMixin:
                 RPCStatusCode.NOT_FOUND,
                 RPCStatusCode.UNIMPLEMENTED,
             }:
-                return
+                return False
             raise
+        return True
 
     async def _should_pause_source(
         self, client: Client, request: WorkflowExecutionControlInput
