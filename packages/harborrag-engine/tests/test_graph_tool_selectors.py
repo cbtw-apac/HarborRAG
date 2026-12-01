@@ -174,3 +174,47 @@ async def test_resolve_graph_nodes_accepts_source_item_ids_as_provider_ids(
     )
 
     assert knowledge.requests[0].query.value == expected  # type: ignore[attr-defined]
+
+
+class _OutcomeGraph:
+    def __init__(self, outcome: str) -> None:
+        self.outcome = outcome
+
+    async def find_paths(self, request: object) -> GraphPathResponse:
+        return GraphPathResponse(
+            paths=(),
+            diagnostics=dict(_DIAGNOSTICS),
+            outcome=self.outcome,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "expected_outcome",
+    ["start_node_not_found", "end_node_not_found", "both_nodes_not_found"],
+)
+async def test_path_search_reports_missing_endpoints_distinctly(expected_outcome: str) -> None:
+    tool = GraphPathSearchTool(graph_reader=_OutcomeGraph(expected_outcome))
+
+    result = await tool.call(
+        {"tenant_id": "demo", "start_node": "a", "end_node": "b"},
+        principal_id="reader-1",
+    )
+
+    assert result["ok"] is True
+    assert result["outcome"] == expected_outcome
+    assert "unresolved_endpoints" not in result
+    assert result["paths"] == []
+
+
+@pytest.mark.asyncio
+async def test_path_search_keeps_no_path_outcome_when_endpoints_exist() -> None:
+    tool = GraphPathSearchTool(graph_reader=_RecordingGraph())
+
+    result = await tool.call(
+        {"tenant_id": "demo", "start_node": "a", "end_node": "b"},
+        principal_id="reader-1",
+    )
+
+    assert result["outcome"] == "no_path_within_bounds"
+    assert "unresolved_endpoints" not in result

@@ -743,10 +743,14 @@ class GraphPathResponse:
     Attributes:
         paths: Matching paths.
         diagnostics: Counts and limits of the search, for operators.
+        outcome: ``matched``, ``no_path_within_bounds``, ``start_node_not_found``,
+            ``end_node_not_found`` or ``both_nodes_not_found``. ``None`` lets the
+            caller derive ``matched`` or ``no_path_within_bounds`` from ``paths``.
     """
 
     paths: tuple[GraphPath, ...]
     diagnostics: dict[str, object]
+    outcome: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
