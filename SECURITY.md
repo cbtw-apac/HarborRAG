@@ -5,7 +5,7 @@ and which security controls a deployment must supply itself.
 
 ## Supported releases
 
-HarborRAG 2.x is the current release line. The project is in alpha: maintainers review
+HarborRAG 2.x is the current release line. Maintainers review
 security reports on a best-effort basis, and the repository does not yet promise a response
 or remediation service-level agreement. Users are responsible for assessing each release and
 hardening their own deployment.

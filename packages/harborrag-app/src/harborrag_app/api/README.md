@@ -3,6 +3,12 @@
 Run HarborRAG's HTTP API, find its routes, and look up its errors, authentication, limits
 and settings. These are contributor notes for the `harborrag_app.api` package.
 
+- [Start the local API and check that it responds](#install-and-run).
+- [Find where a route is wired](#composition) and [export the OpenAPI contract](#openapi).
+- For application examples, see [Chat](../../../../../docs/users/chat/README.md),
+  [Connections](../../../../../docs/users/connections.md), and
+  [Runtime settings](../../../../../docs/users/configuration/runtime-settings.md).
+
 The package is HarborRAG's FastAPI boundary. It validates HTTP input, authenticates
 callers, delegates each operation to transport-neutral code it shares with the CLI, and
 maps results onto stable HTTP responses. Connector execution, parsing, chunking, indexing

@@ -471,13 +471,23 @@ def test_mcp_images_record_the_commit_they_were_built_from() -> None:
         assert 'org.opencontainers.image.revision="${HARBORRAG_GIT_REVISION}"' in dockerfile
 
 
-def test_shipped_templates_share_the_corpus_mode_of_the_default_tenant() -> None:
+def _active_env(name: str, prefix: str) -> dict[str, str]:
+    lines = (ROOT / "env-example" / name).read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines if line.startswith(prefix))
+
+
+def test_reader_templates_share_the_corpus_of_every_tenant() -> None:
     expected = {
         "HARBORRAG_CORPUS_ACCESS_MODE": "tenant_shared",
-        "HARBORRAG_CORPUS_SHARED_TENANT_ID": "DEFAULT",
+        "HARBORRAG_CORPUS_SHARED_TENANT_ID": "*",
     }
 
-    for name in (".env.api.example", ".env.temporal.example", ".env.mcp.example"):
-        lines = (ROOT / "env-example" / name).read_text(encoding="utf-8").splitlines()
-        active = dict(line.split("=", 1) for line in lines if line.startswith("HARBORRAG_CORPUS_"))
-        assert active == expected, name
+    for name in (".env.api.example", ".env.mcp.example"):
+        assert _active_env(name, "HARBORRAG_CORPUS_") == expected, name
+
+
+def test_worker_template_shares_the_corpus_of_the_tenant_it_ingests_into() -> None:
+    worker = _active_env(".env.temporal.example", "HARBORRAG_")
+
+    assert worker["HARBORRAG_CORPUS_ACCESS_MODE"] == "tenant_shared"
+    assert worker["HARBORRAG_CORPUS_SHARED_TENANT_ID"] == worker["HARBORRAG_TENANT_ID"] == "DEFAULT"

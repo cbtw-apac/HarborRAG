@@ -111,9 +111,8 @@ The PyPI packages are for using HarborRAG as a Python library, through the
 [Python SDK](../users/python-sdk/README.md). The operator CLI, `harborrag`, runs from a
 repository checkout, as in the [Quick Start](quick-start.md).
 
-PyPI has HarborRAG 2.0.0a2, released on 2026-10-26. It predates what these docs describe, so
-commands and settings on these pages may be missing from it or behave differently; see the
-[changelog](../../CHANGELOG.md). Install from PyPI only when you need that published release.
+These instructions describe 2.0.0. If your installed version is 2.0.0a2, review the
+[upgrade checklist](../users/upgrading/2.0.0.md) before changing versions.
 
 For the SDK with the clients of the local stack, install the `local` extra:
 

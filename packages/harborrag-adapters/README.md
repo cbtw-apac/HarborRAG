@@ -17,10 +17,6 @@ which works from a clone of the repository.
 pip install harborrag-adapters
 ```
 
-Releases up to 2.0.0a2 predate this README, so some of what it describes may be missing
-from them; see
-[Install from PyPI](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/installation.md#install-from-pypi).
-
 The base install brings `harborrag-core`, `requests`, SQLAlchemy and `aiosqlite`. That is
 enough for the connectors, the plain-text, Markdown and JSON parsers, and the SQLite,
 filesystem and in-memory repositories. Everything else is an extra:

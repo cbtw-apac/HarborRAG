@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal, LiteralString
@@ -21,7 +22,7 @@ from harborrag_core.domain.identity import DEFAULT_TENANT_ID
 from harborrag_core.ingestion.limits import MAX_BATCH_SIZE, MAX_DOCUMENT_CONCURRENCY
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.observability.log_events import log_event
-from harborrag_core.security import RemoteTransportPolicy
+from harborrag_core.security import ALL_TENANTS, RemoteTransportPolicy, corpus_mode_for_tenant
 from harborrag_core.storage import (
     DEFAULT_STORAGE_NAMESPACE_PREFIX,
     STORAGE_NAMESPACE_PREFIX_PATTERN,
@@ -30,6 +31,8 @@ from harborrag_core.summary_cards import SUMMARY_DESCRIPTION_MAX_WORDS
 from harborrag_core.topology.retrieval_policy import TopologyRetrievalPolicy
 
 from .memory_settings import MemorySettingsMixin
+
+_SHARED_TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 logger = logging.getLogger("harborrag.runtime.config")
 
@@ -99,6 +102,7 @@ class RuntimeSettings(MemorySettingsMixin, BaseSettings):
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
     )
     corpus_access_mode: Literal["source_acl", "tenant_shared"] = "source_acl"
+    # One tenant ID, or ``*`` to share the corpus of every tenant a caller names.
     corpus_shared_tenant_id: str | None = None
     summary_processing_allowed: bool = False
     summary_processing_revision: str = Field(default="v1", min_length=1, max_length=128)
@@ -379,6 +383,19 @@ class RuntimeSettings(MemorySettingsMixin, BaseSettings):
             )
         return self
 
+    @field_validator("corpus_shared_tenant_id")
+    @classmethod
+    def validate_corpus_shared_tenant_id(cls, value: str | None) -> str | None:
+        """Accept one tenant ID or ``*``; an empty value means no shared tenant."""
+        if not value:
+            return None
+        if value != ALL_TENANTS and _SHARED_TENANT.fullmatch(value) is None:
+            raise ValueError(
+                "HARBORRAG_CORPUS_SHARED_TENANT_ID must be one tenant ID or "
+                f"'{ALL_TENANTS}' for every tenant"
+            )
+        return value
+
     @model_validator(mode="after")
     def validate_secret_urls(self) -> RuntimeSettings:
         """Refuse corpus, control-database and remote-transport settings that do not fit.
@@ -396,7 +413,12 @@ class RuntimeSettings(MemorySettingsMixin, BaseSettings):
             raise ValueError(
                 "shared summary processing requires HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared"
             )
-        if self.summary_processing_allowed and self.corpus_shared_tenant_id != self.tenant_id:
+        if self.summary_processing_allowed and (
+            corpus_mode_for_tenant(
+                self.corpus_access_mode, self.corpus_shared_tenant_id, self.tenant_id
+            )
+            != "tenant_shared"
+        ):
             raise ValueError("shared summary processing tenant must match the configured corpus")
         control_db_url = self.control_db_url.get_secret_value().lower()
         is_sqlite_control_db = control_db_url.startswith("sqlite")
