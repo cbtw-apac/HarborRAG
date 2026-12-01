@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### harborrag-runtime
 
 - Pausing an ingestion with `workflow.native_pause` on now also natively pauses its running batch, so the Temporal UI shows `harborrag.source_batch` as `Paused` along with `harborrag.source_ingestion` instead of `Running`
+- Unpausing a source ingestion in the Temporal UI now resumes its active batch and lets the source workflow complete.
 
 ## [2.0.0] - 2026-11-30
 

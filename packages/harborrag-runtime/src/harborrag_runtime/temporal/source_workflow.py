@@ -62,6 +62,7 @@ _NATIVE_GRACEFUL_CANCEL_PATCH = "harborrag-source-native-graceful-cancel"
 _SCHEDULED_CHILD_CANCEL_PATCH = "harborrag-scheduled-child-cancel"
 _NATIVE_PAUSE_QUEUE_TIMEOUT_PATCH = "harborrag-native-pause-queue-timeout"
 _NATIVE_BATCH_PAUSE_PATCH = "harborrag-native-batch-pause"
+_NATIVE_UNPAUSE_RESUMES_SOURCE_PATCH = "harborrag-native-unpause-resumes-source"
 
 
 @workflow.defn(name="harborrag.scheduled_source_ingestion")
@@ -258,6 +259,7 @@ class SourceIngestionWorkflow:
         self._task_id = "pending"
         self._status = "PENDING"
         self._paused = False
+        self._pause_generation = 0
         self._pause_persisted = False
         self._pause_relay_applied = False
         self._native_pause_pending = False
@@ -568,7 +570,7 @@ class SourceIngestionWorkflow:
                 await self._control_batch(handle, request, "harborrag.pause_workflow_execution")
             await self._apply_native_batch_pause(handle, request)
             await self._apply_native_pause(request)
-            if not self._relay_stopping:
+            if self._paused and not self._relay_stopping:
                 self._pause_relay_applied = True
         else:
             await self._control_batch(handle, request, "harborrag.unpause_workflow_execution")
@@ -652,7 +654,8 @@ class SourceIngestionWorkflow:
         try:
             if self._native_pause_pending and self._paused:
                 info = workflow.info()
-                await workflow.execute_activity(
+                pause_generation = self._pause_generation
+                applied = await workflow.execute_activity(
                     "harborrag.pause_workflow_execution",
                     WorkflowExecutionControlInput(workflow_id=info.workflow_id, run_id=info.run_id),
                     task_queue=request.workflow_options.task_queues.discovery,
@@ -664,6 +667,16 @@ class SourceIngestionWorkflow:
                     ),
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
+                # A natively paused root cannot process this activity's result until
+                # Temporal unpauses it. Older workers returned None even for a skipped
+                # pause. Only a confirmed pause can release the matching ingestion pause.
+                if (
+                    applied is True
+                    and self._paused
+                    and self._pause_generation == pause_generation
+                    and workflow.patched(_NATIVE_UNPAUSE_RESUMES_SOURCE_PATCH)
+                ):
+                    self.resume()
         except ActivityError as error:
             if is_cancelled_exception(error):
                 raise
@@ -848,6 +861,7 @@ class SourceIngestionWorkflow:
         """Pause dispatch of further documents."""
         if not self._cancel_requested and not self._paused:
             self._paused = True
+            self._pause_generation += 1
             self._pause_persisted = False
             self._pause_relay_applied = False
             self._status = "PAUSED"

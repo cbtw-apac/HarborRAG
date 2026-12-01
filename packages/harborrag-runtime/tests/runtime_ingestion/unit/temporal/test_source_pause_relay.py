@@ -23,7 +23,10 @@ import pytest
 import pytest_asyncio
 from temporalio import activity, workflow
 from temporalio.api.common.v1 import WorkflowExecution
-from temporalio.api.workflowservice.v1 import DescribeWorkflowExecutionRequest
+from temporalio.api.workflowservice.v1 import (
+    DescribeWorkflowExecutionRequest,
+    UnpauseWorkflowExecutionRequest,
+)
 from temporalio.client import (
     Client,
     WorkflowExecutionStatus,
@@ -133,7 +136,8 @@ class _Activities:
     child, so it cannot close before it is unpaused, as a natively paused one cannot.
     """
 
-    def __init__(self, *blocking: str) -> None:
+    def __init__(self, *blocking: str, native_pause_applied: bool | None = None) -> None:
+        self.native_pause_applied = native_pause_applied
         self.client: Client | None = None
         self.calls: list[str] = []
         self.entered = {name: asyncio.Event() for name in blocking}
@@ -179,9 +183,10 @@ class _Activities:
         await self._record("resume")
 
     @activity.defn(name="harborrag.pause_workflow_execution")
-    async def pause_execution(self, request: Any) -> None:
+    async def pause_execution(self, request: Any) -> bool | None:
         del request
         await self._record("pause_execution")
+        return self.native_pause_applied
 
     @activity.defn(name="harborrag.pause_batch_execution")
     async def pause_batch_execution(self, request: Any) -> None:
@@ -245,10 +250,10 @@ class _DelayedNativePause(SourceActivitiesMixin):
         self.release = asyncio.Event()
 
     @activity.defn(name="harborrag.pause_workflow_execution")
-    async def pause_workflow_execution(self, request: WorkflowExecutionControlInput) -> None:
+    async def pause_workflow_execution(self, request: WorkflowExecutionControlInput) -> bool:
         self.entered.set()
         await self.release.wait()
-        await super().pause_workflow_execution(request)
+        return await super().pause_workflow_execution(request)
 
 
 @pytest_asyncio.fixture
@@ -460,7 +465,7 @@ async def _received(child: WorkflowHandle[Any, Any], signal: str, *, times: int 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["resume", "cancel", "racing_resume"])
+@pytest.mark.parametrize("action", ["resume", "native_unpause", "cancel", "racing_resume"])
 async def test_native_pause_can_be_released(action: str) -> None:
     target = os.environ.get("HARBORRAG_NATIVE_PAUSE_TEST_TARGET")
     if not target:
@@ -497,7 +502,17 @@ async def test_native_pause_can_be_released(action: str) -> None:
             # The batch used to stay Running while only the run read Paused.
             assert await _native_status(sdk, child.id) == "paused"
         if action != "cancel":
-            if delayed is None:
+            if action == "native_unpause":
+                # The Temporal UI only unpauses the selected root execution.
+                await sdk.workflow_service.unpause_workflow_execution(
+                    UnpauseWorkflowExecutionRequest(
+                        namespace=sdk.namespace,
+                        workflow_id=handle.id,
+                        run_id=handle.first_execution_run_id or "",
+                        request_id=uuid.uuid4().hex,
+                    )
+                )
+            elif delayed is None:
                 await client.resume(task_id)
             await _until(lambda: _received(child, "resume"))
             assert await _received(child, "pause")
@@ -505,6 +520,8 @@ async def test_native_pause_can_be_released(action: str) -> None:
             assert (await client.result(task_id)).status == "COMPLETED"
             assert await client.execution_status(task_id) == "completed"
             assert await _native_status(sdk, child.id) == "completed"
+            assert activities.calls.count("resume") == 1
+            assert "HarborRAGIngestionStatus" not in await (await handle.describe()).memo()
         else:
             await client.cancel(task_id)
             assert (await client.result(task_id)).status == "CANCELLED"
@@ -627,6 +644,34 @@ async def test_native_pause_pauses_the_batch_before_the_run_and_releases_it(
     history = await handle.fetch_history()
     assert _NATIVE_BATCH_PAUSE_PATCH in _patch_ids(history)
     assert await _replay_failure(history) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_pause", [False, True], ids=["ui-unpause", "newer-pause"])
+async def test_native_unpause_releases_only_the_matching_ingestion_pause(
+    environment: WorkflowEnvironment, new_pause: bool
+) -> None:
+    activities = _Activities("pause_execution", native_pause_applied=True)
+    async with _source_run(
+        environment, activities, native_pause=True, stub_native_control=True
+    ) as (handle, child):
+        await handle.signal("pause")
+        await asyncio.wait_for(activities.entered["pause_execution"].wait(), 10)
+        if new_pause:
+            await handle.signal("resume")
+            await handle.signal("pause")
+        # An accepted native pause's result reaches the workflow on unpause.
+        activities.released["pause_execution"].set()
+        if new_pause:
+            await _until(lambda: _pause_applied(handle))
+            assert (await _status(handle))["paused"]
+            assert await child.query("signals") == ["pause"]
+            await handle.signal("resume")
+        await _until(lambda: _received(child, "resume"))
+        await child.signal("finish")
+        assert await _outcome(handle) == "COMPLETED"
+        assert activities.calls.count("resume") == 1
+        assert await _replay_failure(await handle.fetch_history()) is None
 
 
 @pytest.mark.asyncio
@@ -833,7 +878,8 @@ async def test_queued_native_pause_skips_rpc_after_release(
         "info",
         lambda: SimpleNamespace(workflow_id="harborrag-source:task-1", activity_id="7"),
     )
-    await activities.pause_workflow_execution(
+    applied = await activities.pause_workflow_execution(
         WorkflowExecutionControlInput(workflow_id="harborrag-source:task-1", run_id="run-1")
     )
+    assert applied is False
     pause.assert_not_awaited()

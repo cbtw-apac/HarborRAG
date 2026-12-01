@@ -427,6 +427,11 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
 - Cancelling a queued run that is not a retry run, and whose workflow Temporal does not
   have, answers `503`, since the workflow may not have started yet.
 
+With native pause enabled, you can also choose **Unpause** on the paused
+`harborrag-source:<ingestion_id>` workflow in Temporal. The source resumes its active
+batch and completes once ingestion finishes. For a pause applied by a worker from
+before this fix, use `harborrag ingestions resume INGESTION_ID` or the resume endpoint.
+
 ### `POST /v1/admin/ingestions/{ingestion_id}/retry-failures`
 
 Starts a new run for the documents that failed in a `succeeded`, `failed` or `cancelled`
