@@ -65,10 +65,15 @@ _NATIVE_BATCH_PAUSE_PATCH = "harborrag-native-batch-pause"
 
 @workflow.defn(name="harborrag.source_batch")
 class _Batch:
-    """A batch child that finishes when told to, or on a graceful cancel."""
+    """A batch child that finishes when told to, or on a graceful cancel.
+
+    While held it stays open, as a natively paused batch makes no progress until
+    it is unpaused.
+    """
 
     def __init__(self) -> None:
         self._done = False
+        self._held = False
         self._paused = False
         self._cancel_requested = False
         self._signals: list[str] = []
@@ -76,12 +81,20 @@ class _Batch:
     @workflow.run
     async def run(self, request: Any) -> DocumentDispatchSummary:
         del request
-        await workflow.wait_condition(lambda: self._done)
+        await workflow.wait_condition(lambda: self._done and not self._held)
         return DocumentDispatchSummary(published=1)
 
     @workflow.signal
     def finish(self) -> None:
         self._done = True
+
+    @workflow.signal
+    def hold(self) -> None:
+        self._held = True
+
+    @workflow.signal
+    def release(self) -> None:
+        self._held = False
 
     @workflow.signal
     def pause(self) -> None:
@@ -114,9 +127,14 @@ class _Batch:
 
 
 class _Activities:
-    """Stub activities; any named in ``blocking`` waits until released."""
+    """Stub activities; any named in ``blocking`` waits until released.
+
+    With a ``client``, the stub batch pause and unpause hold and release the batch
+    child, so it cannot close before it is unpaused, as a natively paused one cannot.
+    """
 
     def __init__(self, *blocking: str) -> None:
+        self.client: Client | None = None
         self.calls: list[str] = []
         self.entered = {name: asyncio.Event() for name in blocking}
         self.released = {name: asyncio.Event() for name in blocking}
@@ -126,6 +144,13 @@ class _Activities:
         if name in self.entered:
             self.entered[name].set()
             await self.released[name].wait()
+
+    async def _signal_batch(self, request: Any, signal: str) -> None:
+        if self.client is None:
+            return
+        workflow_id = request["workflow_id"] if isinstance(request, dict) else request.workflow_id
+        with suppress(RPCError):
+            await self.client.get_workflow_handle(workflow_id).signal(signal)
 
     @activity.defn(name="harborrag.discover_source_items")
     async def discover(self, request: Any) -> SourceDiscoveryResult:
@@ -160,13 +185,13 @@ class _Activities:
 
     @activity.defn(name="harborrag.pause_batch_execution")
     async def pause_batch_execution(self, request: Any) -> None:
-        del request
+        await self._signal_batch(request, "hold")
         await self._record("pause_batch_execution")
 
     @activity.defn(name="harborrag.unpause_workflow_execution")
     async def unpause_execution(self, request: Any) -> None:
-        del request
         await self._record("unpause_execution")
+        await self._signal_batch(request, "release")
 
     @activity.defn(name="harborrag.record_source_failure")
     async def record_failure(self, request: Any) -> None:
@@ -266,6 +291,8 @@ async def _source_run(
     control = control or SourceActivitiesMixin()
     control._temporal_client = environment.client
     registered = [*activities.all(), control.close_cancelled_source_execution]
+    if stub_native_control:
+        activities.client = environment.client
     if native_pause and not stub_native_control:
         registered.remove(activities.pause_execution)
         registered.remove(activities.pause_batch_execution)
