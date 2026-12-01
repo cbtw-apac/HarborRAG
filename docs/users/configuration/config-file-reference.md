@@ -10,7 +10,7 @@ setting's name in capitals with the `HARBORRAG_` prefix, so `qdrant_url` is
 
 Connectors, parsers, chunking, models and the graph build have their own YAML files;
 this page lists only the variables that locate those files. Settings an administrator
-changes at runtime are in [Runtime Settings](runtime-settings.md).
+changes at runtime are in [Runtime settings](runtime-settings.md).
 [Deployment](../../developers/deployment/README.md) says which `env/` file each
 service reads in a repository checkout.
 
@@ -70,7 +70,7 @@ to start until you set `HARBORRAG_QDRANT_GRPC_PORT` or
 `HARBORRAG_QDRANT_PREFER_GRPC=false`. Without that check, a mapped port such as
 `16333` would still send vectors to port `6334`, which can belong to another Qdrant.
 The first time a process opens the vector store, it logs where vectors go, such as
-`Vector store target=Qdrant gRPC localhost:16334`.
+`composition.vector_store_selected backend=qdrant transport_kind=grpc server_address=localhost server_port=16334`.
 
 The pool size and overflow apply to each pool, and one process can open several pools
 on the same database. Size Postgres `max_connections` for every pool of every API
