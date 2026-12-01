@@ -184,32 +184,40 @@ class IngestionApplicationService:
             and task.summary.get(_SUBMISSION_STATE_KEY) != _SUBMITTED
         ):
             submitted_source = source if registration.created else source_from_task(task)
-            try:
-                workflow = await (await self._client_provider()).start_ingestion(submitted_source)
-            except (WorkflowSubmissionError, RuntimeConnectionError) as error:
-                log_failure(
-                    logger,
-                    "ingestion.workflow_submission_failed",
-                    error,
-                    FailureKind.CLASSIFIED,
-                    task_id=submitted_source.task_id,
-                    tenant_id=submitted_source.tenant_id,
-                    connection_id=submitted_source.connection_id,
-                )
-            else:
-                await store.update_summary(
-                    task.task_id,
-                    {_SUBMISSION_STATE_KEY: _SUBMITTED},
-                )
-                log_event(
-                    logger,
-                    "ingestion.submitted",
-                    task_id=submitted_source.task_id,
-                    workflow_id=workflow.workflow_id,
-                    tenant_id=submitted_source.tenant_id,
-                    connection_id=submitted_source.connection_id,
-                    mode="force" if submitted_source.force_reprocess else "incremental",
-                )
+            # Claimed first, exactly as the outbox claims it: an inline start with no claim is
+            # indistinguishable from an untouched row, so the submission timeout could fail it
+            # out from under a start still in flight. A claimed row is never failed that way.
+            claim = await store.claim_submission(task.task_id)
+            if claim is not None:
+                try:
+                    workflow = await (await self._client_provider()).start_ingestion(
+                        submitted_source
+                    )
+                except (WorkflowSubmissionError, RuntimeConnectionError) as error:
+                    log_failure(
+                        logger,
+                        "ingestion.workflow_submission_failed",
+                        error,
+                        FailureKind.CLASSIFIED,
+                        task_id=submitted_source.task_id,
+                        tenant_id=submitted_source.tenant_id,
+                        connection_id=submitted_source.connection_id,
+                    )
+                    await self._release_claim(store, task.task_id, claim)
+                else:
+                    await store.update_summary(
+                        task.task_id,
+                        {_SUBMISSION_STATE_KEY: _SUBMITTED},
+                    )
+                    log_event(
+                        logger,
+                        "ingestion.submitted",
+                        task_id=submitted_source.task_id,
+                        workflow_id=workflow.workflow_id,
+                        tenant_id=submitted_source.tenant_id,
+                        connection_id=submitted_source.connection_id,
+                        mode="force" if submitted_source.force_reprocess else "incremental",
+                    )
         else:
             log_event(
                 logger,
@@ -352,9 +360,7 @@ class IngestionApplicationService:
         return True, False  # _StaleOutcome.SKIP
 
     @staticmethod
-    async def _fail_stale_submission(
-        store: PublicTaskStore, task: IngestionTask
-    ) -> _StaleOutcome:
+    async def _fail_stale_submission(store: PublicTaskStore, task: IngestionTask) -> _StaleOutcome:
         """Fail a task whose submission has sat unconfirmed past the timeout, if still eligible."""
         try:
             state = await store.fail_if_unsubmitted(
@@ -513,12 +519,15 @@ class IngestionApplicationService:
     async def _cancel_workflow(self, store: PublicTaskStore, task: IngestionTask) -> IngestionTask:
         """Ask the run's workflow to cancel and return the run as it now stands.
 
-        A queued source run whose workflow start was never confirmed has no workflow to
-        ask, in Temporal or out of it, so it is recorded as cancelled locally without
-        a call to the workflow service; a start that races the cancel is refused by the
-        run's first activity. A run whose workflow is gone or closed some other way,
-        such as one whose history passed the namespace retention, is recorded as
-        cancelled here too, since no workflow is left to record it.
+        A queued source run whose workflow start was never confirmed, as of the caller's
+        snapshot, has no workflow to ask, in Temporal or out of it, so it is recorded as
+        cancelled locally without a call to the workflow service -- but only once that is
+        reconfirmed under the row's own lock; a start that races the cancel is refused by
+        the run's first activity, and a start a concurrent pass already confirmed falls
+        through to ask Temporal instead, since a workflow may now exist. A run whose
+        workflow is gone or closed some other way, such as one whose history passed the
+        namespace retention, is recorded as cancelled here too, since no workflow is left
+        to record it.
 
         Args:
             store: The run registry.
@@ -531,8 +540,9 @@ class IngestionApplicationService:
             HarborConnectionError: Temporal could not take the request.
         """
         kind = RunKind.of(task.request)
-        if _may_await_submission(task, kind):
-            await self._cancel_unsubmitted(store, task.task_id, reason="workflow_not_found")
+        if _may_await_submission(task, kind) and await self._cancel_unsubmitted(
+            store, task.task_id, reason="workflow_not_found"
+        ):
             return await self._required_task(store, task.task_id)
         try:
             await (await self._client_provider()).cancel(task.task_id, kind)
@@ -548,20 +558,25 @@ class IngestionApplicationService:
 
     async def _cancel_unsubmitted(
         self, store: PublicTaskStore, task_id: str, *, reason: str
-    ) -> None:
-        """Record a queued run with no workflow as cancelled, holding its submission claim if free.
+    ) -> bool:
+        """Record a queued run with no workflow as cancelled, if it is still confirmed unsubmitted.
 
-        The claim keeps recovery from starting the run meanwhile. A claim another
-        pass holds does not stop the cancel: a recovery whose start failed keeps it
-        until it goes stale, minutes later, and any start that does go through gets
-        no further than the run's first activity, which refuses a cancelled run.
+        Takes the submission claim first, under the row's own lock, rather than trusting the
+        caller's earlier snapshot: a claim that fails means the row moved on since then (a
+        concurrent submit or recovery pass confirmed or started it), so a workflow may now
+        exist and the caller must ask Temporal instead of forcing a local cancellation.
+
+        Returns:
+            Whether the run was recorded as cancelled here.
         """
         claim = await store.claim_submission(task_id)
+        if claim is None:
+            return False
         try:
             await store.close_abandoned(task_id, IngestionTaskState.CANCELLED, reason=reason)
         finally:
-            if claim is not None:
-                await self._release_claim(store, task_id, claim)
+            await self._release_claim(store, task_id, claim)
+        return True
 
     async def settle_if_ended(self, task_id: str) -> bool:
         """Record the end of a run whose workflow ended without recording it.

@@ -69,6 +69,43 @@ async def test_idempotency_is_durable_and_submits_temporal_once(
 
 
 @pytest.mark.asyncio
+async def test_submission_timeout_cannot_fail_an_inline_start_in_flight(
+    service_resources: tuple[
+        IngestionApplicationService,
+        IngestionControlPlaneDatabase,
+        FakeTemporalClient,
+    ],
+) -> None:
+    """submit() must claim the row before calling start_ingestion: otherwise the submission
+    timeout, racing in while the inline start is still in flight, could fail a run whose
+    workflow is about to start successfully (and then never reach RUNNING).
+    """
+    service, control, temporal = service_resources
+    original_start = temporal.start_ingestion
+    raced_outcome: list[IngestionTaskState | None] = []
+
+    async def start_raced_by_the_timeout(source: SourceIngestionInput) -> RuntimeWorkflowRef:
+        raced_outcome.append(
+            await control.tasks.fail_if_unsubmitted(
+                source.task_id,
+                summary={"failed_stage": "submission", "error_code": "dependency_unavailable"},
+            )
+        )
+        return await original_start(source)
+
+    temporal.start_ingestion = start_raced_by_the_timeout  # type: ignore[method-assign]
+
+    accepted = await service.submit(_command(), idempotency_key=None)
+    task_id = str(accepted["task_id"])
+
+    assert raced_outcome == [IngestionTaskState.PENDING]
+    task = await control.tasks.get(task_id)
+    assert task is not None
+    assert task.status is IngestionTaskState.PENDING
+    assert task.summary["submission_state"] == "submitted"
+
+
+@pytest.mark.asyncio
 async def test_pending_registration_retries_ambiguous_temporal_submission(
     service_resources: tuple[
         IngestionApplicationService,
@@ -357,6 +394,36 @@ async def test_cancelling_an_unsubmitted_run_succeeds_even_when_the_workflow_cli
     assert cancelled is not None
     assert cancelled.status is IngestionTaskState.CANCELLED
     assert cancelled.summary["error_code"] == "workflow_not_found"
+
+
+@pytest.mark.asyncio
+async def test_cancel_asks_temporal_instead_of_forcing_cancelled_on_a_stale_snapshot(
+    service_resources: tuple[
+        IngestionApplicationService,
+        IngestionControlPlaneDatabase,
+        FakeTemporalClient,
+    ],
+) -> None:
+    """A caller's snapshot can predate a concurrent pass confirming the submission; the run may
+    already have a real workflow by then, so cancel must not force CANCELLED on stale data --
+    it must reconfirm under the row's own lock and ask Temporal when that fails.
+    """
+    service, control, temporal = service_resources
+    task_id = await _unsubmitted_task(service, temporal)
+    stale_snapshot = await control.tasks.get(task_id)
+    assert stale_snapshot is not None
+    assert stale_snapshot.summary.get("submission_state") is None
+
+    # A concurrent submit/recovery pass confirms the submission after the snapshot was read.
+    await control.tasks.update_summary(task_id, {"submission_state": "submitted"})
+
+    store = await service._task_store_provider()
+    await service._cancel_workflow(store, stale_snapshot)
+
+    assert task_id in temporal.cancelled
+    task = await control.tasks.get(task_id)
+    assert task is not None
+    assert task.status is not IngestionTaskState.CANCELLED
 
 
 @pytest.mark.asyncio
