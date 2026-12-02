@@ -20,11 +20,9 @@ from temporalio.client import WorkflowHistory
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner
 
 from harborrag_runtime.temporal.document_workflow import DocumentIngestionWorkflow
+from harborrag_runtime.temporal.scheduled_source_workflow import ScheduledSourceIngestionWorkflow
 from harborrag_runtime.temporal.source_batch_workflow import SourceBatchWorkflow
-from harborrag_runtime.temporal.source_workflow import (
-    ScheduledSourceIngestionWorkflow,
-    SourceIngestionWorkflow,
-)
+from harborrag_runtime.temporal.source_workflow import SourceIngestionWorkflow
 
 pytestmark = pytest.mark.graybox
 
