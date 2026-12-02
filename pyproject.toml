@@ -35,7 +35,7 @@ license-files = ["LICENSE"]
 Homepage = "https://github.com/cbtw-apac/HarborRAG"
 Repository = "https://github.com/cbtw-apac/HarborRAG"
 Issues = "https://github.com/cbtw-apac/HarborRAG/issues"
-Documentation = "https://github.com/cbtw-apac/HarborRAG/tree/main/docs"
+Documentation = "https://docs.harborrag.net"
 
 [project.optional-dependencies]
 dev = [

@@ -93,7 +93,8 @@ If the client cannot list tools, try the [connection checks](clients.md#troubles
 | Diagnose startup, issue reader keys, or manage the container | [Operate the MCP server](server-operations.md) |
 | Set tool limits, see the management API, or use Python | [Configure MCP tools](tool-configuration.md) |
 
-<details markdown="1"><summary id="sections-moved-from-this-page">Sections moved from this page</summary>
+<details markdown="1">
+<summary id="sections-moved-from-this-page">Sections moved from this page</summary>
 
 ### Client setup
 

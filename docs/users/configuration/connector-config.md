@@ -349,5 +349,5 @@ local_docs = catalog.build(
 builds only enabled entries, keyed by name, and needs no secrets for disabled ones.
 Every variable an entry references must be set and non-empty when it is built. A
 connector reads its configuration when built, so build a new one after changing
-settings. Precedence: provider defaults < YAML settings < referenced environment <
-code overrides.
+settings. Precedence: `provider defaults < YAML settings < referenced environment <
+code overrides.`
