@@ -1,69 +1,112 @@
 # @harborrag/api-client
 
-TypeScript client for the HarborRAG API. The backend owns the contract:
-generated wire types come from `openapi.json` (exported by `make openapi`).
-The runtime includes small typed chat helpers for the JSON and SSE contracts,
-alongside the existing operational API methods.
-The package exports the generated `paths`, `components`, and `operations` types;
-building copies their declaration into the published package.
+Use this TypeScript client to call the HarborRAG HTTP API from your application. It includes
+typed helpers for chat and sessions, a JSON fetch helper, and wire types generated from the
+backend's OpenAPI contract. For the API's chat behavior, see the
+[Chat guide](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/README.md).
 
-## Regenerate
+## Install from a checkout
+
+Use Node.js 22.15 or later and uv. From the HarborRAG root, generate the contract, build the
+client, and pack it for your application:
 
 ```bash
-make openapi                 # repo root: writes openapi.json
+uv sync --extra api
+uv run --no-sync make openapi
 cd clients/typescript
-npm install
-npm run generate             # writes src/schema.d.ts
-npm run build
+npm ci --ignore-scripts
+npm run generate
+npm pack
 ```
 
-CI (`.github/workflows/contract.yml`) does this on every PR and gates merges
-on `oasdiff breaking` against the target branch (`contract-break-approved`
-label overrides, requires lead review).
+`npm pack` builds the package and prints the archive name. In your application, run
+`npm install /absolute/path/to/the-archive.tgz` with the path to that file. The repository's
+[API Contract workflow](https://github.com/cbtw-apac/HarborRAG/blob/main/.github/workflows/contract.yml)
+also builds an `api-client` artifact for its runs.
 
-## Usage (WebUI)
+## Create a client
+
+Start the [local stack](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/quick-start.md)
+or use the address of an existing HarborRAG API. This example checks the local API:
 
 ```ts
 import { createHarborClient } from "@harborrag/api-client";
 
 const api = createHarborClient({
-  baseUrl: import.meta.env.VITE_API_BASE_URL,
-  getToken: () => localStorage.getItem("harbor_token"),
+  baseUrl: "http://127.0.0.1:8000",
+  getToken: () => null,
 });
 
-const health = await api.get<{ status: string; version: string }>("/health");
+const health = await api.get<{ status: string }>("/healthz");
+console.log(health.status);
 ```
 
-All non-2xx responses throw `HarborApiRequestError` carrying the standard
-envelope `{error: {code, message, details, trace_id}}`.
+A running API returns `ok`. If your API uses authentication, provide a token through
+`getToken`.
 
-## Chat with streaming
+- **Client options:** `baseUrl` is the API origin, such as `http://localhost:8000`.
+  `getToken` returns a bearer token, or `null` for a development backend without
+  authentication. `fetchImpl` replaces the global `fetch`.
+- **Request options:** the chat and session helpers take request options as their last
+  argument: `headers`, an abort `signal`, and `tenant`, sent as `X-Tenant-Id`. Send
+  `tenant` when the token holds several tenants.
+- **Generic helpers:** `request(method, path, body?)` and its shortcuts `get`, `post`,
+  `patch` and `delete` take the full route path, such as `/v1/admin/projects`, and no
+  request options. They read JSON responses. Use a separate streaming request for
+  ingestion events.
+- **Errors:** every non-2xx response throws `HarborApiRequestError`, with the HTTP
+  `status` and the standard `envelope`
+  `{"error": {"code", "message", "details", "trace_id"}}`.
+- **End user:** the server resolves the end user from a verified token claim, so provide
+  a token for the current user on each request. A shared credential needs a stable
+  signed end-user claim, named by `HARBORRAG_AUTH_USER_ID_CLAIM` (default `sub`);
+  changing that claim changes which sessions the token sees.
 
-`streamChat` sends an authenticated `POST /v1/chat/completions` with `stream: true`.
-It yields named SSE events while decoding UTF-8 across arbitrary network chunks.
-The terminal `response.completed` event contains the same response as `completeChat`,
-including the session ID, title, citations, token usage, and generation cost.
+## Ask a question
+
+```ts
+const result = await api.completeChat(
+  { message: "Who approves the release?", mode: "classic" },
+  { tenant: "ACME" },
+);
+console.log(result.answer, result.citations, result.usage);
+```
+
+`completeChat` sends `POST /v1/chat/completions` with `stream: false` and returns the
+completion body. The request takes `message` and, optionally, `session_id`, `mode`,
+`reasoning`, `project_ids`, `connections` and `filters`; `mode` and `reasoning` fall back
+to the server defaults. Leave `session_id` out for a one-off question, or create a
+session first (see [Chat sessions](#chat-sessions)) and pass its ID on every turn. The
+fields and their limits are in
+[Ask in a session](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/README.md#ask-in-a-session),
+and the answer, its `[n]` citations and its `usage` in
+[Read the answer](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/README.md#read-the-answer).
+A citation's `snippet` is source text: render it as text, not raw HTML.
+
+### Retry a turn safely
+
+Pass `idempotencyKey` in the request options; it is sent as `Idempotency-Key`. A retry
+with the same key and body within 24 hours returns the stored answer without a second
+model call, even when `stream` differs. Use a new key for each new turn; when a key must
+be replaced after a failure is in
+[Retry without duplicates](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/limits.md#retry-without-duplicates).
+
+## Stream an answer
 
 ```ts
 const controller = new AbortController();
 let answer = "";
-let sessionId: string | undefined;
 
 try {
   for await (const event of api.streamChat(
-    { tenant: "ACME", prompt: "Explain our release policy", idempotency_key: crypto.randomUUID() },
-    { signal: controller.signal, headers: { "X-Request-Id": crypto.randomUUID() } },
+    { message: "Explain our release policy" },
+    { signal: controller.signal, tenant: "ACME", idempotencyKey: crypto.randomUUID() },
   )) {
-    if (event.event === "response.started") {
-      sessionId = event.data.session_id;
-    } else if (event.event === "response.output_text.delta") {
+    if (event.event === "response.output_text.delta") {
       answer += event.data.content;
-      console.log(answer);
     } else if (event.event === "response.completed") {
-      // This final value also handles agent responses and completed-request replays.
-      answer = event.data.message.content;
-      sessionId = event.data.session_id;
-      console.log(event.data.title, event.data.usage, event.data.cost);
+      answer = event.data.answer;
+      console.log(event.data.citations, event.data.usage);
     }
   }
 } catch (error) {
@@ -73,103 +116,86 @@ try {
 // A Stop button can call controller.abort() while the request is running.
 ```
 
-`response.error` throws `HarborChatStreamError` with the server's error code.
-A connection that closes without a terminal completion throws `stream_incomplete`.
-Breaking out of the loop releases and cancels that response body.
+`streamChat` sends the same request with `stream: true` and yields `ChatStreamEvent`
+values, decoding UTF-8 across arbitrary network chunks. To stream a turn in a session,
+create one first and pass its `session_id` from [Chat sessions](#chat-sessions).
 
-The same client can serve multiple concurrent requests. Each call owns its parser,
-body reader, and request headers. Give each independently cancellable request its own
-`AbortController`, and use separate session IDs for separate conversations. Preserve
-the same `idempotency_key` and original request body when retrying the same turn
-(the `stream` flag may change); use a new key for a new turn. If the original request
-omitted `session_id`, keep it omitted for that retry, even after receiving the new ID.
+| Event | Data |
+| --- | --- |
+| `response.started` | `session_id`, `mode`, and `replayed`, which is `true` for an idempotent retry |
+| `response.output_text.delta` | `content`; the server currently sends the whole answer in one delta |
+| `response.completed` | the same body `completeChat` returns |
 
-`cost.scope` is `answer_generation`: it excludes retrieval, request-scope classification,
-and background memory work. HTTP admission adds one small model call per fresh request;
-its usage is recorded separately as `query_scope_gate`, including rejected requests.
-An unknown price has `amount_usd: null`; a known subtotal can have `complete: false`.
+The server side of the stream is in
+[Stream the answer](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/README.md#stream-the-answer).
 
-## Chat without streaming
+- **Unknown events** are skipped, and the generator ends at `response.completed`.
+- **Errors before the stream starts** throw `HarborApiRequestError`.
+- **A broken stream** throws `HarborChatStreamError` with one of these codes:
+  - `invalid_content_type`: the response is not `text/event-stream`;
+  - `missing_body`: the response has no body;
+  - `invalid_event`: an event is not a JSON object, or the completion has no answer;
+  - `stream_incomplete`: the stream closed before `response.completed`;
+  - `event_too_large`: one event exceeded the client's size limit (2 Mi characters).
+- **Breaking out of the loop** cancels that response body.
 
-```ts
-const result = await api.completeChat({
-  tenant: "ACME",
-  prompt: "Who approves the release?",
-});
-const next = await api.completeChat({
-  tenant: "ACME", session_id: result.session_id,
-  prompt: "What evidence supports that?",
-});
-console.log(next.message.content, next.citations, next.cost);
-```
+Requests are independent. Each call owns its parser, body reader and request headers, so
+give each request you may want to cancel on its own its own `AbortController`.
 
-The generic `get`, `post`, `patch`, and `delete` helpers retain their `/api/v1` prefix.
-Chat helpers use `/v1/chat/completions` directly.
-The server resolves the end user from a verified token claim. Provide a token
-for the current user on each request; a shared credential needs a stable signed
-end-user claim configured with `HARBORRAG_AUTH_USER_ID_CLAIM`. Changing that
-claim changes which sessions the token can see.
-
-## Agent resume and evidence
+## Chat sessions
 
 ```ts
-const resumed = await api.resumeAgent("run-...", {
-  tenant: "ACME", session_id: "session-...", max_steps: 4,
-});
-for (const citation of resumed.citations) {
-  console.log(citation.document_title, citation.content, citation.content_truncated);
-}
+const session = await api.createSession(
+  { title: "Release policy", project_id: "demo" },
+  { tenant: "ACME" },
+);
+const page = await api.listSessions({ limit: 20, q: "release" }, { tenant: "ACME" });
+const history = await api.getSessionHistory(session.session_id, { limit: 50 }, { tenant: "ACME" });
 ```
 
-`resumeAgent` posts to `/v1/agent/runs/{run_id}/resume` and accepts the same per-request
-headers and abort signal as chat. It cannot change the run's prompt/model or stream.
-For new agent runs use `completeAgent` / `streamAgent`; both post to
-`/v1/agent/completions` and need only `prompt`. Both streaming helpers use the
-same event parser and cancellation behavior.
-`completeAgent` returns `ChatCompletionResponse`; check `outcome` before using
-run fields, which are null when a scope refusal prevented the run.
-Citation content is bounded, authorized source text; render it as text, not raw HTML.
-During SSE, candidate citations arrive in `retrieval.completed`; replace them with the
-final answer's citations rather than assuming every candidate was used. Agent text
-arrives at completion, with progress events beforehand. Out-of-scope prompts
-complete with `outcome: "refused"` and `refusal_reason: "out_of_scope"` in the
-same JSON or `response.completed` schema as an answer. Invalid requests and
-service failures still use `HarborApiRequestError`.
+- **`createSession`:** `title` and `project_id` are optional. The project is fixed for
+  the life of the session, and retrieval reads only its connections.
+- **Pages:** `listSessions` returns the caller's sessions, newest activity first;
+  `getSessionHistory` returns a session's messages, newest first. Both answer
+  `{"items", "next_cursor"}`; pass `next_cursor` as `cursor` for the next page, and stop
+  when it is `null`. `limit` is 1-100, default 20.
+- **Search:** `listSessions` takes `q` to search session titles.
+- **Ownership:** a session that is not the caller's answers `404`, the same as one that
+  does not exist.
 
-## Session history
+The session routes are described in
+[Manage sessions](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/README.md#manage-sessions).
 
-```ts
-const page = await api.listSessions("chat", { tenant: "ACME", limit: 20 });
-const agentPage = await api.listSessions("agent", { tenant: "ACME" });
-const history = await api.getSessionHistory("chat", sessionId, {
-  tenant: "ACME", limit: 50,
-});
-// Continue with { after: history.next_cursor } when present.
-await api.renameSession("chat", sessionId, "Release policy", "ACME");
-// Explicit creation is optional; completions can create sessions automatically.
-const session = await api.createSession("agent", "ACME");
-```
+## Regenerate the wire types
 
-Lists contain `sessions` and optional `next_cursor`; history contains `messages`
-and optional `next_cursor`. Pass a list cursor as `cursor`, a history cursor as
-`after`. `deleteSession(surface, sessionId, tenant)` erases history and associated
-memory. Every helper accepts headers and an abort signal as its final options
-argument. Lists are filtered by creating surface; session IDs remain shared.
+Repeat the generation steps under [Install from a checkout](#install-from-a-checkout).
+Use `npm run build` when you only need the compiled client. `openapi.json`,
+`src/schema.d.ts`, and `dist/` are generated and git-ignored.
 
-The conversation routes and generic `/v1/runs/*` routes are removed. Session helpers
-use `/v1/{chat|agent}/sessions`; they do not use the operational `/api/v1` prefix.
+CI (`.github/workflows/contract.yml`) runs on pull requests to, and pushes on, `main` and
+`dev/v2.0.0`. It exports the contract, runs `npm audit --audit-level=moderate`, generates
+the types, and builds and tests the client. On a pull request it gates the merge on
+`oasdiff breaking` against the target branch; the `contract-break-approved` label
+overrides the gate and requires lead review.
 
-## Test
+## Test the client
 
 ```bash
 npm test
-npm run build
 ```
 
-Run the regeneration steps first in a fresh checkout. The tests also build and
-pack a temporary npm archive and typecheck its exported declarations.
+Run the regeneration steps first in a fresh checkout. The parser and request tests make
+no network calls; they use Node 22.15+ native type stripping and the built-in test
+runner, and cover split UTF-8 and CRLF framing, truncated and invalid streams,
+cancellation, and independent concurrent requests. The package test packs a temporary
+npm archive and type-checks its exported declarations.
 
-The no-network parser and request tests use Node 22.15+ native type stripping and
-the built-in test runner. They cover split UTF-8 and CRLF, terminal errors, truncated
-streams, cancellation, and independent concurrent requests. Building uses the locked
-TypeScript development dependency.
+### Dependency overrides
+
+`package.json` overrides two transitive dependencies to patched releases, `minimatch` and
+`js-yaml`. The `minimatch` override removes GHSA-g3hv-75wg-m249: `openapi-typescript` 7
+still depends on `@redocly/openapi-core` 1.x, which pins a vulnerable `minimatch`.
+Generation from the local `openapi.json` is unaffected, and the generated types are
+identical. The one redocly path that calls `minimatch`, header matching for remote `$ref`
+URLs, does not work under the override, so keep the generator on local files. Drop the
+override once `openapi-typescript` moves to `@redocly/openapi-core` 2.

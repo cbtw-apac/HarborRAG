@@ -1,31 +1,66 @@
-"""FastAPI auth dependencies: principal extraction and role enforcement (ST4)."""
+"""Who is calling: bearer tokens and API keys resolved to a principal.
+
+Every rejected credential gets the same ``401 unauthenticated`` message, whatever check
+failed. The order of a route's checks is set by ``auth.access.require_role``.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable, Mapping
 from ipaddress import ip_address
-from typing import Annotated
+from typing import Annotated, Protocol, cast
 
-from fastapi import Depends, Request, Security
+from fastapi import FastAPI, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from harborrag_app.api.auth.base import BaseTokenVerifier
 from harborrag_app.api.auth.hmac import HmacTokenVerifier
-from harborrag_app.api.auth.principal import ROLE_ORDER, Principal
 from harborrag_app.api.settings import ApiSettings
+from harborrag_app.operations.principal import Principal
 from harborrag_core.contracts.errors import (
     HarborAuthError,
     HarborCapabilityError,
     HarborConfigurationError,
-    HarborNotFoundError,
+    HarborConnectionError,
 )
 from harborrag_core.domain.identity import DEFAULT_USER
 from harborrag_core.domain.member import Role
+from harborrag_core.ports.api_keys import AuthStoreUnavailable
+from harborrag_core.security.api_keys import parse_key
 
 logger = logging.getLogger("harborrag.app.api.auth")
 
 _bearer_scheme = HTTPBearer(auto_error=False)
+UNAUTHENTICATED = "missing or invalid credentials"
+API_KEY_ROLE: Role = "reader"
+
+
+class VerifiedApiKey(Protocol):
+    """An API key that passed verification."""
+
+    @property
+    def key_id(self) -> str:
+        """Identifier of the key."""
+        ...
+
+    @property
+    def tenant_id(self) -> str:
+        """Tenant the key belongs to."""
+        ...
+
+    @property
+    def owner(self) -> str:
+        """Owner the key acts for."""
+        ...
+
+
+class ApiKeyVerifier(Protocol):
+    """Verifies raw API keys."""
+
+    async def verify_key(self, raw_key: str) -> VerifiedApiKey | None:
+        """Return the verified key for a raw key, or None when it is unknown or revoked."""
+        ...
 
 
 def build_token_verifier(settings: ApiSettings) -> BaseTokenVerifier | None:
@@ -34,6 +69,12 @@ def build_token_verifier(settings: ApiSettings) -> BaseTokenVerifier | None:
     none -> None (implicit owner principal); hmac -> HS256 against
     HARBORRAG_AUTH_SECRET; oidc -> HarborCapabilityError until M5.
     Fails closed: auth cannot be disabled when HARBORRAG_ENV is staging or prod.
+
+    `env` and `auth_mode` both default to permissive values ("dev" and "none"), so a deployment that
+    forgets to set HARBORRAG_ENV=prod falls through here silently -- the process boots and every
+    request is treated as an implicit owner with unrestricted tenant access, with no signal that
+    auth is off. Log loudly so that's never silent, even though the prod check above can't catch a
+    misconfigured env.
     """
     if settings.auth_mode == "none":
         if settings.env != "dev":
@@ -46,12 +87,6 @@ def build_token_verifier(settings: ApiSettings) -> BaseTokenVerifier | None:
                 "HARBORRAG_ALLOW_INSECURE_DEV=true to acknowledge an unauthenticated "
                 "non-loopback development listener"
             )
-        # `env` and `auth_mode` both default to permissive values ("dev" and
-        # "none"), so a deployment that forgets to set HARBORRAG_ENV=prod
-        # falls through here silently -- the process boots and every request
-        # is treated as an implicit owner with unrestricted tenant access,
-        # with no signal that auth is off. Log loudly so that's never silent,
-        # even though the prod check above can't catch a misconfigured env.
         logger.warning(
             "Starting with HARBORRAG_AUTH_MODE=none: every request is treated "
             "as an implicit owner principal with unrestricted tenant access. "
@@ -82,7 +117,6 @@ def build_token_verifier(settings: ApiSettings) -> BaseTokenVerifier | None:
 
 def _is_loopback_host(host: str) -> bool:
     """Accept explicit loopback names and addresses, never unresolved hostnames."""
-
     normalized = host.strip().lower().removeprefix("[").removesuffix("]")
     if normalized == "localhost":
         return True
@@ -101,7 +135,6 @@ def _arrived_on_loopback(request: Request) -> bool:
     non-IP value (a Unix socket path, or a test transport) is not a network
     listener and is left to the startup check.
     """
-
     server = request.scope.get("server")
     if not server:
         return True
@@ -113,14 +146,72 @@ def _arrived_on_loopback(request: Request) -> bool:
     return _is_loopback_host(host)
 
 
-def get_principal(
+async def _api_key_verifier(app: FastAPI) -> ApiKeyVerifier:
+    """The app's API key verifier, built over the control database on first use."""
+    verifier: ApiKeyVerifier | None = getattr(app.state, "api_key_verifier", None)
+    if verifier is not None:
+        return verifier
+    lock = getattr(app.state, "api_key_verifier_lock", None)
+    if lock is None:
+        lock = app.state.api_key_verifier_lock = asyncio.Lock()
+    async with lock:
+        verifier = getattr(app.state, "api_key_verifier", None)
+        if verifier is None:
+            from harborrag_runtime.composition.mcp_auth import build_api_key_verification
+            from harborrag_runtime.config.settings import RuntimeSettings
+
+            verifier = build_api_key_verification(RuntimeSettings())
+            app.state.api_key_verifier = verifier
+    return cast(ApiKeyVerifier, verifier)
+
+
+async def _api_key_principal(app: FastAPI, raw_key: str) -> Principal:
+    """Verify an API key into a reader principal of its one tenant."""
+    verifier = await _api_key_verifier(app)
+    try:
+        key = await verifier.verify_key(raw_key)
+    except AuthStoreUnavailable as exc:
+        raise HarborConnectionError("the API key store is unavailable") from exc
+    if key is None:
+        raise HarborAuthError("unknown, revoked or expired API key")
+    return Principal(
+        subject=key.key_id,
+        role=API_KEY_ROLE,
+        tenant_ids=frozenset({key.tenant_id}),
+        token_kind="api_key",
+        user_id=key.owner,
+        name=key.owner,
+    )
+
+
+async def _verified_principal(request: Request, token: str) -> Principal:
+    """Verify an API key or a user token."""
+    if parse_key(token) is not None:
+        return await _api_key_principal(request.app, token)
+    verifier: BaseTokenVerifier = request.app.state.token_verifier
+    return verifier.verify(token)
+
+
+async def get_principal(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(_bearer_scheme)] = None,
 ) -> Principal:
-    """Resolve the caller's Principal from the bearer token.
+    """Resolve the caller's ``Principal`` from the bearer credential.
 
-    auth_mode=none yields an implicit owner (dev default); otherwise a missing
-    or invalid token raises HarborAuthError (401 envelope).
+    ``auth_mode=none`` yields an implicit owner on loopback connections. Every other
+    mode verifies the credential and answers one message whichever check failed.
+
+    Args:
+        request: The incoming request.
+        credentials: The ``Authorization: Bearer`` credential, if any.
+
+    Returns:
+        The authenticated principal.
+
+    Raises:
+        HarborAuthError: The credential is missing or invalid (401), or ``auth_mode=none``
+            served a non-loopback connection (403).
+        HarborConnectionError: The API key store is unreachable.
     """
     settings: ApiSettings = request.app.state.settings
     if settings.auth_mode == "none":
@@ -137,46 +228,14 @@ def get_principal(
             tenant_ids=frozenset({"*"}),
             token_kind="none",
             user_id=DEFAULT_USER,
+            name="dev",
         )
     if credentials is None:
-        raise HarborAuthError("missing bearer token")
-    verifier: BaseTokenVerifier = request.app.state.token_verifier
-    return verifier.verify(credentials.credentials)
-
-
-def authorize_role(principal: Principal, minimum: Role) -> None:
-    """Reject a principal below the minimum role, for in-body field checks."""
-
-    if ROLE_ORDER[principal.role] < ROLE_ORDER[minimum]:
-        raise HarborAuthError(f"requires {minimum} role", forbidden=True)
-
-
-def require_role(minimum: Role) -> Callable[..., Principal]:
-    """Dependency factory enforcing a minimum role on a route (403 below it)."""
-
-    def dependency(
-        principal: Annotated[Principal, Depends(get_principal)],
-    ) -> Principal:
-        """Pass the principal through when its role clears the minimum."""
-        authorize_role(principal, minimum)
-        return principal
-
-    return dependency
-
-
-def authorize_tenant(principal: Principal, tenant_id: str) -> None:
-    """Reject cross-tenant access even when the caller has a high global role."""
-
-    if not principal.can_access_tenant(tenant_id):
-        raise HarborAuthError("tenant access is not permitted", forbidden=True)
-
-
-def authorize_task_tenant(principal: Principal, task: Mapping[str, object]) -> None:
-    """Hide an ingestion task's existence when its tenant is outside the caller's scope.
-
-    Shared by the v1 and legacy ingestion routes so both authorize identically
-    against the same task-store record (``task["tenant"]``).
-    """
-
-    if not principal.can_access_tenant(str(task["tenant"])):
-        raise HarborNotFoundError("Ingestion task was not found")
+        raise HarborAuthError(UNAUTHENTICATED)
+    try:
+        return await _verified_principal(request, credentials.credentials)
+    except HarborAuthError as exc:
+        if exc.forbidden:
+            raise
+        logger.info("Rejected a bearer credential: %s", exc)
+        raise HarborAuthError(UNAUTHENTICATED) from None

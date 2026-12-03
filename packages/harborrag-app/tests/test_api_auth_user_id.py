@@ -14,8 +14,8 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.auth.dependencies import build_token_verifier
 from harborrag_app.api.auth.hmac import HmacTokenVerifier
-from harborrag_app.api.auth.principal import Principal
 from harborrag_app.api.settings import ApiSettings
+from harborrag_app.operations.principal import Principal
 from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.domain.identity import DEFAULT_USER
 
@@ -96,10 +96,8 @@ def test_direct_principals_keep_explicit_user_identity() -> None:
 
 
 @pytest.mark.blackbox
-@pytest.mark.parametrize("surface", ["chat", "agent"])
 def test_missing_signed_user_claim_returns_401_before_session_creation(
     monkeypatch: pytest.MonkeyPatch,
-    surface: str,
 ) -> None:
     service = MockAppService()
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
@@ -107,57 +105,38 @@ def test_missing_signed_user_claim_returns_401_before_session_creation(
 
     with TestClient(create_fastapi_app(settings)) as client:
         response = client.post(
-            f"/v1/{surface}/completions",
-            json={"prompt": "Explain the release"},
+            "/v1/chat/completions",
+            json={"message": "Explain the release"},
             headers={"Authorization": f"Bearer {_token()}"},
         )
         assert response.status_code == 401
-        assert client.get(f"/v1/{surface}/sessions").status_code == 401
+        assert client.get("/v1/chat/sessions").status_code == 401
 
     assert not service.conversation_sessions
 
 
 @pytest.mark.blackbox
-@pytest.mark.parametrize("surface", ["chat", "agent"])
 def test_completion_session_history_and_replay_are_isolated_by_user(
     monkeypatch: pytest.MonkeyPatch,
-    surface: str,
 ) -> None:
     service = MockAppService()
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     settings = ApiSettings(auth_mode="hmac", auth_secret=SECRET, auth_user_id_claim="oid")
-    path = f"/v1/{surface}"
+    path = "/v1/chat"
+    key = {"Idempotency-Key": "request-1"}
 
     with TestClient(create_fastapi_app(settings)) as client:
-        first = client.post(
-            f"{path}/completions",
-            json={"prompt": "Explain the release", "idempotency_key": "request-1"},
-            headers=_headers("alice"),
-        )
+        session_id = client.post(f"{path}/sessions", json={}, headers=_headers("alice")).json()[
+            "session_id"
+        ]
+        body = {"session_id": session_id, "message": "Explain the release"}
+        first = client.post(f"{path}/completions", json=body, headers={**_headers("alice"), **key})
         assert first.status_code == 200
-        session_id = first.json()["session_id"]
-        assert session_id
         assert first.json()["session_id"] == session_id
-        assert (
-            "DEFAULT",
-            "shared-service",
-            "alice",
-            session_id,
-            surface,
-        ) in service.conversation_sessions
-        assert (
-            client.get(f"{path}/sessions", headers=_headers("alice")).json()["sessions"][0][
-                "session_id"
-            ]
-            == session_id
-        )
-        assert client.get(f"{path}/sessions", headers=_headers("bob")).json()["sessions"] == []
+        assert ("DEFAULT", "shared-service", "alice", session_id) in service.conversation_sessions
+        assert client.get(f"{path}/sessions", headers=_headers("bob")).json()["items"] == []
 
-        foreign = client.post(
-            f"{path}/completions",
-            json={"session_id": session_id, "prompt": "Explain the release"},
-            headers=_headers("bob"),
-        )
+        foreign = client.post(f"{path}/completions", json=body, headers=_headers("bob"))
         assert foreign.status_code == 404
         assert (
             client.get(
@@ -166,88 +145,57 @@ def test_completion_session_history_and_replay_are_isolated_by_user(
             == 404
         )
         assert (
-            client.patch(
-                f"{path}/sessions/{session_id}", json={"title": "stolen"}, headers=_headers("bob")
-            ).status_code
-            == 404
-        )
-        assert (
-            client.delete(f"{path}/sessions/{session_id}", headers=_headers("bob")).status_code
-            == 404
-        )
-        assert (
             client.get(
                 f"{path}/sessions/{session_id}/messages", headers=_headers("alice")
             ).status_code
             == 200
         )
-        if surface == "agent":
-            assert (
-                client.post(
-                    "/v1/agent/runs/run-1/resume",
-                    json={"session_id": session_id},
-                    headers=_headers("bob"),
-                ).status_code
-                == 404
-            )
 
-        replay = client.post(
-            f"{path}/completions",
-            json={"prompt": "Explain the release", "idempotency_key": "request-1"},
-            headers=_headers("alice"),
-        )
+        replay = client.post(f"{path}/completions", json=body, headers={**_headers("alice"), **key})
         assert replay.status_code == 200
         assert replay.headers["idempotency-replayed"] == "true"
-        assert replay.json()["session_id"] == session_id
+        assert replay.content == first.content
 
         other_credential = {"Authorization": f"Bearer {_token(sub='other-service', oid='alice')}"}
         same_user = client.post(
-            f"{path}/completions",
-            json={"prompt": "Explain the release", "idempotency_key": "request-1"},
-            headers=other_credential,
+            f"{path}/completions", json=body, headers={**other_credential, **key}
         )
         assert same_user.status_code == 200
         assert same_user.headers["idempotency-replayed"] == "true"
-        assert same_user.json()["session_id"] == session_id
 
         bob = client.post(
             f"{path}/completions",
-            json={"prompt": "Explain the release", "idempotency_key": "request-1"},
-            headers=_headers("bob"),
+            json={"message": "Explain the release"},
+            headers={**_headers("bob"), **key},
         )
         assert bob.status_code == 200
         assert bob.headers["idempotency-replayed"] == "false"
-        assert bob.json()["session_id"] != session_id
+        assert bob.json()["session_id"] is None
 
 
 @pytest.mark.blackbox
-@pytest.mark.parametrize("surface", ["chat", "agent"])
-def test_stream_announces_session_id_before_completion(
+def test_stream_names_the_session_before_the_completion(
     monkeypatch: pytest.MonkeyPatch,
-    surface: str,
 ) -> None:
     service = MockAppService()
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     settings = ApiSettings(auth_mode="hmac", auth_secret=SECRET, auth_user_id_claim="oid")
 
     with TestClient(create_fastapi_app(settings)) as client:
+        session_id = client.post("/v1/chat/sessions", json={}, headers=_headers("alice")).json()[
+            "session_id"
+        ]
         response = client.post(
-            f"/v1/{surface}/completions",
-            json={"prompt": "Explain the release", "stream": True},
+            "/v1/chat/completions",
+            json={"session_id": session_id, "message": "Explain the release", "stream": True},
             headers=_headers("alice"),
         )
 
     assert response.status_code == 200
     frames = _sse_frames(response.text)
-    session_id = frames[0][1]["session_id"]
-    assert isinstance(session_id, str) and session_id
-    assert frames[0][0] == "response.started"
+    assert frames[0] == (
+        "response.started",
+        {"session_id": session_id, "mode": "classic", "replayed": False},
+    )
     assert frames[-1][0] == "response.completed"
     assert frames[-1][1]["session_id"] == session_id
-    assert (
-        "DEFAULT",
-        "shared-service",
-        "alice",
-        session_id,
-        surface,
-    ) in service.conversation_sessions

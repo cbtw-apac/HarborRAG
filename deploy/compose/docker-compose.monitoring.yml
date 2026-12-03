@@ -9,6 +9,8 @@ services:
       - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ../prometheus/harborrag_alerts.yml:/etc/prometheus/harborrag_alerts.yml:ro
       - prometheus_data:/prometheus
+    secrets:
+      - api-scrape-token
     networks:
       - monitoring-network
       - harborrag-data-network
@@ -39,6 +41,10 @@ services:
       - loki_data:/loki
     networks:
       - monitoring-network
+
+secrets:
+  api-scrape-token:
+    environment: HARBORRAG_METRICS_SCRAPE_TOKEN
 
 volumes:
   prometheus_data:

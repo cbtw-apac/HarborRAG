@@ -1,14 +1,27 @@
-"""Validated configuration for SharePoint site connectors."""
+"""Validated configuration for SharePoint site connectors.
+
+``SharePointSiteConfig`` runs every startup check when it is built, so a
+connector or Graph client can trust its values. It holds settings only and
+never calls Graph.
+
+Typical usage example:
+
+    config = SharePointSiteConfig(site_url=site_url, access_token=token)
+    connector = SharePointConnector(config)
+"""
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
 from harborrag_adapters.connectors.file_filters import normalize_extension
+from harborrag_adapters.connectors.limits import (
+    DEFAULT_ALLOWED_EXTENSIONS as SHARED_ALLOWED_EXTENSIONS,
+)
+from harborrag_adapters.connectors.limits import DEFAULT_MAX_DOCUMENT_BYTES
 from harborrag_adapters.connectors.policies.validation import (
     validate_http_tuning,
     validate_https_url,
@@ -22,9 +35,10 @@ from .config_validation import (
     validate_extensions,
     validate_positive_limit,
     validate_scope,
+    validate_site_location,
     validate_site_url,
 )
-from .delegated import default_token_cache_path
+from .delegated import default_token_cache_path, require_plain_id
 from .drive_paths import parse_sharepoint_site_url
 
 
@@ -36,44 +50,55 @@ class SharePointAuthMode(StrEnum):
     DEVICE_CODE = "device_code"
 
 
-# Fallbacks for fields a connection omits. Deployments set these per connection
-# under `settings` in config/connectors.yaml; see config/connectors.example.yaml.
 DEFAULT_GRAPH_API_URL = "https://graph.microsoft.com/v1.0"
-DEFAULT_MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024
-DEFAULT_ALLOWED_EXTENSIONS = frozenset({".docx", ".pdf", ".pptx", ".xlsx", ".txt", ".md"})
+DEFAULT_MAX_FILE_SIZE_BYTES = DEFAULT_MAX_DOCUMENT_BYTES
+DEFAULT_ALLOWED_EXTENSIONS = frozenset(SHARED_ALLOWED_EXTENSIONS)
 
 
 @dataclass(slots=True)
 class SharePointSiteConfig:
-    """Configuration for one SharePoint crawl scope.
+    """Settings for one SharePoint crawl scope, validated when built.
 
-    A site can be addressed directly by ``site_id`` or parsed from ``site_url``.
-    The crawl scope is then one of:
+    The scope is a whole site, one document library, a folder in it, or
+    explicit files. Site and drive values go into Graph URL paths unquoted, so
+    each must stay inside its path segment. Delegated ``device_code`` access is
+    never inferred and must be chosen explicitly.
 
-    * the whole site: ``crawl_all_drives`` walks every document library;
-    * one document library: the default drive, ``drive_id``, or ``drive_name``;
-    * one folder: ``root_path`` inside that library, recursive unless
-      ``recursive`` is off;
-    * explicit files: ``item_ids`` inside that library.
-
-    Allowlists (``allowed_tenant_ids``, ``allowed_sites``,
-    ``allowed_path_prefixes``) are optional. When set, an item must pass every
-    one of them before its content is downloaded.
-
-    ``include_pages`` additionally discovers the site's modern pages. It is
-    off by default so existing connections keep ingesting exactly the files
-    they did before, and so a site owner opts in to page content explicitly.
-
-    ``auth_mode`` selects how Graph tokens are obtained:
-
-    * ``access_token``: a pre-issued token, used as-is;
-    * ``client_credentials``: app-only, with ``client_secret``;
-    * ``device_code``: delegated, as the user who signed in with the
-      ``sharepoint.login`` command; its refresh token lives in
-      ``token_cache_path``.
-
-    When unset it is inferred from the credentials present, which never
-    selects ``device_code``: delegated access must be chosen explicitly.
+    Attributes:
+        site_url: Site URL, parsed into ``hostname`` and ``site_path``.
+        hostname: SharePoint host name.
+        site_path: Site path below the host, empty for the root site.
+        site_id: Graph site ID, used instead of ``site_url``.
+        drive_id: Document library to crawl, by Graph ID.
+        drive_name: Document library to crawl, by name.
+        root_path: Folder inside the library to crawl.
+        item_ids: Drive item IDs to load instead of walking a folder.
+        crawl_all_drives: Crawl every document library of the site.
+        recursive: Walk subfolders too.
+        allowed_tenant_ids: Allowed Microsoft tenant IDs, or ``None`` for any.
+        allowed_sites: Allowed site IDs or URLs, or ``None`` for any.
+        allowed_path_prefixes: Allowed drive path prefixes, or ``None`` for any.
+        access_token: Pre-issued Graph token. Secret, kept out of ``repr``.
+        tenant_id: Microsoft Entra tenant ID used to request tokens.
+        client_id: Client ID of the app registration.
+        client_secret: App secret for client credentials. Secret, kept out of ``repr``.
+        auth_mode: How Graph tokens are obtained, inferred when unset.
+        token_cache_path: Where the device-code refresh token is cached.
+        harborrag_tenant_id: HarborRAG tenant that scopes the default token cache.
+        graph_api_url: Microsoft Graph base URL, HTTPS only.
+        allowed_extensions: File extensions to load.
+        excluded_extensions: File extensions to skip.
+        include_hidden: Also load items Graph marks hidden.
+        include_pages: Also load the site's modern pages. Off by default.
+        process_file_callback: Gets a file's name, size and MIME type and
+            returns whether to load it, with a reason.
+        max_file_size_bytes: Largest file to download, or ``None`` for no limit.
+        fail_on_error: Re-raise a ``process_file_callback`` error instead of skipping.
+        requests_per_minute: Graph request rate, from 1 to 6000.
+        page_size: Items per Graph page, from 1 to 100.
+        request_timeout_seconds: Timeout of one Graph request, in seconds.
+        max_retries: Retries of one failed Graph request.
+        backoff_factor: Base retry delay in seconds, doubled per attempt.
     """
 
     site_url: str | None = None
@@ -89,12 +114,13 @@ class SharePointSiteConfig:
     allowed_tenant_ids: set[str] | None = None
     allowed_sites: set[str] | None = None
     allowed_path_prefixes: list[str] | None = None
-    access_token: str | None = field(default=None, repr=False)  # secret
+    access_token: str | None = field(default=None, repr=False)
     tenant_id: str | None = None
     client_id: str | None = None
-    client_secret: str | None = field(default=None, repr=False)  # secret
+    client_secret: str | None = field(default=None, repr=False)
     auth_mode: SharePointAuthMode | str | None = None
     token_cache_path: str | None = None
+    harborrag_tenant_id: str | None = None
     graph_api_url: str = DEFAULT_GRAPH_API_URL
     allowed_extensions: set[str] = field(default_factory=lambda: set(DEFAULT_ALLOWED_EXTENSIONS))
     excluded_extensions: set[str] = field(default_factory=set)
@@ -104,24 +130,19 @@ class SharePointSiteConfig:
     max_file_size_bytes: int | None = DEFAULT_MAX_FILE_SIZE_BYTES
     fail_on_error: bool = False
     requests_per_minute: int = 120
-    page_size: int = 200
+    page_size: int = 100
     request_timeout_seconds: float = 60.0
     max_retries: int = 3
     backoff_factor: float = 0.5
 
     def __post_init__(self) -> None:
-        """Resolve site/auth shortcuts and validate paging and size limits."""
+        """Resolve site and auth shortcuts, then validate every setting.
+
+        Raises:
+            ValueError: A setting is missing, contradictory or unsafe.
+        """
         self.graph_api_url = self.graph_api_url.rstrip("/")
         validate_https_url("graph_api_url", self.graph_api_url)
-        self.tenant_id = self.tenant_id or os.getenv("MICROSOFT_TENANT_ID")
-        self.client_id = self.client_id or os.getenv("MICROSOFT_CLIENT_ID")
-        if self.auth_mode is not None:
-            # Normalize first so " Device_Code" still takes the delegated guard below.
-            self.auth_mode = str(self.auth_mode).strip().lower()
-        if self.auth_mode != SharePointAuthMode.DEVICE_CODE:
-            # A delegated connection must never fall back to ambient app credentials.
-            self.access_token = self.access_token or os.getenv("MICROSOFT_GRAPH_TOKEN")
-            self.client_secret = self.client_secret or os.getenv("MICROSOFT_CLIENT_SECRET")
 
         if self.site_url:
             validate_site_url(self.site_url)
@@ -134,15 +155,22 @@ class SharePointSiteConfig:
             raise ValueError(
                 "SharePoint config requires either site_id or site_url/hostname/site_path"
             )
+        validate_site_location(
+            hostname=self.hostname,
+            site_path=self.site_path,
+            site_id=self.site_id,
+            drive_id=self.drive_id,
+        )
         self._resolve_auth_mode()
+        self._require_plain_tenant_id()
         validate_http_tuning(
             requests_per_minute=self.requests_per_minute,
             request_timeout_seconds=self.request_timeout_seconds,
             max_retries=self.max_retries,
             backoff_factor=self.backoff_factor,
         )
-        if not 1 <= self.page_size <= 999:
-            raise ValueError("page_size must be between 1 and 999")
+        if not 1 <= self.page_size <= 100:
+            raise ValueError("page_size must be between 1 and 100")
         validate_non_negative_limit("max_file_size_bytes", self.max_file_size_bytes)
         validate_positive_limit("max_file_size_bytes", self.max_file_size_bytes)
         self.root_path = validate_drive_path("root_path", self.root_path)
@@ -154,7 +182,13 @@ class SharePointSiteConfig:
         validate_extensions(self.allowed_extensions)
         self._normalize_scope_and_allowlists()
 
+    def _require_plain_tenant_id(self) -> None:
+        """Refuse a ``tenant_id`` that is not a GUID or a domain name, before any URL uses it."""
+        if self.tenant_id:
+            require_plain_id("tenant_id", str(self.tenant_id))
+
     def _resolve_auth_mode(self) -> None:
+        """Infer or parse ``auth_mode`` and require the credentials it needs."""
         if self.auth_mode is None:
             if self.access_token:
                 self.auth_mode = SharePointAuthMode.ACCESS_TOKEN
@@ -179,13 +213,24 @@ class SharePointSiteConfig:
                 raise ValueError("auth_mode device_code requires tenant_id and client_id")
             if self.client_secret or self.access_token:
                 raise ValueError("auth_mode device_code does not use client_secret or access_token")
-            self.token_cache_path = str(
-                Path(self.token_cache_path).expanduser()
-                if self.token_cache_path
-                else default_token_cache_path(self.tenant_id, self.client_id)
-            )
+            self.token_cache_path = str(self._token_cache())
+
+    def _token_cache(self) -> Path:
+        """Return where the device-code refresh token is cached.
+
+        An explicit ``token_cache_path`` wins. Otherwise the default sits in the
+        HarborRAG tenant's folder, so ``harborrag_tenant_id`` must be set.
+        """
+        if self.token_cache_path:
+            return Path(self.token_cache_path).expanduser()
+        if not self.harborrag_tenant_id:
+            raise ValueError("auth_mode device_code needs token_cache_path or harborrag_tenant_id")
+        return default_token_cache_path(
+            self.harborrag_tenant_id, str(self.tenant_id), str(self.client_id)
+        )
 
     def _normalize_scope_and_allowlists(self) -> None:
+        """Trim ``item_ids``, reject contradictory scopes and normalize the allowlists."""
         if self.item_ids is not None:
             self.item_ids = [str(value).strip() for value in self.item_ids if str(value).strip()]
         validate_scope(

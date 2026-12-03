@@ -25,7 +25,7 @@ application = open_reader_application(RuntimeSettings())
 assert len(McpServer(tools=application.tools).list_tools()) == 11
 assert all(getattr(tool, 'runtime', None) is None for tool in application.tools)
 for prefix in ('harborrag_memory', 'harborrag_runtime.chat',
-               'harborrag_runtime.agent', 'harborrag_runtime.sdk',
+               'harborrag_runtime.sdk',
                'harborrag_runtime.ingestion'):
     assert not any(name == prefix or name.startswith(prefix + '.') for name in sys.modules), prefix
 """
@@ -64,6 +64,21 @@ async def test_reader_invocation_uses_shared_execution_audit(
     assert result["ok"] is True
     assert "tool_execution_completed" in audit_path.read_text()
     assert application._service is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reader_application_offers_a_tenant_directory_only_over_postgres() -> None:
+    over_postgres = open_reader_application(
+        RuntimeSettings(control_db_url="postgresql+asyncpg://reader:example@127.0.0.1:5432/harbor")
+    )
+    over_sqlite = open_reader_application(RuntimeSettings())
+    try:
+        assert over_postgres.tenant_directory is not None
+        assert over_sqlite.tenant_directory is None
+    finally:
+        await over_postgres.aclose()
+        await over_sqlite.aclose()
 
 
 def test_mcp_factory_uses_reader_application_catalog(monkeypatch: pytest.MonkeyPatch) -> None:

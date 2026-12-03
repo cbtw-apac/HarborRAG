@@ -1,3 +1,8 @@
+"""Ingestion contracts shared by connectors, the engine and the runtime.
+
+Core imports no other HarborRAG package.
+"""
+
 from .artifact_contracts import (
     ArtifactReference,
     ChunkIndexEntry,
@@ -37,6 +42,7 @@ from .identity import (
     reject_runtime_fields,
 )
 from .lifecycle_contracts import (
+    TASK_PROVENANCE_KEYS,
     ActiveDocumentVersion,
     DocumentFailure,
     DocumentRetirementResult,
@@ -48,6 +54,13 @@ from .lifecycle_contracts import (
     ReindexJob,
     ReindexProgress,
     TaskDocumentResult,
+)
+from .policies import (
+    CleanupPolicy,
+    DocumentVersionTransitionPolicy,
+    IngestionFailureClassifier,
+    PublicationPolicy,
+    SafeFailure,
 )
 from .projection_contracts import (
     GRAPH_SCHEMA_VERSION,
@@ -102,6 +115,8 @@ from .states import (
     is_retryable_failure_code,
 )
 from .task_query_contracts import (
+    FailurePage,
+    StoredFailure,
     StoredTaskDocumentResult,
     TaskDocumentPage,
     TaskPage,
@@ -109,6 +124,11 @@ from .task_query_contracts import (
 )
 
 __all__ = [
+    "CleanupPolicy",
+    "DocumentVersionTransitionPolicy",
+    "IngestionFailureClassifier",
+    "PublicationPolicy",
+    "SafeFailure",
     "ActiveDocumentVersion",
     "ActiveSourceDocument",
     "AdmissionSnapshot",
@@ -126,6 +146,7 @@ __all__ = [
     "CleanupJobState",
     "DiscoveredSourceItem",
     "DocumentFailure",
+    "FailurePage",
     "DocumentRetirementResult",
     "DocumentIdentityBuilder",
     "DocumentIngestionOutcome",
@@ -187,9 +208,11 @@ __all__ = [
     "SourceRelationDescriptor",
     "SourceScanState",
     "StoredSourceItem",
+    "StoredFailure",
     "StoredTaskDocumentResult",
     "SparseEncoderProfile",
     "SparseEncoding",
+    "TASK_PROVENANCE_KEYS",
     "TaskDocumentResult",
     "TaskDocumentPage",
     "TaskPage",

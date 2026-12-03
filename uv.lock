@@ -13,19 +13,16 @@ supported-markers = [
 [manifest]
 members = [
     "harborrag",
-    "harborrag-adapters",
-    "harborrag-app",
-    "harborrag-core",
-    "harborrag-engine",
     "harborrag-mcp-server",
-    "harborrag-memory",
-    "harborrag-runtime",
-    "harborrag-workspace",
 ]
 overrides = [
+    { name = "dnspython", specifier = "==2.9.2" },
     { name = "filelock", specifier = ">=4.2.1" },
+    { name = "mail-parser", specifier = "==4.6.3" },
+    { name = "opentelemetry-api", specifier = "==1.45.2" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pyyaml", specifier = ">=6.0.3,<7" },
+    { name = "soupsieve", specifier = "==4.1.1" },
 ]
 
 [[package]]
@@ -736,15 +733,6 @@ wheels = [
 ]
 
 [[package]]
-name = "cloudpickle"
-version = "3.1.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/27/fb/576f067976d320f5f0114a8d9fa1215425441bb35627b1993e5afd8111e5/cloudpickle-3.1.2.tar.gz", hash = "sha256:7fda9eb655c9c230dab534f1983763de5835249750e85fbcef43aaa30a9a2414", size = 22330, upload-time = "2025-11-03T09:25:26.604Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/39/799be3f2f0f38cc727ee3b4f1445fe6d5e4133064ec2e4115069418a5bb6/cloudpickle-3.1.2-py3-none-any.whl", hash = "sha256:9acb47f6afd73f60dc1df93bb801b472f05ff42fa6c84167d25cb206be1fbf4a", size = 22228, upload-time = "2025-11-03T09:25:25.534Z" },
-]
-
-[[package]]
 name = "cobble"
 version = "0.1.4"
 source = { registry = "https://pypi.org/simple" }
@@ -1087,11 +1075,11 @@ wheels = [
 
 [[package]]
 name = "dnspython"
-version = "2.9.0"
+version = "2.9.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ef/4a/50822184bd67cc6493f0fb6a880749158fcd31ab3fa07409acfd91f9fc85/dnspython-2.9.0.tar.gz", hash = "sha256:b44dc6b18f07a8b1c56676a19fbfdb5209415b046a9cece286baafa87ff3f7f1", size = 423560, upload-time = "2026-10-09T00:07:24.352Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/76/49/900383b471c645a3c397f47b3211d1fcecb3a540c98f683494cdf86b33de/dnspython-2.9.2.tar.gz", hash = "sha256:8d4d39a513e649d634004ce4d39ade2352efcea472a0247535a5c2d18a9d7ba9", size = 455484, upload-time = "2026-11-03T23:56:53.601Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/10/02/cdcc9b7c051786a103c3b09e1003a82fa0c66bcb91ffbdabcfbf7b4163b9/dnspython-2.9.0-py3-none-any.whl", hash = "sha256:9a4aedb833c3c1b49214d04d44d3032ab7a9135f7c1d29a549b4ff78fd82fda9", size = 354822, upload-time = "2026-10-09T00:07:22.622Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/0c/5346358b3a20275d256978c35203ddc2c8617f78c1b23795b79ba22ced6d/dnspython-2.9.2-py3-none-any.whl", hash = "sha256:af15f7d385a6ae2fb35a796fde2138004c8c42c7389090e2addc83e3b3340fd8", size = 360455, upload-time = "2026-11-03T23:56:52.088Z" },
 ]
 
 [[package]]
@@ -1878,116 +1866,112 @@ wheels = [
 
 [[package]]
 name = "harborrag"
-version = "2.0.0a2"
-source = { editable = "packages/harborrag" }
+version = "2.0.0"
+source = { editable = "." }
 dependencies = [
-    { name = "harborrag-app" },
-    { name = "harborrag-core" },
-    { name = "harborrag-runtime" },
+    { name = "aiosqlite" },
+    { name = "click" },
+    { name = "jsonschema" },
+    { name = "opentelemetry-api" },
+    { name = "prometheus-client" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "python-dotenv" },
+    { name = "pyyaml" },
+    { name = "requests" },
+    { name = "rich" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
+    { name = "typer" },
 ]
 
 [package.optional-dependencies]
 all = [
-    { name = "harborrag-adapters", extra = ["parsers-all"] },
-    { name = "harborrag-app", extra = ["api"] },
-    { name = "harborrag-mcp-server" },
-    { name = "harborrag-memory" },
-    { name = "harborrag-runtime", extra = ["production", "temporal"] },
+    { name = "aiobotocore" },
+    { name = "alembic" },
+    { name = "asyncpg" },
+    { name = "beautifulsoup4" },
+    { name = "cryptography" },
+    { name = "defusedxml" },
+    { name = "docling" },
+    { name = "docx2txt" },
+    { name = "falkordb" },
+    { name = "fastapi" },
+    { name = "greenlet" },
+    { name = "langchain-text-splitters" },
+    { name = "langfuse" },
+    { name = "litellm" },
+    { name = "liteparse" },
+    { name = "mineru" },
+    { name = "odfpy" },
+    { name = "olefile" },
+    { name = "onnxruntime" },
+    { name = "openpyxl" },
+    { name = "opentelemetry-sdk" },
+    { name = "paddleocr" },
+    { name = "pillow" },
+    { name = "pyarrow" },
+    { name = "pyjwt", extra = ["crypto"] },
+    { name = "pymupdf" },
+    { name = "pytesseract" },
+    { name = "python-pptx" },
+    { name = "qdrant-client" },
+    { name = "rapidocr" },
+    { name = "redis" },
+    { name = "sse-starlette" },
+    { name = "temporalio" },
+    { name = "tree-sitter" },
+    { name = "tree-sitter-bash" },
+    { name = "tree-sitter-c" },
+    { name = "tree-sitter-c-sharp" },
+    { name = "tree-sitter-cpp" },
+    { name = "tree-sitter-go" },
+    { name = "tree-sitter-java" },
+    { name = "tree-sitter-javascript" },
+    { name = "tree-sitter-php" },
+    { name = "tree-sitter-python" },
+    { name = "tree-sitter-ruby" },
+    { name = "tree-sitter-rust" },
+    { name = "tree-sitter-typescript" },
+    { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
+    { name = "xlrd" },
+]
+api = [
+    { name = "fastapi" },
+    { name = "pyjwt", extra = ["crypto"] },
+    { name = "redis" },
+    { name = "sse-starlette" },
+    { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
 ]
 chat = [
-    { name = "harborrag-adapters", extra = ["llm"] },
+    { name = "litellm" },
 ]
-cli = [
-    { name = "harborrag-app" },
-]
-falkordb = [
-    { name = "harborrag-adapters", extra = ["falkordb"] },
-]
-local = [
-    { name = "harborrag-adapters", extra = ["chunking", "control-plane", "falkordb", "llm", "parsers", "pdf-liteparse", "qdrant", "s3", "tables"] },
-]
-mcp = [
-    { name = "harborrag-mcp-server", extra = ["reader"] },
-]
-memory = [
-    { name = "harborrag-memory" },
-]
-postgres = [
-    { name = "harborrag-adapters", extra = ["control-plane", "postgres"] },
-]
-qdrant = [
-    { name = "harborrag-adapters", extra = ["qdrant"] },
-]
-redis = [
-    { name = "harborrag-adapters", extra = ["redis"] },
-]
-s3 = [
-    { name = "harborrag-adapters", extra = ["s3"] },
-]
-server = [
-    { name = "harborrag-app", extra = ["api"] },
-    { name = "harborrag-runtime", extra = ["reader"] },
-]
-temporal = [
-    { name = "harborrag-runtime", extra = ["temporal"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "harborrag-adapters", extras = ["chunking", "control-plane", "falkordb", "llm", "parsers", "pdf-liteparse", "qdrant", "s3", "tables"], marker = "extra == 'local'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-adapters", extras = ["control-plane", "postgres"], marker = "extra == 'postgres'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-adapters", extras = ["falkordb"], marker = "extra == 'falkordb'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-adapters", extras = ["llm"], marker = "extra == 'chat'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-adapters", extras = ["parsers-all"], marker = "extra == 'all'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-adapters", extras = ["qdrant"], marker = "extra == 'qdrant'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-adapters", extras = ["redis"], marker = "extra == 'redis'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-adapters", extras = ["s3"], marker = "extra == 's3'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-app", editable = "packages/harborrag-app" },
-    { name = "harborrag-app", marker = "extra == 'cli'", editable = "packages/harborrag-app" },
-    { name = "harborrag-app", extras = ["api"], marker = "extra == 'all'", editable = "packages/harborrag-app" },
-    { name = "harborrag-app", extras = ["api"], marker = "extra == 'server'", editable = "packages/harborrag-app" },
-    { name = "harborrag-core", editable = "packages/harborrag-core" },
-    { name = "harborrag-mcp-server", extras = ["mcp"], marker = "extra == 'all'", editable = "packages/harborrag-mcp-server" },
-    { name = "harborrag-mcp-server", extras = ["reader"], marker = "extra == 'mcp'", editable = "packages/harborrag-mcp-server" },
-    { name = "harborrag-memory", marker = "extra == 'all'", editable = "packages/harborrag-memory" },
-    { name = "harborrag-memory", marker = "extra == 'memory'", editable = "packages/harborrag-memory" },
-    { name = "harborrag-runtime", editable = "packages/harborrag-runtime" },
-    { name = "harborrag-runtime", extras = ["production", "temporal"], marker = "extra == 'all'", editable = "packages/harborrag-runtime" },
-    { name = "harborrag-runtime", extras = ["reader"], marker = "extra == 'server'", editable = "packages/harborrag-runtime" },
-    { name = "harborrag-runtime", extras = ["temporal"], marker = "extra == 'temporal'", editable = "packages/harborrag-runtime" },
-]
-provides-extras = ["local", "chat", "cli", "memory", "server", "temporal", "mcp", "qdrant", "falkordb", "postgres", "s3", "redis", "all"]
-
-[[package]]
-name = "harborrag-adapters"
-version = "2.0.0a2"
-source = { editable = "packages/harborrag-adapters" }
-dependencies = [
-    { name = "aiosqlite" },
-    { name = "harborrag-core" },
-    { name = "requests" },
-    { name = "sqlalchemy", extra = ["asyncio"] },
-]
-
-[package.optional-dependencies]
 chunking = [
     { name = "langchain-text-splitters" },
 ]
+chunking-code = [
+    { name = "tree-sitter" },
+    { name = "tree-sitter-bash" },
+    { name = "tree-sitter-c" },
+    { name = "tree-sitter-c-sharp" },
+    { name = "tree-sitter-cpp" },
+    { name = "tree-sitter-go" },
+    { name = "tree-sitter-java" },
+    { name = "tree-sitter-javascript" },
+    { name = "tree-sitter-php" },
+    { name = "tree-sitter-python" },
+    { name = "tree-sitter-ruby" },
+    { name = "tree-sitter-rust" },
+    { name = "tree-sitter-typescript" },
+]
+chunking-tokens = [
+    { name = "tiktoken" },
+]
 control-plane = [
-    { name = "aiosqlite" },
     { name = "alembic" },
     { name = "cryptography" },
     { name = "greenlet" },
-    { name = "sqlalchemy", extra = ["asyncio"] },
-]
-dev = [
-    { name = "mypy" },
-    { name = "ruff" },
-    { name = "types-defusedxml" },
-    { name = "types-hvac" },
-    { name = "types-openpyxl" },
-    { name = "types-pyyaml" },
-    { name = "types-xlrd" },
 ]
 document = [
     { name = "defusedxml" },
@@ -2014,23 +1998,55 @@ image-tesseract = [
     { name = "pillow" },
     { name = "pytesseract" },
 ]
-langchain = [
-    { name = "langchain-core" },
-]
 langfuse = [
     { name = "langfuse" },
 ]
 llm = [
     { name = "litellm" },
-    { name = "pydantic" },
-    { name = "pyyaml" },
+]
+local = [
+    { name = "aiobotocore" },
+    { name = "alembic" },
+    { name = "asyncpg" },
+    { name = "beautifulsoup4" },
+    { name = "cryptography" },
+    { name = "defusedxml" },
+    { name = "docx2txt" },
+    { name = "falkordb" },
+    { name = "greenlet" },
+    { name = "langchain-text-splitters" },
+    { name = "litellm" },
+    { name = "liteparse" },
+    { name = "odfpy" },
+    { name = "olefile" },
+    { name = "openpyxl" },
+    { name = "pillow" },
+    { name = "pyarrow" },
+    { name = "pymupdf" },
+    { name = "pytesseract" },
+    { name = "python-pptx" },
+    { name = "qdrant-client" },
+    { name = "temporalio" },
+    { name = "tree-sitter" },
+    { name = "tree-sitter-bash" },
+    { name = "tree-sitter-c" },
+    { name = "tree-sitter-c-sharp" },
+    { name = "tree-sitter-cpp" },
+    { name = "tree-sitter-go" },
+    { name = "tree-sitter-java" },
+    { name = "tree-sitter-javascript" },
+    { name = "tree-sitter-php" },
+    { name = "tree-sitter-python" },
+    { name = "tree-sitter-ruby" },
+    { name = "tree-sitter-rust" },
+    { name = "tree-sitter-typescript" },
+    { name = "xlrd" },
 ]
 markup = [
     { name = "beautifulsoup4" },
     { name = "defusedxml" },
 ]
 opentelemetry = [
-    { name = "opentelemetry-api" },
     { name = "opentelemetry-sdk" },
 ]
 parsers = [
@@ -2093,13 +2109,67 @@ pdf-pymupdf = [
     { name = "pymupdf" },
 ]
 postgres = [
+    { name = "alembic" },
     { name = "asyncpg" },
+    { name = "cryptography" },
+    { name = "greenlet" },
 ]
 presentation = [
     { name = "olefile" },
     { name = "python-pptx" },
 ]
+production = [
+    { name = "aiobotocore" },
+    { name = "alembic" },
+    { name = "asyncpg" },
+    { name = "beautifulsoup4" },
+    { name = "cryptography" },
+    { name = "defusedxml" },
+    { name = "docx2txt" },
+    { name = "falkordb" },
+    { name = "greenlet" },
+    { name = "langchain-text-splitters" },
+    { name = "langfuse" },
+    { name = "litellm" },
+    { name = "liteparse" },
+    { name = "odfpy" },
+    { name = "olefile" },
+    { name = "openpyxl" },
+    { name = "opentelemetry-sdk" },
+    { name = "pillow" },
+    { name = "pyarrow" },
+    { name = "pymupdf" },
+    { name = "pytesseract" },
+    { name = "python-pptx" },
+    { name = "qdrant-client" },
+    { name = "redis" },
+    { name = "temporalio" },
+    { name = "tree-sitter" },
+    { name = "tree-sitter-bash" },
+    { name = "tree-sitter-c" },
+    { name = "tree-sitter-c-sharp" },
+    { name = "tree-sitter-cpp" },
+    { name = "tree-sitter-go" },
+    { name = "tree-sitter-java" },
+    { name = "tree-sitter-javascript" },
+    { name = "tree-sitter-php" },
+    { name = "tree-sitter-python" },
+    { name = "tree-sitter-ruby" },
+    { name = "tree-sitter-rust" },
+    { name = "tree-sitter-typescript" },
+    { name = "xlrd" },
+]
 qdrant = [
+    { name = "qdrant-client" },
+]
+reader = [
+    { name = "aiobotocore" },
+    { name = "alembic" },
+    { name = "asyncpg" },
+    { name = "cryptography" },
+    { name = "falkordb" },
+    { name = "greenlet" },
+    { name = "litellm" },
     { name = "qdrant-client" },
 ]
 redis = [
@@ -2108,6 +2178,22 @@ redis = [
 s3 = [
     { name = "aiobotocore" },
 ]
+server = [
+    { name = "aiobotocore" },
+    { name = "alembic" },
+    { name = "asyncpg" },
+    { name = "cryptography" },
+    { name = "falkordb" },
+    { name = "fastapi" },
+    { name = "greenlet" },
+    { name = "litellm" },
+    { name = "pyjwt", extra = ["crypto"] },
+    { name = "qdrant-client" },
+    { name = "redis" },
+    { name = "sse-starlette" },
+    { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
+]
 spreadsheet = [
     { name = "openpyxl" },
     { name = "xlrd" },
@@ -2115,352 +2201,30 @@ spreadsheet = [
 tables = [
     { name = "pyarrow" },
 ]
-test = [
-    { name = "litellm" },
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-sdk" },
-    { name = "pillow" },
-    { name = "pyarrow" },
-    { name = "pytesseract" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "python-dotenv" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiobotocore", marker = "extra == 's3'", specifier = ">=3,<4" },
-    { name = "aiosqlite", specifier = ">=0.20,<1" },
-    { name = "aiosqlite", marker = "extra == 'control-plane'", specifier = ">=0.20,<1" },
-    { name = "alembic", marker = "extra == 'control-plane'", specifier = ">=1.13" },
-    { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.30,<1" },
-    { name = "beautifulsoup4", marker = "extra == 'markup'", specifier = ">=4.12.0" },
-    { name = "beautifulsoup4", marker = "extra == 'parsers'", specifier = ">=4.12.0" },
-    { name = "beautifulsoup4", marker = "extra == 'parsers-all'", specifier = ">=4.12.0" },
-    { name = "cryptography", marker = "extra == 'control-plane'", specifier = ">=42,<51" },
-    { name = "defusedxml", marker = "extra == 'document'", specifier = ">=0.7.1" },
-    { name = "defusedxml", marker = "extra == 'markup'", specifier = ">=0.7.1" },
-    { name = "defusedxml", marker = "extra == 'parsers'", specifier = ">=0.7.1" },
-    { name = "defusedxml", marker = "extra == 'parsers-all'", specifier = ">=0.7.1" },
-    { name = "docling", marker = "extra == 'parsers-all'", specifier = ">=2.0.0" },
-    { name = "docling", marker = "extra == 'pdf'", specifier = ">=2.0.0" },
-    { name = "docling", marker = "extra == 'pdf-docling'", specifier = ">=2.0.0" },
-    { name = "docx2txt", marker = "extra == 'document'", specifier = ">=0.9" },
-    { name = "docx2txt", marker = "extra == 'parsers'", specifier = ">=0.9" },
-    { name = "docx2txt", marker = "extra == 'parsers-all'", specifier = ">=0.9" },
-    { name = "falkordb", marker = "extra == 'falkordb'", specifier = ">=1.0,<2" },
-    { name = "greenlet", marker = "extra == 'control-plane'", specifier = ">=3" },
-    { name = "harborrag-core", editable = "packages/harborrag-core" },
-    { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=1.5,<2" },
-    { name = "langchain-text-splitters", marker = "extra == 'chunking'", specifier = ">=1.1,<2" },
-    { name = "langfuse", marker = "extra == 'langfuse'", specifier = ">=4,<5" },
-    { name = "litellm", marker = "extra == 'llm'", specifier = ">=1.106.0,<1.106.5" },
-    { name = "litellm", marker = "extra == 'test'", specifier = ">=1.106.0,<1.106.5" },
-    { name = "liteparse", marker = "extra == 'image'", specifier = ">=2.5.0" },
-    { name = "liteparse", marker = "extra == 'parsers'", specifier = ">=2.5.0" },
-    { name = "liteparse", marker = "extra == 'parsers-all'", specifier = ">=2.5.0" },
-    { name = "liteparse", marker = "extra == 'pdf'", specifier = ">=2.5.0" },
-    { name = "liteparse", marker = "extra == 'pdf-liteparse'", specifier = ">=2.5.0" },
-    { name = "mineru", marker = "extra == 'parsers-all'", specifier = ">=3.4.4,<4" },
-    { name = "mineru", marker = "extra == 'pdf'", specifier = ">=3.4.4,<4" },
-    { name = "mineru", marker = "extra == 'pdf-mineru'", specifier = ">=3.4.4,<4" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.16,<2" },
-    { name = "odfpy", marker = "extra == 'document'", specifier = ">=1.4.1" },
-    { name = "odfpy", marker = "extra == 'parsers'", specifier = ">=1.4.1" },
-    { name = "odfpy", marker = "extra == 'parsers-all'", specifier = ">=1.4.1" },
-    { name = "olefile", marker = "extra == 'document'", specifier = ">=0.47" },
-    { name = "olefile", marker = "extra == 'parsers'", specifier = ">=0.47" },
-    { name = "olefile", marker = "extra == 'parsers-all'", specifier = ">=0.47" },
-    { name = "olefile", marker = "extra == 'presentation'", specifier = ">=0.47" },
-    { name = "onnxruntime", marker = "extra == 'image'", specifier = ">=1.20,<2" },
-    { name = "onnxruntime", marker = "extra == 'image-rapidocr'", specifier = ">=1.20,<2" },
-    { name = "onnxruntime", marker = "extra == 'parsers-all'", specifier = ">=1.20,<2" },
-    { name = "onnxruntime", marker = "extra == 'pdf'", specifier = ">=1.20,<2" },
-    { name = "onnxruntime", marker = "extra == 'pdf-docling'", specifier = ">=1.20,<2" },
-    { name = "openpyxl", marker = "extra == 'parsers'", specifier = ">=3.1.0" },
-    { name = "openpyxl", marker = "extra == 'parsers-all'", specifier = ">=3.1.0" },
-    { name = "openpyxl", marker = "extra == 'spreadsheet'", specifier = ">=3.1.0" },
-    { name = "opentelemetry-api", marker = "extra == 'opentelemetry'", specifier = ">=1.45.1,<2" },
-    { name = "opentelemetry-api", marker = "extra == 'test'", specifier = ">=1.45.1,<2" },
-    { name = "opentelemetry-sdk", marker = "extra == 'opentelemetry'", specifier = ">=1.45.1,<2" },
-    { name = "opentelemetry-sdk", marker = "extra == 'test'", specifier = ">=1.45.1,<2" },
-    { name = "paddleocr", marker = "extra == 'parsers-all'", specifier = ">=3.0.0" },
-    { name = "paddleocr", marker = "extra == 'pdf'", specifier = ">=3.0.0" },
-    { name = "paddleocr", marker = "extra == 'pdf-ocr'", specifier = ">=3.0.0" },
-    { name = "pillow", marker = "extra == 'image'", specifier = ">=10.0.0" },
-    { name = "pillow", marker = "extra == 'image-rapidocr'", specifier = ">=10.0.0" },
-    { name = "pillow", marker = "extra == 'image-tesseract'", specifier = ">=10.0.0" },
-    { name = "pillow", marker = "extra == 'parsers'", specifier = ">=10.0.0" },
-    { name = "pillow", marker = "extra == 'parsers-all'", specifier = ">=10.0.0" },
-    { name = "pillow", marker = "extra == 'test'", specifier = ">=10.0.0" },
-    { name = "pyarrow", marker = "extra == 'tables'", specifier = "==25.0.0" },
-    { name = "pyarrow", marker = "extra == 'test'", specifier = "==25.0.0" },
-    { name = "pydantic", marker = "extra == 'llm'", specifier = ">=2.13,<3" },
-    { name = "pymupdf", marker = "extra == 'parsers'", specifier = ">=1.24.0" },
-    { name = "pymupdf", marker = "extra == 'parsers-all'", specifier = ">=1.24.0" },
-    { name = "pymupdf", marker = "extra == 'pdf'", specifier = ">=1.24.0" },
-    { name = "pymupdf", marker = "extra == 'pdf-pymupdf'", specifier = ">=1.24.0" },
-    { name = "pytesseract", marker = "extra == 'image'", specifier = ">=0.3.13" },
-    { name = "pytesseract", marker = "extra == 'image-tesseract'", specifier = ">=0.3.13" },
-    { name = "pytesseract", marker = "extra == 'parsers'", specifier = ">=0.3.13" },
-    { name = "pytesseract", marker = "extra == 'parsers-all'", specifier = ">=0.3.13" },
-    { name = "pytesseract", marker = "extra == 'test'", specifier = ">=0.3.13" },
-    { name = "pytest", marker = "extra == 'test'", specifier = ">=9,<10" },
-    { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=1.3,<2" },
-    { name = "pytest-cov", marker = "extra == 'test'", specifier = ">=7.1,<8" },
-    { name = "python-dotenv", marker = "extra == 'test'", specifier = ">=1,<2" },
-    { name = "python-pptx", marker = "extra == 'parsers'", specifier = ">=1.0.0" },
-    { name = "python-pptx", marker = "extra == 'parsers-all'", specifier = ">=1.0.0" },
-    { name = "python-pptx", marker = "extra == 'presentation'", specifier = ">=1.0.0" },
-    { name = "pyyaml", marker = "extra == 'llm'", specifier = ">=6.0,<7" },
-    { name = "qdrant-client", marker = "extra == 'qdrant'", specifier = ">=1.10,<2" },
-    { name = "rapidocr", marker = "extra == 'image'", specifier = ">=3.1,<4" },
-    { name = "rapidocr", marker = "extra == 'image-rapidocr'", specifier = ">=3.1,<4" },
-    { name = "rapidocr", marker = "extra == 'parsers-all'", specifier = ">=3.1,<4" },
-    { name = "rapidocr", marker = "extra == 'pdf'", specifier = ">=3.1,<4" },
-    { name = "rapidocr", marker = "extra == 'pdf-docling'", specifier = ">=3.1,<4" },
-    { name = "redis", marker = "extra == 'redis'", specifier = ">=5,<6" },
-    { name = "requests", specifier = ">=2.28.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12,<1" },
-    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0,<3" },
-    { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'control-plane'", specifier = ">=2.0,<3" },
-    { name = "types-defusedxml", marker = "extra == 'dev'", specifier = ">=0.7,<1" },
-    { name = "types-hvac", marker = "extra == 'dev'", specifier = ">=2.3,<3" },
-    { name = "types-openpyxl", marker = "extra == 'dev'", specifier = ">=3.1,<4" },
-    { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0,<7" },
-    { name = "types-xlrd", marker = "extra == 'dev'", specifier = ">=2.0,<3" },
-    { name = "xlrd", marker = "extra == 'parsers'", specifier = ">=2.0.1" },
-    { name = "xlrd", marker = "extra == 'parsers-all'", specifier = ">=2.0.1" },
-    { name = "xlrd", marker = "extra == 'spreadsheet'", specifier = ">=2.0.1" },
-]
-provides-extras = ["chunking", "langchain", "control-plane", "redis", "s3", "qdrant", "falkordb", "postgres", "tables", "parsers", "pdf", "pdf-docling", "pdf-pymupdf", "pdf-liteparse", "pdf-mineru", "pdf-ocr", "document", "spreadsheet", "presentation", "markup", "image", "image-tesseract", "image-rapidocr", "parsers-all", "llm", "langfuse", "opentelemetry", "test", "dev"]
-
-[[package]]
-name = "harborrag-app"
-version = "2.0.0a2"
-source = { editable = "packages/harborrag-app" }
-dependencies = [
-    { name = "harborrag-core" },
-    { name = "harborrag-engine" },
-    { name = "harborrag-memory" },
-    { name = "harborrag-runtime" },
-    { name = "pydantic" },
-    { name = "python-dotenv" },
-    { name = "pyyaml" },
-    { name = "rich" },
-    { name = "typer" },
-]
-
-[package.optional-dependencies]
-api = [
-    { name = "fastapi" },
-    { name = "prometheus-client" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "pyjwt", extra = ["crypto"] },
-    { name = "sse-starlette" },
-    { name = "uvicorn", extra = ["standard"] },
-    { name = "websockets" },
-]
-durable = [
-    { name = "harborrag-runtime", extra = ["temporal"] },
-]
-production = [
-    { name = "harborrag-adapters", extra = ["control-plane", "falkordb", "llm", "postgres", "qdrant", "s3"] },
-    { name = "harborrag-runtime", extra = ["temporal"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.115" },
-    { name = "harborrag-adapters", extras = ["control-plane", "falkordb", "llm", "postgres", "qdrant", "s3"], marker = "extra == 'production'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-core", editable = "packages/harborrag-core" },
-    { name = "harborrag-engine", editable = "packages/harborrag-engine" },
-    { name = "harborrag-memory", editable = "packages/harborrag-memory" },
-    { name = "harborrag-runtime", editable = "packages/harborrag-runtime" },
-    { name = "harborrag-runtime", extras = ["temporal"], marker = "extra == 'durable'", editable = "packages/harborrag-runtime" },
-    { name = "harborrag-runtime", extras = ["temporal"], marker = "extra == 'production'", editable = "packages/harborrag-runtime" },
-    { name = "prometheus-client", marker = "extra == 'api'", specifier = ">=0.19,<1" },
-    { name = "pydantic", specifier = ">=2.13,<3" },
-    { name = "pydantic", marker = "extra == 'api'", specifier = ">=2.7" },
-    { name = "pydantic-settings", marker = "extra == 'api'", specifier = ">=2.2" },
-    { name = "pyjwt", extras = ["crypto"], marker = "extra == 'api'", specifier = ">=2.8" },
-    { name = "python-dotenv", specifier = ">=1,<2" },
-    { name = "pyyaml", specifier = ">=6.0,<7" },
-    { name = "rich", specifier = ">=14,<16" },
-    { name = "sse-starlette", marker = "extra == 'api'", specifier = ">=2.1" },
-    { name = "typer", specifier = ">=0.24,<0.27" },
-    { name = "uvicorn", extras = ["standard"], marker = "extra == 'api'", specifier = ">=0.30" },
-    { name = "websockets", marker = "extra == 'api'", specifier = ">=12" },
-]
-provides-extras = ["api", "durable", "production"]
-
-[[package]]
-name = "harborrag-core"
-version = "2.0.0a2"
-source = { editable = "packages/harborrag-core" }
-dependencies = [
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
-
-[[package]]
-name = "harborrag-engine"
-version = "2.0.0a2"
-source = { editable = "packages/harborrag-engine" }
-dependencies = [
-    { name = "harborrag-core" },
-    { name = "jsonschema" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "harborrag-core", editable = "packages/harborrag-core" },
-    { name = "jsonschema", specifier = ">=4.26,<5" },
-]
-
-[[package]]
-name = "harborrag-mcp-server"
-version = "2.0.0a2"
-source = { editable = "packages/harborrag-mcp-server" }
-dependencies = [
-    { name = "fastmcp" },
-    { name = "harborrag-core" },
-    { name = "harborrag-engine" },
-    { name = "harborrag-runtime" },
-    { name = "jsonschema" },
-    { name = "pydantic" },
-    { name = "python-dotenv" },
-    { name = "pyyaml" },
-]
-
-[package.optional-dependencies]
-reader = [
-    { name = "harborrag-runtime", extra = ["reader"] },
-]
-ui = [
-    { name = "fastmcp", extra = ["apps"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastmcp", specifier = ">=4.1.2,<5" },
-    { name = "fastmcp", extras = ["apps"], marker = "extra == 'ui'", specifier = ">=4.1.2,<5" },
-    { name = "harborrag-core", editable = "packages/harborrag-core" },
-    { name = "harborrag-engine", editable = "packages/harborrag-engine" },
-    { name = "harborrag-runtime", editable = "packages/harborrag-runtime" },
-    { name = "harborrag-runtime", extras = ["reader"], marker = "extra == 'reader'", editable = "packages/harborrag-runtime" },
-    { name = "jsonschema", specifier = ">=4.26,<5" },
-    { name = "pydantic", specifier = ">=2.12,<3" },
-    { name = "python-dotenv", specifier = ">=1,<2" },
-    { name = "pyyaml", specifier = ">=6.0.2,<7" },
-]
-provides-extras = ["mcp", "reader", "ui"]
-
-[[package]]
-name = "harborrag-memory"
-version = "2.0.0a2"
-source = { editable = "packages/harborrag-memory" }
-dependencies = [
-    { name = "harborrag-core" },
-    { name = "langchain-core" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "harborrag-core", editable = "packages/harborrag-core" },
-    { name = "langchain-core", specifier = ">=1.5,<2" },
-    { name = "pydantic", specifier = ">=2.13,<3" },
-]
-
-[[package]]
-name = "harborrag-runtime"
-version = "2.0.0a2"
-source = { editable = "packages/harborrag-runtime" }
-dependencies = [
-    { name = "harborrag-adapters" },
-    { name = "harborrag-core" },
-    { name = "harborrag-engine" },
-    { name = "jsonschema" },
-    { name = "opentelemetry-api" },
-    { name = "prometheus-client" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "pyyaml" },
-]
-
-[package.optional-dependencies]
-chat = [
-    { name = "harborrag-adapters", extra = ["llm"] },
-]
-dev = [
-    { name = "types-pyyaml" },
-]
-memory = [
-    { name = "harborrag-memory" },
-]
-production = [
-    { name = "harborrag-adapters", extra = ["chunking", "control-plane", "falkordb", "langfuse", "llm", "opentelemetry", "parsers", "pdf-liteparse", "postgres", "qdrant", "redis", "s3", "tables"] },
-]
-reader = [
-    { name = "harborrag-adapters", extra = ["control-plane", "falkordb", "llm", "postgres", "qdrant", "s3"] },
-]
 temporal = [
-    { name = "cloudpickle" },
     { name = "temporalio" },
 ]
 
-[package.metadata]
-requires-dist = [
-    { name = "cloudpickle", marker = "extra == 'temporal'", specifier = ">=3.1,<4" },
-    { name = "harborrag-adapters", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-adapters", extras = ["chunking", "control-plane", "falkordb", "langfuse", "llm", "opentelemetry", "parsers", "pdf-liteparse", "postgres", "qdrant", "redis", "s3", "tables"], marker = "extra == 'production'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-adapters", extras = ["control-plane", "falkordb", "llm", "postgres", "qdrant", "s3"], marker = "extra == 'reader'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-adapters", extras = ["llm"], marker = "extra == 'chat'", editable = "packages/harborrag-adapters" },
-    { name = "harborrag-core", editable = "packages/harborrag-core" },
-    { name = "harborrag-engine", editable = "packages/harborrag-engine" },
-    { name = "harborrag-memory", marker = "extra == 'memory'", editable = "packages/harborrag-memory" },
-    { name = "jsonschema", specifier = ">=4.26,<5" },
-    { name = "opentelemetry-api", specifier = ">=1.45.1,<2" },
-    { name = "prometheus-client", specifier = ">=0.19,<1" },
-    { name = "pydantic", specifier = ">=2.13,<3" },
-    { name = "pydantic-settings", specifier = ">=2.2" },
-    { name = "pyyaml", specifier = ">=6.0.0" },
-    { name = "temporalio", marker = "extra == 'temporal'", specifier = ">=1.30,<2" },
-    { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0,<7" },
-]
-provides-extras = ["reader", "chat", "agent", "memory", "temporal", "production", "dev"]
-
-[[package]]
-name = "harborrag-workspace"
-version = "2.0.0a2"
-source = { virtual = "." }
-
-[package.optional-dependencies]
+[package.dev-dependencies]
 dev = [
     { name = "beautifulsoup4" },
     { name = "cairosvg" },
-    { name = "click" },
     { name = "defusedxml" },
     { name = "docx2txt" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "httpx2" },
     { name = "import-linter" },
-    { name = "langchain-core" },
     { name = "litellm" },
+    { name = "liteparse" },
     { name = "mypy" },
+    { name = "odfpy" },
+    { name = "olefile" },
     { name = "openpyxl" },
-    { name = "opentelemetry-api" },
     { name = "opentelemetry-sdk" },
     { name = "packaging" },
     { name = "pillow" },
     { name = "pre-commit" },
-    { name = "prometheus-client" },
     { name = "pyarrow" },
     { name = "pymupdf" },
     { name = "pytesseract" },
@@ -2471,13 +2235,18 @@ dev = [
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
     { name = "python-docx" },
-    { name = "python-dotenv" },
     { name = "python-pptx" },
-    { name = "requests" },
     { name = "requests-mock" },
     { name = "responses" },
     { name = "ruff" },
+    { name = "tree-sitter" },
+    { name = "tree-sitter-python" },
+    { name = "types-defusedxml" },
+    { name = "types-hvac" },
     { name = "types-jsonschema" },
+    { name = "types-openpyxl" },
+    { name = "types-pyyaml" },
+    { name = "types-xlrd" },
     { name = "xlrd" },
     { name = "xlwt" },
 ]
@@ -2488,68 +2257,354 @@ docs = [
     { name = "tomli" },
 ]
 
-[package.dev-dependencies]
+[package.metadata]
+requires-dist = [
+    { name = "aiobotocore", marker = "extra == 'all'", specifier = ">=3,<4" },
+    { name = "aiobotocore", marker = "extra == 'local'", specifier = ">=3,<4" },
+    { name = "aiobotocore", marker = "extra == 'production'", specifier = ">=3,<4" },
+    { name = "aiobotocore", marker = "extra == 'reader'", specifier = ">=3,<4" },
+    { name = "aiobotocore", marker = "extra == 's3'", specifier = ">=3,<4" },
+    { name = "aiobotocore", marker = "extra == 'server'", specifier = ">=3,<4" },
+    { name = "aiosqlite", specifier = ">=0.20,<1" },
+    { name = "alembic", marker = "extra == 'all'", specifier = ">=1.13" },
+    { name = "alembic", marker = "extra == 'control-plane'", specifier = ">=1.13" },
+    { name = "alembic", marker = "extra == 'local'", specifier = ">=1.13" },
+    { name = "alembic", marker = "extra == 'postgres'", specifier = ">=1.13" },
+    { name = "alembic", marker = "extra == 'production'", specifier = ">=1.13" },
+    { name = "alembic", marker = "extra == 'reader'", specifier = ">=1.13" },
+    { name = "alembic", marker = "extra == 'server'", specifier = ">=1.13" },
+    { name = "asyncpg", marker = "extra == 'all'", specifier = ">=0.30,<1" },
+    { name = "asyncpg", marker = "extra == 'local'", specifier = ">=0.30,<1" },
+    { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.30,<1" },
+    { name = "asyncpg", marker = "extra == 'production'", specifier = ">=0.30,<1" },
+    { name = "asyncpg", marker = "extra == 'reader'", specifier = ">=0.30,<1" },
+    { name = "asyncpg", marker = "extra == 'server'", specifier = ">=0.30,<1" },
+    { name = "beautifulsoup4", marker = "extra == 'all'", specifier = ">=4.12.0" },
+    { name = "beautifulsoup4", marker = "extra == 'local'", specifier = ">=4.12.0" },
+    { name = "beautifulsoup4", marker = "extra == 'markup'", specifier = ">=4.12.0" },
+    { name = "beautifulsoup4", marker = "extra == 'parsers'", specifier = ">=4.12.0" },
+    { name = "beautifulsoup4", marker = "extra == 'parsers-all'", specifier = ">=4.12.0" },
+    { name = "beautifulsoup4", marker = "extra == 'production'", specifier = ">=4.12.0" },
+    { name = "click", specifier = ">=8.4.0,<9" },
+    { name = "cryptography", marker = "extra == 'all'", specifier = ">=42,<51" },
+    { name = "cryptography", marker = "extra == 'control-plane'", specifier = ">=42,<51" },
+    { name = "cryptography", marker = "extra == 'local'", specifier = ">=42,<51" },
+    { name = "cryptography", marker = "extra == 'postgres'", specifier = ">=42,<51" },
+    { name = "cryptography", marker = "extra == 'production'", specifier = ">=42,<51" },
+    { name = "cryptography", marker = "extra == 'reader'", specifier = ">=42,<51" },
+    { name = "cryptography", marker = "extra == 'server'", specifier = ">=42,<51" },
+    { name = "defusedxml", marker = "extra == 'all'", specifier = ">=0.7.1" },
+    { name = "defusedxml", marker = "extra == 'document'", specifier = ">=0.7.1" },
+    { name = "defusedxml", marker = "extra == 'local'", specifier = ">=0.7.1" },
+    { name = "defusedxml", marker = "extra == 'markup'", specifier = ">=0.7.1" },
+    { name = "defusedxml", marker = "extra == 'parsers'", specifier = ">=0.7.1" },
+    { name = "defusedxml", marker = "extra == 'parsers-all'", specifier = ">=0.7.1" },
+    { name = "defusedxml", marker = "extra == 'production'", specifier = ">=0.7.1" },
+    { name = "docling", marker = "extra == 'all'", specifier = ">=2.0.0" },
+    { name = "docling", marker = "extra == 'parsers-all'", specifier = ">=2.0.0" },
+    { name = "docling", marker = "extra == 'pdf'", specifier = ">=2.0.0" },
+    { name = "docling", marker = "extra == 'pdf-docling'", specifier = ">=2.0.0" },
+    { name = "docx2txt", marker = "extra == 'all'", specifier = ">=0.9" },
+    { name = "docx2txt", marker = "extra == 'document'", specifier = ">=0.9" },
+    { name = "docx2txt", marker = "extra == 'local'", specifier = ">=0.9" },
+    { name = "docx2txt", marker = "extra == 'parsers'", specifier = ">=0.9" },
+    { name = "docx2txt", marker = "extra == 'parsers-all'", specifier = ">=0.9" },
+    { name = "docx2txt", marker = "extra == 'production'", specifier = ">=0.9" },
+    { name = "falkordb", marker = "extra == 'all'", specifier = ">=1.0,<2" },
+    { name = "falkordb", marker = "extra == 'falkordb'", specifier = ">=1.0,<2" },
+    { name = "falkordb", marker = "extra == 'local'", specifier = ">=1.0,<2" },
+    { name = "falkordb", marker = "extra == 'production'", specifier = ">=1.0,<2" },
+    { name = "falkordb", marker = "extra == 'reader'", specifier = ">=1.0,<2" },
+    { name = "falkordb", marker = "extra == 'server'", specifier = ">=1.0,<2" },
+    { name = "fastapi", marker = "extra == 'all'", specifier = ">=0.115" },
+    { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.115" },
+    { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.115" },
+    { name = "greenlet", marker = "extra == 'all'", specifier = ">=3" },
+    { name = "greenlet", marker = "extra == 'control-plane'", specifier = ">=3" },
+    { name = "greenlet", marker = "extra == 'local'", specifier = ">=3" },
+    { name = "greenlet", marker = "extra == 'postgres'", specifier = ">=3" },
+    { name = "greenlet", marker = "extra == 'production'", specifier = ">=3" },
+    { name = "greenlet", marker = "extra == 'reader'", specifier = ">=3" },
+    { name = "greenlet", marker = "extra == 'server'", specifier = ">=3" },
+    { name = "jsonschema", specifier = ">=4.26,<5" },
+    { name = "langchain-text-splitters", marker = "extra == 'all'", specifier = ">=1.1,<2" },
+    { name = "langchain-text-splitters", marker = "extra == 'chunking'", specifier = ">=1.1,<2" },
+    { name = "langchain-text-splitters", marker = "extra == 'local'", specifier = ">=1.1,<2" },
+    { name = "langchain-text-splitters", marker = "extra == 'production'", specifier = ">=1.1,<2" },
+    { name = "langfuse", marker = "extra == 'all'", specifier = ">=4,<5" },
+    { name = "langfuse", marker = "extra == 'langfuse'", specifier = ">=4,<5" },
+    { name = "langfuse", marker = "extra == 'production'", specifier = ">=4,<5" },
+    { name = "litellm", marker = "extra == 'all'", specifier = ">=1.106.0,<1.106.5" },
+    { name = "litellm", marker = "extra == 'chat'", specifier = ">=1.106.0,<1.106.5" },
+    { name = "litellm", marker = "extra == 'llm'", specifier = ">=1.106.0,<1.106.5" },
+    { name = "litellm", marker = "extra == 'local'", specifier = ">=1.106.0,<1.106.5" },
+    { name = "litellm", marker = "extra == 'production'", specifier = ">=1.106.0,<1.106.5" },
+    { name = "litellm", marker = "extra == 'reader'", specifier = ">=1.106.0,<1.106.5" },
+    { name = "litellm", marker = "extra == 'server'", specifier = ">=1.106.0,<1.106.5" },
+    { name = "liteparse", marker = "extra == 'all'", specifier = ">=2.5.0" },
+    { name = "liteparse", marker = "extra == 'image'", specifier = ">=2.5.0" },
+    { name = "liteparse", marker = "extra == 'local'", specifier = ">=2.5.0" },
+    { name = "liteparse", marker = "extra == 'parsers'", specifier = ">=2.5.0" },
+    { name = "liteparse", marker = "extra == 'parsers-all'", specifier = ">=2.5.0" },
+    { name = "liteparse", marker = "extra == 'pdf'", specifier = ">=2.5.0" },
+    { name = "liteparse", marker = "extra == 'pdf-liteparse'", specifier = ">=2.5.0" },
+    { name = "liteparse", marker = "extra == 'production'", specifier = ">=2.5.0" },
+    { name = "mineru", marker = "extra == 'all'", specifier = ">=3.4.4,<4" },
+    { name = "mineru", marker = "extra == 'parsers-all'", specifier = ">=3.4.4,<4" },
+    { name = "mineru", marker = "extra == 'pdf'", specifier = ">=3.4.4,<4" },
+    { name = "mineru", marker = "extra == 'pdf-mineru'", specifier = ">=3.4.4,<4" },
+    { name = "odfpy", marker = "extra == 'all'", specifier = ">=1.4.1" },
+    { name = "odfpy", marker = "extra == 'document'", specifier = ">=1.4.1" },
+    { name = "odfpy", marker = "extra == 'local'", specifier = ">=1.4.1" },
+    { name = "odfpy", marker = "extra == 'parsers'", specifier = ">=1.4.1" },
+    { name = "odfpy", marker = "extra == 'parsers-all'", specifier = ">=1.4.1" },
+    { name = "odfpy", marker = "extra == 'production'", specifier = ">=1.4.1" },
+    { name = "olefile", marker = "extra == 'all'", specifier = ">=0.47" },
+    { name = "olefile", marker = "extra == 'document'", specifier = ">=0.47" },
+    { name = "olefile", marker = "extra == 'local'", specifier = ">=0.47" },
+    { name = "olefile", marker = "extra == 'parsers'", specifier = ">=0.47" },
+    { name = "olefile", marker = "extra == 'parsers-all'", specifier = ">=0.47" },
+    { name = "olefile", marker = "extra == 'presentation'", specifier = ">=0.47" },
+    { name = "olefile", marker = "extra == 'production'", specifier = ">=0.47" },
+    { name = "onnxruntime", marker = "extra == 'all'", specifier = ">=1.20,<2" },
+    { name = "onnxruntime", marker = "extra == 'image'", specifier = ">=1.20,<2" },
+    { name = "onnxruntime", marker = "extra == 'image-rapidocr'", specifier = ">=1.20,<2" },
+    { name = "onnxruntime", marker = "extra == 'parsers-all'", specifier = ">=1.20,<2" },
+    { name = "onnxruntime", marker = "extra == 'pdf'", specifier = ">=1.20,<2" },
+    { name = "onnxruntime", marker = "extra == 'pdf-docling'", specifier = ">=1.20,<2" },
+    { name = "openpyxl", marker = "extra == 'all'", specifier = ">=3.1.0" },
+    { name = "openpyxl", marker = "extra == 'local'", specifier = ">=3.1.0" },
+    { name = "openpyxl", marker = "extra == 'parsers'", specifier = ">=3.1.0" },
+    { name = "openpyxl", marker = "extra == 'parsers-all'", specifier = ">=3.1.0" },
+    { name = "openpyxl", marker = "extra == 'production'", specifier = ">=3.1.0" },
+    { name = "openpyxl", marker = "extra == 'spreadsheet'", specifier = ">=3.1.0" },
+    { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'all'", specifier = ">=1.45.1,<2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'opentelemetry'", specifier = ">=1.45.1,<2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'production'", specifier = ">=1.45.1,<2" },
+    { name = "paddleocr", marker = "extra == 'all'", specifier = ">=3.0.0" },
+    { name = "paddleocr", marker = "extra == 'parsers-all'", specifier = ">=3.0.0" },
+    { name = "paddleocr", marker = "extra == 'pdf'", specifier = ">=3.0.0" },
+    { name = "paddleocr", marker = "extra == 'pdf-ocr'", specifier = ">=3.0.0" },
+    { name = "pillow", marker = "extra == 'all'", specifier = ">=10.0.0" },
+    { name = "pillow", marker = "extra == 'image'", specifier = ">=10.0.0" },
+    { name = "pillow", marker = "extra == 'image-rapidocr'", specifier = ">=10.0.0" },
+    { name = "pillow", marker = "extra == 'image-tesseract'", specifier = ">=10.0.0" },
+    { name = "pillow", marker = "extra == 'local'", specifier = ">=10.0.0" },
+    { name = "pillow", marker = "extra == 'parsers'", specifier = ">=10.0.0" },
+    { name = "pillow", marker = "extra == 'parsers-all'", specifier = ">=10.0.0" },
+    { name = "pillow", marker = "extra == 'production'", specifier = ">=10.0.0" },
+    { name = "prometheus-client", specifier = ">=0.19,<1" },
+    { name = "pyarrow", marker = "extra == 'all'", specifier = "==25.0.0" },
+    { name = "pyarrow", marker = "extra == 'local'", specifier = "==25.0.0" },
+    { name = "pyarrow", marker = "extra == 'production'", specifier = "==25.0.0" },
+    { name = "pyarrow", marker = "extra == 'tables'", specifier = "==25.0.0" },
+    { name = "pydantic", specifier = ">=2.13,<3" },
+    { name = "pydantic-settings", specifier = ">=2.2" },
+    { name = "pyjwt", extras = ["crypto"], marker = "extra == 'all'", specifier = ">=2.8" },
+    { name = "pyjwt", extras = ["crypto"], marker = "extra == 'api'", specifier = ">=2.8" },
+    { name = "pyjwt", extras = ["crypto"], marker = "extra == 'server'", specifier = ">=2.8" },
+    { name = "pymupdf", marker = "extra == 'all'", specifier = ">=1.24.0" },
+    { name = "pymupdf", marker = "extra == 'local'", specifier = ">=1.24.0" },
+    { name = "pymupdf", marker = "extra == 'parsers'", specifier = ">=1.24.0" },
+    { name = "pymupdf", marker = "extra == 'parsers-all'", specifier = ">=1.24.0" },
+    { name = "pymupdf", marker = "extra == 'pdf'", specifier = ">=1.24.0" },
+    { name = "pymupdf", marker = "extra == 'pdf-pymupdf'", specifier = ">=1.24.0" },
+    { name = "pymupdf", marker = "extra == 'production'", specifier = ">=1.24.0" },
+    { name = "pytesseract", marker = "extra == 'all'", specifier = ">=0.3.13" },
+    { name = "pytesseract", marker = "extra == 'image'", specifier = ">=0.3.13" },
+    { name = "pytesseract", marker = "extra == 'image-tesseract'", specifier = ">=0.3.13" },
+    { name = "pytesseract", marker = "extra == 'local'", specifier = ">=0.3.13" },
+    { name = "pytesseract", marker = "extra == 'parsers'", specifier = ">=0.3.13" },
+    { name = "pytesseract", marker = "extra == 'parsers-all'", specifier = ">=0.3.13" },
+    { name = "pytesseract", marker = "extra == 'production'", specifier = ">=0.3.13" },
+    { name = "python-dotenv", specifier = ">=1,<2" },
+    { name = "python-pptx", marker = "extra == 'all'", specifier = ">=1.0.0" },
+    { name = "python-pptx", marker = "extra == 'local'", specifier = ">=1.0.0" },
+    { name = "python-pptx", marker = "extra == 'parsers'", specifier = ">=1.0.0" },
+    { name = "python-pptx", marker = "extra == 'parsers-all'", specifier = ">=1.0.0" },
+    { name = "python-pptx", marker = "extra == 'presentation'", specifier = ">=1.0.0" },
+    { name = "python-pptx", marker = "extra == 'production'", specifier = ">=1.0.0" },
+    { name = "pyyaml", specifier = ">=6.0,<7" },
+    { name = "qdrant-client", marker = "extra == 'all'", specifier = ">=1.17,<1.20" },
+    { name = "qdrant-client", marker = "extra == 'local'", specifier = ">=1.17,<1.20" },
+    { name = "qdrant-client", marker = "extra == 'production'", specifier = ">=1.17,<1.20" },
+    { name = "qdrant-client", marker = "extra == 'qdrant'", specifier = ">=1.17,<1.20" },
+    { name = "qdrant-client", marker = "extra == 'reader'", specifier = ">=1.17,<1.20" },
+    { name = "qdrant-client", marker = "extra == 'server'", specifier = ">=1.17,<1.20" },
+    { name = "rapidocr", marker = "extra == 'all'", specifier = ">=3.1,<4" },
+    { name = "rapidocr", marker = "extra == 'image'", specifier = ">=3.1,<4" },
+    { name = "rapidocr", marker = "extra == 'image-rapidocr'", specifier = ">=3.1,<4" },
+    { name = "rapidocr", marker = "extra == 'parsers-all'", specifier = ">=3.1,<4" },
+    { name = "rapidocr", marker = "extra == 'pdf'", specifier = ">=3.1,<4" },
+    { name = "rapidocr", marker = "extra == 'pdf-docling'", specifier = ">=3.1,<4" },
+    { name = "redis", marker = "extra == 'all'", specifier = ">=5,<6" },
+    { name = "redis", marker = "extra == 'api'", specifier = ">=5,<6" },
+    { name = "redis", marker = "extra == 'production'", specifier = ">=5,<6" },
+    { name = "redis", marker = "extra == 'redis'", specifier = ">=5,<6" },
+    { name = "redis", marker = "extra == 'server'", specifier = ">=5,<6" },
+    { name = "requests", specifier = ">=2.28.0" },
+    { name = "rich", specifier = ">=14,<16" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0,<3" },
+    { name = "sse-starlette", marker = "extra == 'all'", specifier = ">=2.1" },
+    { name = "sse-starlette", marker = "extra == 'api'", specifier = ">=2.1" },
+    { name = "sse-starlette", marker = "extra == 'server'", specifier = ">=2.1" },
+    { name = "temporalio", marker = "extra == 'all'", specifier = ">=1.37,<2" },
+    { name = "temporalio", marker = "extra == 'local'", specifier = ">=1.37,<2" },
+    { name = "temporalio", marker = "extra == 'production'", specifier = ">=1.37,<2" },
+    { name = "temporalio", marker = "extra == 'temporal'", specifier = ">=1.37,<2" },
+    { name = "tiktoken", marker = "extra == 'chunking-tokens'", specifier = ">=0.9,<1" },
+    { name = "tree-sitter", marker = "extra == 'all'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter", marker = "extra == 'chunking-code'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter", marker = "extra == 'local'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter", marker = "extra == 'production'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-bash", marker = "extra == 'all'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-bash", marker = "extra == 'chunking-code'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-bash", marker = "extra == 'local'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-bash", marker = "extra == 'production'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-c", marker = "extra == 'all'", specifier = ">=0.24,<0.25" },
+    { name = "tree-sitter-c", marker = "extra == 'chunking-code'", specifier = ">=0.24,<0.25" },
+    { name = "tree-sitter-c", marker = "extra == 'local'", specifier = ">=0.24,<0.25" },
+    { name = "tree-sitter-c", marker = "extra == 'production'", specifier = ">=0.24,<0.25" },
+    { name = "tree-sitter-c-sharp", marker = "extra == 'all'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-c-sharp", marker = "extra == 'chunking-code'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-c-sharp", marker = "extra == 'local'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-c-sharp", marker = "extra == 'production'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-cpp", marker = "extra == 'all'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-cpp", marker = "extra == 'chunking-code'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-cpp", marker = "extra == 'local'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-cpp", marker = "extra == 'production'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-go", marker = "extra == 'all'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-go", marker = "extra == 'chunking-code'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-go", marker = "extra == 'local'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-go", marker = "extra == 'production'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-java", marker = "extra == 'all'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-java", marker = "extra == 'chunking-code'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-java", marker = "extra == 'local'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-java", marker = "extra == 'production'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-javascript", marker = "extra == 'all'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-javascript", marker = "extra == 'chunking-code'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-javascript", marker = "extra == 'local'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-javascript", marker = "extra == 'production'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-php", marker = "extra == 'all'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-php", marker = "extra == 'chunking-code'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-php", marker = "extra == 'local'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-php", marker = "extra == 'production'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-python", marker = "extra == 'all'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-python", marker = "extra == 'chunking-code'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-python", marker = "extra == 'local'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-python", marker = "extra == 'production'", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-ruby", marker = "extra == 'all'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-ruby", marker = "extra == 'chunking-code'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-ruby", marker = "extra == 'local'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-ruby", marker = "extra == 'production'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-rust", marker = "extra == 'all'", specifier = ">=0.24,<0.25" },
+    { name = "tree-sitter-rust", marker = "extra == 'chunking-code'", specifier = ">=0.24,<0.25" },
+    { name = "tree-sitter-rust", marker = "extra == 'local'", specifier = ">=0.24,<0.25" },
+    { name = "tree-sitter-rust", marker = "extra == 'production'", specifier = ">=0.24,<0.25" },
+    { name = "tree-sitter-typescript", marker = "extra == 'all'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-typescript", marker = "extra == 'chunking-code'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-typescript", marker = "extra == 'local'", specifier = ">=0.23,<0.24" },
+    { name = "tree-sitter-typescript", marker = "extra == 'production'", specifier = ">=0.23,<0.24" },
+    { name = "typer", specifier = ">=0.24,<0.25" },
+    { name = "uvicorn", extras = ["standard"], marker = "extra == 'all'", specifier = ">=0.30" },
+    { name = "uvicorn", extras = ["standard"], marker = "extra == 'api'", specifier = ">=0.30" },
+    { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'", specifier = ">=0.30" },
+    { name = "websockets", marker = "extra == 'all'", specifier = ">=12" },
+    { name = "websockets", marker = "extra == 'api'", specifier = ">=12" },
+    { name = "websockets", marker = "extra == 'server'", specifier = ">=12" },
+    { name = "xlrd", marker = "extra == 'all'", specifier = ">=2.0.1" },
+    { name = "xlrd", marker = "extra == 'local'", specifier = ">=2.0.1" },
+    { name = "xlrd", marker = "extra == 'parsers'", specifier = ">=2.0.1" },
+    { name = "xlrd", marker = "extra == 'parsers-all'", specifier = ">=2.0.1" },
+    { name = "xlrd", marker = "extra == 'production'", specifier = ">=2.0.1" },
+    { name = "xlrd", marker = "extra == 'spreadsheet'", specifier = ">=2.0.1" },
+]
+provides-extras = ["chunking", "chunking-code", "chunking-tokens", "control-plane", "redis", "s3", "qdrant", "falkordb", "postgres", "tables", "parsers", "pdf", "pdf-docling", "pdf-pymupdf", "pdf-liteparse", "pdf-mineru", "pdf-ocr", "document", "spreadsheet", "presentation", "markup", "image", "image-tesseract", "image-rapidocr", "parsers-all", "llm", "langfuse", "opentelemetry", "reader", "chat", "temporal", "production", "api", "local", "server", "all"]
+
+[package.metadata.requires-dev]
 dev = [
-    { name = "harborrag-adapters", extra = ["parsers", "pdf-liteparse"] },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-timeout" },
+    { name = "beautifulsoup4", specifier = ">=4.12.0" },
+    { name = "cairosvg", specifier = ">=2.7.0" },
+    { name = "defusedxml", specifier = ">=0.7.1" },
+    { name = "docx2txt", specifier = ">=0.9" },
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "httpx2", specifier = ">=2.10.0,<3" },
+    { name = "import-linter", specifier = ">=2.13,<3" },
+    { name = "litellm", specifier = ">=1.106.0,<1.106.5" },
+    { name = "liteparse", specifier = ">=2.5.0" },
+    { name = "mypy", specifier = ">=1.16,<2" },
+    { name = "odfpy", specifier = ">=1.4.1" },
+    { name = "olefile", specifier = ">=0.47" },
+    { name = "openpyxl", specifier = ">=3.1.0" },
+    { name = "opentelemetry-sdk", specifier = ">=1.45.1,<2" },
+    { name = "packaging", specifier = ">=24,<27" },
+    { name = "pillow", specifier = ">=10.0.0" },
+    { name = "pre-commit", specifier = ">=3.5.0" },
+    { name = "pyarrow", specifier = "==25.0.0" },
+    { name = "pymupdf", specifier = ">=1.24.0" },
+    { name = "pytesseract", specifier = ">=0.3.13" },
+    { name = "pytest", specifier = ">=9.1.1,<10" },
+    { name = "pytest-asyncio", specifier = ">=1.4.0,<2" },
+    { name = "pytest-cov", specifier = ">=7.1,<8" },
+    { name = "pytest-mock", specifier = ">=3.12.0" },
+    { name = "pytest-timeout", specifier = ">=2.4.0" },
+    { name = "pytest-xdist", specifier = ">=3.8.0" },
+    { name = "python-docx", specifier = ">=1.1.0" },
+    { name = "python-pptx", specifier = ">=1.0.0" },
+    { name = "requests-mock", specifier = ">=1.11.0" },
+    { name = "responses", specifier = ">=0.24.1" },
+    { name = "ruff", specifier = ">=0.12,<1" },
+    { name = "tree-sitter", specifier = ">=0.25,<0.26" },
+    { name = "tree-sitter-python", specifier = ">=0.25,<0.26" },
+    { name = "types-defusedxml", specifier = ">=0.7,<1" },
+    { name = "types-hvac", specifier = ">=2.3,<3" },
+    { name = "types-jsonschema", specifier = ">=4.26,<5" },
+    { name = "types-openpyxl", specifier = ">=3.1,<4" },
+    { name = "types-pyyaml", specifier = ">=6.0,<7" },
+    { name = "types-xlrd", specifier = ">=2.0,<3" },
+    { name = "xlrd", specifier = ">=2.0.1" },
+    { name = "xlwt", specifier = ">=1.3.0" },
+]
+docs = [
+    { name = "markdown", specifier = ">=3.5.0" },
+    { name = "pygments", specifier = ">=2.15.0" },
+    { name = "pymdown-extensions", specifier = ">=10.0.0" },
+    { name = "tomli", specifier = ">=2.0.0" },
+]
+
+[[package]]
+name = "harborrag-mcp-server"
+version = "2.0.0"
+source = { editable = "packages/harborrag-mcp-server" }
+dependencies = [
+    { name = "fastmcp" },
+    { name = "harborrag" },
+    { name = "jsonschema" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+]
+
+[package.optional-dependencies]
+reader = [
+    { name = "harborrag", extra = ["reader"] },
+]
+ui = [
+    { name = "fastmcp", extra = ["apps"] },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "beautifulsoup4", marker = "extra == 'dev'", specifier = ">=4.12.0" },
-    { name = "cairosvg", marker = "extra == 'dev'", specifier = ">=2.7.0" },
-    { name = "click", marker = "extra == 'dev'", specifier = ">=8.1,<9" },
-    { name = "defusedxml", marker = "extra == 'dev'", specifier = ">=0.7.1" },
-    { name = "docx2txt", marker = "extra == 'dev'", specifier = ">=0.9" },
-    { name = "fastapi", marker = "extra == 'dev'", specifier = ">=0.115" },
-    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.1" },
-    { name = "httpx2", marker = "extra == 'dev'", specifier = ">=2.10.0,<3" },
-    { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.13,<3" },
-    { name = "langchain-core", marker = "extra == 'dev'", specifier = ">=1.5,<2" },
-    { name = "litellm", marker = "extra == 'dev'", specifier = ">=1.106.0,<1.106.5" },
-    { name = "markdown", marker = "extra == 'docs'", specifier = ">=3.5.0" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0.0" },
-    { name = "openpyxl", marker = "extra == 'dev'", specifier = ">=3.1.0" },
-    { name = "opentelemetry-api", marker = "extra == 'dev'", specifier = ">=1.45.1,<2" },
-    { name = "opentelemetry-sdk", marker = "extra == 'dev'", specifier = ">=1.45.1,<2" },
-    { name = "packaging", marker = "extra == 'dev'", specifier = ">=24,<27" },
-    { name = "pillow", marker = "extra == 'dev'", specifier = ">=10.0.0" },
-    { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.5.0" },
-    { name = "prometheus-client", marker = "extra == 'dev'", specifier = ">=0.19.0,<1.0.0" },
-    { name = "pyarrow", marker = "extra == 'dev'", specifier = "==25.0.0" },
-    { name = "pygments", marker = "extra == 'docs'", specifier = ">=2.15.0" },
-    { name = "pymdown-extensions", marker = "extra == 'docs'", specifier = ">=10.0.0" },
-    { name = "pymupdf", marker = "extra == 'dev'", specifier = ">=1.24.0" },
-    { name = "pytesseract", marker = "extra == 'dev'", specifier = ">=0.3.13" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.21.1" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.1.0" },
-    { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.12.0" },
-    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3.0" },
-    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.8.0" },
-    { name = "python-docx", marker = "extra == 'dev'", specifier = ">=1.1.0" },
-    { name = "python-dotenv", marker = "extra == 'dev'", specifier = ">=1,<2" },
-    { name = "python-pptx", marker = "extra == 'dev'", specifier = ">=1.0.0" },
-    { name = "requests", marker = "extra == 'dev'", specifier = ">=2.28.0" },
-    { name = "requests-mock", marker = "extra == 'dev'", specifier = ">=1.11.0" },
-    { name = "responses", marker = "extra == 'dev'", specifier = ">=0.24.1" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.1.0" },
-    { name = "tomli", marker = "extra == 'docs'", specifier = ">=2.0.0" },
-    { name = "types-jsonschema", marker = "extra == 'dev'", specifier = ">=4.26,<5" },
-    { name = "xlrd", marker = "extra == 'dev'", specifier = ">=2.0.1" },
-    { name = "xlwt", marker = "extra == 'dev'", specifier = ">=1.3.0" },
+    { name = "fastmcp", specifier = ">=4.1.2,<5" },
+    { name = "fastmcp", extras = ["apps"], marker = "extra == 'ui'", specifier = ">=4.1.2,<5" },
+    { name = "harborrag", editable = "." },
+    { name = "harborrag", extras = ["reader"], marker = "extra == 'reader'", editable = "." },
+    { name = "jsonschema", specifier = ">=4.26,<5" },
+    { name = "pydantic", specifier = ">=2.12,<3" },
+    { name = "pyyaml", specifier = ">=6.0.2,<7" },
 ]
-provides-extras = ["dev", "docs"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "harborrag-adapters", extras = ["parsers", "pdf-liteparse"], editable = "packages/harborrag-adapters" },
-    { name = "pytest", specifier = ">=9.1.1" },
-    { name = "pytest-asyncio", specifier = ">=1.4.0" },
-    { name = "pytest-timeout", specifier = ">=2.4.0" },
-]
+provides-extras = ["reader", "ui"]
 
 [[package]]
 name = "hf-xet"
@@ -2919,14 +2974,14 @@ wheels = [
 
 [[package]]
 name = "joserfc"
-version = "1.7.4"
+version = "1.7.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c7/e0/27a6a081ae25420eda6768ceae05d7022a7f2447f420588843f2a44e4298/joserfc-1.7.4.tar.gz", hash = "sha256:b3bc561672ae541b17a9237053b48a03dacddd92d68047b3ecdfb4b5714a88ed", size = 234027, upload-time = "2026-07-19T15:43:02.739Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bd/15/48ff246732232d35ee234228def22b52455fcc55577f06146602399a29b0/joserfc-1.7.7.tar.gz", hash = "sha256:471d0fd12a5a0d1c0942de280f39efe6f597878315033270b504d4d006d25510", size = 237446, upload-time = "2026-10-19T00:30:29.974Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f9/bf/249dcd99b3376375910b7fa922383b57792975c8758f50d44612e749226c/joserfc-1.7.4-py3-none-any.whl", hash = "sha256:32d46c2cd5e3203c13e87a6c61333cab310b1ba80cd54b4c4f386a848a122463", size = 71000, upload-time = "2026-07-19T15:43:01.299Z" },
+    { url = "https://files.pythonhosted.org/packages/df/9f/934db284aa22f37af59708e382903860d4b81329c137b1b0ed2745daeb65/joserfc-1.7.7-py3-none-any.whl", hash = "sha256:06979cfbab78bc802f14c0358f32969826cc26720e13cb38926ffdc86bc0cb2c", size = 71758, upload-time = "2026-10-19T00:30:28.498Z" },
 ]
 
 [[package]]
@@ -3376,11 +3431,11 @@ wheels = [
 
 [[package]]
 name = "mail-parser"
-version = "4.4.0"
+version = "4.6.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/9c/6e/2cee08e0d6fbce02a301d5ab72ef5ffe8f47dd59ac3d8ce61324d8a9143a/mail_parser-4.4.0.tar.gz", hash = "sha256:82d2c0fa98a138620feaa87a378af2a2643b2941b2e125d7abfc65dd21094b33", size = 2852896, upload-time = "2026-06-11T06:56:49.789Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/da/37/4fe3355cfee767234fc57cd62a48ef15829d8cd8e14c7c3412e4f1f16908/mail_parser-4.6.3.tar.gz", hash = "sha256:9b89d91d741ba4688fd4ac0f5071f2b0e238683cf9e94dec407fe3eba0c42698", size = 2898823, upload-time = "2026-08-19T22:09:14.671Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/26/a7/99dfed167ba728384521acd54fadbb7649ce49333018f42e1f190ed25911/mail_parser-4.4.0-py3-none-any.whl", hash = "sha256:46f7931817660fec4f7723e6f1722e66a9cce44c2daeacbeb9e705078379561f", size = 35504, upload-time = "2026-06-11T06:56:48.348Z" },
+    { url = "https://files.pythonhosted.org/packages/05/b2/db246a5f5e430e05ab358501cd34cfe2b422951a2738daf6054f4c2af885/mail_parser-4.6.3-py3-none-any.whl", hash = "sha256:abfcba25955332c72d81c06aaf32107744fd70e610a6e50899efada542712afa", size = 50027, upload-time = "2026-08-19T22:09:13.196Z" },
 ]
 
 [[package]]
@@ -3890,14 +3945,14 @@ wheels = [
 
 [[package]]
 name = "nexus-rpc"
-version = "1.4.0"
+version = "1.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/35/d5/cd1ffb202b76ebc1b33c1332a3416e55a39929006982adc2b1eb069aaa9b/nexus_rpc-1.4.0.tar.gz", hash = "sha256:3b8b373d4865671789cc43623e3dc0bcbf192562e40e13727e17f1c149050fba", size = 82367, upload-time = "2026-02-25T22:01:34.053Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/25/e5/25be948c92492cfc8ac24a524ad8828fe0cb9f71f46a974d7a37f0794a26/nexus_rpc-1.5.0.tar.gz", hash = "sha256:be2d6934414677bc9dd8e571fb5106c22b8769edc19562c3f49d9988edd24e1c", size = 97404, upload-time = "2026-10-28T17:12:21.82Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/11/52/6327a5f4fda01207205038a106a99848a41c83e933cd23ea2cab3d2ebc6c/nexus_rpc-1.4.0-py3-none-any.whl", hash = "sha256:14c953d3519113f8ccec533a9efdb6b10c28afef75d11cdd6d422640c40b3a49", size = 29645, upload-time = "2026-02-25T22:01:33.122Z" },
+    { url = "https://files.pythonhosted.org/packages/33/e2/00541e7997f3dfb294f7be3dafea3307ea09b9d3fd332054fe4d30627efc/nexus_rpc-1.5.0-py3-none-any.whl", hash = "sha256:5d6e856972be812573948df02da2257344c407a8eaa99977b5d38be54448305a", size = 30406, upload-time = "2026-10-28T17:12:20.245Z" },
 ]
 
 [[package]]
@@ -4243,14 +4298,14 @@ wheels = [
 
 [[package]]
 name = "opentelemetry-api"
-version = "1.45.1"
+version = "1.45.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2e/02/6e0ae9cc61bd3169d401077b507b3ebc344745171e1051ab430be012dcd9/opentelemetry_api-1.45.1.tar.gz", hash = "sha256:aa38ed19bcc084ba42782a73255b3582283eced7ad6dddbd6695189e69adfb75", size = 72804, upload-time = "2026-10-06T17:32:58.133Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/19/14/cf3a6b6448849656e1e5f4e2101f3988dc6789724050096aba1bc5ccf592/opentelemetry_api-1.45.2.tar.gz", hash = "sha256:d7b0008e21e5fd61cbe7a7f34ca3b6905a78ab677d9bc395e299359c75cda6b4", size = 73277, upload-time = "2026-10-29T17:29:37.888Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1e/41/f7dcf80b81ee8e71c1a2b59f14208bc723edbd89ed027a73b175abf6348e/opentelemetry_api-1.45.1-py3-none-any.whl", hash = "sha256:b31553efa588ae44bc306f863c785c5333a9ecc091248c6ee68b4b6c87fdedfb", size = 60256, upload-time = "2026-10-06T17:32:33.506Z" },
+    { url = "https://files.pythonhosted.org/packages/a9/2d/610db864d7513158cebb8f36cc88e67e73bd6c7aa1905ef18d89e1281c81/opentelemetry_api-1.45.2-py3-none-any.whl", hash = "sha256:2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34", size = 60335, upload-time = "2026-10-29T17:29:06.955Z" },
 ]
 
 [[package]]
@@ -4328,29 +4383,29 @@ wheels = [
 
 [[package]]
 name = "opentelemetry-sdk"
-version = "1.45.1"
+version = "1.45.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-api" },
     { name = "opentelemetry-semantic-conventions" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a1/79/7392e21a1c8f0c61d90b223e31c7e48cb9d452e91a6b820ad24cca5f23c4/opentelemetry_sdk-1.45.1.tar.gz", hash = "sha256:63d24a6ca645019a631e6a51999c73e93adcac1196ca640b8ae78a7cc4762bf3", size = 218324, upload-time = "2026-10-06T17:33:13.26Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/1a/74a21d4d6969fb8b432ac397e66112a8167a6deb267ea4559dbaf2fe91ef/opentelemetry_sdk-1.45.2.tar.gz", hash = "sha256:7eec4de13dd21ff3a1670dcb0e02079e692736f94d733dfdce5af461d884248d", size = 221705, upload-time = "2026-10-29T17:29:54.685Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/95/3c/87c42b4bd6dd297536f04cd9383d212ac557ecd49f2cbdcd46da1c9ef5c8/opentelemetry_sdk-1.45.1-py3-none-any.whl", hash = "sha256:c604c11dc429810812348989115fa44bd558772a3d7442afc43d024f2c250ca4", size = 140063, upload-time = "2026-10-06T17:32:55.04Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/a5/9a3b793ef48245f2336a16beb2324c2397dbb3f987cd68942f77cca06156/opentelemetry_sdk-1.45.2-py3-none-any.whl", hash = "sha256:ff974ea70ee4f1d51e2ec152db37c2b626c7bf82bb3f7d86114fd8704e7199c6", size = 141756, upload-time = "2026-10-29T17:29:33.722Z" },
 ]
 
 [[package]]
 name = "opentelemetry-semantic-conventions"
-version = "0.66b1"
+version = "0.66b2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-api" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/46/e4/dbbfb2a010c4db2224a5114638acede6fe563d33cc20fb1752cebcbe6298/opentelemetry_semantic_conventions-0.66b1.tar.gz", hash = "sha256:497ca63bf383723411e8eaf60c8779e9877633c936bb641080adab59d0eb6ec8", size = 150250, upload-time = "2026-10-06T17:33:14.073Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/37/3f/50f95972b50e8e353f5b9342034c9cd17730f1956f009ce6a3fbbd89f9ce/opentelemetry_semantic_conventions-0.66b2.tar.gz", hash = "sha256:7da5f1a5dc4383eb66711d4d3d3e71824d9403ac1559fea021cc103c1a4c4976", size = 150246, upload-time = "2026-10-29T17:29:55.682Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bc/14/67f8aa798857f8cf686f515bf93d9bb877ce952ddc8efae0fa25b45ce0d6/opentelemetry_semantic_conventions-0.66b1-py3-none-any.whl", hash = "sha256:d4cddeb4315490b35213f55e2bdc9ac54bb1e4d318927475bed62b35545e581b", size = 206279, upload-time = "2026-10-06T17:32:56.103Z" },
+    { url = "https://files.pythonhosted.org/packages/67/bd/6bf33ed31521c565931c037e9e81bac47c1acb000e850c6e24220e2a0c00/opentelemetry_semantic_conventions-0.66b2-py3-none-any.whl", hash = "sha256:4cbe61e5f9275d57ab31708446e7938ef4291ebbe6a7fca6f7a629c5acae87d8", size = 206280, upload-time = "2026-10-29T17:29:35.062Z" },
 ]
 
 [[package]]
@@ -5172,11 +5227,11 @@ wheels = [
 
 [[package]]
 name = "pypdf"
-version = "6.21.2"
+version = "6.21.4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/06/28/081f1cbcca7042441dafc8de00f48ba60853f89e5bff92c5f26477346d81/pypdf-6.21.2.tar.gz", hash = "sha256:0a3e1c5c886a1be03646c16a04827cc166c2a0575c971b26a4bf89686551c2d4", size = 7144571, upload-time = "2026-10-21T16:44:55.272Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1e/e1/ec8f4d155c997c45917153a5521e60d6ee6389d68abdcbc8e44e564caffc/pypdf-6.21.4.tar.gz", hash = "sha256:c8817e3f888d47a087872ded69812c1ef30cacb871d6e053e0c00bbaf0bc2163", size = 7109255, upload-time = "2026-10-28T17:00:54.81Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1b/4d/c9d2d67f204eff463237a1a8f5e25a6923b7b1043982b91fcaf104c8ef60/pypdf-6.21.2-py3-none-any.whl", hash = "sha256:1d44d1a3a200f25062adff0085b02040e4646431ac2ccac22e42679e91466084", size = 407766, upload-time = "2026-10-21T16:44:53.626Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/4b/77e8ad4ac42c9d93600f40541a50e9feb3a61d2bbee2d76f659346072051/pypdf-6.21.4-py3-none-any.whl", hash = "sha256:33e4fb41ca352810eb4e9838aa0d82d6888a5f8bf682f43e99cce5faa666255c", size = 410430, upload-time = "2026-10-28T17:00:53.146Z" },
 ]
 
 [[package]]
@@ -6160,11 +6215,11 @@ wheels = [
 
 [[package]]
 name = "soupsieve"
-version = "2.9"
+version = "4.1.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/80/f1/93422647dd7e461f23d254e6b2bfa687a85b53aeb4903fcdbb74474d4584/soupsieve-2.9.tar.gz", hash = "sha256:acee8417325c5653e1377dc31eccad59eb82cbc65942afe6174c53b3aaad63fc", size = 122122, upload-time = "2026-07-19T01:35:18.425Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1f/52/ee5646b65d98a252e807ccc37725363942372a4113072e0bce7ed22f8b84/soupsieve-4.1.1.tar.gz", hash = "sha256:b296bd2d2f65b1a78149f3d7bf6736a147d2c9e2dfbde0e4404639d748a02e03", size = 169784, upload-time = "2026-11-14T17:23:32.467Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/d6/3185ab5ad1280319b31986898f3206dd7227cd75e293d4dba2a5e6bf27a0/soupsieve-2.9-py3-none-any.whl", hash = "sha256:a2b2c76d67df2382d245409fd71e321a571717e58463efa32ace87dcadac2c12", size = 37387, upload-time = "2026-07-19T01:35:17.106Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/65/7fae69a095696195334a934eab23aeb12e2715e6c3f08025d2f91942750e/soupsieve-4.1.1-py3-none-any.whl", hash = "sha256:8ff3422dab0b720fb667ee79864d80531a0e57994a13eb701697719ffcb751f6", size = 55089, upload-time = "2026-11-14T17:23:31.001Z" },
 ]
 
 [[package]]
@@ -6262,7 +6317,7 @@ wheels = [
 
 [[package]]
 name = "temporalio"
-version = "1.30.0"
+version = "1.37.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "nexus-rpc" },
@@ -6270,13 +6325,15 @@ dependencies = [
     { name = "types-protobuf" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/00/b0/ad8fc3cd7425c6551a637bf23c798e8fdd8eb7a3ec4fee4f46f7678ba8d2/temporalio-1.30.0.tar.gz", hash = "sha256:7c025919511bb465392d547e48ccb85fd560a995db4ebcc82fdb43cddf088e6f", size = 2686876, upload-time = "2026-07-02T21:04:46.713Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cb/d4/52b885d9db21e3ed7c35a3eda7e3f8cbb3a1f1f983c9f610fdce3b39529e/temporalio-1.37.0.tar.gz", hash = "sha256:e2f0847c97785b605bac439e54d03cb45ca711aba3facf8f06b711dee5026ab9", size = 3058823, upload-time = "2026-11-24T23:52:46.67Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/02/39/842fdffe93388dd30ac12a53a698f71cbfb68b3bc938f30f3e5d6a36d4ad/temporalio-1.30.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:6773a6b708dee7675fcbb681bf28e48337ce43b8467ceba8f903e78ae68909f8", size = 14520026, upload-time = "2026-07-02T21:04:31.384Z" },
-    { url = "https://files.pythonhosted.org/packages/40/f3/a2237d5265eb29de591abeac7610a48616b590a1b923b4919f60ee81adfa/temporalio-1.30.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:4038c3ce2d9acc12fef31dd16ef9be8cc7f721672da5662aa05e3942d0b5c9d1", size = 14018523, upload-time = "2026-07-02T21:04:34.405Z" },
-    { url = "https://files.pythonhosted.org/packages/e6/57/dc648d812f4c688bd246a616f0d65c5f03b33675df2effb1b480e1df6d21/temporalio-1.30.0-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:108d1a56e174eabc18add58316084cdead230e239d3df22bbe999d6954986591", size = 14330502, upload-time = "2026-07-02T21:04:37.39Z" },
-    { url = "https://files.pythonhosted.org/packages/1c/e1/dbd57de0f5090891850c2ee5490319834a12b704076b11f32a4a149998d4/temporalio-1.30.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:47b156138de30c2cd6723d5bfc06a30abcf680344c5481abb31f2a98a9b1f809", size = 14833364, upload-time = "2026-07-02T21:04:40.454Z" },
-    { url = "https://files.pythonhosted.org/packages/30/2a/6d41289c11465ba276a8b417f31d2e469f0fe4b8afacd61d5244151c5fce/temporalio-1.30.0-cp310-abi3-win_amd64.whl", hash = "sha256:3adee28d5ec47bd6309a5eeef7b00126373f119bc5c1b058a34de098542f4da7", size = 15181893, upload-time = "2026-07-02T21:04:43.609Z" },
+    { url = "https://files.pythonhosted.org/packages/51/4d/48e440b815f3b13829ff30476d8c6178a4e62d7dc8e5a054eccbfb5e5fe6/temporalio-1.37.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:e8f9b9089821280335d152f265ff9a057c46525a0f7f352f0f351106d51d537a", size = 14443880, upload-time = "2026-11-24T23:52:29.105Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/61/446101d52ef1fcf7865390dbbf41e65bc81fb33fdb15a0d80db3e6b74bf9/temporalio-1.37.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:8beeea4e8cddc4153c6267d500b85cd548e31b0ab9032b6aed43f98cf5cb6fd0", size = 13995832, upload-time = "2026-11-24T23:52:31.655Z" },
+    { url = "https://files.pythonhosted.org/packages/90/3c/770539731cda203bf134fa8fdaddeb4759db167811e95c97d12cca4d3baf/temporalio-1.37.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:2ff5034c7de42a7546ac1488fc14b91d9717520d32644f34bbda97d07d136ea3", size = 14393946, upload-time = "2026-11-24T23:52:34.181Z" },
+    { url = "https://files.pythonhosted.org/packages/75/38/4df763f994bfcbdefd8368c492c3ce0373e72c028ab612b31a0f1384349c/temporalio-1.37.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:a45b9152fd23270ea310b87a70f2f7bb60ad5c3133c0386a5afb98a72f69f591", size = 14884761, upload-time = "2026-11-24T23:52:36.691Z" },
+    { url = "https://files.pythonhosted.org/packages/83/fd/12644fa7a6dd3d2e379b8be6274615c748719cfeb840b4a174eb7b5d7e6e/temporalio-1.37.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:7976819e01eaad59e37411da2745e79f1689be82948a9d5d3e5c9b479f925a8e", size = 14462858, upload-time = "2026-11-24T23:52:39.298Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/6b/58b0757efbfb3bf00fbb7750bae765b1181218971e01653b6a9debbaeba8/temporalio-1.37.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:c65f6995eba5b9a676e276aa255c9c14fa3eb210d42846b45209cde5d7ca0130", size = 14993250, upload-time = "2026-11-24T23:52:41.921Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/94/91969d02c676d86fff569a871f70e006e34d40ffb6d234a68e6abe1f86a0/temporalio-1.37.0-cp311-abi3-win_amd64.whl", hash = "sha256:f212e75d2eca6b4b782532a77120e5761357aef18397dfcf577e91ba6f742bcf", size = 15967159, upload-time = "2026-11-24T23:52:44.542Z" },
 ]
 
 [[package]]
@@ -6519,34 +6576,47 @@ wheels = [
 
 [[package]]
 name = "tree-sitter"
-version = "0.26.0"
+version = "0.25.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f7/03/5600b84aff2e6c4fe80cfebb4063fe2f50299521befe5f6092ab8c082f4a/tree_sitter-0.26.0.tar.gz", hash = "sha256:b40c219edccc4564530c96f8f1556f6202b37cda964d1cbd7bd2b7e68b40a245", size = 191423, upload-time = "2026-06-30T12:14:27.933Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/66/7c/0350cfc47faadc0d3cf7d8237a4e34032b3014ddf4a12ded9933e1648b55/tree-sitter-0.25.2.tar.gz", hash = "sha256:fe43c158555da46723b28b52e058ad444195afd1db3ca7720c59a254544e9c20", size = 177961, upload-time = "2025-09-25T17:37:59.751Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/87/ca/565702c44815393e3a973552ad546db4e5ca081ca8698640b4e93d809f51/tree_sitter-0.26.0-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:6cb2bd20efb2544c19ac54486ab7cb8ec7b36f913bbe1ce95df84acb96743d9c", size = 148934, upload-time = "2026-06-30T12:14:01.188Z" },
-    { url = "https://files.pythonhosted.org/packages/54/6f/8bb61957f16ec1b1d92410a006cdc84a952b6352a7313b2ad299f2d21484/tree_sitter-0.26.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:918d89529786873f0982a0f59c2a303cd065fbfd1b903d71a8e4e1584f67b42e", size = 140820, upload-time = "2026-06-30T12:14:02.087Z" },
-    { url = "https://files.pythonhosted.org/packages/78/0a/8a6f08559182643a814a4ab559948ae817b2851890fd9b995a4fff6541ce/tree_sitter-0.26.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:30a88be89ff1f2755297f81e8080d88b795dd98720c3f9fa2acf93873182cc95", size = 638844, upload-time = "2026-06-30T12:14:03.428Z" },
-    { url = "https://files.pythonhosted.org/packages/8a/2f/6e6781b31677231366cb3cf27bc8269157f6d4b03c9032865a4f5f2bbe7e/tree_sitter-0.26.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5a6b333b0282d8bb0af741f9b018bd2523d4eecb2686bf6717066a625fecfaa4", size = 667487, upload-time = "2026-06-30T12:14:04.669Z" },
-    { url = "https://files.pythonhosted.org/packages/02/0b/0483078c8567445557a7015b0e5b187f6d7d4fda73464df9c4bdea7f7f3c/tree_sitter-0.26.0-cp312-cp312-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:3f3c44339dd34fe8eb2b8d5aa7610660499a795f70376b130bbee7a437337280", size = 647975, upload-time = "2026-06-30T12:14:05.797Z" },
-    { url = "https://files.pythonhosted.org/packages/27/68/da83ca72c984e96ab4eb3bee0db1a6ffb5de1c8c455f92bd9f420cde7f0e/tree_sitter-0.26.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:94550e13b6ae576969da40246f4c4abb206380b5375ad43f26dd9151d55438e3", size = 665018, upload-time = "2026-06-30T12:14:07.278Z" },
-    { url = "https://files.pythonhosted.org/packages/d1/36/4d67927fd47b89af4a00f65f55a7370e28778cd50e972c2430487e3ecc27/tree_sitter-0.26.0-cp312-cp312-win_amd64.whl", hash = "sha256:ca89e361a276dbc934b28a43dd881199e25d34ff5493ee0ce45f3c52a6124a37", size = 129619, upload-time = "2026-06-30T12:14:08.373Z" },
-    { url = "https://files.pythonhosted.org/packages/ed/72/cdefad523eb78710679c6da6a79e3d90f5afd32b1c6aa5a17bac7eef99f6/tree_sitter-0.26.0-cp312-cp312-win_arm64.whl", hash = "sha256:bc6cb01d5ee75c85424aa1f1c72a82d8f07fd52539a0f3c4a6ed3e8721079b84", size = 116545, upload-time = "2026-06-30T12:14:09.273Z" },
-    { url = "https://files.pythonhosted.org/packages/cb/b0/465257cf8f972ad9f9812ec1cbaa8ec210ebebb601ade9a15881aa2436b4/tree_sitter-0.26.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:ed0889dbed843ce45ede9f5169c0b2dea2222f12685844a03fadb81f12705867", size = 148893, upload-time = "2026-06-30T12:14:10.541Z" },
-    { url = "https://files.pythonhosted.org/packages/a1/ec/19d093e854b45e807fecfdd26105c266f43aeecc39c4dc97992a7074ad5a/tree_sitter-0.26.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:6189c6c340c7384357711e3d92645e96bfb79f7a502f86de1ebdb23eb43f7dab", size = 140829, upload-time = "2026-06-30T12:14:11.626Z" },
-    { url = "https://files.pythonhosted.org/packages/9b/ee/87e74671ed63a837e7a1f17ab94aa3913871e033b27523d8e7b83d6f7ad0/tree_sitter-0.26.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:8ff2e0750b7daa722302838356d7b65e303829b7eb73c915df127ddba115e1d1", size = 639334, upload-time = "2026-06-30T12:14:12.836Z" },
-    { url = "https://files.pythonhosted.org/packages/66/e7/f7e04cd9dff6b6ac0adf23922796fbc76accd4cf4bcda50542748d485679/tree_sitter-0.26.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7075ef857ef86f327dbb72d1e2574dda78db5754b3a1fca6506acd7fe5d561a7", size = 668102, upload-time = "2026-06-30T12:14:14.035Z" },
-    { url = "https://files.pythonhosted.org/packages/d3/90/0bfb16b7894fea728c774a89d5af421a9368a2f913bbd4e8dcab7caaecfb/tree_sitter-0.26.0-cp313-cp313-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:26c996c1edfee86e977bb3f5462e74fcec0d0b0db1e85a3c475875763caa03be", size = 648560, upload-time = "2026-06-30T12:14:15.302Z" },
-    { url = "https://files.pythonhosted.org/packages/cd/e6/0fe05ba396e9623b0ae40ccf34171336b8701ec8d7bd0ee9f5224d638665/tree_sitter-0.26.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:00289bfe7978f3e0dc0ce69813a20fa9f44ea4c100b3ec62043e5eb74ccfc3a2", size = 665121, upload-time = "2026-06-30T12:14:16.403Z" },
-    { url = "https://files.pythonhosted.org/packages/eb/d2/a944b1ca35bed6068dc84a9967aaf3049d8cc0b7a36179eea8787270a6ab/tree_sitter-0.26.0-cp313-cp313-win_amd64.whl", hash = "sha256:93e220cab7e6a823efeb2046c49171427de92ef71c7c681c01820d14d8d3721f", size = 129615, upload-time = "2026-06-30T12:14:17.463Z" },
-    { url = "https://files.pythonhosted.org/packages/09/ef/c7ca48293580d2249f36940c4eed5b4ddeb9ce75baf9a4ef30621987e0c7/tree_sitter-0.26.0-cp313-cp313-win_arm64.whl", hash = "sha256:b31a8195d2f224224c530ac814632d98c1dcc123d227442c07c736e86b70d564", size = 116525, upload-time = "2026-06-30T12:14:18.53Z" },
-    { url = "https://files.pythonhosted.org/packages/c5/7a/4d84e6f6ae2c3e757490dd84de251712c31e293dfe31f28da1ec019cefa2/tree_sitter-0.26.0-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:5a3c93a352b7e6f70f73e121bbfa2d0117ba7478bd51114ed35c91b0b78814fa", size = 148901, upload-time = "2026-06-30T12:14:19.452Z" },
-    { url = "https://files.pythonhosted.org/packages/b0/d9/efe62ec65dc9d096e834d27b8c058127e2146e42ff3380b822a233f016a6/tree_sitter-0.26.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:5fc2f41bf246ff2f70a9cc3690be35ec7580a4923151873d898c8bcb1a4503d3", size = 140805, upload-time = "2026-06-30T12:14:20.478Z" },
-    { url = "https://files.pythonhosted.org/packages/c4/2c/c82326b7b97e3c485c18679883b16f89e5e913c639d3b219d3da70c9e67e/tree_sitter-0.26.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:b8ea92a255c91671a7ec4625aba3ab7bb5220c423630ffbf83c45d7312abe084", size = 640586, upload-time = "2026-06-30T12:14:21.527Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/7a/f56e7d8282859452611024c7cbc623bfba5b24b8cb9b8f8bc88c5219fe9a/tree_sitter-0.26.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f665510f0fcf4636fb9696f1f7853bed7a3bd764b7bb0cb8494e619c14ed5a0c", size = 668300, upload-time = "2026-06-30T12:14:22.728Z" },
-    { url = "https://files.pythonhosted.org/packages/91/51/240ee81b9d5e9ca0a6cb1528e8605ffa70ab58c89ce126631be96d3e4bae/tree_sitter-0.26.0-cp314-cp314-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:253df7ab82cc0a9d311cd65f06e9f99fb3eac55996ae9fc94da22f123a861b90", size = 649627, upload-time = "2026-06-30T12:14:23.819Z" },
-    { url = "https://files.pythonhosted.org/packages/6a/54/760035cefedf9eb44f0f84c4ac22f1322e73155853e272576ee876336312/tree_sitter-0.26.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:ff80d4833d330a73184a3ac5132abe93c575d2dea31975c6f15c0d21fef238aa", size = 664885, upload-time = "2026-06-30T12:14:25.064Z" },
-    { url = "https://files.pythonhosted.org/packages/c9/1b/0b36fe2a984ecedc4ce6aefd5d56447a6626a8e9b595c4e48658510ce8f8/tree_sitter-0.26.0-cp314-cp314-win_amd64.whl", hash = "sha256:a4033fecc8f606c7f2e8b8014d0057b74668a7f0152763606f7bc25c5f9ec64c", size = 132688, upload-time = "2026-06-30T12:14:26.106Z" },
-    { url = "https://files.pythonhosted.org/packages/4d/74/ebc041a13fbf40144afdb0d4b447e48e0b4012ca866c63de8b48f801f0c1/tree_sitter-0.26.0-cp314-cp314-win_arm64.whl", hash = "sha256:823251c4b6725a7c03ed497a339135ede7ae4bdde75bb8be7ef5e305aeb4ff52", size = 120287, upload-time = "2026-06-30T12:14:26.991Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/9e/20c2a00a862f1c2897a436b17edb774e831b22218083b459d0d081c9db33/tree_sitter-0.25.2-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:ddabfff809ffc983fc9963455ba1cecc90295803e06e140a4c83e94c1fa3d960", size = 146941, upload-time = "2025-09-25T17:37:34.813Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/04/8512e2062e652a1016e840ce36ba1cc33258b0dcc4e500d8089b4054afec/tree_sitter-0.25.2-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:c0c0ab5f94938a23fe81928a21cc0fac44143133ccc4eb7eeb1b92f84748331c", size = 137699, upload-time = "2025-09-25T17:37:36.349Z" },
+    { url = "https://files.pythonhosted.org/packages/47/8a/d48c0414db19307b0fb3bb10d76a3a0cbe275bb293f145ee7fba2abd668e/tree_sitter-0.25.2-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:dd12d80d91d4114ca097626eb82714618dcdfacd6a5e0955216c6485c350ef99", size = 607125, upload-time = "2025-09-25T17:37:37.725Z" },
+    { url = "https://files.pythonhosted.org/packages/39/d1/b95f545e9fc5001b8a78636ef942a4e4e536580caa6a99e73dd0a02e87aa/tree_sitter-0.25.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b43a9e4c89d4d0839de27cd4d6902d33396de700e9ff4c5ab7631f277a85ead9", size = 635418, upload-time = "2025-09-25T17:37:38.922Z" },
+    { url = "https://files.pythonhosted.org/packages/de/4d/b734bde3fb6f3513a010fa91f1f2875442cdc0382d6a949005cd84563d8f/tree_sitter-0.25.2-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:fbb1706407c0e451c4f8cc016fec27d72d4b211fdd3173320b1ada7a6c74c3ac", size = 631250, upload-time = "2025-09-25T17:37:40.039Z" },
+    { url = "https://files.pythonhosted.org/packages/46/f2/5f654994f36d10c64d50a192239599fcae46677491c8dd53e7579c35a3e3/tree_sitter-0.25.2-cp312-cp312-win_amd64.whl", hash = "sha256:6d0302550bbe4620a5dc7649517c4409d74ef18558276ce758419cf09e578897", size = 127156, upload-time = "2025-09-25T17:37:41.132Z" },
+    { url = "https://files.pythonhosted.org/packages/67/23/148c468d410efcf0a9535272d81c258d840c27b34781d625f1f627e2e27d/tree_sitter-0.25.2-cp312-cp312-win_arm64.whl", hash = "sha256:0c8b6682cac77e37cfe5cf7ec388844957f48b7bd8d6321d0ca2d852994e10d5", size = 113984, upload-time = "2025-09-25T17:37:42.074Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/67/67492014ce32729b63d7ef318a19f9cfedd855d677de5773476caf771e96/tree_sitter-0.25.2-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:0628671f0de69bb279558ef6b640bcfc97864fe0026d840f872728a86cd6b6cd", size = 146926, upload-time = "2025-09-25T17:37:43.041Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/9c/a278b15e6b263e86c5e301c82a60923fa7c59d44f78d7a110a89a413e640/tree_sitter-0.25.2-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:f5ddcd3e291a749b62521f71fc953f66f5fd9743973fd6dd962b092773569601", size = 137712, upload-time = "2025-09-25T17:37:44.039Z" },
+    { url = "https://files.pythonhosted.org/packages/54/9a/423bba15d2bf6473ba67846ba5244b988cd97a4b1ea2b146822162256794/tree_sitter-0.25.2-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:bd88fbb0f6c3a0f28f0a68d72df88e9755cf5215bae146f5a1bdc8362b772053", size = 607873, upload-time = "2025-09-25T17:37:45.477Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/4c/b430d2cb43f8badfb3a3fa9d6cd7c8247698187b5674008c9d67b2a90c8e/tree_sitter-0.25.2-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b878e296e63661c8e124177cc3084b041ba3f5936b43076d57c487822426f614", size = 636313, upload-time = "2025-09-25T17:37:46.68Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/27/5f97098dbba807331d666a0997662e82d066e84b17d92efab575d283822f/tree_sitter-0.25.2-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:d77605e0d353ba3fe5627e5490f0fbfe44141bafa4478d88ef7954a61a848dae", size = 631370, upload-time = "2025-09-25T17:37:47.993Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/3c/87caaed663fabc35e18dc704cd0e9800a0ee2f22bd18b9cbe7c10799895d/tree_sitter-0.25.2-cp313-cp313-win_amd64.whl", hash = "sha256:463c032bd02052d934daa5f45d183e0521ceb783c2548501cf034b0beba92c9b", size = 127157, upload-time = "2025-09-25T17:37:48.967Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/23/f8467b408b7988aff4ea40946a4bd1a2c1a73d17156a9d039bbaff1e2ceb/tree_sitter-0.25.2-cp313-cp313-win_arm64.whl", hash = "sha256:b3f63a1796886249bd22c559a5944d64d05d43f2be72961624278eff0dcc5cb8", size = 113975, upload-time = "2025-09-25T17:37:49.922Z" },
+    { url = "https://files.pythonhosted.org/packages/07/e3/d9526ba71dfbbe4eba5e51d89432b4b333a49a1e70712aa5590cd22fc74f/tree_sitter-0.25.2-cp314-cp314-macosx_10_13_x86_64.whl", hash = "sha256:65d3c931013ea798b502782acab986bbf47ba2c452610ab0776cf4a8ef150fc0", size = 146776, upload-time = "2025-09-25T17:37:50.898Z" },
+    { url = "https://files.pythonhosted.org/packages/42/97/4bd4ad97f85a23011dd8a535534bb1035c4e0bac1234d58f438e15cff51f/tree_sitter-0.25.2-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:bda059af9d621918efb813b22fb06b3fe00c3e94079c6143fcb2c565eb44cb87", size = 137732, upload-time = "2025-09-25T17:37:51.877Z" },
+    { url = "https://files.pythonhosted.org/packages/b6/19/1e968aa0b1b567988ed522f836498a6a9529a74aab15f09dd9ac1e41f505/tree_sitter-0.25.2-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:eac4e8e4c7060c75f395feec46421eb61212cb73998dbe004b7384724f3682ab", size = 609456, upload-time = "2025-09-25T17:37:52.925Z" },
+    { url = "https://files.pythonhosted.org/packages/48/b6/cf08f4f20f4c9094006ef8828555484e842fc468827ad6e56011ab668dbd/tree_sitter-0.25.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:260586381b23be33b6191a07cea3d44ecbd6c01aa4c6b027a0439145fcbc3358", size = 636772, upload-time = "2025-09-25T17:37:54.647Z" },
+    { url = "https://files.pythonhosted.org/packages/57/e2/d42d55bf56360987c32bc7b16adb06744e425670b823fb8a5786a1cea991/tree_sitter-0.25.2-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:7d2ee1acbacebe50ba0f85fff1bc05e65d877958f00880f49f9b2af38dce1af0", size = 631522, upload-time = "2025-09-25T17:37:55.833Z" },
+    { url = "https://files.pythonhosted.org/packages/03/87/af9604ebe275a9345d88c3ace0cf2a1341aa3f8ef49dd9fc11662132df8a/tree_sitter-0.25.2-cp314-cp314-win_amd64.whl", hash = "sha256:4973b718fcadfb04e59e746abfbb0288694159c6aeecd2add59320c03368c721", size = 130864, upload-time = "2025-09-25T17:37:57.453Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/6e/e64621037357acb83d912276ffd30a859ef117f9c680f2e3cb955f47c680/tree_sitter-0.25.2-cp314-cp314-win_arm64.whl", hash = "sha256:b8d4429954a3beb3e844e2872610d2a4800ba4eb42bb1990c6a4b1949b18459f", size = 117470, upload-time = "2025-09-25T17:37:58.431Z" },
+]
+
+[[package]]
+name = "tree-sitter-bash"
+version = "0.25.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/8e/0e/f0108be910f1eef6499eabce517e79fe3b12057280ed398da67ce2426cba/tree_sitter_bash-0.25.1.tar.gz", hash = "sha256:bfc0bdaa77bc1e86e3c6652e5a6e140c40c0a16b84185c2b63ad7cd809b88f14", size = 419703, upload-time = "2025-12-02T17:01:08.849Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/30/8e/37e7364d9c9c58da89e05c510671d8c45818afd7b31c6939ab72f8dc6c04/tree_sitter_bash-0.25.1-cp310-abi3-macosx_10_9_x86_64.whl", hash = "sha256:0e6235f59e366d220dde7d830196bed597d01e853e44d8ccd1a82c5dd2500acf", size = 194160, upload-time = "2025-12-02T17:00:59.047Z" },
+    { url = "https://files.pythonhosted.org/packages/23/bb/2d2cfbb1f89aaeb1ec892624f069d92d058d06bb66f16b9ec9fb5873ab60/tree_sitter_bash-0.25.1-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:f4a34a6504c7c5b2a9b8c5c4065531dea19ca2c35026e706cf2eeeebe2c92512", size = 202659, upload-time = "2025-12-02T17:01:00.275Z" },
+    { url = "https://files.pythonhosted.org/packages/25/f0/1bb25519be27460255d3899db677313cfa1e6306988fbf456a3d7e211bbb/tree_sitter_bash-0.25.1-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e76c4cfb20b076552406782b7f8c2a3946835993df0a44df006de54b7030c7dc", size = 230596, upload-time = "2025-12-02T17:01:01.759Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/22/9f70bc3d3b942ab9fc0f89c1dc9e087519a3a94f64ae6b7377aae3a7a0f0/tree_sitter_bash-0.25.1-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3f484c4bb8796cde7a87ca351e6116f09653edac0eb3c6d238566359dd28b117", size = 231981, upload-time = "2025-12-02T17:01:02.859Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/c3/f1540e42cd41b323c6821e45e52e1aed6ed386209aad52db996f05703963/tree_sitter_bash-0.25.1-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:5e76af6df46d958c7f5b6d5884c9743218e3902a00ccb493ec92728b1084430b", size = 228364, upload-time = "2025-12-02T17:01:03.997Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/a0/c3050a6277dfcac8c480f514dc4fe49f3f65f0eac68b4702cbaca2584e85/tree_sitter_bash-0.25.1-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:a3332d71c7b7d5f78259b19d02d0ea111fcb82b72712ee4a93aaa5b226d3f0a8", size = 230074, upload-time = "2025-12-02T17:01:05.05Z" },
+    { url = "https://files.pythonhosted.org/packages/71/0f/203fe6b27211387f4b9ba8c4a321567ca4ded2624dae6ccdbd2b6e940e17/tree_sitter_bash-0.25.1-cp310-abi3-win_amd64.whl", hash = "sha256:52a6802d9218f86278aa3e8b459c3abdad67eed0fde1f9f13aca5b6c634217a6", size = 195574, upload-time = "2025-12-02T17:01:06.412Z" },
+    { url = "https://files.pythonhosted.org/packages/47/75/4ca1a9fabd8fb5aea78cea70f7837ce4dbf2afae115f62051e5fa99cba1c/tree_sitter_bash-0.25.1-cp310-abi3-win_arm64.whl", hash = "sha256:59115057ec2bae319e8082ff29559861045002964c3431ccb0fc92aa4bc9bccb", size = 191196, upload-time = "2025-12-02T17:01:07.486Z" },
 ]
 
 [[package]]
@@ -6566,6 +6636,68 @@ wheels = [
 ]
 
 [[package]]
+name = "tree-sitter-c-sharp"
+version = "0.23.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/9f/fb/7e2962bc1901daf264e7ce263b168e0139304a5f8f66c9b2baf20e550f87/tree_sitter_c_sharp-0.23.5.tar.gz", hash = "sha256:2635c7d5ec93e59f2e831b571bed99c4cc68a5d183a0994020aa769e1b990a71", size = 1147914, upload-time = "2026-04-14T16:11:22.441Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ec/c4/86d8d469400a856757a464a6ac01af97d8cdacbb595e62bdb98bf1e9db90/tree_sitter_c_sharp-0.23.5-cp310-abi3-macosx_10_9_x86_64.whl", hash = "sha256:61e1981cf21b09ee547b9c4c68e64fb4394325f8fc8d5f6d50d41471eba923ea", size = 333658, upload-time = "2026-04-14T16:11:11.288Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/13/593c8603f834eaf15082b81e079289fc9f062b4c0ab5b9489134084eec06/tree_sitter_c_sharp-0.23.5-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:a75994a11f6fed3f5b8c36ad6a00e5dc43205bd912c43af3a2a54fdf649664eb", size = 376296, upload-time = "2026-04-14T16:11:12.972Z" },
+    { url = "https://files.pythonhosted.org/packages/41/5a/a8855cbb5bbab28adb29c2c7f0e7be5a9f1d21450c13b3c3e613190d9b8c/tree_sitter_c_sharp-0.23.5-cp310-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:aa88a780204cd153c4c1ae2d59c654cee1402212fa0d069823d6d34301587438", size = 358333, upload-time = "2026-04-14T16:11:14.214Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/c8/e0f391e343f5424d0627e3b6886c77baeb1249a3f10986be00b0b64ecdab/tree_sitter_c_sharp-0.23.5-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:3ea38fb095d85d360dc5a0bec2fa605e496228876f798c9e089d5f0e72bcef46", size = 359448, upload-time = "2026-04-14T16:11:15.419Z" },
+    { url = "https://files.pythonhosted.org/packages/6f/fc/10f807ac79f928241c5e0d827fdaf91e97dfba662fc7e07d7bd664140ec1/tree_sitter_c_sharp-0.23.5-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:05a9256415e7f24d4f133133794a9c224c60d19f677a04e2f6a94c25090b6d65", size = 358144, upload-time = "2026-04-14T16:11:17.087Z" },
+    { url = "https://files.pythonhosted.org/packages/de/2a/6c3e12ef0cf09138717fcc02e1de8b76a3928d1bed65c7e3c2bd3172bcef/tree_sitter_c_sharp-0.23.5-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:8636dc70b5a373c35c1036ed5de98e801f2e4d105ae41e2e20b6804c36e3bf33", size = 357525, upload-time = "2026-04-14T16:11:18.214Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/e0/bd287b092d611df95a9149117fd27b5947ce75527113d6898a4b4e2c8858/tree_sitter_c_sharp-0.23.5-cp310-abi3-win_amd64.whl", hash = "sha256:41a28cfa3d9ea50f5629e44550a03188c8fbd5079803dfc03554b6fd594b33fa", size = 338756, upload-time = "2026-04-14T16:11:19.661Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/fb/114ff43fdd256d0befed32f77c1dadee9517867181c70794571f718ed05c/tree_sitter_c_sharp-0.23.5-cp310-abi3-win_arm64.whl", hash = "sha256:2de4ebf95ddc2e92cd3105c8a8e0e7ec646bc82f52bfaf2f3acec0fa2401ec09", size = 337260, upload-time = "2026-04-14T16:11:20.849Z" },
+]
+
+[[package]]
+name = "tree-sitter-cpp"
+version = "0.23.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/20/2c/4dd63d705a8933543cad9b92ff31be849b164fec91a6eb63475ebc9ce668/tree_sitter_cpp-0.23.4.tar.gz", hash = "sha256:6a59c4cebb1ad1dc2e8d586cf8a72b39d21b8108b7b139d089719e81a339e41d", size = 940358, upload-time = "2024-11-11T06:59:24.934Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b6/ac/11d56670f7b048362db872ca866fd00ba2002a322ab179f047b7c0fb2910/tree_sitter_cpp-0.23.4-cp39-abi3-macosx_10_9_x86_64.whl", hash = "sha256:aacb1759f0efd9dbc25bd8ee88184a340483018869f75412d9c3bc32c039a520", size = 287861, upload-time = "2024-11-11T06:59:15.005Z" },
+    { url = "https://files.pythonhosted.org/packages/12/1c/0337c016bdc00a77a3326d12f10ee836401dd28f27db6fd5b7734bfb21ed/tree_sitter_cpp-0.23.4-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:bc3c404d9f0cbd87951213a85440afbf4c31e718f8d907fa9ee12bea4b8d276f", size = 315513, upload-time = "2024-11-11T06:59:16.679Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/7b/dd38c049b10ed7fda118b903a1d28a8b55a36b98c30606ef90e8f374c6de/tree_sitter_cpp-0.23.4-cp39-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:ccc43ddf1279d5d5a4ef190373f4cb16522801bec4492bcd4754edf2aeba2b7b", size = 334813, upload-time = "2024-11-11T06:59:18.253Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/4d/23e390234d2acd351f5563b1079c515d7c1fe13ddb7392cee543be74dda3/tree_sitter_cpp-0.23.4-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:773d2cafc08bbc0f998687fa33f42f378c1a371cdb582870c4d13abb06092706", size = 316110, upload-time = "2024-11-11T06:59:19.823Z" },
+    { url = "https://files.pythonhosted.org/packages/32/c7/b94a7e0e803af9d3bd4608fb4f0cfb2e9e233abaf0a38c928bfb0b1a025d/tree_sitter_cpp-0.23.4-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:247d127f0eb6574b0f6b30c0151e0bd0774e2e7acf9c558bdf9fbb8adc2e80c0", size = 308242, upload-time = "2024-11-11T06:59:21.466Z" },
+    { url = "https://files.pythonhosted.org/packages/37/7e/909e52b3dec09c475140b0e175511e275d0d00ba2dbd7c68102d377ae0f6/tree_sitter_cpp-0.23.4-cp39-abi3-win_amd64.whl", hash = "sha256:68606a45bea92669d155399e1239f771a7767d8683cd8f8e30e7d813107030ca", size = 290997, upload-time = "2024-11-11T06:59:22.432Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/6a/65435d4d1f4c735be7ffe52d7c2e7b8a7f7c2790343a2719c60c548611c8/tree_sitter_cpp-0.23.4-cp39-abi3-win_arm64.whl", hash = "sha256:712f84f18be94cbe2a148fa4fdf40fcf4a8c25a8f7670efb9f8a47ddec2fc281", size = 288203, upload-time = "2024-11-11T06:59:23.404Z" },
+]
+
+[[package]]
+name = "tree-sitter-go"
+version = "0.25.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/01/05/727308adbbc79bcb1c92fc0ea10556a735f9d0f0a5435a18f59d40f7fd77/tree_sitter_go-0.25.0.tar.gz", hash = "sha256:a7466e9b8d94dda94cae8d91629f26edb2d26166fd454d4831c3bf6dfa2e8d68", size = 93890, upload-time = "2025-08-29T06:20:25.044Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ca/aa/0984707acc2b9bb461fe4a41e7e0fc5b2b1e245c32820f0c83b3c602957c/tree_sitter_go-0.25.0-cp310-abi3-macosx_10_9_x86_64.whl", hash = "sha256:b852993063a3429a443e7bd0aa376dd7dd329d595819fabf56ac4cf9d7257b54", size = 47117, upload-time = "2025-08-29T06:20:14.286Z" },
+    { url = "https://files.pythonhosted.org/packages/32/16/dd4cb124b35e99239ab3624225da07d4cb8da4d8564ed81d03fcb3a6ba9f/tree_sitter_go-0.25.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:503b81a2b4c31e302869a1de3a352ad0912ccab3df9ac9950197b0a9ceeabd8f", size = 48674, upload-time = "2025-08-29T06:20:17.557Z" },
+    { url = "https://files.pythonhosted.org/packages/86/fb/b30d63a08044115d8b8bd196c6c2ab4325fb8db5757249a4ef0563966e2e/tree_sitter_go-0.25.0-cp310-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:04b3b3cb4aff18e74e28d49b716c6f24cb71ddfdd66768987e26e4d0fa812f74", size = 66418, upload-time = "2025-08-29T06:20:18.345Z" },
+    { url = "https://files.pythonhosted.org/packages/26/21/d3d88a30ad007419b2c97b3baeeef7431407faf9f686195b6f1cad0aedf9/tree_sitter_go-0.25.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:148255aca2f54b90d48c48a9dbb4c7faad6cad310a980b2c5a5a9822057ed145", size = 72006, upload-time = "2025-08-29T06:20:19.14Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/d0/0dd6442353ced8a88bbda9e546f4ea29e381b59b5a40b122e5abb586bb6c/tree_sitter_go-0.25.0-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:4d338116cdf8a6c6ff990d2441929b41323ef17c710407abe0993c13417d6aad", size = 70603, upload-time = "2025-08-29T06:20:21.544Z" },
+    { url = "https://files.pythonhosted.org/packages/01/e2/ee5e09f63504fc286539535d374d2eaa0e7d489b80f8f744bb3962aff22a/tree_sitter_go-0.25.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:5608e089d2a29fa8d2b327abeb2ad1cdb8e223c440a6b0ceab0d3fa80bdeebae", size = 66088, upload-time = "2025-08-29T06:20:22.336Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/b6/d9142583374720e79aca9ccb394b3795149a54c012e1dfd80738df2d984e/tree_sitter_go-0.25.0-cp310-abi3-win_amd64.whl", hash = "sha256:30d4ada57a223dfc2c32d942f44d284d40f3d1215ddcf108f96807fd36d53022", size = 48152, upload-time = "2025-08-29T06:20:23.089Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/00/9a2638e7339236f5b01622952a4d71c1474dd3783d1982a89555fc1f03b1/tree_sitter_go-0.25.0-cp310-abi3-win_arm64.whl", hash = "sha256:d5d62362059bf79997340773d47cc7e7e002883b527a05cca829c46e40b70ded", size = 46752, upload-time = "2025-08-29T06:20:24.235Z" },
+]
+
+[[package]]
+name = "tree-sitter-java"
+version = "0.23.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/fa/dc/eb9c8f96304e5d8ae1663126d89967a622a80937ad2909903569ccb7ec8f/tree_sitter_java-0.23.5.tar.gz", hash = "sha256:f5cd57b8f1270a7f0438878750d02ccc79421d45cca65ff284f1527e9ef02e38", size = 138121, upload-time = "2024-12-21T18:24:26.936Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/67/21/b3399780b440e1567a11d384d0ebb1aea9b642d0d98becf30fa55c0e3a3b/tree_sitter_java-0.23.5-cp39-abi3-macosx_10_9_x86_64.whl", hash = "sha256:355ce0308672d6f7013ec913dee4a0613666f4cda9044a7824240d17f38209df", size = 58926, upload-time = "2024-12-21T18:24:12.53Z" },
+    { url = "https://files.pythonhosted.org/packages/57/ef/6406b444e2a93bc72a04e802f4107e9ecf04b8de4a5528830726d210599c/tree_sitter_java-0.23.5-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:24acd59c4720dedad80d548fe4237e43ef2b7a4e94c8549b0ca6e4c4d7bf6e69", size = 62288, upload-time = "2024-12-21T18:24:14.634Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/6c/74b1c150d4f69c291ab0b78d5dd1b59712559bbe7e7daf6d8466d483463f/tree_sitter_java-0.23.5-cp39-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:9401e7271f0b333df39fc8a8336a0caf1b891d9a2b89ddee99fae66b794fc5b7", size = 85533, upload-time = "2024-12-21T18:24:16.695Z" },
+    { url = "https://files.pythonhosted.org/packages/29/09/e0d08f5c212062fd046db35c1015a2621c2631bc8b4aae5740d7adb276ad/tree_sitter_java-0.23.5-cp39-abi3-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:370b204b9500b847f6d0c5ad584045831cee69e9a3e4d878535d39e4a7e4c4f1", size = 84033, upload-time = "2024-12-21T18:24:18.758Z" },
+    { url = "https://files.pythonhosted.org/packages/43/56/7d06b23ddd09bde816a131aa504ee11a1bbe87c6b62ab9b2ed23849a3382/tree_sitter_java-0.23.5-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:aae84449e330363b55b14a2af0585e4e0dae75eb64ea509b7e5b0e1de536846a", size = 82564, upload-time = "2024-12-21T18:24:20.493Z" },
+    { url = "https://files.pythonhosted.org/packages/da/d6/0528c7e1e88a18221dbd8ccee3825bf274b1fa300f745fd74eb343878043/tree_sitter_java-0.23.5-cp39-abi3-win_amd64.whl", hash = "sha256:1ee45e790f8d31d416bc84a09dac2e2c6bc343e89b8a2e1d550513498eedfde7", size = 60650, upload-time = "2024-12-21T18:24:22.902Z" },
+    { url = "https://files.pythonhosted.org/packages/72/57/5bab54d23179350356515526fff3cc0f3ac23bfbc1a1d518a15978d4880e/tree_sitter_java-0.23.5-cp39-abi3-win_arm64.whl", hash = "sha256:402efe136104c5603b429dc26c7e75ae14faaca54cfd319ecc41c8f2534750f4", size = 59059, upload-time = "2024-12-21T18:24:24.934Z" },
+]
+
+[[package]]
 name = "tree-sitter-javascript"
 version = "0.25.0"
 source = { registry = "https://pypi.org/simple" }
@@ -6582,6 +6714,22 @@ wheels = [
 ]
 
 [[package]]
+name = "tree-sitter-php"
+version = "0.25.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1d/40/8ef98dddf080fadf269440fdffa840bf84b4c7f31224f68d1d8e1dd7fa1a/tree_sitter_php-0.25.1.tar.gz", hash = "sha256:db2f82bc9a33664f150750a1b6d3cb0291760d9ab5727455d713141f7dc9e6a9", size = 581293, upload-time = "2026-10-06T16:49:18.135Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2e/9e/01905af5b672a065d9b580d75d549ca18c17e20942ee02295d5d843cb1ce/tree_sitter_php-0.25.1-cp310-abi3-macosx_10_9_x86_64.whl", hash = "sha256:bc2d4503814c55912e69713623610ddd9c6058f6c6c2f521847d86db0b179cb2", size = 223310, upload-time = "2026-10-06T16:49:09.083Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/df/88c1e045f9b53baf6f50fd81b24737f4f3e5bb8382be0a1356f6920ad9e6/tree_sitter_php-0.25.1-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:3ccacce66119b96e87443750eabcd38613b3fee770582c646e2c8bc29b7089a8", size = 235512, upload-time = "2026-10-06T16:49:10.236Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/51/3e2197838c6e0147d50a4bd31345cebfbe3a6ae48ef4cfef2e3c82401927/tree_sitter_php-0.25.1-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:93d0088bed22facceda229850e2443932ce10206e46aa6296df8065ecea1d68e", size = 329812, upload-time = "2026-10-06T16:49:11.209Z" },
+    { url = "https://files.pythonhosted.org/packages/17/93/01da48c101b4024a56f0f9bd68aacfba4a6656694bbee5424cca119535f1/tree_sitter_php-0.25.1-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3d59f27bc88351f744815e5ff69a40b04b720a94c984fcc804979c71a19afc3e", size = 317902, upload-time = "2026-10-06T16:49:12.475Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/c8/96ac257fc601418dbccba0f438b8f28875b4b30787067fb49a8a2e551cd3/tree_sitter_php-0.25.1-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:22c4ca10a7311ea7d09de902b3a73ba831f993f69a4abff4d2d0f4dd6fdac0ff", size = 327487, upload-time = "2026-10-06T16:49:13.429Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/00/b06c5b5b821f2b1f83bca1150ae9922e6615774c8c88040a37b068863aed/tree_sitter_php-0.25.1-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:ee642411d457f8b0a96b7d5ba24fc1f28d05014b7db98dd9f71d00224858dec1", size = 310697, upload-time = "2026-10-06T16:49:14.505Z" },
+    { url = "https://files.pythonhosted.org/packages/53/c1/ba91917bb428c092d82ab07ffbc7bc1b6ed3c49e08eeb403091ac2fb4aba/tree_sitter_php-0.25.1-cp310-abi3-win_amd64.whl", hash = "sha256:47e828483c19eb38ae6ba2b5b10dc0340111bcaf981575351e5a0f87cff84c40", size = 211255, upload-time = "2026-10-06T16:49:15.797Z" },
+    { url = "https://files.pythonhosted.org/packages/73/4d/ffb811c87131e9e84f2b7515df1b4489230abe87ef29153cc6d8c58e011e/tree_sitter_php-0.25.1-cp310-abi3-win_arm64.whl", hash = "sha256:831dc19ee19fec7d153d57e76cafe382ac5760d07194ee73b079ba0d0e600a55", size = 213164, upload-time = "2026-10-06T16:49:17.033Z" },
+]
+
+[[package]]
 name = "tree-sitter-python"
 version = "0.25.0"
 source = { registry = "https://pypi.org/simple" }
@@ -6595,6 +6743,37 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/75/69/4946da3d6c0df316ccb938316ce007fb565d08f89d02d854f2d308f0309f/tree_sitter_python-0.25.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:71959832fc5d9642e52c11f2f7d79ae520b461e63334927e93ca46cd61cd9683", size = 107268, upload-time = "2025-09-11T06:47:54.388Z" },
     { url = "https://files.pythonhosted.org/packages/ed/a2/996fc2dfa1076dc460d3e2f3c75974ea4b8f02f6bc925383aaae519920e8/tree_sitter_python-0.25.0-cp310-abi3-win_amd64.whl", hash = "sha256:9bcde33f18792de54ee579b00e1b4fe186b7926825444766f849bf7181793a76", size = 76073, upload-time = "2025-09-11T06:47:55.773Z" },
     { url = "https://files.pythonhosted.org/packages/07/19/4b5569d9b1ebebb5907d11554a96ef3fa09364a30fcfabeff587495b512f/tree_sitter_python-0.25.0-cp310-abi3-win_arm64.whl", hash = "sha256:0fbf6a3774ad7e89ee891851204c2e2c47e12b63a5edbe2e9156997731c128bb", size = 74169, upload-time = "2025-09-11T06:47:56.747Z" },
+]
+
+[[package]]
+name = "tree-sitter-ruby"
+version = "0.23.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/09/5b/6d24be4fde4743481bd8e3fd24b434870cb6612238c8544b71fe129ed850/tree_sitter_ruby-0.23.1.tar.gz", hash = "sha256:886ed200bfd1f3ca7628bf1c9fefd42421bbdba70c627363abda67f662caa21e", size = 489602, upload-time = "2024-11-11T04:51:30.328Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/23/2e/2717b9451c712b60f833827a696baf29d8e50a0f7dccbf22a8d7006cc19e/tree_sitter_ruby-0.23.1-cp39-abi3-macosx_10_9_x86_64.whl", hash = "sha256:39f391322d2210843f07081182dbf00f8f69cfbfa4687b9575cac6d324bae443", size = 177959, upload-time = "2024-11-11T04:51:19.958Z" },
+    { url = "https://files.pythonhosted.org/packages/e7/38/c41ecf7692b8ecccd26861d3293a88150a4a52fc081abe60f837030d7315/tree_sitter_ruby-0.23.1-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:aa4ee7433bd42fac22e2dad4a3c0f332292ecf482e610316828c711a0bb7f794", size = 195069, upload-time = "2024-11-11T04:51:21.82Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/01/14ef2d5107e6f42b64a400c3bbc3dd3b8fd24c3cef5306004ae03668f231/tree_sitter_ruby-0.23.1-cp39-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:62b36813a56006b7569db7868f6b762caa3f4e419bd0f8cf9ccbb4abb1b6254c", size = 226761, upload-time = "2024-11-11T04:51:23.021Z" },
+    { url = "https://files.pythonhosted.org/packages/23/dd/1171b5dd25da10f768732a20fb62d2e3ae66e3b42329351f2ce5bf723abb/tree_sitter_ruby-0.23.1-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:f7bcd93972b4ca2803856d4fe0fbd04123ff29c4592bbb9f12a27528bd252341", size = 214427, upload-time = "2024-11-11T04:51:24.854Z" },
+    { url = "https://files.pythonhosted.org/packages/60/bc/de76c877a90fd8a62cd60f496d7832efddc1b18a148593d9aa9b4a9ce5e0/tree_sitter_ruby-0.23.1-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:66c65d6c2a629783ca4ab2bab539bd6f271ce6f77cacb62845831e11665b5bd3", size = 210409, upload-time = "2024-11-11T04:51:26.093Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/4a/f5bcca350b84cdf75a53e918b8efa06c46ed650d99d3ef22195e9d8020cc/tree_sitter_ruby-0.23.1-cp39-abi3-win_amd64.whl", hash = "sha256:02e2c19ebefe29226c14aa63e11e291d990f5b5c20a99940ab6e7eda44e744e5", size = 179843, upload-time = "2024-11-11T04:51:27.265Z" },
+    { url = "https://files.pythonhosted.org/packages/71/5c/a2e068ad4b2c4ba9b774a88b24149168d3bcd94f58b964e49dcabfe5fd24/tree_sitter_ruby-0.23.1-cp39-abi3-win_arm64.whl", hash = "sha256:ed042007e89f2cceeb1cbdd8b0caa68af1e2ce54c7eb2053ace760f90657ac9f", size = 178025, upload-time = "2024-11-11T04:51:29.051Z" },
+]
+
+[[package]]
+name = "tree-sitter-rust"
+version = "0.24.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b7/87/75cbd22b927267d310f76cca1ab3c1d9d41035dfa3eb9cc95f96ee199440/tree_sitter_rust-0.24.2.tar.gz", hash = "sha256:54fb02a5911e345308b405174465112479f56dc39e3f1e7744d7568595f00db9", size = 339341, upload-time = "2026-03-27T21:08:55.629Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d0/24/2b2d33af5e27c84a4fde4e8cd2594bb4ab1e1cf48756a9f40dadc84956cc/tree_sitter_rust-0.24.2-cp39-abi3-macosx_10_9_x86_64.whl", hash = "sha256:3620cfd12340efa43082d45df76349ff511893a9c361da2f8d6d51e307020a59", size = 129507, upload-time = "2026-03-27T21:08:47.585Z" },
+    { url = "https://files.pythonhosted.org/packages/78/2a/cf39f881a545360b5a86bb1accba1f4acc713daab01fb9edd35b6e84f473/tree_sitter_rust-0.24.2-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:01a46622735498493f29f3e628a90de95c96a07bfbeb88996243eb986b1cee36", size = 136812, upload-time = "2026-03-27T21:08:48.761Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/45/a051bbd3045a61182dde25b93ae9a33d2677c935b16952283e12eaf46051/tree_sitter_rust-0.24.2-cp39-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:e033c5a93b57c88e0a835880de39fc802909ff69f57aaff6000211c196ea5190", size = 164706, upload-time = "2026-03-27T21:08:49.605Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/f6/a5a146df5c0a5daea3ffcd5d7245775fe7f084357770d5a313dd6245ae78/tree_sitter_rust-0.24.2-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9d76d1208c3638b871236090759dfc13d478921320653a6c9da5336e7c58f65a", size = 170310, upload-time = "2026-03-27T21:08:50.424Z" },
+    { url = "https://files.pythonhosted.org/packages/95/a8/f85b1ca75e01361ca5f92d226593ca4857cea49551b9f6c8fa6fc08ea917/tree_sitter_rust-0.24.2-cp39-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:87930163a462408c49ab62c667e74029bc26b4cc7123dd1bdc7352215786c64a", size = 168668, upload-time = "2026-03-27T21:08:51.404Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/e1/3519f866a4679ca36acd9f5a06a779ecb8a92b18887c5546458d521df557/tree_sitter_rust-0.24.2-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:da2b86099028fd42c6cd32878b7b16b01f8aac0f7b0e98742b7fa6bc3cf09b89", size = 162403, upload-time = "2026-03-27T21:08:52.588Z" },
+    { url = "https://files.pythonhosted.org/packages/34/71/7ef609894dbfe5699eb16f7471f9b8af1d958d8ba3e29c238d7607e8cb47/tree_sitter_rust-0.24.2-cp39-abi3-win_amd64.whl", hash = "sha256:4529c125d928882ddfb879fdc6bc0704913261ecc078b6fa7902559e0daf200d", size = 129422, upload-time = "2026-03-27T21:08:54.031Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/d8/050a781172745bc345f98abb7c56e72022ea0790f8e793de981c83c2ef15/tree_sitter_rust-0.24.2-cp39-abi3-win_arm64.whl", hash = "sha256:66ba90f61bd54f4c4f5d30434957daf64507c16b0313df76becb37d63f70a227", size = 128245, upload-time = "2026-03-27T21:08:54.803Z" },
 ]
 
 [[package]]
@@ -6957,7 +7136,7 @@ wheels = [
 
 [[package]]
 name = "virtualenv"
-version = "21.14.12"
+version = "21.15.13"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "distlib" },
@@ -6966,9 +7145,9 @@ dependencies = [
     { name = "platformdirs" },
     { name = "python-discovery" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c9/2c/1a69b3346931e9a7db9cc00cc0fa847c843a85fa7cf52a598f57261c68df/virtualenv-21.14.12.tar.gz", hash = "sha256:bbcfb78e36c22ad70c6917c4aecb5e63477d3c138e9f88c946f320e31859c76a", size = 5562800, upload-time = "2026-10-21T01:58:51.724Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/89/e84f19b1a87f70637694494018fdedb395aed90da17872d31e1eb2314d41/virtualenv-21.15.13.tar.gz", hash = "sha256:f3ad23551343034e613f9c4d8279f282958a19729f5fc2bcb758afcf95fe3a01", size = 5735175, upload-time = "2026-11-23T19:54:07.74Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a0/92/f3b8af2d36ddec4dc61dc25655dc010e419ff456cb4ca0e720c8112f1047/virtualenv-21.14.12-py3-none-any.whl", hash = "sha256:7820aeaef23f1f59a96458edfc7f9d3deac937155718de15f1c9a64471e15551", size = 5556824, upload-time = "2026-10-21T01:58:48.505Z" },
+    { url = "https://files.pythonhosted.org/packages/0f/d8/bc11d9ca589a030f9af2dd99f8329e250a9072d0e1d7dcaa4c291ed468ea/virtualenv-21.15.13-py3-none-any.whl", hash = "sha256:2744de3b2ba59027ed7eb87c773d4907f56287f4db23b459e8172dcdb41c208d", size = 5750972, upload-time = "2026-11-23T19:54:05.968Z" },
 ]
 
 [[package]]

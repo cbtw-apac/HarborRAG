@@ -8,8 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from harborrag_adapters.connectors.policies.network import (
+    ALLOWED_HOSTS_VARIABLE,
+    DestinationPolicy,
+)
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.ingestion import runtime_builder
+from harborrag_runtime.ingestion.connections import ConnectorPool
 from harborrag_runtime.ingestion.observability import IngestionTelemetry
 from harborrag_runtime.ingestion.runtime_builder import (
     IngestionRuntimeBuilder,
@@ -20,8 +25,8 @@ from harborrag_runtime.ingestion.runtime_builder import (
 # `config/...` defaults would not resolve there: read the repository's own files.
 _REPO_ROOT = Path(__file__).resolve().parents[5]
 _REPOSITORY_CONFIGS = {
-    "parser_config_path": _REPO_ROOT / "config" / "parsers.yaml",
-    "graph_build_config_path": _REPO_ROOT / "config" / "topology" / "graph_build.yaml",
+    "parser_config_path": _REPO_ROOT / "config" / "ingestion" / "parsers.yaml",
+    "graph_build_config_path": _REPO_ROOT / "config" / "graph" / "build.yaml",
 }
 
 
@@ -138,9 +143,9 @@ def test_build_wires_injected_infrastructure_into_every_service(
 
     runtime = IngestionRuntimeBuilder(settings, normalizer_builder=normalizers).build()
 
-    assert set(runtime.connectors) == {"local-docs"}
-    assert set(runtime.connector_fingerprints) == {"local-docs"}
-    assert runtime.connector_errors == {}
+    assert isinstance(runtime.connector_pool, ConnectorPool)
+    assert runtime.connection_resolver is not None
+    assert runtime.connection_stores is not None
     assert runtime.control is wired.control
     assert runtime.object_store is wired.object_store
     assert runtime.vector_repository is wired.vectors
@@ -154,6 +159,20 @@ def test_build_wires_injected_infrastructure_into_every_service(
     assert wired.model_telemetry_flags == [settings.langfuse_enabled]
     assert runtime.retention is not None
     assert runtime.sources is not None and runtime.reindex is not None
+
+
+def test_build_gives_the_connector_pool_the_policy_read_from_the_environment(
+    wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ALLOWED_HOSTS_VARIABLE, "jira.example.com,10.20.0.0/16")
+    settings = RuntimeSettings(connector_config_path=wired.connector_config, **_REPOSITORY_CONFIGS)
+
+    runtime = IngestionRuntimeBuilder(settings, normalizer_builder=_FakeNormalizerBuilder()).build()
+    monkeypatch.setenv(ALLOWED_HOSTS_VARIABLE, "")
+
+    assert runtime.connector_pool._destination_policy == DestinationPolicy.from_environ(
+        {ALLOWED_HOSTS_VARIABLE: "jira.example.com,10.20.0.0/16"}
+    )
 
 
 def test_explicit_embedding_settings_skip_the_catalog_defaults(
@@ -181,7 +200,7 @@ def test_build_ingestion_runtime_uses_the_supplied_settings(
     )
 
     assert runtime.control is wired.control
-    assert set(runtime.connectors) == {"local-docs"}
+    assert isinstance(runtime.connector_pool, ConnectorPool)
 
 
 def test_document_normalizer_comes_from_the_configured_builder() -> None:
@@ -217,22 +236,6 @@ def test_rate_limit_waits_are_recorded_on_the_ingestion_telemetry(
         {"connector_type": "confluence"},
     )
     assert events == 1.0
-
-
-def test_connector_kwargs_map_registry_dependencies_to_runtime_objects() -> None:
-    parser, limiter = object(), object()
-
-    kwargs = IngestionRuntimeBuilder._connector_kwargs(
-        "confluence",
-        {"attachment_parser": parser, "rate_limiter": limiter},
-    )
-
-    assert kwargs == {"parser": parser, "rate_limiter": limiter}
-
-
-def test_connector_kwargs_reject_a_provider_whose_dependencies_are_unavailable() -> None:
-    with pytest.raises(ValueError, match=r"'jira' requires .*attachment_parser, rate_limiter"):
-        IngestionRuntimeBuilder._connector_kwargs("jira", {})
 
 
 def test_resource_targets_never_render_credentials() -> None:

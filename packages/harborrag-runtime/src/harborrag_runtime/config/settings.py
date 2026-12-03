@@ -11,15 +11,19 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from harborrag_core.domain.identity import DEFAULT_TENANT_ID
+from harborrag_core.ingestion.limits import MAX_BATCH_SIZE, MAX_DOCUMENT_CONCURRENCY
 from harborrag_core.invariants import HarborInvariantError
-from harborrag_core.security import RemoteTransportPolicy
+from harborrag_core.security import ALL_TENANTS, RemoteTransportPolicy, corpus_mode_for_tenant
 from harborrag_core.storage import (
     DEFAULT_STORAGE_NAMESPACE_PREFIX,
     STORAGE_NAMESPACE_PREFIX_PATTERN,
@@ -27,7 +31,7 @@ from harborrag_core.storage import (
 from harborrag_core.summary_cards import SUMMARY_DESCRIPTION_MAX_WORDS
 from harborrag_core.topology.retrieval_policy import TopologyRetrievalPolicy
 
-from .memory_settings import MemorySettingsMixin
+_SHARED_TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 logger = logging.getLogger("harborrag.runtime.config")
 
@@ -51,6 +55,10 @@ _OBJECT_STORE_TRANSPORT = RemoteTransportPolicy(
     allowed_schemes=frozenset({"http", "https"}),
     secure_schemes=frozenset({"https"}),
 )
+QDRANT_DEFAULT_REST_PORT = 6333
+"""Port the Qdrant client dials for REST when ``HARBORRAG_QDRANT_URL`` names none."""
+QDRANT_DEFAULT_GRPC_PORT = 6334
+"""Port the Qdrant client dials for gRPC when ``HARBORRAG_QDRANT_GRPC_PORT`` is unset."""
 
 
 def is_blank_secret(value: SecretStr | None) -> bool:
@@ -63,20 +71,23 @@ def is_blank_secret(value: SecretStr | None) -> bool:
     return value is None or not value.get_secret_value().strip()
 
 
-class RuntimeSettings(MemorySettingsMixin, BaseSettings):
+class RuntimeSettings(BaseSettings):
     """Environment-driven settings for runtime composition."""
 
-    model_config = SettingsConfigDict(env_prefix="HARBORRAG_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="HARBORRAG_", extra="ignore", hide_input_in_errors=True
+    )
 
     # staging is held to every prod guard: each check below tests env != "dev".
     env: Literal["dev", "staging", "prod"] = "dev"
-    ingestion_tenant_id: str = Field(
-        default="DEFAULT",
+    tenant_id: str = Field(
+        default=DEFAULT_TENANT_ID,
         min_length=1,
         max_length=128,
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
     )
     corpus_access_mode: Literal["source_acl", "tenant_shared"] = "source_acl"
+    # One tenant ID, or ``*`` to share the corpus of every tenant a caller names.
     corpus_shared_tenant_id: str | None = None
     summary_processing_allowed: bool = False
     summary_processing_revision: str = Field(default="v1", min_length=1, max_length=128)
@@ -86,12 +97,15 @@ class RuntimeSettings(MemorySettingsMixin, BaseSettings):
     control_db_pool_size: int = Field(default=40, ge=1, le=100)
     control_db_max_overflow: int = Field(default=32, ge=0, le=200)
     secrets_encryption_key: SecretStr | None = None
+    secrets_encryption_key_file: Path | None = None
     temporal_target: str = "localhost:7233"
     temporal_namespace: str = "harborrag"
     temporal_identity: str = "harborrag-runtime"
     temporal_worker_identity: str = "harborrag-runtime"
     temporal_api_key: SecretStr | None = None
     temporal_tls: bool = False
+    temporal_ui_url: str | None = None
+    grafana_url: str | None = None
     temporal_allow_insecure_remote: bool = False
     temporal_health_timeout_seconds: float = Field(default=5.0, gt=0)
     temporal_max_concurrent_activities: int = Field(default=2, ge=1, le=1000)
@@ -99,10 +113,12 @@ class RuntimeSettings(MemorySettingsMixin, BaseSettings):
     temporal_max_concurrent_activity_polls: int = Field(default=2, ge=1, le=100)
     temporal_max_concurrent_workflow_polls: int = Field(default=2, ge=1, le=100)
     temporal_graceful_shutdown_seconds: int = Field(default=30, ge=1, le=3600)
-    temporal_ingestion_batch_size: int = Field(default=200, ge=1, le=300)
-    temporal_ingestion_document_concurrency: int = Field(default=8, ge=1, le=100)
+    temporal_ingestion_batch_size: int = Field(default=200, ge=1, le=MAX_BATCH_SIZE)
+    temporal_ingestion_document_concurrency: int = Field(
+        default=8, ge=1, le=MAX_DOCUMENT_CONCURRENCY
+    )
     temporal_config_path: Path = Path("config/temporal.yaml")
-    schedule_config_path: Path = Path("config/schedules.yaml")
+    schedule_config_path: Path = Path("config/sources/schedules.yaml")
     # How often a worker exports schedule pause/overlap gauges by describing every
     # schedule. 0 disables it; with several replicas keep it on one of them.
     schedule_metrics_interval_seconds: float = Field(default=30.0, ge=0, le=3600)
@@ -116,10 +132,13 @@ class RuntimeSettings(MemorySettingsMixin, BaseSettings):
         default="harborrag-connector-rate",
         pattern=r"^[A-Za-z0-9._-]+$",
     )
-    connector_config_path: Path = Path("config/connectors.yaml")
-    parser_config_path: Path = Path("config/parsers.yaml")
-    model_config_path: Path = Path("config/models.yaml")
-    graph_build_config_path: Path = Path("config/topology/graph_build.yaml")
+    connector_config_path: Path = Path("config/sources/connectors.yaml")
+    settings_seed_path: Path = Path("config/settings.yaml")
+    parser_config_path: Path = Path("config/ingestion/parsers.yaml")
+    model_config_path: Path = Path("config/models/models.yaml")
+    graph_build_config_path: Path = Path("config/graph/build.yaml")
+    # Optional: without the file, built-in chunking profiles and the structure refiner apply.
+    chunking_config_path: Path = Path("config/ingestion/chunking.yaml")
     object_store_provider: str = Field(default="s3", min_length=1)
     object_store_root: Path = Path(".harborrag/objects")
     vector_provider: str = Field(default="qdrant", min_length=1)
@@ -138,6 +157,7 @@ class RuntimeSettings(MemorySettingsMixin, BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: SecretStr | None = None
     qdrant_prefer_grpc: bool = True
+    qdrant_grpc_port: int | None = Field(default=None, ge=1, le=65_535)
     qdrant_allow_insecure_remote: bool = False
     falkordb_host: str = "localhost"
     falkordb_port: int = 6379
@@ -232,6 +252,14 @@ class RuntimeSettings(MemorySettingsMixin, BaseSettings):
             return None
         return value
 
+    @field_validator("qdrant_grpc_port", mode="before")
+    @classmethod
+    def _blank_grpc_port_is_unset(cls, value: object) -> object:
+        """Read a blank value, such as Compose's empty default, as no explicit gRPC port."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @model_validator(mode="after")
     def _warn_removed_environment(self) -> RuntimeSettings:
         for name, replacement in _REMOVED_ENVIRONMENT.items():
@@ -248,6 +276,53 @@ class RuntimeSettings(MemorySettingsMixin, BaseSettings):
             )
         return self
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_renamed_tenant_variable(cls, data: object) -> object:
+        """Refuse a process that still sets the removed ``HARBORRAG_INGESTION_TENANT_ID`` to a value."""
+        if os.environ.get("HARBORRAG_INGESTION_TENANT_ID"):
+            raise ValueError("HARBORRAG_INGESTION_TENANT_ID was renamed to HARBORRAG_TENANT_ID")
+        return data
+
+    @model_validator(mode="after")
+    def _require_explicit_qdrant_grpc_port(self) -> RuntimeSettings:
+        """Refuse a moved Qdrant REST port while gRPC would still dial the default port.
+
+        The message names neither the URL nor its port: what parses as a port can be
+        a fragment of an unencoded password.
+        """
+        if (
+            self.vector_provider != "qdrant"
+            or not self.qdrant_prefer_grpc
+            or self.qdrant_grpc_port is not None
+        ):
+            return self
+        try:
+            port = urlsplit(self.qdrant_url).port
+        except ValueError:
+            return self
+        if port is not None and port != QDRANT_DEFAULT_REST_PORT:
+            raise ValueError(
+                f"HARBORRAG_QDRANT_URL names a port other than {QDRANT_DEFAULT_REST_PORT}, "
+                f"but gRPC would still dial port {QDRANT_DEFAULT_GRPC_PORT} on that host; set "
+                "HARBORRAG_QDRANT_GRPC_PORT to the gRPC port of the same Qdrant, or "
+                "HARBORRAG_QDRANT_PREFER_GRPC=false to use REST only"
+            )
+        return self
+
+    @field_validator("corpus_shared_tenant_id")
+    @classmethod
+    def validate_corpus_shared_tenant_id(cls, value: str | None) -> str | None:
+        """Accept one tenant ID or ``*``; an empty value means no shared tenant."""
+        if not value:
+            return None
+        if value != ALL_TENANTS and _SHARED_TENANT.fullmatch(value) is None:
+            raise ValueError(
+                "HARBORRAG_CORPUS_SHARED_TENANT_ID must be one tenant ID or "
+                f"'{ALL_TENANTS}' for every tenant"
+            )
+        return value
+
     @model_validator(mode="after")
     def validate_secret_urls(self) -> RuntimeSettings:
         if self.corpus_access_mode == "tenant_shared" and not self.corpus_shared_tenant_id:
@@ -258,9 +333,11 @@ class RuntimeSettings(MemorySettingsMixin, BaseSettings):
             raise ValueError(
                 "shared summary processing requires HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared"
             )
-        if (
-            self.summary_processing_allowed
-            and self.corpus_shared_tenant_id != self.ingestion_tenant_id
+        if self.summary_processing_allowed and (
+            corpus_mode_for_tenant(
+                self.corpus_access_mode, self.corpus_shared_tenant_id, self.tenant_id
+            )
+            != "tenant_shared"
         ):
             raise ValueError("shared summary processing tenant must match the configured corpus")
         control_db_url = self.control_db_url.get_secret_value().lower()

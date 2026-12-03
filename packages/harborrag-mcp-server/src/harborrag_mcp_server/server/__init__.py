@@ -11,7 +11,7 @@ from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.contracts.tools import ToolInvocationContext, ToolSpec
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.schemas.ids import TenantId
-from harborrag_core.security import AccessContext
+from harborrag_core.security import AccessContext, corpus_mode_for_tenant
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.server.base import BaseMcpServer, tool_reported_error
 from harborrag_mcp_server.server.http_auth import authorize_claimed_tenant
@@ -179,11 +179,7 @@ def _transport(  # noqa: PLR0913 - the shared options of both transport factorie
             "FastMCP transport is not installed; install harborrag-mcp-server"
         ) from exc
 
-    audit_path = Path(os.environ.get("HARBORRAG_MCP_AUDIT_PATH", ".harborrag/mcp-audit.jsonl"))
-    facade = registry or McpServer(
-        invoker=runtime.invoker if runtime is not None else None,
-        audit=McpAuditLog(path=audit_path),
-    )
+    facade = registry or McpServer(invoker=runtime.invoker if runtime is not None else None)
     lifespan = None
     if manage_runtime_lifecycle:
         if runtime is None:
@@ -267,8 +263,7 @@ def _tool_handler(
                 # on stdio, which has no token, and under a wildcard grant --
                 # the two default transports -- for a call that reads no
                 # tenant's data. Authorize the principal, leave the tenant
-                # unbound, and let ``call_tool`` resolve the local context, as
-                # the agent transport already does for the same schema.
+                # unbound, and let ``call_tool`` resolve the local context.
                 principal = _request_principal_id()
         except PermissionError as exc:
             # Resolving the principal as a call argument put it *before*
@@ -409,7 +404,7 @@ def _request_context(
         access=AccessContext(
             principal_id=principal,
             tenant_id=TenantId(bound_tenant),
-            corpus_mode=corpus_mode if bound_tenant == shared_tenant_id else "source_acl",
+            corpus_mode=corpus_mode_for_tenant(corpus_mode, shared_tenant_id, bound_tenant),
         )
     )
 

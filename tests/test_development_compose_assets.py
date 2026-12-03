@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import tomllib
 from pathlib import Path
+from typing import Any
+
+import yaml
+
+from harborrag_runtime.config.connectors.importing import ConnectionImportService
 
 ROOT = Path(__file__).resolve().parents[1]
 API_COMPOSE = ROOT / "deploy/compose/docker-compose.yml"
 DEV_SCRIPT = ROOT / "scripts/deployment/dev.sh"
+CONNECTORS = ROOT / "config/sources/connectors.yaml"
 
 
 def test_dev_api_uses_the_temporal_development_network() -> None:
@@ -83,6 +90,27 @@ def test_monitoring_is_private_authenticated_and_version_pinned() -> None:
     assert "grafana_data:/var/lib/grafana" not in monitoring
 
 
+def test_prometheus_reads_the_scrape_token_from_the_monitoring_environment() -> None:
+    monitoring = yaml.safe_load(
+        (ROOT / "deploy/compose/docker-compose.monitoring.yml").read_text(encoding="utf-8")
+    )
+    prometheus_config = yaml.safe_load(
+        (ROOT / "deploy/prometheus/prometheus.yml").read_text(encoding="utf-8")
+    )
+    api_job = next(
+        job for job in prometheus_config["scrape_configs"] if job["job_name"] == "harborrag-api"
+    )
+    example = (ROOT / "env-example/.env.monitoring.example").read_text(encoding="utf-8")
+
+    assert monitoring["secrets"]["api-scrape-token"] == {
+        "environment": "HARBORRAG_METRICS_SCRAPE_TOKEN"
+    }
+    assert monitoring["services"]["prometheus"]["secrets"] == ["api-scrape-token"]
+    assert api_job["authorization"]["credentials_file"] == "/run/secrets/api-scrape-token"
+    assert "HARBORRAG_METRICS_SCRAPE_TOKEN=\n" in example
+    assert "api-scrape-token" not in DEV_SCRIPT.read_text(encoding="utf-8")
+
+
 def test_falkordb_constraints_use_restart_safe_snapshot_persistence() -> None:
     database = (ROOT / "deploy/compose/docker-compose.database.yml").read_text(encoding="utf-8")
     falkordb_service = database.split("  falkordb:", 1)[1].split("  redis:", 1)[0]
@@ -124,16 +152,15 @@ def test_worker_config_paths_are_absolute_container_paths() -> None:
         )
         assert f"{variable}: /app/config/" in temporal
         assert f"${{{variable}:-" not in temporal
-    assert "../../config:/app/config:ro" not in temporal
 
 
-def test_api_mounts_config_while_worker_uses_its_baked_runtime_configuration() -> None:
+def test_api_and_worker_mount_the_same_config_directory() -> None:
     api = API_COMPOSE.read_text(encoding="utf-8")
     temporal = (ROOT / "deploy/compose/docker-compose.temporal.yml").read_text(encoding="utf-8")
     dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
 
     assert "../../config:/app/config:ro" in api
-    assert "../../config:/app/config:ro" not in temporal
+    assert "../../config:/app/config:ro" in temporal
     assert "COPY config ./config" in dockerfile
 
 
@@ -147,33 +174,59 @@ def test_temporal_compose_mounts_its_required_dynamic_config() -> None:
 
 
 def test_worker_image_installs_durable_artifact_adapters() -> None:
-    runtime_project = (ROOT / "packages/harborrag-runtime/pyproject.toml").read_text(
-        encoding="utf-8"
-    )
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "optional-dependencies"
+    ]
     dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
 
-    adapter_extras = (
-        "chunking,control-plane,falkordb,langfuse,llm,opentelemetry,parsers,"
-        "pdf-liteparse,postgres,qdrant,redis,s3,tables"
-    )
-    release_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"
-    ]["version"]
-    assert f"harborrag-adapters[{adapter_extras}]=={release_version}" in runtime_project
-    assert f"harborrag-adapters[{adapter_extras}]'" in dockerfile
+    production = set(extras["production"])
+    for extra in (
+        "chunking",
+        "chunking-code",
+        "control-plane",
+        "falkordb",
+        "langfuse",
+        "llm",
+        "opentelemetry",
+        "parsers",
+        "pdf-liteparse",
+        "postgres",
+        "qdrant",
+        "redis",
+        "s3",
+        "tables",
+        "temporal",
+    ):
+        assert set(extras[extra]) <= production, extra
+    assert "-e '.[production]'" in dockerfile
 
 
-def test_mcp_compose_does_not_opt_into_plaintext_remote_backends() -> None:
-    # The MCP service uses host networking and reaches every backend on loopback,
-    # which the adapters already accept without TLS. A *_ALLOW_INSECURE_REMOTE
-    # flag there only ever widened a later remote override to plaintext.
+def test_mcp_compose_reaches_fixed_backends_on_the_data_network() -> None:
+    """Pin the backend addresses as literals.
+
+    The plaintext acknowledgements beside them then cannot be pointed at a remote
+    host by an override.
+    """
     mcp = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
 
-    assert "network_mode: host" in mcp
-    assert "_ALLOW_INSECURE_REMOTE" not in mcp
-    assert "http://127.0.0.1:${MINIO_API_PORT:-9000}" in mcp
-    assert "http://127.0.0.1:${QDRANT_HTTP_PORT:-6333}" in mcp
-    assert "HARBORRAG_FALKORDB_HOST: 127.0.0.1" in mcp
+    assert "network_mode" not in mcp
+    assert "name: harborrag-data-network" in mcp
+    assert "@postgres:5432/" in mcp
+    for fixed_address in (
+        "HARBORRAG_OBJECT_STORE_ENDPOINT_URL: http://minio:9000",
+        "HARBORRAG_QDRANT_URL: http://qdrant:6333",
+        "HARBORRAG_FALKORDB_HOST: falkordb",
+    ):
+        assert fixed_address in mcp
+
+
+def test_mcp_compose_publishes_its_port_on_loopback_only() -> None:
+    mcp = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
+
+    assert '- "127.0.0.1:${HARBORRAG_MCP_PORT:-8010}:8010"' in mcp
+    assert "HARBORRAG_MCP_HOST: 0.0.0.0" in mcp
+    assert 'HARBORRAG_MCP_ALLOWED_HOSTS: "127.0.0.1,localhost"' in mcp
+    assert 'HARBORRAG_MCP_ALLOW_INSECURE_BIND: "true"' in mcp
 
 
 def test_mcp_compose_does_not_receive_the_secrets_encryption_key() -> None:
@@ -184,3 +237,110 @@ def test_mcp_compose_does_not_receive_the_secrets_encryption_key() -> None:
 
     assert "HARBORRAG_SECRETS_ENCRYPTION_KEY: ${" not in mcp
     assert "HARBORRAG_SECRETS_ENCRYPTION_KEY: ${HARBORRAG_SECRETS_ENCRYPTION_KEY:?" in api
+
+
+def _service(path: str, name: str) -> dict[str, Any]:
+    """Return one service of a Compose file, parsed."""
+    document: dict[str, Any] = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    service: dict[str, Any] = document["services"][name]
+    return service
+
+
+def test_the_api_reads_the_same_local_sources_as_the_workers() -> None:
+    """Connection tests run in the API, so it must see the folder runs read, read-only."""
+    api = _service("deploy/compose/docker-compose.yml", "api")
+    worker = _service("deploy/compose/docker-compose.temporal.yml", "temporal-worker")
+
+    def source_mounts(service: dict[str, Any]) -> list[str]:
+        return [
+            str(volume)
+            for volume in service.get("volumes") or []
+            if ":/data/sources" in str(volume)
+        ]
+
+    api_mounts, worker_mounts = source_mounts(api), source_mounts(worker)
+    assert api_mounts == worker_mounts
+    assert len(api_mounts) == 1 and api_mounts[0].endswith(":/data/sources:ro")
+    assert api["environment"]["LOCAL_SOURCE_PATH"] == worker["environment"]["LOCAL_SOURCE_PATH"]
+
+
+class _FreshInstallStore:
+    """Project and connection store of an install that holds nothing yet."""
+
+    async def get(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def get_by_source_key(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+
+def test_the_api_has_every_variable_the_connector_import_reads() -> None:
+    """The first-start import runs in the API: it reads plain values there, secrets stay out."""
+    environment = set(_service("deploy/compose/docker-compose.yml", "api")["environment"])
+    importer = ConnectionImportService(
+        projects=_FreshInstallStore(),
+        connections=_FreshInstallStore(),
+        environ=dict.fromkeys(environment, "set"),
+    )
+
+    plan = asyncio.run(
+        importer.plan(
+            CONNECTORS.read_text(encoding="utf-8"),
+            tenant_id="DEFAULT",
+            base_directory=CONNECTORS.parent,
+        )
+    )
+
+    unset = [
+        f"{change.connection_id}: {issue}"
+        for change in plan.changes
+        for issue in (change.reason or "").split("; ")
+        if issue.endswith("is not set")
+    ]
+    referenced = {
+        reference.removeprefix("env:")
+        for change in plan.changes
+        if change.connection is not None
+        for reference in change.connection.secret_refs
+    }
+    assert unset == []
+    assert referenced.isdisjoint(environment)
+
+
+def test_mcp_compose_brings_the_server_back_after_docker_restarts() -> None:
+    mcp = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
+
+    assert "restart: unless-stopped" in mcp
+    assert "on-failure" not in mcp
+
+
+def test_mcp_images_record_the_commit_they_were_built_from() -> None:
+    mcp = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
+
+    assert "HARBORRAG_GIT_REVISION: ${HARBORRAG_GIT_REVISION:-unknown}" in mcp
+    for name in ("Dockerfile.mcp", "Dockerfile.mcp-ui"):
+        dockerfile = (ROOT / "deploy/docker" / name).read_text(encoding="utf-8")
+        assert "ARG HARBORRAG_GIT_REVISION=unknown" in dockerfile
+        assert 'org.opencontainers.image.revision="${HARBORRAG_GIT_REVISION}"' in dockerfile
+
+
+def _active_env(name: str, prefix: str) -> dict[str, str]:
+    lines = (ROOT / "env-example" / name).read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines if line.startswith(prefix))
+
+
+def test_reader_templates_share_the_corpus_of_every_tenant() -> None:
+    expected = {
+        "HARBORRAG_CORPUS_ACCESS_MODE": "tenant_shared",
+        "HARBORRAG_CORPUS_SHARED_TENANT_ID": "*",
+    }
+
+    for name in (".env.api.example", ".env.mcp.example"):
+        assert _active_env(name, "HARBORRAG_CORPUS_") == expected, name
+
+
+def test_worker_template_shares_the_corpus_of_the_tenant_it_ingests_into() -> None:
+    worker = _active_env(".env.temporal.example", "HARBORRAG_")
+
+    assert worker["HARBORRAG_CORPUS_ACCESS_MODE"] == "tenant_shared"
+    assert worker["HARBORRAG_CORPUS_SHARED_TENANT_ID"] == worker["HARBORRAG_TENANT_ID"] == "DEFAULT"

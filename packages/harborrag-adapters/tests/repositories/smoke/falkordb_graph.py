@@ -97,7 +97,7 @@ def main() -> int:
     load_env()
     if not dependency_available(
         "falkordb",
-        'Install it with: uv pip install -e "packages/harborrag-adapters[falkordb]"',
+        'Install it with: uv pip install -e ".[falkordb]"',
     ):
         return 2
     try:

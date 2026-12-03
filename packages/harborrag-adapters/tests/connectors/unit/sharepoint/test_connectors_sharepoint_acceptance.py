@@ -23,9 +23,8 @@ from harborrag_adapters.connectors.exceptions import (
     AuthenticationError,
     AuthorizationError,
     FetchError,
-    RateLimitError,
 )
-from harborrag_adapters.connectors.schemas import ConnectorQuery
+from harborrag_adapters.connectors.limits import DEFAULT_ALLOWED_EXTENSIONS
 from harborrag_adapters.connectors.sharepoint.permissions import reject_broad_permissions
 from harborrag_adapters.connectors.sharepoint.skips import SharePointItemSkippedError
 from harborrag_core.domain.source import SourceRecord
@@ -34,6 +33,7 @@ from harborrag_core.ingestion import (
     SourceUnavailableError,
     UnsupportedDocumentError,
 )
+from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 
 pytestmark = [pytest.mark.unit, pytest.mark.graybox]
 
@@ -72,11 +72,9 @@ def _jwt(claims: dict[str, Any]) -> str:
     return f"header.{payload}.signature"
 
 
-# --- Config (AC10) ------------------------------------------------------------
-
-
-def test_default_extensions_are_the_supported_office_and_text_set():
-    assert config().allowed_extensions == {".docx", ".pdf", ".pptx", ".xlsx", ".txt", ".md"}
+def test_default_extensions_are_the_shared_document_and_image_set():
+    assert config().allowed_extensions == set(DEFAULT_ALLOWED_EXTENSIONS)
+    assert config().max_file_size_bytes == 20 * 1024 * 1024
 
 
 @pytest.mark.parametrize(
@@ -112,9 +110,6 @@ def test_config_normalizes_allowlists():
     assert cfg.allowed_sites == {"https://contoso.sharepoint.com/sites/engineering"}
     assert cfg.allowed_tenant_ids == {"tenant-1"}
     assert cfg.allowed_path_prefixes == ["docs/policies", ""]
-
-
-# --- Crawl scope (AC1, AC2) -----------------------------------------------------
 
 
 def test_recursive_setting_off_stays_in_the_root_folder():
@@ -181,9 +176,6 @@ def test_crawl_all_drives_loads_a_file_from_any_library_in_scope():
     assert document.metadata["drive_id"] == "drive2"
 
 
-# --- Allowlists (AC3) -------------------------------------------------------------
-
-
 def test_site_not_in_allowlist_is_never_crawled():
     client = FakeGraphClient()
     add_site_and_default_drive(client)
@@ -207,6 +199,73 @@ def test_site_allowlist_accepts_the_site_id_or_its_guid_part():
         connector = SharePointConnector(config(allowed_sites=[entry]), client=client)
 
         assert [record.locator for record in connector.discover()] == ["file1"], entry
+
+
+def _site_id_client(graph_site_url: str | None) -> FakeGraphClient:
+    client = FakeGraphClient()
+    remote: dict[str, Any] = {"id": "site1", "displayName": "Engineering"}
+    if graph_site_url is not None:
+        remote["webUrl"] = graph_site_url
+    client.add("sites/site1", remote)
+    client.add("drives/drive1/root/children", {"value": [file_item("file1", "A.docx")]})
+    return client
+
+
+def test_site_id_is_not_approved_by_a_configured_site_url_for_another_site():
+    # site_url names the allowlisted Engineering site, but site_id resolves to Finance.
+    client = _site_id_client("https://contoso.sharepoint.com/sites/Finance")
+    connector = SharePointConnector(
+        config(site_url=SITE_URL, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+    assert list(connector.discover()) == []
+    (skip,) = connector.skipped
+    assert skip.reason == "NOT_IN_ALLOWLIST"
+    assert all(endpoint != "drives/drive1/root/children" for endpoint, _ in client.calls)
+
+
+def test_site_id_is_approved_by_the_url_graph_reports_for_it():
+    client = _site_id_client(SITE_URL)
+    connector = SharePointConnector(
+        config(site_url=None, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+    assert [record.locator for record in connector.discover()] == ["file1"]
+
+
+def test_load_on_a_fresh_connector_matches_the_url_graph_reports_for_site_id():
+    # A worker that did not run discovery builds its own connector and only loads.
+    client = _site_id_client(SITE_URL)
+    client.add("drives/drive1/items/file1", file_item("file1", "A.docx"))
+    client.downloads["drives/drive1/items/file1/content"] = b"bytes"
+    connector = SharePointConnector(
+        config(site_url=None, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+
+    assert connector.load(_file_record()).content == b"bytes"
+
+
+def test_load_on_a_fresh_connector_refuses_site_id_of_another_site():
+    client = _site_id_client("https://contoso.sharepoint.com/sites/Finance")
+    connector = SharePointConnector(
+        config(site_url=SITE_URL, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+
+    with pytest.raises(SharePointItemSkippedError, match="NOT_IN_ALLOWLIST"):
+        connector.load(_file_record())
+    assert client.byte_calls == []
+
+
+def test_site_id_without_a_graph_url_fails_closed_for_url_allowlist():
+    client = _site_id_client(None)
+    connector = SharePointConnector(
+        config(site_url=SITE_URL, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+    assert list(connector.discover()) == []
+    assert [skip.reason for skip in connector.skipped] == ["NOT_IN_ALLOWLIST"]
 
 
 def test_tenant_not_in_allowlist_is_never_crawled():
@@ -282,9 +341,6 @@ def test_load_refuses_any_record_when_the_site_is_not_allowlisted():
     assert client.byte_calls == []
 
 
-# --- Skips (AC6, AC7, AC9) -------------------------------------------------------
-
-
 def test_discovery_reports_unsupported_and_oversized_files_with_item_id_and_url():
     client = FakeGraphClient()
     add_site_and_default_drive(client)
@@ -328,8 +384,6 @@ def test_skipped_resets_between_discoveries():
     [
         (FetchError("gone", status_code=404), "DELETED"),
         (AuthorizationError("forbidden", status_code=403), "ACCESS_DENIED"),
-        (RateLimitError("slow down", status_code=429), "TRANSIENT_ERROR_MAX_RETRIES"),
-        (FetchError("boom", status_code=503), "TRANSIENT_ERROR_MAX_RETRIES"),
     ],
 )
 def test_direct_item_failures_are_skipped_and_the_run_continues(error, reason):
@@ -363,8 +417,6 @@ def _subfolder_tree(client: RaisingGraphClient) -> None:
     [
         (FetchError("gone", status_code=404), "DELETED"),
         (AuthorizationError("forbidden", status_code=403), "ACCESS_DENIED"),
-        (RateLimitError("slow down", status_code=429), "TRANSIENT_ERROR_MAX_RETRIES"),
-        (FetchError("boom", status_code=503), "TRANSIENT_ERROR_MAX_RETRIES"),
     ],
 )
 def test_a_failing_subfolder_is_skipped_and_its_siblings_still_crawl(error, reason):
@@ -390,15 +442,13 @@ def test_a_subfolder_failing_mid_pagination_keeps_the_pages_already_listed():
         "drives/drive1/items/big/children",
         {"value": [file_item("file1", "A.docx", parent_id="big")], "@odata.nextLink": "page2"},
     )
-    client.errors["page2"] = FetchError("boom", status_code=503)
+    client.errors["page2"] = FetchError("gone", status_code=404)
     connector = SharePointConnector(config(), client=client)
 
     records = list(connector.discover())
 
     assert [record.locator for record in records] == ["file1"]
-    assert [(skip.reason, skip.item_id) for skip in connector.skipped] == [
-        ("TRANSIENT_ERROR_MAX_RETRIES", "big")
-    ]
+    assert [(skip.reason, skip.item_id) for skip in connector.skipped] == [("DELETED", "big")]
 
 
 @pytest.mark.parametrize(
@@ -453,6 +503,11 @@ def test_authentication_failure_in_a_subfolder_still_stops_the_run():
     ],
 )
 def test_load_turns_item_failures_into_non_fatal_skips(endpoint, error, reason, error_type):
+    """A per-item failure, never an auth failure: the engine records one failed item.
+
+    Only a decline is classified unsupported; a deleted item is missing, and exhausted retries stay
+    retryable.
+    """
     client = RaisingGraphClient()
     add_site_and_default_drive(client)
     client.add("drives/drive1/items/file1", file_item("file1", "Guide.docx"))
@@ -464,9 +519,6 @@ def test_load_turns_item_failures_into_non_fatal_skips(endpoint, error, reason, 
 
     assert excinfo.value.skip_reason == reason
     assert excinfo.value.item_id == "file1"
-    # A per-item failure, never an auth failure: the engine records one failed item.
-    # Only a decline is classified unsupported; a deleted item is missing, and
-    # exhausted retries stay retryable.
     assert isinstance(excinfo.value, UnsupportedDocumentError) is (reason == "ACCESS_DENIED")
     assert not isinstance(excinfo.value, AuthenticationError)
 
@@ -488,9 +540,6 @@ def test_load_raw_documents_skips_a_forbidden_item_instead_of_stopping():
     assert [document.content for document in documents] == [b"ok"]
 
 
-# --- Dedup (AC8) ------------------------------------------------------------------
-
-
 def test_discover_yields_each_item_once_per_run():
     client = FakeGraphClient()
     add_site_and_default_drive(client)
@@ -501,9 +550,6 @@ def test_discover_yields_each_item_once_per_run():
     records = list(connector.discover(ConnectorQuery(filters={"item_ids": ["file1", "file1"]})))
 
     assert [record.id for record in records] == ["sharepoint://site1/drive1/file1"]
-
-
-# --- Authentication and permissions (AC4, AC5) ----------------------------------------
 
 
 def test_broad_graph_permissions_are_refused():

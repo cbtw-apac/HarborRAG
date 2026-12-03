@@ -178,8 +178,9 @@ def test_usage_context_capability_and_error_contracts_are_shared() -> None:
 
 
 def test_core_has_no_model_provider_dependencies_or_imports() -> None:
+    """Core ships in the ``harborrag`` wheel, whose base install carries no provider SDK."""
     package_root = Path(__file__).parents[1]
-    document = tomllib.loads((package_root / "pyproject.toml").read_text("utf-8"))
+    document = tomllib.loads((package_root.parents[1] / "pyproject.toml").read_text("utf-8"))
     dependencies = document["project"]["dependencies"]
     banned = {
         "anthropic",

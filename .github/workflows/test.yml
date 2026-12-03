@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, dev/*, develop, feature/*, feat/*, bugfix/*, fix/*, hotfix/*, release/*, chore/*, patch/* ]
   pull_request:
-    branches: [ main, dev/*, develop, feature/*, bugfix/*, release/*, fix/* ]
+    branches: [ main, dev/*, develop, feature/*, feat/*, bugfix/*, release/*, fix/* ]
 
 permissions:
   contents: read
@@ -41,14 +41,8 @@ jobs:
       fail-fast: false
       matrix:
         package:
-          - harborrag-core
-          - harborrag-adapters
-          - harborrag-memory
-          - harborrag-engine
-          - harborrag-runtime
-          - harborrag-app
-          - harborrag-mcp-server
           - harborrag
+          - harborrag-mcp-server
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -70,6 +64,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # One entry per packages/<name>/tests folder. The layers ship in the one
+        # harborrag distribution, but each keeps its own tests and coverage report.
         package:
           - harborrag-core
           - harborrag-adapters

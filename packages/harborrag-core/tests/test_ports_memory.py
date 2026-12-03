@@ -18,29 +18,9 @@ from harborrag_core.ports.memory import (
     MemoryQuery,
     MemoryScope,
     MemoryType,
-    ResolvedEntity,
     scope_owner_fields,
     visible_to,
 )
-
-_TENANT_A_RUN = MemoryOwner(
-    tenant_id="tenant-a",
-    project_id="proj-1",
-    user_id="user-1",
-    principal_id="principal-1",
-    session_id="session-1",
-    run_id="run-1",
-)
-
-
-@pytest.mark.whitebox
-def test_run_scope_requires_every_field_through_run_id() -> None:
-    assert scope_owner_fields(MemoryScope.RUN) == (
-        "tenant_id",
-        "user_id",
-        "session_id",
-        "run_id",
-    )
 
 
 @pytest.mark.whitebox
@@ -61,24 +41,6 @@ def test_owner_rejects_blank_user_id() -> None:
 
 
 @pytest.mark.whitebox
-def test_run_scoped_memory_is_not_visible_to_a_different_run() -> None:
-    caller = MemoryOwner(
-        tenant_id="tenant-a",
-        project_id="proj-1",
-        user_id="user-1",
-        principal_id="principal-1",
-        session_id="session-1",
-        run_id="run-2",
-    )
-    assert not visible_to(MemoryScope.RUN, _TENANT_A_RUN, caller)
-
-
-@pytest.mark.whitebox
-def test_run_scoped_memory_is_visible_to_its_own_run() -> None:
-    assert visible_to(MemoryScope.RUN, _TENANT_A_RUN, _TENANT_A_RUN)
-
-
-@pytest.mark.whitebox
 def test_user_scoped_memory_does_not_cross_tenants() -> None:
     same_user_other_tenant = MemoryOwner(tenant_id="tenant-b", user_id="user-1")
     memory_owner = MemoryOwner(tenant_id="tenant-a", user_id="user-1")
@@ -95,7 +57,7 @@ def test_user_scoped_memory_does_not_cross_users_in_the_same_tenant() -> None:
 @pytest.mark.whitebox
 def test_tenant_scoped_memory_is_visible_to_any_principal_in_the_tenant() -> None:
     memory_owner = MemoryOwner(tenant_id="tenant-a")
-    other_principal = MemoryOwner(tenant_id="tenant-a", principal_id="user-9", run_id="run-9")
+    other_principal = MemoryOwner(tenant_id="tenant-a", principal_id="user-9")
     assert visible_to(MemoryScope.TENANT, memory_owner, other_principal)
 
 
@@ -194,32 +156,3 @@ def test_memory_match_is_frozen_and_sorts_by_score() -> None:
     )
     ordered = sorted(matches, key=lambda item: item.score, reverse=True)
     assert [item.memory_id for item in ordered] == ["mem-high", "mem-low"]
-
-
-@pytest.mark.whitebox
-def test_resolved_entity_validates_confidence_and_identity() -> None:
-    resolved = ResolvedEntity(mention="Ingest pipeline", entity_id="node-7", confidence=0.75)
-    assert (resolved.mention, resolved.entity_id, resolved.confidence) == (
-        "Ingest pipeline",
-        "node-7",
-        0.75,
-    )
-    for confidence in (float("nan"), float("inf"), float("-inf"), -0.01, 1.01):
-        with pytest.raises(ValueError, match="confidence must be finite"):
-            ResolvedEntity(mention="m", entity_id="node-7", confidence=confidence)
-
-
-@pytest.mark.whitebox
-def test_resolved_entity_rejects_blank_mention_or_entity_id() -> None:
-    with pytest.raises(ValueError, match="must be non-empty"):
-        ResolvedEntity(mention="  ", entity_id="node-7", confidence=1.0)
-    with pytest.raises(ValueError, match="must be non-empty"):
-        ResolvedEntity(mention="Ingest", entity_id="  ", confidence=1.0)
-
-
-@pytest.mark.whitebox
-def test_resolved_entity_is_frozen_and_accepts_the_bounds() -> None:
-    resolved = ResolvedEntity(mention="Ingest", entity_id="node-7", confidence=0.0)
-    assert ResolvedEntity(mention="Ingest", entity_id="node-7", confidence=1.0).confidence == 1.0
-    with pytest.raises(AttributeError):
-        resolved.confidence = 0.9  # type: ignore[misc]

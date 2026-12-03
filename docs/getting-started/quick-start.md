@@ -1,203 +1,270 @@
 # Quick Start
 
-This is the guide to read if you have never used HarborRAG before. In about ten minutes you
-will install it, point it at a folder of documents, and ask questions over them. Nothing
-here needs a copy of the source code.
+Get a first answer with citations from HarborRAG in about half an hour. You'll run
+the services locally in Docker, index the repository's `docs/` folder and ask a
+question about it. Indexing and chat call a model provider, which may charge for use.
 
 ## Before you start
 
-You need three things:
+Have an API key that can call both a chat model and a model that produces
+1536-dimension embeddings. The default endpoint is OpenAI and the default embedding
+model is `text-embedding-3-small`. You can use another OpenAI-compatible endpoint and
+its model names. Allow about 1 GB for the Python packages and several GB for Docker images.
 
-| | What | How to check |
+| Tool | Why HarborRAG needs it | Check it with |
 | --- | --- | --- |
-| 1 | **Python 3.12 or newer** | `python3 --version` |
-| 2 | **Docker with Compose v2** - runs the three small services HarborRAG stores data in | `docker compose version` |
-| 3 | **An API key** for one model provider: OpenAI, Azure OpenAI, Google Gemini, or an OpenAI-compatible gateway | you will paste it once, into a local file |
+| [Git](https://git-scm.com/downloads) | Clones the repository | `git --version` |
+| [uv](https://docs.astral.sh/uv/getting-started/installation/) | Installs HarborRAG's Python packages. HarborRAG needs Python 3.12, and uv downloads it if your machine does not have it | `uv --version` |
+| [Docker Engine with Compose 2.24 or later](https://docs.docker.com/get-started/get-docker/) | Runs HarborRAG's services in containers | `docker compose version` |
+| OpenSSL | The setup script uses it to generate keys. macOS and most Linux distributions include it | `openssl version` |
+| curl | Checks that the stack is ready | `curl --version` |
 
-The key is used for two things: turning your documents into embeddings during ingestion,
-and answering with `harborrag chat`. A handful of documents costs cents.
+<details markdown="1">
+<summary>macOS</summary>
 
-## 1. Install
+Install [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/),
+which includes Compose, and start it before you continue. The setup script runs with the
+Bash and sed that macOS ships.
+
+</details>
+
+<details markdown="1">
+<summary>Linux</summary>
+
+Install [Docker Engine](https://docs.docker.com/engine/install/) with its Compose plugin, then
+follow the [post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/)
+so that your user can run `docker` without `sudo`. The setup script calls `docker` directly.
+
+</details>
+
+<details markdown="1">
+<summary>Windows</summary>
+
+HarborRAG runs on Linux and macOS only, so use WSL 2:
+[install WSL](https://learn.microsoft.com/windows/wsl/install), turn on
+[Docker Desktop's WSL 2 backend](https://docs.docker.com/desktop/features/wsl/), and run every
+command in this tutorial inside your WSL distribution.
+
+</details>
+
+## 1. Clone the repository and install the CLI
 
 ```bash
-pip install "harborrag[local]"
-harborrag --help
+git clone https://github.com/cbtw-apac/HarborRAG.git
+cd HarborRAG
+uv sync --all-packages --extra production
 ```
 
-`[local]` brings the `harborrag` command and the client libraries for the local stack. The
-primary flow uses `init`, `doctor`, `ingest`, `retrieve`, and `chat` in that order; the CLI
-also exposes `topology` for graph-build operations.
-
-## 2. Create a project
-
-A *project* is just a folder that holds HarborRAG's configuration. Create one:
+`uv sync` installs HarborRAG and the clients the CLI needs to reach the local stack.
+Run the rest of the tutorial from the `HarborRAG` folder. Check that the CLI works.
 
 ```bash
-harborrag init my-harbor
+uv run harborrag --help
 ```
 
-`init` asks a few questions. Press Enter to accept a default.
+The help lists commands including `connections`, `ingestions` and `chat`.
+
+## 2. Create the environment files
+
+Create the local settings and credentials in the Git-ignored `env/` folder.
+
+```bash
+scripts/deployment/dev.sh bootstrap
+```
+
+On a fresh checkout, `bootstrap` reports each new file with a `Created env/...` line.
+Back up `HARBORRAG_SECRETS_ENCRYPTION_KEY` from `env/.env.database` in a safe place.
+You'll need it to read stored connection credentials after a database restore.
+
+The script restricts the files to your user and generates the read-only account
+passwords and bearer token used by the [MCP server](../users/detailed-guides/mcp-server/setup-and-integration.md).
+
+### Configure the model endpoint
+
+Open `env/.env.models` and locate these four lines.
+
+```dotenv
+HARBORRAG_CHAT_MODEL=REPLACE_WITH_CHAT_MODEL
+HARBORRAG_CHAT_API_KEY=REPLACE_WITH_REAL_CHAT_API_KEY
+HARBORRAG_EMBED_MODEL=text-embedding-3-small
+HARBORRAG_EMBED_API_KEY=REPLACE_WITH_REAL_EMBED_API_KEY
+```
+
+Set `HARBORRAG_CHAT_MODEL` to a chat model your key can use and set both key lines.
+You can use the same key for chat and embeddings. Keep the embedding model shown above
+for OpenAI. For another OpenAI-compatible endpoint, use its model names and keys and set
+`HARBORRAG_URL` to its base URL. Leave the other placeholders as they are. See the
+[shipped model catalog](../users/configuration/model-config.md#the-shipped-catalog)
+for the available options.
+
+If your endpoint lists models at `/models`, you can check the chat key and the
+available names before starting the stack.
+
+```bash
+(
+  . env/.env.models
+  curl -fsS -H "Authorization: Bearer $HARBORRAG_CHAT_API_KEY" \
+    "${HARBORRAG_URL:-https://api.openai.com/v1}/models"
+)
+```
+
+The response should list the model names you set. If you use a different embedding
+key, run the check again with `HARBORRAG_EMBED_API_KEY` in the header.
+
+### Point the CLI at PostgreSQL
+
+Open `env/.env.database` and remove the `#` in front of `HARBORRAG_CONTROL_DB_URL`.
+
+```dotenv
+HARBORRAG_CONTROL_DB_URL="postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT:-5432}/${POSTGRES_DB}"
+```
+
+This line points the `harborrag` command on your machine at the stack's database. Without it,
+step 5 stops with
+`Refusing to ingest or change connections from a repo checkout in the local sqlite control DB`.
+
+The template passwords (`change-me`) are fine for this tutorial: the stack publishes its ports
+on `127.0.0.1` only, so nothing outside your machine can reach it.
+
+## 3. Start the local stack
+
+```bash
+scripts/deployment/dev.sh up
+```
+
+`up` starts the data services, the Temporal workflow engine, the HarborRAG API and
+then the ingestion workers. The first run takes several minutes to build the worker and API
+images. Look for this line when the API is up.
 
 ```text
-Model provider [azure-openai/gemini/openai/openai-compatible] (openai):
-Chat model (gpt-4o-mini):
-Embedding model (text-embedding-3-small):
-OPENAI_API_KEY (blank to fill in later):            ← paste your key; it is not echoed
-Data sources to ingest (comma-separated: local, github, confluence, jira) (local):
-Local folder to ingest (./docs):
+HarborRAG API is healthy at http://127.0.0.1:8000/healthz
 ```
 
-Choose `local` for now - a folder on your disk is the fastest way to see results. You can add
-GitHub, Confluence, or Jira later (see [Add more sources](#add-more-sources)).
+On a new stack, the API imports the example *connections* from
+`config/sources/connectors.yaml`. A connection tells HarborRAG what to read.
+The example `harborrag-workspace` connection belongs to the `default` project and reads
+`docs/` without source credentials.
 
-When it finishes you get a numbered list of next steps. The folder now contains:
+<details markdown="1">
+<summary>If a port is already in use</summary>
 
-| File | What it is for | Will you edit it? |
-| --- | --- | --- |
-| `harborrag.yaml` | Marks the folder as a project; points at the files below | rarely |
-| `.env` | Your API key, plus generated passwords for the local services. Never committed. | when a key changes |
-| `config/connectors.yaml` | *Where* documents come from - one entry per source | when adding sources |
-| `config/models.yaml` | *Which* chat and embedding models to use | when switching models |
-| `config/parsers.yaml` | *How* PDFs, Office files and images are read | almost never |
-| `config/temporal.yaml` | Only for the durable, worker-based mode - ignore for now | no |
-| `docker-compose.yml` | The three local services | no |
-| `docs/README.md` | A sample document so your first run indexes something | replace with your files |
+The default ports on `127.0.0.1` are 5432 (PostgreSQL), 6333 and 6334 (Qdrant),
+6379 and 3000 (FalkorDB), 6380 (Redis), 9000 and 9001 (MinIO), 7233 and 8080
+(Temporal and its UI), and 8000 and 9465 (the API and metrics).
+Free the port or change its matching `*_PORT` value in `env/` and rerun `up`.
+If you change the API port, use the new value in the next step.
 
-> **Scripting it:** every question has a flag. `harborrag init my-harbor --yes --api-key
-> sk-… --source ./notes --connectors local,github` creates the same project without prompts.
-
-## 3. Start the local services
-
-```bash
-cd my-harbor
-docker compose up -d
-```
-
-This starts Qdrant (vectors), FalkorDB (the knowledge graph), and MinIO (a copy of every
-source file). Data lives in Docker volumes, so it survives `docker compose down`.
-
-> **Ports already taken?** If something else on your machine already uses 6333, 6379 or
-> 9000, `init` noticed and moved the whole stack to free ports (it tells you: `Using port
-> offset 10000 …`). Nothing to do - `.env` and `docker-compose.yml` already agree.
+</details>
 
 ## 4. Check everything is in place
 
-```bash
-harborrag doctor
-```
-
-Every line should be a ✓ except the last, which is skipped on purpose:
-
-```text
-╭───────────────────────────── ✓ Ready ──────────────────────────────╮
-│  ✓  project              /home/you/my-harbor                        │
-│  ✓  python packages      local stack clients importable            │
-│  ✓  connectors catalog   1 enabled: workspace                       │
-│  ✓  parsers catalog      …/config/parsers.yaml                      │
-│  ✓  models catalog       chat=primary embed=primary                 │
-│  ✓  source path          LOCAL_SOURCE_PATH=./docs                   │
-│  ✓  qdrant               http://localhost:6333                      │
-│  ✓  falkordb             localhost:6379                             │
-│  ✓  object store         http://localhost:9000                      │
-│  ✓  control plane        ready                                      │
-│  –  temporal             client not installed; only needed for …    │
-╰────────────────────────────────────────────────────────────────────╯
-```
-
-If a line shows ✗, the fix is printed under the table. The common ones:
-
-| Line | Detail | What to do |
-| --- | --- | --- |
-| `models catalog` | `OPENAI_API_KEY is blank` | Open `.env`, paste the key after `OPENAI_API_KEY=`, run `doctor` again |
-| `qdrant` / `falkordb` / `object store` | `… unreachable` | Run `docker compose up -d` in the project folder and wait ~15 seconds |
-| `python packages` | `missing: qdrant-client, …` | `pip install "harborrag[local]"` |
-| `source path` | `LOCAL_SOURCE_PATH does not point to an existing directory` | Fix the path in `.env` or create the folder |
-| `connector credentials` | `blank: github: GITHUB_TOKEN` | Fill in the named variables in `.env` (only when you added a remote source) |
-| `project` | `no harborrag.yaml found` | You are outside the project - `cd my-harbor` or add `--project my-harbor` |
-
-## 5. Ingest your documents
-
-Put a few Markdown, text, PDF, Word, PowerPoint, CSV or Excel files into `docs/` (or keep the
-sample), then:
+Check that the API can reach its dependencies.
 
 ```bash
-harborrag ingest run workspace
+curl http://127.0.0.1:8000/readyz
 ```
 
-`workspace` is the name of the local-folder connector `init` created. You will see a live
-block that updates in place:
+You should see:
+
+```json
+{"status":"ready","checks":{"postgres":"ok","redis":"ok","temporal":"ok","qdrant":"ok","graph":"ok"}}
+```
+
+If a check is not `ok`, its name tells you which service the API cannot reach. `docker ps`
+shows whether that service's container is running, and
+[Troubleshooting](../users/troubleshooting/README.md) lists common fixes. The Temporal UI at
+<http://localhost:8080> shows each ingestion run while it works.
+
+List the connections the API imported:
+
+```bash
+uv run harborrag connections list
+```
+
+In a terminal you should see a table with one row per connection, among them:
 
 ```text
-⚓ workspace · ingest-3f2a9c… · RUNNING · 00:12
-✓ Discover  ↻ Preflight  ↻ Fetch  ↻ Parse  ↻ Chunk  ↻ Index  ↻ Validate  ↻ Finalize  ○ Reconcile
-████████████████████░░░░░░░░░░░░░░░░░░░░  4/8 documents
-succeeded 4 · unchanged 0 · skipped 0 · failed 0
+  connection_ref                name                  source_type   status   updated_at
+ ────────────────────────────────────────────────────────────────────────────────────────────────────────
+  default/harborrag-workspace   harborrag-workspace   local_file    active   2026-11-05T03:45:36.924071Z
 ```
 
-followed by a summary panel that ends with `Ingestion completed`. Running the same command
-again is fast and reports the files as `unchanged` - HarborRAG only re-processes what changed.
+`connection_ref` is how every command names a connection: the project, a slash, then the
+connection, `PROJECT_ID/CONNECTION_ID`. The other connections in the file need credentials
+you have not set, so they may show the status `error` or `needs_reauth`; this tutorial
+does not use them.
 
-A document that fails is listed by name with the reason; the rest of the run continues.
+## 5. Ingest the documentation folder
+
+*Ingestion* reads a connection's documents, splits them into passages, and stores each passage
+as a vector in Qdrant and as nodes in the knowledge graph. Start it for
+`default/harborrag-workspace` and wait for it to finish:
+
+```bash
+uv run harborrag ingestions start default/harborrag-workspace --wait
+```
+
+The command submits the run to the Temporal server on `localhost:7233`, and `--wait` keeps it
+attached until the run ends. Each passage is sent to the embedding model.
+
+While the run works, the command prints a line whenever the run's status or counts change:
+the run's ID, its status, and how many documents were `discovered`, `processed`, `skipped`
+and `failed`. The last line shows `succeeded`, and the command exits with status 0. A
+document that fails is counted under `failed`; the rest of the run continues. If the whole
+run fails or is cancelled, the command exits with status 8.
+
+Run the same command again and the unchanged documents are counted as `skipped`: HarborRAG
+only processes what changed.
+
+If every document fails, check the model values from step 2. For other errors, see
+[Troubleshooting](../users/troubleshooting/README.md).
 
 ## 6. Ask a question
 
-Search returns the passages that match, with their scores and source:
+Ask a question about the documents you just indexed.
 
 ```bash
-harborrag retrieve "what does this project do" --top-k 3 --include-content
+uv run harborrag chat "Summarise what the HarborRAG documentation covers in three bullet points."
 ```
 
-Chat answers in prose, grounded in those passages, using the chat model you chose:
+Look for citations such as `[1]` in the answer and the corresponding document
+titles below it.
 
-```bash
-harborrag chat "Summarise what these documents cover in three bullet points."
+<details markdown="1">
+<summary>If the answer has no citations</summary>
+
+Run `uv run harborrag doctor` and check that `corpus mode` says `tenant_shared`.
+The tutorial uses shared access so callers in `DEFAULT` can search all of its published
+documents. For a local stack created from an older template, set these lines in
+`env/.env.api` and run `scripts/deployment/dev.sh api` to apply them to the API. The CLI
+reads the same file on its next run.
+
+```dotenv
+HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared
+HARBORRAG_CORPUS_SHARED_TENANT_ID=*
 ```
 
-That is the whole loop: **edit files → `ingest run` → `retrieve` / `chat`.**
+`*` shares every tenant; name one tenant, such as `DEFAULT`, to share only that one.
+For deployments where readers need individual source permissions, see
+[Read access inside a tenant](../users/configuration/workspace-mode.md#read-access-inside-a-tenant).
 
-## Add more sources
+</details>
 
-Run `init` again in the project folder and pick additional sources; it asks whether to
-overwrite the configuration (your `.env` is never overwritten - a fresh copy goes to
-`.env.new` so you can merge the new variables). Or edit by hand:
+When a document changes, run `ingestions start` again before asking about its new content.
 
-1. Add a block to `config/connectors.yaml` - `init --connectors github` shows the shape, and
-   [Connector configuration](../users/configuration/connector-config.md) lists every option.
-2. Add the variables it references (URL, token, email) to `.env`.
-3. `harborrag doctor` confirms nothing is blank, then `harborrag ingest run github`.
+## What you built
 
-Each source is ingested with its own name, so `retrieve` and `chat` see all of them together.
+You ran HarborRAG locally, indexed the example documents and asked a question with
+citations. Stop the stack with `scripts/deployment/dev.sh down`. Add `--volumes` only
+when you want to discard the stored data; the next `scripts/deployment/dev.sh up` then
+starts from empty databases and sets up the MCP server's read-only accounts again.
 
-## Everyday questions
+### Where to go next
 
-**Do I have to run commands from inside the project?** No. HarborRAG looks upward from your
-current folder for `harborrag.yaml`, so `cd my-harbor/docs && harborrag doctor` works. From
-somewhere else, pass `--project /path/to/my-harbor`. For safety it only trusts a project
-folder that *you* own and that other users cannot write to; `--project` is the explicit
-override.
-
-**Where is my API key stored?** Only in `.env` in the project folder (permissions `0600`).
-`config/models.yaml` refers to it as `${OPENAI_API_KEY}` and never contains the value.
-
-**How do I switch models or providers?** Edit `config/models.yaml` (model name, provider) and
-the matching key in `.env`; `harborrag doctor` validates the result. Changing the *embedding*
-model means re-ingesting with `--force-reprocess`.
-
-**How do I start over?** `docker compose down -v` in the project folder deletes the indexed
-data; `rm -rf .harborrag` deletes the local bookkeeping database. Your files and `.env` are
-untouched.
-
-**What about the "durable" mode I see in the docs?** `ingest start`, `status`, `pause`,
-`resume`, `cancel` and `watch` run ingestion through Temporal workers for very large or
-long-running sources. They need the full stack from the repository checkout - see
-[Running HarborRAG from a checkout](../developers/checkout-quick-start.md#run-the-full-stack). For a folder,
-a repository, or a Confluence space, `ingest run` is all you need.
-
-## Where next
-
-- [CLI reference](../users/cli-reference/README.md) - every command and flag
-- [Configuration](../users/configuration/README.md) - connectors, models, parsers in depth
-- [Python SDK](../users/python-sdk/README.md) - the same project, used from your own code
-- [MCP tools](../users/detailed-guides/mcp-server/README.md) - expose retrieval to an IDE or agent
-- [Troubleshooting](../users/troubleshooting/README.md)
-- [Running HarborRAG from a checkout](../developers/checkout-quick-start.md) - for contributors, and for the durable Temporal mode
+- [Running HarborRAG from a checkout](../developers/checkout-quick-start.md) - restart and
+  rebuild single services, drive ingestion runs, and run the tests.
+- [Connections](../users/connections.md) - add Jira, Confluence, SharePoint or GitHub sources.
+- [MCP quick start](../users/detailed-guides/mcp-server/setup-and-integration.md) -
+  search HarborRAG from an IDE or an agent.
+- [CLI reference](../users/cli-reference/README.md) - every command and option.
+- [Troubleshooting](../users/troubleshooting/README.md) - fixes for common failures.

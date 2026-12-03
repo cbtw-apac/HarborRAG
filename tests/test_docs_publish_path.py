@@ -44,7 +44,7 @@ def test_published_sources_are_recognised(path, package_root):
     [
         "packages/harborrag-core/src/harborrag_core/ports/README.md",
         "packages/harborrag-core/tests/README.md",
-        "deploy/aws/README.md",
+        "deploy/temporal/README.md",
         "website/README.md",
         "examples/README.md",
     ],
@@ -61,6 +61,13 @@ def test_a_readme_without_a_sibling_pyproject_is_not_published(package_root):
     # packages/<name>/README.md only reaches the site when the directory is a
     # real distribution; the builder discovers packages by their pyproject.
     assert classify("packages/not-a-distribution/README.md", package_root) == INTERNAL
+
+
+def test_a_layer_readme_beside_a_src_tree_is_published(package_root):
+    # The layers ship inside the harborrag distribution and have no pyproject of
+    # their own; their source tree marks them as packages the site documents.
+    (package_root / "packages" / "harborrag-engine" / "src").mkdir(parents=True)
+    assert classify("packages/harborrag-engine/README.md", package_root) == PUBLISHED
 
 
 def test_group_buckets_every_path(package_root):

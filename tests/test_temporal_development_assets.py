@@ -38,17 +38,16 @@ def test_worker_config_paths_are_absolute_container_paths() -> None:
         )
         assert f"{variable}: /app/config/" in temporal
         assert f"${{{variable}:-" not in temporal
-    assert "../../config:/app/config:ro" not in temporal
 
 
-def test_api_mounts_config_while_worker_uses_baked_runtime_configuration() -> None:
+def test_api_and_worker_mount_the_same_config_directory() -> None:
     api = (ROOT / "deploy/compose/docker-compose.yml").read_text(encoding="utf-8")
     temporal = TEMPORAL_COMPOSE.read_text(encoding="utf-8")
     dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
 
     assert "../../config:/app/config:ro" in api
-    assert "../../config:/app/config:ro" not in temporal
-    assert "../../config/temporal.yaml:/app/config/temporal.yaml:ro" in temporal
+    assert "../../config:/app/config:ro" in temporal
+    assert "../../config/temporal.yaml:/app/config/temporal.yaml:ro" not in temporal
     assert "COPY config ./config" in dockerfile
 
 
@@ -56,10 +55,10 @@ def test_api_and_worker_pin_the_executable_graph_build_policy() -> None:
     api = (ROOT / "deploy/compose/docker-compose.yml").read_text(encoding="utf-8")
     temporal = TEMPORAL_COMPOSE.read_text(encoding="utf-8")
 
-    expected = "HARBORRAG_GRAPH_BUILD_CONFIG_PATH: /app/config/topology/graph_build.yaml"
+    expected = "HARBORRAG_GRAPH_BUILD_CONFIG_PATH: /app/config/graph/build.yaml"
     assert expected in api
     assert expected in temporal
-    assert (ROOT / "config/topology/graph_build.yaml").is_file()
+    assert (ROOT / "config/graph/build.yaml").is_file()
 
 
 def test_temporal_secret_is_explicitly_scoped_to_api_and_worker() -> None:
@@ -86,20 +85,31 @@ def test_temporal_compose_mounts_its_required_dynamic_config() -> None:
 
 
 def test_worker_image_installs_durable_artifact_adapters() -> None:
-    runtime_project = (ROOT / "packages/harborrag-runtime/pyproject.toml").read_text(
-        encoding="utf-8"
-    )
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "optional-dependencies"
+    ]
     dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
 
-    adapter_extras = (
-        "chunking,control-plane,falkordb,langfuse,llm,opentelemetry,parsers,"
-        "pdf-liteparse,postgres,qdrant,redis,s3,tables"
-    )
-    release_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"
-    ]["version"]
-    assert f"harborrag-adapters[{adapter_extras}]=={release_version}" in runtime_project
-    assert f"harborrag-adapters[{adapter_extras}]'" in dockerfile
+    production = set(extras["production"])
+    for extra in (
+        "chunking",
+        "chunking-code",
+        "control-plane",
+        "falkordb",
+        "langfuse",
+        "llm",
+        "opentelemetry",
+        "parsers",
+        "pdf-liteparse",
+        "postgres",
+        "qdrant",
+        "redis",
+        "s3",
+        "tables",
+        "temporal",
+    ):
+        assert set(extras[extra]) <= production, extra
+    assert "-e '.[production]'" in dockerfile
 
 
 def test_temporal_and_worker_subcommands_have_separate_ownership() -> None:
@@ -132,9 +142,7 @@ def test_server_only_temporal_does_not_interpolate_worker_encryption_secret() ->
     assert "require_control_plane_encryption_key" not in temporal_function
     assert "require_control_plane_encryption_key" in worker_function
     assert "require_control_plane_encryption_key" in api_function
-    assert up_function.index("require_control_plane_encryption_key") < up_function.index(
-        "start_data"
-    )
+    assert up_function.index("bootstrap_environment") < up_function.index("start_data")
 
 
 def test_temporal_startup_and_dependents_require_cluster_health() -> None:

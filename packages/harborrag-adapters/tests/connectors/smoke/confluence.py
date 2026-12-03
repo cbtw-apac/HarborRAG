@@ -22,7 +22,7 @@ from bootstrap import (
 )
 from bootstrap.confluence_markdown import confluence_html_to_markdown
 
-from harborrag_adapters.connectors.schemas import ConnectorQuery
+from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 
 CONFLUENCE_METADATA_FIELDS: list[tuple[str, str]] = [
     ("Content ID", "content_id"),
@@ -267,7 +267,7 @@ def run_confluence(
 
     if not definition.settings.get("include_attachments", False):
         print(
-            "\n[confluence] include_attachments is false in config/connectors.yaml; "
+            "\n[confluence] include_attachments is false in config/sources/connectors.yaml; "
             "skipping the attachment pass"
         )
         return 0

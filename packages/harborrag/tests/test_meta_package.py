@@ -5,6 +5,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+from packaging.requirements import Requirement
+
 import harborrag
 from harborrag import (
     AccessContext,
@@ -25,7 +27,7 @@ from harborrag import (
     RetrievalLane,
 )
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_meta_exports_implemented_public_facade() -> None:
@@ -70,33 +72,34 @@ def test_graph_sdk_requests_are_constructible_from_public_exports() -> None:
     assert triplet.access == path.access == subgraph.access == access
 
 
-def test_base_install_declares_only_first_party_runtime_packages() -> None:
-    """The base install stays first-party and provider-free.
+def test_base_install_declares_no_provider_sdk() -> None:
+    """The base install stays provider-free.
 
-    ``harborrag-app`` is listed even though the facade never imports it: it owns the
-    ``harborrag`` console script (``harborrag_app.cli.main:main``), so it is what makes
-    ``pip install harborrag`` yield a usable command. Its own base dependencies are just
-    typer, rich, pydantic, PyYAML, and python-dotenv -- no provider SDK reaches the base
-    install through it, which is the property this test and
+    The root ``pyproject.toml`` builds the ``harborrag`` distribution, which carries every layer
+    and the ``harborrag`` console script, so its base dependencies are the layers' own: Typer,
+    Rich, Pydantic, SQLAlchemy and the like. Provider SDKs, storage drivers and transports stay in
+    extras, which is the property this test and
     ``test_base_facade_import_does_not_load_optional_providers`` exist to protect.
     """
-
-    project = tomllib.loads((PACKAGE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+    project = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
         "project"
     ]
+    base = {Requirement(requirement).name.lower() for requirement in project["dependencies"]}
+    extras = project["optional-dependencies"]
 
-    version = project["version"]
-    assert project["dependencies"] == [
-        f"harborrag-app=={version}",
-        f"harborrag-core=={version}",
-        f"harborrag-runtime=={version}",
-    ]
-    assert project["optional-dependencies"]["chat"] == [f"harborrag-adapters[llm]=={version}"]
-    assert project["optional-dependencies"]["local"] == [
-        "harborrag-adapters[chunking,control-plane,falkordb,llm,parsers,"
-        f"pdf-liteparse,qdrant,s3,tables]=={version}"
-    ]
-    assert f"harborrag-adapters[parsers-all]=={version}" in project["optional-dependencies"]["all"]
+    assert project["name"] == "harborrag"
+    assert not base & {
+        "aiobotocore",
+        "asyncpg",
+        "falkordb",
+        "fastapi",
+        "fastmcp",
+        "litellm",
+        "qdrant-client",
+        "temporalio",
+    }
+    assert extras["chat"] == extras["llm"]
+    assert set(extras["parsers-all"]) <= set(extras["all"])
 
 
 def test_base_facade_import_does_not_load_optional_providers() -> None:

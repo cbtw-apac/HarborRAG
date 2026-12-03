@@ -1,59 +1,78 @@
 # Parser Configuration
 
-The runtime loader reads named parser definitions from versioned YAML. The
-checked-in [`config/parsers.yaml`](../../../config/parsers.yaml) activates
-LiteParse (with an external OCR server) for both PDFs and raster
-images. Alternative profiles and engines remain in the file as commented
-blocks.
+[`config/ingestion/parsers.yaml`](../../../config/ingestion/parsers.yaml) (path:
+`HARBORRAG_PARSER_CONFIG_PATH`) chooses the parser engines that turn PDFs and images
+into text. Other formats use built-in parsers with no configuration. The shipped file
+uses LiteParse for both, with optional OCR (reading text from scanned pages and
+pictures) through an external OCR server; alternatives stay in it as commented blocks.
 
-## Default parser registry
+> **Warning:** the file's bytes are part of every document's processing identity. Any
+> edit to `config/ingestion/parsers.yaml` reprocesses every connection's documents on
+> its next sync; see
+> [What reprocesses on the next sync](runtime-settings.md#what-reprocesses-on-the-next-sync).
+> To change the PDF engine or OCR per tenant, project or connection, use the `parsing.*`
+> [runtime settings](runtime-settings.md#settings-and-their-levels) instead.
 
-`HarborParser` routes by filename suffix and MIME type. Its default stack supports PPTX/PPTM, legacy PPT, DOCX, legacy DOC, ODT, Excel (including legacy XLS), CSV/TSV, images, HTML/XHTML, EPUB, JSON/JSONL/NDJSON, Markdown/MDX, PDFs, and plain text/source/config formats.
+## When the file is checked
 
-An enabled catalog definition replaces the matching parser type in that default stack. Parser types not configured in YAML remain available.
+The API and the ingestion worker load the file at startup and stop with a
+configuration error if it is invalid. If it is missing, the worker does not start; the
+API starts with a warning but cannot start an ingestion until the file exists.
+`harborrag doctor` runs the same check (`parsers catalog`) without starting either.
+Loading rejects a field, parser type, backend or setting the format does not have; a
+setting the selected parser or backend does not support; a value a `pdf` or `image`
+parser setting, or a LiteParse or MinerU engine setting, does not accept (Docling and
+PaddleOCR settings are checked by name only); and two enabled definitions for the same
+parser family. Errors name the definition, engine position, setting, accepted values
+and value given:
+
+```text
+parser 'pdf-liteparse' engine 0 (liteparse) has an invalid setting: LiteParse num_workers must be an integer of at least 1 or null, got 0
+```
+
+## Formats HarborRAG reads
+
+`HarborParser` routes each file by suffix and media type. Its default stack reads
+PPTX/PPTM, legacy PPT, DOCX, legacy DOC, ODT, Excel (including legacy XLS), CSV/TSV,
+images, HTML/XHTML, EPUB, JSON/JSONL/NDJSON, Markdown/MDX, PDFs, and plain text, source
+and config formats. An enabled definition in `parsers.yaml` replaces only the engine
+for its own formats: a `docx` definition replaces the DOCX engine while DOC, ODT and
+EPUB keep theirs; a `pdf` definition replaces the whole PDF parser.
 
 ### Legacy Microsoft Office binary formats
 
-The `document`, `presentation`, and `spreadsheet` families read the pre-2007
-binary (OLE compound file) formats without LibreOffice or any other external
-converter. The `.doc` and `.ppt` engines need `olefile`, which the
-`parsers`, `document`, `presentation`, and `parsers-all` extras of
-`harborrag-adapters` install.
+Pre-2007 binary (OLE) files are read without LibreOffice or another converter. The
+`.doc` and `.ppt` engines need `olefile`, installed by the `parsers`, `document`,
+`presentation` and `parsers-all` extras of `harborrag`.
 
 | Format | Suffixes / MIME type | Engine | What is extracted |
 | --- | --- | --- | --- |
-| Word 97-2003 | `.doc` / `application/msword` | `doc` (olefile) | Body paragraphs and tables, headers/footers, text boxes, footnotes, endnotes, comments; field codes are removed and only their displayed result is kept |
+| Word 97-2003 | `.doc` / `application/msword` | `doc` (olefile) | Body paragraphs and tables, headers/footers, text boxes, footnotes, endnotes, comments; field codes are replaced by their displayed result |
 | PowerPoint 97-2003 | `.ppt`, `.pps` / `application/vnd.ms-powerpoint` | `ppt` (olefile) | One element per slide, plus speaker notes; master-slide placeholder prompts are skipped |
 | Excel 97-2003 | `.xls` / `application/vnd.ms-excel` | `excel` (xlrd) | One table per sheet |
 
-Limits:
+Limits: Word 6.0/95 files are rejected (re-save as `.docx`), as are password-protected
+or obfuscated files. Legacy 8-bit Vietnamese font text (TCVN3/ABC, VNI) is extracted as
+stored (Latin-1 look-alikes), not converted to Unicode. Content decides the parser: a
+`.doc`/`.ppt` that is really DOCX/PPTX goes to that engine; one that is really RTF,
+HTML or MHTML is rejected. `.doc` table cells ignore table formatting, so empty cells
+can shift a column. Templates (`.dot`, `.pot`) route here only by media type; those
+suffixes otherwise reach the plain-text parser (Graphviz, gettext).
 
-- Only Word 97 and later binary files are read. Word 6.0/95 files are rejected
-  as unsupported; re-save them as `.docx`.
-- Text written with legacy 8-bit Vietnamese fonts (TCVN3/ABC, VNI) is stored
-  as Latin-1 look-alike characters inside the file. It is extracted as stored
-  and is not converted to Unicode Vietnamese.
-- Password-protected or obfuscated files are rejected as password-protected.
-- The file content decides the parser, not its name: a `.doc` or `.ppt` that is
-  really a DOCX/PPTX package is handed to the DOCX/PPTX engine, and one that is
-  really RTF, HTML, or MHTML is rejected as unsupported.
-- Table cells in `.doc` files are recovered from cell and row marks without
-  reading table formatting, so tables with empty cells can shift a column.
-- Word and PowerPoint templates (`.dot`, `.pot`) route here only by their MIME
-  type: those suffixes are also Graphviz graphs and gettext templates, which keep
-  reaching the plain-text parser.
+## PDFs
 
-## Active LiteParse PDF parser
+The active LiteParse definition, excerpted (the shipped one sets a few more options).
+Its one-item engine chain guarantees LiteParse; a built-in profile would create a
+fallback chain that could pick another engine first.
 
 ```yaml
-version: 1
-
 parsers:
   pdf-liteparse:
     parser: pdf
     enabled: true
     settings:
       min_content_chars: 20
+      max_pages: 200
     engines:
       - backend: liteparse
         settings:
@@ -66,88 +85,88 @@ parsers:
           strip_code_fences: true
 ```
 
-An explicit one-item engine chain guarantees that PDFs go through LiteParse.
-Using a built-in profile would create a fallback chain and could select another
-engine first. Available profiles are `liteparse` (the default when a PDF
-definition names neither `engines` nor `profile`: LiteParse, then PyMuPDF),
-`fast`, `balanced`, `ocr`, and `quality`. The image parser's default
-`ocr_engine` is `liteparse` as well.
-`ocr_server_url` points at a self-hosted OCR service; LiteParse calls it for
-scanned pages instead of running OCR in-process. It comes from
-`HARBORRAG_OCR_SERVER_URL` in `env/.env.parser`. When that is unset or empty no
-OCR server is used and LiteParse OCRs locally with Tesseract.
+| Setting | Meaning |
+| --- | --- |
+| `max_pages` | Refuses a longer PDF before any engine reads it. Default 200; `null` turns it off. A PDF whose pages cannot be counted (for example encrypted) goes to the engines, which report why it failed. |
+| `strip_code_fences` | Drops the Markdown code-fence lines LiteParse adds around blocks it reads as preformatted (often ordinary prose on forms and scans). No text is lost; `false` keeps them. |
+| `output_format` | `markdown`, `text` or `json`. |
+| `image_mode` | `placeholder`, `embed` or `off` (`none` means `off`). |
+| `dpi`, `num_workers` | At least 1. |
+| `extra_options` | Passed to LiteParse unchecked; LiteParse rejects unknown ones at its first PDF. Cannot repeat a setting that has its own key. |
 
-For the containerized ingestion worker use a Docker DNS name rather than
-`localhost`, which would be the worker itself: the OCR server joins the
-external `harborrag-data-network` under the `ppocr-server` alias, so set
-`HARBORRAG_OCR_SERVER_URL=http://ppocr-server:8888/ocr` (the container port,
-not the published host port). Use `http://localhost:8888/ocr` when running the
-parser directly on the host.
+HarborRAG checks `output_format` and `image_mode` itself, because LiteParse silently
+replaces unknown values with its default. YAML reads unquoted `yes`, `no`, `on`, `off`
+as booleans: `image_mode: off` still works, but quote others, such as language `'no'`.
 
-`strip_code_fences` removes Markdown code-fence delimiters from LiteParse's
-output. Its layout pass fences any block it reads as preformatted, which on a
-CV or a scanned page is ordinary prose, sometimes tagged with a guessed
-language such as ```` ```python ````. Only the delimiter lines are dropped, so
-no extracted text is lost; set it to `false` to keep LiteParse's fences.
+### OCR server
 
-## Explicit backend chain
+`ocr_server_url` points at a self-hosted OCR service that LiteParse calls for scanned
+pages. It comes from `HARBORRAG_OCR_SERVER_URL` (in `env/.env.parser` in a checkout).
+When unset or empty, LiteParse OCRs locally with Tesseract. The repository's Compose
+files do not start an OCR server.
 
-```yaml
-parsers:
-  pdf-layout:
-    parser: pdf
-    enabled: true
-    settings:
-      min_content_chars: 20
-    engines:
-      - backend: pymupdf
-      - backend: docling
-        settings:
-          do_ocr: true
-          do_table_structure: true
-```
+- Worker in a container: use a Docker DNS name and container port, not `localhost` (the
+  worker itself). With the server on the external `harborrag-data-network` as
+  `ppocr-server`: `HARBORRAG_OCR_SERVER_URL=http://ppocr-server:8888/ocr`
+- Parser on the host: `HARBORRAG_OCR_SERVER_URL=http://localhost:8888/ocr`
 
-Supported backend names are `pymupdf`, `docling`, `liteparse`, `mineru`, and `paddleocr`. An explicit `engines` chain cannot also set `profile`. Backend settings are strict and checked against typed option dataclasses.
+### Other PDF engines
 
-## Image OCR engine
+A PDF definition can name an explicit backend chain, tried in order:
 
 ```yaml
-parsers:
-  image-liteparse:
-    parser: image
-    enabled: true
-    settings:
-      ocr_engine: liteparse
-      ocr_server_url: ${HARBORRAG_OCR_SERVER_URL:-}
-      lang: en
-      max_pixels: 100000000
+pdf-layout:            # under parsers:
+  parser: pdf
+  enabled: true
+  engines:
+    - backend: pymupdf
+    - backend: docling
+      settings: {do_ocr: true, do_table_structure: true}
 ```
 
-`liteparse` sends raster images to the same OCR server as scanned PDF pages
-(or OCRs them locally with Tesseract when no server is set), so the worker
-needs no second local inference runtime. Pillow still decodes
-the image first, so `max_pixels` and decompression-bomb limits apply before
-anything is uploaded. The alternatives are `rapidocr` (local ONNX, needs the
-`image-rapidocr` extra) and `pytesseract` (external Tesseract binary); neither
-uses `ocr_server_url`.
+Backends: `pymupdf`, `docling`, `liteparse`, `mineru`, `paddleocr`. Backend settings
+are strict, so switching `backend` means replacing its `settings` too. Instead of
+`engines` (not both), a definition can name a built-in `profile`: `liteparse` (the
+default when neither is set: LiteParse, then PyMuPDF), `fast`, `balanced`, `ocr`,
+`ocr_first`, `quality` or `scientific`. To use Docling per tenant, project or
+connection, see the `parsing.pdf_parser`
+[runtime setting](runtime-settings.md#what-reprocesses-on-the-next-sync).
 
-Image OCR supports `rapidocr` and `pytesseract`. RapidOCR is loaded lazily and
-one engine instance is reused by the configured parser. The `lang`, `config`,
-and `timeout` settings apply to the `pytesseract` alternative.
+## Images
+
+The shipped `image-liteparse` definition (`parser: image`) sets `ocr_engine: liteparse`,
+`ocr_server_url: ${HARBORRAG_OCR_SERVER_URL:-}`, `lang: en` and `max_pixels: 25000000`.
+
+| `ocr_engine` | Behaviour | Uses |
+| --- | --- | --- |
+| `liteparse` (default) | Same OCR server as scanned PDFs, else local Tesseract; no second inference runtime | `lang`, `ocr_server_url` |
+| `rapidocr` | Local ONNX model, loaded lazily, one instance reused; needs the `image-rapidocr` extra | |
+| `pytesseract` | External Tesseract binary; needs the `image-tesseract` extra | `lang`, `config`, `timeout` (seconds; `0` or `null` = no limit) |
+
+Pillow decodes every image first, so `max_pixels` and decompression-bomb limits apply
+before anything is uploaded. A setting only another engine uses is ignored. An unknown
+`ocr_engine`, a negative `timeout` or a `max_pixels` below 1 fails the load.
+
+## Document limits
+
+| Document | Limit | Setting |
+| --- | --- | --- |
+| PDF | 200 pages | `max_pages` on the `pdf` parser |
+| Image | 25 megapixels | `max_pixels` on the `image` parser |
+| Spreadsheet (`xlsx`, `xls`, `csv`) | 50,000 rows or 200,000 cells per file | Fixed |
+| Office and EPUB archives | 256 MiB unzipped, 5,000 members, 100:1 per member | Fixed |
+
+A document over a limit fails with a parser error and is not retried.
 
 ## Environment and secrets
 
-Backend secrets use `<field>_env`:
+Backend secrets use `<field>_env`. MinerU can forward environment variables to its
+subprocess (target: source):
 
 ```yaml
 - backend: liteparse
   secrets:
     password_env: PDF_DOCUMENT_PASSWORD
-```
-
-MinerU subprocess environment forwarding maps a target variable to a source variable:
-
-```yaml
 - backend: mineru
   settings:
     backend: vlm-http-client
@@ -156,36 +175,26 @@ MinerU subprocess environment forwarding maps a target variable to a source vari
     MINERU_VL_API_KEY: OPENAI_API_KEY
 ```
 
-The referenced process variable must exist and be non-empty when the parser is
-built. `env-example/.env.parser.example` lists optional values, but HarborRAG
-does not load it automatically.
+The referenced variable must be set and non-empty when the parser is built. The loader
+does not read `.env` files: in a checkout the CLI loads `env/.env.parser`, and Compose
+passes it to the worker (`env-example/.env.parser.example` lists optional values).
+Any setting may use `${VARIABLE}` or `${VARIABLE:-default}`; an unset bare `${VARIABLE}`
+fails the load. The API also loads the file but does not receive `env/.env.parser`
+under Compose, so set bare references for the API too (for example in `env/.env.api`).
+Do not put credentials in settings: settings named after a secret field are rejected;
+use the `secrets` block.
 
-Any setting value may also reference the environment directly with
-`${VARIABLE}` or `${VARIABLE:-default}`, which is how the OCR server URL above
-moves between a containerized worker and a host run. A bare `${VARIABLE}` that
-is unset fails the load; give it a default to make it optional. Credentials do
-not belong here: settings named after a secret field are rejected whatever
-their value, so they keep using the `secrets` block.
-
-## Load and build
+## Load the file from Python
 
 ```python
 from harborrag_runtime.config import load_parser_catalog
-
-catalog = load_parser_catalog("config/parsers.yaml")
-print(catalog.names(enabled_only=True))
-
-pdf = catalog.build("pdf-liteparse")
-image = catalog.build("image-liteparse")
+catalog = load_parser_catalog("config/ingestion/parsers.yaml")
+pdf = catalog.build("pdf-liteparse", overrides={"min_content_chars": 100})
 parser_registry = catalog.build_harbor_parser()
 ```
 
-Only one enabled definition may replace a given stable parser name. `build_harbor_parser()` rejects conflicting enabled definitions instead of choosing silently.
-
-Code overrides take precedence over YAML settings:
-
-```python
-pdf = catalog.build("pdf-liteparse", overrides={"min_content_chars": 100})
-```
-
-Construction validates configuration. A backend whose optional library, executable, model, device, or service is unavailable reports that availability failure when parsing.
+`load_parser_catalog()` allows one enabled definition per family (`docx` and `epub`
+share `document`, `csv` and `excel` share `spreadsheet`, `html` and `markdown` share
+markup). Loading validates the file; building resolves `secrets` and `environment` (an
+unset variable fails there) and applies code overrides over YAML. A backend whose
+library, executable, model, device or service is missing fails when it parses.

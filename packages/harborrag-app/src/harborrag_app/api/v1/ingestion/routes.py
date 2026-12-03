@@ -1,50 +1,47 @@
-"""Thin authenticated routes for the public ingestion task API."""
+"""Ingestion runs under ``/v1/admin/ingestions``.
+
+Function scope, like the chat router: with the default request scope the server deadline stays armed
+across a StreamingResponse body and hard-cancels the SSE stream mid-flight with no terminal error
+frame. The capacity lease is still held until the last frame; streams carry their own deadline.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Header, Query, status
+from fastapi import APIRouter, Body, Depends, Header, Query, Response
 from fastapi.responses import StreamingResponse
 
-from harborrag_app.api.auth.dependencies import (
-    authorize_role,
-    authorize_task_tenant,
-    authorize_tenant,
-    require_role,
-)
-from harborrag_app.api.auth.principal import Principal
+from harborrag_app.api.auth.access import require_role
 from harborrag_app.api.capacity_dependency import require_api_capacity
+from harborrag_app.api.dependencies import (
+    OperationsDependency,
+    ResponseContextDependency,
+    ScopeDependency,
+)
 from harborrag_app.api.errors import documented_error_responses
-from harborrag_core.contracts.events import HarborEvent
-
-from .commands import build_ingestion_command
-from .dependencies import IngestionServiceDependency
-from .schemas import (
-    IngestionAcceptedResponse,
-    IngestionActionResponse,
-    IngestionCreateRequest,
+from harborrag_app.api.sse import bounded_sse_frames, with_heartbeat
+from harborrag_app.api.v1.admin.dependencies import error_responses
+from harborrag_app.operations.contract import OPERATIONS, route_kwargs
+from harborrag_app.operations.schemas.connections import IngestionOut, IngestionStartRequest
+from harborrag_app.operations.schemas.ingestions import (
     IngestionDocumentPage,
     IngestionDocumentQuery,
-    IngestionTaskPage,
-    IngestionTaskQuery,
-    IngestionTaskResponse,
-    RetryAcceptedResponse,
+    IngestionListQuery,
+    IngestionPage,
     RetryFailuresRequest,
 )
+from harborrag_core.contracts.events import HarborEvent, event_prefix
 
+HEARTBEAT_SECONDS = 15.0
 _SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 router = APIRouter(
-    prefix="/ingestions",
+    prefix="/admin/ingestions",
     tags=["Ingestion"],
-    # Function scope, like the chat and agent routers: with the default request
-    # scope the server deadline stays armed across a StreamingResponse body and
-    # hard-cancels the SSE stream mid-flight with no terminal error frame. This
-    # router has such an endpoint. The capacity lease is unaffected and is
-    # still held until the last frame; streams carry their own deadline.
     dependencies=[Depends(require_api_capacity, scope="function")],
 )
 
@@ -57,164 +54,135 @@ ERROR_RESPONSES = documented_error_responses(
         503: "Ingestion service unavailable",
     }
 )
-# A listing has no single task to miss and no task state to conflict with, so it
-# never answers 404 or 409 -- documenting them would only mislead callers.
 LIST_ERROR_RESPONSES = documented_error_responses(
     {
         422: "Invalid listing query or cursor",
         503: "Ingestion service unavailable",
     }
 )
+"""A listing has no single task to miss and no task state to conflict with, so it never answers 404
+or 409 -- documenting them would only mislead callers.
+"""
 
 
 @router.post(
     "",
-    response_model=IngestionAcceptedResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-    responses=ERROR_RESPONSES,
+    summary="Start an ingestion",
+    responses=error_responses(409, 422, 501),
+    **route_kwargs("start_ingestion"),
+    dependencies=[Depends(require_role(OPERATIONS["start_ingestion"].role))],
 )
-async def create_ingestion(
-    request: IngestionCreateRequest,
-    service: IngestionServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("editor"))],
-    idempotency_key: Annotated[
-        str | None,
-        Header(alias="Idempotency-Key", min_length=1, max_length=255),
-    ] = None,
-) -> IngestionAcceptedResponse:
-    authorize_tenant(principal, request.tenant)
-    if request.source_scope_id is not None:
-        # Choosing a scope chooses which permission pile the documents join.
-        authorize_role(principal, "admin")
-    result = await service.submit(
-        build_ingestion_command(request),
-        idempotency_key=idempotency_key,
-    )
-    return IngestionAcceptedResponse.model_validate(result)
+async def start_ingestion(
+    operations: OperationsDependency,
+    scope: ScopeDependency,
+    body: IngestionStartRequest,
+    response: Response,
+) -> IngestionOut:
+    """Start an incremental or forced ingestion of a connection; 409 while one is running."""
+    accepted = await operations.start_ingestion(scope, body)
+    response.headers["Location"] = accepted.location
+    return accepted.body
 
 
 @router.get(
     "",
-    response_model=IngestionTaskPage,
     responses=LIST_ERROR_RESPONSES,
+    **route_kwargs("list_ingestions"),
+    dependencies=[Depends(require_role(OPERATIONS["list_ingestions"].role))],
 )
 async def list_ingestions(
-    service: IngestionServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("reader"))],
-    query: Annotated[IngestionTaskQuery, Query()],
-) -> IngestionTaskPage:
-    """Newest-first page of the caller's ingestion tasks.
-
-    The tenant filter is resolved to the caller's authorized scope before the
-    query runs, so an unscoped listing can never spill another tenant's tasks
-    -- unlike the by-ID routes, there is no single record to authorize after
-    the fact.
-    """
-    result = await service.list_tasks(
-        tenants=_authorized_tenants(principal, query.tenant),
-        statuses=[value.value for value in query.status] if query.status else None,
-        cursor=query.cursor,
-        limit=query.limit,
-    )
-    return IngestionTaskPage.model_validate(result)
-
-
-def _authorized_tenants(principal: Principal, tenant: str | None) -> frozenset[str] | None:
-    """Resolve the requested tenant filter into the scope this caller may read.
-
-    An explicit tenant outside the caller's scope is a rejected filter rather
-    than a hidden resource, so it is a 403 like ``POST /v1/ingestions`` -- it
-    reveals nothing about whether that tenant has any tasks. Omitting it falls
-    back to the caller's own scope, where None means an unrestricted principal.
-    """
-
-    if tenant is None:
-        return principal.tenant_scope
-    authorize_tenant(principal, tenant)
-    return frozenset({tenant})
+    operations: OperationsDependency,
+    scope: ScopeDependency,
+    query: Annotated[IngestionListQuery, Query()],
+) -> IngestionPage:
+    """Newest-first page of the tenant's ingestion runs."""
+    return await operations.list_ingestions(scope, query)
 
 
 @router.get(
-    "/{task_id}",
-    response_model=IngestionTaskResponse,
+    "/{ingestion_id}",
     responses=ERROR_RESPONSES,
+    **route_kwargs("get_ingestion"),
+    dependencies=[Depends(require_role(OPERATIONS["get_ingestion"].role))],
 )
 async def get_ingestion(
-    task_id: str,
-    service: IngestionServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("reader"))],
-) -> IngestionTaskResponse:
-    result = await service.get_task(task_id)
-    authorize_task_tenant(principal, result)
-    return IngestionTaskResponse.model_validate(result)
+    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+) -> IngestionOut:
+    """One ingestion run of the tenant."""
+    return await operations.get_ingestion(scope, ingestion_id)
 
 
 @router.get(
-    "/{task_id}/documents",
-    response_model=IngestionDocumentPage,
+    "/{ingestion_id}/documents",
     responses=ERROR_RESPONSES,
+    **route_kwargs("list_ingestion_documents"),
+    dependencies=[Depends(require_role(OPERATIONS["list_ingestion_documents"].role))],
 )
 async def list_ingestion_documents(
-    task_id: str,
-    service: IngestionServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("reader"))],
+    ingestion_id: str,
+    operations: OperationsDependency,
+    scope: ScopeDependency,
     query: Annotated[IngestionDocumentQuery, Query()],
 ) -> IngestionDocumentPage:
-    task = await service.get_task(task_id)
-    authorize_task_tenant(principal, task)
-    result = await service.list_documents(
-        task_id=task_id,
-        status=query.status.value if query.status is not None else None,
-        cursor=query.cursor,
-        limit=query.limit,
-    )
-    return IngestionDocumentPage.model_validate(result)
+    """Page of a run's succeeded, skipped and failed documents."""
+    return await operations.list_ingestion_documents(scope, ingestion_id, query)
 
 
 @router.get(
-    "/{task_id}/stream",
+    "/{ingestion_id}/events",
     responses=ERROR_RESPONSES,
+    **route_kwargs("stream_ingestion"),
+    dependencies=[Depends(require_role(OPERATIONS["stream_ingestion"].role))],
 )
-async def stream_ingestion(
-    task_id: str,
-    service: IngestionServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("reader"))],
+async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and header
+    ingestion_id: str,
+    operations: OperationsDependency,
+    scope: ScopeDependency,
+    context: ResponseContextDependency,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
-) -> StreamingResponse:
-    """Backlog replay then a live tail of a task's progress events (SSE).
+) -> StreamingResponse | Response:
+    """Replay a run's stored events, then tail it live (SSE), until ``run.completed``.
 
-    Pumps the first event outside of StreamingResponse: a missing/
-    unauthorized task must raise here, in the plain route coroutine, so
-    normal exception handling turns it into the usual enveloped 404 --
-    once StreamingResponse starts streaming, the HTTP status is already
-    committed and an error can no longer change it.
+    The response opens right after the tenant read, which decides the ``404``: headers and
+    ``: ping`` frames flow while the run is quiet, and the stream's own deadline
+    (``api_stream_timeout_seconds``) ends it with an in-band ``error`` event,
+    ``deadline_exceeded``. Nothing here waits on the first event, so the request-level
+    deadline never cuts a quiet stream.
 
-    A reconnecting browser EventSource resends the last frame's ``id:`` as
-    the ``Last-Event-ID`` header; that becomes ``after_seq`` so the backlog
-    replay resumes past what the client already has instead of repeating it.
+    A run that has ended is read first: its events come from the store alone, so that wait is
+    bounded, and a reconnect with nothing left after ``Last-Event-ID`` answers ``204``, which
+    tells a browser EventSource to stop reconnecting.
+
+    A reconnecting browser EventSource resends the last frame's ``id:`` as the
+    ``Last-Event-ID`` header; that becomes ``after_seq``.
     """
-    task = await service.get_task(task_id)
-    authorize_task_tenant(principal, task)
-    events = service.stream_ingestion_events(task_id, after_seq=_parse_after_seq(last_event_id))
-    try:
-        first_event = await events.__anext__()
-    except StopAsyncIteration:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + context.settings.api_stream_timeout_seconds
+    events = await operations.stream_ingestion(
+        scope, ingestion_id, after_seq=_parse_after_seq(last_event_id)
+    )
+    if events is None:
+        return Response(status_code=204)
 
-        async def _empty() -> AsyncIterator[bytes]:
-            return
-            yield  # pragma: no cover - unreachable, makes this an async generator
-
-        return StreamingResponse(_empty(), media_type="text/event-stream", headers=_SSE_HEADERS)
-
-    async def _frames() -> AsyncIterator[bytes]:
+    async def _frames() -> AsyncGenerator[bytes, None]:
         try:
-            yield _sse_frame(first_event)
             async for event in events:
-                yield _sse_frame(event)
+                yield _sse_frame(event, ingestion_id)
         finally:
             await events.aclose()
 
-    return StreamingResponse(_frames(), media_type="text/event-stream", headers=_SSE_HEADERS)
+    return StreamingResponse(
+        with_heartbeat(
+            bounded_sse_frames(
+                _frames(),
+                timeout_seconds=max(deadline - loop.time(), 0.001),
+                error_message="Ingestion event stream exceeded its server deadline",
+            ),
+            interval_seconds=HEARTBEAT_SECONDS,
+        ),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
+    )
 
 
 def _parse_after_seq(last_event_id: str | None) -> int | None:
@@ -227,83 +195,65 @@ def _parse_after_seq(last_event_id: str | None) -> int | None:
         return None
 
 
-def _sse_frame(event: HarborEvent) -> bytes:
-    name = event.name.replace("\n", "").replace("\r", "")
+def _sse_frame(event: HarborEvent, ingestion_id: str) -> bytes:
+    name = event.name.removeprefix(event_prefix(ingestion_id)).replace("\n", "").replace("\r", "")
     id_line = f"id: {event.seq}\n" if event.seq is not None else ""
     return f"{id_line}event: {name}\ndata: {json.dumps(event.payload, default=str)}\n\n".encode()
 
 
 @router.post(
-    "/{task_id}/pause",
-    response_model=IngestionActionResponse,
-    status_code=status.HTTP_202_ACCEPTED,
+    "/{ingestion_id}/pause",
     responses=ERROR_RESPONSES,
+    **route_kwargs("pause_ingestion"),
+    dependencies=[Depends(require_role(OPERATIONS["pause_ingestion"].role))],
 )
 async def pause_ingestion(
-    task_id: str,
-    service: IngestionServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("editor"))],
-) -> IngestionActionResponse:
-    task = await service.get_task(task_id)
-    authorize_task_tenant(principal, task)
-    return IngestionActionResponse.model_validate(
-        await service.pause(task_id, actor=principal.subject)
-    )
+    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+) -> IngestionOut:
+    """Pause a run; 409 when its status does not allow it."""
+    return await operations.pause_ingestion(scope, ingestion_id)
 
 
 @router.post(
-    "/{task_id}/resume",
-    response_model=IngestionActionResponse,
-    status_code=status.HTTP_202_ACCEPTED,
+    "/{ingestion_id}/resume",
     responses=ERROR_RESPONSES,
+    **route_kwargs("resume_ingestion"),
+    dependencies=[Depends(require_role(OPERATIONS["resume_ingestion"].role))],
 )
 async def resume_ingestion(
-    task_id: str,
-    service: IngestionServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("editor"))],
-) -> IngestionActionResponse:
-    task = await service.get_task(task_id)
-    authorize_task_tenant(principal, task)
-    return IngestionActionResponse.model_validate(
-        await service.resume(task_id, actor=principal.subject)
-    )
+    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+) -> IngestionOut:
+    """Resume a run; 409 when its status does not allow it."""
+    return await operations.resume_ingestion(scope, ingestion_id)
 
 
 @router.post(
-    "/{task_id}/cancel",
-    response_model=IngestionActionResponse,
-    status_code=status.HTTP_202_ACCEPTED,
+    "/{ingestion_id}/cancel",
     responses=ERROR_RESPONSES,
+    **route_kwargs("cancel_ingestion"),
+    dependencies=[Depends(require_role(OPERATIONS["cancel_ingestion"].role))],
 )
 async def cancel_ingestion(
-    task_id: str,
-    service: IngestionServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("editor"))],
-) -> IngestionActionResponse:
-    task = await service.get_task(task_id)
-    authorize_task_tenant(principal, task)
-    return IngestionActionResponse.model_validate(
-        await service.cancel(task_id, actor=principal.subject)
-    )
+    ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
+) -> IngestionOut:
+    """Cancel a run; 409 when its status does not allow it."""
+    return await operations.cancel_ingestion(scope, ingestion_id)
 
 
 @router.post(
-    "/{task_id}/retry-failures",
-    response_model=RetryAcceptedResponse,
-    status_code=status.HTTP_202_ACCEPTED,
+    "/{ingestion_id}/retry-failures",
     responses=ERROR_RESPONSES,
+    **route_kwargs("retry_ingestion_failures"),
+    dependencies=[Depends(require_role(OPERATIONS["retry_ingestion_failures"].role))],
 )
-async def retry_ingestion_failures(
-    task_id: str,
-    service: IngestionServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("editor"))],
+async def retry_ingestion_failures(  # noqa: PLR0913 - the route's dependencies and body
+    ingestion_id: str,
+    operations: OperationsDependency,
+    scope: ScopeDependency,
+    response: Response,
     request: Annotated[RetryFailuresRequest | None, Body()] = None,
-) -> RetryAcceptedResponse:
-    task = await service.get_task(task_id)
-    authorize_task_tenant(principal, task)
-    document_ids = request.document_ids if request is not None else []
-    result = await service.retry_failures(
-        task_id=task_id,
-        document_ids=document_ids,
-    )
-    return RetryAcceptedResponse.model_validate(result)
+) -> IngestionOut:
+    """Start a retry run of the failed documents; 409 while the run is active or has none."""
+    accepted = await operations.retry_ingestion_failures(scope, ingestion_id, request)
+    response.headers["Location"] = accepted.location
+    return accepted.body

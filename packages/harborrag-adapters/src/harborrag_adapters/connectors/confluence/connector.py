@@ -16,15 +16,16 @@ from harborrag_adapters.connectors.base import BaseConnector
 from harborrag_adapters.connectors.descriptors import ConnectorDocumentDescriptor
 from harborrag_adapters.connectors.exceptions import DocumentProcessingError
 from harborrag_adapters.connectors.policies.http import verify_credentials
+from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_adapters.connectors.rate_limiting import ConnectorRateLimiter
-from harborrag_adapters.connectors.schemas import (
+from harborrag_adapters.parsers import HarborParserRegistry
+from harborrag_core.domain.raw_document import RawDocument
+from harborrag_core.domain.source import SourceRecord
+from harborrag_core.ingestion.connector_contracts import (
     ConnectorCapabilities,
     ConnectorPage,
     ConnectorQuery,
 )
-from harborrag_adapters.parsers import HarborParserRegistry
-from harborrag_core.domain.raw_document import RawDocument
-from harborrag_core.domain.source import SourceRecord
 
 from .client import ConfluenceClient, _RequestsConfluenceClient
 from .config import ConfluenceSpaceConfig
@@ -70,6 +71,7 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
         client: ConfluenceClient | None = None,
         parser: HarborParserRegistry | None = None,
         rate_limiter: ConnectorRateLimiter | None = None,
+        destination_policy: DestinationPolicy | None = None,
     ) -> None:
         """Initialize provider APIs and shared attachment processing."""
         self.config = config
@@ -77,6 +79,7 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
         self.client = client or _RequestsConfluenceClient(
             config,
             rate_limiter=rate_limiter,
+            destination_policy=destination_policy,
         )
         self._content = ConfluenceContentAPI(self.client, config)
         self._attachments = AttachmentProcessor(
@@ -88,6 +91,7 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
             max_attachment_size_bytes=config.max_attachment_size_bytes,
             fail_on_error=config.fail_on_error,
             logger_=logger,
+            extension_filter=config.attachment_filter(),
         )
         attachment_sources = AttachmentSourceGateway(
             download_fn=self.client.download_bytes,
@@ -96,6 +100,7 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
                 process_callback=config.process_attachment_callback,
                 max_size_bytes=config.max_attachment_size_bytes,
                 fail_on_error=config.fail_on_error,
+                extensions=config.attachment_filter(),
             ),
             logger_=logger,
         )
@@ -111,7 +116,6 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
 
     def close(self) -> None:
         """Release the client session when the connector owns one."""
-
         close = getattr(self.client, "close", None)
         if callable(close):
             close()
@@ -126,7 +130,11 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
         verify_credentials(lambda: self.client.get_json("user/current"), provider="Confluence")
 
     def discover(self, query: ConnectorQuery | None = None) -> Iterator[SourceRecord]:
-        """Search Confluence content or materialize explicitly requested IDs."""
+        """Search Confluence content or materialize explicitly requested IDs.
+
+        Same label and live-doc filters as search. Skipping a page still walks its children, which
+        are judged alone.
+        """
         self._ensure_connected()
         query = query or ConnectorQuery()
         content_ids = self._content_ids_from_query(query)
@@ -144,8 +152,6 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
                     return
                 for content_id in self._content.with_children(content_ids, query):
                     record = self._record_for_id(content_id, query)
-                    # Same label and live-doc filters as search. Skipping a
-                    # page still walks its children, which are judged alone.
                     if not self._should_process_content(record.metadata[DISCOVERY_DESCRIPTOR_KEY]):
                         logger.debug("Confluence content filtered out content_id=%s", content_id)
                         continue
@@ -188,7 +194,6 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
         page_size: int,
     ) -> ConnectorPage:
         """Use Confluence's Cloud cursor or Data Center offset directly."""
-
         self._ensure_connected()
         query = query or ConnectorQuery()
         if self._content_ids_from_query(query):
@@ -233,7 +238,6 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
 
     def load(self, record: SourceRecord) -> RawDocument:
         """Load one expanded Confluence content item as an HTML raw document."""
-
         if is_attachment_record(record):
             if (
                 not self.config.include_attachments
@@ -309,7 +313,6 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
         record: SourceRecord,
     ) -> ConnectorDocumentDescriptor:
         """Discover comment/attachment versions and structural relations."""
-
         descriptor = self._descriptors.describe(record)
         logger.info(
             "Confluence content described source_id=%s comments=%d attachments=%d "
@@ -321,8 +324,3 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
             len(descriptor.bound_records),
         )
         return descriptor
-
-    def load_by_ids(self, content_ids: list[str]) -> Iterator[RawDocument]:
-        """Load content for callers that already have Confluence IDs."""
-        for content_id in content_ids:
-            yield self.load(self._record_for_id(content_id, ConnectorQuery()))

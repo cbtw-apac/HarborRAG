@@ -1,209 +1,127 @@
-"""Map the HarborError hierarchy onto enveloped HTTP responses.
+"""The handlers that answer every failure with one error envelope.
 
-One handler, one envelope: {"error": {"code", "message", "details", "trace_id"}}.
-Codes are derived mechanically from the exception class name (CamelCase -> snake_case),
-so new HarborError subclasses only need a row in _STATUS_BY_TYPE.
+Services own the exceptions they raise; these handlers only map them.
 """
 
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Mapping
 from http import HTTPStatus
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import FastAPI, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from harborrag_core.contracts.errors import (
-    HarborAuthError,
-    HarborCapabilityError,
-    HarborConfigurationError,
-    HarborConflictError,
-    HarborConnectionError,
-    HarborDeadlineExceeded,
-    HarborError,
-    HarborNoIndexedContentError,
-    HarborNotFoundError,
-    HarborRateLimitError,
-    HarborSecretDecryptionError,
-    HarborSecurityError,
-    HarborUnavailableError,
-    HarborValidationError,
-)
+from harborrag_app.operations.errors import catalog_code, error_body
+from harborrag_app.operations.schemas.common import Error
+from harborrag_core.contracts.errors import HarborError, HarborRateLimitError
 
-from .schemas import ErrorResponse
+from .middleware import TRACE_HEADER, current_trace_id
 
 logger = logging.getLogger("harborrag.app.api.errors")
 
-_OPAQUE_ERRORS = (HarborConfigurationError,)
-"""Errors whose text is infrastructure, not a message for the caller.
-
-They are raised below the service layer that allowlists what it returns, so
-nothing has vetted their wording: a configuration failure names the DSN or the
-settings key it could not read.
-"""
-
-_STATUS_BY_TYPE: dict[type[HarborError], int] = {
-    HarborValidationError: 422,
-    HarborNotFoundError: 404,
-    # 409, not 404: the tenant and project exist, their index just has no
-    # content yet. A 404 would say the thing they named is missing.
-    HarborNoIndexedContentError: 409,
-    HarborConflictError: 409,
-    HarborCapabilityError: 501,
-    HarborSecurityError: 403,
-    HarborDeadlineExceeded: 504,
-    HarborConfigurationError: 500,
-    HarborConnectionError: 503,
-    HarborRateLimitError: 429,
-    HarborUnavailableError: 503,
-    HarborSecretDecryptionError: 500,
-}
+_AUTHENTICATE = 'Bearer realm="harborrag"'
 
 
 def documented_error_responses(
     descriptions: Mapping[int, str],
 ) -> dict[int | str, dict[str, Any]]:
-    """Build consistent OpenAPI entries for enveloped error responses."""
-
+    """Build OpenAPI entries for error responses that use the shared ``Error`` schema."""
     return {
-        status_code: {"model": ErrorResponse, "description": description}
+        status_code: {"model": Error, "description": description}
         for status_code, description in descriptions.items()
     }
 
 
-def _code_for(exc: Exception) -> str:
-    """Derive the wire error code from the exception class name.
-
-    CamelCase -> snake_case, e.g., HarborNotFoundError -> harbor_not_found_error.
-    """
-    explicit = getattr(exc, "error_code", None)
-    if isinstance(explicit, str) and explicit:
-        return explicit
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", type(exc).__name__).lower()
-
-
-def _status_for(exc: HarborError) -> int:
-    """Resolve the HTTP status for a HarborError.
-
-    HarborAuthError fans out to 401 (unauthenticated) or 403 (forbidden);
-    every other class walks its MRO so subclasses inherit their parent's
-    status without needing their own _STATUS_BY_TYPE row. Unknown branches
-    of the hierarchy default to 500."""
-
-    if isinstance(exc, HarborAuthError):
-        return 403 if exc.forbidden else 401
-    for klass in type(exc).__mro__:
-        if klass in _STATUS_BY_TYPE:
-            return _STATUS_BY_TYPE[klass]
-    return 500
-
-
-def error_envelope(
-    request: Request,
-    code: str,
-    message: str,
-    details: dict[str, object],
-) -> dict[str, object]:
-    """Build the single error envelope every non-2xx response uses.
-
-    trace_id is read from request.state (populated by the trace middleware);
-    it is present-but-null until that middleware is wired in.
-    """
+def error_envelope(request: Request, code: str, message: str, details: object) -> dict[str, object]:
+    """Build the error envelope for ``request``."""
     return {
         "error": {
             "code": code,
             "message": message,
-            "details": details,
-            "trace_id": getattr(request.state, "trace_id", None),
+            "details": details or None,
+            "trace_id": current_trace_id(request),
         }
     }
 
 
-def register_error_handlers(app: FastAPI) -> None:
-    """Attach the three exception handlers to a FastAPI app.
+class _Body(NamedTuple):
+    code: str
+    message: str
+    details: object = None
 
-    HarborError -> mapped status + mechanical code; RequestValidationError ->
-    422 with FastAPI's field errors as details; anything else -> generic 500
-    that leaks no internal detail (full traceback belongs in logs only)."""
+
+def _respond(
+    request: Request,
+    status: int,
+    body: _Body,
+    headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
+    """Answer with the envelope and the trace header, whichever middleware runs."""
+    response_headers = {TRACE_HEADER: current_trace_id(request), **(headers or {})}
+    if status == HTTPStatus.UNAUTHORIZED:
+        response_headers.setdefault("WWW-Authenticate", _AUTHENTICATE)
+    return JSONResponse(
+        status_code=status,
+        content=error_envelope(request, *body),
+        headers=response_headers,
+    )
+
+
+def _field_of(location: tuple[object, ...], kind: str) -> str:
+    """The dotted field a validation error names; ``body`` for an unparsable body."""
+    if kind == "json_invalid":
+        return "body"
+    parts = [str(part) for part in location if part not in {"body", "query", "path", "header"}]
+    return ".".join(parts) or "body"
+
+
+def _validation_details(exc: RequestValidationError) -> list[dict[str, str]]:
+    """Every failing field of a request as ``{field, issue}``."""
+    return [
+        {"field": _field_of(tuple(error["loc"]), str(error.get("type"))), "issue": error["msg"]}
+        for error in exc.errors()
+    ]
+
+
+def register_error_handlers(app: FastAPI) -> None:
+    """Attach the handlers that turn every failure into the error envelope."""
 
     @app.exception_handler(HarborError)
     async def _harbor_error(request: Request, exc: HarborError) -> JSONResponse:
-        """Envelope any HarborError with its mapped HTTP status.
-
-        A 4xx message is the caller's to act on. Most 5xx messages reaching
-        here are written for the caller too -- "Retrieval service is
-        unavailable" is chosen by the service layer, which allowlists what it
-        returns -- so they are forwarded as well.
-
-        The exception is an error that never passed through that layer and
-        whose text is infrastructure: a configuration failure can name a DSN or
-        a settings key. Those fall through to 500 by default, carry no
-        envelope, and are replaced here. Their detail goes to the log, which is
-        what the handler's own promise to leak nothing requires.
-        """
-
-        status = _status_for(exc)
-        internal = isinstance(exc, _OPAQUE_ERRORS)
-        if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
-            logger.exception("%s returned as %s", type(exc).__name__, status)
-        details = {} if internal else getattr(exc, "details", {})
-        message = "the server could not complete the request" if internal else str(exc)
-        headers = None
+        """Envelope a ``HarborError`` with its mapped status and catalog code."""
+        body = error_body(exc)
+        if body.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+            logger.exception("%s returned as %s", type(exc).__name__, body.status)
+        headers: dict[str, str] = {}
         if isinstance(exc, HarborRateLimitError):
-            headers = {"Retry-After": str(exc.details["retry_after_seconds"])}
-        return JSONResponse(
-            status_code=status,
-            content=error_envelope(request, _code_for(exc), message, details),
-            headers=headers,
-        )
+            headers["Retry-After"] = str(exc.details["retry_after_seconds"])
+        return _respond(request, body.status, _Body(body.code, body.message, body.details), headers)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:
-        """Envelope FastAPI request-validation failures as 422."""
-        details: dict[str, object] = {
-            "errors": jsonable_encoder(
-                [
-                    {key: value for key, value in error.items() if key not in {"input", "ctx"}}
-                    for error in exc.errors()
-                ],
-                custom_encoder={ValueError: str},
-            )
-        }
-        return JSONResponse(
-            status_code=422,
-            content=error_envelope(
-                request, "harbor_validation_error", "Request validation failed", details
-            ),
-        )
+        """Envelope request validation failures as ``422 validation_error``."""
+        body = _Body("validation_error", "Request validation failed", _validation_details(exc))
+        return _respond(request, 422, body)
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        """Envelope framework HTTPExceptions (404 no-route, 405, ...) too —
-        no response may bypass the envelope (ST3 DoD)."""
-        code = HTTPStatus(exc.status_code).name.lower()
-        return JSONResponse(
-            status_code=exc.status_code,
-            content=error_envelope(request, code, str(exc.detail), {}),
-            headers=exc.headers,
-        )
+        """Envelope framework HTTP errors such as an unknown route or a wrong method."""
+        body = _Body(catalog_code(exc.status_code), str(exc.detail))
+        return _respond(request, exc.status_code, body, exc.headers)
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-        """Envelope unexpected exceptions as a generic 500."""
+        """Envelope a lost dependency as ``503``, anything else as a generic ``500``."""
         logger.exception(
             "Unhandled API exception trace_id=%s method=%s path=%s",
-            getattr(request.state, "trace_id", None),
+            current_trace_id(request),
             request.method,
             request.url.path,
             exc_info=exc,
         )
-        return JSONResponse(
-            status_code=500,
-            content=error_envelope(request, "internal_error", "Internal server error", {}),
-        )
+        body = error_body(exc)
+        return _respond(request, body.status, _Body(body.code, body.message, body.details))

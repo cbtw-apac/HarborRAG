@@ -60,9 +60,7 @@ class LangfuseTelemetry:
             try:
                 from langfuse import get_client
             except ImportError as exc:
-                raise RuntimeError(
-                    "Langfuse telemetry requires harborrag-adapters[langfuse]"
-                ) from exc
+                raise RuntimeError("Langfuse telemetry requires harborrag[langfuse]") from exc
             client = get_client()
         self.client: Any = client
         self._active: dict[str, LangfuseObservationState] = {}
@@ -157,7 +155,7 @@ class OpenTelemetryTelemetry:
                 from opentelemetry import trace
             except ImportError as exc:
                 raise RuntimeError(
-                    "OpenTelemetry telemetry requires harborrag-adapters[opentelemetry]"
+                    "OpenTelemetry telemetry requires harborrag[opentelemetry]"
                 ) from exc
             tracer = tracer or trace.get_tracer("harborrag.models")
             if meter is None:

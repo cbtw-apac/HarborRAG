@@ -1,21 +1,16 @@
-"""Chat/agent mode validation and the canonical resumable completion contract."""
-
-import json
+"""Chat completion documentation, scope refusals and verbatim answer text."""
 
 import pytest
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
+from test_api_chat_stream import _sse_frames
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
-from harborrag_app.api.v1.chat.schemas import (
-    ChatCitation,
-    ChatCompletionResponse,
-    ChatMessageResponse,
-)
-from harborrag_app.api.v1.chat.streaming import progress_frame
-from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_app.operations.schemas.chat import ChatCompletionResponse
+
+PATH = "/v1/chat/completions"
 
 
 @pytest.fixture
@@ -30,180 +25,85 @@ def client(monkeypatch, service):
         yield client
 
 
-@pytest.mark.parametrize("mode", ["rag", "agent"])
-@pytest.mark.parametrize("stream", [False, True])
-def test_mode_uses_its_own_model_validator_before_creating_or_streaming(
-    client, service, monkeypatch, mode, stream
-):
-    calls = []
-
-    async def reject(model, *, tenant_id):
-        calls.append((model, tenant_id))
-        raise HarborValidationError("Model unavailable for this mode")
-
-    method = "validate_agent_model" if mode == "agent" else "validate_chat_model"
-    monkeypatch.setattr(service, method, reject)
-    response = client.post(
-        f"/v1/{'agent' if mode == 'agent' else 'chat'}/completions",
-        json={"prompt": "Hello", "mode": mode, "stream": stream},
-    )
-    assert response.status_code == 422
-    assert response.headers["content-type"].startswith("application/json")
-    assert calls == [(None, "DEFAULT")]
-    assert not service.agent_calls and not service.chat_calls
-    assert client.get("/v1/chat/sessions").json()["sessions"] == []
-
-
-@pytest.mark.parametrize("path", ["/v1/agent/runs/run-1/resume"])
-def test_resume_preserves_shared_completion_fields_and_prevents_caching(client, service, path):
-    session = client.post("/v1/chat/sessions", json={}).json()["session_id"]
-    started = client.post(
-        "/v1/agent/completions",
-        json={"prompt": "Hello", "mode": "agent", "session_id": session},
-    )
-    resumed = client.post(path, json={"session_id": session})
-    assert started.status_code == resumed.status_code == 200
-    assert resumed.json() == started.json()
-    assert resumed.json()["mode"] == "agent"
-    assert resumed.json()["citation_validation"]["complete"] is True
-    assert resumed.headers["cache-control"] == "no-store"
-    assert "deprecation" not in resumed.headers
-    assert len(service.agent_resume_calls) == 1
-
-
-@pytest.mark.parametrize("extra", [{"prompt": "new"}, {"model": "other"}, {"stream": True}])
-def test_canonical_resume_rejects_new_prompt_model_and_stream(client, service, extra):
-    response = client.post("/v1/agent/runs/run-1/resume", json={"session_id": "session-1", **extra})
-    assert response.status_code == 422
-    assert not service.agent_resume_calls
-
-
-def test_openapi_explains_modes_header_and_canonical_resume(client):
-    schema = client.app.openapi()
-    completion = schema["paths"]["/v1/chat/completions"]["post"]
-    assert "/v1/agent/completions" in completion["description"]
+def test_openapi_documents_the_idempotency_header(client):
+    completion = client.app.openapi()["paths"][PATH]["post"]
     key = next(p for p in completion["parameters"] if p["name"] == "Idempotency-Key")
     assert key["in"] == "header" and not key["required"]
-    resume = schema["paths"]["/v1/agent/runs/{run_id}/resume"]["post"]
-    assert not resume.get("deprecated", False)
-    assert "409" in resume["responses"]
-    agent = schema["components"]["schemas"]["AgentCompletionResponse"]
-    agent_completion = schema["paths"]["/v1/agent/completions"]["post"]
-    agent_response = {"$ref": "#/components/schemas/AgentCompletionResponse"}
-    assert (
-        agent_completion["responses"]["200"]["content"]["application/json"]["schema"]
-        == agent_response
-    )
-    assert resume["responses"]["200"]["content"]["application/json"]["schema"] == agent_response
-    assert {"mode", "citations", "citation_validation", "cost"} <= agent["properties"].keys()
-    assert {"run_id", "stop_reason", "turns", "tool_calls"} <= set(agent["required"])
 
 
-@pytest.mark.parametrize(
-    "path,mode",
-    [
-        ("/v1/chat/completions", "rag"),
-        ("/v1/agent/completions", "agent"),
-        ("/v1/agent/completions", None),
-    ],
-)
-@pytest.mark.parametrize("stream", [False, True])
-def test_scope_refusal_uses_completion_schema_without_answer_generation(
-    client, monkeypatch, path, mode, stream
-):
-    service = client.app.state.app_service
+def test_openapi_documents_both_media_types_and_the_explorer_response(client):
+    completion = client.app.openapi()["paths"][PATH]["post"]
+    content = completion["responses"]["200"]["content"]
+    response = client.app.openapi()["components"]["schemas"]["ChatCompletionResponse"]
 
-    async def reject(*args, **kwargs):
-        raise HarborValidationError("Outside indexed knowledge", {"reason": "out_of_scope"})
-
-    monkeypatch.setattr(service, "validate_completion_scope", reject)
-    session = client.post("/v1/chat/sessions", json={}).json()["session_id"]
-    body = {
-        "prompt": "Give me Python code for a snake game",
-        "session_id": session,
-        "stream": stream,
+    assert {"application/json", "text/event-stream"} <= set(content)
+    assert set(response["required"]) == {
+        "completion_id",
+        "session_id",
+        "trace_id",
+        "mode",
+        "answer",
+        "citations",
+        "usage",
     }
-    if mode is not None:
-        body["mode"] = mode
-    response = client.post(path, json=body)
-    assert response.status_code == 200
-    if stream:
-        frames = [
-            (name, json.loads(data))
-            for block in response.text.strip().split("\n\n")
-            for name, data in [
-                tuple(line.split(": ", 1)[1] for line in block.splitlines() if ": " in line)
-            ]
-        ]
-        assert [name for name, _ in frames] == ["response.started", "response.completed"]
-        assert frames[0][1]["replayed"] is False
-        payload = frames[1][1]
-    else:
-        payload = response.json()
-    public = ChatCompletionResponse.model_validate(payload)
-    assert public.outcome == "refused"
-    assert public.refusal_reason == public.finish_reason == "out_of_scope"
-    assert public.message.content == "Outside indexed knowledge"
-    assert public.session_id == session
-    assert public.citations == ()
-    assert public.memory_persisted is False
-    assert not service.chat_calls and not service.agent_calls
 
 
-def test_scope_refusal_creates_session_and_replays_without_reclassifying(
-    client, service, monkeypatch
-):
-    calls = []
+@pytest.mark.parametrize("stream", [False, True])
+def test_an_out_of_scope_request_is_an_ordinary_answer_without_citations(client, service, stream):
+    service.chat.scope = "unsupported"
+    session = client.post("/v1/chat/sessions", json={}).json()["session_id"]
 
-    async def reject(*args, **kwargs):
-        calls.append(args[0])
-        raise HarborValidationError("Outside indexed knowledge", {"reason": "out_of_scope"})
-
-    monkeypatch.setattr(service, "validate_completion_scope", reject)
-    body = {"prompt": "Unrelated request", "idempotency_key": "refusal-replay"}
-    first = client.post("/v1/chat/completions", json=body)
-    replay = client.post("/v1/chat/completions", json={**body, "stream": False})
-    streamed_replay = client.post("/v1/chat/completions", json={**body, "stream": True})
-
-    assert first.status_code == replay.status_code == streamed_replay.status_code == 200
-    assert replay.headers["idempotency-replayed"] == "true"
-    assert streamed_replay.headers["idempotency-replayed"] == "true"
-    assert replay.json() == first.json()
-    completed = streamed_replay.text.split("event: response.completed\ndata: ", 1)[1].split(
-        "\n\n", 1
-    )[0]
-    assert json.loads(completed) == first.json()
-    assert first.json()["session_id"]
-    assert len(calls) == 1
-
-
-def test_replay_does_not_pay_for_scope_classification_again(client, service):
-    body = {"prompt": "What is the release policy?", "idempotency_key": "scope-replay"}
-    answered = client.post("/v1/chat/completions", json=body)
-    assert answered.status_code == 200
-    assert answered.json()["outcome"] == "answered"
-    assert answered.json()["refusal_reason"] is None
-    assert client.post("/v1/chat/completions", json={**body, "stream": True}).status_code == 200
-    assert len(service.scope_calls) == 1
-
-
-def test_display_delta_does_not_expose_reasoning_or_provider_fields():
-    frame = progress_frame(
-        {
-            "kind": "chunk",
-            "chunk": {
-                "event": "text_delta",
-                "content": "Visible",
-                "reasoning": "Private reasoning",
-                "deployment": "Private provider deployment",
-            },
-        }
+    response = client.post(
+        PATH,
+        json={
+            "message": "Give me Python code for a snake game",
+            "session_id": session,
+            "stream": stream,
+        },
     )
-    assert frame == b'event: response.output_text.delta\ndata: {"content": "Visible"}\n\n'
+
+    assert response.status_code == 200
+    payload = _sse_frames(response.text)[-1][1] if stream else response.json()
+    public = ChatCompletionResponse.model_validate(payload)
+    assert public.answer.startswith("This assistant answers questions about indexed knowledge")
+    assert public.session_id == session
+    assert public.citations == []
+    assert (public.usage.prompt_tokens, public.usage.completion_tokens) == (2, 1)
+    assert len(service.chat.gate_requests) == 1
+    assert not service.chat.requests
 
 
-def test_response_text_preserves_source_indentation_and_streamed_whitespace():
-    content = "  indented source\n    next line\n"
-    citation = ChatCitation(document_id="doc", chunk_id="chunk", score=0.0, content=content)
-    message = ChatMessageResponse(role="assistant", content=content)
-    assert citation.content == message.content == content
+def test_a_refusal_replays_without_checking_the_scope_again(client, service):
+    service.chat.scope = "unsupported"
+    key = {"Idempotency-Key": "refusal-replay"}
+
+    first = client.post(PATH, json={"message": "Unrelated request"}, headers=key)
+    replay = client.post(PATH, json={"message": "Unrelated request"}, headers=key)
+    streamed = client.post(PATH, json={"message": "Unrelated request", "stream": True}, headers=key)
+
+    assert first.status_code == replay.status_code == streamed.status_code == 200
+    assert replay.headers["idempotency-replayed"] == "true"
+    assert streamed.headers["idempotency-replayed"] == "true"
+    assert replay.content == first.content
+    assert _sse_frames(streamed.text)[-1][1] == first.json()
+    assert len(service.chat.gate_requests) == 1
+
+
+def test_the_answer_keeps_its_indentation_and_whitespace(client, service):
+    service.chat.answer = "  indented source\n    next line\n"
+
+    response = client.post(PATH, json={"message": "Show the code"})
+
+    assert response.json()["answer"] == "  indented source\n    next line\n"
+
+
+def test_a_completion_body_is_its_explorer_shape_only() -> None:
+    assert set(ChatCompletionResponse.model_fields) == {
+        "completion_id",
+        "session_id",
+        "trace_id",
+        "mode",
+        "answer",
+        "citations",
+        "usage",
+    }
