@@ -38,7 +38,7 @@ def build_refiner(token_counter: TokenCounter, refiner: RefinerConfig | None = N
         raise ChunkingConfigurationError(
             "Code chunking needs the tree-sitter grammars of the declared grammar set "
             f"({'; '.join(grammar_set_problems())}). Install "
-            "harborrag[chunking-code] on every process that ingests, or set "
+            "harborrag-adapters[chunking-code] on every process that ingests, or set "
             "refiner.require_code_grammars: false in chunking.yaml to split code at "
             "separators (the same processing identity then no longer guarantees the "
             "same code splits on every worker)."

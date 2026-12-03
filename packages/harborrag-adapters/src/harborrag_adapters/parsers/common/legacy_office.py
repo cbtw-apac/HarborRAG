@@ -92,7 +92,7 @@ def import_olefile(format_name: str) -> Any:
     except ImportError as exc:
         raise ParseError(
             f"{format_name} parsing requires `olefile`; install "
-            "`harborrag[parsers]` or `pip install olefile`."
+            "`harborrag-adapters[parsers]` or `pip install olefile`."
         ) from exc
     return olefile
 

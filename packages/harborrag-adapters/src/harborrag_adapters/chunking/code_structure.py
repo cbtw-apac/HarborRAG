@@ -5,7 +5,7 @@ The strongest strategy is cAST-style split-then-merge over a tree-sitter parse
 fits, otherwise descend into its children, and merge neighbouring siblings back
 up to the limit. Three tiers are tried in order:
 
-1. **Syntax tier** -- needs ``harborrag[chunking-code]`` and a known
+1. **Syntax tier** -- needs ``harborrag-adapters[chunking-code]`` and a known
    language. Cuts sit at the start of the line of each statement or member in
    a run of siblings; the deeper the run, the weaker the cut. The first member
    of a run is never cut away from its parent, so a header such as

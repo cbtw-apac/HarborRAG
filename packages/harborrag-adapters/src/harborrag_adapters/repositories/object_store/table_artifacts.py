@@ -146,5 +146,7 @@ def _pyarrow() -> tuple[Any, Any]:
         import pyarrow
         import pyarrow.parquet
     except ImportError as error:
-        raise RuntimeError("canonical Parquet table artifacts require harborrag[tables]") from error
+        raise RuntimeError(
+            "canonical Parquet table artifacts require harborrag-adapters[tables]"
+        ) from error
     return pyarrow, pyarrow.parquet

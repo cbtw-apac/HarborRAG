@@ -88,8 +88,6 @@ reviews:
       instructions: "Apply when packages/harborrag-engine is changed."
     - label: "pkg:runtime"
       instructions: "Apply when packages/harborrag-runtime is changed."
-    - label: "pkg:memory"
-      instructions: "Apply when packages/harborrag-memory is changed."
     - label: "pkg:app"
       instructions: "Apply when packages/harborrag-app is changed."
     - label: "pkg:mcp"
@@ -206,15 +204,13 @@ reviews:
         provider-specific prompt formats, user or retrieved text inserted into a
         prompt without clear delimiting, and prompt changes without tests.
 
-    - path: "packages/harborrag-memory/src/harborrag_memory/**"
+    - path: "packages/harborrag-runtime/src/harborrag_runtime/memory/**"
       instructions: >
-        Memory is the scope-aware MemoryManager facade over optional short-term
-        and long-term tiers. It may import only harborrag_core: storage lives in
-        harborrag-adapters and contracts in harborrag-core. Check that an
-        unconfigured tier raises MemoryConfigurationError, reads and writes never
-        cross scopes, and model calls go through
-        the MemoryModel protocol rather than a provider SDK. LangChain stays an
-        implementation detail of message conversion and trimming.
+        Runtime memory holds chat conversation history: messages, titles, turn
+        locks, usage records, the conversation directory and user erasure. It may
+        import only harborrag_core: storage lives in harborrag-adapters and
+        contracts in harborrag-core. Check that reads and writes stay within the
+        caller's tenant and user, and that erasure removes every record it reports.
 
     - path: "packages/harborrag-runtime/src/harborrag_runtime/**"
       instructions: >
@@ -315,20 +311,18 @@ reviews:
 
     - path: "pyproject.toml"
       instructions: >
-        Root pyproject builds the harborrag distribution from every layer's
-        src tree and is the tooling source of truth. Check requires-python is
-        >=3.12, the wheel packages list names every layer, base dependencies
-        stay limited to what a bare install imports, provider SDKs and heavy
-        libraries live in extras, dev/docs tools stay in dependency groups,
-        coverage omit excludes tests/build artifacts, Ruff/mypy agree on Python
-        version and line length, and pytest discovers package-local tests.
+        Root pyproject is the workspace/tooling source of truth. Check Python
+        requires-python is >=3.12, uv workspace members include every package,
+        dev/docs dependencies are not placed in main dependencies, coverage omit
+        excludes tests/build artifacts, Ruff/mypy agree on Python version and
+        line length, and pytest discovers package-local tests.
 
-    - path: "packages/harborrag-mcp-server/pyproject.toml"
+    - path: "packages/*/pyproject.toml"
       instructions: >
-        The MCP server is the only other distribution. Its version must match
-        the root, it must pin harborrag exactly at that version, its reader
-        extra must name harborrag[reader] at the same pin, and it must not
-        depend on any harborrag-* layer distribution, none of which is published.
+        Package pyproject files must use Python >=3.12 and declare only required
+        runtime dependencies. Do not add provider SDK dependencies to core. Keep
+        optional provider dependencies in adapter extras. Package names should
+        match workspace membership and README ownership.
 
   pre_merge_checks:
     title:

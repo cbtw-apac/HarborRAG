@@ -11,7 +11,7 @@ Use Node.js 22.15 or later and uv. From the HarborRAG root, generate the contrac
 client, and pack it for your application:
 
 ```bash
-uv sync --extra api
+uv sync --package harborrag-app --extra api
 uv run --no-sync make openapi
 cd clients/typescript
 npm ci --ignore-scripts

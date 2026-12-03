@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from harborrag_core.contracts.errors import HarborConfigurationError
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.application.memory import conversation_memory
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = pytest.mark.unit
 

@@ -1,57 +1,58 @@
 name: Publish Packages to PyPI
 
-# One release publishes both distributions. release.py creates the
-# harborrag-mcp-server-v<version> GitHub release first and harborrag-v<version>
-# last; only the latter runs this workflow. harborrag goes to PyPI first because
-# harborrag-mcp-server pins it exactly. Both uploads skip files PyPI already has,
-# so rerunning the workflow, or dispatching it with the tag, finishes a partial
-# publish.
 on:
   release:
     types: [created]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag to publish, such as harborrag-v2.0.0"
-        required: true
-        type: string
 
 # Set minimal permissions for the workflow
 permissions:
   contents: read
 
 jobs:
-  publish:
-    name: Publish harborrag and harborrag-mcp-server to PyPI
+  determine-package:
+    name: Determine which package to publish
     runs-on: ubuntu-latest
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      startsWith(github.event.release.tag_name, 'harborrag-v')
-    timeout-minutes: 20
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      package: ${{ steps.check.outputs.package }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - name: Check release tag
+        id: check
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          # Tags follow the release.py convention: <package-name>-v<version>
+          PACKAGE="${TAG_NAME%-v*}"
+          case "$PACKAGE" in
+            harborrag-core|harborrag-adapters|harborrag-engine|harborrag-runtime|harborrag-app|harborrag-mcp-server|harborrag)
+              echo "package=$PACKAGE" >> $GITHUB_OUTPUT
+              echo "publish=true" >> $GITHUB_OUTPUT
+              ;;
+            *)
+              echo "Tag '$TAG_NAME' does not match a known package, skipping publish"
+              echo "package=" >> $GITHUB_OUTPUT
+              echo "publish=false" >> $GITHUB_OUTPUT
+              ;;
+          esac
+
+  publish-package:
+    name: Publish ${{ needs.determine-package.outputs.package }} to PyPI
+    runs-on: ubuntu-latest
+    needs: determine-package
+    if: needs.determine-package.outputs.publish == 'true'
+    timeout-minutes: 15
     environment:
       name: ${{ vars.PYPI_ENVIRONMENT || 'pypi-publish' }}
-      url: https://pypi.org/p/harborrag
+      url: https://pypi.org/p/${{ needs.determine-package.outputs.package }}
     permissions:
       contents: read
       id-token: write
     steps:
-      - name: Resolve the release tag
-        id: tag
-        env:
-          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          # Tags follow the release.py convention: <package-name>-v<version>
-          if [[ ! "$TAG_NAME" =~ ^harborrag-v[0-9][0-9A-Za-z.+-]*$ ]]; then
-            echo "Tag '$TAG_NAME' is not a harborrag-v<version> tag" >&2
-            exit 1
-          fi
-          echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG_NAME#harborrag-v}" >> "$GITHUB_OUTPUT"
-
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/tags/${{ steps.tag.outputs.tag }}
           persist-credentials: false
 
       - name: Install uv
@@ -59,39 +60,25 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build both distributions
-        env:
-          VERSION: ${{ steps.tag.outputs.version }}
+      - name: Build package
         run: |
-          set -euo pipefail
-          uv build --all-packages --out-dir dist/
-          mkdir -p dist/product dist/mcp
-          mv "dist/harborrag-${VERSION}.tar.gz" "dist/harborrag-${VERSION}-py3-none-any.whl" dist/product/
-          mv "dist/harborrag_mcp_server-${VERSION}.tar.gz" "dist/harborrag_mcp_server-${VERSION}-py3-none-any.whl" dist/mcp/
-          ls -l dist/product dist/mcp
+          cd packages/${{ needs.determine-package.outputs.package }}
+          uv build --out-dir dist/
 
-      - name: Publish harborrag to PyPI
-        id: publish_product
+      - name: Publish package to PyPI
+        id: publish_package
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
         with:
-          packages-dir: dist/product/
-          skip-existing: true
-
-      - name: Publish harborrag-mcp-server to PyPI
-        id: publish_mcp
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
-        with:
-          packages-dir: dist/mcp/
-          skip-existing: true
+          packages-dir: packages/${{ needs.determine-package.outputs.package }}/dist/
 
       - name: Notify teams on success
-        if: ${{ steps.publish_mcp.conclusion == 'success' }}
+        if: ${{ steps.publish_package.conclusion == 'success' }}
         continue-on-error: true
         env:
           WEBHOOK: ${{ secrets.TEAMS_WEBHOOK_URL }}
-          TAG_NAME: ${{ steps.tag.outputs.tag }}
-          PACKAGE: harborrag and harborrag-mcp-server
-          URL: https://pypi.org/p/harborrag
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          PACKAGE: ${{ needs.determine-package.outputs.package }}
+          URL: https://pypi.org/p/${{ needs.determine-package.outputs.package }}
         run: |
           set -euo pipefail
           if [ -z "${WEBHOOK:-}" ]; then
@@ -125,12 +112,12 @@ jobs:
           curl -fsS --max-time 30 -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$WEBHOOK"
 
       - name: Notify teams on failure
-        if: ${{ failure() }}
+        if: ${{ always() && steps.publish_package.conclusion == 'failure' }}
         continue-on-error: true
         env:
           WEBHOOK: ${{ secrets.TEAMS_WEBHOOK_URL }}
-          TAG_NAME: ${{ steps.tag.outputs.tag }}
-          PACKAGE: harborrag and harborrag-mcp-server
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          PACKAGE: ${{ needs.determine-package.outputs.package }}
         run: |
           set -euo pipefail
           if [ -z "${WEBHOOK:-}" ]; then

@@ -100,7 +100,7 @@ def test_recursive_refiner_reports_the_missing_optional_dependency(
     monkeypatch.setitem(sys.modules, "langchain_text_splitters", None)
     refiner = RecursiveTextRefiner(CharacterCounter())
 
-    with pytest.raises(ImportError, match=r"harborrag\[chunking\]"):
+    with pytest.raises(ImportError, match=r"harborrag-adapters\[chunking\]"):
         refiner.split(TextRefinementRequest(content="too long", maximum_tokens=4))
 
 

@@ -7,8 +7,8 @@ import json
 import pytest
 
 from harborrag_core.ports.conversation import ConversationIdentity, new_message_id
-from harborrag_memory.messages import CitationRecord, ExchangeRecord, record_exchange
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
+from harborrag_runtime.memory.messages import CitationRecord, ExchangeRecord, record_exchange
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = pytest.mark.unit
 

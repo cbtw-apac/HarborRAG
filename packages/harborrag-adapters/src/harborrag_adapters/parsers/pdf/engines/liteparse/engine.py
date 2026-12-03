@@ -92,7 +92,7 @@ class LiteParsePDFEngine(HarborPDFEngine):
         except ImportError as exc:
             raise ImportError(
                 "PDF parsing with LiteParse requires the LlamaIndex `liteparse` "
-                "package; install `harborrag[pdf-liteparse]` or "
+                "package; install `harborrag-adapters[pdf-liteparse]` or "
                 "`pip install liteparse`."
             ) from exc
 

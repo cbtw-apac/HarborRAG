@@ -12,15 +12,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from harborrag_memory.presenters import memory_data
+from harborrag_runtime.memory.presenters import memory_data
 
 from ..schemas import AppResponse
 
 if TYPE_CHECKING:
     from harborrag_core.ports.memory import MemoryScope
-    from harborrag_memory.access import MemoryAccess
-    from harborrag_memory.administration import MemoryAdministrationService
-    from harborrag_memory.directory import ConversationDirectoryService
+    from harborrag_runtime.memory.access import MemoryAccess
+    from harborrag_runtime.memory.administration import MemoryAdministrationService
+    from harborrag_runtime.memory.directory import ConversationDirectoryService
 
 
 class MemoryAdminClientMixin:

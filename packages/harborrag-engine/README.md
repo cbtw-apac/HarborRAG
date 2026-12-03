@@ -3,20 +3,17 @@
 The provider-neutral ingestion and retrieval engine of
 [HarborRAG](https://github.com/cbtw-apac/HarborRAG): deterministic chunking, dense and
 sparse representations, vector and graph projection batches, authoritative retrieval, the
-reader tool catalog and the chat prompts. It imports only `harborrag_core` and
+reader tool catalog and the chat prompts. It depends only on `harborrag-core` and
 `jsonschema`; providers, databases and Temporal are injected by the runtime.
 
-To use HarborRAG as a library, import the `harborrag` facade instead. Import
-`harborrag_engine` directly when you build your own composition on HarborRAG's engine
-policies.
+To use HarborRAG as a library, install the [`harborrag`](https://pypi.org/project/harborrag/)
+facade instead. Install this package directly when you build your own composition on
+HarborRAG's engine policies.
 
 ## Install
 
-This layer ships inside the [`harborrag`](https://pypi.org/project/harborrag/) package and is
-not published on its own. Installing `harborrag` makes `harborrag_engine` importable:
-
 ```bash
-pip install harborrag
+pip install harborrag-engine
 ```
 
 ## What it provides

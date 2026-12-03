@@ -102,8 +102,8 @@ app = new_typer(
 def _print_version(requested: bool) -> None:
     """Print ``harborrag VERSION`` and exit 0 when ``--version`` was given.
 
-    The version is that of the ``harborrag`` distribution, which owns the console script;
-    ``harborrag_app.__version__`` reads the same distribution and stands in if the lookup fails.
+    The version is that of the ``harborrag`` distribution, else of ``harborrag-app``, which
+    owns the console script.
     """
     if not requested:
         return

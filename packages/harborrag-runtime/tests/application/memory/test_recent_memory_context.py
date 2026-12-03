@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 
 from harborrag_core.domain.identity import MemoryIdentity
-from harborrag_memory.messages import answer_message, question_message
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.application.memory.context import recent_memory_context
+from harborrag_runtime.memory.messages import answer_message, question_message
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = pytest.mark.unit
 

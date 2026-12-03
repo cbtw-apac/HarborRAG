@@ -16,14 +16,14 @@ from harborrag_engine.control_plane.connection_views import IngestionLinks
 from harborrag_engine.ingestion.failure_inbox import FailureInboxService
 from harborrag_engine.ingestion.operations import IngestionOperations
 from harborrag_engine.ingestion.presenters import STATUS_NAMES, TERMINAL_STATES
-from harborrag_memory.administration import MemoryAdministrationService
-from harborrag_memory.directory import ConversationDirectoryService
-from harborrag_memory.locks import SessionLocks
-from harborrag_memory.projects import project_lookup
 from harborrag_runtime.composition import CompositionRoot, ControlPlaneRepositories
 from harborrag_runtime.config.connectors.importing import import_connectors_once
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config_store.defaults import registry_for
+from harborrag_runtime.memory.administration import MemoryAdministrationService
+from harborrag_runtime.memory.directory import ConversationDirectoryService
+from harborrag_runtime.memory.locks import SessionLocks
+from harborrag_runtime.memory.projects import project_lookup
 
 from ..chat import ChatApplicationService, ChatClientMixin
 from ..control_plane.connections import ConnectionService

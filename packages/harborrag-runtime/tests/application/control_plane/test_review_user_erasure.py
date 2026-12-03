@@ -13,8 +13,8 @@ from harborrag_core.ports.conversation import (
 )
 from harborrag_core.ports.memory import MemoryOwner, MemoryScope
 from harborrag_core.testing.control_plane_fakes import FakePendingEffectRepository
-from harborrag_memory.administration import MemoryAdministrationService
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
+from harborrag_runtime.memory.administration import MemoryAdministrationService
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.memory_fakes import FakeMemoryIndex, FakeMemoryStore, memory
 
 pytestmark = pytest.mark.unit

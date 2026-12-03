@@ -16,39 +16,44 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY pyproject.toml uv.lock LICENSE ./
-# The root pyproject.toml builds harborrag, the one distribution that carries every
-# product layer; harborrag-mcp-server is the other uv workspace member, and uv reads
-# its pyproject.toml even where it is not installed. Installing from these files
-# alone keeps the dependency layer cached until pyproject.toml or uv.lock changes.
-COPY packages/harborrag/README.md ./packages/harborrag/
-COPY packages/harborrag-mcp-server/pyproject.toml packages/harborrag-mcp-server/README.md ./packages/harborrag-mcp-server/
-COPY packages/harborrag/src/harborrag/__init__.py ./packages/harborrag/src/harborrag/
+COPY pyproject.toml uv.lock README.md ./
+COPY packages/harborrag-core/pyproject.toml packages/harborrag-core/README.md ./packages/harborrag-core/
 COPY packages/harborrag-core/src/harborrag_core/__init__.py ./packages/harborrag-core/src/harborrag_core/
+COPY packages/harborrag-adapters/pyproject.toml packages/harborrag-adapters/README.md ./packages/harborrag-adapters/
 COPY packages/harborrag-adapters/src/harborrag_adapters/__init__.py ./packages/harborrag-adapters/src/harborrag_adapters/
+COPY packages/harborrag-engine/pyproject.toml packages/harborrag-engine/README.md ./packages/harborrag-engine/
 COPY packages/harborrag-engine/src/harborrag_engine/__init__.py ./packages/harborrag-engine/src/harborrag_engine/
-COPY packages/harborrag-memory/src/harborrag_memory/__init__.py ./packages/harborrag-memory/src/harborrag_memory/
+COPY packages/harborrag-runtime/pyproject.toml packages/harborrag-runtime/README.md ./packages/harborrag-runtime/
 COPY packages/harborrag-runtime/src/harborrag_runtime/__init__.py ./packages/harborrag-runtime/src/harborrag_runtime/
+COPY packages/harborrag-app/pyproject.toml packages/harborrag-app/README.md ./packages/harborrag-app/
 COPY packages/harborrag-app/src/harborrag_app/__init__.py ./packages/harborrag-app/src/harborrag_app/
 
-RUN uv export --quiet --frozen --package harborrag \
-        --extra api --extra chunking-code --extra control-plane --extra falkordb --extra llm --extra postgres --extra qdrant --extra s3 --extra temporal \
-        --no-default-groups --no-dev --no-hashes --no-emit-workspace \
+RUN uv export --quiet --frozen --package harborrag-app \
+        --extra api --extra production \
+        --no-dev --no-hashes --no-emit-workspace \
         --output-file /tmp/harborrag-lock.txt \
+    && uv export --quiet --frozen --package harborrag-adapters \
+        --extra control-plane --extra falkordb --extra llm \
+        --extra postgres --extra qdrant --extra s3 \
+        --no-dev --no-hashes --no-emit-workspace \
+        --output-file /tmp/harborrag-retrieval-lock.txt \
     && uv pip install --system \
         --constraint /tmp/harborrag-lock.txt \
-        -e '.[api,chunking-code,control-plane,falkordb,llm,postgres,qdrant,s3,temporal]' \
-    && rm -f /tmp/harborrag-lock.txt \
+        --constraint /tmp/harborrag-retrieval-lock.txt \
+        -e packages/harborrag-core \
+        -e 'packages/harborrag-adapters[control-plane,falkordb,llm,postgres,qdrant,s3]' \
+        -e packages/harborrag-engine \
+        -e 'packages/harborrag-runtime[temporal]' \
+        -e 'packages/harborrag-app[api,production]' \
+    && rm -f /tmp/harborrag-lock.txt /tmp/harborrag-retrieval-lock.txt \
     && groupadd --gid 10001 harborrag \
     && useradd --uid 10001 --gid harborrag --no-log-init \
         --home-dir /var/lib/harborrag --create-home \
         --shell /usr/sbin/nologin harborrag
 
-COPY packages/harborrag ./packages/harborrag
 COPY packages/harborrag-core ./packages/harborrag-core
 COPY packages/harborrag-adapters ./packages/harborrag-adapters
 COPY packages/harborrag-engine ./packages/harborrag-engine
-COPY packages/harborrag-memory ./packages/harborrag-memory
 COPY packages/harborrag-runtime ./packages/harborrag-runtime
 COPY packages/harborrag-app ./packages/harborrag-app
 COPY config ./config

@@ -207,7 +207,7 @@ For paid, credentialed checks, use the model smoke scripts in
 
 ## Load a family from Python
 
-Install `harborrag[llm]` outside the repository's environment. Embedding and
+Install `harborrag-adapters[llm]` outside the repository's environment. Embedding and
 reranking use `HarborEmbedClientConfig`/`HarborEmbedClient` and
 `HarborRerankClientConfig`/`HarborRerankingClient`. `from_dict(...)` takes a mapping,
 a `SecretResolver` can supply secrets, and `from_file`/`from_dict` take `overrides`

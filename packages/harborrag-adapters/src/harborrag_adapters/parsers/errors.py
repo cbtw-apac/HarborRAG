@@ -46,7 +46,9 @@ class ParserDependencyError(ParseError):
     """Raised when an optional provider dependency is unavailable."""
 
     def __init__(self, *, engine: str, extra: str) -> None:
-        super().__init__(f"Parser engine {engine!r} is unavailable; install `harborrag[{extra}]`.")
+        super().__init__(
+            f"Parser engine {engine!r} is unavailable; install `harborrag-adapters[{extra}]`."
+        )
         self.engine = engine
         self.extra = extra
 

@@ -32,7 +32,6 @@ from harborrag_core.testing.fakes import FakeSecrets
 from harborrag_engine.control_plane.connection_views import IngestionLinks
 from harborrag_engine.ingestion.models import IngestionCreateCommand
 from harborrag_engine.ingestion.operations import IngestionOperations
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.application.control_plane.connection_models import (
     ConnectionKey,
     ConnectionWrite,
@@ -40,6 +39,7 @@ from harborrag_runtime.application.control_plane.connection_models import (
 from harborrag_runtime.application.control_plane.connections import ConnectionService
 from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 CONNECTION_KEY = ConnectionKey(tenant_id="acme", project_id="demo", connection_id="demo-tickets")
 JIRA_WRITE = ConnectionWrite(

@@ -18,7 +18,7 @@ from harborrag_core.ports.conversation import (
     ConversationTurn,
     encode_conversation_cursor,
 )
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = pytest.mark.unit
 

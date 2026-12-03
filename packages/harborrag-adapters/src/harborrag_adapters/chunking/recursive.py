@@ -110,7 +110,7 @@ class RecursiveTextRefiner:
             from langchain_text_splitters import RecursiveCharacterTextSplitter
         except ImportError as exc:
             raise ImportError(
-                "Recursive text refinement requires the harborrag[chunking] extra"
+                "Recursive text refinement requires the harborrag-adapters[chunking] extra"
             ) from exc
         return cast(Callable[..., Any], RecursiveCharacterTextSplitter)
 
