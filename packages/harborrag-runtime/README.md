@@ -5,11 +5,11 @@ repositories, model clients and engine policies from settings, and runs ingestio
 inline or durably on Temporal. It also hosts the SDK facade, retrieval, chat and memory
 composition, schedules, topology enrichment and the application services that the
 `harborrag-app` HTTP API and CLI call. Domain types and ports live in `harborrag-core`;
-the retrieval, ingestion and topology use cases live in `harborrag-engine`; the memory use
-cases live in `harborrag-memory`; adapters and the engine stay unaware of Temporal.
+the retrieval, ingestion and topology use cases live in `harborrag-engine`; adapters and
+the engine stay unaware of Temporal.
 
-To use HarborRAG as a library, import the `harborrag` facade instead, which re-exports this
-layer's SDK.
+To use HarborRAG as a library, install the [`harborrag`](https://pypi.org/project/harborrag/)
+facade instead, which re-exports this package's SDK.
 
 | I want to… | Start here |
 | --- | --- |
@@ -19,17 +19,14 @@ layer's SDK.
 
 ## Install
 
-This layer ships inside the [`harborrag`](https://pypi.org/project/harborrag/) package and is
-not published on its own. Installing `harborrag` brings it with the core, engine, adapters and
-memory layers:
-
 ```bash
-pip install "harborrag[temporal]"
+pip install "harborrag-runtime[temporal]"
 ```
 
-The `temporal` extra adds the Temporal client that durable ingestion needs. `reader` adds
-the clients retrieval needs, `production` the clients the ingestion worker needs and `chat`
-the model client.
+The install brings `harborrag-core`, `harborrag-engine` and `harborrag-adapters`. The
+`temporal` extra adds the Temporal client that durable ingestion
+needs. `reader` adds the clients retrieval needs, `production` the clients the ingestion
+worker needs and `chat` the model client.
 
 ## Use the SDK from Python
 
@@ -165,7 +162,8 @@ src/harborrag_runtime/
   retrieval/                # composition of the retrieval service from settings, and service facades
   chat/                     # chat service, model-client composition and per-tenant chat clients
   application/              # application services that harborrag-app calls: chat, memory, ingestion, control plane, retrieval access, scheduling
-  memory/                   # database-backed conversation memory and its composition
+  memory/                   # chat conversation history: messages, titles, turn locks, usage records,
+                            # the conversation directory, administration and erasure; imports only core
   scheduling/               # schedule management on top of the execution engine
   topology/                 # opt-in durable topology enrichment, independent of publication
   composition/              # control-plane repositories, MCP reader composition, storage factories

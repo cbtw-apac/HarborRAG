@@ -10,7 +10,8 @@ starts no Temporal, opens no database and writes no artifacts.
 From the repository root:
 
 ```bash
-uv run python packages/harborrag-engine/tests/ingestion/smoke/run.py
+uv run --package harborrag-engine python \
+  packages/harborrag-engine/tests/ingestion/smoke/run.py
 ```
 
 It prints a one-line JSON summary:

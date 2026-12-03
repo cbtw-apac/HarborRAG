@@ -148,7 +148,8 @@ class OcrImageEngine(HarborImageEngine):
                 ),
             )
             raise ParseError(
-                "Image OCR requires `Pillow`; install `harborrag[image]` or `pip install Pillow`."
+                "Image OCR requires `Pillow`; install "
+                "`harborrag-adapters[image]` or `pip install Pillow`."
             ) from exc
 
         try:
@@ -327,7 +328,7 @@ class OcrImageEngine(HarborImageEngine):
         except ImportError as exc:
             raise ParseError(
                 "Image OCR with pytesseract requires `pytesseract`; install "
-                "`harborrag[image-tesseract]` or `pip install pytesseract`."
+                "`harborrag-adapters[image-tesseract]` or `pip install pytesseract`."
             ) from exc
 
         try:
@@ -363,7 +364,7 @@ class OcrImageEngine(HarborImageEngine):
             except ImportError as exc:
                 raise ParseError(
                     "Image OCR with LiteParse requires the `liteparse` package; "
-                    "install `harborrag[pdf-liteparse]`."
+                    "install `harborrag-adapters[pdf-liteparse]`."
                 ) from exc
             options: dict[str, Any] = {"ocr_enabled": True, "quiet": True}
             if self.lang:
@@ -385,7 +386,7 @@ class OcrImageEngine(HarborImageEngine):
             except ImportError as exc:
                 raise ParseError(
                     "Image OCR with RapidOCR requires `rapidocr` and an inference "
-                    "runtime; install `harborrag[image-rapidocr]`."
+                    "runtime; install `harborrag-adapters[image-rapidocr]`."
                 ) from exc
             self._rapidocr_engine = RapidOCR()
 

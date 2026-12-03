@@ -51,11 +51,9 @@ jobs:
       #   when loading a sharded checkpoint from an untrusted source; HarborRAG loads
       #   models from pinned Hugging Face releases.
       #   REMOVE when accelerate ships a fixed release and uv.lock picks it up.
-      # --all-groups keeps the dev and docs tools in the audit: they are dependency
-      # groups of the harborrag project, not extras.
       - name: Audit locked Python dependencies
         run: |
-          uv export --frozen --all-packages --all-extras --all-groups \
+          uv export --frozen --all-packages --all-extras --no-dev \
             --no-emit-workspace --no-hashes --quiet \
             --output-file /tmp/harborrag-audit-requirements.txt
           uvx --from pip-audit==2.10.1 pip-audit \

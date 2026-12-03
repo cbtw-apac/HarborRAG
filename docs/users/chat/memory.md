@@ -120,7 +120,7 @@ endpoints.
 ## Erase a user's history
 
 2.0.0 has no HTTP route or CLI command that erases history. From Python,
-`MemoryAdministrationService.erase_user` in `harborrag_memory.administration`
+`MemoryAdministrationService.erase_user` in `harborrag_runtime.memory.administration`
 erases everything kept for one signed user in one tenant:
 
 - every chat session of the user, with its messages, title and session memories,

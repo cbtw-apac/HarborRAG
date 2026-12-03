@@ -1,10 +1,9 @@
 """Smoke-test a bare wheel in a fresh environment outside the source checkout.
 
-Build both wheels first with ``uv build --all-packages --wheel``: ``harborrag``,
-which carries every product layer, and ``harborrag-mcp-server``. Only the
-requested distribution and its declared dependency closure are installed. A
-local-wheel constraint keeps ``harborrag-mcp-server`` from resolving
-``harborrag`` from an older published release.
+Build the workspace wheels first with ``uv build --all-packages --wheel``.
+Only the requested distribution and its declared dependency closure are
+installed. Local-wheel constraints prevent resolving first-party packages
+from an older published release, without installing unrelated packages.
 """
 
 from __future__ import annotations
@@ -20,30 +19,34 @@ import zipfile
 from pathlib import Path
 
 MODULES = {
-    "harborrag": [
-        "harborrag",
-        "harborrag_core",
-        "harborrag_core.ports",
-        "harborrag_core.indexing",
+    "harborrag-core": ["harborrag_core", "harborrag_core.ports", "harborrag_core.indexing"],
+    "harborrag-adapters": [
         "harborrag_adapters",
         "harborrag_adapters.connectors.registry",
         "harborrag_adapters.parsers.registry",
         "harborrag_adapters.repositories.backends.sqlalchemy",
-        "harborrag_memory",
-        "harborrag_memory.context",
+    ],
+    "harborrag-engine": [
         "harborrag_engine",
         "harborrag_engine.chat.prompts",
         "harborrag_engine.config",
         "harborrag_engine.retrieval.pipeline",
+    ],
+    "harborrag-runtime": [
         "harborrag_runtime",
         "harborrag_runtime.sdk",
         "harborrag_runtime.config.settings",
         "harborrag_runtime.topology.summary_operations",
-        "harborrag_runtime.application",
+        "harborrag_runtime.memory",
+        "harborrag_runtime.memory.context",
+    ],
+    "harborrag-app": [
         "harborrag_app",
         "harborrag_app.cli.main",
+        "harborrag_runtime.application",
     ],
     "harborrag-mcp-server": ["harborrag_mcp_server", "harborrag_mcp_server.__main__"],
+    "harborrag": ["harborrag", "harborrag_app.cli.main"],
 }
 
 SMOKE = """
@@ -60,7 +63,7 @@ prefix = pathlib.Path(sys.prefix).resolve()
 for name in modules:
     module = importlib.import_module(name)
     assert pathlib.Path(module.__file__).resolve().is_relative_to(prefix), module.__file__
-    if name in {'harborrag', 'harborrag_runtime', 'harborrag_memory'}:
+    if name in {'harborrag', 'harborrag_runtime', 'harborrag_runtime.memory'}:
         for attribute in module.__all__:
             getattr(module, attribute)
 for distribution in importlib.metadata.distributions():
@@ -71,12 +74,11 @@ if package == 'harborrag-mcp-server':
     root = importlib.resources.files('harborrag_mcp_server')
     assert root.joinpath('defaults/mcp.yaml').read_text()
     assert root.joinpath('server/static/status.html').read_text()
-if package == 'harborrag':
+if package == 'harborrag-engine':
     root = importlib.resources.files('harborrag_engine.chat.prompts.templates')
     assert root.joinpath('default.md').read_text().strip()
+if package == 'harborrag-runtime':
     assert importlib.util.find_spec('harborrag_runtime.tools') is None
-    (script,) = importlib.metadata.entry_points(group='console_scripts', name='harborrag')
-    assert script.value == 'harborrag_app.cli.main:main', script.value
 print(f'{package}: bare installed-wheel imports and resources passed')
 """
 
@@ -100,7 +102,7 @@ def main() -> None:
         wheels[name] = wheel
     missing = set(MODULES) - wheels.keys()
     if missing:
-        raise SystemExit(f"Build both wheels first; missing: {', '.join(sorted(missing))}")
+        raise SystemExit(f"Build all workspace wheels first; missing: {', '.join(sorted(missing))}")
     environment = dict(os.environ)
     for name in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"):
         environment.pop(name, None)

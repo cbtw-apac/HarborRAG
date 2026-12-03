@@ -18,7 +18,7 @@ at a service that is not on your machine.
   prints the install command; to add both at once:
 
   ```bash
-  uv pip install -e ".[qdrant,falkordb]"
+  uv pip install -e "packages/harborrag-adapters[qdrant,falkordb]"
   ```
 
 - Start the local data services. `dev.sh bootstrap` creates `env/.env.database` from its template

@@ -1,6 +1,6 @@
 """Scope-isolation tests for the memory port's ``visible_to`` predicate.
 
-These are the security-relevant contract for ``harborrag-memory``: every
+These are the security-relevant contract for ``harborrag_runtime.memory``: every
 adapter's ``search`` must agree with this pure function, so it is exercised
 directly, independent of any storage backend.
 """

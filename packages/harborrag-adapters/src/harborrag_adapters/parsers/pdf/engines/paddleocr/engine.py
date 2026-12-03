@@ -60,7 +60,7 @@ class PaddleOCRPDFEngine(HarborPDFEngine):
         except ImportError as exc:
             raise ImportError(
                 "PDF parsing with PaddleOCR requires `paddleocr`; install "
-                "`harborrag[pdf-ocr]` or `pip install paddleocr`."
+                "`harborrag-adapters[pdf-ocr]` or `pip install paddleocr`."
             ) from exc
 
         with materialized_pdf_path(input) as path:

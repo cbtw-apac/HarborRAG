@@ -43,9 +43,9 @@ git rev-parse --short HEAD
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| `ModuleNotFoundError: harborrag_*` | The command ran outside the clone's environment, or the environment is out of date | Run `uv sync --all-packages --extra production` in the clone, then run commands through `uv run` or activate `.venv` |
+| `ModuleNotFoundError: harborrag_*` | The command ran outside the clone's environment, or the environment is out of date | Run `uv sync --all-packages --extra dev` in the clone, then run commands through `uv run` or activate `.venv` |
 | `uv` cannot create a cache or lock file | The global uv cache is not writable | Point `UV_CACHE_DIR` at a writable directory; see the [uv cache documentation](https://docs.astral.sh/uv/concepts/cache/) |
-| An optional parser or provider import fails | The package extra or the native runtime that backend needs is missing | Install the matching `harborrag[...]` extra and the backend's prerequisites; see [Installation](../../getting-started/installation.md#add-parser-and-pdf-extras) |
+| An optional parser or provider import fails | The package extra or the native runtime that backend needs is missing | Install the matching `harborrag-adapters[...]` extra and the backend's prerequisites; see [Installation](../../getting-started/installation.md#add-parser-and-pdf-extras) |
 | PDF parsing downloads models or runs slowly | A heavier PDF profile is enabled | Keep the shipped `pdf-liteparse` definition or the commented `pdf-fast` profile in `config/ingestion/parsers.yaml`, and pre-download assets only for the backend you choose; see [Parser configuration](../configuration/parser-config.md) |
 
 ## Configuration

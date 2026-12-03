@@ -7,12 +7,12 @@ import asyncio
 import pytest
 
 from harborrag_core.ports.conversation import ConversationIdentity
-from harborrag_memory.locks import (
+from harborrag_runtime.memory.locks import (
     ConversationTurnBusyError,
     ConversationTurnLeaseLostError,
     SessionLocks,
 )
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
 

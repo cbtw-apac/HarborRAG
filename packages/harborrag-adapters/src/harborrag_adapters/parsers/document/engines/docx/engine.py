@@ -219,7 +219,7 @@ def _xml_parser() -> tuple[XmlParser, type[Exception]]:
             extra=parser_log_extra(parser_name="docx"),
         )
         raise ParseError(
-            "DOCX parsing requires `defusedxml`; install `harborrag[parsers]` "
+            "DOCX parsing requires `defusedxml`; install `harborrag-adapters[parsers]` "
             "or `pip install defusedxml`."
         ) from exc
     return fromstring, XmlParseError

@@ -13,21 +13,50 @@ class PackageConfig(TypedDict):
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE_PACKAGE = "harborrag-workspace"
 PRIMARY_PACKAGE = "harborrag"
 
-# The two published distributions, in publish order: the MCP server pins the
-# product wheel exactly, so ``harborrag`` must reach the index first.
-# get_packages_for_release() still creates the ``harborrag`` GitHub release last,
-# so it is the latest release displayed on GitHub and the one publish.yml runs on.
+# Keep dependency order here. The public facade is moved to the end again by
+# get_packages_for_release() so it is the latest release displayed on GitHub.
 PACKAGES: dict[str, PackageConfig] = {
-    PRIMARY_PACKAGE: {
+    WORKSPACE_PACKAGE: {
         "path": ".",
         "pyproject": "pyproject.toml",
+        "create_release": False,
+    },
+    "harborrag-core": {
+        "path": "packages/harborrag-core",
+        "pyproject": "packages/harborrag-core/pyproject.toml",
+        "create_release": True,
+    },
+    "harborrag-adapters": {
+        "path": "packages/harborrag-adapters",
+        "pyproject": "packages/harborrag-adapters/pyproject.toml",
+        "create_release": True,
+    },
+    "harborrag-engine": {
+        "path": "packages/harborrag-engine",
+        "pyproject": "packages/harborrag-engine/pyproject.toml",
+        "create_release": True,
+    },
+    "harborrag-runtime": {
+        "path": "packages/harborrag-runtime",
+        "pyproject": "packages/harborrag-runtime/pyproject.toml",
+        "create_release": True,
+    },
+    "harborrag-app": {
+        "path": "packages/harborrag-app",
+        "pyproject": "packages/harborrag-app/pyproject.toml",
         "create_release": True,
     },
     "harborrag-mcp-server": {
         "path": "packages/harborrag-mcp-server",
         "pyproject": "packages/harborrag-mcp-server/pyproject.toml",
+        "create_release": True,
+    },
+    PRIMARY_PACKAGE: {
+        "path": "packages/harborrag",
+        "pyproject": "packages/harborrag/pyproject.toml",
         "create_release": True,
     },
 }

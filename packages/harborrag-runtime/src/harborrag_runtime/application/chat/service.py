@@ -28,15 +28,15 @@ from harborrag_core.ports.conversation import (
 )
 from harborrag_core.ports.usage import ModelUsageRepository
 from harborrag_engine.chat.scope import ConnectionCatalog, RetrievalScope, resolve_scope
-from harborrag_memory.access import MemoryAccess
-from harborrag_memory.locks import SessionLocks
-from harborrag_memory.messages import ExchangeRecord, record_exchange
-from harborrag_memory.projects import require_project
-from harborrag_memory.titles import conversation_title
-from harborrag_memory.usage import ModelCall, record_model_usage
 from harborrag_runtime.application.errors import failure_response
 from harborrag_runtime.application.schemas import AppResponse
 from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.memory.access import MemoryAccess
+from harborrag_runtime.memory.locks import SessionLocks
+from harborrag_runtime.memory.messages import ExchangeRecord, record_exchange
+from harborrag_runtime.memory.projects import require_project
+from harborrag_runtime.memory.titles import conversation_title
+from harborrag_runtime.memory.usage import ModelCall, record_model_usage
 
 from .citations import CitationNumbering
 from .completion import (

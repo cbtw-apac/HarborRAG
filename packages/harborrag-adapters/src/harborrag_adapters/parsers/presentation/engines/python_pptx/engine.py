@@ -92,7 +92,7 @@ class PythonPptxPresentationEngine(HarborPresentationEngine):
             )
             raise ParseError(
                 "PPTX parsing requires `python-pptx`; install "
-                "`harborrag[parsers]` or `pip install python-pptx`."
+                "`harborrag-adapters[parsers]` or `pip install python-pptx`."
             ) from exc
 
         source_bytes = guard_input_size(read_parse_input_bytes(parse_input))

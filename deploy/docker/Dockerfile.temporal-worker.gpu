@@ -21,24 +21,31 @@ RUN apt-get update \
         libxcb1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml uv.lock LICENSE ./
-# The root pyproject.toml builds harborrag, the one distribution that carries every
-# product layer; harborrag-mcp-server is the other uv workspace member, and uv reads
-# its pyproject.toml even where it is not installed. Installing from these files
-# alone keeps the dependency layer cached until pyproject.toml or uv.lock changes.
-COPY packages/harborrag/README.md ./packages/harborrag/
-COPY packages/harborrag-mcp-server/pyproject.toml packages/harborrag-mcp-server/README.md ./packages/harborrag-mcp-server/
-COPY packages/harborrag/src/harborrag/__init__.py ./packages/harborrag/src/harborrag/
+COPY pyproject.toml uv.lock ./
+COPY packages/harborrag-core/pyproject.toml packages/harborrag-core/README.md ./packages/harborrag-core/
 COPY packages/harborrag-core/src/harborrag_core/__init__.py ./packages/harborrag-core/src/harborrag_core/
+COPY packages/harborrag-adapters/pyproject.toml packages/harborrag-adapters/README.md ./packages/harborrag-adapters/
 COPY packages/harborrag-adapters/src/harborrag_adapters/__init__.py ./packages/harborrag-adapters/src/harborrag_adapters/
+COPY packages/harborrag-engine/pyproject.toml packages/harborrag-engine/README.md ./packages/harborrag-engine/
 COPY packages/harborrag-engine/src/harborrag_engine/__init__.py ./packages/harborrag-engine/src/harborrag_engine/
-COPY packages/harborrag-memory/src/harborrag_memory/__init__.py ./packages/harborrag-memory/src/harborrag_memory/
+COPY packages/harborrag-runtime/pyproject.toml packages/harborrag-runtime/README.md ./packages/harborrag-runtime/
 COPY packages/harborrag-runtime/src/harborrag_runtime/__init__.py ./packages/harborrag-runtime/src/harborrag_runtime/
+COPY packages/harborrag-app/pyproject.toml packages/harborrag-app/README.md ./packages/harborrag-app/
 COPY packages/harborrag-app/src/harborrag_app/__init__.py ./packages/harborrag-app/src/harborrag_app/
+COPY packages/harborrag-mcp-server/pyproject.toml packages/harborrag-mcp-server/README.md ./packages/harborrag-mcp-server/
+COPY packages/harborrag-mcp-server/src/harborrag_mcp_server/__init__.py ./packages/harborrag-mcp-server/src/harborrag_mcp_server/
+COPY packages/harborrag/pyproject.toml packages/harborrag/README.md ./packages/harborrag/
+COPY packages/harborrag/src/harborrag/__init__.py ./packages/harborrag/src/harborrag/
 
-RUN uv export --quiet --frozen --package harborrag \
-        --extra production \
-        --no-default-groups --no-dev --no-hashes --no-emit-workspace \
+# CUDA wheels declare their own nvidia-*-cu12 runtime dependencies, hosted on
+# PyPI rather than the PyTorch index, so --no-deps cannot be used here. torch
+# also delivers the nvidia-*-cu12 CUDA runtime libraries that LD_LIBRARY_PATH
+# below points at, which is why it stays here after the CPU image dropped it.
+# The onnxruntime swap is now a no-op guard: no adapter extra installs
+# onnxruntime any more, so it only matters if one is reintroduced.
+RUN uv export --quiet --frozen --package harborrag-runtime \
+        --extra production --extra temporal \
+        --no-dev --no-hashes --no-emit-workspace \
         --output-file /tmp/harborrag-lock.txt \
     && uv pip install --system \
         --index-url https://download.pytorch.org/whl/cu126 \
@@ -46,7 +53,10 @@ RUN uv export --quiet --frozen --package harborrag \
         --constraint /tmp/harborrag-lock.txt \
         'torch==2.13.0' 'torchvision==0.28.0' \
     && uv pip install --system --constraint /tmp/harborrag-lock.txt \
-        -e '.[production]' \
+        -e packages/harborrag-core \
+        -e 'packages/harborrag-adapters[chunking,chunking-code,control-plane,falkordb,langfuse,llm,opentelemetry,parsers,pdf-liteparse,postgres,qdrant,redis,s3,tables]' \
+        -e packages/harborrag-engine \
+        -e 'packages/harborrag-runtime[temporal]' \
     && uv pip uninstall --system onnxruntime \
     && uv pip install --system 'onnxruntime-gpu>=1.20,<2' \
     && rm -f /tmp/harborrag-lock.txt \
@@ -60,13 +70,10 @@ RUN uv export --quiet --frozen --package harborrag \
         /var/lib/harborrag/.harborrag/sharepoint \
     && chown -R harborrag:harborrag /var/lib/harborrag
 
-COPY packages/harborrag ./packages/harborrag
 COPY packages/harborrag-core ./packages/harborrag-core
 COPY packages/harborrag-adapters ./packages/harborrag-adapters
 COPY packages/harborrag-engine ./packages/harborrag-engine
-COPY packages/harborrag-memory ./packages/harborrag-memory
 COPY packages/harborrag-runtime ./packages/harborrag-runtime
-COPY packages/harborrag-app ./packages/harborrag-app
 COPY config ./config
 
 # The container runs from the writable data directory, not from /app, so the

@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.memory import (
     ConversationHistoryRepository,
     ConversationIdentity,
@@ -14,6 +13,7 @@ from harborrag_runtime.memory import (
     ConversationRole,
     ConversationTurn,
 )
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 
 @pytest.mark.asyncio

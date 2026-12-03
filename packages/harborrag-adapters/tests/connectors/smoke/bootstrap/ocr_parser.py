@@ -155,7 +155,7 @@ def _rapidocr_engine():
             from rapidocr import RapidOCR
         except ImportError as exc:
             raise RuntimeError(
-                "RapidOCR image parsing requires `harborrag[pdf]`, "
+                "RapidOCR image parsing requires `harborrag-adapters[pdf]`, "
                 "which installs both `rapidocr` and `onnxruntime`"
             ) from exc
         _RAPID_OCR_ENGINE = RapidOCR()

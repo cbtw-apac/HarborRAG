@@ -37,7 +37,11 @@ jobs:
       - name: Install packages
         run: |
           uv venv --clear
-          uv pip install -e ".[api,control-plane]"
+          uv pip install -e packages/harborrag-core \
+            -e "packages/harborrag-adapters[control-plane]" \
+            -e packages/harborrag-engine \
+            -e packages/harborrag-runtime \
+            -e "packages/harborrag-app[api]"
 
       - name: Export OpenAPI (head)
         run: uv run make openapi
@@ -55,15 +59,20 @@ jobs:
           if [ -f /tmp/base/packages/harborrag-app/src/harborrag_app/api/export_openapi.py ]; then
             uv venv /tmp/base-venv
             if [ -f /tmp/base/packages/harborrag-core/pyproject.toml ]; then
-              # A base branch from before the layers merged into one distribution.
+              base_memory=()
+              if [ -f /tmp/base/packages/harborrag-memory/pyproject.toml ]; then
+                # A base branch from before harborrag-memory moved into harborrag-runtime.
+                base_memory=(-e /tmp/base/packages/harborrag-memory)
+              fi
               VIRTUAL_ENV=/tmp/base-venv uv pip install \
                 -e /tmp/base/packages/harborrag-core \
                 -e "/tmp/base/packages/harborrag-adapters[control-plane]" \
-                -e /tmp/base/packages/harborrag-memory \
+                "${base_memory[@]}" \
                 -e /tmp/base/packages/harborrag-engine \
                 -e /tmp/base/packages/harborrag-runtime \
                 -e "/tmp/base/packages/harborrag-app[api]"
             else
+              # A base branch that publishes the layers as one harborrag distribution.
               VIRTUAL_ENV=/tmp/base-venv uv pip install -e "/tmp/base[api,control-plane]"
             fi
             /tmp/base-venv/bin/python -m harborrag_app.api.export_openapi > /tmp/openapi-base.json

@@ -6,12 +6,12 @@ from datetime import UTC, datetime
 
 import pytest
 
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.memory import (
     ConversationHistoryRepository,
     ConversationIdentity,
     ConversationMessage,
 )
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = pytest.mark.unit
 
