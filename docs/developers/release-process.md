@@ -76,9 +76,9 @@ which notifies the separate documentation-site repository; the site is built and
 
 Before the first PyPI publication of a package name, register a pending
 [Trusted Publisher](https://docs.pypi.org/trusted-publishers/) for it on PyPI. HarborRAG
-needs one per public package: `harborrag-core`, `harborrag-adapters`, `harborrag-memory`,
-`harborrag-engine`, `harborrag-runtime`, `harborrag-app`, `harborrag-mcp-server` and
-`harborrag`, each with these claims:
+needs one per public package: `harborrag-core`, `harborrag-adapters`, `harborrag-engine`,
+`harborrag-runtime`, `harborrag-app`, `harborrag-mcp-server` and `harborrag`, each with
+these claims:
 
 | Claim | Value |
 | --- | --- |

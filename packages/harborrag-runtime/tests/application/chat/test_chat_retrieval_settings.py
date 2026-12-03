@@ -6,11 +6,11 @@ import pytest
 
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.domain.project import Project
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.application.chat import ChatApplicationService, ChatExecutionOptions
 from harborrag_runtime.application.schemas import AppResponse
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
     FakeChatFacade,
     FakeConfigProvider,

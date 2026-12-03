@@ -1,4 +1,10 @@
-"""Conversation-history contracts and the per-turn context chat replays."""
+"""Conversation history for HarborRAG chat.
+
+This package re-exports the conversation contracts from ``harborrag_core`` and
+``MemoryContext``, the per-turn replay window that chat sends to the model.
+Messages, titles, turn locks, usage records, the conversation directory, memory
+administration and erasure live in its submodules.
+"""
 
 from __future__ import annotations
 
@@ -38,7 +44,7 @@ from harborrag_core.ports.usage import (
     ModelUsageTotals,
     new_usage_id,
 )
-from harborrag_memory.context import MemoryContext
+from harborrag_runtime.memory.context import MemoryContext
 
 __all__ = [
     "MAX_CONVERSATION_PAGE_LIMIT",

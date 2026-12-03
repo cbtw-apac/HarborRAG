@@ -26,7 +26,6 @@ PUBLIC_PACKAGES = {
     "harborrag-core",
     "harborrag-engine",
     "harborrag-mcp-server",
-    "harborrag-memory",
     "harborrag-runtime",
 }
 
@@ -83,7 +82,7 @@ def test_release_entrypoint_loads_the_current_workspace() -> None:
     ordered = versions.get_packages_for_release()
     assert set(ordered) == PUBLIC_PACKAGES
     assert ordered[-1] == PRIMARY_PACKAGE
-    assert "harborrag-memory" in ordered
+    assert "harborrag-memory" not in ordered
     assert "harborrag-mcp-server" in ordered
 
 

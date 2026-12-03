@@ -14,7 +14,6 @@ tests/                                repository-wide and website tests
 packages/harborrag-core/tests/        core contracts and schemas
 packages/harborrag-adapters/tests/    connectors, parsers, models, repositories
 packages/harborrag-engine/tests/      engine policy, tools, utilities and retrieval
-packages/harborrag-memory/tests/      conversation memory
 packages/harborrag-runtime/tests/     config loaders and runtime boundaries
 packages/harborrag-app/tests/         CLI, HTTP and app boundaries
 packages/harborrag-mcp-server/tests/  MCP boundaries

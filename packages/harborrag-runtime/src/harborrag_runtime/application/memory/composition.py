@@ -8,8 +8,8 @@ from typing import Any
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.ports.memory import MemoryIndex, MemoryRepository
 from harborrag_core.ports.usage import ModelUsageRepository
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.memory import ConversationHistoryRepository
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 logger = logging.getLogger("harborrag.runtime.application.memory.composition")
 _IN_MEMORY_MODES = frozenset({"development", "test"})
