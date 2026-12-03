@@ -74,7 +74,7 @@ _EXTENSIONS = {
 }
 
 # language -> (grammar module, factory attribute). Grammars ship inside these
-# wheels (``harborrag-adapters[chunking-code]``), so loading never downloads.
+# wheels (``harborrag[chunking-code]``), so loading never downloads.
 GRAMMARS: dict[str, tuple[str, str]] = {
     "bash": ("tree_sitter_bash", "language"),
     "c": ("tree_sitter_c", "language"),

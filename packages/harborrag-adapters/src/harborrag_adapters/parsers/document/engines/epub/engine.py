@@ -49,7 +49,7 @@ def _ensure_defusedxml() -> tuple[Callable[[bytes], Any], type[BaseException]]:
         except ImportError as exc:
             raise ParseError(
                 "EPUB parsing requires `defusedxml`; install "
-                "`harborrag-adapters[parsers]` or `pip install defusedxml`."
+                "`harborrag[parsers]` or `pip install defusedxml`."
             ) from exc
         _xml_fromstring = xml_fromstring
         _XmlParseError = xml_parse_error

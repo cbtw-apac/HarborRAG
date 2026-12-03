@@ -34,8 +34,8 @@ The transports read the shared tool layer directly, and the app also reads the c
 package. ``harborrag_engine`` and ``harborrag_memory`` import only ``harborrag_core``, so this
 inverts nothing: they are siblings of adapters, not higher layers. ``.importlinter`` already permits
 engine for both transports -- neither forbidden list mentions it, and contract 13 enumerates MCP's
-forbidden runtime layers precisely, memory among them -- and ``harborrag-mcp-server`` declares the
-dependency in its metadata. Routing these through ``harborrag_runtime`` instead would push engine's
+forbidden runtime layers precisely, memory among them -- and the ``harborrag`` distribution that
+``harborrag-mcp-server`` depends on ships engine with every other layer. Routing these through ``harborrag_runtime`` instead would push engine's
 tool-budget constants through a package that has no other use for them.
 """
 

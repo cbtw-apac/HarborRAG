@@ -214,7 +214,7 @@ def invocation_path(
     subdirectory names that subdirectory's file, not one at the project root. The value is
     absolute, which is also what a command should report back. This is a callback rather
     than a ``click.Path`` subclass because Typer 0.26+ vendors Click and no longer installs
-    it, so ``harborrag-app`` must not import ``click`` itself.
+    it, so ``harborrag_app`` must not import ``click`` itself.
 
     Raises:
         typer.BadParameter: The value is ``-``, because no option using this callback

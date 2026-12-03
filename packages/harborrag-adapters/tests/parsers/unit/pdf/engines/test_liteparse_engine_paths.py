@@ -91,7 +91,7 @@ def test_missing_liteparse_package_explains_how_to_install(
 ) -> None:
     monkeypatch.setitem(sys.modules, "liteparse", None)
 
-    with pytest.raises(ImportError, match=r"harborrag-adapters\[pdf-liteparse\]"):
+    with pytest.raises(ImportError, match=r"harborrag\[pdf-liteparse\]"):
         LiteParsePDFEngine().parse_input(_PDF)
 
 

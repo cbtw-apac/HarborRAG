@@ -11,22 +11,13 @@ import release
 from click.testing import CliRunner
 from release_support import checks, cli, config, metadata, versions
 from release_support.cli import release as release_command
-from release_support.config import PRIMARY_PACKAGE, WORKSPACE_PACKAGE
+from release_support.config import PRIMARY_PACKAGE
 
 ROOT = Path(__file__).resolve().parents[1]
 CURRENT_VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
     "version"
 ]
-PUBLIC_PACKAGES = {
-    "harborrag",
-    "harborrag-adapters",
-    "harborrag-app",
-    "harborrag-core",
-    "harborrag-engine",
-    "harborrag-mcp-server",
-    "harborrag-memory",
-    "harborrag-runtime",
-}
+PUBLIC_PACKAGES = {"harborrag", "harborrag-mcp-server"}
 
 
 @pytest.fixture(autouse=True)
@@ -58,15 +49,41 @@ def test_release_script_exposes_the_click_command() -> None:
 
 
 def test_release_entrypoint_loads_the_current_workspace() -> None:
-    assert set(config.PACKAGES) == PUBLIC_PACKAGES | {WORKSPACE_PACKAGE}
+    assert list(config.PACKAGES) == ["harborrag", "harborrag-mcp-server"]
+    assert config.PACKAGES["harborrag"]["pyproject"] == "pyproject.toml"
     assert versions.get_current_version() == CURRENT_VERSION
     assert set(versions.get_all_package_versions().values()) == {CURRENT_VERSION}
 
     ordered = versions.get_packages_for_release()
     assert set(ordered) == PUBLIC_PACKAGES
     assert ordered[-1] == PRIMARY_PACKAGE
-    assert "harborrag-memory" in ordered
-    assert "harborrag-mcp-server" in ordered
+
+
+def test_release_rewrites_the_mcp_servers_product_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "packages" / "harborrag-mcp-server").mkdir(parents=True)
+    for relative in ("pyproject.toml", "packages/harborrag-mcp-server/pyproject.toml"):
+        (tmp_path / relative).write_text((ROOT / relative).read_text(encoding="utf-8"), "utf-8")
+    monkeypatch.setattr(config, "repository_path", lambda relative: tmp_path / relative)
+
+    versions.update_all_internal_dependencies_versions("9.9.9")
+
+    mcp = tomllib.loads(
+        (tmp_path / "packages/harborrag-mcp-server/pyproject.toml").read_text(encoding="utf-8")
+    )["project"]
+    assert "harborrag==9.9.9" in mcp["dependencies"]
+    assert mcp["optional-dependencies"]["reader"] == ["harborrag[reader]==9.9.9"]
+    assert (tmp_path / "pyproject.toml").read_text(encoding="utf-8") == (
+        ROOT / "pyproject.toml"
+    ).read_text(encoding="utf-8")
+
+
+def test_publish_workflow_uploads_the_product_wheel_before_the_mcp_server() -> None:
+    text = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    assert text.index("dist/harborrag-") < text.index("dist/harborrag_mcp_server-")
+    assert "workflow_dispatch" in text
+    assert text.count("skip-existing: true") == 2
 
 
 def test_release_cli_help_and_dry_sync_are_non_mutating() -> None:
@@ -365,16 +382,10 @@ def test_final_version_preserves_explicit_alpha_maturity(
         '  "Development Status :: 3 - Alpha",\n]\n'
     )
     (tmp_path / "sample.toml").write_text(project, encoding="utf-8")
-    (tmp_path / "workspace.toml").write_text(project, encoding="utf-8")
     monkeypatch.setitem(
         versions.PACKAGES,
         "sample",
         {"path": ".", "pyproject": "sample.toml", "create_release": True},
-    )
-    monkeypatch.setitem(
-        versions.PACKAGES,
-        WORKSPACE_PACKAGE,
-        {"path": ".", "pyproject": "workspace.toml", "create_release": False},
     )
     monkeypatch.setattr(config, "repository_path", lambda relative: tmp_path / relative)
 

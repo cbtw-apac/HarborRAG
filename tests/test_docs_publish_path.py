@@ -63,6 +63,13 @@ def test_a_readme_without_a_sibling_pyproject_is_not_published(package_root):
     assert classify("packages/not-a-distribution/README.md", package_root) == INTERNAL
 
 
+def test_a_layer_readme_beside_a_src_tree_is_published(package_root):
+    # The layers ship inside the harborrag distribution and have no pyproject of
+    # their own; their source tree marks them as packages the site documents.
+    (package_root / "packages" / "harborrag-engine" / "src").mkdir(parents=True)
+    assert classify("packages/harborrag-engine/README.md", package_root) == PUBLISHED
+
+
 def test_group_buckets_every_path(package_root):
     grouped = group(
         ["docs/TOC.md", "packages/harborrag-core/docs/a.md", "website/README.md"],

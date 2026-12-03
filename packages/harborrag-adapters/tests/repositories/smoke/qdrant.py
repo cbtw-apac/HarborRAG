@@ -88,7 +88,7 @@ def main() -> int:
     load_env()
     if not dependency_available(
         "qdrant_client",
-        'Install it with: uv pip install -e "packages/harborrag-adapters[qdrant]"',
+        'Install it with: uv pip install -e ".[qdrant]"',
     ):
         return 2
     try:

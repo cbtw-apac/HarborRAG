@@ -136,7 +136,7 @@ class PyMuPDFEngine(HarborPDFEngine):
             except ImportError as exc:
                 raise ImportError(
                     "PDF parsing with PyMuPDF requires `PyMuPDF`; install "
-                    "`harborrag-adapters[pdf-pymupdf]` or `pip install PyMuPDF`."
+                    "`harborrag[pdf-pymupdf]` or `pip install PyMuPDF`."
                 ) from exc
 
     @staticmethod

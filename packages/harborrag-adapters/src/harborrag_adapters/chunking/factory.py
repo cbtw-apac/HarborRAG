@@ -46,12 +46,12 @@ def build_text_refiner(
         if problems and require_grammars:
             raise GrammarSetMismatch(
                 "installed tree-sitter packages do not match the declared grammar set "
-                f"({'; '.join(problems)}); install harborrag-adapters[chunking-code] or pass "
+                f"({'; '.join(problems)}); install harborrag[chunking-code] or pass "
                 "require_grammars=False to split code at separators"
             )
         if problems:
             logger.warning(
-                "code chunks may split at separators (%s); install harborrag-adapters[chunking-code] "
+                "code chunks may split at separators (%s); install harborrag[chunking-code] "
                 "for syntax-aware splitting",
                 "; ".join(problems),
             )

@@ -101,18 +101,26 @@ class PackageDocsMixin:
         for package_dir in packages_dir.iterdir():
             pyproject_path = package_dir / "pyproject.toml"
             readme_path = package_dir / "README.md"
-            if not package_dir.is_dir() or not pyproject_path.exists() or not readme_path.exists():
+            if not package_dir.is_dir() or not readme_path.exists():
                 continue
-            try:
-                import tomllib
-
-                data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-                project = data.get("project", {})
-                package_name = project.get("name", package_dir.name)
-                description = project.get("description", "")
-            except (OSError, ValueError):
+            if not pyproject_path.exists():
+                # A layer of the harborrag distribution: no pyproject of its own,
+                # only its source tree.
+                if not (package_dir / "src").is_dir():
+                    continue
                 package_name = package_dir.name
                 description = ""
+            else:
+                try:
+                    import tomllib
+
+                    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+                    project = data.get("project", {})
+                    package_name = project.get("name", package_dir.name)
+                    description = project.get("description", "")
+                except (OSError, ValueError):
+                    package_name = package_dir.name
+                    description = ""
             packages.append(
                 {
                     "directory": package_dir.name,
