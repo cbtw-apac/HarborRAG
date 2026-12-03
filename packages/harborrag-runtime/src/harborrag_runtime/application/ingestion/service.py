@@ -152,7 +152,9 @@ class IngestionApplicationService:
 
         A workflow start that cannot be reached leaves the run pending for recovery: the run is
         still accepted and answered as queued, and the outbox (``recover_pending_submissions``)
-        starts it once the workflow service is reachable again.
+        starts it once the workflow service is reachable again. A failed attempt keeps its
+        claim -- the start may have already landed -- so the outbox only retries it once the
+        claim goes stale, the same guarantee an outbox-started retry gets.
 
         Args:
             command: The validated ingestion request.
@@ -189,10 +191,11 @@ class IngestionApplicationService:
             # out from under a start still in flight. A claimed row is never failed that way.
             claim = await store.claim_submission(task.task_id)
             if claim is not None:
+                start_called = False
                 try:
-                    workflow = await (await self._client_provider()).start_ingestion(
-                        submitted_source
-                    )
+                    client = await self._client_provider()
+                    start_called = True
+                    workflow = await client.start_ingestion(submitted_source)
                 except (WorkflowSubmissionError, RuntimeConnectionError) as error:
                     log_failure(
                         logger,
@@ -203,7 +206,12 @@ class IngestionApplicationService:
                         tenant_id=submitted_source.tenant_id,
                         connection_id=submitted_source.connection_id,
                     )
-                    await self._release_claim(store, task.task_id, claim)
+                    # An attempted start is ambiguous -- the workflow may already exist -- so
+                    # the claim stays, exactly as a recovery-pass start failure keeps it (see
+                    # recover_pending_submissions). Only a failure before the call (no client)
+                    # is safe to release immediately.
+                    if not start_called:
+                        await self._release_claim(store, task.task_id, claim)
                 else:
                     await store.update_summary(
                         task.task_id,
@@ -271,9 +279,12 @@ class IngestionApplicationService:
         A task another pass owns, or that started or settled meanwhile, yields no claim
         and is skipped.
 
-        A task still unsubmitted past ``ingestion_submission_timeout_seconds`` is not
-        retried here: it is failed as ``dependency_unavailable`` instead, so a workflow
-        service down for a long time ends runs rather than queuing them forever.
+        A task with no live or stale claim, still unsubmitted past
+        ``ingestion_submission_timeout_seconds``, is not retried here: it is failed as
+        ``dependency_unavailable`` instead, so a workflow service down for a long time ends
+        most runs rather than queuing them forever. A claimed task is exempt by design --
+        its start may be ambiguous and in flight -- and keeps retrying past the timeout as
+        long as its own start attempts keep landing in that ambiguous state.
 
         Args:
             limit: Most pending tasks to examine in this pass.

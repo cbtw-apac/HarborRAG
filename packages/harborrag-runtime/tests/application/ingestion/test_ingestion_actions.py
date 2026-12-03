@@ -26,10 +26,10 @@ from harborrag_runtime.application.control_plane.connections import ConnectionSe
 from harborrag_runtime.application.ingestion.service import IngestionApplicationService
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.errors import (
+    RuntimeConnectionError,
     WorkflowNotFoundError,
     WorkflowNotRunningError,
     WorkflowOperationError,
-    WorkflowSubmissionError,
 )
 from harborrag_runtime.execution.task_registry import IngestionTaskRegistry
 from harborrag_runtime.ingestion_contracts import IngestionExecutionStatus
@@ -304,14 +304,23 @@ async def test_cancelling_a_queued_run_whose_started_workflow_is_gone_records_th
 
 
 async def _queue_unstarted(resources: _Resources) -> str:
-    """Register a run whose workflow start failed, leaving it queued for recovery."""
+    """Register a run whose workflow start never reached Temporal, leaving it unclaimed and
+    queued for recovery.
+
+    The failure happens before the start call is attempted (the client never connects), so
+    the row's submission claim is released immediately, unlike a failure from the start call
+    itself -- which is ambiguous and keeps its claim until it goes stale.
+    """
     service, control, temporal = resources
-    temporal.start_ingestion = AsyncMock(  # type: ignore[method-assign]
-        side_effect=WorkflowSubmissionError("temporal unreachable")
-    )
+    original_provider = service._client_provider
+
+    async def unreachable() -> FakeTemporalClient:
+        raise RuntimeConnectionError("Could not connect to Temporal gRPC frontend")
+
+    service._client_provider = unreachable  # type: ignore[method-assign]
     accepted = await service.submit(public_ingestion_command(), idempotency_key=None)
     assert accepted["status"] == "PENDING"
-    del temporal.start_ingestion
+    service._client_provider = original_provider  # type: ignore[method-assign]
     (task,) = await control.tasks.pending_submissions()
     temporal.statuses[task.task_id] = WorkflowNotFoundError("task not found")
     return task.task_id
