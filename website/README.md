@@ -76,9 +76,9 @@ uv run python website/build.py \
   --site-url https://docs.example.com
 ```
 
-CI does exactly this, reading the origin from the `DOCS_SITE_URL` repository variable and
-falling back to the current GitHub Pages URL. Moving the site to a new host is one
-variable change rather than a search for hardcoded literals.
+Without `--site-url`, canonical, Open Graph and sitemap URLs use `--base-url` when one is
+given, else `DEFAULT_PUBLIC_ORIGIN` in `website/builder/constants.py`. Moving the site
+to a new host is one argument change rather than a search for hardcoded literals.
 
 ### `--base-url` and `--site-url` are different things
 
@@ -231,9 +231,10 @@ uv run python website/check_links.py --url http://127.0.0.1:8765 --depth 8
 ```
 
 External URL checks are opt-in with `check_links.py --external`, because they need
-network access and may be flaky. CI always validates the internal generated links,
-rejects unintended predecessor branding, and verifies that private reference inputs are
-ignored, untracked, unlinked and absent from the generated output.
+network access and may be flaky. A pull request runs the website tests,
+`check_publication.py` and `check_docs_publish_path.py`. Nothing in this repository's CI
+builds the site, so run the build, `check_links.py` and `check_branding.py` yourself
+before you merge a documentation change.
 
 Generated report trees are entered but not descended: `coverage/index.html` is built
 here, so its links are validated, while the coverage.py output beneath it is left
@@ -243,14 +244,19 @@ as links that were never meant to resolve. Pass `--no-crawl` to name a different
 
 ## Publishing
 
-`.github/workflows/docs-auto.yml` rebuilds the documentation when guides, package
-READMEs, website sources or the relevant workflow files change on `main`.
+This repository does not deploy the documentation site. The site is built and deployed
+from a separate documentation-site repository, and `.github/workflows/docs-dispatch.yml`
+notifies it with a `harborrag-docs-sync` event:
 
-Building is not deploying. A push to `main` builds, verifies and link-checks the site,
-then uploads it as an artifact. The `stage-pages` and `deploy` jobs are gated on a
-published `harborrag-v*` release, so documentation merged to `main` goes live at the next
-main-package release. Run `.github/workflows/docs-manual.yml` from `main` with
-`deploy=true` to publish sooner.
+- when a `harborrag-v*` release is published, with the channel `stable`, or `prerelease`
+  for a pre-release;
+- when a push to `main` changes `docs/`, the root `README.md`, `CHANGELOG.md`,
+  `CONTRIBUTING.md`, `SECURITY.md` or `pyproject.toml`, or a package README or
+  `pyproject.toml`, with the channel `main`;
+- when the workflow is run by hand, also with the channel `main`.
+
+Each event carries the commit, the release tag when there is one, and the product
+version read from the root `pyproject.toml`.
 
 Report documentation problems in the
 [HarborRAG issue tracker](https://github.com/cbtw-apac/HarborRAG/issues).

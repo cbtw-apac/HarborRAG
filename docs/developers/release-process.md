@@ -73,8 +73,8 @@ After you confirm, it creates and pushes one annotated tag per package, named
 which builds both packages and uploads `harborrag` before `harborrag-mcp-server`, because the
 MCP server requires that exact `harborrag` version. If an upload fails, rerun the workflow, or
 dispatch it with the `harborrag-v<version>` tag: it skips files PyPI already has. The
-`harborrag-v<version>` release also deploys the documentation site through
-`.github/workflows/docs-auto.yml`.
+`harborrag-v<version>` release also starts `.github/workflows/docs-dispatch.yml`, which
+notifies the separate documentation-site repository; the site is built and deployed there.
 
 ## 4. First publication of a package name
 
