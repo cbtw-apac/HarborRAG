@@ -297,6 +297,10 @@ class IngestionTaskRegistry:
         """Return document counts per status for each task."""
         return await self._control.tasks.progress_for_tasks(task_ids)
 
+    async def failure_stages_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        """Return failed-document counts by internal failure step for each task."""
+        return await self._control.tasks.failure_stages_for_tasks(task_ids)
+
     async def document_results_page(
         self,
         task_id: str,

@@ -20,11 +20,16 @@ pytestmark = pytest.mark.unit
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("tenant_id", "expected"),
-    [("SHARED", "tenant_shared"), ("OTHER", "source_acl")],
+    ("shared_tenant_id", "tenant_id", "expected"),
+    [
+        ("SHARED", "SHARED", "tenant_shared"),
+        ("SHARED", "OTHER", "source_acl"),
+        ("*", "SHARED", "tenant_shared"),
+        ("*", "OTHER", "tenant_shared"),
+    ],
 )
 async def test_only_the_shared_tenant_searches_on_the_shared_basis(
-    tenant_id: str, expected: str
+    shared_tenant_id: str, tenant_id: str, expected: str
 ) -> None:
     memory = InMemoryConversationMemory()
     await memory.create(ConversationIdentity(tenant_id, "reader-1", "session-1", "reader-1"))
@@ -33,7 +38,7 @@ async def test_only_the_shared_tenant_searches_on_the_shared_basis(
         lambda: FakeRuntime(FakeChatFacade(answer="ok"), retrieval),  # type: ignore[arg-type]
         RuntimeSettings(
             corpus_access_mode="tenant_shared",
-            corpus_shared_tenant_id="SHARED",
+            corpus_shared_tenant_id=shared_tenant_id,
         ),
         memory=memory,
     )

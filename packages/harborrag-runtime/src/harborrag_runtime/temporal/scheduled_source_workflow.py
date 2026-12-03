@@ -5,19 +5,24 @@ scheduled wrapper runs the source workflow as a child, so it is the only other c
 the shared helpers it needs.
 """
 
+from __future__ import annotations
+
 import asyncio
 import hashlib
+import logging
 from datetime import timedelta
 from typing import cast
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, SearchAttributeKey
 from temporalio.exceptions import (
+    ChildWorkflowError,
     is_cancelled_exception,
 )
 from temporalio.workflow import ParentClosePolicy
 
 from harborrag_core.ingestion.run_contracts import RunKind
+from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 
 from .schemas import (
     ScheduledRunMetricInput,
@@ -25,8 +30,11 @@ from .schemas import (
     ScheduledSourceIngestionResult,
     ScheduledSourcePreparation,
     ScheduledSourcePreparationInput,
+    SourceCancellationInput,
     SourceIngestionResult,
 )
+
+_SCHEDULED_CHILD_CANCEL_PATCH = "harborrag-scheduled-child-cancel"
 
 
 @workflow.defn(name="harborrag.scheduled_source_ingestion")
@@ -38,13 +46,12 @@ class ScheduledSourceIngestionWorkflow:
         self,
         request: ScheduledSourceIngestionInput,
     ) -> ScheduledSourceIngestionResult:
-        """Run the scheduled ingestion.
+        """Prepare the scheduled source run and run it as a child workflow.
 
-        Backfills reuse a past firing's workflow ID; the run ID keeps each execution its own task
-        and scan instead of replaying the old plan.
-
-        Another ingestion holds the scope; its scan covers this firing. Warn: repeated skips mean a
-        long-running or stranded scan.
+        Backfills reuse a past firing's workflow ID, so the task ID also derives from the run
+        ID. Each execution then gets its own task and scan instead of replaying the old plan.
+        A firing whose source scope another ingestion holds is skipped, because that scan
+        covers it.
         """
         info = workflow.info()
         scheduled_at = info.typed_search_attributes.get(
@@ -55,11 +62,12 @@ class ScheduledSourceIngestionWorkflow:
             if scheduled_at is not None
             else None
         )
-        workflow.logger.info(
-            "Scheduled ingestion started schedule_id=%s workflow_id=%s run_id=%s",
-            request.schedule_id,
-            info.workflow_id,
-            info.run_id,
+        log_event(
+            workflow.logger,
+            "temporal.scheduled_run_started",
+            schedule_id=request.schedule_id,
+            workflow_id=info.workflow_id,
+            run_id=info.run_id,
         )
         await _record_scheduled_run_metric(
             request.schedule_id,
@@ -82,12 +90,15 @@ class ScheduledSourceIngestionWorkflow:
                 retry_policy=RetryPolicy(maximum_attempts=3),
             )
             if preparation.source is None:
-                workflow.logger.warning(
-                    "Scheduled ingestion skipped; source scope busy schedule_id=%s "
-                    "workflow_id=%s source_scope_id=%s",
-                    request.schedule_id,
-                    info.workflow_id,
-                    preparation.source_scope_id,
+                log_event(
+                    workflow.logger,
+                    "temporal.scheduled_run_skipped",
+                    level=logging.WARNING,
+                    hint="Repeated skips mean a long-running or stranded scan holds the scope.",
+                    reason="source_scope_busy",
+                    schedule_id=request.schedule_id,
+                    workflow_id=info.workflow_id,
+                    source_scope_id=preparation.source_scope_id,
                 )
                 await _record_scheduled_run_metric(request.schedule_id, "skipped")
                 return ScheduledSourceIngestionResult(
@@ -101,34 +112,57 @@ class ScheduledSourceIngestionWorkflow:
                 result_type=SourceIngestionResult,
                 parent_close_policy=ParentClosePolicy.REQUEST_CANCEL,
             )
-            workflow.logger.info(
-                "Scheduled ingestion child started schedule_id=%s workflow_id=%s "
-                "run_id=%s child_workflow_id=%s",
-                request.schedule_id,
-                info.workflow_id,
-                info.run_id,
-                handle.id,
+            log_event(
+                workflow.logger,
+                "temporal.scheduled_run_child_started",
+                schedule_id=request.schedule_id,
+                workflow_id=info.workflow_id,
+                run_id=info.run_id,
+                child_workflow_id=handle.id,
             )
             result = cast(SourceIngestionResult, await handle)
         except (Exception, asyncio.CancelledError) as error:
             outcome = "cancelled" if is_cancelled_exception(error) else "failed"
-            workflow.logger.error(
-                "Scheduled ingestion %s schedule_id=%s workflow_id=%s run_id=%s error_type=%s",
-                outcome,
-                request.schedule_id,
-                info.workflow_id,
-                info.run_id,
-                type(error).__name__,
+            log_failure(
+                workflow.logger,
+                "temporal.scheduled_run_failed",
+                error,
+                FailureKind.CLASSIFIED,
+                outcome=outcome,
+                schedule_id=request.schedule_id,
+                workflow_id=info.workflow_id,
+                run_id=info.run_id,
             )
             await _record_scheduled_run_metric(request.schedule_id, outcome)
+            if (
+                isinstance(error, ChildWorkflowError)
+                and outcome == "cancelled"
+                and workflow.cancellation_reason() is None
+                and workflow.patched(_SCHEDULED_CHILD_CANCEL_PATCH)
+            ):
+                cancelled_result = await workflow.execute_activity(
+                    "harborrag.read_cancelled_source_result",
+                    SourceCancellationInput(task_id=task_id),
+                    start_to_close_timeout=timedelta(seconds=10),
+                    retry_policy=RetryPolicy(maximum_attempts=3),
+                    result_type=cast(type, SourceIngestionResult | None),
+                )
+                if cancelled_result is not None:
+                    return ScheduledSourceIngestionResult(
+                        schedule_id=request.schedule_id,
+                        outcome=outcome,
+                        task_id=task_id,
+                        result=cancelled_result,
+                    )
             raise
         outcome = _RESULT_OUTCOMES.get(result.status, "failed")
-        workflow.logger.info(
-            "Scheduled ingestion finished outcome=%s schedule_id=%s workflow_id=%s run_id=%s",
-            outcome,
-            request.schedule_id,
-            info.workflow_id,
-            info.run_id,
+        log_event(
+            workflow.logger,
+            "temporal.scheduled_run_finished",
+            outcome=outcome,
+            schedule_id=request.schedule_id,
+            workflow_id=info.workflow_id,
+            run_id=info.run_id,
         )
         await _record_scheduled_run_metric(request.schedule_id, outcome)
         return ScheduledSourceIngestionResult(
@@ -145,8 +179,10 @@ _RESULT_OUTCOMES = {
     "CANCELLED": "cancelled",
     "FAILED": "failed",
 }
-"""Termination and execution timeouts end the run without running workflow code, so they are never
-recorded here.
+"""Scheduled-run outcome of each source run status.
+
+Termination and execution timeouts end the run without running workflow code, so they are
+never recorded here.
 """
 
 
@@ -156,6 +192,7 @@ async def _record_scheduled_run_metric(
     *,
     schedule_to_start_seconds: float | None = None,
 ) -> None:
+    """Record a scheduled run's outcome metric without ever failing the run."""
     try:
         await workflow.execute_activity(
             "harborrag.record_scheduled_run_metrics",
@@ -168,14 +205,17 @@ async def _record_scheduled_run_metric(
             retry_policy=RetryPolicy(maximum_attempts=1),
         )
     except Exception as error:
-        workflow.logger.warning(
-            "Scheduled run metric recording failed schedule_id=%s outcome=%s error_type=%s",
-            schedule_id,
-            outcome,
-            type(error).__name__,
+        log_failure(
+            workflow.logger,
+            "temporal.scheduled_run_metric_failed",
+            error,
+            FailureKind.EXPECTED,
+            schedule_id=schedule_id,
+            outcome=outcome,
         )
 
 
 def _scheduled_task_id(schedule_id: str, workflow_id: str, run_id: str) -> str:
+    """Derive the task ID of one scheduled execution from its schedule, workflow and run."""
     digest = hashlib.sha256(f"{schedule_id}:{workflow_id}:{run_id}".encode()).hexdigest()[:32]
     return f"scheduled-{digest}"

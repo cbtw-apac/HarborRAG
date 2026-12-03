@@ -1,11 +1,42 @@
 # Connections
 
-Connect HarborRAG to a data source, such as a Jira project, a Confluence space, a
-SharePoint site, a GitHub repository or a local folder, then start, follow and retry its
-ingestions. You do this over the HTTP API, or from a terminal with the `harborrag`
-`projects`, `connections`, `ingestions` and `failures` commands, which call the same
-operations (see the
-[CLI reference](cli-reference/README.md#manage-projects-and-connections)).
+Connect HarborRAG to Jira, Confluence, SharePoint, GitHub or a local folder, then
+run an ingestion to index its contents.
+
+- [Test and ingest the example folder](#test-and-ingest-the-example-folder) on the
+  local stack from the Quick Start.
+- [Add a source over HTTP](#add-a-connection), starting with the API address,
+  project and [authentication requirements](#before-you-start).
+- [Add a source from the terminal](cli-reference/README.md#manage-projects-and-connections)
+  using the `harborrag` CLI from a checkout.
+- [Follow an ingestion](#start-and-control-ingestions) or
+  [retry failed documents](#review-and-retry-failures).
+
+## Test and ingest the example folder
+
+The [Quick Start](../getting-started/quick-start.md) sets up the local stack and
+imports `default/harborrag-workspace`. This connection indexes the repository's
+`docs/` folder. From the checkout, list the connection and test it through the local API.
+
+```bash
+uv run harborrag connections list --project-id default
+curl -fsS -X POST \
+  http://127.0.0.1:8000/v1/admin/projects/default/connections/harborrag-workspace/test
+```
+
+Look for `default/harborrag-workspace` in the list and `"ok": true` in the test
+response. The API checks the folder inside its container, where the example source is
+mounted. Use the API for this test when you run the CLI on the host.
+
+Start the ingestion and wait for its final status.
+
+```bash
+uv run harborrag ingestions start default/harborrag-workspace --wait
+```
+
+After the run succeeds, [ask a question about the indexed documents](chat/README.md).
+To read another folder, see [Local files](#local-files) for the path the worker must
+be able to access.
 
 ## Terms used on this page
 
@@ -43,7 +74,7 @@ YAML key becomes the connection's `connection_id` and its `source_key`, so the e
 failed one too, and the file is never read again. After that, change connections
 through the API or the `harborrag connections` commands. The file format is in
 [Connector configuration](configuration/connector-config.md); moving from 1.x is in
-[Upgrading](upgrading.md).
+[Upgrading](upgrading/README.md).
 
 ## Before you start
 
@@ -369,7 +400,7 @@ From a terminal, `harborrag ingestions list` takes the same filters, such as
 ### `GET /v1/admin/ingestions/{ingestion_id}`
 
 One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `status`,
-`counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (empty),
+`counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (see below),
 `error_category`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
 `trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
 
@@ -381,6 +412,22 @@ three kinds:
   [`GET /v1/admin/ingestions/{ingestion_id}/documents`](#get-v1adminingestionsingestion_iddocuments));
 - items skipped at discovery, such as files outside a local connection's
   `allowed_extensions`, which also count in `counters.discovered`.
+
+`stages` has one `{"stage", "done", "failed", "total"}` entry for each pipeline stage,
+in order: `capture`, `interpret`, `commit`, `derive`, `publish`. These are the same
+stage names that the documents page and the failure inbox use.
+
+- `total` is `counters.discovered` minus `counters.skipped`: the documents that go
+  through the pipeline.
+- `failed` counts the documents that failed in that stage.
+- `done` counts the documents that got past the stage: every published document, plus
+  each failed document that failed in a later step. Chunking belongs to `interpret` but
+  runs after both `commit` steps, so a document that fails while chunking still counts
+  as done in `commit`.
+
+The counts come from documents that have finished. A document still in the pipeline
+does not count anywhere yet, so while a run is going the counts trail what is actually
+happening. They are exact once the run ends.
 
 ### `POST /v1/admin/ingestions/{ingestion_id}/pause`, `/resume`, `/cancel`
 
@@ -422,6 +469,11 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
   empty while the run runs; its batch and document workflows have none. Pause and
   resume a run here or with `harborrag ingestions`, not in the Temporal UI, whose
   native pause can hang the run on Temporal 1.31.
+
+With native pause enabled, you can also choose **Unpause** on the paused
+`harborrag-source:<ingestion_id>` workflow in Temporal. The source resumes its active
+batch and completes once ingestion finishes. For a pause applied by a worker from
+before this fix, use `harborrag ingestions resume INGESTION_ID` or the resume endpoint.
 
 ### `POST /v1/admin/ingestions/{ingestion_id}/retry-failures`
 
