@@ -65,16 +65,6 @@
 - [Release Process](developers/release-process.md)
 - [Open-Source Publication Guidelines](developers/publication-guidelines.md)
 
-## Package reference
-
-- [harborrag](../packages/harborrag/README.md)
-- [harborrag-core](../packages/harborrag-core/README.md)
-- [harborrag-adapters](../packages/harborrag-adapters/README.md)
-- [harborrag-engine](../packages/harborrag-engine/README.md)
-- [harborrag-memory](../packages/harborrag-memory/README.md)
-- [harborrag-runtime](../packages/harborrag-runtime/README.md)
-- [harborrag-app](../packages/harborrag-app/README.md)
-- [harborrag-mcp-server](../packages/harborrag-mcp-server/README.md)
 
 ## Project
 
