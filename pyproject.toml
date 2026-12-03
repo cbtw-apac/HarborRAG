@@ -49,7 +49,6 @@ dev = [
     "pytest-timeout>=2.3.0",
     "pytest-xdist>=3.8.0",
     "litellm>=1.106.0,<1.106.5",
-    "langchain-core>=1.5,<2",
     "opentelemetry-api>=1.45.2,<2",
     "opentelemetry-sdk>=1.45.1,<2",
     "Pillow>=10.0.0",

@@ -7,7 +7,7 @@ from .composition import (
     long_term_memory_index,
     model_usage_records,
 )
-from .context import empty_memory_context, memory_context_request
+from .context import empty_memory_context
 from .sessions import ConversationSessionService
 
 __all__ = [
@@ -17,6 +17,5 @@ __all__ = [
     "empty_memory_context",
     "long_term_memories",
     "long_term_memory_index",
-    "memory_context_request",
     "model_usage_records",
 ]

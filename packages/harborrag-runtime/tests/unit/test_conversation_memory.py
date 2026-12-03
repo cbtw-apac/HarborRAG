@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
-from typing import Any, cast
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -16,7 +13,6 @@ from harborrag_runtime.memory import (
     ConversationMessage,
     ConversationRole,
     ConversationTurn,
-    DatabaseConversationMemory,
 )
 
 
@@ -79,38 +75,6 @@ async def test_memory_validates_operations_on_unknown_sessions() -> None:
     await memory.create(identity)
     await memory.create(identity)
     assert await memory.exists(identity) is True
-
-
-@pytest.mark.asyncio
-async def test_database_memory_delegates_and_closes_its_engine() -> None:
-    repository = SimpleNamespace(
-        recent=AsyncMock(return_value=(ConversationTurn("question", "answer"),)),
-        create=AsyncMock(),
-        exists=AsyncMock(return_value=True),
-        append=AsyncMock(),
-        clear=AsyncMock(),
-    )
-    engine = SimpleNamespace(dispose=AsyncMock())
-    memory = DatabaseConversationMemory(
-        repository=cast(Any, repository),
-        engine=cast(Any, engine),
-    )
-    identity = ConversationIdentity("tenant", "principal", "session", "user")
-    turn = ConversationTurn("question", "answer")
-
-    assert await memory.recent(identity, limit=5) == (turn,)
-    await memory.create(identity)
-    assert await memory.exists(identity) is True
-    await memory.append(identity, turn)
-    await memory.clear(identity)
-    await memory.aclose()
-
-    repository.recent.assert_awaited_once_with(identity, limit=5)
-    repository.create.assert_awaited_once_with(identity, title=None, project_id=None)
-    repository.exists.assert_awaited_once_with(identity)
-    repository.append.assert_awaited_once_with(identity, turn)
-    repository.clear.assert_awaited_once_with(identity)
-    engine.dispose.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
@@ -213,29 +177,3 @@ async def test_in_memory_message_bound_is_two_messages_per_turn() -> None:
 def test_in_memory_memory_satisfies_the_history_repository_protocol() -> None:
     repository: ConversationHistoryRepository = InMemoryConversationMemory()
     assert isinstance(repository, InMemoryConversationMemory)
-
-
-@pytest.mark.asyncio
-async def test_database_memory_forwards_message_methods() -> None:
-    message = _message("m-1", "user", "q")
-    repository = SimpleNamespace(
-        append_messages=AsyncMock(),
-        recent_messages=AsyncMock(return_value=(message,)),
-        messages_after=AsyncMock(return_value=(message,)),
-        clear_messages=AsyncMock(),
-    )
-    memory = DatabaseConversationMemory(
-        repository=cast(Any, repository),
-        engine=cast(Any, SimpleNamespace(dispose=AsyncMock())),
-    )
-    identity = ConversationIdentity("tenant", "principal", "session", "user")
-
-    await memory.append_messages(identity, (message,))
-    assert await memory.recent_messages(identity, limit=3) == (message,)
-    assert await memory.messages_after(identity, after_message_id="m-0", limit=3) == (message,)
-    await memory.clear_messages(identity)
-
-    repository.append_messages.assert_awaited_once_with(identity, (message,))
-    repository.recent_messages.assert_awaited_once_with(identity, limit=3)
-    repository.messages_after.assert_awaited_once_with(identity, after_message_id="m-0", limit=3)
-    repository.clear_messages.assert_awaited_once_with(identity)
