@@ -1,7 +1,7 @@
 [project]
 name = "harborrag-memory"
 version = "2.0.0"
-description = "Scope-aware short-term, working, and long-term memory for HarborRAG."
+description = "Conversation history, titles, usage records and erasure for HarborRAG chat."
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"

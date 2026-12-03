@@ -25,7 +25,6 @@ filesystem and in-memory repositories. Everything else is an extra:
 | --- | --- | --- |
 | `llm` | LiteLLM, Pydantic, PyYAML | the chat, embedding and reranking clients |
 | `langfuse`, `opentelemetry` | the Langfuse or OpenTelemetry SDK | the model telemetry sink of the same name |
-| `langchain` | `langchain-core` | the LangChain chat model wrapper |
 | `chunking-code` | tree-sitter and its language grammars | splitting code at syntax boundaries |
 | `chunking-tokens` | `tiktoken` | exact token counts with `TiktokenTokenCounter` |
 | `chunking` | LangChain text splitters | the `recursive` refiner |
