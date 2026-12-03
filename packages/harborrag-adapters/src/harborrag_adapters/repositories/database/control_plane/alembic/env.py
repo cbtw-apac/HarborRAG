@@ -8,6 +8,9 @@ from alembic import context
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from harborrag_adapters.repositories.database.control_plane.migrations import (
+    adopt_squashed_history,
+)
 from harborrag_adapters.repositories.database.control_plane.schemas import Base
 from harborrag_adapters.repositories.database.ingestion_control.schema import (
     METADATA as INGESTION_METADATA,
@@ -35,6 +38,8 @@ def _do_run_migrations(connection: Connection) -> None:
     """Run the migration context on a sync-facade connection."""
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
+        # Offline (--sql) mode has no stamp to read, so only online runs adopt one.
+        adopt_squashed_history(connection)
         context.run_migrations()
 
 

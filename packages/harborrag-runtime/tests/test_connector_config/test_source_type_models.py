@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import pytest
@@ -39,12 +37,6 @@ _SPEC_TYPE_KEYS = {
     "ui",
     "capabilities",
 }
-_MIGRATION = (
-    REPO_ROOT
-    / "packages/harborrag-adapters/src/harborrag_adapters/repositories/database"
-    / "control_plane/alembic/versions/0041_editable_connections.py"
-)
-
 _ALL_TYPES = """
 version: 1
 connectors:
@@ -137,14 +129,6 @@ _ENVIRONMENT = {
     "MICROSOFT_CLIENT_ID": "client",
     "MICROSOFT_CLIENT_SECRET": "client-secret",
 }
-
-
-def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0041", _MIGRATION)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @pytest.mark.parametrize("spec", source_types.all(), ids=lambda spec: spec.source_type)
@@ -354,23 +338,6 @@ def test_unresolved_secret_reference_is_reported() -> None:
         to_connector_config(
             "github", {"token": {"secret_ref": "env:X"}}, {"repo": "r"}, {}, {}, tenant_id="acme"
         )
-
-
-def test_migration_0041_field_layout_matches_the_registry() -> None:
-    migration = _load_migration()
-
-    for spec in source_types.all():
-        frozen = migration._CREDENTIAL_FIELDS[spec.source_type]
-        renamed = {
-            migration._CREDENTIAL_RENAMES.get(spec.source_type, {}).get(f, f) for f in frozen
-        }
-        assert renamed == set(spec.credential_fields), spec.source_type
-        assert set(spec.tuning_fields) <= migration._TUNING_FIELDS
-    assert migration._SOURCE_TYPES == {
-        **{name: spec.source_type for spec in source_types.all() for name in spec.aliases},
-        **{spec.source_type: spec.source_type for spec in source_types.all()},
-        "local": "local_file",
-    }
 
 
 def test_example_yaml_entries_split_into_valid_parts(tmp_path: Path) -> None:

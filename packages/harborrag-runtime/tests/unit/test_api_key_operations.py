@@ -6,11 +6,10 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from alembic import command
 from sqlalchemy.exc import IntegrityError
 
 from harborrag_adapters.repositories.database.control_plane.migrations import (
-    _build_config,
+    SQUASHED_HEAD_REVISION,
     head_revision,
     run_migrations,
 )
@@ -119,8 +118,14 @@ async def test_migrate_refuses_a_key_table_without_a_migration_stamp(tmp_path: P
 
 @pytest.fixture
 def behind_head(tmp_path: Path) -> tuple[RuntimeSettings, str]:
-    dsn = f"sqlite+aiosqlite:///{tmp_path}/behind.db"
-    command.upgrade(_build_config(dsn), "0039")
+    """A database a 2.0.x build left at 0049: same schema, stamp behind the baseline."""
+    import sqlite3
+
+    path = tmp_path / "behind.db"
+    dsn = f"sqlite+aiosqlite:///{path}"
+    run_migrations(dsn)
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE alembic_version SET version_num = ?", (SQUASHED_HEAD_REVISION,))
     return RuntimeSettings(control_db_url=dsn), dsn
 
 
@@ -163,8 +168,9 @@ async def test_behind_head_without_migrate_is_reported(
         await api_key_operations.ensure_key_schema(behind, migrate=False)
 
     message = str(raised.value)
-    assert "0039" in message and head_revision(dsn) in message and "--migrate" in message
-    assert await _version(dsn) == "0039"  # never migrated implicitly
+    assert SQUASHED_HEAD_REVISION in message and head_revision(dsn) in message
+    assert "--migrate" in message
+    assert await _version(dsn) == SQUASHED_HEAD_REVISION  # never migrated implicitly
     # The table exists, so operations that only need it may still proceed.
     assert (
         await api_key_operations.ensure_key_schema(behind, migrate=False, require_head=False)

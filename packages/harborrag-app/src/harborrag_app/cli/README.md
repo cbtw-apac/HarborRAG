@@ -198,13 +198,13 @@ uv run python - <<'PY'
 from alembic import command
 from harborrag_adapters.repositories.database.control_plane import migrations
 cfg = migrations._build_config("sqlite+aiosqlite:///./harborrag_control.db")
-command.stamp(cfg, "0007")
+command.stamp(cfg, "0000")
 command.upgrade(cfg, "head")
 PY
 ```
 
-Replace `0007` with the revision the existing schema matches, and the URL with your
-control database.
+`0000` is the baseline revision, the schema HarborRAG 2.0.0 shipped. Stamp it only if the
+existing schema matches 2.0.0, and replace the URL with your control database.
 
 ## Control logging
 

@@ -9,7 +9,7 @@ from harborrag_adapters.repositories.database.ingestion_control.schema import IN
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
 
 
-def test_the_task_listing_index_is_ascending_as_revision_0019_creates_it() -> None:
+def test_the_task_listing_index_is_ascending_as_the_baseline_creates_it() -> None:
     index = next(
         index
         for index in INGESTION_TASKS.indexes

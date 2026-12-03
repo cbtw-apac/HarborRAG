@@ -53,7 +53,7 @@ be able to access.
 - **`source_key`**: the name that the Python SDK and schedules use for a connection. A
   connection imported from `config/sources/connectors.yaml` keeps its YAML key, such as
   `jira-main`. A connection created through the API or `harborrag connections create`,
-  or one that existed before database migration 0041, has the form
+  or one that existed before 2.0.0, has the form
   `PROJECT_ID/CONNECTION_ID`.
 - **Ingestion**, or run: one pass that reads a connection's source and indexes what
   changed.

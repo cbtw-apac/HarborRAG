@@ -108,7 +108,7 @@ passages.
   [Retrieval](#retrieval).
 - `harborrag-workspace` is the `source_key` of the shipped local-folder connection when
   it was imported from `config/sources/connectors.yaml`. On a stack whose connections
-  existed before database migration 0041, the key is `default/harborrag-workspace`.
+  existed before 2.0.0, the key is `default/harborrag-workspace`.
 
 ## Ingestion
 

@@ -41,7 +41,7 @@ in-memory publish/subscribe channel that exists once per process. So:
 
 The API lifespan in `harborrag_app/api/app.py` protects data correctness on its own. Each tick
 of the ingestion progress bridge (`AppService.sync_ingestion_progress`) is gated by a
-database-backed lease (control-plane migration `0017`, `singleton_leases`). If several
+database-backed lease (the control-plane `singleton_leases` table). If several
 processes run by accident, only the lease holder appends progress events; the others do
 nothing instead of diffing the same tasks and racing each other into duplicate progress rows.
 The lease does not close the event fan-out gap: a client on a process that does not hold the

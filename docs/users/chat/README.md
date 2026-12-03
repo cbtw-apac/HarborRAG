@@ -346,8 +346,7 @@ configured signed user claim. Existing authenticated sessions stored under
 from trusted ownership records, or start fresh sessions. Do not make the old
 shared namespace visible to every authenticated user.
 
-Existing control databases must apply migrations `0033` (conversation
-sequencing, title state and turn leases), `0034` (completion replay claims)
-and `0047` (a session's `project_id`, an answer's `mode`, `trace_id` and
-`feedback`) before serving these requests. The control-plane startup runs
-migrations; check during deployment that it reaches the current schema.
+These requests need the conversation sequencing, turn lease, completion
+replay and answer metadata columns of the 2.0.0 control-plane schema. The
+control-plane startup runs migrations; check during deployment that it reaches
+the current schema.

@@ -60,6 +60,22 @@ class SchemaAheadOfBuildError(RuntimeError):
         self.build_head = build_head
 
 
+class SchemaBelowUpgradeFloorError(RuntimeError):
+    """The control database was migrated by a build older than 2.0.0.
+
+    This build ships one baseline revision in place of 0001-0049 and can adopt only a
+    database a 2.0.x build left at 0049. Anything older must reach 0049 first.
+    """
+
+    def __init__(self, *, database_revision: str) -> None:
+        super().__init__(
+            f"control-plane database is at schema revision {database_revision}, from a "
+            "HarborRAG build older than 2.0.0. This build upgrades only databases a 2.0.x "
+            "build migrated: start a 2.0.x build against it once, then start this build"
+        )
+        self.database_revision = database_revision
+
+
 class HarborStorageError(RuntimeError):
     """Stable base exception. Provider details remain available through chaining."""
 

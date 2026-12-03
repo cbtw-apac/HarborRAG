@@ -156,7 +156,10 @@ class CompositionRoot:
             SqlProviderRepository,
             SqlSettingsRepository,
         )
-        from harborrag_adapters.repositories.errors import SchemaAheadOfBuildError
+        from harborrag_adapters.repositories.errors import (
+            SchemaAheadOfBuildError,
+            SchemaBelowUpgradeFloorError,
+        )
         from harborrag_core.contracts.errors import HarborConfigurationError
         from harborrag_runtime.composition.config_store import (
             build_config_provider,
@@ -188,6 +191,13 @@ class CompositionRoot:
                 scheme,
                 exc.database_revision,
                 exc.build_head,
+            )
+            raise HarborConfigurationError(str(exc)) from exc
+        except SchemaBelowUpgradeFloorError as exc:
+            logger.error(
+                "Control-plane database predates 2.0.0 database_scheme=%s database_revision=%s",
+                scheme,
+                exc.database_revision,
             )
             raise HarborConfigurationError(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - wrap adapter failures at the boundary

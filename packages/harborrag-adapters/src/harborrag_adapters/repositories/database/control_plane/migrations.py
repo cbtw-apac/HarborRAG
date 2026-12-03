@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from harborrag_adapters.repositories.errors import (
     MissingOptionalDependencyError,
     SchemaAheadOfBuildError,
+    SchemaBelowUpgradeFloorError,
 )
 
 if TYPE_CHECKING:
@@ -32,6 +33,42 @@ except ImportError as exc:  # pragma: no cover - exercised by the bare install c
     raise MissingOptionalDependencyError("alembic") from exc
 
 _SCRIPT_LOCATION = Path(__file__).parent / "alembic"
+
+BASELINE_REVISION = "0000"
+"""The single revision that replaced 0001-0049."""
+
+SQUASHED_HEAD_REVISION = "0049"
+"""Where every 2.0.x build left the database; its schema equals the baseline's."""
+
+_RETIRED_REVISIONS = frozenset(f"{number:04d}" for number in range(1, 49))
+"""Revisions older than 2.0.0's head. No build ships a path from them any more.
+
+New revisions continue at 0050 with ``down_revision = "0000"``: an ID from 0001-0049
+would be read as a pre-2.0.0 stamp, or re-stamped as 2.0.0's head.
+"""
+
+
+def adopt_squashed_history(sync_connection: Connection) -> None:
+    """Re-stamp a 2.0.x database at the baseline; refuse one from before 2.0.0.
+
+    env.py calls this inside the migration transaction, before Alembic reads the
+    stamp, so the re-stamp and the upgrade commit or roll back together. A database
+    at 0049 already has the baseline's schema, so only the stamp changes.
+    """
+    import sqlalchemy as sa
+
+    stamp = MigrationContext.configure(sync_connection).get_current_heads()
+    if stamp == (SQUASHED_HEAD_REVISION,):
+        # Conditional, so a process that read 0049 just before another one committed
+        # the re-stamp and a later upgrade cannot rewind that stamp to the baseline.
+        sync_connection.execute(
+            sa.text("UPDATE alembic_version SET version_num = :baseline WHERE version_num = :old"),
+            {"baseline": BASELINE_REVISION, "old": SQUASHED_HEAD_REVISION},
+        )
+        return
+    retired = sorted(_RETIRED_REVISIONS.intersection(stamp))
+    if retired:
+        raise SchemaBelowUpgradeFloorError(database_revision=retired[0])
 
 
 def _build_config(dsn: str) -> Config:

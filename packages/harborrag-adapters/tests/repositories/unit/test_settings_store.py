@@ -10,7 +10,6 @@ from typing import Any, cast
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
-from alembic import command
 from sqlalchemy import event
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
@@ -23,7 +22,6 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import (
-    _build_config,
     run_migrations,
 )
 from harborrag_core.config_store import SettingChange
@@ -58,25 +56,6 @@ async def engine(tmp_path: Path) -> AsyncIterator[AsyncEngine]:
 @pytest.fixture
 def store(engine: AsyncEngine) -> SqlSettingsStore:
     return SqlSettingsStore(async_sessionmaker(engine, expire_on_commit=False))
-
-
-def test_settings_migration_round_trip(tmp_path: Path) -> None:
-    dsn = f"sqlite+aiosqlite:///{tmp_path / 'control.db'}"
-    run_migrations(dsn)
-    sync_url = f"sqlite:///{tmp_path / 'control.db'}"
-
-    def tables() -> set[str]:
-        engine = sa.create_engine(sync_url)
-        try:
-            return set(sa.inspect(engine).get_table_names())
-        finally:
-            engine.dispose()
-
-    assert _TABLES <= tables()
-    command.downgrade(_build_config(dsn), "0045")
-    assert not _TABLES & tables()
-    run_migrations(dsn)
-    assert _TABLES <= tables()
 
 
 @pytest.mark.asyncio

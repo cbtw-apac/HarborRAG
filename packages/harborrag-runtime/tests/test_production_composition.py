@@ -35,10 +35,10 @@ def test_production_composition_migrates_and_reports_ready(tmp_path: Path, caplo
     assert runtime["ready"] is True
     control_db = runtime["control_db"]
     assert control_db["ping"] == "ok"
-    assert control_db["migrations"] == "0049"
+    assert control_db["migrations"] == "0000"
     assert control_db["scheme"] == "sqlite+aiosqlite"
     assert "Control-plane composition completed" in caplog.text
-    assert "database_scheme=sqlite+aiosqlite ready=True migration=0049" in caplog.text
+    assert "database_scheme=sqlite+aiosqlite ready=True migration=0000" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -235,6 +235,35 @@ def test_database_ahead_of_this_build_names_both_revisions_and_the_remedy(
     assert f"schema revision 9999, newer than this build's head {head}" in message
     assert f"downgrade the database to {head}" in message
     assert f"database_revision=9999 build_head={head}" in caplog.text
+
+
+@pytest.mark.whitebox
+def test_database_from_before_2_0_0_names_its_revision_and_the_remedy(
+    tmp_path: Path,
+    caplog,
+) -> None:
+    """Startup against a 2.0.0a2 database stops and says to run a 2.0.x build first."""
+    import sqlite3
+
+    from harborrag_adapters.repositories.database.control_plane.migrations import (
+        run_migrations,
+    )
+
+    dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
+    run_migrations(dsn)
+    connection = sqlite3.connect(f"{tmp_path}/control.db")
+    connection.execute("UPDATE alembic_version SET version_num = '0040'")
+    connection.commit()
+    connection.close()
+
+    with caplog.at_level(logging.ERROR, logger="harborrag.runtime.composition"):
+        with pytest.raises(HarborConfigurationError) as caught:
+            CompositionRoot.production(RuntimeSettings(control_db_url=dsn))
+
+    message = str(caught.value)
+    assert "schema revision 0040" in message and "older than 2.0.0" in message
+    assert "start a 2.0.x build against it once" in message
+    assert "predates 2.0.0" in caplog.text and "database_revision=0040" in caplog.text
 
 
 @pytest.mark.whitebox

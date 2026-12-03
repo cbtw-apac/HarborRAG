@@ -19,7 +19,7 @@ until someone unpauses it.
 - The connection to schedule and its `source_key`. A connection imported from
   `config/sources/connectors.yaml` uses its YAML key, such as `harborrag-workspace`; a
   connection created through the API or `harborrag connections create`, or one that
-  existed before database migration 0041, uses `PROJECT_ID/CONNECTION_ID`, such as
+  existed before 2.0.0, uses `PROJECT_ID/CONNECTION_ID`, such as
   `default/harborrag-workspace`.
 
 ## Declare a schedule

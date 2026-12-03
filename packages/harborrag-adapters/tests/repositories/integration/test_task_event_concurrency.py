@@ -1,7 +1,7 @@
 """Concurrency guarantees for the append-only ingestion task event log.
 
 Mirrors test_job_event_concurrency.py's coverage for the job domain's
-job_events table, retargeted at task_events (see 0015_ingestion_task_events).
+job_events table, retargeted at task_events.
 """
 
 from __future__ import annotations

@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An ingestion's `stages` now lists the five pipeline stages (`capture`, `interpret`, `commit`, `derive`, `publish`), with how many documents finished each stage, failed in it, and the total. Before, the list was always empty
 
+### Changed
+
+#### harborrag-adapters
+
+- **Breaking.** One baseline revision, `0000`, replaces control-plane migrations `0001`–`0049`. A new control database is created in one step. A database a 2.0.x build migrated is re-stamped from `0049` to `0000` at startup, with no schema or data change. A database from `2.0.0a1` or `2.0.0a2` now stops startup with an error naming its revision: upgrade it to 2.0.0 first. Upgrade every service image together and start the API first: a 2.0.x MCP server or worker does not recognize the `0000` stamp. To roll back to a 2.0.x build after this release has started, set `alembic_version.version_num` back to `0049` first. [Upgrade guide](docs/users/upgrading/README.md)
+
 ### Fixed
 
 #### harborrag-runtime
