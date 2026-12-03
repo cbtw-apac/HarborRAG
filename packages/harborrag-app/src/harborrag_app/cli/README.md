@@ -18,7 +18,7 @@ The CLI runs from inside a HarborRAG repository checkout. Install the production
 dependencies that ingestion and the local stack need:
 
 ```bash
-uv sync --extra production
+uv sync --package harborrag-app --extra production
 uv run harborrag --help
 ```
 

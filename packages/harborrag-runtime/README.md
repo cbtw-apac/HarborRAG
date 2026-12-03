@@ -8,8 +8,8 @@ composition, schedules, topology enrichment and the application services that th
 the retrieval, ingestion and topology use cases live in `harborrag-engine`; the memory use
 cases live in `harborrag-memory`; adapters and the engine stay unaware of Temporal.
 
-To use HarborRAG as a library, import the `harborrag` facade instead, which re-exports this
-layer's SDK.
+To use HarborRAG as a library, install the [`harborrag`](https://pypi.org/project/harborrag/)
+facade instead, which re-exports this package's SDK.
 
 | I want to… | Start here |
 | --- | --- |
@@ -19,17 +19,14 @@ layer's SDK.
 
 ## Install
 
-This layer ships inside the [`harborrag`](https://pypi.org/project/harborrag/) package and is
-not published on its own. Installing `harborrag` brings it with the core, engine, adapters and
-memory layers:
-
 ```bash
-pip install "harborrag[temporal]"
+pip install "harborrag-runtime[temporal]"
 ```
 
-The `temporal` extra adds the Temporal client that durable ingestion needs. `reader` adds
-the clients retrieval needs, `production` the clients the ingestion worker needs and `chat`
-the model client.
+The install brings `harborrag-core`, `harborrag-engine`, `harborrag-adapters` and
+`harborrag-memory`. The `temporal` extra adds the Temporal client that durable ingestion
+needs. `reader` adds the clients retrieval needs, `production` the clients the ingestion
+worker needs and `chat` the model client.
 
 ## Use the SDK from Python
 

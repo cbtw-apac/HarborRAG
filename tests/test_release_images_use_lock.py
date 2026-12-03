@@ -1,4 +1,3 @@
-import re
 from pathlib import Path
 
 import pytest
@@ -26,23 +25,9 @@ def test_release_image_installs_from_the_frozen_lock(image: str) -> None:
 
     assert "COPY pyproject.toml uv.lock" in dockerfile
     assert "uv export --quiet --frozen --package " in dockerfile
-    assert "--no-default-groups --no-dev --no-hashes --no-emit-workspace" in dockerfile
+    assert "--no-dev --no-hashes --no-emit-workspace" in dockerfile
     assert "--constraint /tmp/harborrag-lock.txt" in dockerfile
     assert "pip install --upgrade" not in dockerfile
-
-
-@pytest.mark.parametrize(
-    "dockerfile", sorted((ROOT / "deploy/docker").glob("Dockerfile.*")), ids=lambda path: path.name
-)
-def test_release_image_builds_from_the_two_distributions(dockerfile: Path) -> None:
-    """The layers have no pyproject.toml of their own; the root builds them as ``harborrag``."""
-    text = dockerfile.read_text(encoding="utf-8")
-
-    for match in re.finditer(r"packages/[\w.-]+/pyproject\.toml", text):
-        assert match.group() == "packages/harborrag-mcp-server/pyproject.toml", match.group()
-    assert "-e packages/harborrag-" not in text
-    installs_mcp_server = "-e 'packages/harborrag-mcp-server" in text
-    assert installs_mcp_server == dockerfile.name.startswith("Dockerfile.mcp")
 
 
 @pytest.mark.parametrize("image", DOCKERFILES)
@@ -67,22 +52,25 @@ def test_worker_image_contains_only_worker_packages() -> None:
     dockerfile = DOCKERFILES["worker"].read_text(encoding="utf-8")
     install_block = dockerfile.split(INSTALL_MARKER, 1)[1]
 
-    assert "-e '.[production]'" in install_block
-    assert "--extra api" not in install_block
-    assert "packages/harborrag-mcp-server" not in install_block
+    assert "-e 'packages/harborrag-runtime[temporal]'" in install_block
+    assert "-e packages/harborrag-app" not in install_block
+    assert "-e packages/harborrag-mcp-server" not in install_block
+    assert "-e packages/harborrag\n" not in install_block
 
 
 def test_api_image_contains_control_plane_and_retrieval_dependencies() -> None:
     dockerfile = DOCKERFILES["api"].read_text(encoding="utf-8")
     install_block = dockerfile.split(INSTALL_MARKER, 1)[1]
 
-    extras = "api,chunking-code,control-plane,falkordb,llm,postgres,qdrant,s3,temporal"
-    assert "--package harborrag " in install_block
-    for extra in extras.split(","):
-        assert f"--extra {extra} " in install_block
-    assert f"-e '.[{extras}]'" in install_block
-    # ``production`` is the worker's parser and observability stack; the API needs none of it.
-    assert "production" not in install_block
+    assert "--extra api --extra production" in install_block
+    assert "--package harborrag-adapters" in install_block
+    assert "--extra control-plane --extra falkordb --extra llm" in install_block
+    assert "--extra postgres --extra qdrant --extra s3" in install_block
+    assert (
+        "-e 'packages/harborrag-adapters[control-plane,falkordb,llm,postgres,qdrant,s3]'"
+        in install_block
+    )
+    assert "-e 'packages/harborrag-app[api,production]'" in install_block
     assert "pdf-docling" not in install_block
     assert "torch==" not in install_block
 
@@ -108,18 +96,19 @@ def test_release_images_run_as_the_unprivileged_application_user(image: str) -> 
 
 
 def test_mcp_image_installs_its_declared_runtime_stack() -> None:
-    """``[reader]`` brings in the storage drivers the runtime layer serves from.
+    """``[reader]``, not ``[mcp]``.
 
-    harborrag_memory ships in the harborrag wheel with the other layers; the server still never
-    imports it (contract 13).
+    The ``mcp`` extra is empty, so it pulled nothing, while ``reader`` is what brings in the runtime
+    layer the server actually serves from. harborrag-memory is installed because harborrag-runtime
+    requires it; the server still never imports it (contract 13).
     """
     dockerfile = DOCKERFILES["mcp"].read_text(encoding="utf-8")
     install_block = dockerfile.split(INSTALL_MARKER, 1)[1]
 
-    assert "--package harborrag-mcp-server " in install_block
     assert "-e 'packages/harborrag-mcp-server[reader]'" in install_block
-    assert "-e '.[reader]'" in install_block
-    assert "--extra api" not in install_block
+    assert "-e packages/harborrag-app" not in install_block
+    assert "-e packages/harborrag-memory" in install_block
+    assert "-e 'packages/harborrag-runtime[reader]'" in install_block
     assert "COPY config ./config" in dockerfile
     assert 'ENTRYPOINT ["python", "-m", "harborrag_mcp_server"]' in dockerfile
 

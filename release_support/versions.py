@@ -22,7 +22,7 @@ from pathlib import Path
 from packaging.version import InvalidVersion, Version
 
 from . import config
-from .config import PACKAGES, PRIMARY_PACKAGE
+from .config import PACKAGES, PRIMARY_PACKAGE, WORKSPACE_PACKAGE
 from .metadata import TYPESCRIPT_PACKAGE
 
 
@@ -270,7 +270,10 @@ def _target_classifier(package_name: str, version: str, development_status: str 
     # A stable-looking semantic version does not automatically mean the project
     # has left Alpha/Beta. Preserve the repository's explicit maturity policy.
     current = _existing_development_status(pyproject_path(package_name))
-    return current or inferred
+    if current:
+        return current
+    workspace = _existing_development_status(pyproject_path(WORKSPACE_PACKAGE))
+    return workspace or inferred
 
 
 def update_development_status_classifier(
@@ -282,7 +285,7 @@ def update_development_status_classifier(
     """Update an existing package classifier without reformatting TOML.
 
     Packages that omit classifiers remain unchanged unless the caller provides
-    an explicit status. For final versions, the package's existing maturity is
+    an explicit status. For final versions, the existing workspace maturity is
     preserved unless ``development_status`` is supplied.
     """
 
@@ -353,7 +356,7 @@ def update_all_development_status_classifiers(
 def get_internal_package_names() -> set[str]:
     """Return publishable internal distribution names."""
 
-    return set(PACKAGES)
+    return set(PACKAGES).difference({WORKSPACE_PACKAGE})
 
 
 def _update_dependency_string(
@@ -438,6 +441,8 @@ def update_all_internal_dependencies_versions(target_version: str, dry_run: bool
 
     internal_names = get_internal_package_names()
     for package_name in PACKAGES:
+        if package_name == WORKSPACE_PACKAGE:
+            continue
         changes = update_internal_dependencies_for_package(
             package_name, internal_names, target_version, dry_run
         )

@@ -198,7 +198,7 @@ def _chunking_check(settings: RuntimeSettings) -> Check:
         "config",
         "fail" if chunking.refiner.require_code_grammars else "warn",
         f"{detail}; code splits at separators ({len(problems)} grammar packages missing)",
-        hint='Install syntax-aware code splitting: pip install "harborrag[chunking-code]"',
+        hint='Install syntax-aware code splitting: pip install "harborrag-adapters[chunking-code]"',
     )
 
 

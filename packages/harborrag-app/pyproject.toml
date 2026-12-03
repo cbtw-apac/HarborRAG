@@ -1,0 +1,53 @@
+[project]
+name = "harborrag-app"
+version = "2.0.0"
+description = "CLI and API package boundary for HarborRAG."
+requires-python = ">=3.12"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "harborrag-core==2.0.0",
+    "harborrag-runtime==2.0.0",
+    "harborrag-engine==2.0.0",
+    "harborrag-memory==2.0.0",
+    "click>=8.4.0,<9",
+    "pydantic>=2.13,<3",
+    "python-dotenv>=1,<2",
+    "PyYAML>=6.0,<7",
+    "rich>=14,<16",
+    "sqlalchemy>=2,<3",
+    "typer>=0.24,<0.25",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+]
+
+[project.scripts]
+harborrag = "harborrag_app.cli.main:main"
+
+[project.optional-dependencies]
+api = [
+    "fastapi>=0.115",
+    "prometheus-client>=0.19,<1",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.2",
+    "pyjwt[crypto]>=2.8",
+    "redis>=5,<6",
+    "sse-starlette>=2.1",
+    "websockets>=12",
+]
+durable = ["harborrag-runtime[temporal]==2.0.0"]
+production = [
+    # chunking-code: `harborrag ingestions start --inline` chunks inline and requires the code grammars.
+    "harborrag-adapters[chunking-code,control-plane,falkordb,llm,postgres,qdrant,s3]==2.0.0",
+    "harborrag-runtime[temporal]==2.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/harborrag_app"]

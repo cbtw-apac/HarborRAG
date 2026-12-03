@@ -27,7 +27,7 @@ class TiktokenTokenCounter:
             importlib.metadata.version("tiktoken")
         except importlib.metadata.PackageNotFoundError as exc:
             raise ImportError(
-                "TiktokenTokenCounter requires the harborrag[chunking-tokens] extra"
+                "TiktokenTokenCounter requires the harborrag-adapters[chunking-tokens] extra"
             ) from exc
         self.version = self._encoding_name
 

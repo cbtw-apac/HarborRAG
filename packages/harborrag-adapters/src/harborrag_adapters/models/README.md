@@ -31,7 +31,7 @@ provider SDK failures and normalizes them into core exception types.
 
 ## Load a configuration
 
-The clients need the `llm` extra (`harborrag[llm]`). The repository's
+The clients need the `llm` extra (`harborrag-adapters[llm]`). The repository's
 `config/models/models.yaml` defines chat, embedding and an optional reranker at one
 OpenAI-compatible endpoint, OpenAI or a gateway, and
 `config/models/models.production.example.yaml` calls providers directly with fallbacks.
