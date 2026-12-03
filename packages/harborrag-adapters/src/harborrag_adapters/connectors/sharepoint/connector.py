@@ -127,7 +127,8 @@ class SharePointConnector(BaseConnector):
         """Authenticate and resolve the site up front so bad credentials fail fast.
 
         The site is read even when ``site_id`` is configured. That read obtains
-        a token and proves the app is granted the site before any traversal.
+        a token, proves the app is granted the site, and records the site's
+        Graph-reported URL for the allowlist before any traversal.
         """
         self._drive.verify_site_access(self._drive.resolve_site())
 

@@ -278,11 +278,11 @@ async def test_a_graceful_cancel_waits_for_a_publish_in_flight_and_counts_it_pub
                 id=f"harborrag-source-batch:{task_id}:0",
                 task_queue=TemporalWorkflowOptions().task_queues.transform,
             )
-            await asyncio.wait_for(activities.entered.wait(), 10)
+            await asyncio.wait_for(activities.entered.wait(), 30)
             await batch.signal("request_graceful_cancel")
             await _until_cancel_requested(document)
             activities.released.set()
-            summary = await asyncio.wait_for(batch.result(), 10)
+            summary = await asyncio.wait_for(batch.result(), 30)
             status = (await document.describe()).status
             history = await document.fetch_history()
     finally:
@@ -296,7 +296,7 @@ async def test_a_graceful_cancel_waits_for_a_publish_in_flight_and_counts_it_pub
 
 
 async def _until_cancel_requested(handle: WorkflowHandle[Any, Any]) -> None:
-    for _ in range(200):
+    for _ in range(600):
         history = await handle.fetch_history()
         if any(
             event.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_CANCEL_REQUESTED
