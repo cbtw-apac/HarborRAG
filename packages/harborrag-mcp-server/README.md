@@ -17,7 +17,7 @@ The server needs only the `reader` extra. It connects the configured database, o
 store, vector store, graph store and embedding model; it starts no chat model and no
 ingestion, and creates no object-store buckets. For an environment that holds only the
 server, sync that profile alone; `uv sync` removes every package the profile does not
-need, the `harborrag` CLI included:
+need, such as the parsers, the chunkers and the Temporal client:
 
 ```bash
 uv sync --package harborrag-mcp-server --extra reader

@@ -235,24 +235,3 @@ class IngestionStatus:
     status: str
     paused: bool = False
     cancel_requested: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class MemoryContextRequest:
-    """Identity and question that a conversation-memory operation works on.
-
-    Attributes:
-        tenant_id: Tenant the conversation belongs to.
-        principal_id: Authenticated subject that owns the session.
-        user_id: Identity that user-scoped memory is keyed by.
-        session_id: Conversation the turn belongs to.
-        question: The turn's question.
-        project_id: Project the turn happened in, when the caller supplied one.
-    """
-
-    tenant_id: str
-    principal_id: str
-    user_id: str
-    session_id: str
-    question: str
-    project_id: str | None = None

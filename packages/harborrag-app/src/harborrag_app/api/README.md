@@ -23,7 +23,7 @@ while the documentation is enabled, and to `/healthz` when it is disabled.
 Install the API dependencies from a repository checkout:
 
 ```bash
-uv sync --package harborrag-app --extra api
+uv sync --extra api
 ```
 
 Start the API on its public port and its ops port:

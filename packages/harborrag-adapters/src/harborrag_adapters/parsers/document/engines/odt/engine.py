@@ -61,8 +61,7 @@ class OdtDocumentEngine(HarborDocumentEngine):
                 ),
             )
             raise ParseError(
-                "ODT parsing requires `odfpy`; install `harborrag-adapters[parsers]` "
-                "or `pip install odfpy`."
+                "ODT parsing requires `odfpy`; install `harborrag[parsers]` or `pip install odfpy`."
             ) from exc
 
         source_bytes = guard_input_size(read_parse_input_bytes(parse_input))

@@ -10,8 +10,6 @@ from collections.abc import Awaitable, Callable
 from functools import wraps
 from typing import Any, cast
 
-import httpx
-
 from harborrag_adapters.repositories.errors import (
     HarborStorageError,
     StorageErrorContext,
@@ -21,14 +19,17 @@ from harborrag_adapters.repositories.errors import (
 
 _ResponseHandlingException: Any
 _UnexpectedResponse: Any
+_HttpTimeoutException: Any
 _RpcError: Any
 try:
+    import httpx  # installed with qdrant-client, whose HTTP transport it is
     from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 except ImportError:  # pragma: no cover - optional dependency
-    _ResponseHandlingException = _UnexpectedResponse = None
+    _ResponseHandlingException = _UnexpectedResponse = _HttpTimeoutException = None
 else:
     _ResponseHandlingException = ResponseHandlingException
     _UnexpectedResponse = UnexpectedResponse
+    _HttpTimeoutException = httpx.TimeoutException
 try:
     import grpc  # type: ignore[import-untyped]  # grpcio ships no type stubs
 except ImportError:  # pragma: no cover - installed with qdrant-client
@@ -68,7 +69,7 @@ def qdrant_storage_error(
         The storage error to raise from ``error``, or ``None`` to re-raise ``error``.
     """
     if _ResponseHandlingException is not None and isinstance(error, _ResponseHandlingException):
-        timed_out = isinstance(getattr(error, "source", None), httpx.TimeoutException)
+        timed_out = isinstance(getattr(error, "source", None), _HttpTimeoutException)
         failure = StorageFailure.TIMEOUT if timed_out else StorageFailure.UNAVAILABLE
         return storage_failure_error(failure, context)
     if _UnexpectedResponse is not None and isinstance(error, _UnexpectedResponse):

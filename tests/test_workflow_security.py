@@ -54,5 +54,5 @@ def test_contract_client_build_is_locked_and_audited() -> None:
 def test_python_lock_is_audited_in_quality_gates() -> None:
     workflow = (WORKFLOWS / "quality-gates.yml").read_text(encoding="utf-8")
 
-    assert "uv export --frozen --all-packages --all-extras --no-dev" in workflow
+    assert "uv export --frozen --all-packages --all-extras --all-groups" in workflow
     assert "uvx --from pip-audit==2.10.1 pip-audit" in workflow

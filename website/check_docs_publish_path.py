@@ -31,10 +31,15 @@ CATEGORY_NOTES = {
 
 
 def _is_package_readme(parts: tuple[str, ...], root: Path) -> bool:
-    """Report whether a path is a distribution README the builder renders."""
+    """Report whether a path is a package README the builder renders.
+
+    A package is a distribution with its own ``pyproject.toml``, or a layer of the
+    ``harborrag`` distribution, which has only its ``src`` tree.
+    """
     if len(parts) != 3 or parts[0] != "packages" or parts[2] != "README.md":
         return False
-    return (root / parts[0] / parts[1] / "pyproject.toml").is_file()
+    package = root / parts[0] / parts[1]
+    return (package / "pyproject.toml").is_file() or (package / "src").is_dir()
 
 
 def classify(path: str, root: Path = REPOSITORY_ROOT) -> str:

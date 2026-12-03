@@ -32,16 +32,11 @@ help:
 	@echo "  make deps-check       Check package dependency direction"
 	@echo "  make clean            Remove Python build/test caches"
 
+# Both distributions, editable: harborrag (every product layer) with the API and
+# production stack, and the MCP server. pip reads the dev group from pyproject.toml;
+# --group needs pip 25.1 or newer. With uv, run `uv sync --all-packages --extra production`.
 bootstrap:
-	$(PYTHON) -m pip install -e packages/harborrag-core
-	$(PYTHON) -m pip install -e "packages/harborrag-adapters[control-plane]"
-	$(PYTHON) -m pip install -e packages/harborrag-memory
-	$(PYTHON) -m pip install -e packages/harborrag-engine
-	$(PYTHON) -m pip install -e "packages/harborrag-runtime[production]"
-	$(PYTHON) -m pip install -e "packages/harborrag-app[api]"
-	$(PYTHON) -m pip install -e packages/harborrag-mcp-server
-	$(PYTHON) -m pip install -e packages/harborrag
-	$(PYTHON) -m pip install -e ".[dev]"
+	$(PYTHON) -m pip install -e ".[api,production]" -e packages/harborrag-mcp-server --group dev
 
 install-dev: bootstrap
 

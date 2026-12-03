@@ -1,7 +1,7 @@
 # Conversation memory
 
-Look up what a chat turn remembers, who can read a chat session, how history is
-stored, browsed and erased, and how long SDK memories live. A **session** is a
+Look up what a chat turn remembers, who can read a chat session, and how history
+is stored, browsed and erased. A **session** is a
 conversation that keeps its history; an **exchange** is one question and its
 answer. Each chat turn in a session sends the model the latest **three completed
 exchanges** of that session. Older messages stay stored and can be browsed;
@@ -53,9 +53,8 @@ message content.
 
 Retrieval always searches the raw question, in both modes. Chat completions do
 not run rolling summaries, query rewriting, long-term recall or fact
-extraction. The SDK memory facilities in
-[SDK memory settings](#sdk-memory-settings) do these when you call them
-yourself; their settings do not change the three-exchange window.
+extraction, and 2.0.0 has no SDK call that does: see
+[Removed memory settings](#removed-memory-settings).
 
 ## Persistence and titles
 
@@ -133,37 +132,29 @@ erases everything kept for one signed user in one tenant:
 
 It returns an `ErasureReport`, whose `as_dict()` gives the counts `memories`,
 `index_points`, `sessions`, `conversation_messages_cleared` and
-`completion_requests`.
+`completion_requests`. 2.0.0 writes no memories itself; `memories` counts the
+ones earlier releases stored.
+
+A 2.0.0a2 application that called `HarborRAG().memory.extract` also stored a vector for
+each memory it extracted, in the tenant's `{storage_namespace_prefix}_{tenant_id}_memories`
+Qdrant collection, such as `harborrag_DEFAULT_memories`. A vector holds the memory's
+embedding and owner IDs, not its text. `erase_user` deletes those vectors only when the
+service is given the memory index, a `QdrantMemoryIndex` from
+`harborrag_adapters.repositories.vector`, as `index`; without it, `index_points` stays 0
+and the vectors remain. 2.0.0 never reads that collection, so you can also delete the
+whole collection in Qdrant to remove every such vector at once.
 
 While a session of the user is answering a turn, the erasure fails with a
 conflict (`HarborConflictError`); run it again once the turn ends. An erasure
 that fails partway can be run again, and it finishes what is left.
 
-## SDK memory settings
+## Removed memory settings
 
-These variables configure the SDK memory facade, `HarborRAG.memory.*`. They do
-not change the three-exchange window that chat completions use.
-
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `HARBORRAG_MEMORY_ENABLED` | `true` | Off keeps a short verbatim window with no summary, recall, rewriting or extraction. |
-| `HARBORRAG_MEMORY_EXTRACTION_ENABLED` | `true` | Distils durable facts from an exchange passed to the SDK `extract` call. |
-| `HARBORRAG_MEMORY_EXTRACTION_PROJECT_SCOPE` | `false` | Lets extraction store facts at project scope, where every user of the project recalls them. Off, a project write stays in its session. One user's extraction never replaces a project memory another user wrote. |
-| `HARBORRAG_MEMORY_RETENTION_DAYS_SESSION` | `90` | Expiry of session memories and rolling summaries. A summary's expiry restarts at each refresh. |
-| `HARBORRAG_MEMORY_RETENTION_DAYS_USER` | `365` | Expiry of user memories. |
-| `HARBORRAG_MEMORY_RETENTION_DAYS_PROJECT` | `0` | Expiry of project memories. |
-
-Each retention variable takes 0 to 36,500 days; a larger value fails the
-settings check at startup. Retention is applied as an expiry time when a memory
-is written, and `0` means it never expires on its own. Expired memories are no
-longer recalled, searched or returned, but no background job deletes them: the
-rows stay in the control database until they are erased. A changed retention
-value applies only to memories written afterwards.
-
-`HARBORRAG_MEMORY_EXTRACTION_MIN_IMPORTANCE` and
-`HARBORRAG_MEMORY_DEDUP_THRESHOLD` are removed in 2.0.0, because nothing read
-them. The environment variables are ignored, and as keys under `runtime:` in
-`harborrag.yaml` or an SDK configuration file they are refused.
+2.0.0 removes the SDK memory facade, `HarborRAG.memory`, with its summaries,
+recall, query rewriting and fact extraction, and every `HARBORRAG_MEMORY_*`
+setting that configured it. The environment variables are ignored, and as
+`memory_*` keys under `runtime:` in `harborrag.yaml` or an SDK configuration
+file they are refused. Delete them from both.
 
 ## See also
 

@@ -74,7 +74,7 @@ split maps back to an exact range of the source text. Set `refiner.strategy` to:
 
 - `structure` (default): routes each unit to a strategy that understands it (below).
 - `recursive`: the LangChain recursive character splitter, installed with
-  `pip install "harborrag-adapters[chunking]"`. It splits at blank lines, line breaks,
+  `pip install "harborrag[chunking]"`. It splits at blank lines, line breaks,
   sentence punctuation and spaces, ignoring code and Markdown structure.
 
 | Unit (`structure`) | Split at |
@@ -95,9 +95,8 @@ reuses the stored parse.
 ## Code splitting needs the tree-sitter grammars
 
 Syntax-aware code splitting needs one tree-sitter grammar package per language. The
-worker images, the CLI image, `harborrag[local]`, `harborrag-app[production]` and
-`harborrag-runtime[production]` install them. Elsewhere, run
-`pip install "harborrag-adapters[chunking-code]"`.
+worker images, the CLI image, `harborrag[local]` and `harborrag[production]` install them.
+Elsewhere, run `pip install "harborrag[chunking-code]"`.
 
 | Setting | Missing or wrong-version grammar |
 | --- | --- |

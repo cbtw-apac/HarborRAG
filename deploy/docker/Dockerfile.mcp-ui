@@ -11,7 +11,7 @@ FROM ${HARBORRAG_MCP_IMAGE}
 USER root
 WORKDIR /app
 RUN uv export --quiet --frozen --package harborrag-mcp-server --extra reader --extra ui \
-        --no-dev --no-hashes --no-emit-workspace \
+        --no-default-groups --no-dev --no-hashes --no-emit-workspace \
         --output-file /tmp/harborrag-ui-lock.txt \
     && uv pip install --system \
         --constraint /tmp/harborrag-ui-lock.txt \

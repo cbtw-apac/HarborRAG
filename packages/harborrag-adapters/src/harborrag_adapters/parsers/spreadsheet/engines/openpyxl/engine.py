@@ -135,7 +135,7 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
                 ),
             )
             raise ParseError(
-                "Excel parsing requires `openpyxl`; install `harborrag-adapters[parsers]` "
+                "Excel parsing requires `openpyxl`; install `harborrag[parsers]` "
                 "or `pip install openpyxl`."
             ) from exc
 
@@ -246,7 +246,7 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
             )
             raise ParseError(
                 "Legacy .xls parsing requires `xlrd`; install "
-                "`harborrag-adapters[parsers]` or `pip install xlrd`."
+                "`harborrag[parsers]` or `pip install xlrd`."
             ) from exc
 
         parser_logger.debug(

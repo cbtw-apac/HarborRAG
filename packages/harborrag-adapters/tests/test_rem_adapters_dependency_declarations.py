@@ -1,3 +1,5 @@
+"""The layer ships in the ``harborrag`` distribution, built from the root ``pyproject.toml``."""
+
 from __future__ import annotations
 
 import tomllib
@@ -8,7 +10,7 @@ from packaging.requirements import Requirement
 
 pytestmark = pytest.mark.unit
 
-PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
+PYPROJECT = Path(__file__).resolve().parents[3] / "pyproject.toml"
 
 
 def test_the_base_declares_python_dotenv_which_the_sharepoint_login_imports() -> None:

@@ -11,13 +11,12 @@ use sensitive documents or engines that download models.
 
 - Run every command from the repository root.
 - Use the workspace environment from [CONTRIBUTING](../../../../../CONTRIBUTING.md#development-setup).
-  The root `dev` dependency group adds `harborrag-adapters[parsers,pdf-liteparse]`, which covers
-  the built-in formats and the PyMuPDF and LiteParse PDF backends. Do not narrow the sync to one
-  package, because `uv sync` then removes the rest of the workspace from the environment.
-- For the Docling, MinerU and PaddleOCR backends, add the adapters `pdf` extra:
+  The root `dev` dependency group adds the parsers of the built-in formats and the PyMuPDF and
+  LiteParse PDF backends.
+- For the Docling, MinerU and PaddleOCR backends, add the `pdf` extra:
 
   ```bash
-  uv sync --all-packages --extra dev --extra production --extra pdf
+  uv sync --all-packages --extra production --extra pdf
   ```
 
   Some engines also need model downloads, native libraries, or enough CPU, GPU and memory, so an

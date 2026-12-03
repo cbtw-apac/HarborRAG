@@ -43,6 +43,19 @@ class TestBuildPackageDocs:
         assert (packages_dir / "mcp-server" / "README.html").exists()
         assert (packages_dir / "core" / "README.html").exists()
 
+    def test_renders_a_layer_that_has_no_distribution_of_its_own(self, builder):
+        readme = Path("packages") / "harborrag-engine" / "README.md"
+        (readme.parent / "src").mkdir(parents=True)
+        readme.write_text("# Engine\n\nLayer notes.\n", encoding="utf-8")
+        Path("packages", "not-a-package").mkdir()
+        Path("packages", "not-a-package", "README.md").write_text("# Notes\n", encoding="utf-8")
+
+        builder.build_package_docs()
+
+        packages_dir = builder.output_dir / "docs" / "packages"
+        assert (packages_dir / "harborrag-engine" / "README.html").exists()
+        assert not (packages_dir / "not-a-package").exists()
+
     def test_rewrites_relative_repository_links(self, builder):
         write_package_readme(
             "harborrag",

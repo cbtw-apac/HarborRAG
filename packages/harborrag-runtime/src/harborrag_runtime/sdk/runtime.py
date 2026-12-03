@@ -46,7 +46,6 @@ from ..contracts import (
 )
 from ..execution import IngestionExecutor, build_ingestion_executor
 from ..execution.contracts import DurableIngestionExecutor
-from ..memory import MemoryFacade
 from .configuration import HarborRAGConfig
 from .facades import GraphFacade, IngestionFacade, KnowledgeFacade, RetrievalFacade
 
@@ -54,7 +53,6 @@ if TYPE_CHECKING:
     from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
 
     from ..config.settings import RuntimeSettings
-    from ..memory.context_service import RuntimeMemoryContextService
 
 type ExecutorFactory = Callable[[ExecutionMode, "RuntimeSettings"], IngestionExecutor]
 type RetrievalFactory = Callable[["RuntimeSettings"], Awaitable["RuntimeRetrievalService"]]
@@ -83,7 +81,6 @@ class HarborRAG:
         self.ingestion = IngestionFacade(self)
         self.retrieval = RetrievalFacade(self)
         self.graph = GraphFacade(self)
-        self.memory = MemoryFacade(self)
         self.knowledge = KnowledgeFacade(self)
         self._executor: IngestionExecutor | None = None
         self._executor_started = False
@@ -94,10 +91,6 @@ class HarborRAG:
         self._retrieval_factory = retrieval_factory
         self._chat_runtime_factory = chat_runtime_factory
         self._chat_runtime: RuntimeChatService | None = None
-        # The memory layer borrows retrieval lazily so entity anchoring can read
-        # the tenant's knowledge graph without opening a graph client for
-        # deployments that never resolve a mention.
-        self._memory_runtime: RuntimeMemoryContextService | None = None
         self._retrieval_lock = asyncio.Lock()
 
     @classmethod
@@ -211,17 +204,6 @@ class HarborRAG:
     ) -> HarborChatResponse:
         return await self._chat_service().complete(request, prompt=prompt)
 
-    def _memory_context_service(self) -> RuntimeMemoryContextService:
-        if self._memory_runtime is None:
-            from ..memory.context_service import RuntimeMemoryContextService
-
-            self._memory_runtime = RuntimeMemoryContextService(
-                self.config.runtime,
-                retrieval_provider=self._retrieval_service,
-                index_provider=self._retrieval_service,
-            )
-        return self._memory_runtime
-
     def _chat_stream(
         self,
         request: HarborChatRequest,
@@ -239,7 +221,6 @@ class HarborRAG:
         async with self._lifecycle_lock:
             results = await asyncio.gather(
                 *([self._chat_runtime.aclose()] if self._chat_runtime is not None else []),
-                *([self._memory_runtime.aclose()] if self._memory_runtime is not None else []),
                 self._close_retrieval(),
                 self._close_executor(),
                 return_exceptions=True,

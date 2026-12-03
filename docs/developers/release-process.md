@@ -3,8 +3,9 @@
 This page is for maintainers who publish HarborRAG packages to PyPI. Contributors do not need
 it; the pull-request path is in [Contributing](../../CONTRIBUTING.md).
 
-A release moves the workspace and its eight public packages to one version: you prepare the version bump on a branch,
-merge it, then publish from `main`. `release.py` drives both halves. Release only from a
+A release moves the workspace and its two public packages, `harborrag` and
+`harborrag-mcp-server`, to one version: you prepare the version bump on a branch, merge it,
+then publish from `main`. `release.py` drives both halves. Release only from a
 reviewed, clean commit.
 
 ## 1. Pass the full local gate
@@ -67,18 +68,20 @@ Publishing changes no repository files. Before it does anything, it checks that:
 - `GITHUB_TOKEN` or `GH_TOKEN` holds a token authorized for this repository.
 
 After you confirm, it creates and pushes one annotated tag per package, named
-`<package-name>-v<version>`, and creates a GitHub release for each tag. Each release starts
-`.github/workflows/publish.yml`, which reads the package name from the tag and publishes that
-package. The `harborrag-v<version>` release also deploys the documentation site through
+`<package-name>-v<version>`, and creates a GitHub release for each tag, the
+`harborrag-v<version>` release last. That release starts `.github/workflows/publish.yml`,
+which builds both packages and uploads `harborrag` before `harborrag-mcp-server`, because the
+MCP server requires that exact `harborrag` version. If an upload fails, rerun the workflow, or
+dispatch it with the `harborrag-v<version>` tag: it skips files PyPI already has. The
+`harborrag-v<version>` release also deploys the documentation site through
 `.github/workflows/docs-auto.yml`.
 
 ## 4. First publication of a package name
 
 Before the first PyPI publication of a package name, register a pending
 [Trusted Publisher](https://docs.pypi.org/trusted-publishers/) for it on PyPI. HarborRAG
-needs one per public package: `harborrag-core`, `harborrag-adapters`, `harborrag-memory`,
-`harborrag-engine`, `harborrag-runtime`, `harborrag-app`, `harborrag-mcp-server` and
-`harborrag`, each with these claims:
+needs one per public package, `harborrag` and `harborrag-mcp-server`, each with these
+claims:
 
 | Claim | Value |
 | --- | --- |

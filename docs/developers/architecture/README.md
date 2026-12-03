@@ -41,9 +41,6 @@ These rules matter more than any single provider choice:
   boundary.
 - Provider SDK types stop at adapters; core contracts and engine policy stay
   provider-neutral.
-- Conversation memory accepts the neutral `MemoryModel` protocol. LangChain chat models work
-  through a compatibility adapter in `harborrag_memory.langchain`; `langchain-core` supplies
-  message conversion and trimming, and LangGraph is not required.
 - Durable ingestion runs on [Temporal](https://docs.temporal.io/) behind a provider-neutral
   gateway. Retrieval is a direct, latency-sensitive path that never goes through Temporal.
 

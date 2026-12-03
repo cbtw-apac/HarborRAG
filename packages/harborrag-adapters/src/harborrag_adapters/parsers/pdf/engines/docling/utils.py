@@ -53,7 +53,7 @@ class DoclingConfigurationMixin:
         except ImportError as exc:
             raise ImportError(
                 "PDF parsing with Docling requires `docling`; install "
-                "`harborrag-adapters[pdf-docling]` or `pip install docling`."
+                "`harborrag[pdf-docling]` or `pip install docling`."
             ) from exc
         pipeline_options = self.options.pipeline_options or self._pipeline_options()
         format_option = self._pdf_format_option(PdfFormatOption, pipeline_options)
@@ -166,7 +166,7 @@ class DoclingConfigurationMixin:
         except ImportError as exc:
             raise ImportError(
                 "Docling accelerator detection requires `docling`; install "
-                "`harborrag-adapters[pdf-docling]` or `pip install docling`."
+                "`harborrag[pdf-docling]` or `pip install docling`."
             ) from exc
         return str(decide_device(configured))
 

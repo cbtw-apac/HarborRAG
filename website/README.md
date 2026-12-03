@@ -6,8 +6,8 @@ authoritative:
 
 - `docs/TOC.md` defines the documentation sections, their order and curated links.
 - `docs/**/*.md` supplies the task and architecture guides.
-- `packages/*/pyproject.toml` and `packages/*/README.md` supply package metadata and
-  reference pages.
+- `packages/*/README.md` supplies the package reference pages. A package folder with a
+  `pyproject.toml`, which only the MCP server has, takes its name and description from it.
 - The root `pyproject.toml` supplies the product description, version and repository
   URLs.
 
@@ -125,13 +125,14 @@ no reader of the documentation will ever see.
 | Source | Published as | Audience |
 | --- | --- | --- |
 | `docs/**/*.md` | `/docs/**` | Everyone |
-| `packages/<name>/README.md` | `/docs/packages/<name>/` and the PyPI project page | Package users |
+| `packages/<name>/README.md` | `/docs/packages/<name>/`; for `harborrag` and `harborrag-mcp-server`, also the PyPI project page | Package users |
 | `packages/<name>/docs/**/*.md` | *reserved, see below* | Package users needing depth |
 | `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, `LICENSE` | `/docs/<name>.html` | Everyone |
 | Any other `README.md` (under `src/`, `tests/`, `deploy/`, `examples/`, `website/`) | Not published | Contributors working in that directory |
 
-A `packages/<name>/README.md` is only discovered when the directory is a real
-distribution: the builder finds packages by their `pyproject.toml`.
+A `packages/<name>/README.md` is only discovered when the directory has a
+`pyproject.toml`, as `harborrag-mcp-server` does, or a `src/` folder, as every layer of the
+`harborrag` package does.
 
 Check where a change lands before writing it:
 
@@ -151,9 +152,11 @@ keep the package README as the entry point.
 
 ## Package README conventions
 
-Each `packages/<name>/README.md` is set as `readme` in that package's `pyproject.toml`, so
-it is both the site's package page and the package's **PyPI project page**. Write it for
-someone who arrived from PyPI knowing nothing about the monorepo.
+`packages/harborrag/README.md` is the `readme` of the root `pyproject.toml` and
+`packages/harborrag-mcp-server/README.md` that of the MCP server's, so each is both the
+site's package page and the package's **PyPI project page**. Write them for someone who
+arrived from PyPI knowing nothing about the monorepo. The other package READMEs describe a
+layer that ships inside `harborrag` and appear only on the site.
 
 Keep it simple, clear and professional. A package README is an entry point, not a manual:
 state what the package is, show it working, then link onward.

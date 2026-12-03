@@ -21,12 +21,12 @@ from harborrag_core.ingestion.source_query import ProcessingProfileInput, Source
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.tasks import pending_source_task
 from harborrag_runtime.execution.source_conversion import to_source_request
+from harborrag_runtime.execution.task_registry import (
+    IngestionTaskRegistry,
+)
 from harborrag_runtime.ingestion import SourceIngestionService
 from harborrag_runtime.temporal.gateway import to_temporal_source
 from harborrag_runtime.temporal.schemas import SourceIngestionInput
-from harborrag_runtime.temporal.task_registry import (
-    IngestionTaskRegistry,
-)
 
 from ...fixtures.release import (
     build_control_plane,

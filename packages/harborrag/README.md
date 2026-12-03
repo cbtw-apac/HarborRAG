@@ -1,17 +1,18 @@
 # harborrag
 
-The Python SDK of [HarborRAG](https://github.com/cbtw-apac/HarborRAG): ingest your
-sources, search them, walk the knowledge graph and chat over them from your own code.
-`harborrag` is the public facade and install bundle of the HarborRAG packages. Importing it
-does not create provider clients or open network connections.
+[HarborRAG](https://github.com/cbtw-apac/HarborRAG) in one package: ingest your sources,
+search them, walk the knowledge graph and chat over them from your own code. `harborrag`
+holds the Python SDK, the runtime, conversation memory, the `harborrag` operator command and
+the HTTP API. Importing it does not create provider clients or open network connections.
 
 - Documentation: <https://github.com/cbtw-apac/HarborRAG/tree/main/docs>
 - Source: <https://github.com/cbtw-apac/HarborRAG>
 
 New to HarborRAG? Start with the
 [Quick Start](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/quick-start.md),
-which runs HarborRAG from a clone of the repository. The `harborrag` operator command runs
-from that checkout; this package is for using HarborRAG as a Python library.
+which runs HarborRAG from a clone of the repository. This package installs the `harborrag`
+operator command too, but apart from `harborrag --help` it runs only inside such a checkout;
+install the package to use HarborRAG as a Python library.
 
 ## Install
 
@@ -20,15 +21,24 @@ pip install "harborrag[local]"
 ```
 
 The `local` extra adds the clients the SDK needs to work with the local HarborRAG stack:
-Qdrant, FalkorDB, S3, the model client, chunking, the control plane, parsers and tables.
+Qdrant, FalkorDB, PostgreSQL, S3 and Temporal, the model client, chunking, the control
+plane, parsers and tables.
 
-A bare `pip install harborrag` installs the runtime and the public facade but no
-third-party provider clients. Other extras add one provider client each (`qdrant`,
+A bare `pip install harborrag` installs the SDK, the runtime and the `harborrag` command but
+no third-party provider clients. Other extras add one provider client each (`qdrant`,
 `falkordb`, `postgres`, `s3`, `redis`), the model client for chat, embeddings and
-reranking (`chat`), the Temporal client (`temporal`), the HTTP API (`server`), the MCP
-server (`mcp`), the `harborrag` command (`cli`) or the conversation memory package
-(`memory`). `all` adds all of them. See
+reranking (`chat`), the Temporal client (`temporal`), the HTTP API server (`server`), or
+the clients a reading or an ingesting deployment needs (`reader`, `production`). `all` adds
+all of them. See
 [Choose the extras you need](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/installation.md#choose-the-extras-you-need).
+
+The MCP server is a separate package,
+[`harborrag-mcp-server`](https://pypi.org/project/harborrag-mcp-server/), which requires
+`harborrag` at the same version:
+
+```bash
+pip install "harborrag-mcp-server[reader]"
+```
 
 ## Quick start
 
@@ -86,7 +96,7 @@ explains each part.
 ## What it provides
 
 - `HarborRAG`, an async context manager with the service facades `ingestion`,
-  `retrieval`, `graph`, `chat`, `knowledge` and `memory`.
+  `retrieval`, `graph`, `chat` and `knowledge`.
 - `HarborRAGConfig` and `ExecutionMode`, which pick inline (`direct`, the default) or
   durable (`temporal`) execution. `HarborRAG.from_config(path)` loads them from a YAML
   file with `execution_mode`, `discover_plugins` and `runtime` keys.
@@ -109,11 +119,15 @@ Temporal import fails with `MissingOptionalDependencyError`, which names the ext
 install. See
 [Python SDK: Ingestion](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/python-sdk/README.md#ingestion).
 
-## Related packages
+## What else is inside
 
-`harborrag` re-exports stable APIs from the other HarborRAG packages. Install one of them
-directly for a narrower dependency tree; see
-[Install individual packages](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/installation.md#install-individual-packages).
+The `harborrag` module re-exports the stable APIs of HarborRAG's layers, which ship in this
+package as import packages of their own: `harborrag_core` (contracts and domain),
+`harborrag_adapters` (connectors, parsers, stores and model clients), `harborrag_engine`
+(ingestion and retrieval), `harborrag_memory` (conversation memory), `harborrag_runtime`
+(runtime and Temporal orchestration) and `harborrag_app` (the `harborrag` command and the
+HTTP API). See
+[The layers inside `harborrag`](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/installation.md#the-layers-inside-harborrag).
 
 ## Contributing
 

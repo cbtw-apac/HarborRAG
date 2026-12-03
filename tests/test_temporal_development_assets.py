@@ -85,20 +85,31 @@ def test_temporal_compose_mounts_its_required_dynamic_config() -> None:
 
 
 def test_worker_image_installs_durable_artifact_adapters() -> None:
-    runtime_project = (ROOT / "packages/harborrag-runtime/pyproject.toml").read_text(
-        encoding="utf-8"
-    )
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "optional-dependencies"
+    ]
     dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
 
-    adapter_extras = (
-        "chunking,chunking-code,control-plane,falkordb,langfuse,llm,opentelemetry,parsers,"
-        "pdf-liteparse,postgres,qdrant,redis,s3,tables"
-    )
-    release_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"
-    ]["version"]
-    assert f"harborrag-adapters[{adapter_extras}]=={release_version}" in runtime_project
-    assert f"harborrag-adapters[{adapter_extras}]'" in dockerfile
+    production = set(extras["production"])
+    for extra in (
+        "chunking",
+        "chunking-code",
+        "control-plane",
+        "falkordb",
+        "langfuse",
+        "llm",
+        "opentelemetry",
+        "parsers",
+        "pdf-liteparse",
+        "postgres",
+        "qdrant",
+        "redis",
+        "s3",
+        "tables",
+        "temporal",
+    ):
+        assert set(extras[extra]) <= production, extra
+    assert "-e '.[production]'" in dockerfile
 
 
 def test_temporal_and_worker_subcommands_have_separate_ownership() -> None:

@@ -90,34 +90,6 @@ the same gateway key.
 Rerank calls go to `/v1/rerank` under `HARBORRAG_URL`. A URL that already ends in
 `/v1`, such as the default `https://api.openai.com/v1`, does not get a second one.
 
-### Optional memory model
-
-The conversation-memory layer (query rewriting, fact extraction and session summaries)
-can use a cheaper model than chat. Add a `memory` logical model under `chat.models` in
-`config/models/models.yaml`, and set `HARBORRAG_MEMORY_MODEL` in `env/.env.models` to
-the endpoint's name for that model:
-
-```yaml
-    memory:
-      deployments:
-        - name: openai-compatible-memory
-          provider: openai_compatible
-          model: ${HARBORRAG_MEMORY_MODEL}
-          api_base: ${HARBORRAG_URL:-https://api.openai.com/v1}
-          api_key: ${HARBORRAG_CHAT_API_KEY}
-          capabilities:
-            streaming: false
-            structured_output: true
-            json_mode: true
-            tools: false
-```
-
-It uses the `primary` chat model's URL and key, and must declare `structured_output`
-and `json_mode`: extraction and summarization need schema-constrained answers. Without
-the logical model named by `HARBORRAG_MEMORY_MODEL_PROFILE` (default `memory`), the
-layer uses the default chat model. `HARBORRAG_MEMORY_PROVIDER` and
-`HARBORRAG_MEMORY_API_KEY` belong to a catalog that calls a provider directly.
-
 ## Call a provider directly
 
 To call a provider through its own API, write deployments that name the provider, list
@@ -235,7 +207,7 @@ For paid, credentialed checks, use the model smoke scripts in
 
 ## Load a family from Python
 
-Install `harborrag-adapters[llm]` outside the repository's environment. Embedding and
+Install `harborrag[llm]` outside the repository's environment. Embedding and
 reranking use `HarborEmbedClientConfig`/`HarborEmbedClient` and
 `HarborRerankClientConfig`/`HarborRerankingClient`. `from_dict(...)` takes a mapping,
 a `SecretResolver` can supply secrets, and `from_file`/`from_dict` take `overrides`
