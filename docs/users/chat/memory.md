@@ -135,6 +135,15 @@ It returns an `ErasureReport`, whose `as_dict()` gives the counts `memories`,
 `completion_requests`. 2.0.0 writes no memories itself; `memories` counts the
 ones earlier releases stored.
 
+A 2.0.0a2 application that called `HarborRAG().memory.extract` also stored a vector for
+each memory it extracted, in the tenant's `{storage_namespace_prefix}_{tenant_id}_memories`
+Qdrant collection, such as `harborrag_DEFAULT_memories`. A vector holds the memory's
+embedding and owner IDs, not its text. `erase_user` deletes those vectors only when the
+service is given the memory index, a `QdrantMemoryIndex` from
+`harborrag_adapters.repositories.vector`, as `index`; without it, `index_points` stays 0
+and the vectors remain. 2.0.0 never reads that collection, so you can also delete the
+whole collection in Qdrant to remove every such vector at once.
+
 While a session of the user is answering a turn, the erasure fails with a
 conflict (`HarborConflictError`); run it again once the turn ends. An erasure
 that fails partway can be run again, and it finishes what is left.

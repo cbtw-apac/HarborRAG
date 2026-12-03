@@ -125,7 +125,7 @@ layer packages before you install it. Follow the
 
 #### harborrag-memory
 
-- **Breaking.** The unused long-term memory pipeline is removed: `HarborRAG().memory`, `MemoryManager`, rolling summaries, query rewriting, recall, entity anchoring and fact extraction, with every `HARBORRAG_MEMORY_*` setting and the `langchain` extra of `harborrag-adapters`. Chat already replayed only the last three exchanges, so answers do not change. `HARBORRAG_MEMORY_*` variables are ignored; delete `memory_*` keys from `runtime:` in `harborrag.yaml` or an SDK configuration file, which now refuse them. Erasing a user still removes the memories earlier releases stored. [Removed symbols and replacements](docs/users/upgrading/2.0.0-reference.md#removed-symbols-and-their-replacements)
+- **Breaking.** The unused long-term memory pipeline is removed: `HarborRAG().memory`, `MemoryManager`, rolling summaries, query rewriting, recall, entity anchoring and fact extraction, with every `HARBORRAG_MEMORY_*` setting and the `langchain` extra of `harborrag-adapters`. Chat already replayed only the last three exchanges, so answers do not change. `HARBORRAG_MEMORY_*` variables are ignored; delete `memory_*` keys from `runtime:` in `harborrag.yaml` or an SDK configuration file, which now refuse them. Erasing a user still removes the memories earlier releases stored in the control database; the vectors of memories that a 2.0.0a2 application extracted stay in Qdrant unless you remove them as described in [Erase a user's history](docs/users/chat/memory.md#erase-a-users-history). [Removed symbols and replacements](docs/users/upgrading/2.0.0-reference.md#removed-symbols-and-their-replacements)
 
 #### harborrag-runtime
 
