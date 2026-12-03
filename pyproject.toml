@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "harborrag"
 version = "2.0.0"
-description = "A modular, provider-agnostic RAG framework for engineering knowledge with connectors, parsers, repositories, runtime, API, and MCP support"
+description = "A modular, provider-agnostic RAG framework for engineering knowledge with a Python SDK, connectors, parsers, repositories, runtime, CLI and HTTP API"
 readme = "packages/harborrag/README.md"
 authors = [
     { name = "HarborRAG Contributors" },
