@@ -118,7 +118,7 @@ For the SDK with the clients of the local stack, install the `local` extra:
 pip install "harborrag[local]"
 ```
 
-HarborRAG ships eight packages. `harborrag` is the facade that pulls in the rest:
+HarborRAG ships seven packages. `harborrag` is the facade that pulls in the rest:
 
 ```bash
 pip install harborrag

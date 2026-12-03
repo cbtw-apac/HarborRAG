@@ -3,7 +3,7 @@
 This page is for maintainers who publish HarborRAG packages to PyPI. Contributors do not need
 it; the pull-request path is in [Contributing](../../CONTRIBUTING.md).
 
-A release moves the workspace and its eight public packages to one version: you prepare the version bump on a branch,
+A release moves the workspace and its seven public packages to one version: you prepare the version bump on a branch,
 merge it, then publish from `main`. `release.py` drives both halves. Release only from a
 reviewed, clean commit.
 
