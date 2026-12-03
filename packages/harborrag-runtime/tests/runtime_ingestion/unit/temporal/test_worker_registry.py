@@ -12,12 +12,12 @@ from harborrag_runtime.temporal.retry_workflow import (
     DocumentRetryWorkflow,
     RetryFailuresWorkflow,
 )
-from harborrag_runtime.temporal.source_batch_workflow import SourceBatchWorkflow
-from harborrag_runtime.temporal.source_workflow import (
+from harborrag_runtime.temporal.scheduled_source_workflow import (
     ScheduledSourceIngestionWorkflow,
-    SourceIngestionWorkflow,
     _scheduled_task_id,
 )
+from harborrag_runtime.temporal.source_batch_workflow import SourceBatchWorkflow
+from harborrag_runtime.temporal.source_workflow import SourceIngestionWorkflow
 
 WORKFLOWS = (
     SourceIngestionWorkflow,

@@ -23,6 +23,7 @@ from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config.temporal import TemporalRuntimeConfig
 from harborrag_runtime.ingestion.connections import ConnectionNotFoundError
 from harborrag_runtime.temporal import ingestion_activities as activity_module
+from harborrag_runtime.temporal.scheduled_source_workflow import ScheduledSourceIngestionWorkflow
 from harborrag_runtime.temporal.schemas import (
     ScheduledRunMetricInput,
     ScheduledSourceIngestionInput,
@@ -32,7 +33,6 @@ from harborrag_runtime.temporal.schemas import (
     SourceIngestionInput,
     SourceIngestionResult,
 )
-from harborrag_runtime.temporal.source_workflow import ScheduledSourceIngestionWorkflow
 
 from .test_client import _source, _source_result
 

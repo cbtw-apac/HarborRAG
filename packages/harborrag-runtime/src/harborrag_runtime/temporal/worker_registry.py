@@ -11,8 +11,9 @@ from .ingestion_activities import IngestionActivities
 from .maintenance_activities import MaintenanceActivities
 from .reindex_workflow import ReindexWorkflow
 from .retry_workflow import DocumentRetryWorkflow, RetryFailuresWorkflow
+from .scheduled_source_workflow import ScheduledSourceIngestionWorkflow
 from .source_batch_workflow import SourceBatchWorkflow
-from .source_workflow import ScheduledSourceIngestionWorkflow, SourceIngestionWorkflow
+from .source_workflow import SourceIngestionWorkflow
 
 
 def _stage_activities(
