@@ -8,12 +8,12 @@ documentation and configuration examples it affects.
 ## Development setup
 
 Get a checkout and its local stack running with the
-[Quick Start](docs/getting-started/quick-start.md), then add the lint, type-check and test
-tools as in
+[Quick Start](docs/getting-started/quick-start.md). Its sync also installs the `dev` and
+`docs` dependency groups, which hold the lint, type-check, test and documentation tools; see
 [Running HarborRAG from a checkout](docs/developers/checkout-quick-start.md#1-install-the-development-tools):
 
 ```bash
-uv sync --all-packages --extra dev --extra production
+uv sync --all-packages --extra production
 ```
 
 Install the git hooks:
@@ -214,14 +214,15 @@ place; rewrite only the stable, community-useful information in the right public
 Build and test the documentation site with:
 
 ```bash
-uv sync --all-packages --extra dev --extra docs
+uv sync --all-packages
 uv run python website/build.py --output site --templates website/templates
 uv run pytest tests/test_website_*.py tests/test_link_checker*.py
 uv run python website/check_branding.py
 uv run python website/check_publication.py
 ```
 
-The `docs` extra matters: without `markdown`, `pygments` and `pymdown-extensions` the builder
+The `docs` dependency group matters: without `markdown`, `pygments` and `pymdown-extensions`,
+which a sync with `--no-default-groups` leaves out, the builder
 falls back to a degraded renderer, in which tables render as raw `|` pipes and heading anchors
 are lost, while still reporting success. It prints a warning, so read the build output rather
 than only its exit code.

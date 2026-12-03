@@ -72,8 +72,8 @@ class MarkdownProcessor(
             return html
 
         except ImportError:
-            # The `markdown` package lives in the `docs` extra, so a plain
-            # `uv sync --extra dev` leaves it missing and every page silently
+            # The `markdown` package lives in the `docs` dependency group, so a
+            # `uv sync --no-default-groups` leaves it missing and every page silently
             # renders through the degraded fallback: tables stay raw `|` pipes,
             # syntax highlighting and heading anchors are lost, and the build
             # still reports success. Say so loudly instead.

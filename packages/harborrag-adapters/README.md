@@ -13,13 +13,16 @@ which works from a clone of the repository.
 
 ## Install
 
+This layer ships inside the [`harborrag`](https://pypi.org/project/harborrag/) package and is
+not published on its own. Installing `harborrag` makes `harborrag_adapters` importable:
+
 ```bash
-pip install harborrag-adapters
+pip install harborrag
 ```
 
-The base install brings `harborrag-core`, `requests`, SQLAlchemy and `aiosqlite`. That is
-enough for the connectors, the plain-text, Markdown and JSON parsers, and the SQLite,
-filesystem and in-memory repositories. Everything else is an extra:
+The base install brings `requests`, SQLAlchemy and `aiosqlite`. That is enough for the
+connectors, the plain-text, Markdown and JSON parsers, and the SQLite, filesystem and
+in-memory repositories. Everything else is an extra of `harborrag`:
 
 | Extra | Adds | Needed for |
 | --- | --- | --- |
@@ -39,7 +42,7 @@ Parsers for Office files, images and PDFs have their own extras, such as `parser
 [Add parser and PDF extras](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/getting-started/installation.md#add-parser-and-pdf-extras).
 
 ```bash
-pip install "harborrag-adapters[llm,parsers,chunking-code]"
+pip install "harborrag[llm,parsers,chunking-code]"
 ```
 
 ## Quick start

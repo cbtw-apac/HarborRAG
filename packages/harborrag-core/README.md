@@ -5,13 +5,16 @@ domain models, protocol contracts (ports), storage schemas and security helpers.
 when you write an adapter or type a function against HarborRAG data. It depends only on
 Pydantic and performs no I/O on import.
 
-Every other HarborRAG package depends on this one. To use HarborRAG as a library, install
-the [`harborrag`](https://pypi.org/project/harborrag/) facade instead.
+Every other HarborRAG layer depends on this one. To use HarborRAG as a library, import the
+`harborrag` facade instead.
 
 ## Install
 
+This layer ships inside the [`harborrag`](https://pypi.org/project/harborrag/) package and is
+not published on its own. Installing `harborrag` makes `harborrag_core` importable:
+
 ```bash
-pip install harborrag-core
+pip install harborrag
 ```
 
 ## Quick start

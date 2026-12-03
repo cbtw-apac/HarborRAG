@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Some migrations delete data that a downgrade cannot restore. Start one API process, wait
 for `/readyz`, then start the workers, provision MCP reader accounts, and re-ingest each
 connection in `force` mode. Check the renamed CLI commands before restarting automation.
-Follow the [upgrade checklist](docs/users/upgrading/2.0.0.md).
+2.0.0 ships as two packages, `harborrag` and `harborrag-mcp-server`: uninstall the 2.0.0a2
+layer packages before you install it. Follow the
+[upgrade checklist](docs/users/upgrading/2.0.0.md).
 
 ### Added
 
@@ -76,6 +78,13 @@ Follow the [upgrade checklist](docs/users/upgrading/2.0.0.md).
 
 ### Changed
 
+#### Packaging
+
+- **Breaking.** HarborRAG ships two packages, `harborrag` and `harborrag-mcp-server`. `harborrag-core`, `harborrag-adapters`, `harborrag-engine`, `harborrag-memory`, `harborrag-runtime` and `harborrag-app` are no longer published: their import packages ship inside `harborrag`, so imports do not change. Replace `harborrag-adapters[<extra>]` and the other layer requirements with `harborrag[<extra>]`, and uninstall the layer packages before you install 2.0.0. [Two packages replace eight](docs/users/upgrading/2.0.0.md#two-packages-replace-eight)
+- **Breaking.** The `mcp`, `cli` and `memory` extras of `harborrag` are gone. Every install has the `harborrag` command and conversation memory; install the MCP server with `harborrag-mcp-server[reader]`. `harborrag[all]` no longer includes the MCP server.
+- `harborrag[local]` also installs the PostgreSQL and Temporal clients, `harborrag[production]` installs every client an ingestion worker needs, Temporal included, and messages about a missing optional dependency name the `harborrag` extra to install.
+- In a checkout, the lint, test and documentation tools are the `dev` and `docs` dependency groups, which `uv sync` installs by default, instead of extras. `make bootstrap` installs the `dev` group too, which needs pip 25.1 or newer.
+
 #### harborrag-app
 
 - **Breaking.** Replace `source` and `ingest` commands with `connections` and `ingestions`. Pass `PROJECT_ID/CONNECTION_ID` and use `-o json` for machine-readable output. Update scripts that read the old JSON envelope or exit codes. [CLI migration guide](docs/users/upgrading/2.0.0.md#update-scripts-for-cli-v200) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133)
@@ -121,6 +130,7 @@ Follow the [upgrade checklist](docs/users/upgrading/2.0.0.md).
 #### harborrag-runtime
 
 - **Breaking.** Legacy SDK knowledge methods, unused storage and parser aliases, and the unused memory extraction queue have been removed. [Removed symbols and replacements](docs/users/upgrading/2.0.0-reference.md#removed-symbols-and-their-replacements) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- **Breaking.** Modules that nothing in HarborRAG used are removed, among them `harborrag_core.schemas.{documents,cache,state}`, `harborrag_core.models.cost`, `harborrag_engine.retrieval.evidence` and `harborrag_runtime.temporal.process_isolation`, with the re-export shims `harborrag_runtime.temporal.task_registry` and `harborrag_runtime.ingestion.stage_observation`. [Removed symbols and replacements](docs/users/upgrading/2.0.0-reference.md#removed-symbols-and-their-replacements)
 
 ### Security
 

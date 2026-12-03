@@ -43,7 +43,7 @@ EPUB keep theirs; a `pdf` definition replaces the whole PDF parser.
 
 Pre-2007 binary (OLE) files are read without LibreOffice or another converter. The
 `.doc` and `.ppt` engines need `olefile`, installed by the `parsers`, `document`,
-`presentation` and `parsers-all` extras of `harborrag-adapters`.
+`presentation` and `parsers-all` extras of `harborrag`.
 
 | Format | Suffixes / MIME type | Engine | What is extracted |
 | --- | --- | --- | --- |

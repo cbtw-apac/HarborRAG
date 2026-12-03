@@ -16,16 +16,13 @@ real credentials or content.
 - Run every command from the repository root.
 - Use the workspace environment from
   [CONTRIBUTING](../../../../../CONTRIBUTING.md#development-setup). The root `dev`
-  dependency group adds `harborrag-adapters[parsers,pdf-liteparse]`, the engines the
-  shipped `config/ingestion/parsers.yaml` enables, so `uv run` already has them.
-- Do not narrow the sync to one package, such as `uv sync --package harborrag-adapters`.
-  `uv sync` removes every package the narrowed selection does not need, including the
-  `harborrag-runtime` dependencies these scripts import from source.
-- To try an engine that `parsers.yaml` leaves commented out, add the adapters extra that
+  dependency group adds the parser and LiteParse engines that the shipped
+  `config/ingestion/parsers.yaml` enables, so `uv run` already has them.
+- To try an engine that `parsers.yaml` leaves commented out, add the `harborrag` extra that
   installs it, for example `pdf` (Docling, MinerU, PaddleOCR, PyMuPDF and RapidOCR):
 
   ```bash
-  uv sync --all-packages --extra dev --extra production --extra pdf
+  uv sync --all-packages --extra production --extra pdf
   ```
 
 - Pick a source with at least one readable, non-sensitive document, and give the

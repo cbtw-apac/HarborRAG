@@ -23,15 +23,16 @@ and access to the chat and embedding models listed in the
 ### 1. Install the development tools
 
 [Quick Start step 1](../getting-started/quick-start.md#1-clone-the-repository-and-install-the-cli)
-clones the repository and installs the CLI. To change code, also install the `dev` extra,
-which adds the lint, type-check and test tools:
+clones the repository and installs the CLI. Its sync also installs the `dev` and `docs`
+dependency groups, which hold the lint, type-check, test and documentation tools, so the
+checkout is ready to change code:
 
 ```bash
-uv sync --all-packages --extra dev --extra production
+uv sync --all-packages --extra production
 ```
 
-The environment takes about 930 MB. `--extra dev` on its own leaves out the Temporal,
-PostgreSQL, Qdrant, FalkorDB and MinIO clients that the stack commands below need.
+The environment takes about 900 MB. Without `--extra production`, the Temporal, PostgreSQL,
+Qdrant, FalkorDB and MinIO clients that the stack commands below need are left out.
 
 ### 2. Confirm the CLI
 
@@ -287,8 +288,8 @@ uv run make coverage
 The first command runs one package's tests, the second the whole suite, and the third the
 suite with the 90% coverage gate.
 
-`--extra dev` covers most of the suite, but several packages gate optional adapters behind
-their own extras. To run it the way CI does:
+That environment covers most of the suite, but some tests need optional adapters from other
+extras. To run it the way CI does:
 
 ```bash
 uv sync --all-packages --all-extras

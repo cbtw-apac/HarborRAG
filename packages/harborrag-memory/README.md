@@ -3,20 +3,20 @@
 The conversation use cases of [HarborRAG](https://github.com/cbtw-apac/HarborRAG) chat:
 per-turn message records, titles, turn locks, model-usage records, the conversation
 directory, and the inspection and erasure of what one user left behind. The contracts live
-in `harborrag-core` and the durable stores in `harborrag-adapters`.
+in `harborrag_core` and the durable stores in `harborrag_adapters`.
 
 ## Install
 
-```bash
-pip install harborrag-memory
-```
+This layer ships inside the [`harborrag`](https://pypi.org/project/harborrag/) package and is
+not published on its own. Every install of `harborrag` includes it:
 
-`harborrag-runtime` and `harborrag-app` depend on this package, so every install of the
-[`harborrag`](https://pypi.org/project/harborrag/) facade already includes it.
+```bash
+pip install harborrag
+```
 
 ## Quick start
 
-This example needs only this package: the bounded in-memory conversation store ships in
+This example needs only the base install: the bounded in-memory conversation store ships in
 `harborrag_memory.tiers.in_memory`. Any `ConversationRepository` works in its place.
 
 ```python
