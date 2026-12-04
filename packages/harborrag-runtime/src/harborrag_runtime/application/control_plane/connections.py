@@ -180,12 +180,7 @@ class ConnectionService:
             cursor=cursor,
             scheduled=scheduled,
         )
-        views = await read_connection_views(
-            await self._runs(),
-            connections,
-            batch=True,
-            next_runs=await self._next_runs(tenant_id, connections),
-        )
+        views = await self._views(tenant_id, connections, batch=True)
         return views, next_cursor
 
     async def searchable(
@@ -763,13 +758,31 @@ class ConnectionService:
 
     async def _view(self, connection: Connection) -> dict[str, Any]:
         """Return the API view with the latest run, document count and next scheduled run."""
+        views = await self._views(connection.tenant_id, [connection], batch=False)
+        return views[0]
+
+    async def _views(
+        self, tenant_id: str, connections: Sequence[Connection], *, batch: bool
+    ) -> list[dict[str, Any]]:
+        """Return views with connector defaults merged into the stored tuning overrides."""
         views = await read_connection_views(
             await self._runs(),
-            [connection],
-            batch=False,
-            next_runs=await self._next_runs(connection.tenant_id, [connection]),
+            connections,
+            batch=batch,
+            next_runs=await self._next_runs(tenant_id, connections),
         )
-        return views[0]
+        for connection, view in zip(connections, views, strict=True):
+            spec = source_types.get(connection.source_type)
+            defaults = source_types.connector_defaults(connection.source_type)
+            view["advanced"] = {
+                **{
+                    name: defaults[name]
+                    for name in spec.tuning_model.model_fields
+                    if name in defaults
+                },
+                **connection.tuning,
+            }
+        return views
 
     async def _next_runs(
         self, tenant_id: str, connections: Sequence[Connection]

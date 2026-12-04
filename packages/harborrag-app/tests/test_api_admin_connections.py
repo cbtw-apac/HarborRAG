@@ -424,21 +424,48 @@ def test_a_project_named_by_its_display_name_points_at_its_id(client: TestClient
 def test_advanced_settings_are_kept_replaced_and_reset(client: TestClient) -> None:
     created = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 20}})
     kept = client.put(_PATH, json=_BODY)
+    read_kept = client.get(_PATH)
+    listed_kept = client.get("/v1/admin/connections", params={"project_id": "demo"})
     replaced = client.put(_PATH, json={**_BODY, "advanced": {"page_size": None, "max_retries": 5}})
     reset = client.put(_PATH, json={**_BODY, "advanced": {}})
     refused = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 0}})
     too_large = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 101}})
 
-    assert created.json()["advanced"] == {"page_size": 20}
-    assert kept.json()["advanced"] == {"page_size": 20}
+    defaults = {
+        "requests_per_minute": 60,
+        "page_size": 50,
+        "request_timeout_seconds": 30,
+        "max_retries": 3,
+        "backoff_factor": 0.5,
+    }
+    assert created.status_code == 201
+    assert created.json()["advanced"] == {**defaults, "page_size": 20}
+    assert kept.json()["advanced"] == {**defaults, "page_size": 20}
+    assert read_kept.json()["advanced"] == {**defaults, "page_size": 20}
+    assert listed_kept.json()["items"][0]["advanced"] == {**defaults, "page_size": 20}
     assert kept.headers["ETag"] == 'W/"rev-1"'
-    assert replaced.json()["advanced"] == {"max_retries": 5}
+    assert replaced.json()["advanced"] == {**defaults, "max_retries": 5}
     assert replaced.headers["ETag"] == 'W/"rev-2"'
-    assert reset.json()["advanced"] == {}
+    assert reset.json()["advanced"] == defaults
     assert refused.status_code == 422
     assert refused.json()["error"]["details"][0]["field"] == "advanced.page_size"
     assert too_large.json()["error"]["details"][0]["field"] == "advanced.page_size"
-    assert client.get(_PATH).json()["advanced"] == {}
+    assert client.get(_PATH).json()["advanced"] == defaults
+
+
+@pytest.mark.parametrize("advanced", [None, {}], ids=["null", "empty"])
+def test_new_connection_reads_default_advanced_settings(
+    client: TestClient, advanced: dict[str, Any] | None
+) -> None:
+    created = client.put(_PATH, json={**_BODY, "advanced": advanced})
+    read = client.get(_PATH)
+    omitted = client.put(_PATH, json=_BODY)
+
+    assert created.status_code == 201
+    assert created.json()["advanced"]["page_size"] == 50
+    assert read.json()["advanced"] == created.json()["advanced"]
+    assert omitted.json()["advanced"] == created.json()["advanced"]
+    assert omitted.headers["ETag"] == created.headers["ETag"]
 
 
 def test_sharepoint_page_size_above_100_is_refused_without_saving(client: TestClient) -> None:
@@ -456,7 +483,7 @@ def test_sharepoint_page_size_above_100_is_refused_without_saving(client: TestCl
         assert refused.json()["error"]["details"][0]["field"] == "advanced.page_size"
     assert missing.status_code == 404
     assert created.status_code == 201
-    assert stored.json()["advanced"] == {"page_size": 100}
+    assert stored.json()["advanced"]["page_size"] == 100
     assert stored.headers["ETag"] == created.headers["ETag"]
 
 
