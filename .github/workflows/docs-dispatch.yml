@@ -30,9 +30,21 @@ jobs:
             TAG=""; PKG=""; CHANNEL=main; REASON=$GITHUB_EVENT_NAME
           fi
           printf 'version=%s\ntag=%s\npackage=%s\nchannel=%s\nreason=%s\n' "$VERSION" "$TAG" "$PKG" "$CHANNEL" "$REASON" >> "$GITHUB_OUTPUT"
+      # Short-lived token from the docs-sync GitHub App. The App is installed on
+      # harborrag-doc-website only; this repo just holds its Client ID and private key.
+      # repository_dispatch needs Contents: write on the TARGET repo, so scope the token to that.
+      - name: Create docs-sync App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DOCS_SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DOCS_SYNC_APP_PRIVATE_KEY }}
+          owner: cbtw-apac
+          repositories: harborrag-doc-website
+          permission-contents: write
       - name: Dispatch to harborrag-doc-website
         env:
-          TOKEN: ${{ secrets.DOCS_DISPATCH_TOKEN }}
+          TOKEN: ${{ steps.app-token.outputs.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           CHANNEL: ${{ steps.meta.outputs.channel }}
           PKG: ${{ steps.meta.outputs.package }}
