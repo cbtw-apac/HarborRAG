@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
@@ -22,26 +23,56 @@ from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.retrieval.service import document_context
 from harborrag_engine.retrieval.service.document_context import DocumentContextReader
 
+pytestmark = pytest.mark.unit
+
 ACCESS = AccessContext.system("tenant-1")
 CONTEXT = StorageOperationContext.for_access(
     ACCESS, operation_kind="document-context", idempotency_key="request-1"
 )
-SECTIONS = (("Overview",), ("Details",), ("Details",), ("Details",))
+SECTIONS = (("Overview",), ("Details",), ("Details",))
+
+
+@dataclass(frozen=True, slots=True)
+class _Placement:
+    """Where a record sits in its stored chunk set.
+
+    Attributes:
+        record_kind: Route or evidence.
+        ordinal: Position among the records of the same kind.
+        section_path: Section the record belongs to.
+    """
+
+    record_kind: RecordKind
+    ordinal: int
+    section_path: tuple[str, ...]
+
+
+ROUTED_RECORDS = (
+    _Placement(RecordKind.ROUTE, 0, ()),
+    _Placement(RecordKind.ROUTE, 1, ("Overview",)),
+    _Placement(RecordKind.EVIDENCE, 0, ("Overview",)),
+    _Placement(RecordKind.ROUTE, 2, ("Details",)),
+    _Placement(RecordKind.EVIDENCE, 1, ("Details",)),
+    _Placement(RecordKind.EVIDENCE, 2, ("Details",)),
+    _Placement(RecordKind.ROUTE, 3, ("Appendix",)),
+)
 
 
 def _chunk(
     index: int,
     content: str,
     tenant_id: str = "tenant-1",
-    record_kind: RecordKind = RecordKind.EVIDENCE,
+    *,
+    placement: _Placement | None = None,
 ) -> ChunkRecord:
+    place = placement or _Placement(RecordKind.EVIDENCE, index, SECTIONS[index])
     return ChunkRecord(
         strategy_version="strategy-1",
         logical_chunk_id=f"logical-{index}",
         chunk_id=f"chunk-{index}",
         connector_type=ConnectorType.LOCAL,
         document_kind=DocumentKind.LOCAL_FILE,
-        record_kind=RecordKind.EVIDENCE,
+        record_kind=place.record_kind,
         chunk_kind=ChunkKind.TEXT,
         tenant_id=tenant_id,
         connection_id="connection-1",
@@ -50,13 +81,13 @@ def _chunk(
         source_version="source-version-1",
         document_id="document-1",
         document_version_id="version-1",
-        ordinal=index,
+        ordinal=place.ordinal,
         content=content,
         embedding_text=content,
         search_text=content,
         token_count=3,
         content_hash=f"hash-{index}",
-        hierarchy=ChunkHierarchy(document_title="Guide", section_path=SECTIONS[index]),
+        hierarchy=ChunkHierarchy(document_title="Guide", section_path=place.section_path),
         security=ChunkSecurity(permission_set_id="public"),
     )
 
@@ -104,6 +135,19 @@ class Chunks:
 
 def _default_chunks() -> Chunks:
     return Chunks(_chunk(0, "First."), _chunk(1, "Second."), _chunk(2, "Third."))
+
+
+def _routed_chunks() -> Chunks:
+    """Store routes between evidence as ingestion does, each kind with its own ordinals.
+
+    The last section holds only a route, so outlines and the last cursor are checked against it.
+    """
+    return Chunks(
+        *(
+            _chunk(index, f"Record {index}.", placement=placement)
+            for index, placement in enumerate(ROUTED_RECORDS)
+        )
+    )
 
 
 def _reader(
@@ -161,6 +205,54 @@ async def test_a_chunk_anchor_starts_the_window_at_that_chunk() -> None:
 
     assert [item.chunk_id for item in response.chunks] == ["chunk-1"]
     assert response.next_offset == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        pytest.param({}, ["chunk-2", "chunk-4", "chunk-5"], id="from-the-start"),
+        pytest.param(
+            {"anchor_chunk_id": "chunk-2"}, ["chunk-2", "chunk-4", "chunk-5"], id="evidence-anchor"
+        ),
+        pytest.param({"anchor_chunk_id": "chunk-3"}, ["chunk-4", "chunk-5"], id="route-anchor"),
+        pytest.param({"anchor_section_path": ("Details",)}, ["chunk-4", "chunk-5"], id="section"),
+    ],
+)
+async def test_a_window_returns_only_evidence_in_ordinal_order(
+    options: dict[str, object], expected: list[str]
+) -> None:
+    response = await _read(_reader(chunks=_routed_chunks()), **options)
+
+    assert [item.chunk_id for item in response.chunks] == expected
+    assert {item.record_kind for item in response.chunks} == {RecordKind.EVIDENCE}
+    ordinals = [item.ordinal for item in response.chunks]
+    assert ordinals == sorted(set(ordinals))
+
+
+@pytest.mark.asyncio
+async def test_pages_count_evidence_and_end_without_a_cursor_before_a_trailing_route() -> None:
+    reader = _reader(chunks=_routed_chunks())
+    pages: list[tuple[list[str], tuple[tuple[str, ...], ...]]] = []
+    offset: int | None = 0
+    while offset is not None and len(pages) < len(ROUTED_RECORDS):
+        response = await _read(reader, offset=offset, limit=1, include_outline=True)
+        pages.append(([item.chunk_id for item in response.chunks], response.outline))
+        offset = response.next_offset
+
+    assert pages == [
+        (["chunk-2"], (("Overview",),)),
+        (["chunk-4"], (("Details",),)),
+        (["chunk-5"], (("Details",), ("Appendix",))),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_outline_keeps_a_section_that_holds_only_a_route() -> None:
+    response = await _read(_reader(chunks=_routed_chunks()), include_outline=True)
+
+    assert response.outline == (("Overview",), ("Details",), ("Appendix",))
+    assert response.next_offset is None
 
 
 @pytest.mark.asyncio

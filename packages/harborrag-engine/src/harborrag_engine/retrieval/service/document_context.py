@@ -1,11 +1,19 @@
-"""Ordered, version-bound document context reads."""
+"""Ordered, version-bound windows of a document's evidence chunks.
+
+A window returns evidence records only, because route records number their ordinals
+apart from evidence and would repeat them. Every chunk must belong to the caller's
+tenant and the document's active version, or the window is unavailable.
+"""
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 from harborrag_core.chunking import ChunkRecord, RecordKind
 from harborrag_core.contracts.errors import HarborCapabilityError
 from harborrag_core.contracts.reader import (
     DocumentContextChunk,
+    DocumentContextOutcome,
     DocumentContextRequest,
     DocumentContextResponse,
 )
@@ -18,11 +26,32 @@ _CONTENT_BUDGET_BYTES = 60 * 1024
 
 
 class _ContextUnavailableError(Exception):
-    pass
+    """The document, its anchor or one of its chunks is hidden from the caller."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Window:
+    """One page of a document context read.
+
+    Attributes:
+        chunks: Evidence chunks of the page, in document order.
+        section_paths: Section path of every record the page covers, routes included.
+        next_offset: Index of the record that continues the window, or ``None`` at the end.
+        outcome: ``output_limit`` when the page skipped a chunk over the content budget.
+        title: Document title read from the first record.
+    """
+
+    chunks: tuple[DocumentContextChunk, ...]
+    section_paths: tuple[tuple[str, ...], ...]
+    next_offset: int | None
+    outcome: DocumentContextOutcome
+    title: str | None
 
 
 class DocumentContextReader:
-    """Read an ordered window of chunks bound to the document's active version.
+    """Read ordered windows of evidence chunks from a document's active version.
+
+    Route records are never returned, but their section paths still reach the outline.
 
     Args:
         resources: Readers shared by the bounded reader use cases.
@@ -78,27 +107,25 @@ class DocumentContextReader:
         )
         try:
             start = await self._start(request, artifacts, version_id, context)
-            chunks, next_offset, output_limited, title = await self._window(
-                request, artifacts, version_id, start, context
-            )
+            window = await self._window(request, artifacts, version_id, start, context)
         except _ContextUnavailableError:
             return DocumentContextResponse(request_id, "unavailable", request.document_id)
         if not await self._version_allowed(request, version_id):
             return DocumentContextResponse(request_id, "unavailable", request.document_id)
         outline = (
-            tuple(dict.fromkeys(item.section_path for item in chunks if item.section_path))
+            tuple(dict.fromkeys(path for path in window.section_paths if path))
             if request.include_outline
             else ()
         )
         return DocumentContextResponse(
             request_id,
-            "output_limit" if output_limited else "ok",
+            window.outcome,
             request.document_id,
             version_id,
-            chunks,
+            window.chunks,
             outline,
-            next_offset,
-            title,
+            window.next_offset,
+            window.title,
         )
 
     async def _window(
@@ -108,48 +135,38 @@ class DocumentContextReader:
         version_id: str,
         start: int,
         context: StorageOperationContext,
-    ) -> tuple[tuple[DocumentContextChunk, ...], int | None, bool, str | None]:
-        """Read the bounded window, plus the document title its chunks carry.
+    ) -> _Window:
+        """Read one page of evidence chunks, starting at record ``start``.
 
-        Every chunk of a version carries the same ``document_title``, so the first
-        validated one supplies it and callers need no separate metadata read.
+        The page reads on to the next evidence record before it ends, so it returns an
+        offset only when more evidence follows. The offset points just after the last
+        returned chunk, which leaves the routes in front of the next chunk to the next
+        page. Every chunk of a version carries the same ``document_title``, so the first
+        record supplies it.
         """
         chunks: list[DocumentContextChunk] = []
+        section_paths: list[tuple[str, ...]] = []
         used_bytes = 0
-        next_offset: int | None = None
-        output_limited = False
+        after_last_chunk = start
         title: str | None = None
         for index, entry in enumerate(artifacts.entries[start:], start=start):
-            if len(chunks) >= request.limit:
-                next_offset = index
-                break
             chunk = await self._chunks.get_chunk(artifacts, entry.chunk_id, context=context)
             self._validate_chunk(chunk, request, version_id, context)
             if title is None:
                 title = chunk.hierarchy.document_title
+            section_paths.append(chunk.hierarchy.section_path)
             if chunk.record_kind != RecordKind.EVIDENCE:
                 continue
             size = len(chunk.content.encode("utf-8"))
-            if chunks and used_bytes + size > _CONTENT_BUDGET_BYTES:
-                next_offset = index
-                break
             if not chunks and size > _CONTENT_BUDGET_BYTES:
-                next_offset = index + 1
-                output_limited = True
-                break
+                return _Window((), tuple(section_paths), index + 1, "output_limit", title)
+            if len(chunks) >= request.limit or used_bytes + size > _CONTENT_BUDGET_BYTES:
+                covered = tuple(section_paths[: after_last_chunk - start])
+                return _Window(tuple(chunks), covered, after_last_chunk, "ok", title)
             used_bytes += size
-            chunks.append(
-                DocumentContextChunk(
-                    chunk_id=str(chunk.chunk_id),
-                    ordinal=chunk.ordinal,
-                    record_kind=chunk.record_kind,
-                    text=chunk.content,
-                    chunk_kind=tuple(kind.value for kind in chunk.chunk_kinds),
-                    section_path=chunk.hierarchy.section_path,
-                    citation_locator=chunk.citation_locator.model_dump(exclude_none=True),
-                )
-            )
-        return tuple(chunks), next_offset, output_limited, title
+            chunks.append(_context_chunk(chunk))
+            after_last_chunk = index + 1
+        return _Window(tuple(chunks), tuple(section_paths), None, "ok", title)
 
     async def _start(
         self,
@@ -158,6 +175,7 @@ class DocumentContextReader:
         version_id: str,
         context: StorageOperationContext,
     ) -> int:
+        """Return the index of the record the window starts from."""
         if request.offset:
             return min(request.offset, len(artifacts.entries))
         if request.anchor_chunk_id is not None:
@@ -201,9 +219,22 @@ class DocumentContextReader:
         version_id: str,
         context: StorageOperationContext,
     ) -> None:
+        """Hide the window when a chunk belongs to another tenant, document or version."""
         if (
             str(chunk.tenant_id) != str(context.tenant_id)
             or str(chunk.document_id) != request.document_id
             or str(chunk.document_version_id) != version_id
         ):
             raise _ContextUnavailableError
+
+
+def _context_chunk(chunk: ChunkRecord) -> DocumentContextChunk:
+    return DocumentContextChunk(
+        chunk_id=str(chunk.chunk_id),
+        ordinal=chunk.ordinal,
+        record_kind=chunk.record_kind,
+        text=chunk.content,
+        chunk_kind=tuple(kind.value for kind in chunk.chunk_kinds),
+        section_path=chunk.hierarchy.section_path,
+        citation_locator=chunk.citation_locator.model_dump(exclude_none=True),
+    )
