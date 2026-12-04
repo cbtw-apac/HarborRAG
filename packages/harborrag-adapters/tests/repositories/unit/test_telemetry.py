@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import logging
-from typing import Any
-
 import pytest
 
 from harborrag_adapters.repositories.telemetry import (
-    LoggingStorageTelemetryHook,
     NullStorageTelemetryHook,
     OperationTimer,
     RepositoryTelemetry,
@@ -64,58 +60,6 @@ async def test_null_storage_telemetry_hook_accepts_all_events_without_error() ->
             retryable=False,
         )
     )
-
-
-class _StubLogger:
-    def __init__(self) -> None:
-        self.debug_calls: list[tuple[Any, ...]] = []
-        self.info_calls: list[tuple[Any, ...]] = []
-        self.warning_calls: list[tuple[Any, ...]] = []
-
-    def debug(self, *args: Any, **kwargs: Any) -> None:
-        self.debug_calls.append((args, kwargs))
-
-    def info(self, *args: Any, **kwargs: Any) -> None:
-        self.info_calls.append((args, kwargs))
-
-    def warning(self, *args: Any, **kwargs: Any) -> None:
-        self.warning_calls.append((args, kwargs))
-
-
-@pytest.mark.asyncio
-async def test_logging_hook_uses_explicit_logger_and_emits_all_event_kinds() -> None:
-    stub = _StubLogger()
-    hook = LoggingStorageTelemetryHook(logger=stub)  # type: ignore[arg-type]
-    started = make_started("write")
-
-    await hook.on_operation_start(started)
-    await hook.on_operation_end(
-        StorageOperationCompleted(**started.model_dump(), duration_ms=12.5, attributes={"n": 1})
-    )
-    await hook.on_operation_error(
-        StorageOperationFailed(
-            **started.model_dump(),
-            duration_ms=3.0,
-            error_type="ValueError",
-            retryable=True,
-        )
-    )
-
-    assert len(stub.debug_calls) == 1
-    assert stub.debug_calls[0][0][0] == "storage_operation_started"
-    assert len(stub.info_calls) == 1
-    assert stub.info_calls[0][0][0] == "storage_operation_completed"
-    assert len(stub.warning_calls) == 1
-    assert stub.warning_calls[0][0][0] == "storage_operation_failed"
-
-
-@pytest.mark.asyncio
-async def test_logging_hook_defaults_to_module_logger_when_none_supplied() -> None:
-    hook = LoggingStorageTelemetryHook()
-    assert isinstance(hook._logger, logging.Logger)
-    assert hook._logger.name == "harborrag.storage"
-    # Exercise the default-logger path end to end without requiring caplog wiring.
-    await hook.on_operation_start(make_started())
 
 
 @pytest.mark.asyncio

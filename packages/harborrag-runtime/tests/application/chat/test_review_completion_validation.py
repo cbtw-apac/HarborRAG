@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from harborrag_memory.locks import SessionLocks
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.application.chat import ChatApplicationService
 from harborrag_runtime.application.chat.client import ChatClientMixin
 from harborrag_runtime.application.chat.completion_request import (
@@ -16,6 +14,8 @@ from harborrag_runtime.application.chat.completion_request import (
 from harborrag_runtime.application.memory import ConversationSessionService
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
+from harborrag_runtime.memory.locks import SessionLocks
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
     FakeChatFacade,
     FakeConfigProvider,

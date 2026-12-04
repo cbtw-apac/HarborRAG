@@ -38,16 +38,17 @@ class SharePointAllowlist:
         """Return the site identifier when neither its ID nor URL is allowlisted.
 
         Graph site IDs look like ``hostname,siteCollectionId,webId``; an entry
-        may name the full ID or just one of its GUID parts.
+        may name the full ID or just one of its GUID parts. The URL checked is
+        the site's ``webUrl`` as Graph reports it; the configured ``site_url``
+        is never matched, since it may name a different site than ``site_id``.
         """
         allowed = self.config.allowed_sites
         if allowed is None:
             return None
         site_id = str(site.get("id") or self.config.site_id or "")
         candidates = {site_id, *site_id.split(",")[1:]}
-        for url in (site.get("webUrl"), self.config.site_url):
-            if url:
-                candidates.add(str(url))
+        if site.get("webUrl"):
+            candidates.add(str(site["webUrl"]))
         if any(normalize_identifier(value) in allowed for value in candidates if value):
             return None
         return str(site.get("webUrl") or site_id or "<unknown site>")

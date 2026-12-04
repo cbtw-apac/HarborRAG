@@ -30,8 +30,6 @@ from harborrag_core.storage import (
 from harborrag_core.summary_cards import SUMMARY_DESCRIPTION_MAX_WORDS
 from harborrag_core.topology.retrieval_policy import TopologyRetrievalPolicy
 
-from .memory_settings import MemorySettingsMixin
-
 _SHARED_TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 logger = logging.getLogger("harborrag.runtime.config")
@@ -84,7 +82,7 @@ def is_blank_secret(value: SecretStr | None) -> bool:
     return value is None or not value.get_secret_value().strip()
 
 
-class RuntimeSettings(MemorySettingsMixin, BaseSettings):
+class RuntimeSettings(BaseSettings):
     """Environment-driven settings for runtime composition."""
 
     model_config = SettingsConfigDict(

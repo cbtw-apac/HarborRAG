@@ -54,7 +54,7 @@ The package has three parts:
 The application services behind the operations live in
 [`harborrag-runtime`](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-runtime/src/harborrag_runtime/application/README.md);
 the retrieval, ingestion and topology use cases they run live in `harborrag-engine`, and the
-conversation memory use cases live in `harborrag-memory`.
+conversation memory use cases in `harborrag_runtime.memory`.
 
 ## Run and control ingestions
 

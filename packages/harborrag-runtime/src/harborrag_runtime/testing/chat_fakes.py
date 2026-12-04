@@ -7,8 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Sequence
-from dataclasses import replace
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 
 from harborrag_core.config_store import SettingsLevel
@@ -23,16 +22,9 @@ from harborrag_core.models.chat import (
     HarborChatUsage,
 )
 from harborrag_core.models.chat.enums import FinishReason, StreamEventType
-from harborrag_core.ports.memory import MemoryOwner
 from harborrag_core.ports.usage import ModelUsageRecord, ModelUsageTotals
 from harborrag_runtime.chat import ChatPrompt
 from harborrag_runtime.contracts import RetrievalResponse
-from harborrag_runtime.memory import (
-    MemoryContext,
-    MemoryContextBuilder,
-    MemoryContextRequest,
-    MemoryPolicy,
-)
 from harborrag_runtime.sdk import RetrievalLane
 
 
@@ -246,81 +238,6 @@ def graph_diagnostics(*node_keys: str) -> dict[str, object]:
     }
 
 
-class FakeMemoryFacade:
-    """The real context builder over the caller's store, with no memory model.
-
-    Using the production ``MemoryContextBuilder`` here keeps these tests honest
-    about the policy: window size and token trimming are exercised for real.
-    Passing no model disables rewriting and summarization, which have their own
-    tests in the memory package.
-    """
-
-    def __init__(self, policy: MemoryPolicy | None = None) -> None:
-        self.policy = policy or MemoryPolicy()
-        self.requests: list[MemoryContextRequest] = []
-        self.extractions: list[tuple[MemoryContextRequest, tuple[object, ...]]] = []
-        self.extract_failure: Exception | None = None
-        self.anchored: list[tuple[MemoryContextRequest, tuple[str, ...]]] = []
-        self.anchor_failure: Exception | None = None
-
-    async def build_context(
-        self,
-        request: MemoryContextRequest,
-        *,
-        messages: object,
-        memories: object = None,
-        index: object = None,
-    ) -> MemoryContext:
-        """Return the scripted memory context."""
-        self.requests.append(request)
-        builder = MemoryContextBuilder(
-            policy=self.policy,
-            messages=messages,  # type: ignore[arg-type]
-            memories=memories,  # type: ignore[arg-type]
-            index=index,  # type: ignore[arg-type]
-        )
-        owner = MemoryOwner(
-            tenant_id=request.tenant_id,
-            principal_id=request.principal_id,
-            user_id=request.user_id,
-            session_id=request.session_id,
-            project_id=request.project_id,
-        )
-        return await builder.build(owner, request.question)
-
-    async def recall_anchored(
-        self,
-        request: MemoryContextRequest,
-        context: MemoryContext,
-        *,
-        memories: object,
-        index: object = None,
-        anchor_entity_ids: Sequence[str] = (),
-    ) -> MemoryContext:
-        """Record the anchors and echo them back; the real re-rank has its own tests."""
-        del memories, index
-        anchors = tuple(anchor_entity_ids)
-        self.anchored.append((request, anchors))
-        if self.anchor_failure is not None:
-            raise self.anchor_failure
-        return replace(context, anchor_entity_ids=anchors)
-
-    async def extract(
-        self,
-        request: MemoryContextRequest,
-        *,
-        messages: Sequence[object],
-        memories: object,
-        index: object = None,
-    ) -> tuple[object, ...]:
-        """Record one extraction request; the real extractor has its own tests."""
-        del memories, index
-        if self.extract_failure is not None:
-            raise self.extract_failure
-        self.extractions.append((request, tuple(messages)))
-        return ()
-
-
 def fake_runtime_config(
     *,
     corpus_access_mode: str = "source_acl",
@@ -349,12 +266,10 @@ class FakeRuntime:
         chat: FakeChatFacade,
         retrieval: FakeRetrievalFacade | None = None,
         *,
-        memory: FakeMemoryFacade | None = None,
         config: SimpleNamespace | None = None,
     ) -> None:
         self.chat = chat
         self.retrieval = retrieval or FakeRetrievalFacade()
-        self.memory = memory or FakeMemoryFacade()
         self.config = config or fake_runtime_config()
 
     async def aclose(self) -> None:
