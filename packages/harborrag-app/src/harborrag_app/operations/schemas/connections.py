@@ -15,7 +15,7 @@ from pydantic.json_schema import JsonDict
 from harborrag_app.operations.schemas.common import ApiModel
 
 SourceTypeName = Literal["jira", "confluence", "sharepoint", "local_file", "github"]
-ConnectionStatusName = Literal["active", "needs_reauth", "error"]
+ConnectionStatusName = Literal["active", "needs_reauth", "error", "deleting"]
 ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,62}$"
 
 
@@ -199,8 +199,12 @@ class ConnectionOut(BaseModel):
     advanced: dict[str, Any] = Field(
         description="Request settings per the advanced_schema; a missing field uses the default"
     )
-    status: Literal["active", "needs_reauth", "error", "deleting"]
+    status: ConnectionStatusName = Field(description="deleting while a removal runs")
     last_ingestion: LastIngestionOut | None
+    next_run_at: datetime | None = Field(
+        description="The next slot among the connection's active schedules; null when it has "
+        "none or while schedules.enabled is false"
+    )
     stats: ConnectionStatsOut
     created_by: str = Field(description="Read from the token")
     updated_by: str = Field(description="Read from the token")
@@ -217,10 +221,21 @@ class CountersOut(BaseModel):
     failed: int
 
 
+class StageOut(BaseModel):
+    """How far an ingestion's finished documents got through one pipeline stage."""
+
+    stage: Literal["capture", "interpret", "commit", "derive", "publish"]
+    done: int = Field(description="Finished documents that passed the stage")
+    failed: int = Field(description="Documents that failed in the stage")
+    total: int = Field(description="Documents the stages run on: discovered minus skipped")
+
+
 class TriggeredByOut(BaseModel):
     """Who started an ingestion, read from the credential."""
 
-    principal_type: Literal["user", "api_key"]
+    principal_type: Literal["user", "api_key", "schedule"] = Field(
+        description="schedule for runs a schedule started; principal_id is then the schedule_id"
+    )
     principal_id: str
 
 
@@ -242,7 +257,12 @@ class IngestionOut(BaseModel):
     mode: Literal["incremental", "force"]
     status: Literal["queued", "running", "paused", "succeeded", "failed", "cancelled"]
     counters: CountersOut
-    stages: list[dict[str, Any]]
+    stages: list[StageOut] = Field(
+        description=(
+            "Per-stage progress in pipeline order, counted from finished documents, "
+            "so a running ingestion lags by the documents in flight"
+        )
+    )
     error_category: str | None
     triggered_by: TriggeredByOut
     settings_revision: str = Field(

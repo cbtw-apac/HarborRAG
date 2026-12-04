@@ -1,11 +1,42 @@
 # Connections
 
-Connect HarborRAG to a data source, such as a Jira project, a Confluence space, a
-SharePoint site, a GitHub repository or a local folder, then start, follow and retry its
-ingestions. You do this over the HTTP API, or from a terminal with the `harborrag`
-`projects`, `connections`, `ingestions` and `failures` commands, which call the same
-operations (see the
-[CLI reference](cli-reference/README.md#manage-projects-and-connections)).
+Connect HarborRAG to Jira, Confluence, SharePoint, GitHub or a local folder, then
+run an ingestion to index its contents.
+
+- [Test and ingest the example folder](#test-and-ingest-the-example-folder) on the
+  local stack from the Quick Start.
+- [Add a source over HTTP](#add-a-connection), starting with the API address,
+  project and [authentication requirements](#before-you-start).
+- [Add a source from the terminal](cli-reference/README.md#manage-projects-and-connections)
+  using the `harborrag` CLI from a checkout.
+- [Follow an ingestion](#start-and-control-ingestions) or
+  [retry failed documents](#review-and-retry-failures).
+
+## Test and ingest the example folder
+
+The [Quick Start](../getting-started/quick-start.md) sets up the local stack and
+imports `default/harborrag-workspace`. This connection indexes the repository's
+`docs/` folder. From the checkout, list the connection and test it through the local API.
+
+```bash
+uv run harborrag connections list --project-id default
+curl -fsS -X POST \
+  http://127.0.0.1:8000/v1/admin/projects/default/connections/harborrag-workspace/test
+```
+
+Look for `default/harborrag-workspace` in the list and `"ok": true` in the test
+response. The API checks the folder inside its container, where the example source is
+mounted. Use the API for this test when you run the CLI on the host.
+
+Start the ingestion and wait for its final status.
+
+```bash
+uv run harborrag ingestions start default/harborrag-workspace --wait
+```
+
+After the run succeeds, [ask a question about the indexed documents](chat/README.md).
+To read another folder, see [Local files](#local-files) for the path the worker must
+be able to access.
 
 ## Terms used on this page
 
@@ -19,7 +50,9 @@ operations (see the
   the source (`advanced`: request rate, paging, timeouts and retries) and a display
   `name`. Its address, the `connection_ref`, is `PROJECT_ID/CONNECTION_ID`, such as
   `demo/demo-tickets`; the CLI names connections by it.
-- **`source_key`**: the name that the Python SDK and schedules use for a connection. A
+- **`source_key`**: the name that the Python SDK and the schedules declared in
+  `config/sources/schedules.yaml` use for a connection; schedules created with
+  `/v1/admin/schedules` name it by `project_id` and `connection_id` instead. A
   connection imported from `config/sources/connectors.yaml` keeps its YAML key, such as
   `jira-main`. A connection created through the API or `harborrag connections create`,
   or one that existed before database migration 0041, has the form
@@ -41,7 +74,7 @@ YAML key becomes the connection's `connection_id` and its `source_key`, so the e
 failed one too, and the file is never read again. After that, change connections
 through the API or the `harborrag connections` commands. The file format is in
 [Connector configuration](configuration/connector-config.md); moving from 1.x is in
-[Upgrading](upgrading.md).
+[Upgrading](upgrading/README.md).
 
 ## Before you start
 
@@ -304,11 +337,18 @@ These routes need the `editor` role, except the reader list.
 
 | Call | What it does |
 | --- | --- |
-| `GET /v1/admin/connections` | Every connection in the tenant, those needing attention (`needs_reauth`, `error`) first. Filter with `project_id`, `source_type`, `status`; page with `limit` and `cursor`. |
+| `GET /v1/admin/connections` | Every connection in the tenant, those needing attention (`needs_reauth`, `error`) first. Filter with `project_id`, `source_type`, `status` (`active`, `needs_reauth`, `error` or `deleting`) and `scheduled` (`true` keeps the connections that have a schedule that is not paused, `false` the others, before the page is cut); page with `limit` and `cursor`. |
 | `GET /v1/admin/projects/{project_id}/connections/{connection_id}` | One connection. Secrets come back as their status, never the value. The `ETag` header is the version. |
 | `PUT /v1/admin/projects/{project_id}/connections/{connection_id}` | Creates or overwrites the connection. `config` is replaced whole, and so is `advanced` unless it is left out. Send `If-Match` with the `ETag` you read to fail with `412` if someone changed it since, `If-Match: *` to update only, or `If-None-Match: *` to create only. `source_type` cannot change (`409 immutable_field`, `details` `{"field": "source_type"}`). A `PUT` that changes nothing stores nothing: the `ETag` and `updated_at` stay the same. Saving never starts an ingestion. |
-| `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's documents leave Qdrant and the graph, then its stored secrets are deleted, then the row. `purge=true` also drops its Postgres history. |
+| `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets are deleted, then the row. `purge=true` also drops its Postgres history. |
 | `GET /v1/projects/{project_id}/connections` | Role `reader`: the project's connections, for filter chips. Under `source_acl` it lists only connections with a source the caller may read, so a connection never ingested, which has no source yet, is hidden; a caller who may read more than 10,000 sources gets `409 invalid_state`. Under `tenant_shared` it lists every connection. Each item's `documents` counts all of the connection's documents, not only the readable ones. |
+
+A connection read, saved or listed through `/v1/admin` carries `next_run_at`: the
+earliest next slot among its schedules that are not paused; see
+[Scheduled ingestion](scheduled-ingestion.md). It is `null` when the connection has no
+such schedule, has only paused ones, or while `schedules.enabled` is `false`. From a
+terminal, `harborrag connections list` takes the same filters, with `--status deleting`
+and `--scheduled` or `--no-scheduled`.
 
 ## Start and control ingestions
 
@@ -336,17 +376,31 @@ A connection whose stored values fail its source type's schema is
 
 ### `GET /v1/admin/ingestions`
 
-Runs in the tenant, newest first. Filter with `project_id`, `connection_ref`
-(`project_id/connection_id`), `status` (`queued`, `running`, `paused`, `succeeded`,
-`failed`, `cancelled`) and `created_after` (a date-time with a UTC offset, such as
-`2026-11-01T00:00:00Z`; without one it is `422`). Page with `limit` (default 20, 1 to
-100) and `cursor`, which is bound to the filter it came from. A run in another tenant is
-`404`.
+Runs in the tenant, newest first. Page with `limit` (default 20, 1 to 100) and
+`cursor`, which works only with the filters it came from; any other cursor is
+`422 validation_error` on `cursor`. A run in another tenant is `404`. The filters:
+
+| Filter | Keeps |
+| --- | --- |
+| `project_id` | The runs of the project's connections. |
+| `connection_ref` | The runs of one connection, as `project_id/connection_id`. |
+| `status` | `queued`, `running`, `paused`, `succeeded`, `failed` or `cancelled`. |
+| `trigger` | The runs a `user`, an `api_key` or a `schedule` started, as `triggered_by.principal_type` shows. A run that records no starter, such as one from `config/sources/schedules.yaml`, counts as `user`. |
+| `schedule_id` | The runs that schedule of `/v1/admin/schedules` started, its triggered runs included. With `trigger=user` or `trigger=api_key`, the page is empty. |
+| `created_after` | Runs created at or after a date-time with a UTC offset, such as `2026-11-01T00:00:00Z`; without the offset it is `422`. |
+
+`project_id` and `connection_ref` also keep the runs of a connection deleted without
+`purge=true`. A deleted connection that was imported from `connectors.yaml` with a key
+that has no `project_id/` prefix, such as `jira-main`, is the exception: its runs no
+longer match either filter.
+
+From a terminal, `harborrag ingestions list` takes the same filters, such as
+`--trigger schedule` and `--schedule-id demo-tickets-hourly`.
 
 ### `GET /v1/admin/ingestions/{ingestion_id}`
 
 One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `status`,
-`counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (empty),
+`counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (see below),
 `error_category`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
 `trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
 
@@ -359,6 +413,22 @@ three kinds:
 - items skipped at discovery, such as files outside a local connection's
   `allowed_extensions`, which also count in `counters.discovered`.
 
+`stages` has one `{"stage", "done", "failed", "total"}` entry for each pipeline stage,
+in order: `capture`, `interpret`, `commit`, `derive`, `publish`. These are the same
+stage names that the documents page and the failure inbox use.
+
+- `total` is `counters.discovered` minus `counters.skipped`: the documents that go
+  through the pipeline.
+- `failed` counts the documents that failed in that stage.
+- `done` counts the documents that got past the stage: every published document, plus
+  each failed document that failed in a later step. Chunking belongs to `interpret` but
+  runs after both `commit` steps, so a document that fails while chunking still counts
+  as done in `commit`.
+
+The counts come from documents that have finished. A document still in the pipeline
+does not count anywhere yet, so while a run is going the counts trail what is actually
+happening. They are exact once the run ends.
+
 ### `POST /v1/admin/ingestions/{ingestion_id}/pause`, `/resume`, `/cancel`
 
 These answer `200` with the run after waiting for the new status: up to about 25 s for
@@ -370,6 +440,16 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
   holds a pause it has not applied yet, such as one sent during discovery; resuming
   takes that pause back. Any other state, including `running` with no pending pause,
   is `409 invalid_state`, and the run is unchanged.
+- `cancel` starts no further document and cancels the documents in flight. Each of them
+  is recorded as a failure with the category `document_release_cancelled`, so
+  `retry-failures` can run it again. A document caught while it publishes finishes publishing instead, and counts
+  as published. The run usually reaches `cancelled` within a few seconds, inside the
+  wait. Once the answer shows `cancelled`, a new ingestion of the connection can start.
+- A cancel sent during discovery stops discovery at its next heartbeat, within about a
+  minute, so the answer may still show `running`. The run then ends `cancelled` with no
+  document processed, and `counters.discovered` keeps the count discovery had recorded.
+  Until the run shows `cancelled`, a new start of the connection answers
+  `409 already_running`.
 - A retry run, started by `retry-failures` or `POST /v1/admin/failures/retry`, can be
   cancelled but not paused or resumed: `pause` and `resume` on it are
   `409 invalid_state`.
@@ -377,8 +457,23 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
   `cancelled`. So does cancelling a running or paused run, or a retry run, whose
   workflow Temporal no longer has, for example after its history passed the namespace
   retention; its `error_category` is then `workflow_not_found`.
-- Cancelling a queued run that is not a retry run, and whose workflow Temporal does not
-  have, answers `503`, since the workflow may not have started yet.
+- Cancelling a queued run whose workflow Temporal does not have, because it never
+  started or was lost, records it as `cancelled` at once, with `error_category`
+  `workflow_not_found`. If a start of that workflow races the cancel, the run's first
+  activity refuses the cancelled run, so it stays `cancelled`.
+- A run paused by HarborRAG still shows as Running in the Temporal UI. The Current
+  Details of its `harborrag-source:<ingestion_id>` workflow read
+  `Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`
+  while it is paused, and `Cancelling at HarborRAG's request since <time>` while a
+  cancel is pending, with `<time>` in UTC, such as `2026-12-01T09:00:00Z`. They are
+  empty while the run runs; its batch and document workflows have none. Pause and
+  resume a run here or with `harborrag ingestions`, not in the Temporal UI, whose
+  native pause can hang the run on Temporal 1.31.
+
+With native pause enabled, you can also choose **Unpause** on the paused
+`harborrag-source:<ingestion_id>` workflow in Temporal. The source resumes its active
+batch and completes once ingestion finishes. For a pause applied by a worker from
+before this fix, use `harborrag ingestions resume INGESTION_ID` or the resume endpoint.
 
 ### `POST /v1/admin/ingestions/{ingestion_id}/retry-failures`
 
@@ -669,3 +764,4 @@ These are gone in 2.0.0 and answer `404`, with no deprecated alias:
 | `/api/v1/sources*` | `/v1/admin/projects/{project_id}/connections/{connection_id}` |
 | `POST /v1/ingestions` | `POST /v1/admin/ingestions` |
 | `/v1/ingestions/{task_id}*` | `/v1/admin/ingestions/{ingestion_id}*` (`/stream` is `/events`; its `task.<id>.progress`, `.done` and `.control` events are now `run.status`, `stage.progress`, `document.failed` and `run.completed`) |
+| `/v1/schedules*` | `/v1/admin/schedules*`, which does not list the schedules created through the old routes; see [Schedules created in 1.x](scheduled-ingestion.md#schedules-created-in-1x) |

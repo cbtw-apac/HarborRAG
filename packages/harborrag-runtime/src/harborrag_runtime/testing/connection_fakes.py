@@ -32,7 +32,6 @@ from harborrag_core.testing.fakes import FakeSecrets
 from harborrag_engine.control_plane.connection_views import IngestionLinks
 from harborrag_engine.ingestion.models import IngestionCreateCommand
 from harborrag_engine.ingestion.operations import IngestionOperations
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.application.control_plane.connection_models import (
     ConnectionKey,
     ConnectionWrite,
@@ -40,6 +39,7 @@ from harborrag_runtime.application.control_plane.connection_models import (
 from harborrag_runtime.application.control_plane.connections import ConnectionService
 from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 CONNECTION_KEY = ConnectionKey(tenant_id="acme", project_id="demo", connection_id="demo-tickets")
 JIRA_WRITE = ConnectionWrite(
@@ -67,6 +67,7 @@ class Runs:
     active: IngestionTask | None = None
     tasks: dict[str, IngestionTask] = field(default_factory=dict)
     counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    failure_stages: dict[str, dict[str, int]] = field(default_factory=dict)
     progress_calls: list[str] = field(default_factory=list)
     batch_calls: list[tuple[str, ...]] = field(default_factory=list)
     scopes: dict[str, list[str]] = field(default_factory=dict)
@@ -109,6 +110,14 @@ class Runs:
         self.batch_calls.append(tuple(task_ids))
         return {task_id: self.counts.get(task_id, {"published": 1}) for task_id in task_ids}
 
+    async def failure_stages_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        """Return the scripted failure steps of the tasks that have any."""
+        return {
+            task_id: self.failure_stages[task_id]
+            for task_id in task_ids
+            if task_id in self.failure_stages
+        }
+
     async def source_scope_ids_by_connection(
         self, *, tenant_id: str, connection_ids: Sequence[str]
     ) -> dict[str, list[str]]:
@@ -120,6 +129,14 @@ class Runs:
     async def list_tasks(self, **_filters: Any) -> TaskPage:
         """Return every stored task as one page."""
         return TaskPage(tuple(self.tasks.values()), has_more=False)
+
+    async def source_keys(self, *, tenant_id: str) -> frozenset[str]:
+        """Return the source key every stored task of the tenant names."""
+        return frozenset(
+            str(task.request.get("connection_id"))
+            for task in self.tasks.values()
+            if task.request.get("tenant_id") == tenant_id
+        )
 
     async def document_results_page(self, task_id: str, **_filters: Any) -> TaskDocumentPage:
         """Return an empty document page."""

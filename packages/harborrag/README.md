@@ -22,9 +22,6 @@ pip install "harborrag[local]"
 The `local` extra adds the clients the SDK needs to work with the local HarborRAG stack:
 Qdrant, FalkorDB, S3, the model client, chunking, the control plane, parsers and tables.
 
-Release 2.0.0a2 on PyPI predates the documentation on `main`, so commands and settings
-described there may be missing from it or behave differently.
-
 A bare `pip install harborrag` installs the runtime and the public facade but no
 third-party provider clients. Other extras add one provider client each (`qdrant`,
 `falkordb`, `postgres`, `s3`, `redis`), the model client for chat, embeddings and

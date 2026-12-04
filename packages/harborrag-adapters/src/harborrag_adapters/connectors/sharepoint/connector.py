@@ -35,6 +35,7 @@ from harborrag_core.ingestion.connector_contracts import (
     ConnectorQuery,
     ConnectorSkip,
 )
+from harborrag_core.observability.log_events import log_event
 
 from .client import SharePointClient, _RequestsGraphClient
 from .config import SharePointSiteConfig
@@ -60,10 +61,11 @@ from .skips import (
     SharePointItemSkippedError,
     SharePointSkipRecorder,
     item_load_error,
-    log_event,
     log_skip,
     skip_reason_for_error,
 )
+
+logger = logging.getLogger("harborrag.adapters.connectors.sharepoint")
 
 
 class SharePointConnector(BaseConnector):
@@ -125,7 +127,8 @@ class SharePointConnector(BaseConnector):
         """Authenticate and resolve the site up front so bad credentials fail fast.
 
         The site is read even when ``site_id`` is configured. That read obtains
-        a token and proves the app is granted the site before any traversal.
+        a token, proves the app is granted the site, and records the site's
+        Graph-reported URL for the allowlist before any traversal.
         """
         self._drive.verify_site_access(self._drive.resolve_site())
 
@@ -162,12 +165,12 @@ class SharePointConnector(BaseConnector):
             return
         drives = self._drive.resolve_drives(site)
         log_event(
-            logging.INFO,
+            logger,
             "sharepoint.discovery_started",
             run_id=self.run_id,
             site_id=site.get("id"),
-            drive_ids=[drive.get("id") for drive in drives],
-            include_pages=self.config.include_pages,
+            drive_count=len(drives),
+            pages_status="included" if self.config.include_pages else "excluded",
         )
 
         seen: set[str] = set()
@@ -184,12 +187,14 @@ class SharePointConnector(BaseConnector):
         """Log what one completed traversal found and declined, by reason."""
         skips = self._skips.counts_by_reason()
         log_event(
-            logging.INFO,
+            logger,
             "sharepoint.discovery_summary",
             run_id=self.run_id,
-            discovered=discovered,
-            skipped=sum(skips.values()),
-            skipped_by_reason=skips,
+            discovered_count=discovered,
+            skipped_count=sum(skips.values()),
+            skipped_reason=",".join(
+                f"{reason.lower()}:{count}" for reason, count in sorted(skips.items())
+            ),
         )
 
     def _iter_records(
@@ -274,8 +279,11 @@ class SharePointConnector(BaseConnector):
     def load(self, record: SourceRecord) -> RawDocument:
         """Load one SharePoint record, either a site page as HTML or a drive file.
 
-        An item that is skipped, deleted or still failing after retries raises
-        one of the item errors from ``skips``.
+        With ``allowed_sites`` set, the connector connects first when it has not
+        yet, so a worker that only loads checks the allowlist against the site
+        URL Graph reports, as discovery does. An item that is skipped, deleted
+        or still failing after retries raises one of the item errors from
+        ``skips``.
 
         Args:
             record: Record from this connector's discovery.
@@ -289,6 +297,8 @@ class SharePointConnector(BaseConnector):
         page = is_page_record(record)
         if page and not self.config.include_pages:
             raise DocumentProcessingError("SharePoint page loading is disabled")
+        if self.config.allowed_sites:
+            self._ensure_connected()
         site = self._drive.resolve_site()
         self._require_allowed_site(site, record)
         if page:
@@ -347,14 +357,14 @@ class SharePointConnector(BaseConnector):
         title = page_title(page)
         if not has_text:
             log_event(
-                logging.INFO,
+                logger,
                 "sharepoint.page_title_only",
                 run_id=self.run_id,
                 page_id=page_id,
-                detail="page has no text web parts; loading its title only",
+                reason="no_text_web_parts",
             )
         log_event(
-            logging.INFO,
+            logger,
             "sharepoint.page_loading",
             run_id=self.run_id,
             page_id=page_id,
@@ -416,7 +426,7 @@ class SharePointConnector(BaseConnector):
             raise SharePointItemSkippedError(reason, detail, item_id=item_id, url=url)
 
         log_event(
-            logging.INFO,
+            logger,
             "sharepoint.file_loading",
             run_id=self.run_id,
             item_id=item_id,

@@ -33,8 +33,9 @@ Setup and diagnostics; `auth` under Access; `chat` under Chat; and `projects`,
   maps them, and the
   [CLI command reference](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/cli-reference/commands.md)
   lists every option.
-- **The HTTP API** under `/v1`: connections, projects, runtime settings, ingestion runs
-  and the failure inbox under `/v1/admin`, chat sessions and completions under `/v1/chat`.
+- **The HTTP API** under `/v1`: connections, projects, runtime settings, ingestion runs,
+  schedules and the failure inbox under `/v1/admin`, chat sessions and completions under
+  `/v1/chat`.
   See [Connections](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/connections.md)
   and [Chat](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/README.md).
 - **One set of operations** that both call, held in `operations/`. The CLI and the API
@@ -53,7 +54,7 @@ The package has three parts:
 The application services behind the operations live in
 [`harborrag-runtime`](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-runtime/src/harborrag_runtime/application/README.md);
 the retrieval, ingestion and topology use cases they run live in `harborrag-engine`, and the
-conversation memory use cases live in `harborrag-memory`.
+conversation memory use cases in `harborrag_runtime.memory`.
 
 ## Run and control ingestions
 
@@ -88,10 +89,12 @@ The durable workflows behind `ingestions start` are described in
 
 ## Schedule ingestions
 
-Schedules run in Temporal and are declared in `config/sources/schedules.yaml`, which the
-API applies each time it starts. See
+`/v1/admin/schedules` runs a connection's ingestion on an interval or a cron timetable.
+Create, change, pause, resume, trigger and delete schedules over HTTP; the CLI has no
+schedule command. Schedules can also be declared in `config/sources/schedules.yaml`,
+which the API applies each time it starts. See
 [Scheduled ingestion](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/scheduled-ingestion.md)
-for the file format, pausing a schedule during an incident, and monitoring.
+for both kinds, their fields, and monitoring.
 
 ## Ask a grounded question
 
@@ -100,10 +103,10 @@ question and answers with numbered citations.
 
 The CLI reads the corpus mode from the API's env file, so it answers from the same
 documents as HTTP chat. The shipped `env-example/.env.api.example` sets
-`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and `HARBORRAG_CORPUS_SHARED_TENANT_ID=DEFAULT`,
+`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and `HARBORRAG_CORPUS_SHARED_TENANT_ID=*` (every tenant),
 and from a checkout the CLI reads exactly those two lines of `env/.env.api` (the file named
 by `API_ENV_FILE` when you set it), and nothing else in that file. An exported variable
-outranks the file. Remove both lines to return the tenant to `source_acl`, where a caller
+outranks the file. Remove both lines to return every tenant to `source_acl`, where a caller
 with no source permissions gets no sources; an `env/.env.api` created from an older
 template has neither line, so add them and restart the API.
 

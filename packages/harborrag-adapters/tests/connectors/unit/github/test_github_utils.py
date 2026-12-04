@@ -9,7 +9,6 @@ from harborrag_adapters.connectors.github.repository_paths import (
     commit_endpoint,
     content_endpoint,
     file_extension,
-    github_raw_url,
     normalize_repo_path,
     parse_github_repository_url,
     path_in_scope,
@@ -141,27 +140,3 @@ def test_path_in_scope_non_recursive_nested_path_returns_false() -> None:
 def test_path_matches_query_plain_pattern_matches_substring() -> None:
     assert path_matches_query("src/app.py", "app") is True
     assert path_matches_query("src/app.py", "missing") is False
-
-
-def test_github_raw_url_default_web_url_uses_raw_githubusercontent_host() -> None:
-    url = github_raw_url(
-        web_url="https://github.com",
-        owner="acme",
-        repo="harbor-rag",
-        ref="main",
-        path="src/app.py",
-    )
-
-    assert url == "https://raw.githubusercontent.com/acme/harbor-rag/main/src/app.py"
-
-
-def test_github_raw_url_custom_web_url_uses_raw_path() -> None:
-    url = github_raw_url(
-        web_url="https://ghe.example.com",
-        owner="acme",
-        repo="harbor-rag",
-        ref="main",
-        path="src/app.py",
-    )
-
-    assert url == "https://ghe.example.com/acme/harbor-rag/raw/main/src/app.py"

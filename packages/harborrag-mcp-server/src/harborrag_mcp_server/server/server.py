@@ -16,7 +16,7 @@ from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.contracts.tools import BaseTool, ToolInvocationContext, ToolSpec
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.schemas.ids import TenantId
-from harborrag_core.security import AccessContext
+from harborrag_core.security import ALL_TENANTS, AccessContext, corpus_mode_for_tenant
 from harborrag_engine.tools.budgets import ToolBudget
 from harborrag_engine.tools.catalog import build_reader_tool_catalog
 from harborrag_engine.tools.dispatcher import ToolInvoker
@@ -24,6 +24,12 @@ from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_mcp_server.audit import DEFAULT_AUDIT_PATH, McpAuditLog
 from harborrag_mcp_server.policy import McpToolPolicy
 from harborrag_mcp_server.server.base import BaseMcpServer, tool_reported_error
+from harborrag_runtime.observability.mcp_telemetry import (
+    UNKNOWN_TOOL,
+    McpTelemetry,
+    ToolCallStatus,
+    shared_mcp_telemetry,
+)
 
 if TYPE_CHECKING:
     from harborrag_core.ports.config_store import ConfigProvider
@@ -67,11 +73,13 @@ class McpServer(BaseMcpServer):
         invoker: Runs the tools. It must share the catalog in ``tools``.
         corpus_mode: Access mode for calls to ``shared_tenant_id``. Other tenants
             use source ACLs.
-        shared_tenant_id: The tenant whose published corpus is shared.
+        shared_tenant_id: The tenant whose published corpus is shared, or ``*``
+            to share the corpus of every tenant a call names.
         config_provider: Source of the tenant-level ``retrieval.top_k`` override.
         known_tenants: Tenants this deployment was started with.
         tenant_directory: Finds the tenants that hold content. It crosses tenants,
             so only ``tenant_choices`` reads it.
+        telemetry: Traces and counts every tool call.
     """
 
     runtime: ReaderServices | None = None
@@ -86,6 +94,7 @@ class McpServer(BaseMcpServer):
     config_provider: ConfigProvider | None = None
     known_tenants: tuple[str, ...] = ()
     tenant_directory: TenantDirectory | None = None
+    telemetry: McpTelemetry = field(default_factory=shared_mcp_telemetry)
 
     def __post_init__(self) -> None:
         """Build the catalog and invoker left unset and reject an inconsistent setup."""
@@ -125,7 +134,11 @@ class McpServer(BaseMcpServer):
             sorted.
         """
         overridden = self.configuration.snapshot().tenants if self.configuration else {}
-        shared = (self.shared_tenant_id,) if self.shared_tenant_id else ()
+        shared = (
+            (self.shared_tenant_id,)
+            if self.shared_tenant_id and self.shared_tenant_id != ALL_TENANTS
+            else ()
+        )
         with_content = await self._tenants_with_content()
         return sorted({*self.known_tenants, *shared, *overridden, *with_content})
 
@@ -159,7 +172,7 @@ class McpServer(BaseMcpServer):
             if self.configuration.resolve(tool.spec.name, tenant_id).enabled
         ]
 
-    async def call_tool(  # noqa: C901 - audit and policy checks share one boundary
+    async def call_tool(
         self,
         name: str,
         arguments: dict[str, object] | None = None,
@@ -167,11 +180,13 @@ class McpServer(BaseMcpServer):
         principal_id: str = "in-process",
         context: ToolInvocationContext | None = None,
     ) -> dict[str, object]:
-        """Run one tool under configuration, policy and audit.
+        """Run one tool under configuration, policy, audit and telemetry.
 
         The tenant value is stripped once, so configuration, audit, schema
         validation and the access context all see the same tenant. Audit events
-        are written off the event loop, because each one is flushed to disk.
+        are written off the event loop, because each one is flushed to disk. The
+        call is traced, and its outcome, duration and result size are counted under the
+        tool's name, or under ``unknown`` when no registered tool has that name.
 
         Args:
             name: The tool to run.
@@ -186,6 +201,42 @@ class McpServer(BaseMcpServer):
             PermissionError: The tool is disabled or the tenant is not the caller's.
             ValueError: The tool is unknown, or the arguments break its schema or budget.
         """
+        tenant_id = str(context.access.tenant_id) if context is not None else None
+        with self.telemetry.tool_call(self._tool_label(name), tenant_id=tenant_id) as call:
+            try:
+                result = await self._run_tool(
+                    name, arguments, principal_id=principal_id, context=context
+                )
+            except asyncio.CancelledError:
+                call.status = ToolCallStatus.CANCELLED
+                raise
+            except Exception as exc:
+                call.status = (
+                    ToolCallStatus.REFUSED if is_caller_correctable(exc) else ToolCallStatus.ERROR
+                )
+                raise
+            call.succeed(
+                result,
+                status=ToolCallStatus.TOOL_ERROR
+                if tool_reported_error(result)
+                else ToolCallStatus.OK,
+            )
+            return result
+
+    def _tool_label(self, name: str) -> str:
+        """Return ``name`` when a registered tool has it, else ``UNKNOWN_TOOL``."""
+        registered = self.tools or ()
+        return name if any(tool.spec.name == name for tool in registered) else UNKNOWN_TOOL
+
+    async def _run_tool(  # noqa: C901 - audit and policy checks share one boundary
+        self,
+        name: str,
+        arguments: dict[str, object] | None,
+        *,
+        principal_id: str,
+        context: ToolInvocationContext | None,
+    ) -> dict[str, object]:
+        """Run one tool under configuration, policy and audit, as ``call_tool`` describes."""
         payload = dict(arguments or {})
         tenant_value = payload.get("tenant_id")
         if isinstance(tenant_value, str):
@@ -306,8 +357,8 @@ class McpServer(BaseMcpServer):
                 access=AccessContext(
                     principal_id=principal_id,
                     tenant_id=TenantId(tenant_id or "local"),
-                    corpus_mode=(
-                        self.corpus_mode if tenant_id == self.shared_tenant_id else "source_acl"
+                    corpus_mode=corpus_mode_for_tenant(
+                        self.corpus_mode, self.shared_tenant_id, tenant_id
                     ),
                 ),
             )

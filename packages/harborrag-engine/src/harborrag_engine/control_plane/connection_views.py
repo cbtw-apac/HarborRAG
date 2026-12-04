@@ -16,6 +16,7 @@ from harborrag_core.domain.connection import Connection
 from harborrag_core.domain.project import Project
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
 from harborrag_core.ingestion.run_contracts import RunKind
+from harborrag_core.ingestion.stages import stage_progress
 from harborrag_core.security.secret_refs import credentials_view
 from harborrag_engine.ingestion.presenters import discovery_skipped_count
 
@@ -50,12 +51,14 @@ def connection_view(
     last_ingestion: IngestionTask | None = None,
     progress: Mapping[str, int] | None = None,
     documents: int | None = None,
+    next_run_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Return the spec's ``Connection`` object, with secrets reduced to their status.
 
     ``stats.errors`` is the failed-document count of ``last_ingestion`` in
     ``progress``, the same source as ``Ingestion.counters.failed``. It is 0
-    without a run.
+    without a run. ``next_run_at`` is the next slot among the connection's active
+    schedules, or ``None``.
     """
     return {
         "tenant_id": connection.tenant_id,
@@ -69,6 +72,7 @@ def connection_view(
         "advanced": dict(connection.tuning),
         "status": connection.status,
         "last_ingestion": _last_ingestion(last_ingestion),
+        "next_run_at": next_run_at,
         "stats": {
             "documents": documents,
             "chunks": None,
@@ -130,6 +134,7 @@ def ingestion_view(  # noqa: PLR0913 - keyword-only view inputs the callers supp
     *,
     connection: Connection | None,
     progress: Mapping[str, int] | None = None,
+    failure_stages: Mapping[str, int] | None = None,
     triggered_by: str | None = None,
     principal_type: str | None = None,
     mode: str | None = None,
@@ -141,6 +146,7 @@ def ingestion_view(  # noqa: PLR0913 - keyword-only view inputs the callers supp
         task: The durable run.
         connection: Its connection; ``None`` when deleted, then ids come from the stored source key.
         progress: Result counts by status from the run registry.
+        failure_stages: Failed-document counts by internal failure step; ``None`` for none.
         triggered_by: Principal id, when the caller knows it.
         principal_type: Principal type, when the caller knows it.
         mode: Run mode, when the caller knows it.
@@ -163,6 +169,7 @@ def ingestion_view(  # noqa: PLR0913 - keyword-only view inputs the callers supp
         project_id, _, connection_id = str(request.get("connection_id") or "").rpartition("/")
     kind = RunKind.of(request)
     workflow_id = kind.workflow_id(task.task_id)
+    counters = ingestion_counters(task, counts)
     return {
         "ingestion_id": task.task_id,
         "tenant_id": tenant_id,
@@ -170,8 +177,12 @@ def ingestion_view(  # noqa: PLR0913 - keyword-only view inputs the callers supp
         "connection_id": connection_id,
         "mode": mode or ("force" if request.get("force_reprocess") else "incremental"),
         "status": ingestion_status(task.status),
-        "counters": ingestion_counters(task, counts),
-        "stages": [],
+        "counters": counters,
+        "stages": stage_progress(
+            total=counters["discovered"] - counters["skipped"],
+            published=counters["processed"],
+            failures=failure_stages or {},
+        ),
         "error_category": summary.get("error_code") if isinstance(summary, Mapping) else None,
         "triggered_by": {
             "principal_type": principal_type or str(request.get("actor_type") or "user"),
@@ -263,7 +274,11 @@ class ConnectionViewRuns(Protocol):
 
 
 async def read_connection_views(
-    runs: ConnectionViewRuns, connections: Sequence[Connection], *, batch: bool
+    runs: ConnectionViewRuns,
+    connections: Sequence[Connection],
+    *,
+    batch: bool,
+    next_runs: Mapping[tuple[str, str], datetime] | None = None,
 ) -> list[dict[str, Any]]:
     """Return the ``Connection`` view of each connection with its latest run and counts.
 
@@ -271,10 +286,13 @@ async def read_connection_views(
         runs: Run registry the latest runs, their result counts and document counts come from.
         connections: Connections to view.
         batch: Read the result counts of all latest runs in one query.
+        next_runs: Next scheduled run by ``(project_id, connection_id)``; a connection
+            missing here has none.
 
     Returns:
         One ``Connection`` object per connection, in the order given.
     """
+    scheduled = next_runs or {}
     latest = [
         await runs.latest_for_connection(
             tenant_id=connection.tenant_id, connection_id=connection.source_key
@@ -292,6 +310,12 @@ async def read_connection_views(
             tenant_id=connection.tenant_id, connection_id=connection.source_key
         )
         views.append(
-            connection_view(connection, last_ingestion=task, progress=progress, documents=documents)
+            connection_view(
+                connection,
+                last_ingestion=task,
+                progress=progress,
+                documents=documents,
+                next_run_at=scheduled.get((connection.project_id, connection.connection_id)),
+            )
         )
     return views

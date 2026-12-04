@@ -1,20 +1,40 @@
 [project]
 name = "harborrag-mcp-server"
-version = "2.0.0a2"
+version = "2.0.0"
 description = "MCP facade and audited tools for HarborRAG."
 requires-python = ">=3.12"
 readme = "README.md"
+authors = [
+    { name = "HarborRAG Contributors" },
+]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "harborrag-core==2.0.0a2",
-    "harborrag-runtime==2.0.0a2",
-    "harborrag-engine==2.0.0a2",
+    "harborrag-core==2.0.0",
+    "harborrag-runtime==2.0.0",
+    "harborrag-engine==2.0.0",
     "fastmcp>=4.1.2,<5",
     "jsonschema>=4.26,<5",
     "pydantic>=2.12,<3",
     "pyyaml>=6.0.2,<7",
 ]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing :: Indexing",
+]
+
+[project.urls]
+Homepage = "https://github.com/cbtw-apac/HarborRAG"
+Repository = "https://github.com/cbtw-apac/HarborRAG"
+Issues = "https://github.com/cbtw-apac/HarborRAG/issues"
+Documentation = "https://docs.harborrag.net"
 
 [project.scripts]
 harborrag-mcp = "harborrag_mcp_server.__main__:main"
@@ -22,7 +42,7 @@ harborrag-mcp-ui = "harborrag_mcp_server.__main__:ui_main"
 
 [project.optional-dependencies]
 mcp = []
-reader = ["harborrag-runtime[reader]==2.0.0a2"]
+reader = ["harborrag-runtime[reader]==2.0.0"]
 # The optional Explorer MCP UI server (harborrag-mcp-ui): FastMCP Apps and Prefab.
 # The reader server never imports it.
 ui = ["fastmcp[apps]>=4.1.2,<5"]

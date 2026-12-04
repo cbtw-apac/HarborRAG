@@ -3,7 +3,7 @@
 This page is for maintainers who publish HarborRAG packages to PyPI. Contributors do not need
 it; the pull-request path is in [Contributing](../../CONTRIBUTING.md).
 
-A release moves the workspace and its eight public packages to one version: you prepare the version bump on a branch,
+A release moves the workspace and its seven public packages to one version: you prepare the version bump on a branch,
 merge it, then publish from `main`. `release.py` drives both halves. Release only from a
 reviewed, clean commit.
 
@@ -69,16 +69,16 @@ Publishing changes no repository files. Before it does anything, it checks that:
 After you confirm, it creates and pushes one annotated tag per package, named
 `<package-name>-v<version>`, and creates a GitHub release for each tag. Each release starts
 `.github/workflows/publish.yml`, which reads the package name from the tag and publishes that
-package. The `harborrag-v<version>` release also deploys the documentation site through
-`.github/workflows/docs-auto.yml`.
+package. The `harborrag-v<version>` release also starts `.github/workflows/docs-dispatch.yml`,
+which notifies the separate documentation-site repository; the site is built and deployed there.
 
 ## 4. First publication of a package name
 
 Before the first PyPI publication of a package name, register a pending
 [Trusted Publisher](https://docs.pypi.org/trusted-publishers/) for it on PyPI. HarborRAG
-needs one per public package: `harborrag-core`, `harborrag-adapters`, `harborrag-memory`,
-`harborrag-engine`, `harborrag-runtime`, `harborrag-app`, `harborrag-mcp-server` and
-`harborrag`, each with these claims:
+needs one per public package: `harborrag-core`, `harborrag-adapters`, `harborrag-engine`,
+`harborrag-runtime`, `harborrag-app`, `harborrag-mcp-server` and `harborrag`, each with
+these claims:
 
 | Claim | Value |
 | --- | --- |

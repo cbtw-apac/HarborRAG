@@ -290,35 +290,6 @@ def github_blob_url(
     return f"{web_url.rstrip('/')}/{owner}/{repo}/blob/{ref}/{encoded_path}"
 
 
-def github_raw_url(
-    *,
-    web_url: str,
-    owner: str,
-    repo: str,
-    ref: str,
-    path: str,
-) -> str:
-    """Build the raw-content URL of a repository file for provenance metadata.
-
-    The URL is never fetched.
-
-    Args:
-        web_url: GitHub web URL from the connector config. The public
-            ``https://github.com`` maps to ``raw.githubusercontent.com``.
-        owner: Repository owner from the connector config.
-        repo: Repository name from the connector config.
-        ref: Ref the run resolved, spliced as given.
-        path: Repository-relative file path.
-
-    Returns:
-        The raw-content URL of the file.
-    """
-    encoded_path = quote(normalize_repo_path(path), safe="/")
-    if web_url.rstrip("/") == DEFAULT_GITHUB_WEB_URL:
-        return f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{encoded_path}"
-    return f"{web_url.rstrip('/')}/{owner}/{repo}/raw/{ref}/{encoded_path}"
-
-
 def _has_parent_segment(value: str) -> bool:
     """Return whether a ``/``-separated value has a ``..`` segment."""
     return _PARENT_SEGMENT in value.split("/")

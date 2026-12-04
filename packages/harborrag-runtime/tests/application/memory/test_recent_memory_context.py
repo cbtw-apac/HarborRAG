@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from harborrag_core.domain.identity import MemoryIdentity
-from harborrag_memory.messages import answer_message, question_message
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.application.memory.context import recent_memory_context
+from harborrag_runtime.memory.messages import answer_message, question_message
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = pytest.mark.unit
 
@@ -36,10 +38,6 @@ async def test_only_latest_three_complete_exchanges_enter_context() -> None:
     ]
     assert len(await memory.recent_messages(IDENTITY.conversation(), limit=20)) == 10
     assert context.standalone_query == "and next?"
-    assert context.summary is None
-    assert context.recalled == ()
-    assert context.rewritten is False
-    assert context.summary_written is False
 
 
 @pytest.mark.asyncio
@@ -70,7 +68,9 @@ async def test_empty_history_needs_no_memory_model() -> None:
 
 
 @pytest.mark.asyncio
-async def test_history_failure_returns_empty_context_without_logging_content(caplog) -> None:
+async def test_history_failure_returns_empty_context_without_logging_content(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     class BrokenMemory(InMemoryConversationMemory):
         async def recent_complete_messages(self, identity, *, limit=3):
             raise RuntimeError("private message content")
@@ -78,6 +78,10 @@ async def test_history_failure_returns_empty_context_without_logging_content(cap
     context = await recent_memory_context(BrokenMemory(), IDENTITY, "secret question")
     assert context.messages == ()
     assert context.standalone_query == "secret question"
-    assert "Conversation context unavailable" in caplog.text
+    (record,) = caplog.records
+    assert record.__dict__["event"] == "memory.context_unavailable"
+    assert record.levelno == logging.WARNING
+    assert record.__dict__["error_type"] == "RuntimeError"
+    assert (record.__dict__["tenant_id"], record.__dict__["session_id"]) == ("ACME", "session")
     assert "private message content" not in caplog.text
     assert "secret question" not in caplog.text

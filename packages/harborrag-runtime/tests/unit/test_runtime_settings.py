@@ -27,6 +27,39 @@ def test_default_tenant_is_operator_readable() -> None:
     assert RuntimeSettings().tenant_id == "DEFAULT"
 
 
+def test_corpus_access_defaults_to_source_acl() -> None:
+    settings = RuntimeSettings()
+
+    assert settings.corpus_access_mode == "source_acl"
+    assert settings.corpus_shared_tenant_id is None
+
+
+@pytest.mark.parametrize("shared", ["*", "DEFAULT"])
+def test_shared_summary_processing_accepts_the_wildcard_or_the_own_tenant(shared: str) -> None:
+    settings = RuntimeSettings(
+        corpus_access_mode="tenant_shared",
+        corpus_shared_tenant_id=shared,
+        summary_processing_allowed=True,
+    )
+
+    assert settings.corpus_shared_tenant_id == shared
+
+
+def test_shared_summary_processing_still_refuses_another_tenant() -> None:
+    with pytest.raises(ValidationError, match="shared summary processing tenant"):
+        RuntimeSettings(
+            corpus_access_mode="tenant_shared",
+            corpus_shared_tenant_id="finance",
+            summary_processing_allowed=True,
+        )
+
+
+@pytest.mark.parametrize("shared", ["**", " * ", "a*"])
+def test_the_shared_tenant_wildcard_is_exactly_one_star(shared: str) -> None:
+    with pytest.raises(ValidationError, match="HARBORRAG_CORPUS_SHARED_TENANT_ID"):
+        RuntimeSettings(corpus_access_mode="tenant_shared", corpus_shared_tenant_id=shared)
+
+
 def test_tenant_id_reads_harborrag_tenant_id(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HARBORRAG_TENANT_ID", "acme")
 

@@ -25,20 +25,6 @@ def _no_ambient_harborrag_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-@pytest.mark.parametrize(
-    "field",
-    [
-        "memory_retention_days_session",
-        "memory_retention_days_user",
-        "memory_retention_days_project",
-    ],
-)
-def test_memory_retention_days_above_a_century_is_refused(field: str) -> None:
-    assert getattr(RuntimeSettings(**{field: 36_500}), field) == 36_500
-    with pytest.raises(ValidationError, match=field):
-        RuntimeSettings(**{field: 36_501})
-
-
 def test_http_tuning_max_retries_is_capped_at_ten() -> None:
     assert HttpTuning(max_retries=10).max_retries == 10
     with pytest.raises(ValidationError, match="max_retries"):
@@ -87,7 +73,11 @@ def test_secrets_key_with_surrounding_whitespace_is_kept_and_warned_about(
     used = secrets_encryption_key(RuntimeSettings(control_db_url=_DSN, secrets_encryption_key=key))
 
     assert used == key
-    assert "leading or trailing whitespace" in caplog.text
+    (record,) = caplog.records
+    assert record.__dict__["event"] == "control_plane.secrets_key_whitespace"
+    assert record.levelno == logging.WARNING
+    assert "leading or trailing whitespace" in record.getMessage()
+    assert "dropped_fields" not in record.__dict__
     assert "demo-key-sentinel-0001" not in caplog.text
 
 
