@@ -24,6 +24,9 @@ from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config.temporal import TemporalRuntimeConfig
 from harborrag_runtime.ingestion.connections import ConnectionNotFoundError
 from harborrag_runtime.temporal import ingestion_activities as activity_module
+from harborrag_runtime.temporal.scheduled_source_workflow import (
+    ScheduledSourceIngestionWorkflow,
+)
 from harborrag_runtime.temporal.schemas import (
     ScheduledRunMetricInput,
     ScheduledSourceIngestionInput,
@@ -34,7 +37,6 @@ from harborrag_runtime.temporal.schemas import (
     SourceIngestionResult,
 )
 from harborrag_runtime.temporal.source_activities import SourceActivitiesMixin
-from harborrag_runtime.temporal.source_workflow import ScheduledSourceIngestionWorkflow
 
 from .test_client import _source, _source_result
 
@@ -91,7 +93,7 @@ class _Activities:
 async def environment() -> AsyncIterator[WorkflowEnvironment]:
     try:
         env = await WorkflowEnvironment.start_time_skipping()
-    except Exception as error:  # pragma: no cover - depends on the test-server download
+    except RuntimeError as error:  # pragma: no cover - depends on the test-server download
         pytest.skip(f"Temporal test server unavailable: {error}")
     try:
         yield env
@@ -154,7 +156,8 @@ async def _wait_for_child(child: WorkflowHandle, *, require_summary: bool) -> No
 
 
 async def _outcome(
-    activities: _Activities, handle: Any
+    activities: _Activities,
+    handle: WorkflowHandle[ScheduledSourceIngestionWorkflow, ScheduledSourceIngestionResult],
 ) -> tuple[_Activities, ScheduledSourceIngestionResult | BaseException]:
     try:
         return activities, await handle.result()
