@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import update
 
+from harborrag_adapters.repositories.database.ingestion_control import summary_jobs
 from harborrag_adapters.repositories.database.ingestion_control.summary_schema import SUMMARY_SCOPES
 from harborrag_core.base import utc_now
 from harborrag_core.contracts import HarborConflictError
@@ -180,7 +181,7 @@ async def test_retirement_invalidates_without_waiting_for_summary_worker(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_unrelated_publication_preserves_immutable_document_work(tmp_path):
+async def test_unrelated_publication_preserves_immutable_document_work(tmp_path, monkeypatch):
     async with make_control_plane(tmp_path) as control:
         version = await prepare(control)
         lease = await control.summaries.claim("DEFAULT")
@@ -202,8 +203,14 @@ async def test_unrelated_publication_preserves_immutable_document_work(tmp_path)
         assert await control.summaries.document_bindings(
             "DEFAULT", str(version.document_id), str(version.document_version_id)
         )
+        now = utc_now()
+        monkeypatch.setattr(summary_jobs, "utc_now", lambda: now)
         assert not await control.summaries.finish(lease)
-        assert await control.summaries.claim("DEFAULT") is None  # coalesced retry delay
+        now += timedelta(milliseconds=999)
+        assert await control.summaries.claim("DEFAULT") is None
+        now += timedelta(milliseconds=1)
+        retry = await control.summaries.claim("DEFAULT")
+        assert retry is not None and retry.revision > lease.revision
 
 
 @pytest.mark.asyncio

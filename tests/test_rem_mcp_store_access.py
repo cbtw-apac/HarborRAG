@@ -81,6 +81,9 @@ def test_mcp_access_generates_passwords_and_hands_them_over_outside_argv(tmp_pat
     result = _mcp_access(script, env)
 
     assert result.returncode == 0, result.stderr
+    assert "Start or restart the MCP server to use them: scripts/deployment/mcp.sh --http" in (
+        result.stdout
+    )
     postgres_password = _value(database, "POSTGRES_MCP_PASSWORD")
     minio_password = _value(database, "MINIO_MCP_PASSWORD")
     assert re.fullmatch(r"[0-9a-f]{64}", postgres_password)

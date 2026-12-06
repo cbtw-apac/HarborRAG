@@ -44,7 +44,7 @@ refactors with a feature or fix.
 ## Package ownership
 
 [Architecture](docs/developers/architecture/README.md#package-map) lists what each of the
-eight packages owns and
+seven packages owns and
 [which imports between them are allowed](docs/developers/architecture/README.md#dependency-direction).
 After changing an import that crosses packages, run:
 

@@ -88,8 +88,6 @@ reviews:
       instructions: "Apply when packages/harborrag-engine is changed."
     - label: "pkg:runtime"
       instructions: "Apply when packages/harborrag-runtime is changed."
-    - label: "pkg:memory"
-      instructions: "Apply when packages/harborrag-memory is changed."
     - label: "pkg:app"
       instructions: "Apply when packages/harborrag-app is changed."
     - label: "pkg:mcp"
@@ -206,15 +204,13 @@ reviews:
         provider-specific prompt formats, user or retrieved text inserted into a
         prompt without clear delimiting, and prompt changes without tests.
 
-    - path: "packages/harborrag-memory/src/harborrag_memory/**"
+    - path: "packages/harborrag-runtime/src/harborrag_runtime/memory/**"
       instructions: >
-        Memory is the scope-aware MemoryManager facade over optional short-term
-        and long-term tiers. It may import only harborrag_core: storage lives in
-        harborrag-adapters and contracts in harborrag-core. Check that an
-        unconfigured tier raises MemoryConfigurationError, reads and writes never
-        cross scopes, and model calls go through
-        the MemoryModel protocol rather than a provider SDK. LangChain stays an
-        implementation detail of message conversion and trimming.
+        Runtime memory holds chat conversation history: messages, titles, turn
+        locks, usage records, the conversation directory and user erasure. It may
+        import only harborrag_core: storage lives in harborrag-adapters and
+        contracts in harborrag-core. Check that reads and writes stay within the
+        caller's tenant and user, and that erasure removes every record it reports.
 
     - path: "packages/harborrag-runtime/src/harborrag_runtime/**"
       instructions: >

@@ -1,17 +1,20 @@
 [project]
 name = "harborrag-adapters"
-version = "2.0.0a2"
+version = "2.0.0"
 description = "Provider adapters for HarborRAG."
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "harborrag-core==2.0.0a2",
+    "harborrag-core==2.0.0",
     "python-dotenv>=1,<2",
     "requests>=2.28.0",
     "sqlalchemy[asyncio]>=2.0,<3",
     "aiosqlite>=0.20,<1",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
 ]
 
 [project.optional-dependencies]
@@ -34,7 +37,6 @@ chunking-code = [
     "tree-sitter-typescript>=0.23,<0.24",
 ]
 chunking-tokens = ["tiktoken>=0.9,<1"]
-langchain = ["langchain-core>=1.5,<2"]
 control-plane = [
     "sqlalchemy[asyncio]>=2.0,<3",
     "alembic>=1.13",

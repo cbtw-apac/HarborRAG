@@ -146,7 +146,7 @@ _INGESTION = IngestionOut(
     mode="incremental",
     status="running",
     counters=CountersOut(discovered=4, processed=2, skipped=0, failed=1),
-    stages=[{"stage": "capture", "status": "succeeded"}],
+    stages=[{"stage": "capture", "done": 1, "failed": 0, "total": 1}],
     error_category=None,
     triggered_by=TriggeredByOut(principal_type="user", principal_id="cli:alex"),
     settings_revision="rev_3",

@@ -61,6 +61,9 @@ class TaskRegistry(PublicTaskStore, Protocol):
     async def source_keys(self, *, tenant_id: str) -> frozenset[str]:
         """Return every source key the tenant's runs were registered under."""
 
+    async def failure_stages_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        """Return failed-document counts by internal failure step for each of ``task_ids``."""
+
     async def source_scope_ids_by_connection(
         self, *, tenant_id: str, connection_ids: Sequence[str]
     ) -> dict[str, list[str]]:

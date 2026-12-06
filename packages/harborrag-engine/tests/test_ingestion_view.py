@@ -35,6 +35,35 @@ def test_counters_count_published_only() -> None:
     assert view["counters"] == {"discovered": 10, "processed": 5, "skipped": 3, "failed": 2}
 
 
+def test_stages_count_finished_documents_and_leave_out_skipped_ones() -> None:
+    view = _view(
+        _task(summary={"discovered": 10}),
+        progress={"published": 5, "unchanged": 3, "failed": 2},
+        failure_stages={"ChunkAndValidate": 1, "WriteVectorProjection": 1},
+    )
+
+    assert view["stages"] == [
+        {"stage": "capture", "done": 7, "failed": 0, "total": 7},
+        {"stage": "interpret", "done": 6, "failed": 1, "total": 7},
+        {"stage": "commit", "done": 7, "failed": 0, "total": 7},
+        {"stage": "derive", "done": 5, "failed": 1, "total": 7},
+        {"stage": "publish", "done": 5, "failed": 0, "total": 7},
+    ]
+
+
+def test_stages_without_results_are_all_zero_against_the_discovered_total() -> None:
+    view = _view(_task(summary={"discovered": 4}))
+
+    assert [entry["stage"] for entry in view["stages"]] == [
+        "capture",
+        "interpret",
+        "commit",
+        "derive",
+        "publish",
+    ]
+    assert {(e["done"], e["failed"], e["total"]) for e in view["stages"]} == {(0, 0, 4)}
+
+
 def test_links_use_configured_bases() -> None:
     links = IngestionLinks(
         temporal_ui_url="http://t:8233", temporal_namespace="harborrag", grafana_url="http://g:3000"

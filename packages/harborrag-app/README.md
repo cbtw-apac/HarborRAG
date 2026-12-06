@@ -54,7 +54,7 @@ The package has three parts:
 The application services behind the operations live in
 [`harborrag-runtime`](https://github.com/cbtw-apac/HarborRAG/blob/main/packages/harborrag-runtime/src/harborrag_runtime/application/README.md);
 the retrieval, ingestion and topology use cases they run live in `harborrag-engine`, and the
-conversation memory use cases live in `harborrag-memory`.
+conversation memory use cases in `harborrag_runtime.memory`.
 
 ## Run and control ingestions
 
@@ -103,10 +103,10 @@ question and answers with numbered citations.
 
 The CLI reads the corpus mode from the API's env file, so it answers from the same
 documents as HTTP chat. The shipped `env-example/.env.api.example` sets
-`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and `HARBORRAG_CORPUS_SHARED_TENANT_ID=DEFAULT`,
+`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and `HARBORRAG_CORPUS_SHARED_TENANT_ID=*` (every tenant),
 and from a checkout the CLI reads exactly those two lines of `env/.env.api` (the file named
 by `API_ENV_FILE` when you set it), and nothing else in that file. An exported variable
-outranks the file. Remove both lines to return the tenant to `source_acl`, where a caller
+outranks the file. Remove both lines to return every tenant to `source_acl`, where a caller
 with no source permissions gets no sources; an `env/.env.api` created from an older
 template has neither line, so add them and restart the API.
 

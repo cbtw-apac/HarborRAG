@@ -1,13 +1,22 @@
 # CLI reference
 
-Look up how the `harborrag` command maps to the HTTP API, which options every command
-takes, what it prints and which exit code it returns. The usage line, arguments and
-options of each command are in the generated
-[CLI command reference](commands.md); `uv run harborrag COMMAND --help` prints the same.
+Use `harborrag` to manage connections, run ingestions and ask questions from a
+terminal. Run the examples from a [configured checkout](#run-from-a-repository-checkout)
+with `uv run harborrag`.
 
-The CLI runs from inside a HarborRAG repository checkout. Run every command through
-[uv](https://docs.astral.sh/uv/) as `uv run harborrag …`, as the examples on this page
-do, so it runs in the checkout's environment.
+## Find a command
+
+| Task | Command | Details |
+| --- | --- | --- |
+| Check the stack | `uv run harborrag doctor` | [Check the setup](#check-the-setup) |
+| Find a connection | `uv run harborrag connections list` | [Manage projects and connections](#manage-projects-and-connections) |
+| Ingest the example folder | `uv run harborrag ingestions start default/harborrag-workspace --wait` | [Run and control ingestion](#run-and-control-ingestion) |
+| Follow an existing run | `uv run harborrag ingestions get INGESTION_ID --watch` | [Follow a run](#follow-a-run) |
+| Ask about indexed documents | `uv run harborrag chat "How is ingestion configured?"` | [Ask a grounded question](#ask-a-grounded-question) |
+| Read runtime settings | `uv run harborrag settings get --effective` | [Read and change runtime settings](#read-and-change-runtime-settings) |
+
+For all arguments and flags, see the [CLI command reference](commands.md) or run
+`uv run harborrag <command> --help`.
 
 ## How the CLI maps to the HTTP API
 
@@ -108,7 +117,7 @@ uv run harborrag --version
 ```
 
 ```text
-harborrag 2.0.0a2
+harborrag 2.0.0
 ```
 
 `--version` reads no project, environment file or database, so it works from any
@@ -498,13 +507,13 @@ its numbered citations; `-o json` prints the completion body.
 The CLI reads the corpus mode from the API's env file, so it answers from the same
 documents as HTTP chat. The shipped `env-example/.env.api.example` sets
 `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-`HARBORRAG_CORPUS_SHARED_TENANT_ID=DEFAULT`. From a checkout the CLI reads exactly
+`HARBORRAG_CORPUS_SHARED_TENANT_ID=*`. From a checkout the CLI reads exactly
 those two lines of `env/.env.api` (the file named by `API_ENV_FILE` when you set it),
 plus the `HARBORRAG_TENANT_ID` line as its default tenant, and nothing else in that
-file. An exported variable outranks the file. Only the shared tenant reads the whole
-corpus; any other tenant stays on `source_acl`, where a caller with no source
-permissions gets no sources. To return the `DEFAULT` tenant to `source_acl`, remove
-both lines and restart the API. An `env/.env.api` created from an older template has
+file. An exported variable outranks the file. With `*` every tenant reads its whole
+corpus; with one tenant named instead, only that tenant does and any other stays on
+`source_acl`, where a caller with no source permissions gets no sources. To return
+every tenant to `source_acl`, remove both lines and restart the API. An `env/.env.api` created from an older template has
 neither line: add them, then restart the API. `harborrag doctor` shows the
 `corpus mode` for the tenant the CLI acts in.
 
@@ -672,4 +681,4 @@ control database is the local SQLite default, which prints at once so a failure 
 wrong database carries its hint.
 
 Lifetime limits, the key format and how the MCP server checks keys are in
-[Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/setup-and-integration.md#tenant-bound-reader-keys-and-shared-corpus-access).
+[Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access).

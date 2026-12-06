@@ -54,7 +54,7 @@ document version would share a node.
 Each tenant's collections are named `{prefix}_{tenant}_{index}`. The prefix comes from
 `HARBORRAG_STORAGE_NAMESPACE_PREFIX` (default `harborrag`), so the default tenant writes
 `harborrag_DEFAULT_evidence`. See
-[One tenant namespace in every store](../../users/configuration/workspace-mode.md#one-tenant-namespace-in-every-store).
+[Store namespaces](tenant-isolation.md#store-namespaces).
 
 List the collections before you rebuild or remove anything. On the local dev stack, Qdrant
 listens on `http://127.0.0.1:6333`; elsewhere use your `HARBORRAG_QDRANT_URL`:
@@ -70,7 +70,7 @@ covers the API itself. These logical indexes are current:
 | Index | Written by |
 | --- | --- |
 | `evidence` | Ingestion: one point per evidence chunk |
-| `memories` | Chat long-term memory |
+| `memories` | Long-term memory of earlier releases; 2.0.0 writes none |
 | `contextual-v2-<fingerprint>`, `parent-v2-<fingerprint>` | Semantic topology derived vectors, built by the topology runtime |
 
 2.0.0 has no command, route or tool that previews or deletes the derived-vector and graph
@@ -128,7 +128,7 @@ Connectors do not synchronize permission snapshots yet, and 2.0.0 has no command
 tool that imports them (the runtime function `import_permissions` in
 `harborrag_runtime/topology/security_operations.py` has no operator entry point). Run a tenant
 whose corpus is deliberately shared in `tenant_shared` mode; see
-[MCP Setup and Integration](../../users/detailed-guides/mcp-server/setup-and-integration.md).
+[Shared corpus access](../../users/detailed-guides/mcp-server/server-operations.md#shared-corpus-access).
 
 ## Entering the graph
 
@@ -168,7 +168,7 @@ This release has two ways to rebuild projections:
   projections from canonical artifacts. No CLI command or HTTP route starts it yet; the
   deployed ingestion smoke starts it through the runtime's Temporal client.
 
-To move a deployment between versions, follow [Upgrading](../../users/upgrading.md). Stored
+To move a deployment between versions, follow [Upgrading](../../users/upgrading/README.md). Stored
 projections are not migrated between 2.0.0a1 and 2.0.0a2, so that upgrade is a reset followed
 by a full re-ingest.
 

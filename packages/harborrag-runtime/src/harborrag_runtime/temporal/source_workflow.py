@@ -1,4 +1,4 @@
-"""Temporal workflows that run a source ingestion.
+"""Temporal workflow that runs a source ingestion.
 
 Workflow code stays deterministic: a change to the activities, children, timers or signals
 a run takes goes behind a ``workflow.patched`` marker, so recorded histories still replay.
@@ -8,14 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
-import logging
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any, cast
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy, SearchAttributeKey
+from temporalio.common import RetryPolicy
 from temporalio.exceptions import (
     ActivityError,
     ChildWorkflowError,
@@ -24,7 +22,6 @@ from temporalio.exceptions import (
 )
 from temporalio.workflow import ActivityCancellationType, ParentClosePolicy
 
-from harborrag_core.ingestion.run_contracts import RunKind
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_engine.ingestion.source.tasks import source_scan_id
 from harborrag_runtime.temporal.failure_handling import durable_failure
@@ -35,11 +32,6 @@ from .policies import (
 )
 from .schemas import (
     DocumentDispatchSummary,
-    ScheduledRunMetricInput,
-    ScheduledSourceIngestionInput,
-    ScheduledSourceIngestionResult,
-    ScheduledSourcePreparation,
-    ScheduledSourcePreparationInput,
     SourceBatchInput,
     SourceCancellationInput,
     SourceCancellationResult,
@@ -64,170 +56,22 @@ _RECORDS_CANCELLATION_PATCH = "harborrag-source-records-cancellation"
 _GUARDED_DISCOVERY_STOP_PATCH = "harborrag-source-guarded-discovery-stop"
 _CANCEL_CLOSED_BATCH_PATCH = "harborrag-source-cancel-closed-batch"
 _PROMPT_DISCOVERY_CANCEL_PATCH = "harborrag-source-prompt-discovery-cancel"
+_INGESTION_STATUS_MEMO_PATCH = "harborrag-source-ingestion-status-memo"
+_INGESTION_STATUS_MEMO = "HarborRAGIngestionStatus"
+_NATIVE_GRACEFUL_CANCEL_PATCH = "harborrag-source-native-graceful-cancel"
+_NATIVE_PAUSE_QUEUE_TIMEOUT_PATCH = "harborrag-native-pause-queue-timeout"
+_NATIVE_BATCH_PAUSE_PATCH = "harborrag-native-batch-pause"
+_NATIVE_UNPAUSE_RESUMES_SOURCE_PATCH = "harborrag-native-unpause-resumes-source"
 
 
-@workflow.defn(name="harborrag.scheduled_source_ingestion")
-class ScheduledSourceIngestionWorkflow:
-    """Workflow that prepares and runs one scheduled source ingestion."""
-
-    @workflow.run
-    async def run(
-        self,
-        request: ScheduledSourceIngestionInput,
-    ) -> ScheduledSourceIngestionResult:
-        """Prepare the scheduled source run and run it as a child workflow.
-
-        Backfills reuse a past firing's workflow ID, so the task ID also derives from the run
-        ID. Each execution then gets its own task and scan instead of replaying the old plan.
-        A firing whose source scope another ingestion holds is skipped, because that scan
-        covers it.
-        """
-        info = workflow.info()
-        scheduled_at = info.typed_search_attributes.get(
-            SearchAttributeKey.for_datetime("TemporalScheduledStartTime")
-        )
-        schedule_to_start_seconds = (
-            max(0.0, (info.workflow_start_time - scheduled_at).total_seconds())
-            if scheduled_at is not None
-            else None
-        )
-        log_event(
-            workflow.logger,
-            "temporal.scheduled_run_started",
-            schedule_id=request.schedule_id,
-            workflow_id=info.workflow_id,
-            run_id=info.run_id,
-        )
-        await _record_scheduled_run_metric(
-            request.schedule_id,
-            "started",
-            schedule_to_start_seconds=schedule_to_start_seconds,
-        )
-        task_id = _scheduled_task_id(request.schedule_id, info.workflow_id, info.run_id)
-        try:
-            preparation = await workflow.execute_activity(
-                "harborrag.prepare_scheduled_source",
-                ScheduledSourcePreparationInput(
-                    task_id=task_id,
-                    tenant_id=request.tenant_id,
-                    connection_id=request.connection_id,
-                    source_scope_id=request.source_scope_id,
-                    force_reprocess=request.force_reprocess,
-                ),
-                result_type=ScheduledSourcePreparation,
-                start_to_close_timeout=timedelta(seconds=60),
-                retry_policy=RetryPolicy(maximum_attempts=3),
-            )
-            if preparation.source is None:
-                log_event(
-                    workflow.logger,
-                    "temporal.scheduled_run_skipped",
-                    level=logging.WARNING,
-                    hint="Repeated skips mean a long-running or stranded scan holds the scope.",
-                    reason="source_scope_busy",
-                    schedule_id=request.schedule_id,
-                    workflow_id=info.workflow_id,
-                    source_scope_id=preparation.source_scope_id,
-                )
-                await _record_scheduled_run_metric(request.schedule_id, "skipped")
-                return ScheduledSourceIngestionResult(
-                    schedule_id=request.schedule_id, outcome="skipped"
-                )
-            handle = await workflow.start_child_workflow(
-                "harborrag.source_ingestion",
-                preparation.source,
-                id=RunKind.SOURCE.workflow_id(task_id),
-                task_queue=preparation.source.workflow_options.task_queues.discovery,
-                result_type=SourceIngestionResult,
-                parent_close_policy=ParentClosePolicy.REQUEST_CANCEL,
-            )
-            log_event(
-                workflow.logger,
-                "temporal.scheduled_run_child_started",
-                schedule_id=request.schedule_id,
-                workflow_id=info.workflow_id,
-                run_id=info.run_id,
-                child_workflow_id=handle.id,
-            )
-            result = cast(SourceIngestionResult, await handle)
-        except (Exception, asyncio.CancelledError) as error:
-            outcome = "cancelled" if is_cancelled_exception(error) else "failed"
-            log_failure(
-                workflow.logger,
-                "temporal.scheduled_run_failed",
-                error,
-                FailureKind.CLASSIFIED,
-                outcome=outcome,
-                schedule_id=request.schedule_id,
-                workflow_id=info.workflow_id,
-                run_id=info.run_id,
-            )
-            await _record_scheduled_run_metric(request.schedule_id, outcome)
-            raise
-        outcome = _RESULT_OUTCOMES.get(result.status, "failed")
-        log_event(
-            workflow.logger,
-            "temporal.scheduled_run_finished",
-            outcome=outcome,
-            schedule_id=request.schedule_id,
-            workflow_id=info.workflow_id,
-            run_id=info.run_id,
-        )
-        await _record_scheduled_run_metric(request.schedule_id, outcome)
-        return ScheduledSourceIngestionResult(
-            schedule_id=request.schedule_id,
-            outcome=outcome,
-            task_id=task_id,
-            result=result,
-        )
-
-
-_RESULT_OUTCOMES = {
-    "COMPLETED": "completed",
-    "PARTIAL": "partial",
-    "CANCELLED": "cancelled",
-    "FAILED": "failed",
-}
-"""Scheduled-run outcome of each source run status.
-
-Termination and execution timeouts end the run without running workflow code, so they are
-never recorded here.
-"""
-
-
-async def _record_scheduled_run_metric(
-    schedule_id: str,
-    outcome: str,
-    *,
-    schedule_to_start_seconds: float | None = None,
-) -> None:
-    """Record a scheduled run's outcome metric without ever failing the run."""
-    try:
-        await workflow.execute_activity(
-            "harborrag.record_scheduled_run_metrics",
-            ScheduledRunMetricInput(
-                schedule_id=schedule_id,
-                outcome=outcome,
-                schedule_to_start_seconds=schedule_to_start_seconds,
-            ),
-            start_to_close_timeout=timedelta(seconds=10),
-            retry_policy=RetryPolicy(maximum_attempts=1),
-        )
-    except Exception as error:
-        log_failure(
-            workflow.logger,
-            "temporal.scheduled_run_metric_failed",
-            error,
-            FailureKind.EXPECTED,
-            schedule_id=schedule_id,
-            outcome=outcome,
-        )
-
-
-def _scheduled_task_id(schedule_id: str, workflow_id: str, run_id: str) -> str:
-    """Derive the task ID of one scheduled execution from its schedule, workflow and run."""
-    digest = hashlib.sha256(f"{schedule_id}:{workflow_id}:{run_id}".encode()).hexdigest()[:32]
-    return f"scheduled-{digest}"
+def _publish_ingestion_status(status: str | None) -> None:
+    """Expose cooperative pause and cancellation in Temporal's workflow details."""
+    if (
+        workflow.in_workflow()
+        and workflow.memo_value(_INGESTION_STATUS_MEMO, None) != status
+        and workflow.patched(_INGESTION_STATUS_MEMO_PATCH)
+    ):
+        workflow.upsert_memo({_INGESTION_STATUS_MEMO: status})
 
 
 def _prompt_discovery_cancel() -> bool:
@@ -264,11 +108,14 @@ class SourceIngestionWorkflow:
         self._task_id = "pending"
         self._status = "PENDING"
         self._paused = False
+        self._pause_generation = 0
         self._pause_persisted = False
         self._pause_relay_applied = False
+        self._native_pause_pending = False
         self._relay_busy = False
         self._relay_stopping = False
         self._cancel_requested = False
+        self._graceful_cancel_result: SourceIngestionResult | None = None
 
     @workflow.run
     async def run(
@@ -341,6 +188,7 @@ class SourceIngestionWorkflow:
             raise
         self._set_status(result.status)
         await self._cleanup_source(request)
+        # result_type makes the payload converter return a SourceIngestionResult.
         return cast(SourceIngestionResult, result)
 
     def _set_status(self, status: str) -> None:
@@ -417,6 +265,7 @@ class SourceIngestionWorkflow:
         """
         if workflow.patched(_RUN_FAILURE_STATUS_PATCH):
             self._set_status("FAILED")
+        _publish_ingestion_status(None)
         error_code, _ = durable_failure(error)
         await workflow.execute_activity(
             "harborrag.record_source_failure",
@@ -486,6 +335,7 @@ class SourceIngestionWorkflow:
             done, _ = await workflow.wait(
                 {batch_future, cancel_future}, return_when=asyncio.FIRST_COMPLETED
             )
+            # result_type makes the payload converter return a DocumentDispatchSummary.
             if batch_future in done:
                 cancel_future.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -547,7 +397,7 @@ class SourceIngestionWorkflow:
         relayed = False
         while True:
 
-            def _relay_wakes(current: bool = relayed) -> bool:
+            def _relay_wakes(*, current: bool = relayed) -> bool:
                 return self._paused != current or self._relay_stopping
 
             await workflow.wait_condition(_relay_wakes)
@@ -573,6 +423,7 @@ class SourceIngestionWorkflow:
         if not workflow.patched(_PAUSE_PERSISTENCE_PATCH):
             await self._signal_batch(handle, "pause" if paused else "resume")
             return
+        self._native_pause_pending = paused and request.workflow_options.native_pause
         await workflow.execute_activity(
             "harborrag.pause_source_ingestion" if paused else "harborrag.resume_source_ingestion",
             SourcePauseInput(task_id=self._task_id)
@@ -582,12 +433,14 @@ class SourceIngestionWorkflow:
             start_to_close_timeout=timedelta(minutes=2),
             retry_policy=temporal_retry_policy(request.workflow_options.retries.discovery),
         )
+        _publish_ingestion_status("paused" if paused else None)
         if paused:
             await self._signal_batch(handle, "pause")
-            # TODO: pause natively again on Temporal server >= 1.32 with temporalio >= 1.35.
             if not workflow.patched(_SIGNAL_ONLY_BATCH_PAUSE_PATCH):
                 await self._control_batch(handle, request, "harborrag.pause_workflow_execution")
-            if not self._relay_stopping:
+            await self._apply_native_batch_pause(handle, request)
+            await self._apply_native_pause(request)
+            if self._paused and not self._relay_stopping:
                 self._pause_relay_applied = True
         else:
             await self._control_batch(handle, request, "harborrag.unpause_workflow_execution")
@@ -635,8 +488,81 @@ class SourceIngestionWorkflow:
             retry_policy=temporal_retry_policy(request.workflow_options.retries.discovery),
         )
 
-    @staticmethod
-    async def _record_hard_cancellation(request: SourceIngestionInput) -> None:
+    async def _apply_native_batch_pause(
+        self,
+        handle: workflow.ChildWorkflowHandle[Any, DocumentDispatchSummary],
+        request: SourceIngestionInput,
+    ) -> None:
+        """Natively pause the signal-paused batch before the root, so both read ``Paused``.
+
+        The relay's resume branch unpauses the batch again, and a graceful cancel goes
+        through that branch too, so the batch is never left natively paused.
+        """
+        if (
+            self._relay_stopping
+            or not (self._native_pause_pending and self._paused)
+            or not workflow.patched(_NATIVE_BATCH_PAUSE_PATCH)
+        ):
+            return
+        try:
+            await workflow.execute_activity(
+                "harborrag.pause_batch_execution",
+                WorkflowExecutionControlInput(workflow_id=handle.id),
+                task_queue=request.workflow_options.task_queues.discovery,
+                start_to_close_timeout=timedelta(seconds=5),
+                schedule_to_close_timeout=timedelta(seconds=10),
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+        except ActivityError as error:
+            if is_cancelled_exception(error):
+                raise
+            workflow.logger.warning(
+                "Native batch pause failed; cooperative pause remains applied task_id=%s",
+                request.task_id,
+            )
+
+    async def _apply_native_pause(self, request: SourceIngestionInput) -> None:
+        """Pause the root execution after its own state and the active batch are paused."""
+        try:
+            if self._native_pause_pending and self._paused:
+                info = workflow.info()
+                pause_generation = self._pause_generation
+                applied = await workflow.execute_activity(
+                    "harborrag.pause_workflow_execution",
+                    WorkflowExecutionControlInput(workflow_id=info.workflow_id, run_id=info.run_id),
+                    task_queue=request.workflow_options.task_queues.discovery,
+                    start_to_close_timeout=timedelta(seconds=5),
+                    schedule_to_close_timeout=(
+                        timedelta(seconds=10)
+                        if workflow.patched(_NATIVE_PAUSE_QUEUE_TIMEOUT_PATCH)
+                        else None
+                    ),
+                    retry_policy=RetryPolicy(maximum_attempts=1),
+                )
+                # A natively paused root cannot process this activity's result until
+                # Temporal unpauses it. Older workers returned None even for a skipped
+                # pause. Only a confirmed pause can release the matching ingestion pause.
+                if (
+                    applied is True
+                    and self._paused
+                    and self._pause_generation == pause_generation
+                    and workflow.patched(_NATIVE_UNPAUSE_RESUMES_SOURCE_PATCH)
+                ):
+                    self.resume()
+        except ActivityError as error:
+            if is_cancelled_exception(error):
+                raise
+            workflow.logger.warning(
+                "Native pause failed; cooperative pause remains applied task_id=%s",
+                request.task_id,
+            )
+        finally:
+            self._native_pause_pending = False
+
+    async def _record_hard_cancellation(self, request: SourceIngestionInput) -> None:
+        if self._graceful_cancel_result is not None:
+            return
+        _publish_ingestion_status(None)
         cleanup = workflow.execute_activity(
             "harborrag.cancel_source_ingestion",
             SourceCancellationInput(task_id=request.task_id),
@@ -655,12 +581,16 @@ class SourceIngestionWorkflow:
         Each retry resumes from the last persisted page, so the retry bound covers one attempt, not
         the discovery.
 
+        Args:
+            request: The source run whose items to discover.
+
         Returns:
             The discovery, or None when a graceful cancel stopped it.
         """
         try:
             if _prompt_discovery_cancel():
                 return await self._discover_until_cancelled(request)
+            # result_type makes the payload converter return a SourceDiscoveryResult.
             return cast(
                 SourceDiscoveryResult,
                 await workflow.execute_activity(
@@ -703,6 +633,9 @@ class SourceIngestionWorkflow:
         The cancel reaches the discovery attempt at its next heartbeat. The workflow waits for
         the attempt to stop, so no walk of the source outlives the run.
 
+        Args:
+            request: The source run whose items to discover.
+
         Returns:
             The discovery, or None when the cancel stopped it.
         """
@@ -720,6 +653,7 @@ class SourceIngestionWorkflow:
         )
         await self._cancel_on_request(discovery)
         try:
+            # result_type makes the payload converter return a SourceDiscoveryResult.
             return cast(SourceDiscoveryResult, discovery.result())
         except ActivityError as error:
             if not (self._cancel_requested and is_cancelled_exception(error)):
@@ -772,6 +706,7 @@ class SourceIngestionWorkflow:
             self._set_status("PAUSED")
             persist_pause = workflow.patched(_PAUSE_PERSISTENCE_PATCH)
             if persist_pause and not self._pause_persisted:
+                self._native_pause_pending = request.workflow_options.native_pause
                 await workflow.execute_activity(
                     "harborrag.pause_source_ingestion",
                     SourcePauseInput(task_id=self._task_id),
@@ -779,7 +714,9 @@ class SourceIngestionWorkflow:
                     start_to_close_timeout=timedelta(minutes=2),
                     retry_policy=temporal_retry_policy(request.workflow_options.retries.discovery),
                 )
+                _publish_ingestion_status("paused")
                 self._pause_persisted = True
+                await self._apply_native_pause(request)
                 self._pause_relay_applied = True
             await workflow.wait_condition(lambda: not self._paused or self._cancel_requested)
             self._pause_relay_applied = False
@@ -791,6 +728,7 @@ class SourceIngestionWorkflow:
                     start_to_close_timeout=timedelta(minutes=2),
                     retry_policy=temporal_retry_policy(request.workflow_options.retries.discovery),
                 )
+                _publish_ingestion_status(None)
                 self._pause_persisted = False
             self._set_status("CANCELLING" if self._cancel_requested else "RUNNING")
         return self._cancel_requested
@@ -816,9 +754,10 @@ class SourceIngestionWorkflow:
         )
         if cancelled is not None:
             self._skipped_by_reason = dict(cancelled.skipped_by_reason)
+        _publish_ingestion_status("cancelled")
         await self._cleanup_source(request)
         self._set_status("CANCELLED")
-        return SourceIngestionResult(
+        result = SourceIngestionResult(
             task_id=request.task_id,
             scan_id=source_scan_id(request.task_id) if discovery is None else discovery.scan_id,
             discovered=self._discovered,
@@ -831,12 +770,43 @@ class SourceIngestionWorkflow:
             skipped=sum(self._skipped_by_reason.values()),
             skipped_by_reason=dict(self._skipped_by_reason),
         )
+        if workflow.in_workflow() and workflow.patched(_NATIVE_GRACEFUL_CANCEL_PATCH):
+            self._graceful_cancel_result = result
+            await self._close_as_cancelled(request)
+        return result
+
+    @staticmethod
+    async def _close_as_cancelled(request: SourceIngestionInput) -> None:
+        try:
+            await workflow.execute_activity(
+                "harborrag.close_cancelled_source_execution",
+                task_queue=request.workflow_options.task_queues.discovery,
+                start_to_close_timeout=timedelta(seconds=15),
+                retry_policy=RetryPolicy(maximum_attempts=3),
+                cancellation_type=workflow.ActivityCancellationType.ABANDON,
+            )
+        except ActivityError as error:
+            if is_cancelled_exception(error):
+                raise
+            workflow.logger.warning(
+                "Temporal could not close a gracefully cancelled source as Canceled task_id=%s",
+                request.task_id,
+            )
+            return
+        # The cancellation can be delivered either before or after the activity completes.
+        await workflow.wait_condition(lambda: False)
+
+    @workflow.query
+    def get_graceful_cancel_result(self) -> SourceIngestionResult | None:
+        """Return the summary of a run that drained before receiving native cancellation."""
+        return self._graceful_cancel_result
 
     @workflow.signal
     def pause(self) -> None:
         """Pause dispatch of further documents."""
         if not self._cancel_requested and not self._paused:
             self._paused = True
+            self._pause_generation += 1
             self._pause_persisted = False
             self._pause_relay_applied = False
             self._set_status("PAUSED")
@@ -867,6 +837,7 @@ class SourceIngestionWorkflow:
             paused=self._paused,
             cancel_requested=self._cancel_requested,
             pause_applied=self._pause_relay_applied,
+            native_pause_pending=self._native_pause_pending,
         )
 
     @workflow.query

@@ -25,15 +25,17 @@ Usage: scripts/deployment/dev.sh [--build] COMMAND [OPTION...]
 Commands:
   bootstrap          Create missing protected env files, then stop for review
   up [--no-worker] [--build] [--device cpu|gpu]
-                     Start data, Temporal, worker (default), and API
+                     Start data, Temporal, worker (default), and API, then
+                     refresh the MCP server's read-only accounts
   down [--volumes]   Stop API, Temporal/worker, and data services
   data               Start only PostgreSQL, Qdrant, FalkorDB, Redis, and MinIO
   temporal           Start only Temporal server services; never starts a worker
   worker [--build] [--device cpu|gpu]
                      Start only the ingestion worker; reuse its image by default
-  api [--build]      Start only the API; reuse its image and never start a worker
+  api [--build]      Start only the API, then refresh the MCP server's read-only
+                     accounts; reuse its image and never start a worker
   mcp-access         Set the password of the MCP server's read-only PostgreSQL role
-                     and create or refresh its MinIO user; run it after 'up'
+                     and create or refresh its MinIO user; 'up' and 'api' already run it
   sharepoint-login [--logout] [--device cpu|gpu]
                      Sign the worker in to SharePoint (auth_mode: device_code);
                      the token stays in the harborrag-sharepoint-tokens volume
@@ -142,7 +144,16 @@ SQL
         bash -c "$(<"${ROOT_DIR}/scripts/deployment/common/mcp-minio-user.sh")" \
         <"${ROOT_DIR}/deploy/compose/minio/mcp-reader-policy.json"
     echo "The MCP server reads as harborrag_mcp in PostgreSQL and harborrag-mcp in MinIO."
-    echo "Start or restart it to use them: scripts/deployment/mcp.sh --http"
+}
+
+# Best effort after the API is healthy: a failure here must not fail a start whose API is
+# already up. It runs as a child 'mcp-access' so errexit still stops it at the first failed
+# step; called through 'if !' in this shell, bash would ignore errexit inside the function.
+refresh_mcp_store_access() {
+    if ! HARBORRAG_MCP_ACCESS_FROM_START=1 bash "${BASH_SOURCE[0]}" mcp-access; then
+        echo "Warning: could not refresh the MCP server's read-only accounts; the API is up." >&2
+        echo "Fix the error above, then run '$0 mcp-access' before starting the MCP server." >&2
+    fi
 }
 
 ensure_mcp_environment_file() {
@@ -357,6 +368,11 @@ start_api() {
     echo "HarborRAG API is healthy at http://127.0.0.1:${api_port}/healthz"
     echo "Swagger UI: http://127.0.0.1:${api_port}/docs (when HARBORRAG_DOCS_ENABLED)"
     echo "Prometheus metrics: http://127.0.0.1:9465/metrics with HARBORRAG_METRICS_SCRAPE_TOKEN from ${API_ENV_FILE} as the bearer token"
+
+    # A healthy API has run the migrations, so every table exists. Refreshing the MCP
+    # accounts here covers a fresh database volume (whose role cannot log in yet) and
+    # the tables an upgrade adds; the step is idempotent.
+    refresh_mcp_store_access
 }
 
 stop_stack() {
@@ -456,10 +472,12 @@ case "${command}" in
         fi
         start_data
         start_temporal
+        # The API migrates the control database on start; workers follow once it is
+        # healthy, the order the upgrade guide requires.
+        start_api "${rebuild_images}"
         if ((start_worker_flag)); then
             start_worker "${rebuild_images}"
         fi
-        start_api "${rebuild_images}"
         ;;
     down)
         stop_stack "$@"
@@ -501,6 +519,9 @@ case "${command}" in
     mcp-access)
         [[ "$#" -eq 0 ]] || fail "mcp-access accepts no options."
         grant_mcp_store_access
+        # A start that refreshes the accounts in passing does not imply the MCP server is used.
+        [[ -n "${HARBORRAG_MCP_ACCESS_FROM_START:-}" ]] ||
+            echo "Start or restart the MCP server to use them: scripts/deployment/mcp.sh --http"
         ;;
     sharepoint-login)
         login_args=()

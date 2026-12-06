@@ -57,7 +57,7 @@ class _Activities:
         self.failures: list[str] = []
 
     @activity.defn(name="harborrag.fetch_and_capture_raw")
-    async def capture(self, request: Any) -> None:
+    async def capture(self, request: DocumentIngestionInput) -> None:
         del request
         self.entered.set()
         await self.released.wait()
@@ -106,7 +106,7 @@ class _PublishingActivities(_Activities):
 async def environment() -> AsyncIterator[WorkflowEnvironment]:
     try:
         env = await WorkflowEnvironment.start_time_skipping()
-    except Exception as error:  # pragma: no cover - depends on the test-server download
+    except RuntimeError as error:  # pragma: no cover - depends on the test-server download
         pytest.skip(f"Temporal test server unavailable: {error}")
     try:
         yield env
@@ -280,9 +280,9 @@ async def test_a_graceful_cancel_waits_for_a_publish_in_flight_and_counts_it_pub
             )
             await asyncio.wait_for(activities.entered.wait(), 10)
             await batch.signal("request_graceful_cancel")
-            await _until_cancel_requested(document)
+            await _until_publish_cancel_requested(document)
             activities.released.set()
-            summary = await asyncio.wait_for(batch.result(), 10)
+            summary = await asyncio.wait_for(batch.result(), 30)
             status = (await document.describe()).status
             history = await document.fetch_history()
     finally:
@@ -295,16 +295,21 @@ async def test_a_graceful_cancel_waits_for_a_publish_in_flight_and_counts_it_pub
     assert await _replay_failure(history) is None
 
 
-async def _until_cancel_requested(handle: WorkflowHandle[Any, Any]) -> None:
+async def _until_publish_cancel_requested(handle: WorkflowHandle[Any, Any]) -> None:
+    """Wait until the document run has asked its publish activity to cancel.
+
+    A publish that ends before that request makes the time-skipping server reject the
+    request as unknown, which stalls the run past the test's timeout.
+    """
     for _ in range(200):
         history = await handle.fetch_history()
         if any(
-            event.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_CANCEL_REQUESTED
+            event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_CANCEL_REQUESTED
             for event in history.events
         ):
             return
         await asyncio.sleep(0.05)
-    raise AssertionError("the document run was never asked to cancel")
+    raise AssertionError("the document run never asked its publish to cancel")
 
 
 def _patch_ids(history: WorkflowHistory) -> set[str]:

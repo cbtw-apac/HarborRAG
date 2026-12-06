@@ -37,6 +37,8 @@ from temporalio.worker import (
     WorkflowOutboundInterceptor,
 )
 
+from harborrag_runtime.config.temporal import TemporalRuntimeConfig
+from harborrag_runtime.temporal.client import IngestionTemporalClient
 from harborrag_runtime.temporal.maintenance_schemas import ProjectionCleanupResult
 from harborrag_runtime.temporal.schemas import (
     DocumentDispatchSummary,
@@ -47,6 +49,7 @@ from harborrag_runtime.temporal.schemas import (
     SourceIngestionResult,
     WorkflowArtifactReference,
 )
+from harborrag_runtime.temporal.source_activities import SourceActivitiesMixin
 from harborrag_runtime.temporal.source_workflow import SourceIngestionWorkflow
 
 from .test_client import _source
@@ -257,12 +260,14 @@ async def _source_run(
 
     task_id = f"task-{uuid.uuid4().hex[:8]}"
     source: SourceIngestionInput = replace(_source(), task_id=task_id)
+    control = SourceActivitiesMixin()
+    control._temporal_client = environment.client
     workers = [
         Worker(
             environment.client,
             task_queue=queue,
             workflows=[SourceIngestionWorkflow, _Batch],
-            activities=activities.all(),
+            activities=[*activities.all(), control.close_cancelled_source_execution],
             workflow_runner=UnsandboxedWorkflowRunner(),
             interceptors=interceptors,
             max_heartbeat_throttle_interval=timedelta(milliseconds=100),
@@ -418,16 +423,18 @@ async def test_a_pause_that_cannot_be_persisted_after_discovery_fails_the_run_re
 
 
 @pytest.mark.asyncio
-async def test_a_graceful_cancel_returns_every_skip_of_the_run(
+async def test_a_graceful_cancel_closes_as_canceled_and_returns_every_skip(
     environment: WorkflowEnvironment,
 ) -> None:
     activities = _Activities()
     async with _source_run(environment, activities) as (handle, child):
         await _until(lambda: _exists(child))
         await handle.signal("request_graceful_cancel")
-        status, result = await _close(handle)
+        status, _ = await _close(handle)
+        client = IngestionTemporalClient(environment.client, TemporalRuntimeConfig())
+        result = await client.result(handle.id.split(":", 1)[1])
 
-    assert status is WorkflowExecutionStatus.COMPLETED
+    assert status is WorkflowExecutionStatus.CANCELED
     assert result.status == "CANCELLED"
     assert result.skipped_by_reason == _RUN_SKIPS
     assert result.skipped == sum(_RUN_SKIPS.values())
@@ -446,10 +453,11 @@ async def test_a_graceful_cancel_racing_the_batch_close_cancels_the_run(
         await child.signal("finish")
         await _until(lambda: _closed(child))
         held.release.set()
-        status, result = await _close(handle)
+        status, _ = await _close(handle)
         history = await handle.fetch_history()
+        result = await handle.query("get_graceful_cancel_result", result_type=SourceIngestionResult)
 
-    assert status is WorkflowExecutionStatus.COMPLETED, result
+    assert status is WorkflowExecutionStatus.CANCELED, result
     assert result.status == "CANCELLED"
     assert "record_source_failure" not in activities.calls
     assert _CLOSED_BATCH_PATCH in _patch_ids(history)
@@ -464,11 +472,11 @@ async def test_a_graceful_cancel_during_discovery_stops_it_and_ends_the_run_canc
     async with _source_run(environment, activities) as (handle, _):
         await asyncio.wait_for(activities.walking.wait(), 10)
         await handle.signal("request_graceful_cancel")
-        result = await asyncio.wait_for(handle.result(), 5)
-        status = (await handle.describe()).status
+        status, _ = await _close(handle)
         history = await handle.fetch_history()
+        result = await handle.query("get_graceful_cancel_result", result_type=SourceIngestionResult)
 
-    assert status is WorkflowExecutionStatus.COMPLETED
+    assert status is WorkflowExecutionStatus.CANCELED
     assert result.status == "CANCELLED"
     assert result.discovered == 0
     assert result.skipped_by_reason == _RUN_SKIPS
@@ -487,11 +495,11 @@ async def test_a_graceful_cancel_sent_with_the_start_ends_the_run_cancelled(
         handle,
         _,
     ):
-        result = await asyncio.wait_for(handle.result(), 5)
-        status = (await handle.describe()).status
+        status, _ = await _close(handle)
         history = await handle.fetch_history()
+        result = await handle.query("get_graceful_cancel_result", result_type=SourceIngestionResult)
 
-    assert status is WorkflowExecutionStatus.COMPLETED
+    assert status is WorkflowExecutionStatus.CANCELED
     assert result.status == "CANCELLED"
     assert result.discovered == 0
     assert "record_source_failure" not in activities.calls
@@ -510,10 +518,11 @@ async def test_a_discovery_that_ends_before_it_hears_of_the_cancel_keeps_its_cou
             lambda: _has_event(handle, EventType.EVENT_TYPE_ACTIVITY_TASK_CANCEL_REQUESTED)
         )
         activities.released["discover"].set()
-        status, result = await _close(handle)
+        status, _ = await _close(handle)
         history = await handle.fetch_history()
+        result = await handle.query("get_graceful_cancel_result", result_type=SourceIngestionResult)
 
-    assert status is WorkflowExecutionStatus.COMPLETED
+    assert status is WorkflowExecutionStatus.CANCELED
     assert result.status == "CANCELLED"
     assert result.discovered == 1
     assert "record_source_failure" not in activities.calls
@@ -539,7 +548,7 @@ async def test_the_temporal_ui_details_show_a_pause_and_a_pending_cancel(
         status, _ = await _close(handle)
         history = await handle.fetch_history()
 
-    assert status is WorkflowExecutionStatus.COMPLETED
+    assert status is WorkflowExecutionStatus.CANCELED
     assert re.fullmatch(
         r"Paused by HarborRAG at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ; "
         rf"resume with POST /v1/admin/ingestions/{task_id}/resume",

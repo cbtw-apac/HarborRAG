@@ -201,6 +201,73 @@ def test_site_allowlist_accepts_the_site_id_or_its_guid_part():
         assert [record.locator for record in connector.discover()] == ["file1"], entry
 
 
+def _site_id_client(graph_site_url: str | None) -> FakeGraphClient:
+    client = FakeGraphClient()
+    remote: dict[str, Any] = {"id": "site1", "displayName": "Engineering"}
+    if graph_site_url is not None:
+        remote["webUrl"] = graph_site_url
+    client.add("sites/site1", remote)
+    client.add("drives/drive1/root/children", {"value": [file_item("file1", "A.docx")]})
+    return client
+
+
+def test_site_id_is_not_approved_by_a_configured_site_url_for_another_site():
+    # site_url names the allowlisted Engineering site, but site_id resolves to Finance.
+    client = _site_id_client("https://contoso.sharepoint.com/sites/Finance")
+    connector = SharePointConnector(
+        config(site_url=SITE_URL, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+    assert list(connector.discover()) == []
+    (skip,) = connector.skipped
+    assert skip.reason == "NOT_IN_ALLOWLIST"
+    assert all(endpoint != "drives/drive1/root/children" for endpoint, _ in client.calls)
+
+
+def test_site_id_is_approved_by_the_url_graph_reports_for_it():
+    client = _site_id_client(SITE_URL)
+    connector = SharePointConnector(
+        config(site_url=None, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+    assert [record.locator for record in connector.discover()] == ["file1"]
+
+
+def test_load_on_a_fresh_connector_matches_the_url_graph_reports_for_site_id():
+    # A worker that did not run discovery builds its own connector and only loads.
+    client = _site_id_client(SITE_URL)
+    client.add("drives/drive1/items/file1", file_item("file1", "A.docx"))
+    client.downloads["drives/drive1/items/file1/content"] = b"bytes"
+    connector = SharePointConnector(
+        config(site_url=None, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+
+    assert connector.load(_file_record()).content == b"bytes"
+
+
+def test_load_on_a_fresh_connector_refuses_site_id_of_another_site():
+    client = _site_id_client("https://contoso.sharepoint.com/sites/Finance")
+    connector = SharePointConnector(
+        config(site_url=SITE_URL, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+
+    with pytest.raises(SharePointItemSkippedError, match="NOT_IN_ALLOWLIST"):
+        connector.load(_file_record())
+    assert client.byte_calls == []
+
+
+def test_site_id_without_a_graph_url_fails_closed_for_url_allowlist():
+    client = _site_id_client(None)
+    connector = SharePointConnector(
+        config(site_url=SITE_URL, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+    assert list(connector.discover()) == []
+    assert [skip.reason for skip in connector.skipped] == ["NOT_IN_ALLOWLIST"]
+
+
 def test_tenant_not_in_allowlist_is_never_crawled():
     client = FakeGraphClient()
     connector = SharePointConnector(
