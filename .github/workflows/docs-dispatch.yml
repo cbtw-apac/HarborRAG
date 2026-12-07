@@ -13,6 +13,7 @@ jobs:
   dispatch:
     runs-on: ubuntu-latest
     if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'harborrag-v')
+    environment: docs-dispatch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -30,19 +31,22 @@ jobs:
             TAG=""; PKG=""; CHANNEL=main; REASON=$GITHUB_EVENT_NAME
           fi
           printf 'version=%s\ntag=%s\npackage=%s\nchannel=%s\nreason=%s\n' "$VERSION" "$TAG" "$PKG" "$CHANNEL" "$REASON" >> "$GITHUB_OUTPUT"
-      # Short-lived token from the docs-sync GitHub App. The App is installed on
-      # harborrag-doc-website only; this repo just holds its Client ID and private key.
-      # repository_dispatch needs Contents: write on the TARGET repo, so scope the token to that.
-      - name: Create docs-sync App token
+      # Short-lived token from the dispatch-only GitHub App `cbtw-harborrag-docs-dispatch`
+      # (Contents: write only, installed on harborrag-doc-website only, not a bypass actor or on any
+      # push allowlist there). It is NOT the docs-sync App that opens and auto-merges sync PRs.
+      # NOTE: `repositories` takes the repo NAME. If harborrag-doc-website is renamed or transferred,
+      # this step fails (the dispatch call below uses the repo ID and would still work); update it here.
+      - name: Create docs-dispatch App token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ vars.DOCS_SYNC_APP_CLIENT_ID }}
-          private-key: ${{ secrets.DOCS_SYNC_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.DOCS_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DOCS_DISPATCH_APP_PRIVATE_KEY }}
           owner: cbtw-apac
           repositories: harborrag-doc-website
           permission-contents: write
       - name: Dispatch to harborrag-doc-website
+        id: dispatch
         env:
           TOKEN: ${{ steps.app-token.outputs.token }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -92,6 +96,8 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           REASON: ${{ steps.meta.outputs.reason }}
         run: |
+          TOKEN_OUTCOME: ${{ steps.app-token.outcome }}
+          DISPATCH_OUTCOME: ${{ steps.dispatch.outcome }}
           set -euo pipefail
           if [ -z "${WEBHOOK:-}" ]; then
             echo "DEV_TEAMS_WEBHOOK_URL not set, skipping notification"
@@ -104,6 +110,16 @@ jobs:
             push)            TRIGGER="Documentation updates" ;;
             *)                   TRIGGER="$GITHUB_EVENT_NAME" ;;
           esac
+          if [ "$DISPATCH_OUTCOME" = "failure" ]; then
+            STAGE="Dispatch request"
+            DETAIL="the docs dispatch to harborrag-doc-website did not complete successfully, and the workflow could not confirm that GitHub accepted it. A docs sync may or may not have started. Please check the run logs and the destination repo's Actions before retrying."
+          elif [ "$TOKEN_OUTCOME" = "failure" ]; then
+            STAGE="App token"
+            DETAIL="the workflow could not create a token for the docs-dispatch GitHub App, so nothing was sent to harborrag-doc-website and no docs sync started. Check the App installation and DOCS_DISPATCH_APP_CLIENT_ID / DOCS_DISPATCH_APP_PRIVATE_KEY, then re-run."
+          else
+            STAGE="Preparation"
+            DETAIL="the workflow failed before contacting GitHub, so nothing was sent to harborrag-doc-website and no docs sync started. Please check the run logs, then re-run."
+          fi
           PAYLOAD=$(jq -n \
             --arg repo "$GITHUB_REPOSITORY" \
             --arg run_url "$RUN_URL" \
@@ -117,6 +133,8 @@ jobs:
             --arg version "$VERSION" \
             --arg package "${PKG:-}" \
             --arg reason "${REASON:-}" \
+            --arg stage "$STAGE" \
+            --arg detail "$DETAIL" \
             --arg time "$(TZ=Asia/Ho_Chi_Minh date '+%Y-%m-%d %H:%M (GMT+7)')" \
             '
             ($sha | if . == "" then "not resolved" else .[0:7] end) as $short_sha
@@ -143,12 +161,13 @@ jobs:
                       type: "TextBlock",
                       wrap: true,
                       spacing: "Medium",
-                      text: "Hello team, the docs dispatch to harborrag-doc-website did not complete successfully, and the workflow could not confirm that GitHub accepted it. A docs sync may or may not have started. Please check the run logs and the destination repo's Actions before retrying."
+                      text: "Hello team, \($detail)"
                     },
                     {
                       type: "FactSet",
                       spacing: "Medium",
                       facts: [
+                        { title: "Failed at",       value: $stage },
                         { title: "Channel",         value: $channel },
                         { title: "Package",         value: $package },
                         { title: "Version",         value: $version },
