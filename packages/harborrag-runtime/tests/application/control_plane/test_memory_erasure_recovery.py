@@ -13,11 +13,11 @@ from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
 from harborrag_core.ports.conversation import ConversationIdentity
 from harborrag_core.ports.memory import MemoryOwner, MemoryScope
 from harborrag_core.testing.control_plane_fakes import FakePendingEffectRepository
-from harborrag_memory.administration import MemoryAdministrationService
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.application.control_plane.effect_recovery import (
     recover_pending_control_plane_effects,
 )
+from harborrag_runtime.memory.administration import MemoryAdministrationService
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.memory_fakes import FakeMemoryIndex, FakeMemoryStore, memory
 
 pytestmark = pytest.mark.unit

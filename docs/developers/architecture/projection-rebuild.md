@@ -70,7 +70,7 @@ covers the API itself. These logical indexes are current:
 | Index | Written by |
 | --- | --- |
 | `evidence` | Ingestion: one point per evidence chunk |
-| `memories` | Chat long-term memory |
+| `memories` | Long-term memory of earlier releases; 2.0.0 writes none |
 | `contextual-v2-<fingerprint>`, `parent-v2-<fingerprint>` | Semantic topology derived vectors, built by the topology runtime |
 
 2.0.0 has no command, route or tool that previews or deletes the derived-vector and graph

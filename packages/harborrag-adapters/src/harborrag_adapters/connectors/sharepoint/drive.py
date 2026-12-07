@@ -434,10 +434,11 @@ class SharePointDriveAPI:
             return self._site
 
         if self.config.site_id:
+            # webUrl is left out on purpose: only Graph's own value may be matched
+            # against allowed_sites, never the URL written in the config.
             self._site = {
                 "id": self.config.site_id,
                 "name": self.config.hostname,
-                "webUrl": self.config.site_url,
             }
             return self._site
 
@@ -465,9 +466,11 @@ class SharePointDriveAPI:
         A site resolved from its URL was already read from Graph. One given by
         ID was not, so without this check bad credentials or a missing
         ``Sites.Selected`` grant would only surface mid-traversal. The site's
-        ``webUrl`` is kept when the config did not supply one, which lets a
-        URL entry in ``allowed_sites`` match a site configured by ID. Other
-        Graph request errors pass through.
+        ``webUrl`` is always replaced with the value Graph reports, never the
+        configured ``site_url``: the site Graph returns for ``site_id`` is the
+        one that is read, so only its URL may satisfy ``allowed_sites``. When
+        Graph reports no URL, ``webUrl`` is cleared so URL entries fail closed.
+        Other Graph request errors pass through.
 
         Args:
             site: Resolved site payload; updated in place with ``webUrl``.
@@ -486,8 +489,7 @@ class SharePointDriveAPI:
                 "grant it Sites.Selected access to this site",
                 status_code=403,
             ) from exc
-        if not site.get("webUrl") and remote.get("webUrl"):
-            site["webUrl"] = remote["webUrl"]
+        site["webUrl"] = remote.get("webUrl") or None
 
     def resolve_drive(self, site: dict[str, Any]) -> dict[str, Any]:
         """Resolve and cache the configured or default document library drive.

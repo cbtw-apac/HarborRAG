@@ -46,8 +46,7 @@ harborrag_engine/
 ├── security/                # rules for MCP reader keys
 ├── chat/
 │   ├── prompts/             # typed, packaged, provider-neutral chat prompts
-│   ├── scope.py             # the projects and connections a chat turn reads
-│   └── memory_block.py      # recalled memory as an untrusted prompt block
+│   └── scope.py             # the projects and connections a chat turn reads
 ├── testing/                 # in-memory retrieval fakes shared by engine and runtime tests
 ├── config.py                # EngineConfig: tenant and environment
 └── policy.py                # EnginePolicy: concurrency and retrieval top-k limits

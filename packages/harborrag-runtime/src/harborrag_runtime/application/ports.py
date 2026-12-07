@@ -9,7 +9,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 
-from harborrag_memory.access import MemoryAccess
+from harborrag_runtime.memory.access import MemoryAccess
 
 from .chat.options import ChatExecutionOptions
 from .schemas import AppResponse

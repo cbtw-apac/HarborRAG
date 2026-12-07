@@ -127,7 +127,8 @@ class SharePointConnector(BaseConnector):
         """Authenticate and resolve the site up front so bad credentials fail fast.
 
         The site is read even when ``site_id`` is configured. That read obtains
-        a token and proves the app is granted the site before any traversal.
+        a token, proves the app is granted the site, and records the site's
+        Graph-reported URL for the allowlist before any traversal.
         """
         self._drive.verify_site_access(self._drive.resolve_site())
 
@@ -278,8 +279,11 @@ class SharePointConnector(BaseConnector):
     def load(self, record: SourceRecord) -> RawDocument:
         """Load one SharePoint record, either a site page as HTML or a drive file.
 
-        An item that is skipped, deleted or still failing after retries raises
-        one of the item errors from ``skips``.
+        With ``allowed_sites`` set, the connector connects first when it has not
+        yet, so a worker that only loads checks the allowlist against the site
+        URL Graph reports, as discovery does. An item that is skipped, deleted
+        or still failing after retries raises one of the item errors from
+        ``skips``.
 
         Args:
             record: Record from this connector's discovery.
@@ -293,6 +297,8 @@ class SharePointConnector(BaseConnector):
         page = is_page_record(record)
         if page and not self.config.include_pages:
             raise DocumentProcessingError("SharePoint page loading is disabled")
+        if self.config.allowed_sites:
+            self._ensure_connected()
         site = self._drive.resolve_site()
         self._require_allowed_site(site, record)
         if page:

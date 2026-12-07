@@ -9,10 +9,8 @@ from harborrag_runtime.application.chat import ChatExecutionOptions
 from harborrag_runtime.application.chat.presenters import citation_marker
 from harborrag_runtime.application.composition.factories import AppServiceFactories
 from harborrag_runtime.application.composition.service import AppService
-from harborrag_runtime.memory import MemoryPolicy
 from harborrag_runtime.testing.chat_fakes import (
     FakeChatFacade,
-    FakeMemoryFacade,
     FakeRetrievalFacade,
     FakeRuntime,
     replayed,
@@ -173,14 +171,11 @@ async def test_chat_completion_allows_per_request_graph_search_override() -> Non
 
 
 @pytest.mark.asyncio
-async def test_chat_completion_recalls_three_exchanges_regardless_of_runtime_policy() -> None:
+async def test_chat_completion_recalls_at_most_three_exchanges() -> None:
     """The public contract always retains at most three complete exchanges."""
 
     chat = FakeChatFacade()
-    runtime = FakeRuntime(
-        chat,
-        memory=FakeMemoryFacade(MemoryPolicy(recent_max_messages=4, summary_keep_messages=4)),
-    )
+    runtime = FakeRuntime(chat)
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
