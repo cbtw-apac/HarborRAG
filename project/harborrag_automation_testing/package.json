@@ -1,0 +1,43 @@
+{
+  "name": "harborrag-automation-testing",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone Playwright + TypeScript automation framework for HarborRAG Web UI and REST API testing.",
+  "scripts": {
+    "test": "playwright test",
+    "test:web": "playwright test --project=web",
+    "test:api": "playwright test --project=api",
+    "test:headed": "playwright test --project=web --headed",
+    "test:debug": "playwright test --project=web --debug",
+    "test:runner": "node ./test-runner-ui/server.cjs",
+    "report": "playwright show-report ./test-reports/unmanaged/playwright-report",
+    "allure:generate": "allure generate ./test-reports/unmanaged/allure-results --clean -o ./test-reports/unmanaged/allure-report",
+    "allure:open": "allure open ./test-reports/unmanaged/allure-report",
+    "allure:serve": "allure serve ./test-reports/unmanaged/allure-results",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.9.0",
+    "@playwright/test": "^1.55.0",
+    "@types/node": "^22.5.0",
+    "@types/pg": "8.15.5",
+    "@typescript-eslint/eslint-plugin": "^8.3.0",
+    "@typescript-eslint/parser": "^8.3.0",
+    "ajv": "8.17.1",
+    "ajv-formats": "3.0.1",
+    "allure-commandline": "2.46.1",
+    "allure-playwright": "3.13.0",
+    "dotenv": "^16.4.5",
+    "eslint": "^9.9.0",
+    "falkordb": "^6.8.0",
+    "prettier": "^3.3.3",
+    "tsx": "^4.23.13",
+    "typescript": "^5.5.4"
+  },
+  "dependencies": {
+    "@temporalio/client": "1.27.0",
+    "pg": "8.16.3"
+  }
+}

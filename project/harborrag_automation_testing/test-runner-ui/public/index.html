@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Test Runner UI</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="app-header-text">
+      <h1>Test Runner UI</h1>
+      <p class="subtitle">Select test cases by folder, then run them against DEV HarborRAG.</p>
+    </div>
+    <div class="header-actions">
+      <a class="btn btn-primary" href="/dashboard.html">▥ Dashboard</a>
+      <div id="env-toggle" class="env-toggle" role="radiogroup" aria-label="Target environment for the next run">
+        <span class="env-toggle-label">Run against:</span>
+      </div>
+      <label class="filter-toggle"><input type="checkbox" id="filter-not-automated" /> Show only not-yet-automated test cases</label>
+      <label class="filter-toggle"><input type="checkbox" id="filter-e2e-only" /> Show only E2E flows</label>
+      <label class="filter-toggle"><input type="checkbox" id="filter-failed-only" /> Show only failed test cases</label>
+      <button id="export-pdf-btn" class="btn btn-danger" type="button" disabled>Export PDF (0)</button>
+      <button id="refresh-btn" class="icon-btn" type="button" title="Refresh test case list" aria-label="Refresh test case list">↻</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="groups-col">
+      <div id="tabs" class="tabs"></div>
+      <div id="groups"><p class="subtitle">Loading test cases…</p></div>
+    </section>
+
+    <aside id="run-panel" class="run-col collapsed">
+      <div class="run-panel-header">
+        <button id="run-collapse-toggle" class="icon-btn run-collapse-toggle" type="button" title="Expand/collapse run panel" aria-label="Expand/collapse run panel">▸</button>
+        <h2 id="run-title">Run</h2>
+        <span id="run-status" class="status-badge status-idle">idle</span>
+        <button id="stop-btn" class="btn btn-danger hidden" type="button">Stop</button>
+      </div>
+      <div id="run-body">
+        <div id="run-summary" class="run-summary hidden"></div>
+        <pre id="run-log" class="run-log">No run yet — select test cases on the left and click “Run selected”.</pre>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

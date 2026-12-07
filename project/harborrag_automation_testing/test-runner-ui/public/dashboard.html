@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>QA Dashboard</title>
+  <link rel="stylesheet" href="/style.css" />
+  <style>
+    .dashboard { max-width: 1320px; margin: 0 auto; padding: 28px 32px 64px; }
+    .dashboard-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px; }
+    .dashboard-top h1 { margin: 0 0 4px; font-size: 20px; }
+    .dashboard-actions { display: flex; gap: 8px; }
+    .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 14px; margin-bottom: 24px; }
+    .kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .kpi .label { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+    .kpi .value { margin-top: 6px; font: 600 26px Consolas, monospace; }
+    .kpi .sub { color: var(--muted); font-size: 12px; margin-top: 6px; }
+    .dashboard-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+    .dashboard-panel h2 { margin: 0 0 14px; font-size: 15px; }
+    .coverage-row { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr 80px; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .coverage-row:last-child { border-bottom: 0; }
+    .coverage-track { height: 8px; background: #eceff2; border-radius: 6px; overflow: hidden; }
+    .coverage-fill { height: 100%; background: var(--pass); }
+    .coverage-count { text-align: right; font: 12px Consolas, monospace; color: var(--muted); }
+    .dashboard-note { color: var(--muted); font-size: 12px; margin-top: 22px; }
+    @media (max-width: 700px) { .dashboard { padding: 18px; } .dashboard-top { display: block; } .dashboard-actions { margin-top: 14px; } .coverage-row { grid-template-columns: 1fr 1fr 60px; } }
+  </style>
+</head>
+<body>
+  <main class="dashboard">
+    <header class="dashboard-top">
+      <div><h1>QA Dashboard</h1><p class="subtitle">Automation coverage and execution health</p><p id="updated" class="dashboard-note">Loading live data…</p></div>
+      <div class="dashboard-actions"><a class="btn" href="/">← Test Runner UI</a><button class="btn btn-primary" type="button" onclick="window.print()">Export report (PDF)</button></div>
+    </header>
+    <section id="kpis" class="kpi-row"></section>
+    <section class="dashboard-panel"><h2>Automation coverage by folder</h2><div id="coverage"></div></section>
+    <p class="dashboard-note">Source: live catalog from <code>tests/**/*.spec.ts</code> and the runner result history.</p>
+  </main>
+  <script src="/dashboard.js"></script>
+</body>
+</html>
