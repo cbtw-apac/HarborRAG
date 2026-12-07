@@ -17,7 +17,11 @@ from collections.abc import Iterator
 from typing import Any
 
 from harborrag_adapters._shared.logging import log_adapter_failure
-from harborrag_adapters.connectors.exceptions import AuthorizationError, FetchError
+from harborrag_adapters.connectors.exceptions import (
+    AuthorizationError,
+    FetchError,
+    RefusedResponseError,
+)
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 from harborrag_core.observability.log_events import FailureKind, log_event
@@ -40,6 +44,7 @@ from .drive_paths import (
     item_name,
     item_path,
     matches_pattern,
+    parse_sharepoint_site_url,
     site_path_endpoint,
     validate_graph_id_segment,
 )
@@ -470,6 +475,8 @@ class SharePointDriveAPI:
         configured ``site_url``: the site Graph returns for ``site_id`` is the
         one that is read, so only its URL may satisfy ``allowed_sites``. When
         Graph reports no URL, ``webUrl`` is cleared so URL entries fail closed.
+        When the config also names the site by ``site_url`` or
+        ``hostname``/``site_path``, Graph's URL must be that site.
         Other Graph request errors pass through.
 
         Args:
@@ -490,6 +497,38 @@ class SharePointDriveAPI:
                 status_code=403,
             ) from exc
         site["webUrl"] = remote.get("webUrl") or None
+        if site["webUrl"]:
+            self._require_configured_site(str(site["webUrl"]))
+
+    def _require_configured_site(self, graph_url: str) -> None:
+        """Refuse a ``site_id`` that Graph places at another site than the config names.
+
+        Only what the config names is compared: the host, and the site path when
+        one is set. Case, surrounding slashes and percent-encoding are ignored,
+        as ``parse_sharepoint_site_url`` reads both sides the same way.
+
+        Args:
+            graph_url: The ``webUrl`` Graph reports for ``site_id``.
+
+        Raises:
+            RefusedResponseError: The host or site path differs from the config.
+        """
+        if not self.config.hostname:
+            return
+        try:
+            hostname, site_path = parse_sharepoint_site_url(graph_url)
+        except ValueError:
+            hostname, site_path = "", ""
+        expected_path = self.config.site_path
+        same_host = hostname.casefold() == self.config.hostname.casefold()
+        same_path = expected_path is None or (
+            site_path.casefold() == expected_path.strip("/").casefold()
+        )
+        if not (same_host and same_path):
+            raise RefusedResponseError(
+                f"SharePoint site_id {self.config.site_id!r} is the site at {graph_url!r}, "
+                "not the one site_url (or hostname/site_path) names; make them the same site"
+            )
 
     def resolve_drive(self, site: dict[str, Any]) -> dict[str, Any]:
         """Resolve and cache the configured or default document library drive.

@@ -205,6 +205,7 @@ connectors:
 | Option | Meaning |
 | --- | --- |
 | `site_url` | Site to read |
+| `site_id` | Graph site ID, instead of `site_url`. When both are set, they must name the same site, or the connection fails to connect. |
 | `auth_mode` | `client_credentials` (app secret), `device_code` ([Delegated sign-in](#delegated-sign-in)) or `access_token`. When left out: `access_token` if a token is set, else `client_credentials`. Delegated access is never inferred. |
 | `tenant_id`, `client_id` | Microsoft Entra tenant and app. Not secret, so `environment:` (`tenant_id: MICROSOFT_TENANT_ID`) works as well as `secrets:`. |
 | `client_secret` | App secret for `client_credentials`; `device_code` uses none |
