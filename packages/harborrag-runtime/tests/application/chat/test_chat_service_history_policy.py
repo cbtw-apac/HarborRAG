@@ -7,18 +7,12 @@ import logging
 import pytest
 
 from harborrag_core.domain.retrieval import RetrievalResult
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.application.chat import ChatApplicationService, ChatExecutionOptions
 from harborrag_runtime.config.settings import RuntimeSettings
-from harborrag_runtime.memory import (
-    ConversationIdentity,
-    MemoryContext,
-    MemoryContextRequest,
-    MemoryPolicy,
-)
+from harborrag_runtime.memory import ConversationIdentity
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
     FakeChatFacade,
-    FakeMemoryFacade,
     FakeRetrievalFacade,
     FakeRuntime,
     replayed,
@@ -28,34 +22,6 @@ pytestmark = pytest.mark.unit
 
 IDENTITY = ConversationIdentity("ACME", "reader-1", "session-1", "reader-1")
 OPTIONS = ChatExecutionOptions(session_id="session-1", user_id="reader-1")
-
-
-class RewritingMemoryFacade(FakeMemoryFacade):
-    """Stands in for a memory model that condenses the follow-up."""
-
-    def __init__(self, standalone_query: str) -> None:
-        super().__init__()
-        self.standalone_query = standalone_query
-
-    async def build_context(
-        self,
-        request: MemoryContextRequest,
-        *,
-        messages: object,
-        memories: object = None,
-        index: object = None,
-    ) -> MemoryContext:
-        context = await super().build_context(
-            request, messages=messages, memories=memories, index=index
-        )
-        return MemoryContext(
-            messages=context.messages,
-            summary="Earlier: the release policy was discussed.",
-            recalled=(),
-            standalone_query=self.standalone_query,
-            rewritten=True,
-            summary_written=False,
-        )
 
 
 class FailingHistory(InMemoryConversationMemory):
@@ -86,13 +52,9 @@ async def _service(
 
 
 @pytest.mark.asyncio
-async def test_retrieval_searches_raw_follow_up_without_a_rewrite_call() -> None:
+async def test_retrieval_searches_the_raw_follow_up() -> None:
     retrieval = FakeRetrievalFacade((_result("The Platform team owns releases."),))
-    runtime = FakeRuntime(
-        FakeChatFacade(),
-        retrieval,
-        memory=RewritingMemoryFacade("Who owns the release policy?"),
-    )
+    runtime = FakeRuntime(FakeChatFacade(), retrieval)
     service = await _service(runtime)
 
     response = await service.complete(
@@ -105,18 +67,13 @@ async def test_retrieval_searches_raw_follow_up_without_a_rewrite_call() -> None
     assert response.ok is True
     assert retrieval.request is not None
     assert retrieval.request.query == "and who owns it?"
-    assert runtime.memory.requests == []
 
 
 @pytest.mark.asyncio
 async def test_the_user_still_sees_their_own_question_in_the_prompt() -> None:
-    """The fixed policy does not inject old summaries or rewrite the question."""
+    """The fixed policy does not rewrite the question."""
     chat = FakeChatFacade()
-    runtime = FakeRuntime(
-        chat,
-        FakeRetrievalFacade((_result("The Platform team owns releases."),)),
-        memory=RewritingMemoryFacade("Who owns the release policy?"),
-    )
+    runtime = FakeRuntime(chat, FakeRetrievalFacade((_result("The Platform team owns releases."),)))
     service = await _service(runtime)
 
     await service.complete(
@@ -128,7 +85,6 @@ async def test_the_user_still_sees_their_own_question_in_the_prompt() -> None:
 
     prompt = str(chat.requests[0].messages[-1].content)
     assert "Question: and who owns it?" in prompt
-    assert "Earlier: the release policy was discussed." not in prompt
     assert chat.requests[0].metadata.retrieval_query == "and who owns it?"
 
 
@@ -181,10 +137,7 @@ async def test_a_memory_failure_answers_from_retrieval_instead_of_failing(
 @pytest.mark.asyncio
 async def test_the_window_is_replayed_across_turns_in_order() -> None:
     chat = FakeChatFacade()
-    runtime = FakeRuntime(
-        chat,
-        memory=FakeMemoryFacade(MemoryPolicy(recent_max_messages=6, summary_keep_messages=6)),
-    )
+    runtime = FakeRuntime(chat)
     service = await _service(runtime)
 
     for question in ("First", "Second", "Third"):

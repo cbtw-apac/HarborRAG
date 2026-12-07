@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -24,7 +26,6 @@ PUBLIC_PACKAGES = {
     "harborrag-core",
     "harborrag-engine",
     "harborrag-mcp-server",
-    "harborrag-memory",
     "harborrag-runtime",
 }
 
@@ -40,6 +41,22 @@ def no_repository_dotenv(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, bo
     loaded: list[tuple[Path, bool]] = []
     monkeypatch.setattr(cli, "load_dotenv", lambda path, override: loaded.append((path, override)))
     return loaded
+
+
+@pytest.fixture(autouse=True)
+def restore_root_logging() -> Iterator[None]:
+    """Undo the root logging an in-process CLI run configures.
+
+    ``release()`` calls ``logging.basicConfig(level=INFO, force=True)``, as a process entry
+    point does. Left in place, every later test in the worker records third-party INFO logs,
+    such as Alembic's migration lines, and tests that read ``caplog.records`` see them.
+    """
+
+    root = logging.getLogger()
+    level, handlers = root.level, root.handlers[:]
+    yield
+    root.setLevel(level)
+    root.handlers[:] = handlers
 
 
 def test_release_cli_loads_the_repository_dotenv_without_overriding(
@@ -65,7 +82,7 @@ def test_release_entrypoint_loads_the_current_workspace() -> None:
     ordered = versions.get_packages_for_release()
     assert set(ordered) == PUBLIC_PACKAGES
     assert ordered[-1] == PRIMARY_PACKAGE
-    assert "harborrag-memory" in ordered
+    assert "harborrag-memory" not in ordered
     assert "harborrag-mcp-server" in ordered
 
 

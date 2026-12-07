@@ -10,10 +10,10 @@ from types import SimpleNamespace
 
 from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_engine.chat.scope import ConnectionSources
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.application.chat import ChatApplicationService
 from harborrag_runtime.application.memory import ConversationSessionService
 from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
     FakeChatFacade,
     FakeConfigProvider,

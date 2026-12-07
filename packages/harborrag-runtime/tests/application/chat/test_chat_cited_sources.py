@@ -167,13 +167,13 @@ def test_public_readable_metadata_is_bounded_and_control_characters_are_removed(
 async def test_completion_reports_only_the_sources_the_answer_cited() -> None:
     """End to end: the response's citations match the answer, not the retrieval."""
 
-    from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
     from harborrag_runtime.application.chat import (
         ChatApplicationService,
         ChatExecutionOptions,
     )
     from harborrag_runtime.config.settings import RuntimeSettings
     from harborrag_runtime.memory import ConversationIdentity
+    from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
     from harborrag_runtime.testing.chat_fakes import (
         FakeChatFacade,
         FakeRetrievalFacade,

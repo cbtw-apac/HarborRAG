@@ -18,10 +18,10 @@ import pytest
 from harborrag_core.contracts.errors import HarborNotFoundError
 from harborrag_core.domain.project import Project
 from harborrag_core.testing.control_plane_fakes import FakeProjectRepository
-from harborrag_memory.access import MemoryAccess
 from harborrag_runtime.application.chat import ChatExecutionOptions
 from harborrag_runtime.application.composition.factories import AppServiceFactories
 from harborrag_runtime.application.composition.service import AppService
+from harborrag_runtime.memory.access import MemoryAccess
 from harborrag_runtime.testing.chat_fakes import (
     FakeChatFacade,
     FakeRetrievalFacade,

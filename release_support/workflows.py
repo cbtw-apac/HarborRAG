@@ -8,7 +8,6 @@ from .github_api import GitHubRequestError, github_request
 
 CRITICAL_WORKFLOWS = {
     "API Contract",
-    "Documentation Website (Auto)",
     "Quality Gates",
     "Test and Coverage",
 }

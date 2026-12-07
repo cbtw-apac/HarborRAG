@@ -1,7 +1,7 @@
-"""Scheduled source ingestion: prepares one scheduled firing and runs it as a source child.
+"""Temporal workflow that prepares and runs one scheduled source ingestion.
 
-Split out of ``source_workflow`` to keep that module within the file-length gate. The
-workflow name and patch IDs are unchanged, so recorded histories still replay.
+Workflow code stays deterministic: a change to the activities, children, timers or signals
+a run takes goes behind a ``workflow.patched`` marker, so recorded histories still replay.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import cast
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, SearchAttributeKey
-from temporalio.exceptions import ChildWorkflowError, is_cancelled_exception
+from temporalio.exceptions import ActivityError, ChildWorkflowError, is_cancelled_exception
 from temporalio.workflow import ParentClosePolicy
 
 from harborrag_core.ingestion.run_contracts import RunKind
@@ -116,6 +116,7 @@ class ScheduledSourceIngestionWorkflow:
                 run_id=info.run_id,
                 child_workflow_id=handle.id,
             )
+            # result_type makes the payload converter return a SourceIngestionResult.
             result = cast(SourceIngestionResult, await handle)
         except (Exception, asyncio.CancelledError) as error:
             outcome = "cancelled" if is_cancelled_exception(error) else "failed"
@@ -141,6 +142,7 @@ class ScheduledSourceIngestionWorkflow:
                     SourceCancellationInput(task_id=task_id),
                     start_to_close_timeout=timedelta(seconds=10),
                     retry_policy=RetryPolicy(maximum_attempts=3),
+                    # The converter accepts an optional type, which the stub types as `type`.
                     result_type=cast(type, SourceIngestionResult | None),
                 )
                 if cancelled_result is not None:
@@ -188,7 +190,7 @@ async def _record_scheduled_run_metric(
     *,
     schedule_to_start_seconds: float | None = None,
 ) -> None:
-    """Record a scheduled run's outcome metric without ever failing the run."""
+    """Record a scheduled run's outcome metric. A failed metric activity never fails the run."""
     try:
         await workflow.execute_activity(
             "harborrag.record_scheduled_run_metrics",
@@ -200,7 +202,7 @@ async def _record_scheduled_run_metric(
             start_to_close_timeout=timedelta(seconds=10),
             retry_policy=RetryPolicy(maximum_attempts=1),
         )
-    except Exception as error:
+    except ActivityError as error:
         log_failure(
             workflow.logger,
             "temporal.scheduled_run_metric_failed",

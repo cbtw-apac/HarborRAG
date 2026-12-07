@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from functools import wraps
@@ -42,52 +41,6 @@ class NullStorageTelemetryHook(StorageTelemetryHook):
 
     async def on_operation_error(self, event: StorageOperationFailed) -> None:
         del event
-
-
-class LoggingStorageTelemetryHook(StorageTelemetryHook):
-    """Exports sanitized storage telemetry through structured Python logging."""
-
-    def __init__(self, logger: logging.Logger | None = None) -> None:
-        self._logger = logger or logging.getLogger("harborrag.storage")
-
-    async def on_operation_start(self, event: StorageOperationStarted) -> None:
-        self._logger.debug(
-            "storage_operation_started",
-            extra={
-                "family": event.family.value,
-                "backend": event.backend,
-                "operation": event.operation,
-                "tenant_id": str(event.context.tenant_id),
-                "principal_id": event.context.access.principal_id,
-                "operation_kind": event.context.operation_kind,
-            },
-        )
-
-    async def on_operation_end(self, event: StorageOperationCompleted) -> None:
-        self._logger.info(
-            "storage_operation_completed",
-            extra={
-                "family": event.family.value,
-                "backend": event.backend,
-                "operation": event.operation,
-                "duration_ms": event.duration_ms,
-                **event.attributes,
-            },
-        )
-
-    async def on_operation_error(self, event: StorageOperationFailed) -> None:
-        self._logger.warning(
-            "storage_operation_failed",
-            extra={
-                "family": event.family.value,
-                "backend": event.backend,
-                "operation": event.operation,
-                "duration_ms": event.duration_ms,
-                "error_type": event.error_type,
-                "retryable": event.retryable,
-                **event.attributes,
-            },
-        )
 
 
 class OperationTimer:

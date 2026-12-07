@@ -14,7 +14,7 @@ import json
 from dataclasses import asdict, dataclass
 
 from harborrag_core.domain.retrieval import RetrievalResult
-from harborrag_memory.messages import ChatMode, CitationRecord
+from harborrag_runtime.memory.messages import ChatMode, CitationRecord
 
 
 @dataclass(frozen=True, slots=True)

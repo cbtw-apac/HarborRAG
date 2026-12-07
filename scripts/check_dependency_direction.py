@@ -4,10 +4,9 @@ Allowed direction (lower layers never import higher ones):
 
     harborrag_core      -> no HarborRAG package
     harborrag_adapters  -> core
-    harborrag_memory    -> core
     harborrag_engine    -> core
-    harborrag_runtime   -> core, adapters, engine, memory
-    harborrag_app       -> core, runtime, engine, memory
+    harborrag_runtime   -> core, adapters, engine
+    harborrag_app       -> core, runtime, engine
     harborrag_mcp_server -> core, runtime, engine
     harborrag           -> any harborrag package (public facade)
 
@@ -30,9 +29,8 @@ credentials) exactly like `harborrag_app` would -- see each suite's
 Usage:
     python scripts/check_dependency_direction.py
 
-The transports read the shared tool layer directly, and the app also reads the conversation memory
-package. ``harborrag_engine`` and ``harborrag_memory`` import only ``harborrag_core``, so this
-inverts nothing: they are siblings of adapters, not higher layers. ``.importlinter`` already permits
+The transports read the shared tool layer directly. ``harborrag_engine`` imports only
+``harborrag_core``, so this inverts nothing: it is a sibling of adapters, not a higher layer. ``.importlinter`` already permits
 engine for both transports -- neither forbidden list mentions it, and contract 13 enumerates MCP's
 forbidden runtime layers precisely, memory among them -- and ``harborrag-mcp-server`` declares the
 dependency in its metadata. Routing these through ``harborrag_runtime`` instead would push engine's
@@ -52,25 +50,21 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ALLOWED_IMPORTS: dict[str, set[str]] = {
     "harborrag_core": set(),
     "harborrag_adapters": {"harborrag_core"},
-    "harborrag_memory": {"harborrag_core"},
     "harborrag_engine": {"harborrag_core"},
     "harborrag_runtime": {
         "harborrag_core",
         "harborrag_adapters",
         "harborrag_engine",
-        "harborrag_memory",
     },
     "harborrag_app": {
         "harborrag_core",
         "harborrag_runtime",
         "harborrag_engine",
-        "harborrag_memory",
     },
     "harborrag_mcp_server": {"harborrag_core", "harborrag_runtime", "harborrag_engine"},
     "harborrag": {
         "harborrag_core",
         "harborrag_adapters",
-        "harborrag_memory",
         "harborrag_engine",
         "harborrag_runtime",
         "harborrag_app",
@@ -81,7 +75,6 @@ ALLOWED_IMPORTS: dict[str, set[str]] = {
 MODULE_TO_PACKAGE_DIR = {
     "harborrag_core": "harborrag-core",
     "harborrag_adapters": "harborrag-adapters",
-    "harborrag_memory": "harborrag-memory",
     "harborrag_engine": "harborrag-engine",
     "harborrag_runtime": "harborrag-runtime",
     "harborrag_app": "harborrag-app",

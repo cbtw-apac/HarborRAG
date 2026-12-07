@@ -1,12 +1,12 @@
-from datetime import UTC
+from datetime import UTC, datetime
 from math import inf
 
 import pytest
 from chunking_test_fixtures import make_chunk
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
+from harborrag_core.base import StrictModel, utc_now
 from harborrag_core.chunking import ChunkRecord
-from harborrag_core.schemas.cache import CacheEntry
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import VectorIndexRecord, VectorIndexSpec, VectorSearchQuery
 from harborrag_core.security import AccessContext
@@ -50,12 +50,17 @@ def test_vector_index_spec_requires_a_dense_name_when_sparse_is_set() -> None:
         VectorIndexSpec(index_name="idx", dimension=8, sparse_vector_name="sparse")
 
 
+class _StampedEntry(StrictModel):
+    key: str
+    created_at: datetime = Field(default_factory=utc_now)
+
+
 def test_storage_schemas_are_strict_frozen_and_use_utc_timestamps() -> None:
-    entry = CacheEntry(key="key", value="value")
+    entry = _StampedEntry(key="key")
 
     assert entry.created_at.tzinfo is UTC
     with pytest.raises(ValidationError):
-        CacheEntry(key="key", value="value", unknown=True)
+        _StampedEntry(key="key", unknown=True)
     with pytest.raises(ValidationError):
         entry.key = "other"
 

@@ -1,19 +1,17 @@
-"""In-memory and database-wrapped history: the session and message fields chat history reads."""
+"""In-memory history: the session and message fields chat history reads."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
 
-from harborrag_memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.memory import (
     ConversationHistoryRepository,
     ConversationIdentity,
     ConversationMessage,
-    DatabaseConversationMemory,
 )
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = pytest.mark.unit
 
@@ -33,13 +31,11 @@ def _message(message_id: str, role: str = "user", *, partial: bool = False) -> C
 
 
 def _stores() -> list[ConversationHistoryRepository]:
-    memory = InMemoryConversationMemory()
-    wrapped: Any = DatabaseConversationMemory(repository=InMemoryConversationMemory(), engine=None)  # type: ignore[arg-type]
-    return [memory, wrapped]
+    return [InMemoryConversationMemory()]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("store", _stores(), ids=["in-memory", "database-wrapper"])
+@pytest.mark.parametrize("store", _stores(), ids=["in-memory"])
 async def test_a_session_keeps_its_project_and_reads_back_as_a_summary(
     store: ConversationHistoryRepository,
 ) -> None:
@@ -59,7 +55,7 @@ async def test_a_session_keeps_its_project_and_reads_back_as_a_summary(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("store", _stores(), ids=["in-memory", "database-wrapper"])
+@pytest.mark.parametrize("store", _stores(), ids=["in-memory"])
 async def test_history_pages_newest_first_without_partial_or_system_messages(
     store: ConversationHistoryRepository,
 ) -> None:
@@ -91,7 +87,7 @@ async def test_history_pages_newest_first_without_partial_or_system_messages(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("store", _stores(), ids=["in-memory", "database-wrapper"])
+@pytest.mark.parametrize("store", _stores(), ids=["in-memory"])
 @pytest.mark.parametrize("blank_text", ["  ", "\n", "\t\r\n \f\v"])
 async def test_blank_assistant_rows_from_agent_turns_stay_out_of_history(
     store: ConversationHistoryRepository, blank_text: str
@@ -115,7 +111,7 @@ async def test_blank_assistant_rows_from_agent_turns_stay_out_of_history(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("store", _stores(), ids=["in-memory", "database-wrapper"])
+@pytest.mark.parametrize("store", _stores(), ids=["in-memory"])
 async def test_titles_are_searched_case_insensitively_and_literally(
     store: ConversationHistoryRepository,
 ) -> None:
