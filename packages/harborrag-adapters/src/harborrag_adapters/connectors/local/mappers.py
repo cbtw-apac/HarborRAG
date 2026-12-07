@@ -22,9 +22,11 @@ def file_created_timestamp(stat: os.stat_result) -> float:
     Windows exposes ``st_birthtime`` for the file's creation time, while many
     POSIX platforms only expose ``st_ctime`` and use it as the closest available
     metadata timestamp. The caller still interprets this as "created" rather than
-    "last metadata-changed".
+    "last metadata-changed". A ``stat_result`` built by hand can carry
+    ``st_birthtime`` as ``None``, which also falls back to ``st_ctime``.
     """
-    return getattr(stat, "st_birthtime", stat.st_ctime)
+    birthtime = getattr(stat, "st_birthtime", None)
+    return stat.st_ctime if birthtime is None else birthtime
 
 
 def path_from_record(record: SourceRecord) -> Path:
