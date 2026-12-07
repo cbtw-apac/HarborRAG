@@ -691,6 +691,19 @@ class IngestionApplicationService:
         )
         # Claimed first, same as submit(), so the timeout can't fail a start still in flight.
         claim = await store.claim_submission(registration.task.task_id)
+        if claim is None:
+            # Lost the race: recovery may have already failed this row as unsubmitted past
+            # the timeout, or another pass already claimed and is starting it. Either way,
+            # this call must not start a second, unclaimed workflow against it.
+            current = await self._required_task(store, registration.task.task_id)
+            if current.status is IngestionTaskState.FAILED:
+                raise HarborConnectionError("Ingestion retry service is temporarily unavailable.")
+            return {
+                "task_id": task_id,
+                "retry_task_id": registration.task.task_id,
+                "accepted_document_count": len(selected),
+                "message": "Failed documents accepted for retry",
+            }
         start_called = False
         try:
             tenant_id = str(original.request.get("tenant_id") or self._settings.tenant_id)
@@ -705,15 +718,23 @@ class IngestionApplicationService:
             await client.start_retry_failures(retry)
         except (WorkflowSubmissionError, RuntimeConnectionError) as error:
             # Ambiguous after the call (workflow may already exist); release only before it.
-            if claim is not None and not start_called:
+            if not start_called:
                 await self._release_claim(store, registration.task.task_id, claim)
             raise HarborConnectionError(
                 "Ingestion retry service is temporarily unavailable."
             ) from error
-        if claim is not None:
+        try:
             await store.update_summary(
                 registration.task.task_id,
                 {_SUBMISSION_STATE_KEY: _SUBMITTED},
+            )
+        except Exception as error:  # noqa: BLE001 - the run started; a stale claim is re-tried
+            log_failure(
+                logger,
+                "ingestion.recovered_submission_unconfirmed",
+                error,
+                FailureKind.UNEXPECTED,
+                task_id=registration.task.task_id,
             )
         return {
             "task_id": task_id,

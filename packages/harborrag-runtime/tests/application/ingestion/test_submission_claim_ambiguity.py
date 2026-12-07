@@ -205,3 +205,69 @@ async def test_retry_failures_releases_its_claim_when_the_client_cannot_even_con
     assert retry_task is not None
     assert retry_task.status is IngestionTaskState.PENDING
     assert retry_task.summary.get("submission_state") is None
+
+
+@pytest.mark.asyncio
+async def test_retry_failures_returns_accepted_even_when_confirmation_write_fails(
+    service_resources: tuple[
+        IngestionApplicationService,
+        IngestionControlPlaneDatabase,
+        FakeTemporalClient,
+    ],
+) -> None:
+    """A workflow that already started must not turn into an error response just because
+    marking it ``submitted`` failed to persist; a stale claim lets recovery confirm it later.
+    """
+    service, control, temporal = service_resources
+    task_id = await _failed_task_with_retryable_document(service, control)
+    real_store = await service._task_store_provider()
+
+    class _FlakyStore:
+        def __getattr__(self, name: str) -> object:
+            return getattr(real_store, name)
+
+        async def update_summary(self, *args: object, **kwargs: object) -> None:
+            raise RuntimeError("control-plane write failed")
+
+    async def flaky_store() -> _FlakyStore:
+        return _FlakyStore()
+
+    service._task_store_provider = flaky_store  # type: ignore[method-assign,assignment]
+
+    retry = await service.retry_failures(task_id=task_id, document_ids=[])
+
+    assert retry["retry_task_id"] == "00000000-0000-4000-8000-000000000002"
+    assert temporal.retries, "the workflow must have started despite the write failure"
+
+
+@pytest.mark.asyncio
+async def test_retry_failures_refuses_to_start_a_row_recovery_already_failed(
+    service_resources: tuple[
+        IngestionApplicationService,
+        IngestionControlPlaneDatabase,
+        FakeTemporalClient,
+    ],
+) -> None:
+    """A race window: recovery can fail a freshly registered retry row as unsubmitted past
+    the timeout before this call ever claims it. A lost claim must not start a workflow
+    against a row that may already be FAILED.
+    """
+    service, control, temporal = service_resources
+    task_id = await _failed_task_with_retryable_document(service, control)
+    store = await service._task_store_provider()
+    real_claim_submission = store.claim_submission
+    service._settings.ingestion_submission_timeout_seconds = 0.0  # type: ignore[attr-defined]
+
+    async def claim_after_recovery_steals_it(target_task_id: str) -> str | None:
+        await service.recover_pending_submissions()
+        return await real_claim_submission(target_task_id)
+
+    store.claim_submission = claim_after_recovery_steals_it  # type: ignore[method-assign]
+
+    with pytest.raises(HarborConnectionError):
+        await service.retry_failures(task_id=task_id, document_ids=[])
+
+    assert temporal.retries == []
+    retry_task = await control.tasks.get("00000000-0000-4000-8000-000000000002")
+    assert retry_task is not None
+    assert retry_task.status is IngestionTaskState.FAILED
