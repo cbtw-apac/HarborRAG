@@ -57,15 +57,21 @@ class AnchoredPathSearch:
             access_scope=query.access_scope,
             context=context,
         )
-        if start is None:
-            return GraphPathResult(paths=())
         end = await resolve_knowledge_node(
             self._database,
             query.end_node,
             access_scope=query.access_scope,
             context=context,
         )
-        if end is None or end.node_key == start.node_key:
+        # Check existence before searching, and name every endpoint that is missing so
+        # callers can tell "no such node" apart from "no path between existing nodes".
+        unresolved = tuple(
+            name for name, node in (("start_node", start), ("end_node", end)) if node is None
+        )
+        if unresolved:
+            return GraphPathResult(paths=(), unresolved_endpoints=unresolved)
+        assert start is not None and end is not None
+        if end.node_key == start.node_key:
             # allShortestPaths has no non-empty path from a node to itself.
             return GraphPathResult(paths=())
 
