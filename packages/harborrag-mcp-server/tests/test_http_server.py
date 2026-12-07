@@ -200,6 +200,7 @@ async def test_http_routes_expose_ui_health_and_authenticated_mcp(tmp_path) -> N
     assert call_response.json()["result"] == {
         "ok": False,
         "error": "vector retrieval backend is not configured",
+        "error_code": "not_configured",
     }
     assert audit.entries[-1]["principal_id"] == "harborrag-local"
     assert oversized_call.status_code == 422
@@ -385,6 +386,20 @@ async def test_tenant_choices_fall_back_to_the_configured_tenants(
     )
 
     assert await registry.tenant_choices() == ["DEFAULT"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_tenant_choices_never_offer_the_shared_wildcard(tmp_path) -> None:
+    registry = McpServer(
+        audit=McpAuditLog(path=tmp_path / "audit.jsonl"),
+        known_tenants=("DEFAULT",),
+        corpus_mode="tenant_shared",
+        shared_tenant_id="*",
+        tenant_directory=_TenantDirectory(["DEFAULT", "finance"]),
+    )
+
+    assert await registry.tenant_choices() == ["DEFAULT", "finance"]
 
 
 @pytest.mark.asyncio

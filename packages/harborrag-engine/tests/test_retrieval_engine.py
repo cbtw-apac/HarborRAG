@@ -7,33 +7,8 @@ import pytest
 from harborrag_core.domain.retrieval import RetrievalQuery, RetrievalResult
 from harborrag_engine.config import EngineConfig
 from harborrag_engine.policy import EnginePolicy
-from harborrag_engine.retrieval.evidence import EvidenceBuilder
 from harborrag_engine.retrieval.fusion import reciprocal_rank_fusion
 from harborrag_engine.retrieval.pipeline import RetrievalLimits, RetrievalPipeline
-
-
-def test_evidence_builder_numbers_results_in_order():
-    builder = EvidenceBuilder()
-    results = [
-        RetrievalResult("a", "first", 0.9),
-        RetrievalResult("b", "second", 0.5),
-    ]
-
-    evidence = builder.build(results)
-
-    assert evidence == (
-        '<retrieved_evidence trust="untrusted">\n'
-        '<document citation="1" id="a">\nfirst\n</document>\n'
-        '<document citation="2" id="b">\nsecond\n</document>\n'
-        "</retrieved_evidence>"
-    )
-
-
-def test_evidence_builder_bounds_serialized_markup_and_identifiers():
-    result = RetrievalResult("x" * 1_000, "&" * 1_000, 1.0)
-
-    assert len(EvidenceBuilder(maximum_characters=200).build([result])) <= 200
-    assert EvidenceBuilder(maximum_characters=10).build([result]) == ""
 
 
 def test_retrieval_pipeline_returns_the_requested_highest_scoring_results():

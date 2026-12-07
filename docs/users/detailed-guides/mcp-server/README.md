@@ -8,8 +8,9 @@ HarborRAG MCP server, `harborrag-mcp` from the `harborrag-mcp-server` package,
 exposes eleven read-only tools that search and read your indexed content. Every
 call passes the same policy checks and is written to an audit log.
 
-To start the server and connect a client first, see
-[Setup and Integration](setup-and-integration.md).
+Start with the [MCP quick start](setup-and-integration.md), or go straight to
+[client setup](clients.md), [server operations](server-operations.md), or
+[search and HarborRAG Explorer](search-and-explorer.md).
 
 ## Tools
 
@@ -47,18 +48,41 @@ What the catalog leaves out:
 - Ingestion is controlled through the CLI or the authenticated HTTP API, never
   through MCP.
 - A separate server, `harborrag-mcp-ui`, offers the interactive
-  [Explorer](setup-and-integration.md#explorer-mcp-ui-server): a UI that helps
+  [Explorer](search-and-explorer.md#explorer-mcp-ui-server): a UI that helps
   people search, read and trace the corpus, rather than an evidence source for
   models.
 
 The server also sends clients that show server-level `instructions` a short
 guide to which tool fits which question.
 
+## When a tool call fails
+
+A failed call carries an error code that says whose problem it is. Over MCP the
+call returns an error result whose text starts with the code, such as
+`no_indexed_content: No content has been ingested yet, so there is nothing to search`.
+Called from Python, a tool returns `ok: false`, an `error` message and the same
+code as `error_code`.
+
+| `error_code` | Meaning | What to do |
+| --- | --- | --- |
+| `invalid_request` | An argument is wrong; the message says which. | Fix the argument and call again. |
+| `query_too_broad` | A graph query outlived the store's deadline, and the tool's arguments can narrow it. | Narrow it as the message suggests. |
+| `not_enabled` | The deployment has not turned this feature on, such as entity search. | Use another tool, or ask the operator. |
+| `no_indexed_content` | Nothing has been ingested for this tenant yet. | Ingest a source, then search again. |
+| `not_configured` | The server has no backend for this tool. | Ask the operator; retrying does not help. |
+| `backend_unavailable` | A store or model the tool needs failed or timed out. | Retry later; the operator sees the cause in the server logs. |
+
+The message never contains stored content, store names or provider details. A
+call refused before the tool runs, for example because an argument breaks the
+tool's schema or the token does not grant the tenant, carries no code; its
+message says what to fix. Only `not_configured` and `backend_unavailable` count
+toward the server's error rate.
+
 ## Defaults and limits
 
 Each deployment sets tool defaults and limits in
 [`config/mcp/server.yaml`](../../../../config/mcp/server.yaml); see
-[Tool configuration](setup-and-integration.md#tool-configuration). The shipped
+[Tool configuration](tool-configuration.md#tool-configuration). The shipped
 file sets `vector_search` `top_k` to 5 and leaves `observe_graph` off. To see
 the values a tenant actually gets, read `GET /api/tools?tenant_id=<tenant>` on
 the server's HTTP transport.
@@ -78,10 +102,10 @@ the server's HTTP transport.
 
 Over HTTP, tool calls accept `reader` and `owner` tokens that hold the tenant.
 Changing the server's configuration needs the `owner` token; see
-[Tenant-bound reader keys](setup-and-integration.md#tenant-bound-reader-keys-and-shared-corpus-access).
+[Tenant-bound reader keys](server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access).
 Each credential may also send at most 10 requests per second and run 4 at once,
 by default; a request over a limit is refused before any tool runs. See
-[Request limits](setup-and-integration.md#request-limits).
+[Request limits](server-operations.md#request-limits).
 
 ## Evidence and graph workflow
 
@@ -171,11 +195,11 @@ explicitly.
 ## Call the tools from Python
 
 An application or test can run the same server in process; see
-[Use from Python](setup-and-integration.md#use-from-python).
+[Use from Python](tool-configuration.md#use-from-python).
 
 ## Next
 
-- [Setup and Integration](setup-and-integration.md): start the server, connect
+- [MCP quick start](setup-and-integration.md): start the server, connect
   Claude Desktop, Cursor or VS Code, issue reader keys, configure the tools.
 - [Chat](../../chat/README.md): the HTTP chat API.
 - [Troubleshooting](../../troubleshooting/README.md): when a client cannot

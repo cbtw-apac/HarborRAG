@@ -247,41 +247,6 @@ class MemoryMatch:
             raise ValueError("memory match score must be finite")
 
 
-@dataclass(frozen=True, slots=True)
-class ResolvedEntity:
-    """One entity mention resolved onto a knowledge-graph node.
-
-    ``mention`` is the surface form that was proposed (typically by an
-    extraction model reading a conversation), ``entity_id`` the curated graph
-    node it denotes, and ``confidence`` how sure the resolver is, 0..1. This
-    is a *link*, never a write: conversation memory is only ever joined to the
-    document knowledge graph by id, never merged into it.
-    """
-
-    mention: str
-    entity_id: str
-    confidence: float
-
-    def __post_init__(self) -> None:
-        if not self.mention.strip() or not self.entity_id.strip():
-            raise ValueError("resolved entity mention and entity id must be non-empty")
-        if not isfinite(self.confidence) or not 0.0 <= self.confidence <= 1.0:
-            raise ValueError("resolved entity confidence must be finite and between zero and one")
-
-
-class MemoryEntityResolver(Protocol):
-    """Resolve proposed entity mentions to curated knowledge-graph node ids.
-
-    Resolution is tenant-scoped and best-effort: a mention the graph does not
-    know is simply absent from the result, and callers must treat a raising
-    resolver as "no anchors" rather than a failed turn.
-    """
-
-    async def resolve_entities(
-        self, mentions: Sequence[str], *, tenant_id: str
-    ) -> tuple[ResolvedEntity, ...]: ...
-
-
 type MemoryEmbedder = Callable[[str], Awaitable[Sequence[float]]]
 """Embed one piece of memory text, injected so ports stay model-agnostic."""
 

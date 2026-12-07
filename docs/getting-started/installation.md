@@ -83,7 +83,6 @@ would leave out:
 ```bash
 python -m pip install -e packages/harborrag-core
 python -m pip install -e "packages/harborrag-adapters[control-plane]"
-python -m pip install -e packages/harborrag-memory
 python -m pip install -e packages/harborrag-engine
 python -m pip install -e "packages/harborrag-runtime[production]"
 python -m pip install -e "packages/harborrag-app[api]"
@@ -92,9 +91,8 @@ python -m pip install -e packages/harborrag
 python -m pip install -e ".[dev]"
 ```
 
-`harborrag-runtime` and `harborrag-app` depend on `harborrag-memory`, the conversation
-memory package, so it is installed from the checkout before them; otherwise pip would look
-for that version on PyPI. `make bootstrap` installs no Temporal client, so
+Each package is installed from the checkout before the packages that depend on it;
+otherwise pip would look for that version on PyPI. `make bootstrap` installs no Temporal client, so
 `harborrag ingestions start` and the other commands that reach Temporal also need the
 `temporal` extra of `harborrag-runtime`:
 
@@ -111,9 +109,8 @@ The PyPI packages are for using HarborRAG as a Python library, through the
 [Python SDK](../users/python-sdk/README.md). The operator CLI, `harborrag`, runs from a
 repository checkout, as in the [Quick Start](quick-start.md).
 
-PyPI has HarborRAG 2.0.0a2, released on 2026-10-26. It predates what these docs describe, so
-commands and settings on these pages may be missing from it or behave differently; see the
-[changelog](../../CHANGELOG.md). Install from PyPI only when you need that published release.
+These instructions describe 2.0.0. If your installed version is 2.0.0a2, review the
+[upgrade checklist](../users/upgrading/2.0.0.md) before changing versions.
 
 For the SDK with the clients of the local stack, install the `local` extra:
 
@@ -121,21 +118,21 @@ For the SDK with the clients of the local stack, install the `local` extra:
 pip install "harborrag[local]"
 ```
 
-HarborRAG ships eight packages. `harborrag` is the facade that pulls in the rest:
+HarborRAG ships seven packages. `harborrag` is the facade that pulls in the rest:
 
 ```bash
 pip install harborrag
 ```
 
-A bare install brings `harborrag-app` (which includes `harborrag-memory`), `harborrag-core`
-and `harborrag-runtime`. It does not include the MCP server, and it has none of the clients
+A bare install brings `harborrag-app`, `harborrag-core` and `harborrag-runtime`. It does not include the MCP server, and it has none of the clients
 for the local stack: add an extra for those.
 
 ### Choose the extras you need
 
-Most extras add only the third-party clients their providers require. Four, `cli`, `server`,
-`mcp` and `memory`, add first-party HarborRAG packages instead. The extra names below are the
-same in this repository and in 2.0.0a2.
+Most extras add only the third-party clients their providers require. Three, `cli`,
+`server` and `mcp`, add first-party HarborRAG packages instead. The extra names below are
+the same as in 2.0.0a2, except `memory`, which is gone: conversation memory ships in
+`harborrag-runtime`.
 
 | Install | Adds | Use it when |
 | --- | --- | --- |
@@ -145,7 +142,6 @@ same in this repository and in 2.0.0a2.
 | `harborrag[cli]` | `harborrag-app`, already part of the bare install | pinning the CLI explicitly |
 | `harborrag[server]` | `harborrag-app[api]` and the reader providers | running the HTTP API |
 | `harborrag[mcp]` | `harborrag-mcp-server` with its reader providers | exposing MCP tools to an IDE or agent |
-| `harborrag[memory]` | `harborrag-memory`, already part of the bare install | pinning conversation memory explicitly |
 | `harborrag[temporal]` | Temporal client | durable orchestration: `ingestions start`, `pause`, `resume`, `cancel` |
 | `harborrag[qdrant]` | `qdrant-client` | Qdrant vector storage |
 | `harborrag[falkordb]` | `falkordb` | FalkorDB graph storage |
@@ -179,8 +175,7 @@ dependency tree:
 | `harborrag-core` | provider-neutral contracts and domain |
 | `harborrag-adapters` | connectors, parsers, stores, model clients |
 | `harborrag-engine` | ingestion and retrieval engine |
-| `harborrag-memory` | conversation memory |
-| `harborrag-runtime` | runtime and Temporal orchestration |
+| `harborrag-runtime` | runtime, Temporal orchestration and conversation memory |
 | `harborrag-app` | CLI and HTTP API |
 | `harborrag-mcp-server` | MCP transport |
 

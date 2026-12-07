@@ -9,7 +9,6 @@ import pytest
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.models.chat import HarborChatMessage, HarborChatResponse, HarborChatUsage
 from harborrag_core.ports.conversation import ConversationTurn
-from harborrag_memory.access import MemoryAccess
 from harborrag_runtime.application.chat.preparation import ChatTurnResources
 from harborrag_runtime.application.chat.query_scope import (
     ScopeCheck,
@@ -18,6 +17,7 @@ from harborrag_runtime.application.chat.query_scope import (
 )
 from harborrag_runtime.chat import ChatPrompt
 from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.memory.access import MemoryAccess
 
 pytestmark = pytest.mark.unit
 

@@ -73,6 +73,57 @@ async def test_shared_mode_is_only_applied_to_its_configured_tenant() -> None:
     )
 
 
+@pytest.mark.asyncio
+async def test_a_wildcard_shared_tenant_shares_every_named_tenant() -> None:
+    server = McpServer(
+        tools=[ModeProbe()],
+        audit=McpAuditLog(),
+        corpus_mode="tenant_shared",
+        shared_tenant_id="*",
+    )
+    for tenant in ("DEFAULT", "finance"):
+        assert (await server.call_tool("mode_probe", {"tenant_id": tenant}))["mode"] == (
+            "tenant_shared"
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_wildcard_shared_tenant_still_reads_source_acl_in_source_acl_mode() -> None:
+    server = McpServer(
+        tools=[ModeProbe()],
+        audit=McpAuditLog(),
+        corpus_mode="source_acl",
+        shared_tenant_id="*",
+    )
+    assert (await server.call_tool("mode_probe", {"tenant_id": "finance"}))["mode"] == (
+        "source_acl"
+    )
+
+
+@pytest.mark.parametrize(
+    ("shared_tenant_id", "tenant", "expected"),
+    [
+        ("DEFAULT", "DEFAULT", "tenant_shared"),
+        ("DEFAULT", "finance", "source_acl"),
+        ("*", "finance", "tenant_shared"),
+    ],
+)
+def test_the_transport_binds_the_shared_mode_of_the_named_tenant(
+    monkeypatch, shared_tenant_id: str, tenant: str, expected: str
+) -> None:
+    """The MCP transport builds its own access context, apart from ``call_tool``."""
+    from fastmcp.server import dependencies
+
+    from harborrag_mcp_server.server import _request_context
+
+    monkeypatch.setattr(dependencies, "get_access_token", lambda: None)
+
+    context = _request_context(tenant, "tenant_shared", shared_tenant_id)
+
+    assert context.access.tenant_id == tenant
+    assert context.access.corpus_mode == expected
+
+
 @pytest.mark.parametrize("tenant", ["'*'", "' * '", "' DEFAULT'"])
 def test_reader_key_rejects_wildcard_or_padded_tenant(tmp_path, monkeypatch, tenant):
     monkeypatch.setenv("TEST_MCP_KEY_HASH", "a" * 64)

@@ -3,6 +3,12 @@
 Run HarborRAG's HTTP API, find its routes, and look up its errors, authentication, limits
 and settings. These are contributor notes for the `harborrag_app.api` package.
 
+- [Start the local API and check that it responds](#install-and-run).
+- [Find where a route is wired](#composition) and [export the OpenAPI contract](#openapi).
+- For application examples, see [Chat](../../../../../docs/users/chat/README.md),
+  [Connections](../../../../../docs/users/connections.md), and
+  [Runtime settings](../../../../../docs/users/configuration/runtime-settings.md).
+
 The package is HarborRAG's FastAPI boundary. It validates HTTP input, authenticates
 callers, delegates each operation to transport-neutral code it shares with the CLI, and
 maps results onto stable HTTP responses. Connector execution, parsing, chunking, indexing
@@ -275,7 +281,7 @@ API process settings use the `HARBORRAG_` prefix. The model is `ApiSettings` in
 | `HARBORRAG_API_REQUEST_TIMEOUT_SECONDS` | `120` | Deadline of every `/v1` handler |
 | `HARBORRAG_API_STREAM_TIMEOUT_SECONDS` | `600` | Deadline of one streamed body |
 | `HARBORRAG_CONTROL_DB_URL` | local SQLite | Control-plane SQLAlchemy URL |
-| `HARBORRAG_SETTINGS_SEED_PATH` | `config/settings.yaml` | Seed file for runtime settings, read once when the tenant has no revisions; later differences log `config_yaml_drift` |
+| `HARBORRAG_SETTINGS_SEED_PATH` | `config/settings.yaml` | Seed file for runtime settings, read once when the tenant has no revisions; later differences log `control_plane.settings_file_drift` |
 | `HARBORRAG_TEMPORAL_CONFIG_PATH` | `config/temporal.yaml` | Temporal connection, queues, retries, worker and workflow configuration |
 | `HARBORRAG_TEMPORAL_TARGET` | value from YAML | Optional Temporal frontend override |
 | `HARBORRAG_TEMPORAL_API_KEY` | unset | Secret API credential; keep it outside tracked YAML |
@@ -322,7 +328,7 @@ api/
 The sibling `harborrag_app/operations/` package imports no web framework, so the CLI can
 use it too. It holds the `Operations` port (`port.py`) and its in-process implementation
 (`local/`), the role and serialization table of every operation (`contract.py`), and the
-error catalogue with its status and code mapping (`errors.py`, `dependency_failures.py`).
+error catalog with its status and code mapping (`errors.py`, `dependency_failures.py`).
 The package also holds what the routes and the commands both use: the request and
 response models (`schemas/`), the `Principal` and its role check (`principal.py`), SSE
 event framing (`sse.py`) and the readiness checks (`readiness.py`). The HTTP stream

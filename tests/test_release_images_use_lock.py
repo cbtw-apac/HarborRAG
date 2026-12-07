@@ -65,9 +65,9 @@ def test_api_image_contains_control_plane_and_retrieval_dependencies() -> None:
     assert "--extra api --extra production" in install_block
     assert "--package harborrag-adapters" in install_block
     assert "--extra control-plane --extra falkordb --extra llm" in install_block
-    assert "--extra postgres --extra qdrant --extra s3" in install_block
+    assert "--extra opentelemetry --extra postgres --extra qdrant --extra s3" in install_block
     assert (
-        "-e 'packages/harborrag-adapters[control-plane,falkordb,llm,postgres,qdrant,s3]'"
+        "-e 'packages/harborrag-adapters[control-plane,falkordb,llm,opentelemetry,postgres,qdrant,s3]'"
         in install_block
     )
     assert "-e 'packages/harborrag-app[api,production]'" in install_block
@@ -99,15 +99,15 @@ def test_mcp_image_installs_its_declared_runtime_stack() -> None:
     """``[reader]``, not ``[mcp]``.
 
     The ``mcp`` extra is empty, so it pulled nothing, while ``reader`` is what brings in the runtime
-    layer the server actually serves from. harborrag-memory is installed because harborrag-runtime
-    requires it; the server still never imports it (contract 13).
+    layer the server actually serves from. Conversation memory ships inside harborrag-runtime;
+    the server never imports it (contract 13).
     """
     dockerfile = DOCKERFILES["mcp"].read_text(encoding="utf-8")
     install_block = dockerfile.split(INSTALL_MARKER, 1)[1]
 
     assert "-e 'packages/harborrag-mcp-server[reader]'" in install_block
     assert "-e packages/harborrag-app" not in install_block
-    assert "-e packages/harborrag-memory" in install_block
+    assert "harborrag-memory" not in dockerfile
     assert "-e 'packages/harborrag-runtime[reader]'" in install_block
     assert "COPY config ./config" in dockerfile
     assert 'ENTRYPOINT ["python", "-m", "harborrag_mcp_server"]' in dockerfile
