@@ -68,6 +68,7 @@ logger = logging.getLogger("harborrag.runtime.application.ingestion.service")
 
 _SUBMISSION_STATE_KEY = "submission_state"
 _SUBMITTED = "submitted"
+_SUBMITTING = "submitting"
 _DEPENDENCY_UNAVAILABLE = "dependency_unavailable"
 _WORKFLOW_LOOKUP_SECONDS = 5.0
 
@@ -186,9 +187,9 @@ class IngestionApplicationService:
             and task.summary.get(_SUBMISSION_STATE_KEY) != _SUBMITTED
         ):
             submitted_source = source if registration.created else source_from_task(task)
-            # Claimed first, exactly as the outbox claims it: an inline start with no claim is
-            # indistinguishable from an untouched row, so the submission timeout could fail it
-            # out from under a start still in flight. A claimed row is never failed that way.
+            # Pre-claim state: a reclaimed stale row means an earlier pass already attempted
+            # a start, so its ambiguity must survive even if this pass never calls Temporal.
+            had_prior_attempt = task.summary.get(_SUBMISSION_STATE_KEY) == _SUBMITTING
             claim = await store.claim_submission(task.task_id)
             if claim is not None:
                 start_called = False
@@ -206,11 +207,9 @@ class IngestionApplicationService:
                         tenant_id=submitted_source.tenant_id,
                         connection_id=submitted_source.connection_id,
                     )
-                    # An attempted start is ambiguous -- the workflow may already exist -- so
-                    # the claim stays, exactly as a recovery-pass start failure keeps it (see
-                    # recover_pending_submissions). Only a failure before the call (no client)
-                    # is safe to release immediately.
-                    if not start_called:
+                    # An attempted start is ambiguous (the workflow may already exist), so the
+                    # claim stays unless neither this nor an earlier pass ever called Temporal.
+                    if not start_called and not had_prior_attempt:
                         await self._release_claim(store, task.task_id, claim)
                 else:
                     await store.update_summary(
@@ -301,6 +300,8 @@ class IngestionApplicationService:
             timed_out += int(failed)
             if skip:
                 continue
+            # Pre-claim state: whether an earlier pass already attempted a start on this row.
+            had_prior_attempt = task.summary.get(_SUBMISSION_STATE_KEY) == _SUBMITTING
             try:
                 claim = await store.claim_submission(task.task_id)
                 if claim is None:
@@ -333,7 +334,7 @@ class IngestionApplicationService:
                     FailureKind.UNEXPECTED,
                     task_id=task.task_id,
                 )
-                if not start_called:
+                if not start_called and not had_prior_attempt:
                     await self._release_claim(store, task.task_id, claim)
                 continue
             try:
@@ -565,6 +566,10 @@ class IngestionApplicationService:
                 ) from error
             await store.close_abandoned(task.task_id, IngestionTaskState.CANCELLED, reason=reason)
             return await self._required_task(store, task.task_id)
+        except RuntimeConnectionError as error:
+            raise HarborConnectionError(
+                "Ingestion cancellation is temporarily unavailable."
+            ) from error
         return task
 
     async def _cancel_unsubmitted(
@@ -684,6 +689,9 @@ class IngestionApplicationService:
             actor=actor,
             actor_type=actor_type,
         )
+        # Claimed first, same as submit(), so the timeout can't fail a start still in flight.
+        claim = await store.claim_submission(registration.task.task_id)
+        start_called = False
         try:
             tenant_id = str(original.request.get("tenant_id") or self._settings.tenant_id)
             retry = IngestionRetryRequest(
@@ -692,15 +700,21 @@ class IngestionApplicationService:
                 tenant_id=tenant_id,
                 document_ids=tuple(selected),
             )
-            await (await self._client_provider()).start_retry_failures(retry)
-        except WorkflowSubmissionError as error:
+            client = await self._client_provider()
+            start_called = True
+            await client.start_retry_failures(retry)
+        except (WorkflowSubmissionError, RuntimeConnectionError) as error:
+            # Ambiguous after the call (workflow may already exist); release only before it.
+            if claim is not None and not start_called:
+                await self._release_claim(store, registration.task.task_id, claim)
             raise HarborConnectionError(
                 "Ingestion retry service is temporarily unavailable."
             ) from error
-        await store.update_summary(
-            registration.task.task_id,
-            {_SUBMISSION_STATE_KEY: _SUBMITTED},
-        )
+        if claim is not None:
+            await store.update_summary(
+                registration.task.task_id,
+                {_SUBMISSION_STATE_KEY: _SUBMITTED},
+            )
         return {
             "task_id": task_id,
             "retry_task_id": registration.task.task_id,
