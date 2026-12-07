@@ -1,4 +1,4 @@
-"""Temporal workflows that run a source ingestion.
+"""Temporal workflow that runs a source ingestion.
 
 Workflow code stays deterministic: a change to the activities, children, timers or signals
 a run takes goes behind a ``workflow.patched`` marker, so recorded histories still replay.
@@ -188,6 +188,7 @@ class SourceIngestionWorkflow:
             raise
         self._set_status(result.status)
         await self._cleanup_source(request)
+        # result_type makes the payload converter return a SourceIngestionResult.
         return cast(SourceIngestionResult, result)
 
     def _set_status(self, status: str) -> None:
@@ -334,6 +335,7 @@ class SourceIngestionWorkflow:
             done, _ = await workflow.wait(
                 {batch_future, cancel_future}, return_when=asyncio.FIRST_COMPLETED
             )
+            # result_type makes the payload converter return a DocumentDispatchSummary.
             if batch_future in done:
                 cancel_future.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -395,7 +397,7 @@ class SourceIngestionWorkflow:
         relayed = False
         while True:
 
-            def _relay_wakes(current: bool = relayed) -> bool:
+            def _relay_wakes(*, current: bool = relayed) -> bool:
                 return self._paused != current or self._relay_stopping
 
             await workflow.wait_condition(_relay_wakes)
@@ -579,12 +581,16 @@ class SourceIngestionWorkflow:
         Each retry resumes from the last persisted page, so the retry bound covers one attempt, not
         the discovery.
 
+        Args:
+            request: The source run whose items to discover.
+
         Returns:
             The discovery, or None when a graceful cancel stopped it.
         """
         try:
             if _prompt_discovery_cancel():
                 return await self._discover_until_cancelled(request)
+            # result_type makes the payload converter return a SourceDiscoveryResult.
             return cast(
                 SourceDiscoveryResult,
                 await workflow.execute_activity(
@@ -627,6 +633,9 @@ class SourceIngestionWorkflow:
         The cancel reaches the discovery attempt at its next heartbeat. The workflow waits for
         the attempt to stop, so no walk of the source outlives the run.
 
+        Args:
+            request: The source run whose items to discover.
+
         Returns:
             The discovery, or None when the cancel stopped it.
         """
@@ -644,6 +653,7 @@ class SourceIngestionWorkflow:
         )
         await self._cancel_on_request(discovery)
         try:
+            # result_type makes the payload converter return a SourceDiscoveryResult.
             return cast(SourceDiscoveryResult, discovery.result())
         except ActivityError as error:
             if not (self._cancel_requested and is_cancelled_exception(error)):

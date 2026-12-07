@@ -29,7 +29,6 @@ from harborrag_app.operations.schemas.chat import (
 from harborrag_app.operations.scope import Scope
 from harborrag_app.operations.sse import sse_frame
 from harborrag_core.contracts.errors import HarborConflictError
-from harborrag_memory.access import MemoryAccess
 from harborrag_runtime.application.chat.completion_request import (
     CompletionCaller,
     CompletionOutcome,
@@ -37,6 +36,7 @@ from harborrag_runtime.application.chat.completion_request import (
     ReplayKey,
 )
 from harborrag_runtime.application.chat.request_filters import FilterCondition, FilterGroup
+from harborrag_runtime.memory.access import MemoryAccess
 
 if TYPE_CHECKING:
     from harborrag_runtime.application.composition.service import AppService

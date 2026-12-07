@@ -233,6 +233,31 @@ def test_site_id_is_approved_by_the_url_graph_reports_for_it():
     assert [record.locator for record in connector.discover()] == ["file1"]
 
 
+def test_load_on_a_fresh_connector_matches_the_url_graph_reports_for_site_id():
+    # A worker that did not run discovery builds its own connector and only loads.
+    client = _site_id_client(SITE_URL)
+    client.add("drives/drive1/items/file1", file_item("file1", "A.docx"))
+    client.downloads["drives/drive1/items/file1/content"] = b"bytes"
+    connector = SharePointConnector(
+        config(site_url=None, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+
+    assert connector.load(_file_record()).content == b"bytes"
+
+
+def test_load_on_a_fresh_connector_refuses_site_id_of_another_site():
+    client = _site_id_client("https://contoso.sharepoint.com/sites/Finance")
+    connector = SharePointConnector(
+        config(site_url=SITE_URL, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
+
+    with pytest.raises(SharePointItemSkippedError, match="NOT_IN_ALLOWLIST"):
+        connector.load(_file_record())
+    assert client.byte_calls == []
+
+
 def test_site_id_without_a_graph_url_fails_closed_for_url_allowlist():
     client = _site_id_client(None)
     connector = SharePointConnector(

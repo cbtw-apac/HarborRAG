@@ -14,7 +14,7 @@ import re
 from collections.abc import Sequence
 
 from harborrag_core.domain.retrieval import RetrievalResult
-from harborrag_memory.messages import CitationRecord
+from harborrag_runtime.memory.messages import CitationRecord
 from harborrag_runtime.observability.chat_telemetry import CitationCheck
 
 from .presenters import citation_uri, display_text

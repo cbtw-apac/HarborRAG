@@ -19,8 +19,6 @@ from harborrag_core.topology.permissions import (
     BuildInputLineage,
     DerivedArtifactLineage,
     DerivedArtifactRecord,
-    PermissionCoverageReport,
-    ResolvedPermissionSnapshot,
 )
 
 
@@ -71,34 +69,6 @@ class TopologyIndexingRepositoryPort(Protocol):
     async def configure_indexing(self, config: TenantIndexingConfig) -> TenantIndexingState: ...
 
     async def get_indexing(self, tenant_id: str) -> TenantIndexingState: ...
-
-
-class TopologyPermissionRepositoryPort(Protocol):
-    """Persist and query resolved authorization snapshots."""
-
-    async def set_permissions(self, snapshot: ResolvedPermissionSnapshot) -> None: ...
-
-    async def permission_coverage(self, tenant_id: str) -> PermissionCoverageReport: ...
-
-    async def allowed_document_ids(
-        self, tenant_id: str, *, access: AccessContext | None, limit: int = 10000
-    ) -> tuple[str, ...]: ...
-
-    async def allowed_source_scope_ids(
-        self, tenant_id: str, *, access: AccessContext | None, limit: int = 10000
-    ) -> tuple[str, ...]: ...
-
-    async def authorized_document_ids(
-        self, tenant_id: str, document_ids: tuple[str, ...], *, access: AccessContext | None
-    ) -> set[str]: ...
-
-    async def authorized_source_scope_ids(
-        self,
-        tenant_id: str,
-        source_scope_ids: tuple[str, ...],
-        *,
-        access: AccessContext | None,
-    ) -> set[str]: ...
 
 
 class TopologyBudgetRepositoryPort(Protocol):

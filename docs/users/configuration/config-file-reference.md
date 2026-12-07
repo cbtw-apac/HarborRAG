@@ -91,9 +91,7 @@ Only the API reads these (`ApiSettings`).
 
 ## Model endpoint environment
 
-The shipped `config/models/models.yaml` reads the first eight; the memory rows apply
-when you add a memory model (`HARBORRAG_MEMORY_MODEL_PROFILE` is read by
-`RuntimeSettings`). Keep them in the git-ignored
+The shipped `config/models/models.yaml` reads these variables. Keep them in the git-ignored
 `env/.env.models` file or a secret manager. The catalog loader does not read `.env`
 files: in a checkout the CLI loads `env/.env.models` itself, and Compose passes it to
 the API, worker and MCP containers.
@@ -108,8 +106,6 @@ the API, worker and MCP containers.
 | `HARBORRAG_EMBED_PROVIDER` | `openai_compatible` | `cohere` when the embedding model is a Cohere model, so HarborRAG sends its `input_type`; `openai` means the same as the default |
 | `HARBORRAG_RERANKER_MODEL` | None | The endpoint's name for a rerank model; set, it makes `retrieval.rerank` available |
 | `HARBORRAG_RERANKER_API_KEY` | None | API key for reranking. Required once `HARBORRAG_RERANKER_MODEL` is set; a blank one is refused |
-| `HARBORRAG_MEMORY_MODEL` | None | The endpoint's name for an optional `memory` chat model ([Optional memory model](model-config.md#optional-memory-model)) |
-| `HARBORRAG_MEMORY_MODEL_PROFILE` | `memory` | Logical model the conversation-memory layer uses; while no such model exists, it falls back to the default chat model |
 
 The model values are names the endpoint serves, as its `/models` path lists them.
 Surrounding whitespace, such as a trailing carriage return, is trimmed. A blank chat,

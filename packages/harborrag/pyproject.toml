@@ -35,7 +35,6 @@ local = [
 ]
 chat = ["harborrag-adapters[llm]==2.0.0"]
 cli = ["harborrag-app==2.0.0"]
-memory = ["harborrag-memory==2.0.0"]
 server = [
     "harborrag-app[api]==2.0.0",
     "harborrag-runtime[reader]==2.0.0",
@@ -51,7 +50,6 @@ all = [
     "harborrag-adapters[parsers-all]==2.0.0",
     "harborrag-app[api]==2.0.0",
     "harborrag-mcp-server[mcp]==2.0.0",
-    "harborrag-memory==2.0.0",
     "harborrag-runtime[production,temporal]==2.0.0",
 ]
 

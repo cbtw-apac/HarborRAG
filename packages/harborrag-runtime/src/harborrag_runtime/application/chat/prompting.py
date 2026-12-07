@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING
 from harborrag_core.domain.identity import MemoryIdentity
 from harborrag_core.models.chat import HarborChatMessage, HarborChatRequest
 from harborrag_core.ports.conversation import ConversationMessage
-from harborrag_core.ports.memory import Memory
-from harborrag_engine.chat.memory_block import memory_block
 from harborrag_runtime.memory import MemoryContext
 
 from .presenters import citation_data
@@ -51,9 +49,8 @@ def build_chat_request(  # noqa: PLR0913 - explicit prompt assembly inputs
 ) -> HarborChatRequest:
     """Fold remembered context, retrieved evidence, and the question into one request.
 
-    ``context`` carries everything the memory policy decided for this turn:
-    the verbatim window to replay, the rolling summary, recalled long-term
-    memories, and the standalone query retrieval actually searched for.
+    ``context`` carries the verbatim window to replay and the query retrieval
+    actually searched for.
 
     ``identity`` is passed whole rather than as loose identifiers because the
     metadata a telemetry sink reads needs the end user too: without
@@ -77,15 +74,9 @@ def build_chat_request(  # noqa: PLR0913 - explicit prompt assembly inputs
         if context
         else ()
     )
-    summary = context.summary if context else None
-    memories = context.recalled if context else ()
     retrieval_query = context.standalone_query if context else None
     selected_results = evidence.passages if evidence is not None else ()
-    turn_prompt = (
-        evidence.prompt
-        if evidence is not None
-        else prompt_text(query, summary=summary, memories=memories)
-    )
+    turn_prompt = evidence.prompt if evidence is not None else prompt_text(query)
     request = HarborChatRequest(
         messages=(
             *history,
@@ -111,20 +102,13 @@ def build_chat_request(  # noqa: PLR0913 - explicit prompt assembly inputs
     return request.model_copy(update={"metadata": metadata})
 
 
-def prompt_text(
-    query: str,
-    *,
-    summary: str | None = None,
-    memories: Sequence[Memory] = (),
-) -> str:
+def prompt_text(query: str) -> str:
     """Build the turn of a question that retrieval found no sources for.
 
     Without sources the model still gets the routing rule, so an unmatched
     question is not answered from general knowledge as if it were grounded.
     """
-    block = memory_block(summary, memories)
-    prefix = f"{block}\n\n" if block else ""
-    return f"{prefix}{NO_SOURCES}\n\n{ROUTING}\n\nQuestion: {query}"
+    return f"{NO_SOURCES}\n\n{ROUTING}\n\nQuestion: {query}"
 
 
 def history_messages(messages: Sequence[ConversationMessage]) -> tuple[HarborChatMessage, ...]:

@@ -293,7 +293,7 @@ checked before its content is downloaded:
 | Allowlist | Example | Rule |
 | --- | --- | --- |
 | `allowed_tenant_ids` | `[00000000-0000-0000-0000-000000000000]` | Compared with the configured `tenant_id`. With no known `tenant_id` (a raw `access_token`), nothing is crawled. |
-| `allowed_sites` | `[https://contoso.sharepoint.com/sites/Engineering]` | A site URL, a full Graph site ID, or one GUID part of it |
+| `allowed_sites` | `[https://contoso.sharepoint.com/sites/Engineering]` | A site URL, a full Graph site ID, or one GUID part of it. A URL is compared with the URL Graph reports for the site, not with `site_url`. |
 | `allowed_path_prefixes` | `[Policies, Runbooks/Production]` | Drive-relative folder paths; `/` allows the drive root. Folders that cannot contain an allowed path are not listed. Site pages are not filtered by path. |
 
 `allowed_extensions` defaults to the shared list in
@@ -350,5 +350,5 @@ local_docs = catalog.build(
 builds only enabled entries, keyed by name, and needs no secrets for disabled ones.
 Every variable an entry references must be set and non-empty when it is built. A
 connector reads its configuration when built, so build a new one after changing
-settings. Precedence: provider defaults < YAML settings < referenced environment <
-code overrides.
+settings. Precedence: `provider defaults < YAML settings < referenced environment <
+code overrides.`

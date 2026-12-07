@@ -34,7 +34,12 @@ def test_sdk_config_uppercase_runtime_key_is_unknown(tmp_path: Path) -> None:
 
 def test_sdk_config_known_runtime_keys_load(tmp_path: Path) -> None:
     config = HarborRAGConfig.from_file(
-        _write(tmp_path, "  tenant_id: DEMO\n  memory_retention_days_user: 30\n")
+        _write(tmp_path, "  tenant_id: DEMO\n  control_db_pool_size: 30\n")
     )
 
-    assert (config.runtime.tenant_id, config.runtime.memory_retention_days_user) == ("DEMO", 30)
+    assert (config.runtime.tenant_id, config.runtime.control_db_pool_size) == ("DEMO", 30)
+
+
+def test_sdk_config_removed_memory_keys_are_unknown(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="memory_retention_days_user"):
+        HarborRAGConfig.from_file(_write(tmp_path, "  memory_retention_days_user: 30\n"))

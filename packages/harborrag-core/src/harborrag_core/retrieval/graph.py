@@ -178,6 +178,7 @@ class GraphPath(StrictModel):
 class GraphPathResult(StrictModel):
     paths: tuple[GraphPath, ...]
     truncated: bool = False
+    unresolved_endpoints: tuple[str, ...] = ()
 
 
 class GraphSubgraphQuery(StrictModel):
