@@ -13,7 +13,6 @@ jobs:
   dispatch:
     runs-on: ubuntu-latest
     if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'harborrag-v')
-    environment: docs-dispatch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -95,9 +94,9 @@ jobs:
           PKG: ${{ steps.meta.outputs.package }}
           VERSION: ${{ steps.meta.outputs.version }}
           REASON: ${{ steps.meta.outputs.reason }}
-        run: |
           TOKEN_OUTCOME: ${{ steps.app-token.outcome }}
           DISPATCH_OUTCOME: ${{ steps.dispatch.outcome }}
+        run: |
           set -euo pipefail
           if [ -z "${WEBHOOK:-}" ]; then
             echo "DEV_TEAMS_WEBHOOK_URL not set, skipping notification"
