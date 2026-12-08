@@ -20,12 +20,13 @@ _IDENTIFIER_FIELDS = (
     "connection_id",
     "connection_ref",
     "ingestion_id",
+    "schedule_id",
     "failure_id",
     "session_id",
 )
 _REF_PARTS = frozenset({"project_id", "connection_id"})
 _NAME_FIELDS = ("name", "project_name", "title")
-_LABEL_FIELDS = ("source_type", "status", "stage", "error_category")
+_LABEL_FIELDS = ("source_type", "status", "state", "stage", "error_category")
 _TIMESTAMP_FIELDS = ("updated_at", "created_at", "finished_at")
 _CHECK_GLYPHS = {
     "ok": ("✓", "green"),

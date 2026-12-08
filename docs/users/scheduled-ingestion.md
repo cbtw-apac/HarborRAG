@@ -1,16 +1,98 @@
 # Scheduled ingestion
 
 Run a connection's ingestion on a timetable, such as every hour or every night at 1:00.
-Create and manage schedules over HTTP with `/v1/admin/schedules`: the control database
-stores each schedule, and [Temporal](https://docs.temporal.io/schedule) fires its
-slots. A slot is one time a schedule comes due.
+Create and manage schedules with the CLI or over HTTP with `/v1/admin/schedules`: the
+control database stores each schedule, and [Temporal](https://docs.temporal.io/schedule)
+fires its slots. A slot is one time a schedule comes due.
+
+## Manage schedules from the CLI
+
+Run these commands from a configured HarborRAG project or checkout. The CLI runs locally
+against the configured control database and Temporal; it does not send requests to the
+HTTP API or use a bearer token. Configure it to use the same database, Temporal namespace
+and tenant as the deployment. The API and ingestion worker must be running for scheduled
+slots to start ingestion runs. See the [CLI reference](cli-reference/README.md) for setup
+and [Quick Start](../getting-started/quick-start.md) for the local stack.
+
+If `harborrag schedules --help` reports `No such command`, the terminal is using a CLI
+installation without this command. Activate the project's environment or use
+`uv run harborrag schedules --help` from the configured checkout.
+
+The CLI manages the same control-database schedules as `/v1/admin/schedules`; it does
+not manage schedules declared in `config/sources/schedules.yaml`.
+
+### Find your connection
+
+A connection ref is the existing connection's `project_id/connection_id`, not the
+schedule ID or the tenant ID. List the connections in the current tenant:
+
+```bash
+harborrag connections list --all -o json
+```
+
+Copy a `connection_ref` from the returned `items`. If the list is empty, check the tenant
+with `harborrag me -o json` or create a connection first; see [Connections](connections.md).
+Use `--tenant TENANT_ID` on the list and schedule commands when working in another tenant.
+
+### Create and inspect a schedule
+
+Replace `demo/demo-tickets` below with your connection ref. The schedule ID
+`demo-tickets-hourly` is a new name you choose:
+
+```bash
+harborrag schedules create demo-tickets-hourly --connection-ref demo/demo-tickets --interval 1h
+harborrag schedules list --all
+harborrag schedules get demo-tickets-hourly -o json
+```
+
+`1h` means one hour. Intervals can use seconds (`s`), minutes (`m`), hours (`h`), days
+(`d`), or ISO 8601 such as `PT1H`; the minimum is 15 minutes by default. The create
+command uses incremental ingestion and the other defaults in
+[Schedule fields](#schedule-fields). `--help` or `-h` displays help without creating
+anything.
+
+`list` returns one page by default; `--all` follows every page. `get` shows the stored
+configuration, state, next run and recent slots. To inspect its timer in the Temporal
+UI, find `harborrag-schedule:<tenant_id>:<schedule_id>` in the configured namespace.
+
+### Change or control a schedule
+
+Change the interval, pause, resume, trigger a run now, or delete:
+
+```bash
+harborrag schedules update demo-tickets-hourly --interval 2h
+harborrag schedules get demo-tickets-hourly -o json
+harborrag schedules pause demo-tickets-hourly --reason "maintenance"
+harborrag schedules resume demo-tickets-hourly
+harborrag schedules trigger demo-tickets-hourly
+harborrag schedules delete demo-tickets-hourly --yes
+```
+
+Use `-o table`, `-o json` or `-o yaml` on any command (the default is a table in a
+terminal and JSON otherwise). List accepts `--project-id`, `--connection-ref`, `--state`
+and `--due-before` filters, plus `--limit` and `--cursor` for paging; `--all` follows every
+page. Create refuses an ID already in use. Update uses the current ETag to detect a
+concurrent change; `--if-match` can supply one explicitly. Updating with `--interval`
+keeps the rest of the configuration and replaces a cron timetable if present. A manual
+trigger starts an ingestion even when the schedule is paused. Deleting a schedule does
+not stop a run it already started.
+
+Invalid IDs and bodies are rejected, and a missing schedule returns a not-found error.
+Deletion asks for confirmation interactively; use `--yes` in scripts. Successful deletion
+has no JSON or YAML body. For more options and error codes, see the
+[CLI command reference](cli-reference/commands.md#harborrag-schedules-create) and
+[CLI errors](cli-reference/README.md#read-errors-and-exit-codes).
+
+Schedule IDs are 1 to 63 lowercase letters, digits, `_` or `-`, starting with a letter or
+digit. Schedule creation and updates must satisfy the same timetable and connection rules
+as the HTTP API described below.
 
 Schedules can also be declared in `config/sources/schedules.yaml`, which the API applies
 each time it starts; see [Declare schedules in a file](#declare-schedules-in-a-file). The
-two kinds are separate: `/v1/admin/schedules` lists and changes only the schedules
-created through it.
+two kinds are separate: the CLI and `/v1/admin/schedules` list and change only schedules
+managed through those operations.
 
-## Before you start
+## Before using the HTTP API
 
 - The full local stack, with the API, Temporal and an ingestion worker running; see the
   [Quick Start](../getting-started/quick-start.md). The API fires the slots, so it needs
@@ -129,7 +211,7 @@ Besides the fields you set, the schedule carries:
 | `next_run_at` | When the next slot fires; `null` while the schedule is paused or while `schedules.enabled` is `false`. |
 | `consecutive_failures` | Failed runs in a row, counted toward `pause_after_failures`. |
 | `recent_slots` | The latest slots, skipped ones included: `due_at`, `outcome`, `reason`, `manual` (`true` for a slot that `trigger` started) and `run` (`type`, `id` and current `status` of the run involved, or `null`). |
-| `created_by`, `updated_by`, `created_at`, `updated_at` | Who wrote the schedule, read from the token, and when. |
+| `created_by`, `updated_by`, `created_at`, `updated_at` | Who wrote the schedule and when. HTTP records the token's subject; the CLI records `cli:<os-user>`. |
 
 Each slot's `outcome` and `reason`:
 
@@ -229,7 +311,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 The answer is `202` with the run, as `POST /v1/admin/ingestions` returns it, and a
 `Location` header such as `/v1/admin/ingestions/{ingestion_id}`. The slot is recorded
 with `manual: true`, and the run counts toward `pause_after_failures` like a scheduled
-one. A trigger is refused with:
+one. If starting the follow-up workflow fails, the ingestion still starts but its outcome
+does not count toward auto-pause; the API logs `Could not follow a triggered run`. A
+trigger is refused with:
 
 - `409 already_running` when the connection has a run, which `details.ingestion_id`
   names;

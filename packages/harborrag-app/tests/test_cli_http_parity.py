@@ -67,6 +67,14 @@ _ARGUMENTS: dict[str, tuple[str, ...]] = {
     "ingestions resume": ("ing_1",),
     "ingestions cancel": ("ing_1",),
     "ingestions retry-failures": ("ing_1",),
+    "schedules list": (),
+    "schedules get": ("demo-hourly",),
+    "schedules create": ("demo-hourly", "-f", "schedule.json"),
+    "schedules update": ("demo-hourly", "-f", "schedule.json"),
+    "schedules pause": ("demo-hourly",),
+    "schedules resume": ("demo-hourly",),
+    "schedules trigger": ("demo-hourly",),
+    "schedules delete": ("demo-hourly", "-y"),
     "failures list": (),
     "failures retry": ("--ids", "fail_1"),
     "settings schema": (),
@@ -78,6 +86,7 @@ _PATH_VALUES = {
     "project_id": "engineering",
     "connection_id": "jira-main",
     "ingestion_id": "ing_1",
+    "schedule_id": "demo-hourly",
     "session_id": "ses_1",
 }
 _ERRORS = [
@@ -143,6 +152,19 @@ def _hermetic(cli_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         ),
         encoding="utf-8",
     )
+    (cli_project / "schedule.json").write_text(
+        json.dumps(
+            {
+                "input": {
+                    "project_id": "engineering",
+                    "connection_id": "jira-main",
+                    "mode": "incremental",
+                },
+                "interval": "PT1H",
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 @pytest.fixture
@@ -169,15 +191,17 @@ def _operations() -> dict[str, dict[str, Any]]:
     }
 
 
-def _success_schema(operation_id: str) -> dict[str, Any]:
-    """The schema of the operation's first 2xx JSON body."""
+def _success_schema(operation_id: str) -> dict[str, Any] | None:
+    """The schema of the operation's first 2xx JSON body, or None when it has no body."""
     responses = _operations()[operation_id]["responses"]
-    schema: dict[str, Any] = next(
-        responses[status]["content"]["application/json"]["schema"]
-        for status in sorted(responses)
-        if status.startswith("2") and "application/json" in responses[status].get("content", {})
+    return next(
+        (
+            responses[status]["content"]["application/json"]["schema"]
+            for status in sorted(responses)
+            if status.startswith("2") and "application/json" in responses[status].get("content", {})
+        ),
+        None,
     )
-    return schema
 
 
 def _names_no_fields(schema: dict[str, Any]) -> bool:
@@ -195,7 +219,7 @@ def _http_body(http: TestClient, operation_id: str) -> object:
     ]
     response = http.request(method.upper(), path.format(**_PATH_VALUES))
     assert response.is_success, response.text
-    return response.json()
+    return response.json() if response.content else None
 
 
 def _leaf_commands(command: click.Command, path: tuple[str, ...] = ()) -> Iterator[tuple[str, ...]]:
@@ -239,9 +263,13 @@ def test_output_matches_http_schema(
 
     assert code == 0, err
     assert fake.calls[-1].operation_id == operation_id
-    body = json.loads(out)
-    Draft202012Validator({**schema, "components": _openapi()["components"]}).validate(body)
-    if _names_no_fields(schema):
+    if schema is None:
+        body = None
+        assert out == ""
+    else:
+        body = json.loads(out)
+        Draft202012Validator({**schema, "components": _openapi()["components"]}).validate(body)
+    if schema is None or _names_no_fields(schema):
         http: TestClient = request.getfixturevalue("http")
         assert isinstance(http.app, FastAPI)
         http.app.state.operations = fake

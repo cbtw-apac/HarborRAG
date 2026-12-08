@@ -40,6 +40,7 @@ from harborrag_app.operations.schemas.ingestions import (
     IngestionPage,
 )
 from harborrag_app.operations.schemas.me import MeOut, MePrincipal
+from harborrag_app.operations.schemas.schedules import ScheduleOut, SchedulePage
 from harborrag_app.operations.schemas.settings import (
     SettingChangeOut,
     SettingsOut,
@@ -172,6 +173,30 @@ _FAILURE = FailureOut(
     created_at=_STAMP,
 )
 
+_SCHEDULE = ScheduleOut(
+    schedule_id="demo-hourly",
+    description="Ingest demo every hour",
+    operation="start_ingestion",
+    input={"project_id": "engineering", "connection_id": "jira-main", "mode": "incremental"},
+    connection_ref=_REF,
+    interval="PT1H",
+    cron=None,
+    timezone="UTC",
+    jitter="PT0S",
+    if_running="skip",
+    catch_up=False,
+    pause_after_failures=3,
+    state="active",
+    paused=None,
+    next_run_at=_STAMP,
+    consecutive_failures=0,
+    recent_slots=[],
+    created_by="cli:alex",
+    updated_by="cli:alex",
+    created_at=_STAMP,
+    updated_at=_STAMP,
+)
+
 _ANSWER = ChatCompletionResponse(
     completion_id="msg_1",
     session_id=None,
@@ -226,6 +251,13 @@ SAMPLES: Mapping[str, object] = {
     "retry_ingestion_failures": Accepted(
         _INGESTION.model_copy(update={"ingestion_id": "ing_2"}), "/v1/admin/ingestions/ing_2"
     ),
+    "list_schedules": SchedulePage(items=[_SCHEDULE], next_cursor=None),
+    "get_schedule": Tagged(_SCHEDULE, _ETAG),
+    "put_schedule": Saved(_SCHEDULE, _ETAG, created=True),
+    "delete_schedule": None,
+    "pause_schedule": Tagged(_SCHEDULE.model_copy(update={"state": "paused"}), 'W/"rev-4"'),
+    "resume_schedule": Tagged(_SCHEDULE, _ETAG),
+    "trigger_schedule": Accepted(_INGESTION, "/v1/admin/ingestions/ing_1"),
     "list_failures": FailurePage(items=[_FAILURE], next_cursor=None, counts={"interpret": 1}),
     "retry_failures": FailureRetryAccepted(ingestion_id="ing_2", ingestion_ids=["ing_2"], queued=1),
     "settings_schema": {

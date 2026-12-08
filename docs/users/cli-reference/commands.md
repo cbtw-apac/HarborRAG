@@ -32,6 +32,14 @@ Each command calls the operation behind its HTTP route, with the same input, out
 | [`harborrag projects get`](#harborrag-projects-get) | `get_project` | `GET /v1/admin/projects/{project_id}` |
 | [`harborrag projects list`](#harborrag-projects-list) | `list_projects` | `GET /v1/admin/projects` |
 | [`harborrag projects update`](#harborrag-projects-update) | `put_project` | `PUT /v1/admin/projects/{project_id}` |
+| [`harborrag schedules create`](#harborrag-schedules-create) | `put_schedule` | `PUT /v1/admin/schedules/{schedule_id}` |
+| [`harborrag schedules delete`](#harborrag-schedules-delete) | `delete_schedule` | `DELETE /v1/admin/schedules/{schedule_id}` |
+| [`harborrag schedules get`](#harborrag-schedules-get) | `get_schedule` | `GET /v1/admin/schedules/{schedule_id}` |
+| [`harborrag schedules list`](#harborrag-schedules-list) | `list_schedules` | `GET /v1/admin/schedules` |
+| [`harborrag schedules pause`](#harborrag-schedules-pause) | `pause_schedule` | `POST /v1/admin/schedules/{schedule_id}/pause` |
+| [`harborrag schedules resume`](#harborrag-schedules-resume) | `resume_schedule` | `POST /v1/admin/schedules/{schedule_id}/resume` |
+| [`harborrag schedules trigger`](#harborrag-schedules-trigger) | `trigger_schedule` | `POST /v1/admin/schedules/{schedule_id}/trigger` |
+| [`harborrag schedules update`](#harborrag-schedules-update) | `put_schedule` | `PUT /v1/admin/schedules/{schedule_id}` |
 | [`harborrag settings get`](#harborrag-settings-get) | `read_settings` | `GET /v1/admin/settings` |
 | [`harborrag settings schema`](#harborrag-settings-schema) | `settings_schema` | `GET /v1/admin/settings/schema` |
 | [`harborrag settings set`](#harborrag-settings-set) | `patch_settings` | `PATCH /v1/admin/settings` |
@@ -57,20 +65,13 @@ These operations have no command.
 | Operation | HTTP route | Why it has no command |
 | --- | --- | --- |
 | `create_chat_session` | `POST /v1/chat/sessions` | Chat sessions belong to the web chat; `chat --session-id` continues one |
-| `delete_schedule` | `DELETE /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
-| `get_schedule` | `GET /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
 | `healthz` | `GET /healthz` | Liveness probe for the orchestrator |
 | `list_chat_sessions` | `GET /v1/chat/sessions` | Browsing chat history is a web console view |
 | `list_conversation_messages` | `GET /v1/chat/sessions/{session_id}/messages` | Reading back a session's messages is a web console view |
 | `list_ingestion_documents` | `GET /v1/admin/ingestions/{ingestion_id}/documents` | Per-document drill-down of a run is a web console view |
-| `list_schedules` | `GET /v1/admin/schedules` | Schedules are managed over HTTP; no `schedules` command yet |
 | `list_searchable_connections` | `GET /v1/projects/{project_id}/connections` | Feeds the chat's connection picker for readers |
-| `pause_schedule` | `POST /v1/admin/schedules/{schedule_id}/pause` | Schedules are managed over HTTP; no `schedules` command yet |
-| `put_schedule` | `PUT /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
 | `readyz` | `GET /readyz` | Readiness probe for the orchestrator; `doctor` runs the same checks locally |
-| `resume_schedule` | `POST /v1/admin/schedules/{schedule_id}/resume` | Schedules are managed over HTTP; no `schedules` command yet |
 | `stream_ingestion` | `GET /v1/admin/ingestions/{ingestion_id}/events` | Server-sent events for the web console; `ingestions get --watch` polls |
-| `trigger_schedule` | `POST /v1/admin/schedules/{schedule_id}/trigger` | Schedules are managed over HTTP; no `schedules` command yet |
 
 ## harborrag auth keys create
 
@@ -573,6 +574,155 @@ harborrag projects update [OPTIONS] PROJECT
 | `--project-description` | text |  | What the project holds. |
 | `--file, -f BODY` | text |  | JSON or YAML body; - reads stdin. |
 | `--if-match` | text |  | Update only if the project still has this ETag. |
+| `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
+
+## harborrag schedules create
+
+Create a schedule from flags or a body file; fails if its ID already exists.
+
+```text
+harborrag schedules create [OPTIONS] SCHEDULE_ID
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SCHEDULE_ID` | text | required | Schedule id, for example demo-hourly. |
+| `--file, -f BODY` | text |  | JSON or YAML body; - reads stdin. |
+| `--connection-ref REF` | text |  | Connection to ingest: PROJECT_ID/CONNECTION_ID. |
+| `--interval` | text |  | Time between runs, e.g. 30m, 1h, 1d or PT1H. |
+| `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
+
+## harborrag schedules delete
+
+Delete a schedule; any ingestion it started keeps running.
+
+```text
+harborrag schedules delete [OPTIONS] SCHEDULE_ID
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SCHEDULE_ID` | text | required | Schedule id, for example demo-hourly. |
+| `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
+
+## harborrag schedules get
+
+Show one schedule and its recent slots.
+
+```text
+harborrag schedules get [OPTIONS] SCHEDULE_ID
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SCHEDULE_ID` | text | required | Schedule id, for example demo-hourly. |
+| `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
+
+## harborrag schedules list
+
+List schedules, newest first; use --all to follow every page.
+
+```text
+harborrag schedules list [OPTIONS]
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--project-id` | text |  | Only schedules for this project. |
+| `--connection-ref` | text |  | Only this connection, e.g. demo/demo-tickets. |
+| `--state` | text |  | Only active or paused schedules. |
+| `--due-before DATE_TIME` | text |  | Only schedules due before this time. |
+| `--limit` | integer range | `20` | Page size, 1 to 100. |
+| `--cursor` | text |  | next_cursor of the previous page. |
+| `--all` | boolean | `false` | Follow next_cursor and print every page as one. |
+| `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
+
+## harborrag schedules pause
+
+Pause an active schedule.
+
+```text
+harborrag schedules pause [OPTIONS] SCHEDULE_ID
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SCHEDULE_ID` | text | required | Schedule id, for example demo-hourly. |
+| `--reason` | text |  | Reason shown while the schedule is paused. |
+| `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
+
+## harborrag schedules resume
+
+Resume a paused schedule.
+
+```text
+harborrag schedules resume [OPTIONS] SCHEDULE_ID
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SCHEDULE_ID` | text | required | Schedule id, for example demo-hourly. |
+| `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
+
+## harborrag schedules trigger
+
+Start one ingestion now with the schedule's input.
+
+```text
+harborrag schedules trigger [OPTIONS] SCHEDULE_ID
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SCHEDULE_ID` | text | required | Schedule id, for example demo-hourly. |
+| `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
+
+## harborrag schedules update
+
+Change the interval, or replace the configuration from a body file.
+
+```text
+harborrag schedules update [OPTIONS] SCHEDULE_ID
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SCHEDULE_ID` | text | required | Schedule id, for example demo-hourly. |
+| `--file, -f BODY` | text |  | JSON or YAML body; - reads stdin. |
+| `--interval` | text |  | Time between runs, e.g. 30m, 1h, 1d or PT1H. |
+| `--if-match` | text |  | Update only if the schedule still has this ETag. |
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
