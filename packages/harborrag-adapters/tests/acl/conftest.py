@@ -1,13 +1,23 @@
-"""Database fixtures for the SQL-backed access-control tests."""
+"""Database fixtures for the SQL-backed access-control tests.
+
+``permission_world`` puts the canary corpus behind each ``PermissionReader``: the
+in-memory store (``unit``), the SQL reader on SQLite (``contract``) and the SQL reader on
+PostgreSQL through the search login (``integration``). A SQL-only module parametrizes
+``world_backend`` with ``SQL_WORLD_BACKENDS``.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import os
 import secrets
+import shutil
 import sqlite3
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import Protocol
 from uuid import uuid4
 
 import pytest
@@ -19,7 +29,17 @@ from sqlalchemy.pool import NullPool
 from harborrag_adapters.repositories.database.control_plane.access_reader_grants import (
     ACCESS_SEARCH_LOGIN,
 )
+from harborrag_adapters.repositories.database.control_plane.engine import (
+    create_control_plane_engine,
+)
 from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
+from harborrag_core.ports.access import PermissionReader
+from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GroupId, UserId
+from harborrag_core.security.access_rules import DocumentFacts
+from harborrag_core.testing.access_fakes import InMemoryAccessStore
+from harborrag_core.testing.acl_canary import CANARY_CORPUS, CANARY_ISSUED_AT
+
+from .sql_world import SqlCanaryWorld
 
 ACL_POSTGRES_URL_ENV = "HARBORRAG_ACL_TEST_POSTGRES_URL"
 """Names a disposable PostgreSQL whose login may create databases and change roles."""
@@ -27,12 +47,153 @@ ACL_POSTGRES_URL_ENV = "HARBORRAG_ACL_TEST_POSTGRES_URL"
 LoginUrl = Callable[[str], Awaitable[sa.URL]]
 """Give a role LOGIN and a fresh password, and return its URL on the test database."""
 
+SQLITE_WORLD = pytest.param("sqlite", marks=pytest.mark.contract)
+POSTGRES_WORLD = pytest.param(
+    "postgres", marks=[pytest.mark.integration, pytest.mark.xdist_group("acl_postgres")]
+)
+SQL_WORLD_BACKENDS = [SQLITE_WORLD, POSTGRES_WORLD]
+"""The SQL reader on SQLite and on PostgreSQL, for ``indirect`` parametrization."""
 SQLITE_SCHEMA = pytest.param("sqlite", marks=pytest.mark.unit)
 POSTGRES_SCHEMA = pytest.param(
     "postgres", marks=[pytest.mark.integration, pytest.mark.xdist_group("acl_postgres")]
 )
 SCHEMA_BACKENDS = [SQLITE_SCHEMA, POSTGRES_SCHEMA]
 """SQLite and PostgreSQL for a schema test whose SQLite run is ``unit``."""
+WORLD_BACKENDS = [pytest.param("in_memory", marks=pytest.mark.unit), *SQL_WORLD_BACKENDS]
+"""Every ``PermissionReader`` the contract suite runs against."""
+
+
+class PermissionWorld(Protocol):
+    """The canary corpus behind one ``PermissionReader``, with controls that change it.
+
+    Keys are issued at ``CANARY_ISSUED_AT`` in ``dev`` and expire 90 days later.
+    """
+
+    @property
+    def reader(self) -> PermissionReader:
+        """The reader under test; read it again after ``break_store``."""
+        ...
+
+    @property
+    def raw_keys(self) -> Mapping[str, str]:
+        """The raw key of each key name."""
+        ...
+
+    def user_id(self, name: str) -> UserId:
+        """Return the ID of the user who owns the personal key ``name``."""
+        ...
+
+    def group_id(self, name: str) -> GroupId:
+        """Return the ID of the group ``name``."""
+        ...
+
+    def key_id(self, name: str) -> ApiKeyId:
+        """Return the ID of the key ``name``."""
+        ...
+
+    def document(self, source_key: str, name: str) -> DocumentFacts:
+        """Return the facts of a document by its source key and file name."""
+        ...
+
+    async def revoke_key(self, name: str, at: datetime) -> None:
+        """Mark the key ``name`` revoked at ``at``."""
+        ...
+
+    async def set_key_expiry(self, name: str, at: datetime) -> None:
+        """Make the key ``name`` expire at ``at``."""
+        ...
+
+    async def revoke_grant(self, group_name: str, source_key: str) -> None:
+        """Remove the grants a group holds on one source; ``KeyError`` when it holds none."""
+        ...
+
+    async def add_unlabelled_document(self, document_id: DocumentId) -> None:
+        """Store a document with no project and no source, where the store can hold one."""
+        ...
+
+    def round_trips(self) -> int:
+        """Return how many store round trips the reader made since the world was built."""
+        ...
+
+    async def break_store(self) -> None:
+        """Make every later lookup fail as an unreachable store."""
+        ...
+
+
+class InMemoryWorld:
+    """``PermissionWorld`` over ``InMemoryAccessStore``; a round trip is one method call.
+
+    Args:
+        store: The in-memory store, built from the canary corpus.
+        raw_keys: The raw key of each key name.
+    """
+
+    def __init__(self, store: InMemoryAccessStore, raw_keys: Mapping[str, str]) -> None:
+        self._store = store
+        self._raw_keys = raw_keys
+
+    @property
+    def reader(self) -> PermissionReader:
+        """The in-memory store."""
+        return self._store
+
+    @property
+    def raw_keys(self) -> Mapping[str, str]:
+        """The raw key of each key name."""
+        return self._raw_keys
+
+    def user_id(self, name: str) -> UserId:
+        """Return the ID of the user who owns the personal key ``name``."""
+        return self._store.user_id(name)
+
+    def group_id(self, name: str) -> GroupId:
+        """Return the ID of the group ``name``."""
+        return self._store.group_id(name)
+
+    def key_id(self, name: str) -> ApiKeyId:
+        """Return the ID of the key ``name``."""
+        return self._store.key_id(name)
+
+    def document(self, source_key: str, name: str) -> DocumentFacts:
+        """Return the facts of a document by its source key and file name."""
+        return self._store.document(source_key, name)
+
+    async def revoke_key(self, name: str, at: datetime) -> None:
+        """Mark the key ``name`` revoked at ``at``."""
+        self._store.revoke_key(name, at)
+
+    async def set_key_expiry(self, name: str, at: datetime) -> None:
+        """Make the key ``name`` expire at ``at``."""
+        self._store.set_key_expiry(name, at)
+
+    async def revoke_grant(self, group_name: str, source_key: str) -> None:
+        """Remove the grants a group holds on one source."""
+        self._store.revoke_grant(group_name, source_key)
+
+    async def add_unlabelled_document(self, document_id: DocumentId) -> None:
+        """Do nothing: the store holds only labelled documents and leaves out the rest."""
+        del document_id
+
+    def round_trips(self) -> int:
+        """Return how many reader methods were called."""
+        return sum(self._store.calls.values())
+
+    async def break_store(self) -> None:
+        """Make every later call raise ``HarborAuthorizationUnavailableError``."""
+        self._store.fail = True
+
+
+@dataclass(frozen=True)
+class WorldBackend:
+    """Where a SQL permission world lives.
+
+    Attributes:
+        owner_url: URL the seeder and the controls write through.
+        reader_url: URL the reader under test connects with.
+    """
+
+    owner_url: sa.URL
+    reader_url: sa.URL
 
 
 def _enforce_foreign_keys(dbapi_connection: sqlite3.Connection, connection_record: object) -> None:
@@ -156,3 +317,58 @@ def acl_login_url(acl_postgres_admin_url: sa.URL, acl_postgres_url: sa.URL) -> L
 async def search_login_url(acl_login_url: LoginUrl) -> sa.URL:
     """Return the ``harborrag_search`` login's URL on the test database."""
     return await acl_login_url(ACCESS_SEARCH_LOGIN)
+
+
+@pytest.fixture(scope="session")
+def acl_sqlite_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Return a SQLite file migrated to head once per session, for tests to copy."""
+    path = tmp_path_factory.mktemp("acl_template") / "control.db"
+    run_migrations(f"sqlite+aiosqlite:///{path}")
+    return path
+
+
+@pytest.fixture(params=WORLD_BACKENDS)
+def world_backend(request: pytest.FixtureRequest, tmp_path: Path) -> WorldBackend | None:
+    """Return the database a permission world uses, or ``None`` for the in-memory store.
+
+    A sync fixture, so it can request the async PostgreSQL fixtures only for the
+    PostgreSQL parameter. They skip, or fail under CI, without a configured server.
+    """
+    match request.param:
+        case "in_memory":
+            return None
+        case "sqlite":
+            path = tmp_path / "control.db"
+            shutil.copyfile(request.getfixturevalue("acl_sqlite_template"), path)
+            url = sa.make_url(f"sqlite+aiosqlite:///{path}")
+            return WorldBackend(owner_url=url, reader_url=url)
+        case "postgres":
+            return WorldBackend(
+                owner_url=request.getfixturevalue("acl_postgres_url"),
+                reader_url=request.getfixturevalue("search_login_url"),
+            )
+        case other:
+            raise ValueError(f"unknown world backend {other!r}")
+
+
+@pytest_asyncio.fixture
+async def permission_world(world_backend: WorldBackend | None) -> AsyncIterator[PermissionWorld]:
+    """Yield the canary corpus behind the parametrized ``PermissionReader``."""
+    if world_backend is None:
+        store, raw_keys = InMemoryAccessStore.from_corpus(CANARY_CORPUS, issued_at=CANARY_ISSUED_AT)
+        yield InMemoryWorld(store, raw_keys)
+        return
+    owner = create_control_plane_engine(
+        world_backend.owner_url.render_as_string(hide_password=False), poolclass=NullPool
+    )
+    try:
+        world = await SqlCanaryWorld.seed(
+            owner, CANARY_CORPUS, environment="dev", issued_at=CANARY_ISSUED_AT
+        )
+        world.open_reader(world_backend.reader_url.render_as_string(hide_password=False))
+        try:
+            yield world
+        finally:
+            await world.close()
+    finally:
+        await owner.dispose()

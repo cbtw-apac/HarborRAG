@@ -29,7 +29,7 @@ class LoadedKey:
         expires_at: When the key stops being valid, timezone-aware UTC.
         revoked_at: When the key was revoked, timezone-aware UTC, or ``None`` while it is not.
         group_ids: Groups the caller belongs to.
-        grants: Grants held by those groups.
+        grants: Grants held by those groups, ordered by grant ID.
     """
 
     key_id: ApiKeyId
@@ -65,13 +65,15 @@ class PermissionReader(Protocol):
         """Return the caller's group IDs and the grants those groups hold.
 
         Read fresh, without any cache, for the admin ``explain`` operation and the HTTP
-        ``/v1/me`` endpoint.
+        ``/v1/me`` endpoint. Only groups of ``caller.tenant_id`` count, so a caller named
+        with another tenant has no groups and no grants. So does a service caller whose
+        group no longer exists.
 
         Args:
             caller: Person or service group to look up.
 
         Returns:
-            The group IDs and the grants of those groups.
+            The group IDs and the grants of those groups, ordered by grant ID.
 
         Raises:
             HarborAuthorizationUnavailableError: The store could not be read.
@@ -81,13 +83,16 @@ class PermissionReader(Protocol):
     async def locate(self, tenant_id: TenantId, narrowing: Narrowing) -> LocatedResources:
         """Find the projects and sources a request names, in any tenant.
 
+        Also reports whether ``tenant_id`` exists: it has a ``tenants`` row or a project.
+
         Resolves every named ID that exists, whatever its tenant, and leaves unknown IDs out.
         The rules decide what a foreign tenant's item means, so adapters must not filter by
         ``tenant_id``. The engine also names the caller's own scope source ids, so a
         partly covered project can be mapped to its covered sources.
 
         Args:
-            tenant_id: Tenant of the request; informational only.
+            tenant_id: Tenant of the request; checked for existence only, never used to
+                filter the named items.
             narrowing: Projects and sources to find.
 
         Returns:
@@ -104,8 +109,9 @@ class PermissionReader(Protocol):
         """Return the labels and ACTIVE version of each known document in one statement.
 
         A document without a full label set, such as a NULL project or source before
-        migration 0056, is left out like an unknown one and never raises, so the engine drops
-        it as an unknown document.
+        migration 0057, is left out like an unknown one and never raises, so the engine drops
+        it as an unknown document. No IDs give an empty mapping without reading the store,
+        even when the store is down.
 
         Args:
             document_ids: Documents to look up; unknown ones are left out.
