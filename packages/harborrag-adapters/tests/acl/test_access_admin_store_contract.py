@@ -48,6 +48,7 @@ from harborrag_core.security.canary_corpus import (
     CANARY_ISSUED_AT,
     CBTW,
     PROJECT_A,
+    PROJECT_B,
     PROJECT_INTERNAL,
     TENANT_B,
     canary_project_id,
@@ -850,6 +851,67 @@ async def test_list_keys_hold_no_secret_and_show_revocation(admin_world: AdminWo
         assert hashes[key.key_id] not in listed
 
 
+async def _listed_grant_ids(world: AdminWorld, *, project: str) -> list[GrantId]:
+    """Return the grant IDs of the CBTW grants that name ``project``, sorted, from the listing."""
+    page = await world.store.list_grants(CBTW_ID, group_id=None, limit=100, after=None)
+    return sorted(
+        grant.grant_id
+        for grant in page.items
+        if grant.target.project_id == canary_project_id(project)
+    )
+
+
+async def test_grants_naming_lists_project_and_source_grants(admin_world: AdminWorld) -> None:
+    """Kills the mutants that miss a source or project grant, or answer across tenants.
+
+    A source asks for the grants on it. A project asks for the grants on it and on any of
+    its sources, sorted. A tenant grant never names one, and a project of another tenant
+    has none.
+    """
+    store = admin_world.store
+    project_a = canary_project_id(PROJECT_A)
+    b_grant = Grant(
+        new_grant_id(),
+        admin_world.group_id("B-Staff"),
+        ResourceRef(TENANT_B_ID, canary_project_id(PROJECT_B)),
+        GrantRole.READER,
+    )
+    await _apply(admin_world, NewGrant(b_grant))
+
+    rhr = await store.grants_naming(
+        CBTW_ID, project_id=project_a, source_id=canary_source_id("rhr")
+    )
+    finance = await store.grants_naming(
+        CBTW_ID, project_id=project_a, source_id=canary_source_id("finance")
+    )
+    whole_project = await store.grants_naming(CBTW_ID, project_id=project_a)
+    internal = await store.grants_naming(CBTW_ID, project_id=canary_project_id(PROJECT_INTERNAL))
+    foreign = await store.grants_naming(CBTW_ID, project_id=canary_project_id(PROJECT_B))
+    own_tenant_of_b = await store.grants_naming(
+        TENANT_B_ID, project_id=canary_project_id(PROJECT_B)
+    )
+
+    assert len(rhr) == 2
+    assert finance == ()
+    assert len(whole_project) == 5
+    assert list(whole_project) == await _listed_grant_ids(admin_world, project=PROJECT_A)
+    assert list(internal) == await _listed_grant_ids(admin_world, project=PROJECT_INTERNAL)
+    assert len(internal) == 1
+    assert set(rhr) <= set(whole_project)
+    assert list(rhr) == sorted(rhr)
+    assert foreign == ()
+    assert own_tenant_of_b == (b_grant.grant_id,)
+
+
+async def test_grants_naming_writes_nothing(admin_world: AdminWorld) -> None:
+    """Kills the mutant that audits or writes while it only reads."""
+    counts = await admin_world.row_counts()
+
+    await admin_world.store.grants_naming(CBTW_ID, project_id=canary_project_id(PROJECT_A))
+
+    assert await admin_world.row_counts() == counts
+
+
 @pytest.mark.parametrize(
     "call",
     [
@@ -863,6 +925,7 @@ async def test_list_keys_hold_no_secret_and_show_revocation(admin_world: AdminWo
         "list_members",
         "list_grants",
         "list_keys",
+        "grants_naming",
     ],
 )
 async def test_store_failure_raises_unavailable(admin_world: AdminWorld, call: str) -> None:
@@ -885,6 +948,9 @@ async def test_store_failure_raises_unavailable(admin_world: AdminWorld, call: s
         "list_members": lambda: store.list_members(CBTW_ID, hr, limit=1, after=None),
         "list_grants": lambda: store.list_grants(CBTW_ID, group_id=None, limit=1, after=None),
         "list_keys": lambda: store.list_keys(CBTW_ID, limit=1, after=None),
+        "grants_naming": lambda: store.grants_naming(
+            CBTW_ID, project_id=canary_project_id(PROJECT_A)
+        ),
     }
 
     with pytest.raises(HarborAuthorizationUnavailableError):

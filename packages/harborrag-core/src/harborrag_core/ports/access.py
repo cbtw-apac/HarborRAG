@@ -12,7 +12,16 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GrantId, GroupId, TenantId, UserId
+from harborrag_core.schemas.ids import (
+    ApiKeyId,
+    DocumentId,
+    GrantId,
+    GroupId,
+    ProjectId,
+    SourceId,
+    TenantId,
+    UserId,
+)
 from harborrag_core.security.access_admin import (
     AccessChange,
     AdminPage,
@@ -330,6 +339,29 @@ class AccessAdminStore(Protocol):
 
         Returns:
             One page, with ``next_cursor`` set when more keys follow.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The store could not be read.
+        """
+        ...
+
+    async def grants_naming(
+        self, tenant_id: TenantId, *, project_id: ProjectId, source_id: SourceId | None = None
+    ) -> tuple[GrantId, ...]:
+        """List the grants that point at a source, or at a project and any of its sources.
+
+        Grants name projects and sources through RESTRICT keys, so a delete of either is
+        refused while one exists. Read-only: writes no audit row. A tenant or ALL grant
+        names no project or source, so it never counts.
+
+        Args:
+            tenant_id: Tenant of the grants.
+            project_id: Project to look for.
+            source_id: Only the grants on this source; ``None`` for the grants on the
+                project and on any of its sources.
+
+        Returns:
+            The grant IDs in ascending order, empty when none exists.
 
         Raises:
             HarborAuthorizationUnavailableError: The store could not be read.

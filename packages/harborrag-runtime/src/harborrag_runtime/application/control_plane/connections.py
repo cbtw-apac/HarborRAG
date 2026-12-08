@@ -24,6 +24,7 @@ from harborrag_core.contracts.errors import (
     HarborCapabilityError,
     HarborConflictError,
     HarborError,
+    HarborInUseError,
     HarborNotFoundError,
     HarborPreconditionFailedError,
     HarborUnavailableError,
@@ -33,7 +34,7 @@ from harborrag_core.domain.connection import Connection, ConnectionStatus, requi
 from harborrag_core.domain.job import Job, JobStatus
 from harborrag_core.ingestion import IngestionTask
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
-from harborrag_core.schemas.ids import TenantId
+from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
 from harborrag_core.security import AccessContext
 from harborrag_core.security.secret_refs import stored_refs
 from harborrag_engine.control_plane.connection_views import (
@@ -65,6 +66,7 @@ from .connection_models import (
     ConnectionPutResult,
     ConnectionRuns,
     ConnectionWrite,
+    GrantsNaming,
     IngestionSubmitter,
     WriteOrigin,
 )
@@ -110,6 +112,8 @@ class ConnectionService:
         settings: Settings that choose each tenant's corpus mode.
         schedule_removal: Removes a connection's schedules before its data; ``None``
             when nothing schedules connections.
+        grants_naming: Names the access grants on a source, so a purge they would block is
+            refused up front; ``None`` when no access store is wired.
     """
 
     def __init__(  # noqa: PLR0913 - the stores and settings the service composes
@@ -123,6 +127,7 @@ class ConnectionService:
         instance_id: str,
         settings: RuntimeSettings,
         schedule_removal: Callable[[ConnectionKey], Awaitable[None]] | None = None,
+        grants_naming: GrantsNaming | None = None,
     ) -> None:
         self._control_plane = control_plane
         self._runs = runs
@@ -132,6 +137,7 @@ class ConnectionService:
         self._instance_id = instance_id
         self._settings = settings
         self._schedule_removal = schedule_removal
+        self._grants_naming = grants_naming
         self._background: set[asyncio.Task[None]] = set()
         self._removing: set[tuple[str, str]] = set()
 
@@ -629,10 +635,16 @@ class ConnectionService:
             ConnectionValidationError: ``connection_id`` is malformed.
             HarborNotFoundError: No such connection in the tenant.
             HarborAlreadyRunningError: An ingestion of the connection is running.
+            HarborInUseError: A purge was asked and access grants name the connection's
+                source; ``details["grant_ids"]`` lists them.
+            HarborAuthorizationUnavailableError: A purge was asked and the grants could
+                not be read.
         """
         _require_connection_id(key)
         control_plane = self._control_plane()
         connection = await self._require(key)
+        if purge:
+            await self._refuse_if_granted(connection)
         active = await self._active_run(key.tenant_id, connection.source_key)
         if active is not None:
             raise HarborAlreadyRunningError(
@@ -649,6 +661,21 @@ class ConnectionService:
         await self._record(connection, "deleted", actor, None, summary="Started removal")
         self.spawn(self.finish_deletion(connection, job_id=job.id, purge=purge))
         return job.id
+
+    async def _refuse_if_granted(self, connection: Connection) -> None:
+        """Refuse a purge while an access grant names the connection's source."""
+        if self._grants_naming is None:
+            return
+        grant_ids = await self._grants_naming(
+            TenantId(connection.tenant_id),
+            project_id=ProjectId(connection.project_id),
+            source_id=SourceId(connection.id),
+        )
+        if grant_ids:
+            raise HarborInUseError(
+                "an access grant still names this connection's source; revoke it first",
+                details={"grant_ids": list(grant_ids)},
+            )
 
     async def finish_deletion(self, connection: Connection, *, job_id: str, purge: bool) -> None:
         """Remove the schedules, documents and secrets, then retire the row.

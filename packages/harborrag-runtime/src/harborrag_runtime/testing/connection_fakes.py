@@ -7,13 +7,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
-from harborrag_core.contracts.errors import HarborConflictError
+from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError, HarborConflictError
 from harborrag_core.domain.project import Project
 from harborrag_core.domain.settings import WorkspaceSettings
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState, TaskDocumentPage, TaskPage
+from harborrag_core.schemas.ids import GrantId, ProjectId, SourceId, TenantId
 from harborrag_core.security import AccessContext
 from harborrag_core.testing.control_plane_fakes import (
     FakeActivityRepository,
@@ -35,6 +35,7 @@ from harborrag_engine.ingestion.operations import IngestionOperations
 from harborrag_runtime.application.control_plane.connection_models import (
     ConnectionKey,
     ConnectionWrite,
+    GrantsNaming,
 )
 from harborrag_runtime.application.control_plane.connections import ConnectionService
 from harborrag_runtime.composition import ControlPlaneRepositories
@@ -58,7 +59,14 @@ JIRA_WRITE = ConnectionWrite(
 class Runs:
     """In-memory ingestion runs keyed by connection, with scripted source grants.
 
-    Args:
+    Attributes:
+        active: The run reported as active for any connection.
+        tasks: Stored runs by task ID.
+        counts: Scripted progress counts by task ID.
+        failure_stages: Scripted failure counts per stage, by task ID.
+        progress_calls: Task IDs whose progress was read one by one.
+        batch_calls: Task ID batches whose progress was read together.
+        scopes: Scripted source scopes by connection.
         readable: Source scopes each principal may read.
         over_budget: Refuse every grant read as the store does past its enumeration budget.
         grant_requests: Every access context a grant read asked about.
@@ -84,11 +92,15 @@ class Runs:
             raise HarborConflictError("authorized source enumeration exceeds the configured budget")
         return self.readable.get(access.principal_id, ())
 
-    async def latest_for_connection(self, *, tenant_id: str, connection_id: str) -> Any:
+    async def latest_for_connection(
+        self, *, tenant_id: str, connection_id: str
+    ) -> IngestionTask | None:
         """Return the scripted active ingestion."""
         return self.active
 
-    async def active_for_connection(self, *, tenant_id: str, connection_id: str) -> Any:
+    async def active_for_connection(
+        self, *, tenant_id: str, connection_id: str
+    ) -> IngestionTask | None:
         """Return the scripted active ingestion."""
         return self.active
 
@@ -126,7 +138,7 @@ class Runs:
             connection_id: self.scopes.get(connection_id, []) for connection_id in connection_ids
         }
 
-    async def list_tasks(self, **_filters: Any) -> TaskPage:
+    async def list_tasks(self, **_filters: object) -> TaskPage:
         """Return every stored task as one page."""
         return TaskPage(tuple(self.tasks.values()), has_more=False)
 
@@ -138,7 +150,7 @@ class Runs:
             if task.request.get("tenant_id") == tenant_id
         )
 
-    async def document_results_page(self, task_id: str, **_filters: Any) -> TaskDocumentPage:
+    async def document_results_page(self, task_id: str, **_filters: object) -> TaskDocumentPage:
         """Return an empty document page."""
         return TaskDocumentPage((), has_more=False)
 
@@ -179,14 +191,39 @@ class Removal:
     """Removal double that can fail once."""
 
     fail: bool = False
-    calls: list[dict[str, Any]] = field(default_factory=list)
+    calls: list[dict[str, object]] = field(default_factory=list)
 
-    async def remove(self, **kwargs: Any) -> None:
+    async def remove(self, **kwargs: object) -> None:
         """Record the call; fail once when configured to."""
         self.calls.append(kwargs)
         if self.fail:
             self.fail = False
             raise RuntimeError("vector store down")
+
+
+@dataclass
+class GrantsNamingStub:
+    """Answers ``grants_naming`` from a table and records each question.
+
+    Attributes:
+        named: Grant IDs by project and source; a source of ``None`` is the whole project.
+        calls: Each question asked, as project, source.
+        fail: When true, every call raises ``HarborAuthorizationUnavailableError``.
+    """
+
+    named: dict[tuple[str, str | None], tuple[GrantId, ...]] = field(default_factory=dict)
+    calls: list[tuple[str, str | None]] = field(default_factory=list)
+    fail: bool = False
+
+    async def __call__(
+        self, tenant_id: TenantId, *, project_id: ProjectId, source_id: SourceId | None = None
+    ) -> tuple[GrantId, ...]:
+        """Record the question and return what ``named`` holds for it."""
+        del tenant_id
+        self.calls.append((project_id, source_id))
+        if self.fail:
+            raise HarborAuthorizationUnavailableError("access store unavailable")
+        return self.named.get((project_id, source_id), ())
 
 
 def running_task(
@@ -257,13 +294,20 @@ def fake_control_plane(projects: list[Project], secrets: FakeSecrets) -> Control
 
 
 def connection_world(
-    projects: list[Project], *, settings: RuntimeSettings | None = None
+    projects: list[Project],
+    *,
+    settings: RuntimeSettings | None = None,
+    grants_naming: GrantsNaming | None = None,
 ) -> ConnectionWorld:
     """Build a ``ConnectionService`` over fakes, with its doubles exposed.
 
     Args:
         projects: Projects the control plane holds.
         settings: Settings that choose each tenant's corpus mode; the defaults when ``None``.
+        grants_naming: Names the grants on a source; ``None`` skips the check.
+
+    Returns:
+        The service with its control plane, secrets and doubles.
     """
     secrets = FakeSecrets()
     runs = Runs()
@@ -282,5 +326,6 @@ def connection_world(
         destination_policy=DestinationPolicy(),
         instance_id="test",
         settings=settings or RuntimeSettings(),
+        grants_naming=grants_naming,
     )
     return ConnectionWorld(service, control_plane, secrets, runs, submitter, removal)

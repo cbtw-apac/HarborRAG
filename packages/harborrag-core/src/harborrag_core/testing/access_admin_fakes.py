@@ -283,6 +283,21 @@ class InMemoryAccessAdmin(AccessAdminStore):
         )
         return _page(keys, lambda key: key.key_id, limit=limit, after=after)
 
+    async def grants_naming(
+        self, tenant_id: TenantId, *, project_id: ProjectId, source_id: SourceId | None = None
+    ) -> tuple[GrantId, ...]:
+        """List the tenant's grants on the source, or on the project and its sources, by ID."""
+        self._enter("grants_naming")
+        return tuple(
+            sorted(
+                grant.grant_id
+                for grant in self._grants
+                if grant.target.tenant_id == tenant_id
+                and grant.target.project_id == project_id
+                and (source_id is None or grant.target.source_id == source_id)
+            )
+        )
+
     def _apply_people(
         self,
         change: NewUser | NewGroup | NewMembership | MembershipRemoval | GroupDeletion,

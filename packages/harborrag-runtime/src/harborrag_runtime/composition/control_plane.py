@@ -18,6 +18,7 @@ from harborrag_core.observability.log_events import (
     log_event,
     log_failure,
 )
+from harborrag_core.ports.access import AccessAdminStore
 from harborrag_core.ports.config_store import ConfigProvider, SettingsStore
 from harborrag_core.ports.control_plane import (
     ActivityRepositoryPort,
@@ -96,10 +97,13 @@ class ControlPlaneRepositories:
         model_catalog: Read side of a tenant's own chat models; None when this
             deployment does not wire one, so every tenant uses the process-wide catalog.
         connection_revisions: Immutable connection snapshots; None when not wired.
+        schedules: Connection schedules; None when not wired.
         config_store: Durable tenant settings and their revision log; None when not wired.
         config: Cached tenant settings; None when not wired.
         source_freshness: Every tenant's source freshness, for operator metrics only;
             None when not wired.
+        access_admin: Access store on the control-plane owner login, which the delete
+            guards ask for grants that name a project or source; None when not wired.
     """
 
     projects: ProjectRepositoryPort
@@ -122,6 +126,7 @@ class ControlPlaneRepositories:
     config_store: SettingsStore | None = None
     config: ConfigProvider | None = None
     source_freshness: SourceFreshnessReader | None = None
+    access_admin: AccessAdminStore | None = None
 
 
 @dataclass(slots=True)
@@ -179,6 +184,9 @@ class CompositionRoot:
             HarborConfigurationError: The settings refuse this database, or its
                 migrations or probe failed.
         """
+        from harborrag_adapters.repositories.database.control_plane.access_admin_store import (
+            SqlAccessAdminStore,
+        )
         from harborrag_adapters.repositories.database.control_plane.connections import (
             SqlConnectionRepository,
             SqlConnectionRevisionRepository,
@@ -299,6 +307,7 @@ class CompositionRoot:
             config_store=config_store,
             config=config_provider,
             source_freshness=SqlSourceFreshnessReader(engine),
+            access_admin=SqlAccessAdminStore(sessions),
         )
         composition = cls(
             control_plane=repositories,

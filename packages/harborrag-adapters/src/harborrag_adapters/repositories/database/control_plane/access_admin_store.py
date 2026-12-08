@@ -314,6 +314,21 @@ class SqlAccessAdminStore:
                     session, statement, AclApiKeyRow.key_id, _key_record, _Window(limit, after)
                 )
 
+    async def grants_naming(
+        self, tenant_id: TenantId, *, project_id: ProjectId, source_id: SourceId | None = None
+    ) -> tuple[GrantId, ...]:
+        """List the tenant's grants on the source, or on the project and its sources, by ID."""
+        statement = sa.select(AclGrantRow.grant_id).where(
+            AclGrantRow.tenant_id == tenant_id, AclGrantRow.project_id == project_id
+        )
+        if source_id is not None:
+            statement = statement.where(AclGrantRow.source_id == source_id)
+        with _store_errors():
+            async with self._transaction() as session:
+                return tuple(
+                    GrantId(grant_id) for grant_id in sorted(await session.scalars(statement))
+                )
+
 
 @dataclass(frozen=True, slots=True)
 class _ChangeWriter:

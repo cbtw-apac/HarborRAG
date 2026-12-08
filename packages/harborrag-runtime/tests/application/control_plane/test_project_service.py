@@ -6,15 +6,20 @@ import pytest
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_core.contracts.errors import (
+    HarborAuthorizationUnavailableError,
     HarborInUseError,
     HarborNotFoundError,
     HarborPreconditionFailedError,
     HarborUnavailableError,
 )
 from harborrag_core.domain.project import Project
+from harborrag_core.schemas.ids import new_grant_id
 from harborrag_core.security.canary_corpus import CBTW
 from harborrag_core.testing.fakes import FakeSecrets
-from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
+from harborrag_runtime.application.control_plane.connection_models import (
+    ConnectionKey,
+    GrantsNaming,
+)
 from harborrag_runtime.application.control_plane.connections import ConnectionService
 from harborrag_runtime.application.control_plane.projects import (
     ProjectIdTakenError,
@@ -25,6 +30,7 @@ from harborrag_runtime.config.connectors.models import ConnectionValidationError
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.testing.connection_fakes import (
     JIRA_WRITE,
+    GrantsNamingStub,
     Removal,
     Runs,
     Submitter,
@@ -39,6 +45,18 @@ type Services = tuple[ProjectService, ConnectionService, ControlPlaneRepositorie
 @pytest.fixture
 def services() -> Services:
     """Return the project and connection services over in-memory stores."""
+    return _build_services(None)
+
+
+@pytest.fixture
+def granted() -> tuple[Services, GrantsNamingStub]:
+    """Return the services wired to a grants lookup stub."""
+    stub = GrantsNamingStub()
+    return _build_services(stub), stub
+
+
+def _build_services(grants_naming: GrantsNaming | None) -> Services:
+    """Build the services over in-memory stores, with the grants lookup when given."""
     runs = Runs()
     removal = Removal()
     control_plane = fake_control_plane(
@@ -56,9 +74,13 @@ def services() -> Services:
         destination_policy=DestinationPolicy(),
         instance_id="test",
         settings=RuntimeSettings(),
+        grants_naming=grants_naming,
     )
     projects = ProjectService(
-        control_plane=lambda: control_plane, runs=provide_runs, connections=connections
+        control_plane=lambda: control_plane,
+        runs=provide_runs,
+        connections=connections,
+        grants_naming=grants_naming,
     )
     return projects, connections, control_plane, removal
 
@@ -331,3 +353,80 @@ async def test_a_cascade_waits_for_a_deleted_connection_that_fails_to_purge(
     assert finished is not None and finished.status == "succeeded"
     assert await control_plane.projects.get("demo", tenant_ids=None) is None
     assert await _deleted_rows(control_plane) == []
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cascade", [False, True])
+async def test_deleting_a_granted_project_is_refused_up_front(
+    granted: tuple[Services, GrantsNamingStub], *, cascade: bool
+) -> None:
+    """A project a grant names is refused before anything is purged or started.
+
+    The grant may sit on the project or on one of its sources, deleted or not; the store
+    answers for both. Kills the mutants with no guard, which fail on the RESTRICT key after
+    the deleted connections were purged, and with the guard after that purge.
+    """
+    services, stub = granted
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=True)
+    grants = sorted([new_grant_id(), new_grant_id()])
+    stub.named[("demo", None)] = tuple(grants)
+    removals_before = len(removal.calls)
+
+    with pytest.raises(HarborInUseError) as refused:
+        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u", cascade=cascade)
+    await connections.aclose()
+
+    assert refused.value.details == {"grant_ids": grants}
+    assert stub.calls == [("demo", None)]
+    assert len(removal.calls) == removals_before
+    assert await control_plane.projects.get("demo", tenant_ids=None) is not None
+    assert await _deleted_rows(control_plane) != []
+    jobs = await control_plane.jobs.list(tenant_ids=None)
+    assert [job for job in jobs if job.job_type == "delete_project"] == []
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_deleting_a_project_no_grant_names_still_removes_it(
+    granted: tuple[Services, GrantsNamingStub],
+) -> None:
+    """A project with no grant on it or its sources is deleted as before.
+
+    Kills the mutant that refuses every project delete once a grants lookup is wired.
+    """
+    services, stub = granted
+    projects, connections, control_plane, _ = services
+    await _project_with_deleted_connection(services, live=False)
+
+    job_id = await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    await connections.aclose()
+
+    assert job_id is None
+    assert stub.calls == [("demo", None)]
+    assert await control_plane.projects.get("demo", tenant_ids=None) is None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_deleting_a_project_when_the_grants_cannot_be_read_keeps_everything(
+    granted: tuple[Services, GrantsNamingStub],
+) -> None:
+    """An unreadable grants store refuses the project delete and purges nothing.
+
+    Kills the mutant that treats a failed lookup as no grants.
+    """
+    services, stub = granted
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=False)
+    stub.fail = True
+    removals_before = len(removal.calls)
+
+    with pytest.raises(HarborAuthorizationUnavailableError):
+        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    await connections.aclose()
+
+    assert len(removal.calls) == removals_before
+    assert await control_plane.projects.get("demo", tenant_ids=None) is not None
+    assert len(await _deleted_rows(control_plane)) == 1
