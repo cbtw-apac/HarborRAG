@@ -1,11 +1,16 @@
+"""The principal, tenant and access scope that bound every HarborRAG operation."""
+
 from __future__ import annotations
 
-from typing import Literal
+import hashlib
+import json
+from enum import StrEnum
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from harborrag_core.base import StrictModel
-from harborrag_core.schemas.ids import TenantId
+from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
 
 CorpusMode = Literal["source_acl", "tenant_shared"]
 
@@ -41,15 +46,80 @@ def corpus_mode_for_tenant(
     return "source_acl"
 
 
+class ScopeCoverage(StrEnum):
+    """How much of its tenant a scope reaches."""
+
+    NOTHING = "nothing"
+    TENANT = "tenant"
+    PARTIAL = "partial"
+
+
+class AccessScope(StrictModel):
+    """The part of one tenant a caller may read.
+
+    ``PARTIAL`` needs at least one project or source ID; the other coverages take none.
+    """
+
+    tenant_id: TenantId
+    coverage: ScopeCoverage
+    project_ids: frozenset[ProjectId] = frozenset()
+    source_ids: frozenset[SourceId] = frozenset()
+
+    @model_validator(mode="after")
+    def _ids_match_coverage(self) -> Self:
+        has_ids = bool(self.project_ids or self.source_ids)
+        if (self.coverage is ScopeCoverage.PARTIAL) != has_ids:
+            raise ValueError("a partial scope needs project or source IDs; other scopes take none")
+        return self
+
+    @classmethod
+    def nothing(cls, tenant_id: TenantId) -> AccessScope:
+        """Build a scope that reaches nothing in the tenant."""
+        return cls(tenant_id=tenant_id, coverage=ScopeCoverage.NOTHING)
+
+    @classmethod
+    def whole_tenant(cls, tenant_id: TenantId) -> AccessScope:
+        """Build a scope that reaches the whole tenant."""
+        return cls(tenant_id=tenant_id, coverage=ScopeCoverage.TENANT)
+
+    def fingerprint(self) -> str:
+        """Return a SHA-256 hex digest that is the same for equal scopes in any process."""
+        canonical = json.dumps(
+            [
+                str(self.tenant_id),
+                self.coverage.value,
+                sorted(self.project_ids),
+                sorted(self.source_ids),
+            ],
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 class AccessContext(StrictModel):
-    """Required principal and tenant boundary for every HarborRAG operation."""
+    """Required principal and tenant boundary for every HarborRAG operation.
+
+    ``scope`` is the part of the tenant the principal may read; ``None`` means nothing.
+    """
 
     principal_id: str = Field(min_length=1, max_length=255)
     tenant_id: TenantId
     corpus_mode: CorpusMode = "source_acl"
+    scope: AccessScope | None = None
 
     @classmethod
     def system(cls, tenant_id: str | TenantId) -> AccessContext:
-        """Build the explicit identity used by trusted background execution."""
+        """Build the explicit identity used by trusted background execution.
 
-        return cls(principal_id="harborrag-runtime", tenant_id=TenantId(tenant_id))
+        Args:
+            tenant_id: Tenant the background work runs for.
+
+        Returns:
+            A context whose scope is the whole tenant.
+        """
+        tenant = TenantId(tenant_id)
+        return cls(
+            principal_id="harborrag-runtime",
+            tenant_id=tenant,
+            scope=AccessScope.whole_tenant(tenant),
+        )
