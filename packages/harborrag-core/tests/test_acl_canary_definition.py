@@ -26,8 +26,7 @@ from harborrag_core.security.access_rules import (
     read_decision,
     scope_for,
 )
-from harborrag_core.testing.acl_canary import (
-    BYPASS_TESTS,
+from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     TEST_TENANT_PREFIX,
     CanaryDocument,
@@ -39,6 +38,7 @@ from harborrag_core.testing.acl_canary import (
     grant_target,
     is_test_tenant,
 )
+from harborrag_core.testing.acl_bypass import BYPASS_TESTS
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 

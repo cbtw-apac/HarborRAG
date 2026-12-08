@@ -1,51 +1,93 @@
-"""SQL implementations of the MCP reader-key ports."""
+"""SQL implementations of the API key ports, over ``acl_api_keys``.
+
+A key that migration 0055 moved keeps its old owner, ``legacy_owner``, so it still acts
+for the owner its conversations and memories belong to. Every other key's owner is
+``user:<user_id>`` or ``group:<group_id>``, read from the key row alone: the MCP login
+may read no other access table. Each revocation writes one ``acl_audit_log`` row that
+names the operator and never the reason.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
-from uuid import uuid4
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from harborrag_core.invariants import require
 from harborrag_core.ports.api_keys import ApiKeyRecord, AuthStoreUnavailable
+from harborrag_core.schemas.ids import GroupId, TenantId, UserId
+from harborrag_core.security.access_admin import AuditAction, AuditActor
+from harborrag_core.security.grants import Caller, CallerKind
 
-from .schemas import ActivityRow, McpApiKeyRow
+from .schemas_access import AclApiKeyRow, AclAuditLogRow
 
 SessionFactory = async_sessionmaker[AsyncSession]
+
+CLI_ACTOR = AuditActor.system("cli")
+"""The actor of every revocation made through the operator CLI."""
+KEY_TARGET = "key"
+"""The ``target_kind`` of a key's audit row, as the admin store writes it."""
 
 
 @contextmanager
 def _store_errors() -> Generator[None]:
     """Turn any failure to reach or query the key store into ``AuthStoreUnavailable``.
 
-    ``IntegrityError`` passes through: a rejected row is a bad write (a duplicate
-    key id, a value outside the constraints), not an outage, and must not be
-    retried as one.
-    """
+    A refused connection or a rejected password surfaces as ``OSError`` or an asyncpg
+    error that SQLAlchemy re-raises raw, so every exception counts. The caller tells an
+    outage from a bad key by the exception type. ``IntegrityError`` passes through: a
+    rejected row is a bad write, not an outage, and must not be retried as one.
 
+    Raises:
+        AuthStoreUnavailable: The store could not be reached or queried.
+    """
     try:
         yield
     except IntegrityError:
         raise
     except Exception as exc:  # noqa: BLE001 - every other failure here means "cannot decide"
-        # SQLAlchemyError covers query failures, but a refused connection or a
-        # rejected password surfaces as OSError/asyncpg errors that SQLAlchemy
-        # re-raises raw. Whatever it was, the answer is the same: deny, and let
-        # the caller tell an outage from a bad key by the exception type.
         raise AuthStoreUnavailable("MCP key store is unavailable") from exc
 
 
-def _to_record(row: McpApiKeyRow) -> ApiKeyRecord:
+def _owner(row: AclApiKeyRow) -> str:
+    """Return who a key acts for: its old owner if migrated, else its user or group."""
+    if row.legacy_owner is not None:
+        return row.legacy_owner
+    tenant_id = TenantId(row.tenant_id)
+    if row.user_id is not None:
+        return Caller(CallerKind.USER, UserId(row.user_id), tenant_id).principal_id
+    group_id = require(row.group_id, "an API key row has neither a user nor a group")
+    return Caller(CallerKind.SERVICE, GroupId(group_id), tenant_id).principal_id
+
+
+def _owned_by(tenant_id: str, owner: str) -> sa.ColumnElement[bool]:
+    """Return the condition that picks the keys of ``owner`` in ``tenant_id``.
+
+    ``user:<id>`` names the user that owns a key. ``group:<id>`` names the owning group,
+    keys migration 0055 moved into it included. Any other owner is a migrated key's old
+    owner.
+    """
+    _, _, owner_id = owner.partition(":")
+    tenant = TenantId(tenant_id)
+    if owner == Caller(CallerKind.USER, UserId(owner_id), tenant).principal_id:
+        return AclApiKeyRow.user_id == owner_id
+    if owner == Caller(CallerKind.SERVICE, GroupId(owner_id), tenant).principal_id:
+        return AclApiKeyRow.group_id == owner_id
+    return AclApiKeyRow.legacy_owner == owner
+
+
+def _to_record(row: AclApiKeyRow) -> ApiKeyRecord:
+    """Return the port's view of a stored key."""
     return ApiKeyRecord(
         key_id=row.key_id,
         tenant_id=row.tenant_id,
-        owner=row.owner,
+        owner=_owner(row),
         name=row.name,
         secret_hash=row.secret_hash,
         environment=row.environment,
@@ -58,144 +100,153 @@ def _to_record(row: McpApiKeyRow) -> ApiKeyRecord:
     )
 
 
-def _audit(*, tenant_id: str, actor: str, verb: str, key_id: str, summary: str) -> ActivityRow:
-    return ActivityRow(
-        id=f"act_{uuid4().hex}",
-        tenant_id=tenant_id,
-        actor=actor,
-        verb=verb,
-        entity_type="mcp_api_key",
-        entity_id=key_id,
-        summary=summary,
-        created_at=datetime.now(UTC),
+def _revoke_statement(*, at: datetime, by: str, reason: str) -> sa.Update:
+    """Start an UPDATE that revokes the matching keys that are not revoked yet.
+
+    The ``IS NULL`` guard lets the database decide which call revokes a key, so the
+    first revocation's time, actor and reason are kept even when two revocations race.
+    """
+    return (
+        sa.update(AclApiKeyRow)
+        .where(AclApiKeyRow.revoked_at.is_(None))
+        .values(revoked_at=at, revoked_by=by, revocation_reason=reason)
+        .returning(AclApiKeyRow.key_id, AclApiKeyRow.tenant_id, AclApiKeyRow.created_at)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _audit_revocations(
+    session: AsyncSession, revoked: Sequence[sa.Row[Any]], *, at: datetime, by: str
+) -> None:
+    """Add one ``key.revoked`` audit row per revoked key, naming the operator only."""
+    session.add_all(
+        AclAuditLogRow(
+            occurred_at=at,
+            tenant_id=row.tenant_id,
+            actor=CLI_ACTOR.principal_id,
+            actor_key_id=None,
+            action=AuditAction.KEY_REVOKED.value,
+            target_kind=KEY_TARGET,
+            target_id=row.key_id,
+            details={"operator": by},
+        )
+        for row in revoked
     )
 
 
 @dataclass(slots=True)
 class SqlApiKeyReader:
-    """ApiKeyReader over ``mcp_api_keys``: one primary-key lookup, never cached."""
+    """ApiKeyReader over ``acl_api_keys``: one primary-key lookup, never cached.
+
+    Attributes:
+        sessions: Session factory on a login that may read ``acl_api_keys``.
+    """
 
     sessions: SessionFactory
 
     async def get_by_key_id(self, key_id: str) -> ApiKeyRecord | None:
+        """Return the stored key with this ID, read from its row alone.
+
+        Args:
+            key_id: Public identifier taken from the presented key.
+
+        Returns:
+            The key, or ``None`` when no key has this ID.
+
+        Raises:
+            AuthStoreUnavailable: The store could not be read.
+        """
         with _store_errors():
             async with self.sessions() as session:
                 row = await session.scalar(
-                    sa.select(McpApiKeyRow).where(McpApiKeyRow.key_id == key_id)
+                    sa.select(AclApiKeyRow).where(AclApiKeyRow.key_id == key_id)
                 )
         return _to_record(row) if row is not None else None
 
 
 @dataclass(slots=True)
 class SqlApiKeyManager:
-    """ApiKeyManager over ``mcp_api_keys``; every write carries its audit row.
+    """ApiKeyManager over ``acl_api_keys``; each revocation commits with its audit row.
 
-    Store failures raise ``AuthStoreUnavailable`` like the reader; a row the
-    database rejects still raises ``IntegrityError``.
+    Store failures raise ``AuthStoreUnavailable`` like the reader.
+
+    Attributes:
+        sessions: Session factory on the owner login.
     """
 
     sessions: SessionFactory
 
-    async def create(self, record: ApiKeyRecord) -> None:
-        with _store_errors():
-            async with self.sessions.begin() as session:
-                session.add(
-                    McpApiKeyRow(
-                        key_id=record.key_id,
-                        tenant_id=record.tenant_id,
-                        owner=record.owner,
-                        name=record.name,
-                        secret_hash=record.secret_hash,
-                        environment=record.environment,
-                        created_at=record.created_at,
-                        created_by=record.created_by,
-                        expires_at=record.expires_at,
-                        revoked_at=record.revoked_at,
-                        revoked_by=record.revoked_by,
-                        revocation_reason=record.revocation_reason,
-                    )
-                )
-                session.add(
-                    _audit(
-                        tenant_id=record.tenant_id,
-                        actor=record.created_by,
-                        verb="mcp_key.created",
-                        key_id=record.key_id,
-                        summary=f"MCP reader key {record.name!r} created for {record.owner}",
-                    )
-                )
-
     async def revoke(self, key_id: str, *, at: datetime, by: str, reason: str) -> bool:
+        """Revoke one key, in any tenant, unless it is already revoked.
+
+        Args:
+            key_id: Key to revoke.
+            at: When the key is revoked.
+            by: The operator, recorded on the key and in the audit row.
+            reason: Why, recorded on the key only.
+
+        Returns:
+            ``True`` when revoked now, ``False`` when unknown or already revoked.
+
+        Raises:
+            AuthStoreUnavailable: The store could not be reached or written.
+        """
         with _store_errors():
             async with self.sessions.begin() as session:
+                statement = _revoke_statement(at=at, by=by, reason=reason)
                 revoked = (
-                    await session.execute(
-                        self._revoke_statement(at=at, by=by, reason=reason).where(
-                            McpApiKeyRow.key_id == key_id
-                        )
-                    )
+                    await session.execute(statement.where(AclApiKeyRow.key_id == key_id))
                 ).all()
-                self._audit_revocations(session, revoked, by=by, reason=reason)
+                _audit_revocations(session, revoked, at=at, by=by)
         return bool(revoked)
 
     async def revoke_by_owner(
         self, tenant_id: str, owner: str, *, at: datetime, by: str, reason: str
     ) -> list[str]:
+        """Revoke every active key of one owner in one tenant.
+
+        Args:
+            tenant_id: Tenant of the keys.
+            owner: ``user:<user_id>``, ``group:<group_id>``, or a migrated key's old owner.
+            at: When the keys are revoked; a key that expired by then is left alone.
+            by: The operator, recorded on each key and in each audit row.
+            reason: Why, recorded on each key only.
+
+        Returns:
+            The IDs of the keys revoked now, oldest first.
+
+        Raises:
+            AuthStoreUnavailable: The store could not be reached or written.
+        """
         with _store_errors():
             async with self.sessions.begin() as session:
-                result = await session.execute(
-                    self._revoke_statement(at=at, by=by, reason=reason).where(
-                        McpApiKeyRow.tenant_id == tenant_id,
-                        McpApiKeyRow.owner == owner,
-                        McpApiKeyRow.expires_at > at,
-                    )
+                statement = _revoke_statement(at=at, by=by, reason=reason).where(
+                    AclApiKeyRow.tenant_id == tenant_id,
+                    _owned_by(tenant_id, owner),
+                    AclApiKeyRow.expires_at > at,
                 )
-                # RETURNING has no guaranteed order; keep the oldest-first contract.
+                result = await session.execute(statement)
                 revoked = sorted(result.all(), key=lambda row: row.created_at)
-                self._audit_revocations(session, revoked, by=by, reason=reason)
+                _audit_revocations(session, revoked, at=at, by=by)
         return [row.key_id for row in revoked]
 
     async def list_for_tenant(self, tenant_id: str) -> list[ApiKeyRecord]:
+        """Return every key of the tenant, newest first, ties broken by key ID.
+
+        Args:
+            tenant_id: Tenant of the keys.
+
+        Returns:
+            The keys, revoked and expired ones included.
+
+        Raises:
+            AuthStoreUnavailable: The store could not be read.
+        """
         with _store_errors():
             async with self.sessions() as session:
                 rows = await session.scalars(
-                    sa.select(McpApiKeyRow)
-                    .where(McpApiKeyRow.tenant_id == tenant_id)
-                    .order_by(McpApiKeyRow.created_at.desc(), McpApiKeyRow.key_id)
+                    sa.select(AclApiKeyRow)
+                    .where(AclApiKeyRow.tenant_id == tenant_id)
+                    .order_by(AclApiKeyRow.created_at.desc(), AclApiKeyRow.key_id)
                 )
                 return [_to_record(row) for row in rows]
-
-    @staticmethod
-    def _revoke_statement(*, at: datetime, by: str, reason: str) -> sa.Update:
-        # The IS NULL guard lets the database, not an earlier SELECT, decide which
-        # call revokes a key: an already-revoked key matches no row, so the first
-        # revocation's time, actor and reason are never overwritten, even when two
-        # revocations race.
-        return (
-            sa.update(McpApiKeyRow)
-            .where(McpApiKeyRow.revoked_at.is_(None))
-            .values(revoked_at=at, revoked_by=by, revocation_reason=reason)
-            .returning(
-                McpApiKeyRow.key_id,
-                McpApiKeyRow.tenant_id,
-                McpApiKeyRow.owner,
-                McpApiKeyRow.name,
-                McpApiKeyRow.created_at,
-            )
-            .execution_options(synchronize_session=False)
-        )
-
-    @staticmethod
-    def _audit_revocations(
-        session: AsyncSession, revoked: Sequence[sa.Row[Any]], *, by: str, reason: str
-    ) -> None:
-        for row in revoked:
-            session.add(
-                _audit(
-                    tenant_id=row.tenant_id,
-                    actor=by,
-                    verb="mcp_key.revoked",
-                    key_id=row.key_id,
-                    summary=f"MCP reader key {row.name!r} of {row.owner} revoked: {reason}",
-                )
-            )

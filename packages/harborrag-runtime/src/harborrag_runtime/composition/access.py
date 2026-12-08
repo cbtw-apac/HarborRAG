@@ -12,19 +12,31 @@ Typical usage example:
     await resources.start()
     context = await resources.service.context_for_key(raw_key)
     await resources.aclose()
+
+    admin = open_access_admin(settings, forget_key=resources.service.forget_key)
+    await admin.service.bootstrap_admin(request, deliver=deliver)
+    await admin.aclose()
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
+from harborrag_adapters.repositories.database.control_plane.access_admin_store import (
+    SqlAccessAdminStore,
+)
 from harborrag_adapters.repositories.database.control_plane.access_reader_grants import (
     acl_tables_writable,
+)
+from harborrag_adapters.repositories.database.control_plane.engine import (
+    create_control_plane_engine,
+    create_session_factory,
 )
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
     SqlPermissionReader,
@@ -32,12 +44,17 @@ from harborrag_adapters.repositories.database.control_plane.permission_reader im
 )
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.observability.log_events import log_event
+from harborrag_engine.security.access_admin_service import (
+    AccessAdminOptions,
+    AccessAdminService,
+)
 from harborrag_engine.security.access_service import AccessService, AccessServiceOptions
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
 
     from harborrag_core.ports.access import PermissionReader
+    from harborrag_core.schemas.ids import ApiKeyId
     from harborrag_runtime.config.settings import RuntimeSettings
 
 logger = logging.getLogger("harborrag.runtime.composition")
@@ -126,6 +143,51 @@ def open_access_resources(settings: RuntimeSettings) -> AccessResources:
     return AccessResources(
         service=service, reader=reader, engine=engine, check_login_is_read_only=check
     )
+
+
+@dataclass
+class AccessAdminResources:
+    """The access admin service and the owner-login engine it shares with its store.
+
+    Attributes:
+        service: Applies access changes, including a tenant's first admin.
+        engine: Pooled engine on the control database owner login; opens no connection
+            until used.
+    """
+
+    service: AccessAdminService
+    engine: AsyncEngine
+
+    async def aclose(self) -> None:
+        """Close every pooled connection."""
+        await self.engine.dispose()
+
+
+def open_access_admin(
+    settings: RuntimeSettings, *, forget_key: Callable[[ApiKeyId], None]
+) -> AccessAdminResources:
+    """Build the access admin service on the control database owner login without connecting.
+
+    Never uses the read-only access login: every admin change writes.
+
+    Args:
+        settings: Runtime settings; ``control_db_url`` and ``env`` decide the wiring.
+        forget_key: Drops a revoked key's cached contexts in this process.
+
+    Returns:
+        Resources the caller closes with ``aclose``.
+    """
+    engine = create_control_plane_engine(settings.control_db_url.get_secret_value())
+    lookup_timeout = timedelta(seconds=settings.access_lookup_timeout_seconds)
+    reader = SqlPermissionReader(engine, timeout=lookup_timeout)
+    store = SqlAccessAdminStore(create_session_factory(engine))
+    service = AccessAdminService(
+        reader,
+        store,
+        AccessAdminOptions(environment=settings.env),
+        forget_key=forget_key,
+    )
+    return AccessAdminResources(service=service, engine=engine)
 
 
 def _log_control_login_fallback() -> None:

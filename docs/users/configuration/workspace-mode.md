@@ -151,12 +151,13 @@ not a credential; never authorize a request from its claimed tenant alone.
 #### Configure API authentication
 
 Set `HARBORRAG_AUTH_MODE=hmac` for an exposed service. The API then verifies HS256-signed
-JWT bearer tokens, and accepts API keys from `harborrag auth keys create` as a `reader` of
-the key's one tenant (see
+JWT bearer tokens, and accepts API keys, such as the one `harborrag auth bootstrap-admin`
+issues, as a `reader` of the key's one tenant (see
 [Tenant-bound reader keys](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access)). Such a key reads documents as its owner, so the owner's permissions decide what it cites.
 Chat sessions and `Idempotency-Key` replay are keyed by the owner, not the key, so the
 owner's other keys reach the same sessions; `/v1/me` and rate and capacity limits use the
-key's own ID.
+key's own ID. A key moved from an earlier release keeps its old owner, such as
+`user-alex`, so it still reaches the sessions it started.
 
 | Variable | Requirement or default | Purpose |
 | --- | --- | --- |

@@ -20,8 +20,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 from harborrag_adapters.repositories.database.control_plane.migrations import _build_config
 from harborrag_core.schemas.ids import new_grant_id, new_group_id, new_user_id
 from harborrag_core.security.api_keys import generate_key
-from harborrag_core.security.grants import GrantRole
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CBTW,
     PROJECT_A,
@@ -31,6 +30,7 @@ from harborrag_core.testing.acl_canary import (
     canary_project_id,
     canary_source_id,
 )
+from harborrag_core.security.grants import GrantRole
 
 from .conftest import SCHEMA_BACKENDS
 from .sync_database import SyncDatabase
@@ -438,6 +438,33 @@ def test_owner_with_key_cannot_be_deleted(database: _AccessDatabase, owner_kind:
         database.delete(table_name, **{owner_column: owner_id})
 
     assert [row[0] for row in database.rows("acl_api_keys")] == [key_id]
+
+
+def test_database_restricts_deleting_a_group_named_by_memberships_or_grants(
+    database: _AccessDatabase,
+) -> None:
+    """A raw DELETE of a group with a member or a grant, or of a member, changes nothing.
+
+    Kills the mutant ON DELETE CASCADE on ``fk_acl_group_memberships_group``,
+    ``fk_acl_grants_group`` or ``fk_acl_group_memberships_user``.
+    """
+    user_id = _add_user(database, CBTW)
+    with_member = _add_group(database, CBTW)
+    with_grant = _add_group(database, CBTW)
+    database.insert("acl_group_memberships", group_id=with_member, user_id=user_id, tenant_id=CBTW)
+    _grant(database, with_grant, CBTW)
+    tables = ("acl_users", "acl_groups", "acl_group_memberships", "acl_grants")
+    before = {table_name: database.rows(table_name) for table_name in tables}
+
+    for table_name, column, row_id, constraint in (
+        ("acl_groups", "group_id", with_member, "fk_acl_group_memberships_group"),
+        ("acl_groups", "group_id", with_grant, "fk_acl_grants_group"),
+        ("acl_users", "user_id", user_id, "fk_acl_group_memberships_user"),
+    ):
+        with _foreign_key_refusal(database, constraint):
+            database.delete(table_name, **{column: row_id})
+
+    assert {table_name: database.rows(table_name) for table_name in tables} == before
 
 
 def test_email_differing_only_in_case_is_the_same_person(database: _AccessDatabase) -> None:

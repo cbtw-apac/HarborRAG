@@ -109,3 +109,20 @@ def test_system_context_has_whole_tenant_scope() -> None:
 
 def test_access_context_scope_defaults_to_none() -> None:
     assert AccessContext(principal_id="user:usr_1", tenant_id=T).scope is None
+
+
+@pytest.mark.parametrize(
+    ("target", "resource", "expected"),
+    [
+        (ResourceRef(T, P), ResourceRef(T, P, S), True),
+        (ResourceRef(T, P, S), ResourceRef(T, P), True),
+        (ResourceRef(T, P, S), ResourceRef(T, P2), False),
+        (ResourceRef(T, P, S), ResourceRef(T, P, S2), False),
+        (ResourceRef(T), ResourceRef(T2, P), False),
+        (ResourceRef(T2, P), ResourceRef(T), False),
+    ],
+)
+def test_reaches_works_in_both_directions(
+    target: ResourceRef, resource: ResourceRef, expected: bool
+) -> None:
+    assert reaches(target, resource) is expected

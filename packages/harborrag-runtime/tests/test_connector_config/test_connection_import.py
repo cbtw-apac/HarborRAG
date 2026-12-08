@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -512,4 +514,35 @@ async def test_a_row_another_process_wrote_first_does_not_fail_the_import() -> N
     result = await service.apply(await service.plan(_LEGACY, tenant_id="DEFAULT"))
 
     assert result.created == 2
+    assert await connections.get_by_source_key(tenant_id="DEFAULT", source_key="broken")
+
+
+@pytest.mark.asyncio
+async def test_an_entry_that_would_revive_a_deleted_connection_as_another_type_is_skipped(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An entry the repository refuses to revive is skipped and logged with its field, not fatal.
+
+    A deleted connection of another ``source_type`` holds ``jira-main``'s ID, so its
+    write is refused with ``HarborImmutableFieldError``. Kills the mutant that narrows
+    the importer's ``except`` to leave that refusal uncaught: the whole import then fails.
+    """
+    projects, connections = FakeProjectRepository(), FakeConnectionRepository()
+    service = ConnectionImportService(
+        projects=projects, connections=connections, environ=_ENVIRONMENT
+    )
+    plan = await service.plan(_LEGACY, tenant_id="DEFAULT")
+    jira_main = next(change for change in plan.writes if change.source_key == "jira-main")
+    assert jira_main.connection is not None
+    await connections.put(replace(jira_main.connection, source_type="confluence", status="deleted"))
+
+    with caplog.at_level(logging.INFO):
+        result = await service.apply(plan)
+
+    messages = [record.getMessage() for record in caplog.records]
+    skipped = [m for m in messages if "connection_import_immutable_field" in m]
+    assert result.created == 2
+    assert len(skipped) == 1
+    assert "connection_id=jira-main" in skipped[0] and "field_code=source_type" in skipped[0]
+    assert not any("connection_import_connection_exists" in m for m in messages)
     assert await connections.get_by_source_key(tenant_id="DEFAULT", source_key="broken")

@@ -74,7 +74,8 @@ One module per command group in `commands/`:
 | `harborrag settings` | `schema`, `get`, `set`, `import`, `export` | `commands/settings.py` |
 | `harborrag chat` | none | `commands/chat.py` |
 | `harborrag doctor` | none | `commands/doctor.py`, `doctor/` |
-| `harborrag auth keys` | `create`, `list`, `revoke`; the global options, the shared body and error output, CLI-only | `commands/auth.py`, `commands/auth_keys.py` |
+| `harborrag auth bootstrap-admin` | none; the global options, the shared body and error output, CLI-only | `commands/auth.py`, `commands/auth_bootstrap.py` |
+| `harborrag auth keys` | `list`, `revoke`; the global options, the shared body and error output, CLI-only | `commands/auth.py`, `commands/auth_keys.py` |
 | `harborrag source`, `harborrag ingest` (hidden) | the old names | `commands/legacy.py` |
 
 The legacy stubs accept any arguments, `--help` and `-h` included, print the command that

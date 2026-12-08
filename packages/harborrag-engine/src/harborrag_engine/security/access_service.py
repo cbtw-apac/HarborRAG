@@ -300,7 +300,15 @@ class AccessService:
         return FinalCheck(kept=tuple(kept), dropped=MappingProxyType(dict(dropped)))
 
     def forget_key(self, key_id: ApiKeyId) -> None:
-        """Drop every cached context of a key, for example after it is revoked here."""
+        """Drop every cached context of a key, for example after it is revoked here.
+
+        Only this process's cache is cleared. A load already in flight may still cache the
+        old context, which then lives at most ``cache_ttl``, and so may a context other
+        processes cached before the change.
+
+        Args:
+            key_id: Key whose cached contexts to drop.
+        """
         self._contexts.discard_where(lambda access: access.key_id == key_id)
 
     def _is_usable(self, loaded: LoadedKey, raw_key: str, now: datetime) -> bool:

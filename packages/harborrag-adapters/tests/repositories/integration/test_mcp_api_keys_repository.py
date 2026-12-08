@@ -1,16 +1,13 @@
-"""mcp_api_keys repositories against a migrated control-plane database."""
+"""The key adapters over ``acl_api_keys`` in a migrated control-plane database."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
-import sqlalchemy as sa
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from harborrag_adapters.repositories.database.control_plane.engine import (
@@ -22,143 +19,117 @@ from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import 
     SqlApiKeyReader,
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
-from harborrag_adapters.repositories.database.control_plane.schemas import (
-    ActivityRow,
-    McpApiKeyRow,
+from harborrag_adapters.repositories.database.control_plane.schemas_access import (
+    AclApiKeyRow,
+    AclGroupRow,
+    TenantRow,
 )
-from harborrag_core.ports.api_keys import ApiKeyRecord, AuthStoreUnavailable
+from harborrag_core.ports.api_keys import AuthStoreUnavailable
+
+pytestmark = [pytest.mark.contract, pytest.mark.asyncio]
 
 SessionFactory = async_sessionmaker[AsyncSession]
 NOW = datetime(2026, 9, 29, 12, 0, tzinfo=UTC)
+TENANT = "engineering"
+TEAM = "grp_team"
+OTHER_TEAM = "grp_other"
 
 
 @pytest_asyncio.fixture
 async def sessions(tmp_path: Path) -> AsyncIterator[SessionFactory]:
+    """Yield sessions on a SQLite control database at head, holding a tenant and two groups."""
     dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
     run_migrations(dsn)
     engine = create_control_plane_engine(dsn)
-    yield create_session_factory(engine)
+    factory = create_session_factory(engine)
+    async with factory.begin() as session:
+        session.add(TenantRow(tenant_id=TENANT, created_at=NOW))
+        await session.flush()
+        for group_id in (TEAM, OTHER_TEAM):
+            session.add(
+                AclGroupRow(
+                    group_id=group_id,
+                    tenant_id=TENANT,
+                    name=group_id,
+                    created_at=NOW,
+                    created_by="op",
+                )
+            )
+    yield factory
     await engine.dispose()
 
 
-def _record(key_id: str, **overrides: object) -> ApiKeyRecord:
-    record = ApiKeyRecord(
-        key_id=key_id,
-        tenant_id="engineering",
-        owner="user-demo",
-        name="laptop",
-        secret_hash="a" * 64,
-        environment="dev",
-        created_at=NOW,
-        created_by="op@host",
-        expires_at=NOW + timedelta(days=1),
-    )
-    return replace(record, **overrides)  # type: ignore[arg-type]
+async def _add_key(sessions: SessionFactory, key_id: str, **columns: object) -> None:
+    """Store a key of ``TEAM`` in ``TENANT``, created at ``NOW`` and valid for a day."""
+    values: dict[str, object] = {
+        "key_id": key_id,
+        "tenant_id": TENANT,
+        "group_id": TEAM,
+        "name": "laptop",
+        "secret_hash": "a" * 64,
+        "environment": "dev",
+        "created_at": NOW,
+        "created_by": "op@host",
+        "expires_at": NOW + timedelta(days=1),
+        **columns,
+    }
+    async with sessions.begin() as session:
+        session.add(AclApiKeyRow(**values))
 
 
-@pytest.mark.asyncio
-async def test_create_then_read_back_and_audit_row(sessions: SessionFactory) -> None:
-    manager = SqlApiKeyManager(sessions)
-    reader = SqlApiKeyReader(sessions)
-    record = _record("0123456789abcdef01234567")
-
-    await manager.create(record)
-
-    assert await reader.get_by_key_id(record.key_id) == record
-    assert await reader.get_by_key_id("f" * 24) is None
-    async with sessions() as session:
-        activity = (await session.scalars(sa.select(ActivityRow))).all()
-    assert [(a.verb, a.entity_type, a.entity_id, a.tenant_id) for a in activity] == [
-        ("mcp_key.created", "mcp_api_key", record.key_id, "engineering")
-    ]
-    assert "a" * 64 not in activity[0].summary
-
-
-@pytest.mark.asyncio
 async def test_revoke_is_recorded_once_and_keeps_the_first_reason(sessions: SessionFactory) -> None:
+    """A second revocation and an unknown key change nothing; the first revocation stays."""
     manager = SqlApiKeyManager(sessions)
     reader = SqlApiKeyReader(sessions)
-    record = _record("0123456789abcdef01234567")
-    await manager.create(record)
+    key_id = "0123456789abcdef01234567"
+    await _add_key(sessions, key_id)
 
-    assert await manager.revoke(record.key_id, at=NOW, by="op", reason="laptop lost")
-    assert not await manager.revoke(record.key_id, at=NOW, by="op", reason="again")
+    assert await manager.revoke(key_id, at=NOW, by="op", reason="laptop lost")
+    assert not await manager.revoke(key_id, at=NOW, by="op", reason="again")
     assert not await manager.revoke("f" * 24, at=NOW, by="op", reason="unknown")
 
-    stored = await reader.get_by_key_id(record.key_id)
+    stored = await reader.get_by_key_id(key_id)
     assert stored is not None
     assert (stored.revoked_at, stored.revoked_by, stored.revocation_reason) == (
         NOW,
         "op",
         "laptop lost",
     )
-    async with sessions() as session:
-        verbs = (await session.scalars(sa.select(ActivityRow.verb))).all()
-    assert sorted(verbs) == ["mcp_key.created", "mcp_key.revoked"]
+    assert await reader.get_by_key_id("f" * 24) is None
 
 
-@pytest.mark.asyncio
 async def test_revoke_by_owner_returns_only_the_keys_it_changed(sessions: SessionFactory) -> None:
+    """Only the owner's active keys are revoked, oldest first; the listing is newest first."""
     manager = SqlApiKeyManager(sessions)
-    await manager.create(_record("a" * 24, created_at=NOW - timedelta(minutes=2)))
-    await manager.create(_record("b" * 24, created_at=NOW - timedelta(minutes=1)))
-    await manager.create(_record("c" * 24, revoked_at=NOW - timedelta(days=1)))
-    await manager.create(_record("d" * 24, owner="user-other"))
-    # Expired keys are not "active": revoke-by-owner leaves them (and their audit) alone.
-    await manager.create(
-        _record("e" * 24, created_at=NOW - timedelta(days=3), expires_at=NOW - timedelta(days=1))
+    await _add_key(sessions, "a" * 24, created_at=NOW - timedelta(minutes=2))
+    await _add_key(sessions, "b" * 24, created_at=NOW - timedelta(minutes=1))
+    await _add_key(sessions, "c" * 24, revoked_at=NOW - timedelta(minutes=1))
+    await _add_key(sessions, "d" * 24, group_id=OTHER_TEAM)
+    await _add_key(
+        sessions,
+        "e" * 24,
+        created_at=NOW - timedelta(days=3),
+        expires_at=NOW - timedelta(days=1),
     )
 
     revoked = await manager.revoke_by_owner(
-        "engineering", "user-demo", at=NOW, by="op", reason="left team"
+        TENANT, f"group:{TEAM}", at=NOW, by="op", reason="left team"
     )
 
     assert revoked == ["a" * 24, "b" * 24]
-    listed = await manager.list_for_tenant("engineering")
-    # Newest first; c and d share created_at, so key_id breaks the tie.
-    assert [r.key_id for r in listed] == ["c" * 24, "d" * 24, "b" * 24, "a" * 24, "e" * 24]
-    assert {r.key_id for r in listed if r.revoked_at is None} == {"d" * 24, "e" * 24}
+    listed = await manager.list_for_tenant(TENANT)
+    assert [record.key_id for record in listed] == [
+        "c" * 24,
+        "d" * 24,
+        "b" * 24,
+        "a" * 24,
+        "e" * 24,
+    ]
+    assert {record.key_id for record in listed if record.revoked_at is None} == {"d" * 24, "e" * 24}
 
 
-@pytest.mark.asyncio
-async def test_constraints_reject_bad_rows(sessions: SessionFactory) -> None:
-    async def insert(**columns: object) -> None:
-        base: dict[str, object] = {
-            "key_id": "0123456789abcdef01234567",
-            "tenant_id": "engineering",
-            "owner": "user-demo",
-            "name": "k",
-            "secret_hash": "a" * 64,
-            "environment": "dev",
-            "created_at": NOW,
-            "created_by": "op",
-            "expires_at": NOW + timedelta(hours=1),
-        }
-        async with sessions.begin() as session:
-            session.add(McpApiKeyRow(**{**base, **columns}))
-
-    with pytest.raises(IntegrityError):
-        await insert(secret_hash="not-a-hash")
-    with pytest.raises(IntegrityError):
-        await insert(expires_at=NOW - timedelta(days=1))
-    with pytest.raises(IntegrityError):
-        await insert(environment="qa")
-    with pytest.raises(IntegrityError):
-        await insert(key_id="short")
-    # Right length, wrong alphabet: only lowercase hex is a valid key id or hash.
-    with pytest.raises(IntegrityError):
-        await insert(key_id="z" * 24)
-    with pytest.raises(IntegrityError):
-        await insert(key_id="0123456789ABCDEF01234567")
-    with pytest.raises(IntegrityError):
-        await insert(secret_hash="z" * 64)
-
-    await insert(environment="staging")  # accepted alongside dev and prod
-
-
-@pytest.mark.asyncio
 async def test_reader_reports_an_unreachable_store_as_unavailable(tmp_path: Path) -> None:
-    # A database that was never migrated has no key table: deny, distinguishably.
+    """A database without the key table denies, as an outage rather than a bad key."""
     engine = create_control_plane_engine(f"sqlite+aiosqlite:///{tmp_path}/empty.db")
     reader = SqlApiKeyReader(create_session_factory(engine))
     try:
@@ -168,10 +139,8 @@ async def test_reader_reports_an_unreachable_store_as_unavailable(tmp_path: Path
         await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_a_refused_connection_is_reported_as_unavailable() -> None:
-    # Port 1 on loopback refuses immediately: an OSError from asyncpg, not a
-    # SQLAlchemyError, and it must still become AuthStoreUnavailable.
+    """A refused connection raises ``OSError``, not ``SQLAlchemyError``, and still denies."""
     engine = create_control_plane_engine("postgresql+asyncpg://u:p@127.0.0.1:1/db")
     reader = SqlApiKeyReader(create_session_factory(engine))
     try:
@@ -181,10 +150,8 @@ async def test_a_refused_connection_is_reported_as_unavailable() -> None:
         await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_manager_reports_an_unreachable_store_as_unavailable(tmp_path: Path) -> None:
-    # Unmigrated SQLite (no key table) and a refused PostgreSQL connection: every
-    # manager operation must surface the outage as AuthStoreUnavailable.
+    """Every manager operation reports an unmigrated or refused store as an outage."""
     for dsn in (
         f"sqlite+aiosqlite:///{tmp_path}/empty.db",
         "postgresql+asyncpg://u:p@127.0.0.1:1/db",
@@ -193,47 +160,10 @@ async def test_manager_reports_an_unreachable_store_as_unavailable(tmp_path: Pat
         manager = SqlApiKeyManager(create_session_factory(engine))
         try:
             with pytest.raises(AuthStoreUnavailable):
-                await manager.create(_record("0123456789abcdef01234567"))
-            with pytest.raises(AuthStoreUnavailable):
                 await manager.revoke("0123456789abcdef01234567", at=NOW, by="op", reason="r")
             with pytest.raises(AuthStoreUnavailable):
-                await manager.revoke_by_owner(
-                    "engineering", "user-demo", at=NOW, by="op", reason="r"
-                )
+                await manager.revoke_by_owner(TENANT, f"group:{TEAM}", at=NOW, by="op", reason="r")
             with pytest.raises(AuthStoreUnavailable):
-                await manager.list_for_tenant("engineering")
+                await manager.list_for_tenant(TENANT)
         finally:
             await engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_manager_lets_a_rejected_row_raise_integrity_error(sessions: SessionFactory) -> None:
-    # A duplicate key id is a bad write, not an outage: it must not be reported
-    # as AuthStoreUnavailable.
-    manager = SqlApiKeyManager(sessions)
-    await manager.create(_record("0123456789abcdef01234567"))
-
-    with pytest.raises(IntegrityError):
-        await manager.create(_record("0123456789abcdef01234567", name="other"))
-    with pytest.raises(IntegrityError):
-        await manager.create(_record("f" * 24, environment="qa"))
-
-
-@pytest.mark.asyncio
-async def test_a_wildcard_tenant_row_is_rejected_by_the_database(sessions: SessionFactory) -> None:
-    async with sessions.begin() as session:
-        session.add(
-            McpApiKeyRow(
-                key_id="0123456789abcdef01234567",
-                tenant_id="*",
-                owner="user-demo",
-                name="k",
-                secret_hash="a" * 64,
-                environment="dev",
-                created_at=NOW,
-                created_by="op",
-                expires_at=NOW + timedelta(hours=1),
-            )
-        )
-        with pytest.raises(IntegrityError):
-            await session.flush()

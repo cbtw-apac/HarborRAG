@@ -43,9 +43,9 @@ These commands have no HTTP route, because HTTP cannot do their job.
 
 | Command | Why it has no HTTP route |
 | --- | --- |
-| [`harborrag auth keys create`](#harborrag-auth-keys-create) | MCP reader keys are managed from the CLI until v2.1.0 |
-| [`harborrag auth keys list`](#harborrag-auth-keys-list) | MCP reader keys are managed from the CLI until v2.1.0 |
-| [`harborrag auth keys revoke`](#harborrag-auth-keys-revoke) | MCP reader keys are managed from the CLI until v2.1.0 |
+| [`harborrag auth bootstrap-admin`](#harborrag-auth-bootstrap-admin) | A tenant's first admin comes only from an operator command |
+| [`harborrag auth keys list`](#harborrag-auth-keys-list) | API keys are listed from the CLI; the HTTP admin API comes in a later release |
+| [`harborrag auth keys revoke`](#harborrag-auth-keys-revoke) | API keys are revoked from the CLI; the HTTP admin API comes in a later release |
 | [`harborrag doctor`](#harborrag-doctor) | Checks the local project, configuration and services |
 | [`harborrag settings export`](#harborrag-settings-export) | Prints the stored overrides as a settings file; no HTTP route in v2.0.0 |
 | [`harborrag settings import`](#harborrag-settings-import) | Writes a settings file as one revision; no HTTP route in v2.0.0 |
@@ -72,24 +72,27 @@ These operations have no command.
 | `stream_ingestion` | `GET /v1/admin/ingestions/{ingestion_id}/events` | Server-sent events for the web console; `ingestions get --watch` polls |
 | `trigger_schedule` | `POST /v1/admin/schedules/{schedule_id}/trigger` | Schedules are managed over HTTP; no `schedules` command yet |
 
-## harborrag auth keys create
+## harborrag auth bootstrap-admin
 
-Create a reader key for an explicit tenant; the secret goes only to the output file.
+Create a tenant's first admin, or with --reissue a new key for an existing admin.
 
-Prints the key's id, tenant, owner, name, expiry and the file holding the secret.
+Without --reissue, creates the admin user, an admin group with an admin grant on the whole tenant, and a personal key. With --reissue, gives a new personal key to the user named by --email, who must be in a group with an admin grant on the whole tenant. The key's secret goes only to the output file. Prints the IDs, the key's expiry and the file.
 
 ```text
-harborrag auth keys create [OPTIONS]
+harborrag auth bootstrap-admin [OPTIONS]
 ```
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--owner` | text | required | user-&lt;name&gt;, svc-&lt;name&gt; or team-&lt;name&gt;. |
-| `--name` | text | required | Device or workload, e.g. alex-laptop. |
-| `--expires-in` | text | required | Lifetime such as 30d or 12h; required. |
-| `--secret-output` | path |  | New file to receive the key (mode 0600); default ~/.harborrag/keys/&lt;name&gt;.key. |
-| `--migrate` | boolean | `false` | Apply pending control-plane migrations if the key table is missing. |
-| `--tenant TENANT_ID` | text |  | Tenant that owns the key; required. Never defaults: HARBORRAG_TENANT_ID and the profile are ignored. |
+| `--email` | text | required | The admin's email. |
+| `--expires-in` | text | required | Key lifetime such as 7d or 12h; required. |
+| `--name` | text |  | The admin's display name; required unless --reissue. |
+| `--key-name` | text | `admin` | Name of the admin's key. |
+| `--group-name` | text |  | Name of the admin group; default tenant-admins. Not with --reissue. |
+| `--reissue` | boolean | `false` | Issue a new key to the existing admin named by --email, for a tenant whose admin keys expired or were revoked; creates no user, group or grant. |
+| `--secret-output` | path |  | New file to receive the key (mode 0600); default ~/.harborrag/keys/&lt;key-name&gt;.key. |
+| `--migrate` | boolean | `false` | Apply pending control-plane migrations if the control database is behind. |
+| `--tenant TENANT_ID` | text |  | Tenant to bootstrap; required. Never defaults: HARBORRAG_TENANT_ID and the profile are ignored. |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
 | `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
@@ -125,7 +128,7 @@ harborrag auth keys revoke [OPTIONS]
 | --- | --- | --- | --- |
 | `--reason` | text | required | Recorded in the audit trail. |
 | `--key-id` | text |  | One key; do not combine with --tenant. |
-| `--owner` | text |  | Every active key of one owner; needs an explicit --tenant. |
+| `--owner` | text |  | Every active key of one owner: user:&lt;user_id&gt;, group:&lt;group_id&gt;, or a migrated key's old owner; needs an explicit --tenant. |
 | `--tenant TENANT_ID` | text |  | Required with --owner, and not allowed with --key-id. Never defaults: HARBORRAG_TENANT_ID and the profile are ignored. |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |

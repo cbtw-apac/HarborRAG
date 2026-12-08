@@ -25,8 +25,8 @@ from harborrag_adapters.repositories.database.control_plane.permission_reader im
 from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, ProjectId, TenantId, UserId
 from harborrag_core.security.access_rules import Narrowing
+from harborrag_core.security.canary_corpus import CBTW
 from harborrag_core.security.grants import Caller, CallerKind
-from harborrag_core.testing.acl_canary import CBTW
 
 from .outage import SilentProxy, SilentServer
 

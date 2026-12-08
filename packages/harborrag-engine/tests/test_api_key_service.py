@@ -1,4 +1,4 @@
-"""Key verification and issuance rules, exercised with in-memory ports."""
+"""Key verification and revocation rules, exercised with in-memory ports."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from harborrag_engine.security import (
     ApiKeyVerificationService,
 )
 
+pytestmark = pytest.mark.unit
+
 NOW = datetime(2026, 9, 29, 12, 0, tzinfo=UTC)
 
 
@@ -27,15 +29,14 @@ class FakeStore:
         self.unavailable = False
 
     async def get_by_key_id(self, key_id: str) -> ApiKeyRecord | None:
+        """Return the stored key, recording the lookup."""
         self.lookups.append(key_id)
         if self.unavailable:
             raise AuthStoreUnavailable("down")
         return self.records.get(key_id)
 
-    async def create(self, record: ApiKeyRecord) -> None:
-        self.records[record.key_id] = record
-
     async def revoke(self, key_id: str, *, at: datetime, by: str, reason: str) -> bool:
+        """Revoke an active key; ``False`` when it is unknown or already revoked."""
         record = self.records.get(key_id)
         if record is None or record.revoked_at is not None:
             return False
@@ -47,24 +48,27 @@ class FakeStore:
     async def revoke_by_owner(
         self, tenant_id: str, owner: str, *, at: datetime, by: str, reason: str
     ) -> list[str]:
+        """Revoke the owner's active keys in the tenant, as the SQL adapter does."""
         revoked = []
         for key_id, record in self.records.items():
             if (
                 (record.tenant_id, record.owner) == (tenant_id, owner)
                 and record.revoked_at is None
-                and record.expires_at > at  # like the SQL: an expired key is not active
+                and record.expires_at > at
             ):
                 await self.revoke(key_id, at=at, by=by, reason=reason)
                 revoked.append(key_id)
         return revoked
 
     async def list_for_tenant(self, tenant_id: str) -> list[ApiKeyRecord]:
+        """Return the tenant's keys."""
         return [r for r in self.records.values() if r.tenant_id == tenant_id]
 
 
 def _issued(
     store: FakeStore, environment: str = "prod", **overrides: object
 ) -> tuple[str, ApiKeyRecord]:
+    """Store a new key, changed by ``overrides``; return its raw key and its record."""
     new = generate_key(environment)
     record = ApiKeyRecord(
         key_id=new.key_id,
@@ -84,16 +88,19 @@ def _issued(
 
 @pytest.fixture
 def store() -> FakeStore:
+    """An empty in-memory key store."""
     return FakeStore()
 
 
 @pytest.fixture
 def verifier(store: FakeStore) -> ApiKeyVerificationService:
+    """A prod verifier over ``store``, its clock stopped at ``NOW``."""
     return ApiKeyVerificationService(store, environment="prod", clock=lambda: NOW)
 
 
 @pytest.mark.asyncio
 async def test_a_valid_key_yields_the_stored_tenant(store, verifier) -> None:
+    """A valid key yields the stored tenant, owner and expiry."""
     raw, record = _issued(store)
 
     verified = await verifier.verify_key(raw)
@@ -107,6 +114,7 @@ async def test_a_valid_key_yields_the_stored_tenant(store, verifier) -> None:
 
 @pytest.mark.asyncio
 async def test_wrong_secret_revoked_and_expired_keys_are_denied(store, verifier) -> None:
+    """A wrong secret, a revoked key and an expired one are denied; expiry is exclusive."""
     raw, _ = _issued(store)
     head, secret = raw.rsplit(".", 1)
     wrong = f"{head}.{('A' if secret[0] != 'A' else 'B') + secret[1:]}"
@@ -118,13 +126,13 @@ async def test_wrong_secret_revoked_and_expired_keys_are_denied(store, verifier)
     expired_raw, _ = _issued(store, expires_at=NOW - timedelta(seconds=1))
     assert await verifier.verify_key(expired_raw) is None
 
-    # Exactly at expiry is already expired.
     edge_raw, _ = _issued(store, expires_at=NOW)
     assert await verifier.verify_key(edge_raw) is None
 
 
 @pytest.mark.asyncio
 async def test_other_environment_or_malformed_keys_never_reach_the_store(store, verifier) -> None:
+    """A key of another environment, or no key at all, is denied without a lookup."""
     dev_raw, _ = _issued(store, environment="dev")
 
     assert await verifier.verify_key(dev_raw) is None
@@ -135,7 +143,7 @@ async def test_other_environment_or_malformed_keys_never_reach_the_store(store, 
 
 @pytest.mark.asyncio
 async def test_a_row_from_another_environment_is_denied_even_if_it_parses(store, verifier) -> None:
-    # A prod-formatted key whose row says dev (e.g. a copied database).
+    """A prod key whose stored row says dev, as in a copied database, is denied."""
     raw, _ = _issued(store, environment="dev")
     raw_prod = raw.replace("hrk_dev_", "hrk_prod_", 1)
     record = store.records[next(iter(store.records))]
@@ -146,6 +154,7 @@ async def test_a_row_from_another_environment_is_denied_even_if_it_parses(store,
 
 @pytest.mark.asyncio
 async def test_store_outage_propagates_rather_than_looking_like_a_bad_key(store, verifier) -> None:
+    """A store outage raises, so callers can tell it from a bad key."""
     raw, _ = _issued(store)
     store.unavailable = True
 
@@ -155,71 +164,13 @@ async def test_store_outage_propagates_rather_than_looking_like_a_bad_key(store,
 
 @pytest.fixture
 def management(store: FakeStore) -> ApiKeyManagementService:
+    """A prod management service over ``store``, its clock stopped at ``NOW``."""
     return ApiKeyManagementService(store, environment="prod", clock=lambda: NOW)
 
 
 @pytest.mark.asyncio
-async def test_create_stores_only_the_hash_and_returns_the_key_once(store, management) -> None:
-    created = await management.create_key(
-        operator="operator@host",
-        tenant_id="engineering",
-        owner="user-demo",
-        name="demo-laptop",
-        lifetime=timedelta(days=30),
-    )
-
-    record = store.records[created.key_id]
-    assert record.secret_hash == hash_key(created.raw_key)
-    assert created.raw_key not in repr(created)
-    assert record.expires_at == NOW + timedelta(days=30)
-    assert record.created_by == "operator@host"
-    assert record.revoked_at is None
-    # The issued key verifies against the same store.
-    verifier = ApiKeyVerificationService(store, environment="prod", clock=lambda: NOW)
-    assert (await verifier.verify_key(created.raw_key)) is not None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("environment", "lifetime", "message"),
-    [
-        ("prod", timedelta(days=91), "90 days"),
-        ("dev", timedelta(days=8), "7 days"),
-        ("staging", timedelta(days=31), "30 days"),
-        ("prod", timedelta(minutes=59), "at least 1 hour"),
-    ],
-)
-async def test_lifetime_limits(store, environment, lifetime, message) -> None:
-    service = ApiKeyManagementService(store, environment=environment, clock=lambda: NOW)
-
-    with pytest.raises(ApiKeyPolicyError, match=message):
-        await service.create_key(
-            operator="op", tenant_id="t", owner="user-x", name="k", lifetime=lifetime
-        )
-    assert store.records == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("owner", "name", "tenant"),
-    [
-        ("Alex Example", "k", "t"),
-        ("demo", "k", "t"),
-        ("user-demo", "Bad Name", "t"),
-        ("user-demo", "k", " t"),
-        ("user-demo", "k", ""),
-    ],
-)
-async def test_bad_identifiers_are_rejected(store, management, owner, name, tenant) -> None:
-    with pytest.raises(ApiKeyPolicyError):
-        await management.create_key(
-            operator="op", tenant_id=tenant, owner=owner, name=name, lifetime=timedelta(days=1)
-        )
-    assert store.records == {}
-
-
-@pytest.mark.asyncio
 async def test_revoke_requires_a_reason_and_is_idempotent(store, management) -> None:
+    """A blank reason is refused; a second revocation keeps the first reason."""
     _, record = _issued(store)
 
     with pytest.raises(ApiKeyPolicyError, match="reason"):
@@ -232,6 +183,7 @@ async def test_revoke_requires_a_reason_and_is_idempotent(store, management) -> 
 
 @pytest.mark.asyncio
 async def test_revoke_owner_only_touches_that_owners_active_keys(store, management) -> None:
+    """Revoking an owner leaves other owners' keys and earlier revocations alone."""
     _, a = _issued(store)
     _, b = _issued(store)
     _, already = _issued(store, revoked_at=NOW - timedelta(days=1), revocation_reason="old")
@@ -247,14 +199,8 @@ async def test_revoke_owner_only_touches_that_owners_active_keys(store, manageme
 
 
 @pytest.mark.asyncio
-async def test_a_wildcard_tenant_is_refused_at_issue_and_at_verification(
-    store, management, verifier
-) -> None:
-    with pytest.raises(ApiKeyPolicyError, match="wildcard"):
-        await management.create_key(
-            operator="op", tenant_id="*", owner="user-x", name="k", lifetime=timedelta(days=1)
-        )
-    assert store.records == {}
+async def test_a_stored_wildcard_tenant_is_refused_at_verification(store, verifier) -> None:
+    """A row naming the ``*`` tenant, written by other means, never verifies."""
+    raw, _ = _issued(store, tenant_id="*")
 
-    raw, _ = _issued(store, tenant_id="*")  # a row written by other means
     assert await verifier.verify_key(raw) is None

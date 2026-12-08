@@ -652,38 +652,53 @@ applies nothing.
 ## Manage MCP reader keys
 
 ```bash
-uv run harborrag auth keys create --tenant DEFAULT --owner user-alex --name alex-laptop --expires-in 7d
+uv run harborrag auth bootstrap-admin --tenant DEFAULT --email admin.user@example.com --name "Admin User" --expires-in 7d
+uv run harborrag auth bootstrap-admin --reissue --tenant DEFAULT --email admin.user@example.com --expires-in 7d --key-name admin-2
 uv run harborrag auth keys list --tenant DEFAULT
 uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
 ```
 
-- `create` makes a hashed, tenant-bound reader key for an explicit `--tenant`, with a
-  lifetime such as `7d` or `12h`. The owner is `user-<name>`, `svc-<name>` or
-  `team-<name>`. The secret goes only to a new file, `~/.harborrag/keys/<name>.key`
-  unless `--secret-output` names another, never to the terminal. `--migrate` applies
-  pending control-database migrations when the key table is missing.
-- `list` shows a tenant's keys with their state, never hashes or secrets.
+- `bootstrap-admin` creates a tenant's first admin, for an explicit `--tenant`: a user,
+  an admin group with an admin grant on the whole tenant, and the user's hashed,
+  tenant-bound key with a lifetime such as `7d` or `12h`. The secret goes only to a new
+  file, `~/.harborrag/keys/admin.key` unless `--key-name` or `--secret-output` names
+  another, never to the terminal. `--migrate` applies pending control-database
+  migrations. A second bootstrap of the same tenant is refused while any group holds an
+  admin grant on the whole tenant.
+- `bootstrap-admin --reissue` gives an existing admin a new personal key, for a tenant
+  whose admin keys expired or were revoked. The user named by `--email` must be in a
+  group with an admin grant on the whole tenant; nothing else is created. `--name` and
+  `--group-name` are refused with it, and an email that names no such admin exits 3.
+  Pass a new `--key-name` or `--secret-output`, because the first key's file usually
+  still exists.
+- `list` shows a tenant's keys with their state and owner, never hashes or secrets.
 - `revoke` revokes one key by ID, or with `--tenant` and `--owner` every active key of
-  one owner in a tenant. The reason is recorded in the audit trail.
+  one owner in a tenant. The owner is `user:<user_id>`, `group:<group_id>`, or the old
+  owner of a key moved from an earlier release, such as `user-alex`. The reason is
+  recorded on the key, and the audit log records who revoked it.
 
-`auth keys` takes the global options and prints like the other commands. A command
-prints the object itself, such as `{"key_id": …, "secret_written_to": …}` for `create`
-and `{"keys": […]}` for `list`, in `-o table`, `json` or `yaml`. A failure is the common
+`bootstrap-admin` and `auth keys` take the global options and print like the other
+commands. A command prints the object itself, such as `{"key_id": …,
+"secret_written_to": …}` for `bootstrap-admin` and `{"keys": […]}` for `list`, in
+`-o table`, `json` or `yaml`. A failure is the common
 [error envelope](#read-errors-and-exit-codes) with its exit code: `2` for a policy
-violation such as a lifetime over the limit, `3` for a key that does not exist, `4` when
-the database rejects the key row, and `6` when the key table is missing, behind or
-unreachable. `list` defaults `--tenant` like the resource commands; see
-[Global options](#global-options). `create` and `revoke` never default it: `create`
-needs an explicit `--tenant`, so a mistyped or forgotten tenant cannot mint a live key
-in the wrong tenant, and `revoke` needs `--key-id` alone, or `--owner` together with an
+violation such as a lifetime over the limit or a malformed tenant ID, `3` for a key or
+an admin that does not exist, `4` when the tenant already has an admin or the database
+rejects a row, and `6` when the key table is missing, behind or unreachable. `list`
+defaults `--tenant` like the resource commands; see [Global options](#global-options).
+`bootstrap-admin` and `revoke` never default it: `bootstrap-admin` needs an explicit
+`--tenant`, so a forgotten tenant cannot mint a live key in the default tenant, and it
+refuses a tenant ID that is blank, holds a space, is longer than 128 characters or is
+`*`. A well-formed but mistyped tenant ID still creates a new tenant, so check it before
+you run the command. `revoke` needs `--key-id` alone, or `--owner` together with an
 explicit `--tenant`, so revoking every key of an owner cannot hit a default tenant by
-accident; both refuse with exit 2. `--secret-output -` is refused, because the secret
-goes only to a file.
+accident. Both commands refuse a missing `--tenant` with exit 2. `--secret-output -` is
+refused, because the secret goes only to a file.
 
-The operator notices of `auth keys` print on stderr only when the command succeeds, so
-a failure's stderr is the error envelope alone. The exception is the warning that the
-control database is the local SQLite default, which prints at once so a failure on the
-wrong database carries its hint.
+The operator notices of `bootstrap-admin` and `auth keys` print on stderr only when the
+command succeeds, so a failure's stderr is the error envelope alone. The exception is the
+warning that the control database is the local SQLite default, which prints at once so a
+failure on the wrong database carries its hint.
 
 Lifetime limits, the key format and how the MCP server checks keys are in
 [Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access).

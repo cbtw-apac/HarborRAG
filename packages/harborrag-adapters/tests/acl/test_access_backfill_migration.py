@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from harborrag_adapters.repositories.database.control_plane.migrations import _build_config
 from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
 from harborrag_core.security.api_keys import generate_key
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CBTW,
     PROJECT_A,
     PROJECT_B,
@@ -488,13 +488,13 @@ def test_backfill_rerun_is_noop(previous_sqlite: _Migrated) -> None:
     ]
     _seed_sources(database, CPM, TENANTB)
     _seed_documents(database, documents)
-    command.upgrade(config, "head")
+    command.upgrade(config, REVISION)
     labels_before = _labels(database)
     tenants_before = _query(database, "SELECT * FROM tenants ORDER BY tenant_id")
 
     _execute(database, "UPDATE alembic_version SET version_num = '0053'")
     with _document_updates() as rowcounts:
-        command.upgrade(config, "head")
+        command.upgrade(config, REVISION)
 
     assert _labels(database) == labels_before
     assert [label for label in labels_before.values() if label != (None, None)]
@@ -598,13 +598,13 @@ def test_interrupted_backfill_keeps_committed_batches(
     )
 
     with pytest.raises(IntegrityError, match="backfill interrupted"):
-        command.upgrade(config, "head")
+        command.upgrade(config, REVISION)
     labelled_after_failure = sorted(
         document_id for document_id, labels in _labels(database).items() if labels != (None, None)
     )
     revision_after_failure = _revision(database)
     _execute(database, "DROP TRIGGER interrupt_backfill")
-    command.upgrade(config, "head")
+    command.upgrade(config, REVISION)
 
     assert labelled_after_failure == [document.document_id for document in documents[:5]]
     assert revision_after_failure == PREVIOUS_REVISION
@@ -626,11 +626,11 @@ def test_downgrade_clears_labels_in_batches_and_keeps_tenants(
     documents = _documents_of((CPM,), per_source=12)
     _seed_sources(database, CPM)
     _seed_documents(database, documents)
-    command.upgrade(config, "head")
+    command.upgrade(config, REVISION)
     tenants_before = _query(database, "SELECT * FROM tenants")
 
     with _document_updates() as rowcounts:
-        command.downgrade(config, "-1")
+        command.downgrade(config, PREVIOUS_REVISION)
 
     assert _labels(database) == {document.document_id: (None, None) for document in documents}
     assert rowcounts == [5, 5, 2]

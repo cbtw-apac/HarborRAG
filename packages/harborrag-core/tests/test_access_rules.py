@@ -392,3 +392,12 @@ def test_narrow_unknown_and_ungranted_raise_identical_not_found(
         assert str(error) == str(first) == "not found"
         assert error.args == first.args
         assert vars(error) == vars(first)
+
+
+@pytest.mark.parametrize("action", list(Action))
+def test_action_outcome_rejects_all_tenants_target(action: Action) -> None:
+    """Kills the mutant that removes the guard: a reader action on an ALL target would be ALLOWED."""
+    grants = [make_grant(ResourceRef(TENANT, all_tenants=True), GrantRole.ADMIN)]
+
+    with pytest.raises(ValueError, match="cannot span all tenants"):
+        action_outcome(grants, action, ResourceRef(TENANT, all_tenants=True))

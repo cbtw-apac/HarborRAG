@@ -1,11 +1,11 @@
-"""Issue, list and revoke MCP reader keys.
+"""List and revoke API keys, and the helpers ``auth bootstrap-admin`` issues its key with.
 
-The secret is written once to a file the operator names, created with
-``O_EXCL`` and mode 0600, and never printed: terminal scrollback, shell
-recordings and CI logs all outlive a key's usefulness. Operator notices go through
-the CLI log, which the kernel holds until the command succeeds, so a failure's stderr
-is its error report alone; only the local SQLite warning is released at once, because
-a failure on the wrong database needs that hint.
+A key's secret is written once to a file the operator names, created with ``O_EXCL``
+and mode 0600, and never printed: terminal scrollback, shell recordings and CI logs all
+outlive a key's usefulness. Operator notices go through the CLI log, which the kernel
+holds until the command succeeds, so a failure's stderr is its error report alone; only
+the local SQLite warning is released at once, because a failure on the wrong database
+needs that hint.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import stat
 from collections.abc import Awaitable
 from datetime import timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
@@ -39,22 +39,24 @@ from harborrag_app.cli.invoke import (
     release_held_logs,
     run_standalone,
 )
-from harborrag_app.cli.project import invocation_path
 from harborrag_app.cli.typer_app import new_typer
 from harborrag_app.operations.errors import ErrorBody
 from harborrag_core.invariants import HarborInvariantError
 
+if TYPE_CHECKING:
+    from harborrag_runtime.config.settings import RuntimeSettings
+
 logger = logging.getLogger("harborrag.app.cli.auth_keys")
 
-app = new_typer(no_args_is_help=True, help="Hashed, tenant-bound MCP reader keys with a TTL.")
+app = new_typer(no_args_is_help=True, help="List and revoke hashed, tenant-bound API keys.")
 
-_DURATION_RE = re.compile(r"^(\d{1,6})([dhm])$")  # bounded: no OverflowError from timedelta
+_DURATION_RE = re.compile(r"^(\d{1,6})([dhm])$")
+"""At most six digits, so ``timedelta`` never overflows."""
 _UNITS = {"d": timedelta(days=1), "h": timedelta(hours=1), "m": timedelta(minutes=1)}
 
 
 def parse_duration(value: str) -> timedelta:
     """``90d``, ``12h`` or ``30m``; the key policy applies its own limits."""
-
     match = _DURATION_RE.fullmatch(value.strip())
     if match is None:
         raise typer.BadParameter("use a number followed by d, h or m, for example 30d or 12h")
@@ -63,7 +65,6 @@ def parse_duration(value: str) -> timedelta:
 
 def operator_identity() -> str:
     """Who ran the command, for the audit trail; access control is the DB credential."""
-
     return f"{getpass.getuser()}@{socket.gethostname()}"
 
 
@@ -72,7 +73,6 @@ DEFAULT_KEY_DIR = Path("~/.harborrag/keys")
 
 def default_secret_output(name: str) -> Path:
     """``~/.harborrag/keys/<name>.key``: private to the operator, created on demand."""
-
     return (DEFAULT_KEY_DIR / f"{name}.key").expanduser()
 
 
@@ -83,11 +83,14 @@ def check_secret_output(path: Path) -> None:
     is each missing directory above it: the common first run is a fresh operator
     machine, and the MCP server refuses to start when ``~/.harborrag``, its default
     audit directory, is open to other users. An existing directory keeps its mode.
-    One that other users can write to is still refused, and so is an existing file.
+    One that other users can write to is still refused, and so is an existing file or
+    symlink, even a dangling one.
     """
-
-    if path.exists():
-        raise typer.BadParameter(f"{path} already exists; choose a new file for the secret")
+    if os.path.lexists(path):
+        raise typer.BadParameter(
+            f"{path} already exists; remove it if a bootstrap that never completed left it, "
+            "or choose a new file with --secret-output"
+        )
     parent = path.resolve().parent
     if not parent.exists():
         try:
@@ -108,10 +111,32 @@ def _make_private_directories(directory: Path) -> None:
 
 
 def write_secret_file(path: Path, secret: str) -> None:
-    # O_EXCL: fail if the file appeared meanwhile. 0600: owner-only from the start.
+    """Write ``secret`` to a new owner-only file and sync it, failing if the file exists.
+
+    The file and then its directory are synced before this returns, so a key committed
+    afterwards never outlives its secret in a power loss. A failure after the file was
+    created, the syncs included, removes it, so a retry is not blocked. A file that already
+    existed is never touched: ``O_EXCL`` fails before anything is removed.
+    """
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="ascii") as handle:
-        handle.write(secret + "\n")
+    try:
+        with os.fdopen(descriptor, "w", encoding="ascii") as handle:
+            handle.write(secret + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        _sync_directory(path.parent)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _sync_directory(directory: Path) -> None:
+    """Sync a directory so a file just created in it survives a power loss."""
+    descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 async def _guarded[T](operation: Awaitable[T]) -> T:
@@ -157,7 +182,6 @@ def settings_overrides(root: Path | None) -> dict[str, Any]:
     does, and take ``HARBORRAG_ENV`` from ``env/.env.api`` so an issued key
     carries the environment the server runs with. An exported variable wins.
     """
-
     from harborrag_runtime.config.checkout import (
         checkout_control_db_url,
         checkout_environment_name,
@@ -177,13 +201,15 @@ def settings_overrides(root: Path | None) -> dict[str, Any]:
     return overrides
 
 
-def _settings() -> Any:
+def _settings() -> RuntimeSettings:
     """Runtime settings for the control database.
+
+    Returns:
+        Settings read from the environment and, in a checkout, its ``env`` files.
 
     Raises:
         LocalSetupError: The settings are invalid; reported as the operator's configuration error.
     """
-
     from harborrag_app.cli.project import find_legacy_checkout
     from harborrag_runtime.config.settings import RuntimeSettings
 
@@ -201,114 +227,9 @@ def _settings() -> Any:
     return settings
 
 
-@app.command("create")
-def create(  # noqa: PLR0913 - one parameter per documented option, plus the global options
-    owner: Annotated[str, typer.Option("--owner", help="user-<name>, svc-<name> or team-<name>.")],
-    name: Annotated[str, typer.Option("--name", help="Device or workload, e.g. alex-laptop.")],
-    expires_in: Annotated[
-        str, typer.Option("--expires-in", help="Lifetime such as 30d or 12h; required.")
-    ],
-    secret_output: Annotated[
-        Path | None,
-        typer.Option(
-            "--secret-output",
-            callback=invocation_path(),
-            help="New file to receive the key (mode 0600); default ~/.harborrag/keys/<name>.key.",
-        ),
-    ] = None,
-    migrate: Annotated[
-        bool,
-        typer.Option(
-            "--migrate",
-            help="Apply pending control-plane migrations if the key table is missing.",
-        ),
-    ] = False,
-    tenant: Annotated[
-        str | None,
-        typer.Option(
-            "--tenant",
-            metavar="TENANT_ID",
-            help=(
-                "Tenant that owns the key; required. Never defaults: "
-                f"{TENANT_ENV} and the profile are ignored."
-            ),
-            rich_help_panel=GLOBAL_OPTIONS_PANEL,
-        ),
-    ] = None,
-    output: OutputOption = None,
-    profile: ProfileOption = None,
-    config: ConfigOption = None,
-    yes: YesOption = False,
-) -> None:
-    """Create a reader key for an explicit tenant; the secret goes only to the output file.
-
-    Prints the key's id, tenant, owner, name, expiry and the file holding the secret.
-    """
-
-    if tenant is None:
-        raise typer.BadParameter(
-            "pass an explicit --tenant; creating never uses the default tenant "
-            "or HARBORRAG_TENANT_ID"
-        )
-    resolved = current_globals(
-        tenant=tenant, output=output, profile=profile, config=config, yes=yes
-    )
-    lifetime = parse_duration(expires_in)
-    if secret_output is None:
-        secret_output = default_secret_output(name)
-    check_secret_output(secret_output)
-    operator = operator_identity()
-
-    async def call() -> object:
-        from harborrag_runtime.security import api_key_operations  # noqa: PLC0415
-
-        settings = _settings()
-        if await _guarded(api_key_operations.ensure_key_schema(settings, migrate=migrate)):
-            logger.warning("applied the pending control-plane migrations")
-        created = await _guarded(
-            api_key_operations.create_key(
-                settings,
-                operator=operator,
-                tenant_id=resolved.tenant,
-                owner=owner,
-                name=name,
-                lifetime=lifetime,
-            )
-        )
-        try:
-            write_secret_file(secret_output, created.raw_key)
-        except OSError:
-            await _guarded(
-                api_key_operations.revoke_key(
-                    settings,
-                    operator=operator,
-                    key_id=created.key_id,
-                    reason="secret delivery failed",
-                )
-            )
-            raise ReportedError(
-                ErrorBody(
-                    500,
-                    "internal_error",
-                    "could not write the secret file; the key was revoked, "
-                    "fix the path and create a new one",
-                    {"key_id": created.key_id},
-                )
-            ) from None
-        return {
-            "key_id": created.key_id,
-            "tenant_id": created.tenant_id,
-            "owner": created.owner,
-            "name": created.name,
-            "expires_at": created.expires_at.isoformat(),
-            "secret_written_to": str(secret_output),
-        }
-
-    run_standalone(call, globals=resolved)
-
-
 @app.command("list")
 def list_keys(
+    *,
     tenant: TenantOption = None,
     output: OutputOption = None,
     profile: ProfileOption = None,
@@ -316,7 +237,6 @@ def list_keys(
     yes: YesOption = False,
 ) -> None:
     """List the tenant's keys with their state; never shows hashes or secrets."""
-
     resolved = current_globals(
         tenant=tenant, output=output, profile=profile, config=config, yes=yes
     )
@@ -326,7 +246,9 @@ def list_keys(
 
         settings = _settings()
         await _guarded(
-            api_key_operations.ensure_key_schema(settings, migrate=False, require_head=False)
+            api_key_operations.ensure_key_schema(
+                settings, migrate=False, need=api_key_operations.KeySchemaNeed.KEYS_MOVED
+            )
         )
         return {"keys": await _guarded(api_key_operations.list_keys(settings, resolved.tenant))}
 
@@ -335,13 +257,20 @@ def list_keys(
 
 @app.command("revoke")
 def revoke(  # noqa: PLR0913 - the selectors plus the global options
+    *,
     reason: Annotated[str, typer.Option("--reason", help="Recorded in the audit trail.")],
     key_id: Annotated[
         str | None, typer.Option("--key-id", help="One key; do not combine with --tenant.")
     ] = None,
     owner: Annotated[
         str | None,
-        typer.Option("--owner", help="Every active key of one owner; needs an explicit --tenant."),
+        typer.Option(
+            "--owner",
+            help=(
+                "Every active key of one owner: user:<user_id>, group:<group_id>, or a "
+                "migrated key's old owner; needs an explicit --tenant."
+            ),
+        ),
     ] = None,
     tenant: Annotated[
         str | None,
@@ -364,7 +293,6 @@ def revoke(  # noqa: PLR0913 - the selectors plus the global options
 
     Pass --key-id alone, or --owner together with an explicit --tenant.
     """
-
     by_id = key_id is not None and tenant is None and owner is None
     by_owner = key_id is None and tenant is not None and owner is not None
     if not (by_id or by_owner):
@@ -382,7 +310,9 @@ def revoke(  # noqa: PLR0913 - the selectors plus the global options
 
         settings = _settings()
         await _guarded(
-            api_key_operations.ensure_key_schema(settings, migrate=False, require_head=False)
+            api_key_operations.ensure_key_schema(
+                settings, migrate=False, need=api_key_operations.KeySchemaNeed.KEYS_MOVED
+            )
         )
         if key_id is not None:
             outcome = await _guarded(
