@@ -81,7 +81,7 @@ def _annotate_operation(operation: dict[str, Any], spec: OperationSpec) -> None:
 def _annotate(schema: dict[str, Any], app: FastAPI) -> None:
     """Annotate every classified ``/v1`` operation and keep only the shared error schemas.
 
-    An unclassified route stays bare.
+    An unclassified route stays bare; ``route_access_violations`` fails CI on it.
     """
     paths: dict[str, Any] = schema.get("paths", {})
     for route in api_routes(app.routes):
