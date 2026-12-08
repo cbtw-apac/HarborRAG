@@ -84,7 +84,7 @@ harborrag auth keys create [OPTIONS]
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--owner` | text | required | user-&lt;name&gt;, svc-&lt;name&gt; or team-&lt;name&gt;. |
+| `--owner` | text | required | user-&lt;name&gt; or svc-&lt;name&gt;. |
 | `--name` | text | required | Device or workload, e.g. alex-laptop. |
 | `--expires-in` | text | required | Lifetime such as 30d or 12h; required. |
 | `--secret-output` | path |  | New file to receive the key (mode 0600); default ~/.harborrag/keys/&lt;name&gt;.key. |
