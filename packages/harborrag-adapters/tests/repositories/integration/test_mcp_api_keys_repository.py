@@ -47,22 +47,63 @@ ENGINEERING = StorageOperationContext.for_access(
 OTHER_TENANT = StorageOperationContext.for_access(
     AccessContext(principal_id="op", tenant_id="other")  # type: ignore[arg-type]
 )
-# Server URL (any database the user may CREATE DATABASE from) for the PostgreSQL
-# runs; unset, those runs skip and only SQLite is exercised.
+# Server URL for the PostgreSQL runs; unset, those runs skip and only SQLite is
+# exercised. Point it at a disposable server, never a stack's database: its user needs
+# CREATEDB and CREATEROLE (the runs skip without them), and migration 0051 creates the
+# cluster-wide roles harborrag_mcp_read and harborrag_mcp, sets
+# default_transaction_read_only on harborrag_mcp and strips elevated attributes from
+# an existing harborrag_mcp. Dropping each scratch database leaves those roles behind.
 POSTGRES_URL_ENV = "HARBORRAG_TEST_POSTGRES_URL"
+# Serializes migrations across xdist workers. Roles belong to the cluster, so two workers
+# migrating their own scratch databases can both find a role missing and race to create
+# it. Advisory locks are per database, so the lock is held on the server URL's database,
+# which every worker shares.
+_MIGRATION_LOCK_KEY = 0x48524D43
 
 
-@asynccontextmanager
-async def _scratch_postgres_dsn() -> AsyncGenerator[str]:
-    """A freshly created database on the server named by POSTGRES_URL_ENV, dropped afterwards."""
-
+def _postgres_server_url() -> str:
     server = os.environ.get(POSTGRES_URL_ENV, "").strip()
     if not server:
         pytest.skip(f"set {POSTGRES_URL_ENV} to run against PostgreSQL")
+    return server
+
+
+@asynccontextmanager
+async def _migration_lock(server: str) -> AsyncIterator[None]:
+    """Hold the server-wide migration lock on the server URL's database."""
+
+    admin = create_async_engine(server, isolation_level="AUTOCOMMIT")
+    try:
+        async with admin.connect() as conn:
+            await conn.execute(
+                sa.text("SELECT pg_advisory_lock(:key)"), {"key": _MIGRATION_LOCK_KEY}
+            )
+            try:
+                yield
+            finally:
+                await conn.execute(
+                    sa.text("SELECT pg_advisory_unlock(:key)"), {"key": _MIGRATION_LOCK_KEY}
+                )
+    finally:
+        await admin.dispose()
+
+
+@asynccontextmanager
+async def _scratch_postgres_dsn(server: str) -> AsyncGenerator[str]:
+    """A freshly created database on ``server``, dropped afterwards."""
+
     name = f"harborrag_test_{uuid4().hex[:12]}"
     admin = create_async_engine(server, isolation_level="AUTOCOMMIT")
     try:
         async with admin.connect() as conn:
+            privileged = await conn.scalar(
+                sa.text(
+                    "SELECT rolsuper OR (rolcreatedb AND rolcreaterole) "
+                    "FROM pg_catalog.pg_roles WHERE rolname = current_user"
+                )
+            )
+            if not privileged:
+                pytest.skip(f"the {POSTGRES_URL_ENV} user needs CREATEDB and CREATEROLE")
             await conn.execute(sa.text(f'CREATE DATABASE "{name}"'))
         try:
             yield make_url(server).set(database=name).render_as_string(hide_password=False)
@@ -77,10 +118,13 @@ async def _scratch_postgres_dsn() -> AsyncGenerator[str]:
 async def sessions(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[SessionFactory]:
     async with AsyncExitStack() as stack:
         if request.param == "postgresql":
-            dsn = await stack.enter_async_context(_scratch_postgres_dsn())
+            server = _postgres_server_url()
+            dsn = await stack.enter_async_context(_scratch_postgres_dsn(server))
+            async with _migration_lock(server):
+                run_migrations(dsn)
         else:
             dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
-        run_migrations(dsn)
+            run_migrations(dsn)
         engine = create_control_plane_engine(dsn)
         stack.push_async_callback(engine.dispose)
         yield create_session_factory(engine)

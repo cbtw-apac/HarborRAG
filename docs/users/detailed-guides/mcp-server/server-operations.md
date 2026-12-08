@@ -200,7 +200,23 @@ change the server.
 
 1. Set `HARBORRAG_MCP_AUTH_MODE=api_key` in `env/.env.mcp` and restart the
    server.
-2. Inside your repository checkout, create a key. `auth keys create` requires
+2. Put the control database DSN, with the owner credentials, in a file only you
+   can read, and point `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` at it. Every
+   `auth keys` command refuses to start without it. Write the DSN with an editor
+   rather than `echo`, so the password stays out of your shell history:
+
+   ```bash
+   install -d -m 700 ~/.harborrag
+   install -m 600 /dev/null ~/.harborrag/management.dsn
+   ${EDITOR:-vi} ~/.harborrag/management.dsn
+   export HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE=~/.harborrag/management.dsn
+   ```
+
+   The file holds one line, `postgresql+asyncpg://USER:PASSWORD@localhost:5432/DATABASE`.
+   With the Compose stack, `USER`, `PASSWORD` and `DATABASE` are `POSTGRES_USER`,
+   `POSTGRES_PASSWORD` and `POSTGRES_DB` in `env/.env.database`.
+
+3. Inside your repository checkout, create a key. `auth keys create` requires
    `--tenant`, `--owner` (`user-<name>` or `svc-<name>`),
    `--name` (the device or workload) and `--expires-in`. `--tenant` names the
    tenant the key may read and never defaults, so a mistyped tenant cannot mint
@@ -214,7 +230,10 @@ change the server.
    The secret is written to `~/.harborrag/keys/alex-laptop.key`; the directory
    is created with mode `0700` when it is missing. `--secret-output` picks
    another new file, and `--migrate` applies pending control-plane migrations
-   on a stack whose API has not started yet.
+   when the database is behind this release. A key is issued only for a tenant
+   with at least one submitted ingestion, so on a fresh stack submit an
+   ingestion for the tenant first; until then `create` answers
+   `422 reference_not_found`.
 
 List a tenant's keys, revoke one key by its ID, or revoke every active key of
 one owner in a tenant:

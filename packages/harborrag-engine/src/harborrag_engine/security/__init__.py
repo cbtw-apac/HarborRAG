@@ -8,6 +8,7 @@ from .api_key_service import (
     KeyNotFound,
     TenantNotFound,
     VerifiedKey,
+    check_key_name,
 )
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "KeyNotFound",
     "TenantNotFound",
     "VerifiedKey",
+    "check_key_name",
 ]

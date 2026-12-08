@@ -10,12 +10,14 @@ import pytest
 from harborrag_core.ports.api_keys import ApiKeyRecord, AuthStoreUnavailable
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.api_keys import generate_key, hash_key
+from harborrag_core.security.context import PLATFORM_TENANT_ID
 from harborrag_engine.security import (
     ApiKeyManagementService,
     ApiKeyPolicyError,
     ApiKeyVerificationService,
     KeyNotFound,
     TenantNotFound,
+    check_key_name,
 )
 
 NOW = datetime(2026, 9, 29, 12, 0, tzinfo=UTC)
@@ -360,3 +362,64 @@ async def test_a_tenant_scoped_operation_refuses_a_blank_or_padded_tenant(
 ) -> None:
     with pytest.raises(ApiKeyPolicyError):
         await management.list_keys(operator="op", tenant_id=tenant)
+
+
+@pytest.mark.asyncio
+async def test_the_reserved_platform_tenant_is_a_policy_error_not_a_crash(
+    store, management
+) -> None:
+    operations = (
+        management.create_key(
+            operator="op",
+            tenant_id=PLATFORM_TENANT_ID,
+            owner="user-x",
+            name="k",
+            lifetime=timedelta(days=1),
+        ),
+        management.list_keys(operator="op", tenant_id=PLATFORM_TENANT_ID),
+        management.revoke_owner(
+            operator="op", tenant_id=PLATFORM_TENANT_ID, owner="user-x", reason="r"
+        ),
+    )
+
+    for operation in operations:
+        with pytest.raises(ApiKeyPolicyError, match="reserved platform scope"):
+            await operation
+    assert store.records == {}
+    assert store.contexts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", ["", "   ", "o" * 256])
+async def test_an_unusable_operator_identity_is_a_policy_error(store, management, operator) -> None:
+    _, record = _issued(store)
+    operations = (
+        management.create_key(
+            operator=operator,
+            tenant_id="engineering",
+            owner="user-x",
+            name="k",
+            lifetime=timedelta(days=1),
+        ),
+        management.list_keys(operator=operator, tenant_id="engineering"),
+        management.revoke_owner(
+            operator=operator, tenant_id="engineering", owner="user-x", reason="r"
+        ),
+        management.revoke_key(operator=operator, key_id=record.key_id, reason="r"),
+    )
+
+    for operation in operations:
+        with pytest.raises(ApiKeyPolicyError, match="operator identity"):
+            await operation
+    assert store.records[record.key_id].revoked_at is None
+
+
+@pytest.mark.parametrize("name", ["demo-laptop", "k", "a" * 128])
+def test_check_key_name_accepts_policy_names(name: str) -> None:
+    check_key_name(name)
+
+
+@pytest.mark.parametrize("name", ["", "../escape", "/srv/new/dir/k", "Bad", "a" * 129, "-x"])
+def test_check_key_name_refuses_names_that_could_leave_the_key_directory(name: str) -> None:
+    with pytest.raises(ApiKeyPolicyError, match="name must be"):
+        check_key_name(name)

@@ -16,7 +16,7 @@ from harborrag_core.ports.tenants import TenantDirectory
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.api_keys import generate_key, hash_matches, parse_key
-from harborrag_core.security.context import AccessContext
+from harborrag_core.security.context import PLATFORM_TENANT_ID, AccessContext
 
 MIN_LIFETIME = timedelta(hours=1)
 MAX_LIFETIME: dict[str, timedelta] = {
@@ -27,6 +27,7 @@ MAX_LIFETIME: dict[str, timedelta] = {
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,127}$")
 _OWNER_RE = re.compile(r"^(user|svc)-[a-z0-9][a-z0-9-]{0,120}$")
 _MAX_REASON = 256
+_MAX_OPERATOR = 255  # AccessContext.principal_id holds at most this many characters
 _VERIFIER = "harborrag-mcp-server"
 _MISS_TTL = timedelta(seconds=5)
 _MISS_CACHE_SIZE = 10_000
@@ -38,6 +39,22 @@ def _utc_now() -> datetime:
 
 class ApiKeyPolicyError(ValueError):
     """A create or revoke request that the key policy rejects."""
+
+
+def check_key_name(name: str) -> None:
+    """Refuse a key name the policy does not allow.
+
+    The CLI checks the name before it derives the default secret file from it, so a
+    name such as ``../x`` or an absolute path never creates a directory.
+
+    Args:
+        name: The key's device or workload name.
+
+    Raises:
+        ApiKeyPolicyError: ``name`` is not 1-128 lowercase letters, digits or ``-``.
+    """
+    if not _NAME_RE.fullmatch(name):
+        raise ApiKeyPolicyError("name must be 1-128 lowercase letters, digits or '-'")
 
 
 class TenantNotFound(ApiKeyPolicyError):
@@ -164,6 +181,7 @@ class ApiKeyManagementService:
     async def create_key(
         self, *, operator: str, tenant_id: str, owner: str, name: str, lifetime: timedelta
     ) -> CreatedKey:
+        self._validate_operator(operator)
         self._validate(tenant_id=tenant_id, owner=owner, name=name, lifetime=lifetime)
         discovery = StorageOperationContext.platform(operator, operation_kind="tenant.discover")
         if not await self._tenants.exists(tenant_id, context=discovery):
@@ -197,6 +215,7 @@ class ApiKeyManagementService:
         )
 
     async def revoke_key(self, *, operator: str, key_id: str, reason: str) -> bool:
+        self._validate_operator(operator)
         self._validate_reason(reason)
         # A key id names its own tenant, so revoking by id is a platform operation.
         context = StorageOperationContext.platform(operator, operation_kind="mcp_key.revoke")
@@ -212,6 +231,7 @@ class ApiKeyManagementService:
     async def revoke_owner(
         self, *, operator: str, tenant_id: str, owner: str, reason: str
     ) -> list[str]:
+        self._validate_operator(operator)
         self._validate_reason(reason)
         context = self._tenant_context(operator, tenant_id, "mcp_key.revoke_owner")
         return await self._manager.revoke_by_owner(
@@ -219,6 +239,7 @@ class ApiKeyManagementService:
         )
 
     async def list_keys(self, *, operator: str, tenant_id: str) -> list[ApiKeyRecord]:
+        self._validate_operator(operator)
         context = self._tenant_context(operator, tenant_id, "mcp_key.list")
         return await self._manager.list_for_tenant(tenant_id, context=context)
 
@@ -230,6 +251,8 @@ class ApiKeyManagementService:
             raise ApiKeyPolicyError("tenant_id must not be empty")
         if tenant_id != tenant_id.strip():
             raise ApiKeyPolicyError("tenant_id must not have surrounding whitespace")
+        if tenant_id == PLATFORM_TENANT_ID:
+            raise ApiKeyPolicyError("tenant_id must name a tenant, not the reserved platform scope")
         access = AccessContext(principal_id=operator, tenant_id=TenantId(tenant_id))
         return StorageOperationContext.for_access(access, operation_kind=operation_kind)
 
@@ -244,17 +267,23 @@ class ApiKeyManagementService:
         if tenant_id == "*":
             # The transport reads "*" as "every tenant"; a reader key names one.
             raise ApiKeyPolicyError("tenant_id must name one tenant, not the '*' wildcard")
+        if tenant_id == PLATFORM_TENANT_ID:
+            raise ApiKeyPolicyError("tenant_id must name a tenant, not the reserved platform scope")
         if not _OWNER_RE.fullmatch(owner):
             raise ApiKeyPolicyError(
                 "owner must look like user-<name>, svc-<name> (lowercase, digits, '-')"
             )
-        if not _NAME_RE.fullmatch(name):
-            raise ApiKeyPolicyError("name must be 1-128 lowercase letters, digits or '-'")
+        check_key_name(name)
         if lifetime < MIN_LIFETIME:
             raise ApiKeyPolicyError("lifetime must be at least 1 hour")
         if lifetime > self.max_lifetime:
             days = self.max_lifetime.days
             raise ApiKeyPolicyError(f"lifetime must not exceed {days} days in {self._environment}")
+
+    @staticmethod
+    def _validate_operator(operator: str) -> None:
+        if not operator.strip() or len(operator) > _MAX_OPERATOR:
+            raise ApiKeyPolicyError("the operator identity must be 1-255 characters")
 
     @staticmethod
     def _validate_reason(reason: str) -> None:

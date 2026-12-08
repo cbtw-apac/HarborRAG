@@ -657,7 +657,9 @@ uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
   tenant must already be known, which means at least one ingestion has been submitted
   for it. The secret goes only to a new file, `~/.harborrag/keys/<name>.key`
   unless `--secret-output` names another, never to the terminal. `--migrate` applies
-  pending control-database migrations when the key table is missing.
+  pending control-database migrations when the key table is missing or behind. A
+  freshly migrated database knows no tenant yet, so submit an ingestion before the
+  first `create`.
 - `list` shows a tenant's keys with their state, never hashes or secrets.
 - `revoke` revokes one key by ID, or with `--tenant` and `--owner` every active key of
   one owner in a tenant. The reason is recorded in the audit trail.
@@ -665,8 +667,9 @@ uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
 `auth keys` takes the global options and prints like the other commands. A command
 prints the object itself, such as `{"key_id": …, "secret_written_to": …}` for `create`
 and `{"keys": […]}` for `list`, in `-o table`, `json` or `yaml`. A failure is the common
-[error envelope](#read-errors-and-exit-codes) with its exit code: `1` for a missing,
-unreadable, empty or non-private management DSN file, `2` for a policy violation such as
+[error envelope](#read-errors-and-exit-codes) with its exit code: `1` for a management
+DSN file that is missing, unreadable, not a regular file, not UTF-8, empty or readable
+by other users, `2` for a policy violation such as
 a lifetime over the limit or an unknown tenant (`reference_not_found`), `3` for a key
 that does not exist, `4` when
 the database rejects the key row, and `6` when the key table is missing, behind or
@@ -684,7 +687,8 @@ history. The file must be readable only by you (mode `0600`), and its DSN wins o
 `HARBORRAG_CONTROL_DB_URL` and `env/.env.database`. Each command refuses to start
 without it, before it touches the filesystem. The operator notices of `auth keys` print
 on stderr only when the command succeeds, so a failure's stderr is the error envelope
-alone.
+alone. The exception is the warning that the DSN names a local SQLite database, which
+prints at once so a failure on the wrong database carries its hint.
 
 Lifetime limits, the key format and how the MCP server checks keys are in
 [Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access).

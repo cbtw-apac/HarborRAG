@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
@@ -14,7 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from harborrag_app.cli.commands import auth_keys
-from harborrag_app.cli.main import app
+from harborrag_app.cli.main import app, main
 from harborrag_core.security.api_keys import parse_key
 from harborrag_engine.security import CreatedKey
 from harborrag_runtime.security import api_key_operations
@@ -419,10 +420,8 @@ def test_settings_come_from_the_checkout_unless_exported(tmp_path: Path, monkeyp
     monkeypatch.delenv("HARBORRAG_CONTROL_DB_URL", raising=False)
     monkeypatch.delenv("HARBORRAG_ENV", raising=False)
 
-    assert auth_keys.settings_overrides(tmp_path) == {
-        "control_db_url": "postgresql+asyncpg://owner:hunter2@localhost:5432/harbor",
-        "env": "prod",
-    }
+    # The control database never comes from the checkout: the management DSN file supplies it.
+    assert auth_keys.settings_overrides(tmp_path) == {"env": "prod"}
     assert auth_keys.settings_overrides(None) == {}
 
     monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", "postgresql+asyncpg://x:y@db/z")
@@ -493,6 +492,141 @@ def test_an_unreadable_dsn_file_reports_only_the_error_type(tmp_path: Path, monk
     assert result.exit_code == 1
     assert _error(result)["message"].endswith("FileNotFoundError")
     assert "absent.dsn" not in result.stderr
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
+def test_a_dsn_fifo_is_refused_without_blocking(tmp_path: Path, monkeypatch):
+    fifo = tmp_path / "management.fifo"
+    os.mkfifo(fifo, 0o600)
+    monkeypatch.setenv(auth_keys.MANAGEMENT_DSN_FILE_ENV, str(fifo))
+
+    result = CliRunner().invoke(app, ["auth", "keys", "list", "--tenant", "t", "-o", "json"])
+
+    assert result.exit_code == 1
+    assert "not a regular file" in _error(result)["message"]
+
+
+def test_a_dsn_directory_is_refused(tmp_path: Path, monkeypatch):
+    directory = tmp_path / "dsn-dir"
+    directory.mkdir(mode=0o700)
+    monkeypatch.setenv(auth_keys.MANAGEMENT_DSN_FILE_ENV, str(directory))
+
+    result = CliRunner().invoke(app, ["auth", "keys", "list", "--tenant", "t", "-o", "json"])
+
+    assert result.exit_code == 1
+    message = _error(result)["message"]
+    assert "not a regular file" in message or message.endswith("Error")
+    assert "dsn-dir" not in result.stderr
+
+
+def test_a_dsn_file_that_is_not_utf8_is_a_configuration_error(_management_dsn: Path):
+    _management_dsn.write_bytes(b"postgresql://u:\xff\xfe@db/x\n")
+
+    result = CliRunner().invoke(app, ["auth", "keys", "list", "--tenant", "t", "-o", "json"])
+
+    assert result.exit_code == 1
+    error = _error(result)
+    assert error["code"] == "internal_error"
+    assert error["message"].endswith("is not UTF-8 text")
+    assert "db/x" not in result.stderr
+
+
+def test_a_sqlite_dsn_is_warned_about(monkeypatch, caplog):
+    monkeypatch.setattr(api_key_operations, "list_keys", AsyncMock(return_value=[]))
+
+    result = CliRunner().invoke(app, ["auth", "keys", "list", "--tenant", "t"])
+
+    assert result.exit_code == 0, result.stderr
+    assert "names a local SQLite database" in caplog.text
+    assert auth_keys.MANAGEMENT_DSN_FILE_ENV in caplog.text
+    assert ":memory:" not in caplog.text  # the DSN itself is never logged
+    assert json.loads(result.stdout) == {"keys": []}
+
+
+@pytest.mark.unit
+def test_the_sqlite_hint_reaches_stderr_when_the_command_fails(
+    cli_project: Path, _management_dsn: Path, monkeypatch, capsys
+):
+    monkeypatch.chdir(cli_project)
+    monkeypatch.setenv(auth_keys.MANAGEMENT_DSN_FILE_ENV, str(_management_dsn))
+    monkeypatch.setattr(logging.getLogger("harborrag"), "handlers", [])
+    monkeypatch.delenv("HARBORRAG_LOG_LEVEL", raising=False)
+    monkeypatch.setattr(
+        api_key_operations,
+        "ensure_key_schema",
+        AsyncMock(side_effect=api_key_operations.ApiKeySchemaMissing("no key table")),
+    )
+
+    code = main(["auth", "keys", "list", "--tenant", "t"])
+
+    err = capsys.readouterr().err
+    assert code == 6
+    assert "names a local SQLite database" in err
+    assert "not_ready" in err
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX user IDs")
+def test_an_operator_without_a_user_name_is_recorded_by_uid(monkeypatch):
+    def no_passwd_entry() -> str:
+        raise KeyError("getpwuid(): uid not found")
+
+    monkeypatch.setattr(auth_keys.getpass, "getuser", no_passwd_entry)
+    monkeypatch.setattr(auth_keys.socket, "gethostname", lambda: "host")
+
+    assert auth_keys.operator_identity() == f"uid-{os.getuid()}@host"
+
+
+def test_list_works_for_a_user_with_no_passwd_entry(monkeypatch):
+    def no_passwd_entry() -> str:
+        raise KeyError("getpwuid(): uid not found")
+
+    monkeypatch.setattr(auth_keys.getpass, "getuser", no_passwd_entry)
+    listing = AsyncMock(return_value=[])
+    monkeypatch.setattr(api_key_operations, "list_keys", listing)
+
+    result = CliRunner().invoke(app, ["auth", "keys", "list", "--tenant", "t", "-o", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert listing.call_args.kwargs["operator"].endswith(f"@{auth_keys.socket.gethostname()}")
+
+
+@pytest.mark.parametrize("name", ["../escape", "nested/k"])
+def test_a_path_like_name_is_refused_before_any_directory_is_made(
+    tmp_path: Path, monkeypatch, name: str
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    create = AsyncMock(return_value=_created())
+    monkeypatch.setattr(api_key_operations, "create_key", create)
+
+    result = CliRunner().invoke(
+        app,
+        ["auth", "keys", "create", "--tenant", "t", "--owner", "user-demo", "--name", name,
+         "--expires-in", "1d", "-o", "json"],
+    )  # fmt: skip
+
+    assert result.exit_code == 2
+    assert _error(result)["code"] == "validation_error"
+    create.assert_not_called()
+    assert not (home / ".harborrag").exists()
+
+
+def test_an_absolute_name_creates_nothing_outside_the_key_directory(tmp_path: Path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    outside = tmp_path / "srv" / "new"
+    monkeypatch.setattr(api_key_operations, "create_key", AsyncMock(return_value=_created()))
+
+    result = CliRunner().invoke(
+        app,
+        ["auth", "keys", "create", "--tenant", "t", "--owner", "user-demo",
+         "--name", str(outside / "k"), "--expires-in", "1d", "-o", "json"],
+    )  # fmt: skip
+
+    assert result.exit_code == 2
+    assert not outside.exists() and not (tmp_path / "srv").exists()
 
 
 def test_policy_violations_show_the_rule(tmp_path: Path, monkeypatch):
@@ -654,17 +788,29 @@ def test_revoke_by_owner_with_only_expired_keys_says_so(monkeypatch):
     assert "already_revoked" not in data
 
 
-def test_settings_validation_detail_names_the_variable(_management_dsn: Path, monkeypatch):
-    # A real validation failure: names the variable, never the value.
+def test_settings_validation_detail_names_the_dsn_file(_management_dsn: Path, monkeypatch):
+    # A rule the DSN breaks names the DSN file, never the value, and not the
+    # HARBORRAG_CONTROL_DB_URL variable the file overrides.
     monkeypatch.setenv("HARBORRAG_ENV", "staging")
     _management_dsn.write_text("sqlite+aiosqlite:///hunter2.db\n", encoding="utf-8")
 
-    result = CliRunner().invoke(app, ["auth", "keys", "list", "--tenant", "t"])
+    result = CliRunner().invoke(app, ["auth", "keys", "list", "--tenant", "t", "-o", "json"])
 
     assert result.exit_code == 1
-    error = _error(result)
-    assert "HARBORRAG_" in error["message"]
+    message = _error(result)["message"]
+    assert auth_keys.MANAGEMENT_DSN_FILE_ENV in message and "SQLite" in message
+    assert "HARBORRAG_CONTROL_DB_URL" not in message
     assert "hunter2" not in result.output
+
+
+def test_a_settings_error_the_dsn_did_not_cause_keeps_its_own_detail(monkeypatch):
+    monkeypatch.setenv("HARBORRAG_ENV", "qa")
+
+    result = CliRunner().invoke(app, ["auth", "keys", "list", "--tenant", "t", "-o", "json"])
+
+    assert result.exit_code == 1
+    message = _error(result)["message"]
+    assert "env" in message and auth_keys.MANAGEMENT_DSN_FILE_ENV not in message
 
 
 def test_list_honours_the_output_option(monkeypatch):
