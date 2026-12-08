@@ -16,7 +16,7 @@ from harborrag_core.schemas.storage import StorageOperationContext
 
 if TYPE_CHECKING:
     from harborrag_core.ports.api_keys import ApiKeyManager, ApiKeyReader
-    from harborrag_core.ports.tenants import TenantDirectory
+    from harborrag_core.ports.known_tenants import KnownTenants
 
 
 @dataclass(slots=True)
@@ -93,8 +93,8 @@ class FakeApiKeyStore:
 
 
 @dataclass(slots=True)
-class FakeTenantDirectory:
-    """``TenantDirectory`` over a fixed set of known tenant IDs."""
+class FakeKnownTenants:
+    """``KnownTenants`` over a fixed set of known tenant IDs."""
 
     known: set[str] = field(default_factory=set)
 
@@ -109,4 +109,4 @@ if TYPE_CHECKING:
     # stops matching its port.
     _reader: ApiKeyReader = FakeApiKeyStore()
     _manager: ApiKeyManager = FakeApiKeyStore()
-    _directory: TenantDirectory = FakeTenantDirectory()
+    _known: KnownTenants = FakeKnownTenants()

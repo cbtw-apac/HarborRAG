@@ -24,7 +24,7 @@ NOW = datetime(2026, 9, 29, 12, 0, tzinfo=UTC)
 
 
 class FakeTenants:
-    """TenantDirectory over a fixed set of tenant ids."""
+    """KnownTenants over a fixed set of tenant ids."""
 
     def __init__(self, *known: str) -> None:
         self.known = set(known)

@@ -13,11 +13,11 @@ import pytest
 
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.ports.api_keys import ApiKeyManager, ApiKeyReader, ApiKeyRecord
-from harborrag_core.ports.tenants import TenantDirectory
+from harborrag_core.ports.known_tenants import KnownTenants
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.context import AccessContext
-from harborrag_core.testing.api_key_fakes import FakeApiKeyStore, FakeTenantDirectory
+from harborrag_core.testing.api_key_fakes import FakeApiKeyStore, FakeKnownTenants
 
 pytestmark = pytest.mark.contract
 
@@ -52,24 +52,22 @@ def store() -> FakeApiKeyStore:
 
 
 @pytest.fixture
-def tenants() -> FakeTenantDirectory:
-    return FakeTenantDirectory(known={"engineering"})
+def tenants() -> FakeKnownTenants:
+    return FakeKnownTenants(known={"engineering"})
 
 
-def test_the_fakes_implement_their_ports(
-    store: FakeApiKeyStore, tenants: FakeTenantDirectory
-) -> None:
+def test_the_fakes_implement_their_ports(store: FakeApiKeyStore, tenants: FakeKnownTenants) -> None:
     reader: ApiKeyReader = store
     manager: ApiKeyManager = store
-    directory: TenantDirectory = tenants
+    known: KnownTenants = tenants
 
     assert reader is manager is store
-    assert directory is tenants
+    assert known is tenants
 
 
 @pytest.mark.asyncio
 async def test_scoped_operations_accept_the_scope_their_contract_names(
-    store: FakeApiKeyStore, tenants: FakeTenantDirectory
+    store: FakeApiKeyStore, tenants: FakeKnownTenants
 ) -> None:
     await store.create(_record("a" * 24), context=ENGINEERING)
 
@@ -82,7 +80,7 @@ async def test_scoped_operations_accept_the_scope_their_contract_names(
     assert not await tenants.exists("never-ingested", context=PLATFORM)
 
 
-Operation = Callable[[FakeApiKeyStore, FakeTenantDirectory], Awaitable[object]]
+Operation = Callable[[FakeApiKeyStore, FakeKnownTenants], Awaitable[object]]
 
 REJECTED: list[tuple[str, Operation]] = [
     ("get_by_key_id under a tenant", lambda s, t: s.get_by_key_id("a" * 24, context=ENGINEERING)),
@@ -113,7 +111,7 @@ REJECTED: list[tuple[str, Operation]] = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("case", "operation"), REJECTED, ids=[case for case, _ in REJECTED])
 async def test_scoped_operations_refuse_any_other_scope_and_change_nothing(
-    store: FakeApiKeyStore, tenants: FakeTenantDirectory, case: str, operation: Operation
+    store: FakeApiKeyStore, tenants: FakeKnownTenants, case: str, operation: Operation
 ) -> None:
     await store.create(_record("a" * 24), context=ENGINEERING)
     before = dict(store.records)

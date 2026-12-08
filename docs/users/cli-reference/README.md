@@ -654,12 +654,12 @@ uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
 
 - `create` makes a hashed, tenant-bound reader key for an explicit `--tenant`, with a
   lifetime such as `7d` or `12h`. The owner is `user-<name>` or `svc-<name>`. The
-  tenant must already be known, which means at least one ingestion has been submitted
-  for it. The secret goes only to a new file, `~/.harborrag/keys/<name>.key`
-  unless `--secret-output` names another, never to the terminal. `--migrate` applies
-  pending control-database migrations when the key table is missing or behind. A
-  freshly migrated database knows no tenant yet, so submit an ingestion before the
-  first `create`.
+  tenant must already be known: it holds a project, a connection or saved settings,
+  or has had an ingestion submitted. The secret goes only to a new file,
+  `~/.harborrag/keys/<name>.key` unless `--secret-output` names another, never to the
+  terminal. `--migrate` applies pending control-database migrations when the key table
+  is missing or behind. A freshly migrated database knows no tenant yet, so create a
+  project in the tenant before the first `create`.
 - `list` shows a tenant's keys with their state, never hashes or secrets.
 - `revoke` revokes one key by ID, or with `--tenant` and `--owner` every active key of
   one owner in a tenant. The reason is recorded in the audit trail.

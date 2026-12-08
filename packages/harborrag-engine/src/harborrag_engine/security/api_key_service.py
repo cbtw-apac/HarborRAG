@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from harborrag_core.ports.api_keys import ApiKeyManager, ApiKeyReader, ApiKeyRecord
-from harborrag_core.ports.tenants import TenantDirectory
+from harborrag_core.ports.known_tenants import KnownTenants
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.api_keys import generate_key, hash_matches, parse_key
@@ -58,7 +58,7 @@ def check_key_name(name: str) -> None:
 
 
 class TenantNotFound(ApiKeyPolicyError):
-    """A key was requested for a tenant that no ingestion has been submitted for."""
+    """A key was requested for a tenant that holds nothing yet, which is most likely a typo."""
 
 
 class KeyNotFound(ApiKeyPolicyError):
@@ -162,7 +162,7 @@ class ApiKeyManagementService:
     def __init__(
         self,
         manager: ApiKeyManager,
-        tenants: TenantDirectory,
+        tenants: KnownTenants,
         *,
         environment: str,
         clock: Callable[[], datetime] = _utc_now,
@@ -187,7 +187,8 @@ class ApiKeyManagementService:
         if not await self._tenants.exists(tenant_id, context=discovery):
             # Names no value: the CLI echoes this message to the operator.
             raise TenantNotFound(
-                "tenant_id names no known tenant; submit an ingestion for it first"
+                "tenant_id names no known tenant: it has no project, connection, settings "
+                "or ingestion yet"
             )
         now = self._clock()
         new = generate_key(self._environment)

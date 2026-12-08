@@ -230,10 +230,10 @@ change the server.
    The secret is written to `~/.harborrag/keys/alex-laptop.key`; the directory
    is created with mode `0700` when it is missing. `--secret-output` picks
    another new file, and `--migrate` applies pending control-plane migrations
-   when the database is behind this release. A key is issued only for a tenant
-   with at least one submitted ingestion, so on a fresh stack submit an
-   ingestion for the tenant first; until then `create` answers
-   `422 reference_not_found`.
+   when the database is behind this release. A key is issued only for a known
+   tenant, one that holds a project, a connection or saved settings, or has had
+   an ingestion submitted. On a fresh stack, create a project in the tenant
+   first; until then `create` answers `422 reference_not_found`.
 
 List a tenant's keys, revoke one key by its ID, or revoke every active key of
 one owner in a tenant:
@@ -287,8 +287,9 @@ you (mode `0600`), so the DSN never appears in argv or shell history. That DSN
 wins over `HARBORRAG_CONTROL_DB_URL` and `env/.env.database`, and the command
 refuses to start without it. Like every HarborRAG command, it runs inside a
 repository checkout and takes `HARBORRAG_ENV` from `env/.env.api` unless
-`HARBORRAG_ENV` is exported. A key is issued only for a tenant that already has
-a submitted ingestion.
+`HARBORRAG_ENV` is exported. A key is issued only for a tenant that already
+holds a project, a connection or saved settings, or has had an ingestion
+submitted.
 
 The older file-backed key list, `config/mcp/keys.yaml` with hashes in
 environment variables, still works with `HARBORRAG_MCP_KEY_STORE=file`, but new

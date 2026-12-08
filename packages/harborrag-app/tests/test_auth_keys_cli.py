@@ -654,7 +654,9 @@ def test_policy_violations_show_the_rule(tmp_path: Path, monkeypatch):
 def test_an_unknown_tenant_is_reported_by_its_own_code(tmp_path: Path, monkeypatch):
     from harborrag_engine.security import TenantNotFound
 
-    message = "tenant_id names no known tenant; submit an ingestion for it first"
+    message = (
+        "tenant_id names no known tenant: it has no project, connection, settings or ingestion yet"
+    )
     monkeypatch.setattr(
         api_key_operations, "create_key", AsyncMock(side_effect=TenantNotFound(message))
     )

@@ -111,17 +111,17 @@ async def _service(settings: RuntimeSettings) -> tuple[ApiKeyManagementService, 
         create_control_plane_engine,
         create_session_factory,
     )
+    from harborrag_adapters.repositories.database.control_plane.known_tenants import (
+        SqlKnownTenants,
+    )
     from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
         SqlApiKeyManager,
-    )
-    from harborrag_adapters.repositories.database.control_plane.tenants import (
-        SqlTenantDirectory,
     )
 
     engine = create_control_plane_engine(settings.control_db_url.get_secret_value())
     sessions = create_session_factory(engine)
     service = ApiKeyManagementService(
-        SqlApiKeyManager(sessions), SqlTenantDirectory(sessions), environment=settings.env
+        SqlApiKeyManager(sessions), SqlKnownTenants(sessions), environment=settings.env
     )
     return service, engine
 
