@@ -1,19 +1,31 @@
 """Every route is classified once, with the action it needs, in the shared route registry.
 
-The registry half checks the table itself. The app half checks the access the OpenAPI
-document publishes.
+The registry half checks the table itself. The app half checks the built app against it: the
+gate that CI runs, and the access the OpenAPI document publishes. Each gate test names the
+mutant it kills.
 """
 
 import pytest
-from fastapi import FastAPI
+from app_test_fixtures import MockAppService
+from fastapi import APIRouter, Depends, FastAPI
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
+from starlette.types import Receive, Scope, Send
 
+from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
+from harborrag_app.api.auth.access import authorize_request, route_access_violations
 from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.contract import (
     LEGACY_ROLE,
     OPERATIONS,
+    PUBLIC_ROUTE_PATHS,
+    PUBLIC_ROUTES,
+    OperationSpec,
     RouteAccess,
     RouteClass,
+    protected,
     route_access,
 )
 from harborrag_core.security.access_rules import Action
@@ -135,6 +147,33 @@ def test_chat_completions_charge_the_chat_bucket() -> None:
     assert others == {"create_chat_completion"}
 
 
+def test_public_routes_are_probes_and_api_docs() -> None:
+    """Mutant killed: a route that needs no key slipping into or out of the public set."""
+    assert set(PUBLIC_ROUTES) == {
+        "healthz",
+        "readyz",
+        "_redirect_root",
+        "openapi",
+        "swagger_ui_html",
+        "swagger_ui_redirect",
+    }
+    assert not set(PUBLIC_ROUTES) & set(OPERATIONS)
+    assert all(PUBLIC_ROUTES.values())
+
+
+def test_public_routes_are_pinned_to_their_paths() -> None:
+    """Mutant killed: a public route without a pinned path, or a pin moved to another path."""
+    assert dict(PUBLIC_ROUTE_PATHS) == {
+        "healthz": "/healthz",
+        "readyz": "/readyz",
+        "_redirect_root": "/",
+        "openapi": "/openapi.json",
+        "swagger_ui_html": "/docs",
+        "swagger_ui_redirect": "/docs/oauth2-redirect",
+    }
+    assert set(PUBLIC_ROUTE_PATHS) == set(PUBLIC_ROUTES)
+
+
 def test_route_access_of_an_unknown_name_is_none() -> None:
     """Mutant killed: an unknown route name resolving to a default class."""
     assert route_access("no_such_route") is None
@@ -146,6 +185,168 @@ def test_route_access_of_an_unknown_name_is_none() -> None:
 def app() -> FastAPI:
     """The API with its docs routes, built without running its lifespan."""
     return create_fastapi_app(ApiSettings(docs_enabled=True))
+
+
+@pytest.fixture
+def docs_less_app() -> FastAPI:
+    """The API without its docs routes, so the docs route names are free."""
+    return create_fastapi_app(ApiSettings(docs_enabled=False))
+
+
+async def _handler() -> dict[str, bool]:
+    """Answer with a constant body."""
+    return {"ok": True}
+
+
+async def _raw(request: Request) -> PlainTextResponse:
+    """Answer as a plain starlette endpoint."""
+    del request
+    return PlainTextResponse("raw")
+
+
+async def _opaque_app(scope: Scope, receive: Receive, send: Send) -> None:
+    """Stand for a mounted ASGI app that lists no routes."""
+    del scope, receive, send
+
+
+def test_every_route_is_classified_and_guarded(app: FastAPI) -> None:
+    """Every served route is classified, and every non-public one runs the key check.
+
+    The failure message lists each offending route, so CI names it.
+    """
+    violations = route_access_violations(app)
+
+    assert violations == (), "\n".join(violations)
+
+
+def test_gate_names_an_unclassified_route(app: FastAPI) -> None:
+    """Mutant killed: a gate that passes a route missing from both tables."""
+    app.add_api_route("/v1/unlisted", _handler, name="unlisted")
+
+    assert route_access_violations(app) == (
+        "GET /v1/unlisted (unlisted): no access classification",
+    )
+
+
+def test_gate_names_a_classified_route_without_the_key_check(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant killed: a gate that checks only names, not that the route runs the key check."""
+    monkeypatch.setitem(
+        OPERATIONS,  # type: ignore[arg-type]  # the registry is a dict behind a Mapping type
+        "sneaky",
+        OperationSpec(protected(Action.SEARCH)),
+    )
+    app.add_api_route("/v1/sneaky", _handler, name="sneaky")
+
+    assert route_access_violations(app) == ("GET /v1/sneaky (sneaky): no key check",)
+
+
+def test_gate_names_a_plain_starlette_route(app: FastAPI) -> None:
+    """Mutant killed: a gate that walks only ``APIRoute``, so a starlette route goes unseen."""
+    app.add_route("/raw", _raw)
+
+    assert route_access_violations(app) == ("GET,HEAD /raw (_raw): no access classification",)
+
+
+def test_gate_names_a_classified_starlette_route_without_the_key_check(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant killed: ``return True`` for a classified route FastAPI built no dependant for."""
+    monkeypatch.setitem(
+        OPERATIONS,  # type: ignore[arg-type]  # the registry is a dict behind a Mapping type
+        "raw_op",
+        OperationSpec(protected(Action.SEARCH)),
+    )
+    app.add_route("/v1/raw", _raw, name="raw_op")
+
+    assert route_access_violations(app) == ("GET,HEAD /v1/raw (raw_op): no key check",)
+
+
+def test_gate_names_a_public_route_under_v1(docs_less_app: FastAPI) -> None:
+    """Mutant killed: a public name accepted at any path, which serves ``/v1`` without a key."""
+    docs_less_app.add_api_route("/v1/openapi.json", _handler, name="openapi")
+
+    assert route_access_violations(docs_less_app) == (
+        "GET /v1/openapi.json (openapi): public route under /v1",
+    )
+
+
+def test_gate_names_a_public_name_on_another_path(app: FastAPI, docs_less_app: FastAPI) -> None:
+    """Mutant killed: a public route matched by name only, which serves any path without a key.
+
+    The docs-less app has no route of that name already, so only the pinned path catches it.
+    """
+    app.add_route("/data", _raw, name="healthz")
+    docs_less_app.add_route("/data", _raw, name="swagger_ui_html")
+
+    assert "GET,HEAD /data (healthz): public route away from its pinned path /healthz" in (
+        route_access_violations(app)
+    )
+    assert route_access_violations(docs_less_app) == (
+        "GET,HEAD /data (swagger_ui_html): public route away from its pinned path /docs",
+    )
+
+
+def test_gate_names_a_host_route(app: FastAPI) -> None:
+    """Mutant killed: a gate that crashes on a route with no path instead of naming it."""
+    app.host("api.example.com", _opaque_app, name="api_host")
+
+    assert route_access_violations(app) == ("ANY <no path> (api_host): no path to check",)
+
+
+def test_gate_names_routes_that_share_a_name(app: FastAPI) -> None:
+    """Mutant killed: names compared as a set, so a second ``me`` route hides behind the first."""
+    router = APIRouter(prefix="/v1", dependencies=[Depends(authorize_request)])
+    router.add_api_route("/me-copy", _handler, name="me")
+    app.include_router(router)
+
+    assert route_access_violations(app) == (
+        "GET /v1/me (me): route name shared with another route",
+        "GET /v1/me-copy (me): route name shared with another route",
+    )
+
+
+def test_started_app_overrides_nothing_and_adds_no_route(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate reads routes as built, so start-up must not override a dependency or add a route.
+
+    Mutant killed: an override of ``authorize_request`` or of its own dependencies, or a
+    route the lifespan registers, neither of which the build-time gate can see.
+    """
+    monkeypatch.setattr(api_app, "select_app_service", lambda: (MockAppService(), "test"))
+
+    assert app.dependency_overrides == {}
+    with TestClient(app):
+        assert app.dependency_overrides == {}
+        assert route_access_violations(app) == ()
+
+
+def test_gate_names_a_stale_registry_entry(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant killed: a gate that only walks routes, so a renamed route leaves a dead entry."""
+    monkeypatch.setitem(
+        OPERATIONS,  # type: ignore[arg-type]  # the registry is a dict behind a Mapping type
+        "ghost",
+        OperationSpec(protected(Action.SEARCH)),
+    )
+
+    assert route_access_violations(app) == ("OPERATIONS (ghost): no route serves this entry",)
+
+
+def test_gate_opens_mounted_apps(app: FastAPI) -> None:
+    """Mutant killed: a gate that stops at a mount, so a mounted app's routes skip the checks."""
+    router = APIRouter()
+    router.add_api_route("/inner", _handler, name="inner")
+    inner = FastAPI(openapi_url=None)
+    inner.include_router(router)
+    app.mount("/v1/sub", inner)
+    app.mount("/files", _opaque_app, name="files")
+
+    assert route_access_violations(app) == (
+        "GET /v1/sub/inner (inner): no access classification",
+        "ANY /files (files): no access classification",
+    )
 
 
 def test_openapi_marks_every_operation_with_its_access(app: FastAPI) -> None:

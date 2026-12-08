@@ -2,10 +2,11 @@
 
 The HTTP routes read their decorator arguments and access class from ``OPERATIONS``; the CLI
 reads the same entries to enforce the role and to print the body the route would return.
+Routes outside it are in ``PUBLIC_ROUTES``, each pinned to its path in ``PUBLIC_ROUTE_PATHS``.
 Nothing here imports a web framework; the response models live in schema modules that do not
 either.
 
-Start from: OPERATIONS, route_access, route_kwargs, dump_body.
+Start from: OPERATIONS, PUBLIC_ROUTES, PUBLIC_ROUTE_PATHS, route_access, route_kwargs, dump_body.
 """
 
 from __future__ import annotations
@@ -200,6 +201,30 @@ OPERATIONS: Mapping[str, OperationSpec] = {
     "list_chat_sessions": _spec(closed(Action.SEARCH), SessionList),
     "list_conversation_messages": _spec(closed(Action.SEARCH), MessageList),
 }
+
+
+PUBLIC_ROUTES: Mapping[str, str] = MappingProxyType(
+    {
+        "healthz": "liveness probe, no data",
+        "readyz": "readiness probe, no data",
+        "_redirect_root": "redirects to the API docs",
+        "openapi": "API schema, no data",
+        "swagger_ui_html": "API docs page, no data",
+        "swagger_ui_redirect": "API docs sign-in redirect, no data",
+    }
+)
+
+PUBLIC_ROUTE_PATHS: Mapping[str, str] = MappingProxyType(
+    {
+        "healthz": "/healthz",
+        "readyz": "/readyz",
+        "_redirect_root": "/",
+        "openapi": "/openapi.json",
+        "swagger_ui_html": "/docs",
+        "swagger_ui_redirect": "/docs/oauth2-redirect",
+    }
+)
+"""The one path each ``PUBLIC_ROUTES`` name may serve, so its name alone never opens a path."""
 
 
 def route_access(name: str) -> RouteAccess | None:
