@@ -79,6 +79,8 @@ jobs:
             --connect-timeout 15 \
             --max-time 60 \
             https://api.github.com/repositories/1361045329/dispatches -d @payload.json)
+          # Saved for the Teams card: a 4xx means GitHub rejected the request and no sync started.
+          echo "http_status=$STATUS" >> "$GITHUB_OUTPUT"
           if [ "$STATUS" != "204" ]; then
             echo "::error::Docs dispatch failed: expected HTTP 204, got $STATUS"
             cat response.json >&2 || true
@@ -96,6 +98,7 @@ jobs:
           REASON: ${{ steps.meta.outputs.reason }}
           TOKEN_OUTCOME: ${{ steps.app-token.outcome }}
           DISPATCH_OUTCOME: ${{ steps.dispatch.outcome }}
+          HTTP_STATUS: ${{ steps.dispatch.outputs.http_status }}
         run: |
           set -euo pipefail
           if [ -z "${WEBHOOK:-}" ]; then
@@ -109,8 +112,11 @@ jobs:
             push)            TRIGGER="Documentation updates" ;;
             *)                   TRIGGER="$GITHUB_EVENT_NAME" ;;
           esac
-          if [ "$DISPATCH_OUTCOME" = "failure" ]; then
-            STAGE="Dispatch request"
+          if [ "$DISPATCH_OUTCOME" = "failure" ] && [[ "${HTTP_STATUS:-}" =~ ^4[0-9][0-9]$ ]]; then
+            STAGE="Dispatch request (HTTP $HTTP_STATUS)"
+            DETAIL="GitHub rejected the docs dispatch to harborrag-doc-website with HTTP $HTTP_STATUS, so no docs sync started. Check the docs-dispatch App installation and permissions (Contents: write on harborrag-doc-website) and the error in the run logs, then re-run."
+          elif [ "$DISPATCH_OUTCOME" = "failure" ]; then
+            STAGE="Dispatch request${HTTP_STATUS:+ (HTTP $HTTP_STATUS)}"
             DETAIL="the docs dispatch to harborrag-doc-website did not complete successfully, and the workflow could not confirm that GitHub accepted it. A docs sync may or may not have started. Please check the run logs and the destination repo's Actions before retrying."
           elif [ "$TOKEN_OUTCOME" = "failure" ]; then
             STAGE="App token"
