@@ -1,7 +1,8 @@
 """Reader-only service composition and ownership.
 
 Everything built here only reads. Over Postgres the application refuses to start
-when the MCP login can read a table outside the MCP allow-list.
+when the MCP login can read a table outside the MCP allow-list, write to any table, or
+create objects.
 """
 
 from __future__ import annotations
@@ -72,13 +73,15 @@ class ReaderApplication:
         """Start the settings provider, check the login's grants, then connect retrieval.
 
         Over Postgres, a connection as the MCP login that can read a table outside
-        the MCP allow-list stops the start before any retrieval backend connects.
+        the MCP allow-list, write to any table, or create objects, stops the start
+        before any retrieval backend connects.
 
         Raises:
             HarborUnavailableError: The settings store is unreachable, or the
                 login's grants cannot be read.
             HarborConfigurationError: The MCP login can read a table outside its
-                allow-list; the message names the tables.
+                allow-list, write to a table or create objects; the message names
+                the tables, the database and the schemas.
         """
         if self.config_provider is not None:
             await self.config_provider.start()
@@ -122,22 +125,24 @@ class ReaderApplication:
 
 
 async def _require_reader_grants(engine: AsyncEngine) -> None:
-    """Refuse to serve while the MCP login can read a table outside its allow-list.
+    """Refuse to serve while the MCP login can read off its allow-list, write or create.
 
-    The fix comes before the table names, because a start-up report may cut a long
-    list short.
+    The fix comes before the names, because a start-up report may cut a long list
+    short. An entry can come from a role membership or an ownership as well as from a
+    grant to the login itself, so the message names all three.
     """
     from harborrag_adapters.repositories.database.control_plane.reader_grants import (
         MCP_READER_LOGIN,
         tables_beyond_reader_grants,
     )
 
-    tables = await tables_beyond_reader_grants(engine)
-    if tables:
+    reached = await tables_beyond_reader_grants(engine)
+    if reached:
         raise HarborConfigurationError(
-            f"Postgres login {MCP_READER_LOGIN} can read {len(tables)} tables outside the MCP "
-            "allow-list; apply the control-plane migrations, which set its grants, or revoke "
-            f"its SELECT on: {', '.join(tables)}"
+            f"Postgres login {MCP_READER_LOGIN} reaches {len(reached)} tables, databases or "
+            "schemas beyond its read-only MCP allow-list; apply the control-plane "
+            "migrations, which set its grants, or remove the grant, membership or ownership "
+            f"behind each of: {', '.join(reached)}"
         )
 
 

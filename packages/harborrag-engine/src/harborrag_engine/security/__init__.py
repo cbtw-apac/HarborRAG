@@ -1,8 +1,15 @@
-"""Access control use cases: API keys, access contexts and the final check.
+"""Access control use cases: API keys, access contexts, the final check and access admin.
 
 Depends on core only; never imports adapters or vendor SDKs.
 """
 
+from .access_admin_service import (
+    DEFAULT_ADMIN_GROUP,
+    AccessAdminOptions,
+    AccessAdminService,
+    BootstrapRequest,
+    BootstrapResult,
+)
 from .access_service import (
     AccessRequest,
     AccessService,
@@ -11,16 +18,22 @@ from .access_service import (
     FinalCheck,
 )
 from .api_key_service import (
+    KEY_NAME_RE,
     MAX_LIFETIME,
     MIN_LIFETIME,
     ApiKeyManagementService,
     ApiKeyPolicyError,
     ApiKeyVerificationService,
-    CreatedKey,
     VerifiedKey,
 )
 
 __all__ = [
+    "DEFAULT_ADMIN_GROUP",
+    "KEY_NAME_RE",
+    "AccessAdminOptions",
+    "AccessAdminService",
+    "BootstrapRequest",
+    "BootstrapResult",
     "AccessRequest",
     "AccessService",
     "AccessServiceOptions",
@@ -29,7 +42,6 @@ __all__ = [
     "ApiKeyManagementService",
     "ApiKeyPolicyError",
     "ApiKeyVerificationService",
-    "CreatedKey",
     "DropReason",
     "FinalCheck",
     "VerifiedKey",

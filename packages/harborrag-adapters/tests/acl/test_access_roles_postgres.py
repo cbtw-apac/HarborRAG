@@ -36,8 +36,8 @@ from harborrag_adapters.repositories.database.control_plane.reader_grants import
     MCP_READER_LOGIN,
 )
 from harborrag_core.schemas.ids import new_grant_id, new_group_id, new_user_id
+from harborrag_core.security.canary_corpus import CBTW
 from harborrag_core.security.grants import GrantRole
-from harborrag_core.testing.acl_canary import CBTW
 
 pytestmark = [
     pytest.mark.integration,
@@ -71,6 +71,17 @@ _ACL_GRANTS_SCHEMA = """
     FROM pg_catalog.pg_class AS c
     JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
     WHERE c.oid = 'acl_grants'::regclass
+"""
+_AUDIT_ID_SEQUENCE = "acl_audit_log_audit_id_seq"
+_SEQUENCE_UPDATE = (
+    f"SELECT has_sequence_privilege(CAST(:role AS name), '{_AUDIT_ID_SEQUENCE}', 'UPDATE')"
+)
+_ACCESS_DEFAULT_PRIVILEGES = f"""
+    SELECT count(DISTINCT acl.oid)
+    FROM pg_catalog.pg_default_acl AS acl
+    CROSS JOIN LATERAL aclexplode(acl.defaclacl) AS item
+    JOIN pg_catalog.pg_roles AS grantee ON grantee.oid = item.grantee
+    WHERE grantee.rolname IN ('{ACCESS_SEARCH_LOGIN}', '{ACCESS_READER_ROLE}')
 """
 
 
@@ -518,3 +529,61 @@ async def test_downgrade_revokes_the_reader_grants(
 
     assert readable_after_downgrade == {}
     assert set(readable_after_upgrade) == ACL_READER_TABLES
+
+
+async def _owner_scalar(owner_url: sa.URL, statement: str, **values: object) -> object:
+    """Return the one value ``statement`` selects, read by the owner."""
+    async with _engine(owner_url) as engine, engine.connect() as connection:
+        return await connection.scalar(sa.text(statement), values)
+
+
+@pytest.mark.parametrize("grantee", [ACCESS_SEARCH_LOGIN, ACCESS_READER_ROLE])
+async def test_0055_revokes_sequence_privileges_from_the_access_roles(
+    grantee: str, acl_postgres_url: sa.URL, search_login_url: sa.URL
+) -> None:
+    """An audit-ID sequence UPDATE granted before 0055 is gone after it.
+
+    The write check refuses the login before 0055 and passes it after. Kills the mutant
+    that drops the sequence revoke.
+    """
+    config = _build_config(acl_postgres_url.render_as_string(hide_password=False))
+    await asyncio.to_thread(command.downgrade, config, "0054")
+    await _owner_execute(
+        acl_postgres_url, f"GRANT UPDATE ON SEQUENCE {_AUDIT_ID_SEQUENCE} TO {grantee}"
+    )
+    async with _engine(search_login_url) as search:
+        writable_before = await acl_tables_writable(search)
+
+    await asyncio.to_thread(command.upgrade, config, "head")
+
+    async with _engine(search_login_url) as search:
+        writable_after = await acl_tables_writable(search)
+    can_update = await _owner_scalar(acl_postgres_url, _SEQUENCE_UPDATE, role=grantee)
+    assert writable_before == ("acl_audit_log",)
+    assert writable_after == ()
+    assert can_update is False
+
+
+async def test_0055_removes_default_privileges_that_give_the_access_roles_sequences_or_tables(
+    acl_postgres_url: sa.URL,
+) -> None:
+    """Default privileges that would give either access role a later sequence or table go.
+
+    Kills the mutants: only table default privileges removed, as 0053 did, and only
+    sequence default privileges removed.
+    """
+    config = _build_config(acl_postgres_url.render_as_string(hide_password=False))
+    await asyncio.to_thread(command.downgrade, config, "0054")
+    for statement in (
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
+        f"GRANT USAGE, UPDATE ON SEQUENCES TO {ACCESS_SEARCH_LOGIN}",
+        f"ALTER DEFAULT PRIVILEGES GRANT SELECT ON SEQUENCES TO {ACCESS_READER_ROLE}",
+        f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT INSERT ON TABLES TO {ACCESS_READER_ROLE}",
+    ):
+        await _owner_execute(acl_postgres_url, statement)
+    before = await _owner_scalar(acl_postgres_url, _ACCESS_DEFAULT_PRIVILEGES)
+
+    await asyncio.to_thread(command.upgrade, config, "head")
+
+    assert before == 3
+    assert await _owner_scalar(acl_postgres_url, _ACCESS_DEFAULT_PRIVILEGES) == 0

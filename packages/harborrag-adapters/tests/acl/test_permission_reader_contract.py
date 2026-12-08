@@ -12,8 +12,7 @@ from harborrag_core.ports.access import LoadedKey, PermissionReader
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GroupId, ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import DenyReason, Narrowing, read_decision
 from harborrag_core.security.api_keys import hash_matches
-from harborrag_core.security.grants import Caller, CallerKind, GrantRole, ResourceRef, covers
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
     CANARY_ISSUED_AT,
@@ -28,6 +27,7 @@ from harborrag_core.testing.acl_canary import (
     canary_source_id,
     canary_version_id,
 )
+from harborrag_core.security.grants import Caller, CallerKind, GrantRole, ResourceRef, covers
 
 from .conftest import PermissionWorld
 
@@ -314,6 +314,36 @@ async def test_locate_reports_whether_the_request_tenant_exists(
     located = await permission_world.reader.locate(TenantId(tenant), Narrowing())
 
     assert located.tenant_exists is exists
+
+
+async def test_locate_finds_a_tenant_that_has_only_its_tenants_row(
+    permission_world: PermissionWorld,
+) -> None:
+    """A bootstrap leaves a new tenant with a ``tenants`` row and groups, but no project.
+
+    Kills the mutant that drops the ``tenants`` half of the ``tenant_exists`` OR.
+    """
+    tenant = TenantId("CANARY-ROW-ONLY")
+    assert not (await permission_world.reader.locate(tenant, Narrowing())).tenant_exists
+
+    await permission_world.add_tenant_row(tenant)
+
+    assert (await permission_world.reader.locate(tenant, Narrowing())).tenant_exists
+
+
+async def test_locate_finds_a_tenant_that_has_only_a_project(
+    permission_world: PermissionWorld,
+) -> None:
+    """A tenant whose projects predate the ``tenants`` table has no row of its own.
+
+    Kills the mutant that drops the ``projects`` half of the ``tenant_exists`` OR.
+    """
+    tenant = TenantId("CANARY-PROJECT-ONLY")
+    assert not (await permission_world.reader.locate(tenant, Narrowing())).tenant_exists
+
+    await permission_world.add_project(tenant, ProjectId("canary-project-only"))
+
+    assert (await permission_world.reader.locate(tenant, Narrowing())).tenant_exists
 
 
 async def test_document_facts_gives_active_version_and_skips_unknown(

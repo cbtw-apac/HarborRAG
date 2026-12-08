@@ -1,20 +1,20 @@
-"""In-memory PermissionReader built from the canary corpus.
+"""In-memory PermissionReader and AccessAdminStore built from the canary corpus.
 
 The store is the engine's only test double for permission data. Results are immutable
-values, so tests change state only through the public controls.
+values, so tests change state only through the public controls and ``apply``. It follows
+the semantics the SQL store must have: ``apply`` checks everything before it writes, so a
+refused change leaves the data and the audit list untouched.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Self
 
 from harborrag_core.base import utc_now
-from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ports.access import LoadedKey, PermissionReader
 from harborrag_core.schemas.ids import (
@@ -30,10 +30,10 @@ from harborrag_core.schemas.ids import (
     new_group_id,
     new_user_id,
 )
+from harborrag_core.security.access_admin import GroupRecord, UserRecord
 from harborrag_core.security.access_rules import DocumentFacts, LocatedResources, Narrowing
 from harborrag_core.security.api_keys import generate_key
-from harborrag_core.security.grants import Caller, CallerKind, Grant, ResourceRef
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CanaryCorpus,
     canary_document_id,
     canary_project_id,
@@ -41,6 +41,9 @@ from harborrag_core.testing.acl_canary import (
     canary_version_id,
     grant_target,
 )
+from harborrag_core.security.grants import Caller, CallerKind, Grant, ResourceRef
+from harborrag_core.testing.access_admin_fakes import AuditEntry as AuditEntry
+from harborrag_core.testing.access_admin_fakes import InMemoryAccessAdmin, StoredKey
 
 KEY_LIFETIME = timedelta(days=90)
 
@@ -50,17 +53,7 @@ def descending_grant_ids(count: int) -> list[GrantId]:
     return sorted((new_grant_id() for _ in range(count)), reverse=True)
 
 
-@dataclass(frozen=True)
-class _StoredKey:
-    key_id: ApiKeyId
-    secret_hash: str
-    environment: str
-    caller: Caller
-    expires_at: datetime
-    revoked_at: datetime | None
-
-
-class InMemoryAccessStore(PermissionReader):
+class InMemoryAccessStore(InMemoryAccessAdmin, PermissionReader):
     """Permission store held in memory, with controls for failure and revocation tests.
 
     Build it with ``from_corpus``. Project IDs are the project keys, and source, document
@@ -69,24 +62,20 @@ class InMemoryAccessStore(PermissionReader):
     descend in corpus order, so a reader that returns grants in corpus order instead of
     by grant ID is caught.
 
-    Attributes:
-        fail: When true, every method that reads the store counts the call and raises
-            ``HarborAuthorizationUnavailableError``.
-        calls: Number of calls per method name.
+    ``fail``, ``calls`` and ``audit`` come from ``InMemoryAccessAdmin``.
     """
-
-    fail: bool
-    calls: Counter[str]
 
     def __init__(self) -> None:
         self.fail = False
         self.calls = Counter()
+        self.audit = []
         self._users: dict[str, UserId] = {}
         self._groups: dict[str, GroupId] = {}
-        self._group_tenants: dict[GroupId, TenantId] = {}
+        self._user_records: dict[UserId, UserRecord] = {}
+        self._group_records: dict[GroupId, GroupRecord] = {}
         self._memberships: dict[UserId, frozenset[GroupId]] = {}
         self._grants: list[Grant] = []
-        self._keys: dict[ApiKeyId, _StoredKey] = {}
+        self._keys: dict[ApiKeyId, StoredKey] = {}
         self._key_ids: dict[str, ApiKeyId] = {}
         self._tenants: set[TenantId] = set()
         self._projects: dict[ProjectId, TenantId] = {}
@@ -120,6 +109,40 @@ class InMemoryAccessStore(PermissionReader):
             corpus, environment, utc_now() if issued_at is None else issued_at
         )
         return store, raw_keys
+
+    @classmethod
+    def resources_only(cls, corpus: CanaryCorpus) -> Self:
+        """Build a store with the corpus's tenants, projects, sources and documents only.
+
+        It holds no users, groups, grants or keys: the state before a tenant bootstrap.
+        """
+        store = cls()
+        store._load_resources(corpus)
+        return store
+
+    def seed_grant(self, grant: Grant) -> None:
+        """Store ``grant`` as it is, without the checks of ``apply``, such as an ALL grant."""
+        self._grants.append(grant)
+
+    def add_tenant_row(self, tenant_id: TenantId) -> None:
+        """Add a tenant with a ``tenants`` row and no project, as a bootstrap leaves it."""
+        self._tenants.add(tenant_id)
+
+    def add_project(self, tenant_id: TenantId, project_id: ProjectId) -> None:
+        """Add a project of ``tenant_id`` without a ``tenants`` row for the tenant."""
+        self._projects[project_id] = tenant_id
+
+    def row_counts(self) -> Mapping[str, int]:
+        """Return the number of rows of each access table, without counting as a call."""
+        return {
+            "tenants": len(self._tenants),
+            "acl_users": len(self._user_records),
+            "acl_groups": len(self._group_records),
+            "acl_group_memberships": sum(len(groups) for groups in self._memberships.values()),
+            "acl_grants": len(self._grants),
+            "acl_api_keys": len(self._keys),
+            "acl_audit_log": len(self.audit),
+        }
 
     def user_id(self, name: str) -> UserId:
         """Return the ID of the user who owns the personal key ``name``."""
@@ -160,11 +183,11 @@ class InMemoryAccessStore(PermissionReader):
 
     def revoke_key(self, name: str, at: datetime) -> None:
         """Mark the key ``name`` revoked at ``at``."""
-        self._replace_key(name, revoked_at=at)
+        self._replace_key(self._key_ids[name], revoked_at=at)
 
     def set_key_expiry(self, name: str, at: datetime) -> None:
         """Make the key ``name`` expire at ``at``."""
-        self._replace_key(name, expires_at=at)
+        self._replace_key(self._key_ids[name], expires_at=at)
 
     def delete_owner(self, name: str) -> None:
         """Delete the user or service group that owns the key ``name``; the key row stays."""
@@ -214,7 +237,7 @@ class InMemoryAccessStore(PermissionReader):
                     if source_id in self._sources
                 }
             ),
-            tenant_exists=tenant_id in self._tenants,
+            tenant_exists=tenant_id in self._tenants or tenant_id in self._projects.values(),
         )
 
     async def document_facts(
@@ -232,21 +255,18 @@ class InMemoryAccessStore(PermissionReader):
             }
         )
 
-    def _enter(self, method: str) -> None:
-        self.calls[method] += 1
-        if self.fail:
-            raise HarborAuthorizationUnavailableError("permission store unavailable")
-
     def _grants_of(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:
         """Return the caller's groups in its own tenant and their grants by grant ID."""
         if caller.kind is CallerKind.SERVICE:
-            if caller.id in self._deleted_owners or caller.id not in self._groups.values():
+            if caller.id in self._deleted_owners or GroupId(caller.id) not in self._group_records:
                 return frozenset(), ()
             candidates = frozenset({GroupId(caller.id)})
         else:
             candidates = self._memberships.get(UserId(caller.id), frozenset())
         group_ids = frozenset(
-            group_id for group_id in candidates if self._group_tenants[group_id] == caller.tenant_id
+            group_id
+            for group_id in candidates
+            if self._group_records[group_id].tenant_id == caller.tenant_id
         )
         grants = sorted(
             (grant for grant in self._grants if grant.group_id in group_ids),
@@ -254,21 +274,9 @@ class InMemoryAccessStore(PermissionReader):
         )
         return group_ids, tuple(grants)
 
-    def _replace_key(
-        self, name: str, *, expires_at: datetime | None = None, revoked_at: datetime | None = None
-    ) -> None:
-        key_id = self._key_ids[name]
-        stored = self._keys[key_id]
-        self._keys[key_id] = replace(
-            stored,
-            expires_at=stored.expires_at if expires_at is None else expires_at,
-            revoked_at=stored.revoked_at if revoked_at is None else revoked_at,
-        )
-
     def _load_resources(self, corpus: CanaryCorpus) -> None:
         self._tenants.update(TenantId(tenant.tenant_id) for tenant in corpus.tenants)
         for project in corpus.projects:
-            self._tenants.add(TenantId(project.tenant_id))
             self._projects[canary_project_id(project.key)] = TenantId(project.tenant_id)
         for source in corpus.sources:
             project = corpus.project(source.project_key)
@@ -296,7 +304,9 @@ class InMemoryAccessStore(PermissionReader):
         for group in corpus.groups:
             group_id = new_group_id()
             self._groups[group.name] = group_id
-            self._group_tenants[group_id] = TenantId(group.tenant_id)
+            self._group_records[group_id] = GroupRecord(
+                group_id, TenantId(group.tenant_id), group.name
+            )
         for grant_id, grant in zip(
             descending_grant_ids(len(corpus.grants)), corpus.grants, strict=True
         ):
@@ -320,18 +330,21 @@ class InMemoryAccessStore(PermissionReader):
                 caller = Caller(CallerKind.SERVICE, self._groups[key.group_names[0]], tenant_id)
             else:
                 user_id = new_user_id()
+                assert key.email is not None
                 self._users[key.name] = user_id
+                self._user_records[user_id] = UserRecord(user_id, tenant_id, key.email, key.name)
                 self._memberships[user_id] = group_ids
                 caller = Caller(CallerKind.USER, user_id, tenant_id)
             new_key = generate_key(environment)
             key_id = ApiKeyId(new_key.key_id)
-            self._keys[key_id] = _StoredKey(
+            self._keys[key_id] = StoredKey(
                 key_id,
                 new_key.secret_hash,
                 environment,
                 caller,
+                key.name,
+                issued_at,
                 issued_at + KEY_LIFETIME,
-                None,
             )
             self._key_ids[key.name] = key_id
             raw_keys[key.name] = new_key.raw_key

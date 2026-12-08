@@ -6,7 +6,7 @@ import pytest
 
 from harborrag_core.contracts.errors import HarborImmutableFieldError, HarborNotFoundError
 from harborrag_core.domain.project import Project
-from harborrag_core.testing.acl_canary import CBTW
+from harborrag_core.security.canary_corpus import CBTW
 from harborrag_runtime.application.control_plane.connection_models import (
     ConnectionKey,
     ConnectionWrite,

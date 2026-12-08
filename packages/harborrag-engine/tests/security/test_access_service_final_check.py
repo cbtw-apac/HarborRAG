@@ -7,15 +7,15 @@ import pytest
 from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId
 from harborrag_core.security.access_rules import Action, CandidateRef
-from harborrag_core.security.context import AccessScope
-from harborrag_core.security.grants import CallerAccess
-from harborrag_core.testing.access_fakes import InMemoryAccessStore
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CanaryDocument,
     canary_document_id,
     canary_version_id,
 )
+from harborrag_core.security.context import AccessScope
+from harborrag_core.security.grants import CallerAccess
+from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security import (
     AccessRequest,
     AccessService,

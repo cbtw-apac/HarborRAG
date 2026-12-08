@@ -3,8 +3,8 @@
 The database refuses an invalid or cross-tenant row whatever code writes it. Every
 reference to a user, group, project or source carries ``tenant_id`` in a composite
 foreign key, and every constraint has a fixed name that later revisions drop or validate.
-Keep each name and expression equal to migration 0052. The audit log's append-only
-triggers exist only in that migration.
+Keep each name and expression equal to the migration that creates it: 0052, or 0055 for
+``legacy_owner`` and its check. The audit log's append-only triggers exist only in 0052.
 """
 
 from __future__ import annotations
@@ -199,10 +199,13 @@ class AclApiKeyRow(Base):
     """acl_api_keys: hashed API keys, each owned by exactly one user or one group.
 
     The columns follow ``mcp_api_keys``, with ``user_id`` and ``group_id`` in place of
-    ``owner``. Only the SHA-256 of a key is stored. ``key_id`` and ``secret_hash`` must
-    be lowercase hex on every dialect: PostgreSQL checks a regex, SQLite checks length
-    plus GLOB. The owner foreign keys are RESTRICT, so an owner with a key, revoked or
-    not, cannot be deleted.
+    ``owner``. A key that migration 0055 moved from ``mcp_api_keys`` keeps its old owner
+    in ``legacy_owner``; every other key has none. 0055 also adds the check that keeps a
+    colon out of ``legacy_owner``, so an old owner never reads as ``user:<id>`` or
+    ``group:<id>``. Only the SHA-256 of a key is stored.
+    ``key_id`` and ``secret_hash`` must be lowercase hex on every dialect: PostgreSQL
+    checks a regex, SQLite checks length plus GLOB. The owner foreign keys are RESTRICT,
+    so an owner with a key, revoked or not, cannot be deleted.
     """
 
     __tablename__ = "acl_api_keys"
@@ -228,6 +231,10 @@ class AclApiKeyRow(Base):
         sa.CheckConstraint("tenant_id <> '*'", name=conv("ck_acl_api_keys_tenant")),
         sa.CheckConstraint(
             "(user_id IS NULL) <> (group_id IS NULL)", name=conv("ck_acl_api_keys_one_owner")
+        ),
+        sa.CheckConstraint(
+            "legacy_owner IS NULL OR legacy_owner NOT LIKE '%:%'",
+            name=conv("ck_acl_api_keys_legacy_owner_no_colon"),
         ),
         sa.ForeignKeyConstraint(
             ["user_id", "tenant_id"],
@@ -258,6 +265,7 @@ class AclApiKeyRow(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     revoked_by: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
     revocation_reason: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    legacy_owner: Mapped[str | None] = mapped_column(sa.String(128), nullable=True)
 
 
 class AclAuditLogRow(Base):

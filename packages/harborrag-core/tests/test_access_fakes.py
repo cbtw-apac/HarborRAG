@@ -11,12 +11,32 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from harborrag_core.base import utc_now
-from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
-from harborrag_core.schemas.ids import ApiKeyId, DocumentId, TenantId
+from harborrag_core.contracts.errors import (
+    HarborAlreadyExistsError,
+    HarborAuthorizationUnavailableError,
+    UnknownReferenceError,
+)
+from harborrag_core.schemas.ids import (
+    ApiKeyId,
+    DocumentId,
+    TenantId,
+    new_grant_id,
+    new_group_id,
+    new_user_id,
+)
+from harborrag_core.security.access_admin import (
+    AuditActor,
+    KeyIssue,
+    NewGrant,
+    NewGroup,
+    NewUser,
+    TenantBootstrap,
+)
 from harborrag_core.security.access_rules import Narrowing
 from harborrag_core.security.api_keys import parse_key
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT
+from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
-from harborrag_core.testing.acl_canary import CANARY_CORPUS, CANARY_ISSUED_AT
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -129,3 +149,93 @@ async def test_fake_locate_reports_tenant_existence() -> None:
     missing = await store.locate(TenantId("CANARY-NOPE"), Narrowing())
 
     assert (known.tenant_exists, other.tenant_exists, missing.tenant_exists) == (True, True, False)
+
+
+ACTOR = AuditActor.system("test")
+
+
+@pytest.mark.asyncio
+async def test_all_tenants_and_tenant_grant_of_one_group_collide() -> None:
+    """Kills the mutant that compares ``all_tenants`` too, so both grants could exist.
+
+    The SQL index ``uq_acl_grants_target`` ignores ``all_tenants``. The ALL grant is built by
+    hand because ``NewGrant`` refuses it, and seeded because ``apply`` cannot create it.
+    """
+    store, _ = build()
+    hr = store.group_id("HR")
+    everywhere = Grant(new_grant_id(), hr, ResourceRef(TENANT, all_tenants=True), GrantRole.READER)
+    store.seed_grant(everywhere)
+    counts = store.row_counts()
+
+    tenant_level = NewGrant(Grant(new_grant_id(), hr, ResourceRef(TENANT), GrantRole.READER))
+    with pytest.raises(HarborAlreadyExistsError) as info:
+        await store.apply(tenant_level, actor=ACTOR, at=CANARY_ISSUED_AT)
+
+    assert info.value.details["existing_id"] == everywhere.grant_id
+    assert store.row_counts() == counts
+    assert store.audit == []
+
+
+@pytest.mark.asyncio
+async def test_new_user_in_unknown_tenant_is_unknown_reference() -> None:
+    """Kills the mutant that stores a user in a tenant that has no ``tenants`` row."""
+    store, _ = build()
+    change = NewUser(TenantId("CANARY-NOWHERE"), new_user_id(), "lost@example.com", "Lost")
+
+    with pytest.raises(UnknownReferenceError) as info:
+        await store.apply(change, actor=ACTOR, at=CANARY_ISSUED_AT)
+
+    assert info.value.details == {"field": "tenant_id"}
+
+
+@pytest.mark.asyncio
+async def test_resources_only_holds_no_people_groups_grants_or_keys() -> None:
+    """Kills the mutant that loads people into the pre-bootstrap state."""
+    store = InMemoryAccessStore.resources_only(CANARY_CORPUS)
+
+    counts = store.row_counts()
+    located = await store.locate(TENANT, Narrowing())
+
+    assert {table: count for table, count in counts.items() if table != "tenants"} == {
+        "acl_users": 0,
+        "acl_groups": 0,
+        "acl_group_memberships": 0,
+        "acl_grants": 0,
+        "acl_api_keys": 0,
+        "acl_audit_log": 0,
+    }
+    assert counts["tenants"] == 2
+    assert located.tenant_exists
+
+
+@pytest.mark.asyncio
+async def test_refused_bootstrap_does_not_create_the_tenant_row() -> None:
+    """Kills the mutant that adds the tenant row before the other bootstrap checks pass.
+
+    Only a seeded admin grant on a tenant without a row can reach the refusal here.
+    """
+    store = InMemoryAccessStore.resources_only(CANARY_CORPUS)
+    tenant = TenantId("CANARY-FRESH")
+    group_id = new_group_id()
+    store.seed_grant(Grant(new_grant_id(), group_id, ResourceRef(tenant), GrantRole.ADMIN))
+    user_id = new_user_id()
+    bootstrap = TenantBootstrap(
+        NewUser(tenant, user_id, "fresh.admin@example.com", "Fresh Admin"),
+        NewGroup(tenant, group_id, "Tenant-Admins"),
+        NewGrant(Grant(new_grant_id(), group_id, ResourceRef(tenant), GrantRole.ADMIN)),
+        KeyIssue(
+            ApiKeyId("0" * 24),
+            Caller(CallerKind.USER, user_id, tenant),
+            "first",
+            "dev",
+            CANARY_ISSUED_AT + timedelta(days=30),
+            secret_hash="0" * 64,
+        ),
+    )
+    counts = store.row_counts()
+
+    with pytest.raises(HarborAlreadyExistsError):
+        await store.apply(bootstrap, actor=ACTOR, at=CANARY_ISSUED_AT)
+
+    assert store.row_counts() == counts
+    assert not (await store.locate(tenant, Narrowing())).tenant_exists

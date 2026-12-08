@@ -22,7 +22,7 @@ from harborrag_adapters.repositories.database.control_plane.permission_reader im
 )
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import Narrowing
-from harborrag_core.testing.acl_canary import CBTW
+from harborrag_core.security.canary_corpus import CBTW
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 

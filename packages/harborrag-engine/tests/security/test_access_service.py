@@ -1,37 +1,21 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
 from harborrag_core.contracts.errors import HarborAuthError, HarborAuthorizationUnavailableError
 from harborrag_core.security.api_keys import generate_key
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT, canary_source_id
 from harborrag_core.security.grants import CallerAccess
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
-from harborrag_core.testing.acl_canary import CANARY_CORPUS, CANARY_ISSUED_AT, canary_source_id
 from harborrag_engine.security import AccessService, AccessServiceOptions
+
+from .fake_clock import FakeClock
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 INVALID_KEY_MESSAGE = "invalid API key"
-
-
-class FakeClock:
-    """A wall clock and a monotonic counter that advance together."""
-
-    def __init__(self) -> None:
-        self.now: datetime = CANARY_ISSUED_AT
-        self.ticks: float = 0.0
-
-    def advance(self, seconds: float) -> None:
-        self.now += timedelta(seconds=seconds)
-        self.ticks += seconds
-
-    def wall(self) -> datetime:
-        return self.now
-
-    def monotonic(self) -> float:
-        return self.ticks
 
 
 def _service(

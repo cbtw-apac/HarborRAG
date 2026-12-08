@@ -3,7 +3,9 @@
 ``permission_world`` puts the canary corpus behind each ``PermissionReader``: the
 in-memory store (``unit``), the SQL reader on SQLite (``contract``) and the SQL reader on
 PostgreSQL through the search login (``integration``). A SQL-only module parametrizes
-``world_backend`` with ``SQL_WORLD_BACKENDS``.
+``world_backend`` with ``SQL_WORLD_BACKENDS``. ``admin_world`` does the same for the
+``AccessAdminStore``: the in-memory store, and ``SqlAccessAdminStore`` on the owner's
+engine of each SQL world.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import secrets
 import shutil
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -25,7 +28,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from harborrag_adapters.repositories.database.control_plane.access_reader_grants import (
@@ -35,12 +38,13 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
-from harborrag_core.ports.access import PermissionReader
-from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GroupId, UserId
+from harborrag_core.ports.access import AccessAdminStore, PermissionReader
+from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GroupId, ProjectId, TenantId, UserId
 from harborrag_core.security.access_rules import DocumentFacts
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
-from harborrag_core.testing.acl_canary import CANARY_CORPUS, CANARY_ISSUED_AT
 
+from .sql_admin_world import SqlAdminWorld
 from .sql_world import SqlCanaryWorld
 
 ACL_POSTGRES_URL_ENV = "HARBORRAG_ACL_TEST_POSTGRES_URL"
@@ -65,7 +69,10 @@ BACKFILL_REVISION = "0054"
 BACKFILL_BATCH_SIZE = 5
 """Documents per page that ``small_batches`` makes migration 0054 walk."""
 WORLD_BACKENDS = [pytest.param("in_memory", marks=pytest.mark.unit), *SQL_WORLD_BACKENDS]
-"""Every ``PermissionReader`` the contract suite runs against."""
+"""Every ``PermissionReader`` and ``AccessAdminStore`` the contract suites run against."""
+
+_SqlSeeder = Callable[[AsyncEngine], Awaitable[SqlCanaryWorld]]
+"""Seed a migrated database through the owner's engine and return the world."""
 
 
 class PermissionWorld(Protocol):
@@ -114,6 +121,14 @@ class PermissionWorld(Protocol):
 
     async def add_unlabelled_document(self, document_id: DocumentId) -> None:
         """Store a document with no project and no source, where the store can hold one."""
+        ...
+
+    async def add_tenant_row(self, tenant_id: TenantId) -> None:
+        """Store a tenant with a ``tenants`` row and no project, as a bootstrap leaves it."""
+        ...
+
+    async def add_project(self, tenant_id: TenantId, project_id: ProjectId) -> None:
+        """Store a project of ``tenant_id`` without a ``tenants`` row for the tenant."""
         ...
 
     def round_trips(self) -> int:
@@ -178,6 +193,14 @@ class InMemoryWorld:
     async def add_unlabelled_document(self, document_id: DocumentId) -> None:
         """Do nothing: the store holds only labelled documents and leaves out the rest."""
         del document_id
+
+    async def add_tenant_row(self, tenant_id: TenantId) -> None:
+        """Add a tenant with no project."""
+        self._store.add_tenant_row(tenant_id)
+
+    async def add_project(self, tenant_id: TenantId, project_id: ProjectId) -> None:
+        """Add a project without a ``tenants`` row for its tenant."""
+        self._store.add_project(tenant_id, project_id)
 
     def round_trips(self) -> int:
         """Return how many reader methods were called."""
@@ -396,3 +419,167 @@ async def permission_world(world_backend: WorldBackend | None) -> AsyncIterator[
             await world.close()
     finally:
         await owner.dispose()
+
+
+class AdminWorld(Protocol):
+    """An ``AccessAdminStore`` and the reader that sees its effects, over the canary corpus.
+
+    Keys are issued at ``CANARY_ISSUED_AT`` in ``dev`` and expire 90 days later.
+    """
+
+    @property
+    def store(self) -> AccessAdminStore:
+        """The admin store under test; read it again after ``break_store``."""
+        ...
+
+    @property
+    def reader(self) -> PermissionReader:
+        """A reader over the same data, to see the effect of a change."""
+        ...
+
+    @property
+    def raw_keys(self) -> Mapping[str, str]:
+        """The raw key of each key name; empty before a bootstrap."""
+        ...
+
+    def user_id(self, name: str) -> UserId:
+        """Return the ID of the user who owns the personal key ``name``."""
+        ...
+
+    def group_id(self, name: str) -> GroupId:
+        """Return the ID of the group ``name``."""
+        ...
+
+    def key_id(self, name: str) -> ApiKeyId:
+        """Return the ID of the key ``name``."""
+        ...
+
+    async def audit_rows(self, tenant_id: TenantId) -> list[Mapping[str, object]]:
+        """Return the tenant's audit rows, oldest first, as column name to value."""
+        ...
+
+    async def row_counts(self) -> Mapping[str, int]:
+        """Return the row count of each of the seven access tables; works after ``break_store``."""
+        ...
+
+    async def break_store(self) -> None:
+        """Make every later store call fail as an unreachable store."""
+        ...
+
+
+class InMemoryAdminWorld:
+    """``AdminWorld`` over ``InMemoryAccessStore``, which is both store and reader.
+
+    Args:
+        memory: The in-memory store.
+        raw_keys: The raw key of each key name.
+    """
+
+    def __init__(self, memory: InMemoryAccessStore, raw_keys: Mapping[str, str]) -> None:
+        self._memory = memory
+        self._raw_keys = raw_keys
+
+    @property
+    def store(self) -> AccessAdminStore:
+        """The in-memory store."""
+        return self._memory
+
+    @property
+    def reader(self) -> PermissionReader:
+        """The in-memory store."""
+        return self._memory
+
+    @property
+    def raw_keys(self) -> Mapping[str, str]:
+        """The raw key of each key name."""
+        return self._raw_keys
+
+    def user_id(self, name: str) -> UserId:
+        """Return the ID of the user who owns the personal key ``name``."""
+        return self._memory.user_id(name)
+
+    def group_id(self, name: str) -> GroupId:
+        """Return the ID of the group ``name``."""
+        return self._memory.group_id(name)
+
+    def key_id(self, name: str) -> ApiKeyId:
+        """Return the ID of the key ``name``."""
+        return self._memory.key_id(name)
+
+    async def audit_rows(self, tenant_id: TenantId) -> list[Mapping[str, object]]:
+        """Return the tenant's audit entries as rows."""
+        return [
+            {
+                "occurred_at": entry.occurred_at,
+                "tenant_id": entry.tenant_id,
+                "actor": entry.actor,
+                "actor_key_id": entry.actor_key_id,
+                "action": entry.action,
+                "target_kind": entry.target_kind,
+                "target_id": entry.target_id,
+                "details": entry.details,
+            }
+            for entry in self._memory.audit
+            if entry.tenant_id == tenant_id
+        ]
+
+    async def row_counts(self) -> Mapping[str, int]:
+        """Return the row count of each access table."""
+        return self._memory.row_counts()
+
+    async def break_store(self) -> None:
+        """Make every later call raise ``HarborAuthorizationUnavailableError``."""
+        self._memory.fail = True
+
+
+@asynccontextmanager
+async def _sql_admin_world(backend: WorldBackend, seed: _SqlSeeder) -> AsyncIterator[SqlAdminWorld]:
+    """Seed the backend's database, then yield the SQL admin store and reader over it."""
+    owner = create_control_plane_engine(
+        backend.owner_url.render_as_string(hide_password=False), poolclass=NullPool
+    )
+    try:
+        canary = await seed(owner)
+        canary.open_reader(backend.reader_url.render_as_string(hide_password=False))
+        world = SqlAdminWorld(canary, owner)
+        try:
+            yield world
+        finally:
+            await world.close()
+    finally:
+        await owner.dispose()
+
+
+async def _seed_corpus(owner: AsyncEngine) -> SqlCanaryWorld:
+    """Seed the whole canary corpus, with keys issued at ``CANARY_ISSUED_AT``."""
+    return await SqlCanaryWorld.seed(
+        owner, CANARY_CORPUS, environment="dev", issued_at=CANARY_ISSUED_AT
+    )
+
+
+async def _seed_resources(owner: AsyncEngine) -> SqlCanaryWorld:
+    """Seed the canary tenants, projects, sources and documents only."""
+    return await SqlCanaryWorld.seed_resources(owner, CANARY_CORPUS, issued_at=CANARY_ISSUED_AT)
+
+
+@pytest_asyncio.fixture
+async def admin_world(world_backend: WorldBackend | None) -> AsyncIterator[AdminWorld]:
+    """Yield the canary corpus behind the parametrized ``AccessAdminStore``."""
+    if world_backend is None:
+        store, raw_keys = InMemoryAccessStore.from_corpus(CANARY_CORPUS, issued_at=CANARY_ISSUED_AT)
+        yield InMemoryAdminWorld(store, raw_keys)
+        return
+    async with _sql_admin_world(world_backend, _seed_corpus) as world:
+        yield world
+
+
+@pytest_asyncio.fixture
+async def resources_only_admin_world(
+    world_backend: WorldBackend | None,
+) -> AsyncIterator[AdminWorld]:
+    """Yield tenants, projects, sources and documents only: the state before a bootstrap."""
+    if world_backend is None:
+        yield InMemoryAdminWorld(InMemoryAccessStore.resources_only(CANARY_CORPUS), {})
+        return
+    async with _sql_admin_world(world_backend, _seed_resources) as world:
+        yield world

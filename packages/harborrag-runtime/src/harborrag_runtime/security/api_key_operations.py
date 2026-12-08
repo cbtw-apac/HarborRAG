@@ -1,46 +1,100 @@
-"""Operator entry points for MCP reader keys, one coroutine per CLI command.
+"""Operator entry points for API keys, one coroutine per ``auth keys`` command.
 
-Each call opens the control-plane database with the operator's own credentials,
-runs one management operation and closes the engine again. Nothing here prints
-or logs a raw key: ``create_key`` returns it once inside ``CreatedKey`` and the
-CLI is responsible for delivering it to a file.
+Each call opens the control-plane database with the operator's own credentials, runs
+one management operation and closes the engine again. Nothing here issues a key or
+handles a raw key: ``harborrag auth bootstrap-admin`` issues the first one.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import UTC, datetime
+from enum import Enum
+from typing import TYPE_CHECKING, Any, Literal, assert_never
 
-from harborrag_engine.security import ApiKeyManagementService, CreatedKey
+from harborrag_engine.security import ApiKeyManagementService
 
-KEY_TABLE = "mcp_api_keys"
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Connection
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    from harborrag_core.ports.api_keys import ApiKeyRecord
+    from harborrag_runtime.config.settings import RuntimeSettings
+
+KEY_TABLE = "acl_api_keys"
+"""The table every API key lives in."""
+MOVED_KEYS_COLUMN = "legacy_owner"
+"""The column of ``KEY_TABLE`` added by the migration that moved every key into it."""
+UPGRADE_HINT = "start the API once (it applies the control-plane migrations)"
+"""How an operator brings the control database up to this release."""
+MIGRATE_HINT = f"{UPGRADE_HINT} or re-run with --migrate"
+"""The same, for a command that offers ``--migrate``."""
+
+
+class KeySchemaNeed(Enum):
+    """What a command needs from the control database before it runs.
+
+    Attributes:
+        HEAD: Every packaged migration. ``bootstrap-admin`` needs it, because it writes
+            the newest constraints, and it offers ``--migrate``.
+        KEYS_MOVED: Migration 0055 or a later one, which moved every key into
+            ``KEY_TABLE``. ``list`` and ``revoke`` need only that, and have no
+            ``--migrate``.
+    """
+
+    HEAD = "head"
+    KEYS_MOVED = "keys_moved"
+
+    @property
+    def remedy(self) -> str:
+        """How the operator of a command with this need upgrades the database."""
+        match self:
+            case KeySchemaNeed.HEAD:
+                return MIGRATE_HINT
+            case KeySchemaNeed.KEYS_MOVED:
+                return UPGRADE_HINT
+            case _:
+                assert_never(self)
 
 
 class ApiKeySchemaMissing(RuntimeError):
-    """The control database has not been migrated to the key table yet."""
+    """The control database has not been migrated to the key table yet.
 
-    def __init__(self, target: str | None = None) -> None:
+    Args:
+        target: The database, without credentials, for the message.
+        remedy: How the operator upgrades the database, from ``KeySchemaNeed.remedy``.
+    """
+
+    def __init__(self, target: str | None = None, *, remedy: str = MIGRATE_HINT) -> None:
         where = f" in {target}" if target else ""
-        super().__init__(
-            f"the {KEY_TABLE} table does not exist{where}: start the API once (it applies "
-            "the control-plane migrations) or re-run with --migrate"
-        )
+        super().__init__(f"the {KEY_TABLE} table does not exist{where}: {remedy}")
 
 
 class ApiKeySchemaBehind(RuntimeError):
-    """The control database exists but is stamped older than the packaged head."""
+    """The control database exists but is stamped older than the packaged head.
 
-    def __init__(self, target: str | None, current: str | None, head: str) -> None:
+    Args:
+        target: The database, without credentials, for the message.
+        current: The revision the database is stamped at, if any.
+        head: The newest revision this release ships.
+        remedy: How the operator upgrades the database, from ``KeySchemaNeed.remedy``.
+    """
+
+    def __init__(
+        self, target: str | None, current: str | None, head: str, *, remedy: str = MIGRATE_HINT
+    ) -> None:
         where = f" in {target}" if target else ""
         super().__init__(
             f"the control database{where} is at migration {current or 'none'} but this "
-            f"release expects {head}: start the API once (it applies the control-plane "
-            "migrations) or re-run with --migrate"
+            f"release expects {head}: {remedy}"
         )
 
 
 class ApiKeySchemaUnstamped(RuntimeError):
-    """The key table exists but alembic never stamped the database, so it cannot migrate."""
+    """The key table exists but Alembic never stamped the database, so it cannot migrate.
+
+    Args:
+        target: The database, without credentials, for the message.
+    """
 
     def __init__(self, target: str | None = None) -> None:
         where = f" in {target}" if target else ""
@@ -62,8 +116,7 @@ class ApiKeyRejected(RuntimeError):
 
 
 def describe_target(dsn: str) -> str:
-    """``scheme://host:port/database`` with credentials dropped, for messages."""
-
+    """Return ``scheme://host:port/database`` with credentials dropped, for messages."""
     from urllib.parse import urlsplit
 
     parts = urlsplit(dsn)
@@ -72,14 +125,8 @@ def describe_target(dsn: str) -> str:
     return f"{parts.scheme}://{host}{port}{parts.path}"
 
 
-if TYPE_CHECKING:
-    from harborrag_core.ports.api_keys import ApiKeyRecord
-    from harborrag_runtime.config.settings import RuntimeSettings
-
-
 def key_state(record: ApiKeyRecord, *, now: datetime | None = None) -> str:
-    """``active``, ``expired`` or ``revoked``; never stored, always derived."""
-
+    """Return ``active``, ``expired`` or ``revoked``; never stored, always derived."""
     if record.revoked_at is not None:
         return "revoked"
     if record.expires_at <= (now or datetime.now(UTC)):
@@ -88,8 +135,7 @@ def key_state(record: ApiKeyRecord, *, now: datetime | None = None) -> str:
 
 
 def describe(record: ApiKeyRecord) -> dict[str, Any]:
-    """The safe, operator-facing view of one key: no hash, no secret."""
-
+    """Return the safe, operator-facing view of one key: no hash, no secret."""
     return {
         "key_id": record.key_id,
         "tenant_id": record.tenant_id,
@@ -106,7 +152,8 @@ def describe(record: ApiKeyRecord) -> dict[str, Any]:
     }
 
 
-async def _service(settings: RuntimeSettings) -> tuple[ApiKeyManagementService, Any]:
+async def _service(settings: RuntimeSettings) -> tuple[ApiKeyManagementService, AsyncEngine]:
+    """Return the key management service over the control database, and its engine."""
     from harborrag_adapters.repositories.database.control_plane.engine import (
         create_control_plane_engine,
         create_session_factory,
@@ -120,26 +167,56 @@ async def _service(settings: RuntimeSettings) -> tuple[ApiKeyManagementService, 
     return ApiKeyManagementService(manager, environment=settings.env), engine
 
 
+def _key_table_columns(sync_connection: Connection) -> frozenset[str] | None:
+    """Return the column names of ``KEY_TABLE``, or ``None`` when the table is missing."""
+    from sqlalchemy import inspect
+
+    inspector = inspect(sync_connection)
+    if not inspector.has_table(KEY_TABLE):
+        return None
+    return frozenset(column["name"] for column in inspector.get_columns(KEY_TABLE))
+
+
+def _meets(need: KeySchemaNeed, columns: frozenset[str], *, behind: bool) -> bool:
+    """Whether a database with ``columns`` in ``KEY_TABLE`` meets ``need``."""
+    match need:
+        case KeySchemaNeed.HEAD:
+            return not behind
+        case KeySchemaNeed.KEYS_MOVED:
+            return not behind or MOVED_KEYS_COLUMN in columns
+        case _:
+            assert_never(need)
+
+
 async def ensure_key_schema(
-    settings: RuntimeSettings, *, migrate: bool, require_head: bool = True
+    settings: RuntimeSettings, *, migrate: bool, need: KeySchemaNeed = KeySchemaNeed.HEAD
 ) -> bool:
     """Check the control database; with ``migrate`` apply pending migrations instead.
 
-    Returns True when migrations were applied (the database was behind head).
-    With ``migrate``, a key table in a database alembic never stamped raises
-    ``ApiKeySchemaUnstamped``: there is no revision to upgrade from.
-    Without ``migrate`` nothing is ever changed: a missing key table raises
-    ``ApiKeySchemaMissing`` and, when ``require_head``, a database stamped older
-    than head raises ``ApiKeySchemaBehind``. ``list`` and ``revoke`` pass
-    ``require_head=False``: they only read and update columns every release since
-    the key table shipped has, so a database that is merely behind keeps working
-    for them, while ``create`` (which writes the newest constraints) insists on head.
-    Migrations are the API's job in normal operation; ``--migrate`` is the
-    operator's shortcut, run with the same owner credentials the API would use.
+    With ``migrate``, a key table in a database Alembic never stamped is refused: there
+    is no revision to upgrade from. Without ``migrate`` nothing is ever changed.
+
+    ``list`` and ``revoke`` need ``KeySchemaNeed.KEYS_MOVED``: they read and update
+    only columns that every release since migration 0055 has, so a database that is
+    merely behind keeps working for them. Before 0055 the keys are still in the old
+    table, so such a database is behind for every command. Migrations are the API's job
+    in normal operation; ``--migrate`` is the operator's shortcut, run with the same
+    owner credentials the API would use. A refusal tells the operator how to upgrade,
+    naming ``--migrate`` only for the command that has it.
+
+    Args:
+        settings: Runtime settings naming the control database.
+        migrate: Apply pending migrations instead of reporting them.
+        need: What the calling command needs from the database.
+
+    Returns:
+        ``True`` when migrations were applied because the database was behind head.
+
+    Raises:
+        ApiKeySchemaUnstamped: With ``migrate``, the key table exists without a stamp.
+        ApiKeySchemaMissing: Without ``migrate``, the key table does not exist.
+        ApiKeySchemaBehind: Without ``migrate``, the database does not meet ``need``.
     """
-
-    from sqlalchemy import inspect
-
     from harborrag_adapters.repositories.database.control_plane.engine import (
         create_control_plane_engine,
     )
@@ -154,49 +231,34 @@ async def ensure_key_schema(
     engine = create_control_plane_engine(dsn)
     try:
         async with engine.connect() as connection:
-            present = await connection.run_sync(lambda sync: inspect(sync).has_table(KEY_TABLE))
+            columns = await connection.run_sync(_key_table_columns)
             current = await connection.run_sync(current_revision)
     finally:
         await engine.dispose()
     behind = current != head
     if migrate:
-        if present and current is None:
-            # Upgrading from "no revision" would re-create the existing table and fail
-            # with a raw driver error; name the actual problem instead.
+        if columns is not None and current is None:
             raise ApiKeySchemaUnstamped(describe_target(dsn))
         if behind:
             run_migrations(dsn)
         return behind
-    if not present:
-        raise ApiKeySchemaMissing(describe_target(dsn))
-    if behind and require_head:
-        raise ApiKeySchemaBehind(describe_target(dsn), current, head)
+    if columns is None:
+        raise ApiKeySchemaMissing(describe_target(dsn), remedy=need.remedy)
+    if not _meets(need, columns, behind=behind):
+        raise ApiKeySchemaBehind(describe_target(dsn), current, head, remedy=need.remedy)
     return False
 
 
-async def create_key(  # noqa: PLR0913 - one argument per CLI option
-    settings: RuntimeSettings,
-    *,
-    operator: str,
-    tenant_id: str,
-    owner: str,
-    name: str,
-    lifetime: timedelta,
-) -> CreatedKey:
-    from sqlalchemy.exc import IntegrityError
-
-    service, engine = await _service(settings)
-    try:
-        return await service.create_key(
-            operator=operator, tenant_id=tenant_id, owner=owner, name=name, lifetime=lifetime
-        )
-    except IntegrityError:
-        raise ApiKeyRejected from None
-    finally:
-        await engine.dispose()
-
-
 async def list_keys(settings: RuntimeSettings, tenant_id: str) -> list[dict[str, Any]]:
+    """Return the safe view of every key of one tenant, newest first.
+
+    Args:
+        settings: Runtime settings naming the control database.
+        tenant_id: Tenant of the keys.
+
+    Returns:
+        One ``describe`` view per key, revoked and expired ones included.
+    """
     service, engine = await _service(settings)
     try:
         return [describe(record) for record in await service.list_keys(tenant_id)]
@@ -207,6 +269,18 @@ async def list_keys(settings: RuntimeSettings, tenant_id: str) -> list[dict[str,
 async def revoke_key(
     settings: RuntimeSettings, *, operator: str, key_id: str, reason: str
 ) -> Literal["revoked", "already_revoked", "not_found"]:
+    """Revoke one key by ID, in whichever tenant it is.
+
+    Args:
+        settings: Runtime settings naming the control database.
+        operator: Who revokes the key, recorded with it and in the audit log.
+        key_id: Key to revoke.
+        reason: Why, recorded with the key.
+
+    Returns:
+        ``revoked`` when revoked now, ``already_revoked``, or ``not_found`` for an
+        unknown key ID.
+    """
     from harborrag_adapters.repositories.database.control_plane.engine import (
         create_session_factory,
     )
@@ -227,6 +301,18 @@ async def revoke_key(
 async def revoke_owner(
     settings: RuntimeSettings, *, operator: str, tenant_id: str, owner: str, reason: str
 ) -> list[str]:
+    """Revoke every active key of one owner in one tenant.
+
+    Args:
+        settings: Runtime settings naming the control database.
+        operator: Who revokes the keys, recorded with them and in the audit log.
+        tenant_id: Tenant of the keys.
+        owner: ``user:<user_id>``, ``group:<group_id>``, or a migrated key's old owner.
+        reason: Why, recorded with each key.
+
+    Returns:
+        The IDs of the keys revoked now, oldest first.
+    """
     service, engine = await _service(settings)
     try:
         return await service.revoke_owner(

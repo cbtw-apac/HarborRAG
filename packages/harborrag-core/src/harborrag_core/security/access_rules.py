@@ -64,7 +64,21 @@ def action_outcome(grants: Sequence[Grant], action: Action, target: ResourceRef)
     A target no grant reaches is ``NOT_FOUND``, the same as a missing one. A reader action
     is allowed once a grant reaches the target. Any other action needs a grant that covers
     the target with a high enough role.
+
+    Args:
+        grants: Grants of the caller's groups.
+        action: What the caller asks to do.
+        target: Tenant, project or source the action applies to.
+
+    Returns:
+        ``ALLOWED``, ``NOT_FOUND`` when no grant reaches the target, or ``FORBIDDEN`` when
+        the roles are too low.
+
+    Raises:
+        ValueError: ``target`` spans all tenants; only grants do, never an action.
     """
+    if target.all_tenants:
+        raise ValueError("an action target cannot span all tenants")
     if not any(reaches(grant.target, target) for grant in grants):
         return ActionOutcome.NOT_FOUND
     needed = required_role(action)

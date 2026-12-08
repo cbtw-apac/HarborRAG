@@ -78,7 +78,7 @@ async def test_reader_application_refuses_to_start_when_the_mcp_login_reads_othe
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     application, _, connect = _postgres_application(
-        monkeypatch, beyond=("ingestion_tasks", "task_events")
+        monkeypatch, beyond=("ingestion_tasks", "write acl_api_keys", "database harbor")
     )
 
     try:
@@ -88,9 +88,15 @@ async def test_reader_application_refuses_to_start_when_the_mcp_login_reads_othe
         await application.aclose()
 
     message = str(refused.value)
-    assert message.startswith("Postgres login harborrag_mcp can read 2 tables outside")
+    assert message.startswith(
+        "Postgres login harborrag_mcp reaches 3 tables, databases or schemas beyond its "
+        "read-only MCP allow-list"
+    )
     assert "apply the control-plane migrations" in message
-    assert message.endswith(": ingestion_tasks, task_events")
+    assert message.endswith(
+        "remove the grant, membership or ownership behind each of: "
+        "ingestion_tasks, write acl_api_keys, database harbor"
+    )
     connect.assert_not_awaited()
 
 

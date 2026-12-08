@@ -21,12 +21,21 @@ from harborrag_app.cli import bodies
 from harborrag_app.cli import main as cli
 from harborrag_app.cli import project as project_module
 from harborrag_app.cli.environment import checkout_write_refusal
-from harborrag_engine.security import CreatedKey
-from harborrag_runtime.security import api_key_operations
+from harborrag_core.schemas.ids import ApiKeyId, GrantId, GroupId, TenantId, UserId
+from harborrag_core.security.access_admin import IssuedKey
+from harborrag_core.security.grants import Caller, CallerKind
+from harborrag_engine.security import BootstrapResult
+from harborrag_runtime.security import access_operations, api_key_operations
+
+pytestmark = pytest.mark.unit
+
+_BOOTSTRAP = ["auth", "bootstrap-admin", "--tenant", "t", "--email", "admin@example.com",
+              "--name", "Admin User", "--expires-in", "1d"]  # fmt: skip
 
 
 @pytest.fixture
 def in_project_subdirectory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Stand in a subdirectory of a new project, with no project chosen by environment."""
     root = scaffold(tmp_path / "proj")
     sub = root / "sub"
     sub.mkdir()
@@ -38,24 +47,32 @@ def in_project_subdirectory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def test_a_relative_secret_output_lands_where_the_user_stood_and_is_reported_absolute(
     in_project_subdirectory: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    from harborrag_app.cli.commands import auth_keys
+    """A relative ``--secret-output`` is written under the directory the user ran from."""
+    from harborrag_app.cli.commands import auth_bootstrap
 
-    created = CreatedKey(
-        key_id="0123456789abcdef01234567",
-        tenant_id="t",
-        owner="user-x",
-        name="k",
-        expires_at=datetime(2026, 12, 1, tzinfo=UTC),
-        raw_key="hrk_dev_v1_0123456789abcdef01234567." + "a" * 43,
+    admin = Caller(CallerKind.USER, UserId("usr_admin"), TenantId("t"))
+    created = BootstrapResult(
+        user_id=UserId("usr_admin"),
+        group_id=GroupId("grp_admins"),
+        grant_id=GrantId("gnt_admin"),
+        key=IssuedKey(
+            key_id=ApiKeyId("0123456789abcdef01234567"),
+            owner=admin,
+            name="admin",
+            expires_at=datetime(2026, 12, 1, tzinfo=UTC),
+            raw_key="hrk_dev_v1_0123456789abcdef01234567." + "a" * 43,
+        ),
     )
     monkeypatch.setattr(api_key_operations, "ensure_key_schema", AsyncMock(return_value=False))
-    monkeypatch.setattr(api_key_operations, "create_key", AsyncMock(return_value=created))
-    monkeypatch.setattr(auth_keys, "operator_identity", lambda: "op@host")
 
-    code = cli.main(
-        ["auth", "keys", "create", "--tenant", "t", "--owner", "user-x", "--name", "k",
-         "--expires-in", "1d", "--secret-output", "./k.key"]
-    )  # fmt: skip
+    async def bootstrap(settings: object, request: object, *, deliver) -> BootstrapResult:
+        await deliver(created.key)
+        return created
+
+    monkeypatch.setattr(access_operations, "bootstrap_admin", bootstrap)
+    monkeypatch.setattr(auth_bootstrap, "operator_identity", lambda: "op@host")
+
+    code = cli.main([*_BOOTSTRAP, "--secret-output", "./k.key"])
 
     assert code == 0, capsys.readouterr().err
     expected = in_project_subdirectory / "k.key"
@@ -68,6 +85,7 @@ def test_a_relative_secret_output_lands_where_the_user_stood_and_is_reported_abs
 def activated_from_subdirectory(
     in_project_subdirectory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
+    """Activate the project from its subdirectory and return the subdirectory."""
     monkeypatch.setattr(project_module, "_ACTIVE", None)
     project = project_module.find_project()
     assert project is not None
@@ -78,6 +96,7 @@ def activated_from_subdirectory(
 def test_a_relative_body_file_is_read_from_where_the_user_stood(
     activated_from_subdirectory: Path,
 ) -> None:
+    """A relative body file is read from the invocation directory; an absolute one as is."""
     (activated_from_subdirectory / "body.yaml").write_text("name: demo\n", encoding="utf-8")
 
     assert bodies.read_document("body.yaml") == {"name": "demo"}
@@ -88,6 +107,7 @@ def test_a_relative_body_file_is_read_from_where_the_user_stood(
 def test_a_body_read_from_stdin_ignores_the_invocation_directory(
     activated_from_subdirectory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """``-`` reads the body from stdin wherever the command ran."""
     monkeypatch.setattr("sys.stdin", io.StringIO("name: demo\n"))
 
     assert bodies.read_document("-") == {"name": "demo"}
@@ -96,6 +116,7 @@ def test_a_body_read_from_stdin_ignores_the_invocation_directory(
 def test_a_relative_config_is_found_from_where_the_user_stood(
     in_project_subdirectory: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
+    """A relative ``--config`` is found from the invocation directory."""
     monkeypatch.setattr(project_module, "_ACTIVE", None)
     (in_project_subdirectory / "profiles.yaml").write_text(
         "profiles:\n  default:\n    tenant: DEMO\n", encoding="utf-8"
@@ -110,6 +131,7 @@ def test_a_relative_config_is_found_from_where_the_user_stood(
 def test_invocation_cwd_falls_back_to_the_cwd_once_the_process_moves_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The recorded invocation directory applies only while the process stays where it moved."""
     monkeypatch.setattr(project_module, "_INVOCATION", (tmp_path / "origin", tmp_path))
     monkeypatch.chdir(tmp_path)
     assert project_module.invocation_cwd() == tmp_path / "origin"
@@ -120,6 +142,7 @@ def test_invocation_cwd_falls_back_to_the_cwd_once_the_process_moves_on(
 
 
 def _checkout_under_a_stray_project(tmp_path: Path) -> tuple[Path, Path]:
+    """Return a project root and a checkout inside it, both resolved."""
     home = scaffold(tmp_path / "h")
     checkout = home / "co"
     (checkout / "config" / "sources").mkdir(parents=True)
@@ -130,6 +153,7 @@ def _checkout_under_a_stray_project(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def test_a_nearer_checkout_stops_the_walk_before_an_ancestor_marker(tmp_path: Path) -> None:
+    """Discovery stops at the checkout and never reaches the project marker above it."""
     _home, checkout = _checkout_under_a_stray_project(tmp_path)
     (checkout / "src").mkdir()
 
@@ -140,7 +164,6 @@ def test_a_nearer_checkout_stops_the_walk_before_an_ancestor_marker(tmp_path: Pa
 
 def test_a_projects_own_config_directory_still_resolves_to_the_project(tmp_path: Path) -> None:
     """Every scaffolded project ships config/sources/connectors.yaml next to its marker."""
-
     home, _checkout = _checkout_under_a_stray_project(tmp_path)
     (home / "config" / "sources").mkdir(parents=True)
     (home / "config" / "sources" / "connectors.yaml").write_text(
@@ -155,6 +178,7 @@ def test_a_projects_own_config_directory_still_resolves_to_the_project(tmp_path:
 def test_main_keeps_the_checkout_and_its_write_guard_under_a_stray_marker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
+    """``main`` uses no project under a stray marker and keeps the checkout's write guard."""
     _home, checkout = _checkout_under_a_stray_project(tmp_path)
     monkeypatch.chdir(checkout)
     monkeypatch.delenv("HARBORRAG_PROJECT", raising=False)
@@ -167,23 +191,20 @@ def test_main_keeps_the_checkout_and_its_write_guard_under_a_stray_marker(
     assert checkout_write_refusal() is not None
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     "argv",
     [
         ["me", "--config", "-"],
         ["settings", "export", "--file", "-"],
         ["settings", "import", "-"],
-        [
-            "auth", "keys", "create", "--tenant", "t", "--owner", "user-x", "--name", "k",
-            "--expires-in", "1d", "--secret-output", "-",
-        ],
+        [*_BOOTSTRAP, "--secret-output", "-"],
     ],
     ids=["config", "export-file", "import-file", "secret-output"],
 )  # fmt: skip
 def test_a_dash_is_refused_where_the_command_cannot_use_stdin_or_stdout(
     argv: list[str], in_project_subdirectory: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A path option that cannot read stdin or write stdout refuses ``-`` as a usage error."""
     code = cli.main(argv)
 
     assert code == 2

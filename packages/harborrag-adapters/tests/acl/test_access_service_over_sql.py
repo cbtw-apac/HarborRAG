@@ -8,15 +8,15 @@ import pytest
 
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId
 from harborrag_core.security.access_rules import Action, CandidateRef
-from harborrag_core.security.grants import CallerAccess
-from harborrag_core.testing.access_fakes import KEY_LIFETIME
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
     canary_document_id,
     canary_source_id,
     canary_version_id,
 )
+from harborrag_core.security.grants import CallerAccess
+from harborrag_core.testing.access_fakes import KEY_LIFETIME
 from harborrag_engine.security import AccessRequest, AccessService, AccessServiceOptions
 
 from .conftest import SQL_WORLD_BACKENDS, PermissionWorld

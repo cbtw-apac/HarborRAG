@@ -1,42 +1,56 @@
-"""Rules for MCP reader keys: what makes a presented key valid, and how one is issued.
+"""Rules for API keys: what makes a presented key valid, and how keys are revoked.
 
 No SQL and no transport here. Storage comes in through the ``harborrag_core``
-ports, so both services are unit-tested with in-memory fakes.
+ports, so both services are unit-tested with in-memory fakes. The lifetime and name
+limits here also bound the keys the access admin service issues.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from harborrag_core.ports.api_keys import ApiKeyManager, ApiKeyReader, ApiKeyRecord
-from harborrag_core.security.api_keys import generate_key, hash_matches, parse_key
+from harborrag_core.security.api_keys import hash_matches, parse_key
 
 MIN_LIFETIME = timedelta(hours=1)
+"""The shortest lifetime a key may get."""
 MAX_LIFETIME: dict[str, timedelta] = {
     "dev": timedelta(days=7),
     "staging": timedelta(days=30),
     "prod": timedelta(days=90),
 }
-_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,127}$")
-_OWNER_RE = re.compile(r"^(user|svc|team)-[a-z0-9][a-z0-9-]{0,120}$")
+"""The longest lifetime a key may get, by environment."""
+KEY_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,127}$")
+"""A key name: 1 to 128 lowercase letters, digits or hyphens, not starting with a hyphen."""
 _MAX_REASON = 256
 _MISS_TTL = timedelta(seconds=5)
 _MISS_CACHE_SIZE = 10_000
 
 
 def _utc_now() -> datetime:
+    """Return the current time, timezone-aware UTC."""
     return datetime.now(UTC)
 
 
 class ApiKeyPolicyError(ValueError):
-    """A create or revoke request that the key policy rejects."""
+    """A revoke request that the key policy rejects."""
 
 
 @dataclass(frozen=True, slots=True)
 class VerifiedKey:
+    """A presented key that passed every check.
+
+    Attributes:
+        key_id: Public identifier of the key.
+        tenant_id: The one tenant the key may read.
+        owner: Who the key acts for: a migrated key's old owner, such as ``user-alex``,
+            and otherwise ``user:<user_id>`` or ``group:<group_id>``.
+        expires_at: When the key stops being valid.
+    """
+
     key_id: str
     tenant_id: str
     owner: str
@@ -50,6 +64,11 @@ class ApiKeyVerificationService:
     made-up key does not cost a lookup each time. Only that miss is remembered:
     a wrong secret, a revoked or expired key and a store outage are looked up on
     every call.
+
+    Args:
+        reader: Store the keys are looked up in.
+        environment: The environment this process runs in; a key of another is refused.
+        clock: Current time, timezone-aware UTC.
     """
 
     def __init__(
@@ -65,11 +84,24 @@ class ApiKeyVerificationService:
         self._misses: dict[str, datetime] = {}
 
     async def verify_key(self, raw_key: str) -> VerifiedKey | None:
-        """None means deny. ``AuthStoreUnavailable`` propagates: deny, but distinguishable."""
+        """Check a presented key against its stored row.
 
+        A malformed key, or one from another environment, is refused without a lookup. A
+        stored wildcard tenant is refused too: downstream it would become a grant on every
+        tenant, and issuance never writes one.
+
+        Args:
+            raw_key: The key exactly as the caller presented it.
+
+        Returns:
+            The verified key, or ``None`` to deny.
+
+        Raises:
+            AuthStoreUnavailable: The key store could not be read; deny, but tell it apart.
+        """
         parsed = parse_key(raw_key)
         if parsed is None or parsed.environment != self._environment:
-            return None  # malformed or from another environment: no lookup at all
+            return None
         if self._recently_missed(parsed.key_id):
             return None
         record = await self._reader.get_by_key_id(parsed.key_id)
@@ -85,9 +117,6 @@ class ApiKeyVerificationService:
         if record.environment != self._environment:
             return None
         if record.tenant_id == "*":
-            # A stored wildcard would become an every-tenant grant downstream;
-            # issuance refuses it, and so does verification, in case a row was
-            # written by other means.
             return None
         return VerifiedKey(
             key_id=record.key_id,
@@ -113,18 +142,14 @@ class ApiKeyVerificationService:
         self._misses[key_id] = self._clock() + _MISS_TTL
 
 
-@dataclass(frozen=True, slots=True)
-class CreatedKey:
-    key_id: str
-    tenant_id: str
-    owner: str
-    name: str
-    expires_at: datetime
-    raw_key: str = field(repr=False)  # delivered once by the CLI, never logged
-
-
 class ApiKeyManagementService:
-    """Issue and revoke keys under the lifetime and naming policy."""
+    """List and revoke keys; every revocation needs a reason.
+
+    Args:
+        manager: Store the keys are listed and revoked in.
+        environment: The environment this process runs in, one of ``MAX_LIFETIME``.
+        clock: Current time, timezone-aware UTC.
+    """
 
     def __init__(
         self,
@@ -139,44 +164,40 @@ class ApiKeyManagementService:
         self._environment = environment
         self._clock = clock
 
-    @property
-    def max_lifetime(self) -> timedelta:
-        return MAX_LIFETIME[self._environment]
-
-    async def create_key(
-        self, *, operator: str, tenant_id: str, owner: str, name: str, lifetime: timedelta
-    ) -> CreatedKey:
-        self._validate(tenant_id=tenant_id, owner=owner, name=name, lifetime=lifetime)
-        now = self._clock()
-        new = generate_key(self._environment)
-        record = ApiKeyRecord(
-            key_id=new.key_id,
-            tenant_id=tenant_id,
-            owner=owner,
-            name=name,
-            secret_hash=new.secret_hash,
-            environment=self._environment,
-            created_at=now,
-            created_by=operator,
-            expires_at=now + lifetime,
-        )
-        await self._manager.create(record)
-        return CreatedKey(
-            key_id=new.key_id,
-            tenant_id=tenant_id,
-            owner=owner,
-            name=name,
-            expires_at=record.expires_at,
-            raw_key=new.raw_key,
-        )
-
     async def revoke_key(self, *, operator: str, key_id: str, reason: str) -> bool:
+        """Revoke one key.
+
+        Args:
+            operator: Who revokes the key, recorded with it.
+            key_id: Key to revoke.
+            reason: Why, at most 256 characters; recorded with the key.
+
+        Returns:
+            ``True`` when revoked now, ``False`` when unknown or already revoked.
+
+        Raises:
+            ApiKeyPolicyError: The reason is blank or longer than 256 characters.
+        """
         self._validate_reason(reason)
         return await self._manager.revoke(key_id, at=self._clock(), by=operator, reason=reason)
 
     async def revoke_owner(
         self, *, operator: str, tenant_id: str, owner: str, reason: str
     ) -> list[str]:
+        """Revoke every active key of one owner in one tenant.
+
+        Args:
+            operator: Who revokes the keys, recorded with them.
+            tenant_id: Tenant of the keys; must not be blank.
+            owner: ``user:<user_id>``, ``group:<group_id>``, or a migrated key's old owner.
+            reason: Why, at most 256 characters; recorded with each key.
+
+        Returns:
+            The IDs of the keys revoked now.
+
+        Raises:
+            ApiKeyPolicyError: The reason is blank or too long, or the tenant is blank.
+        """
         self._validate_reason(reason)
         if not tenant_id.strip():
             raise ApiKeyPolicyError("tenant_id must not be empty")
@@ -185,32 +206,18 @@ class ApiKeyManagementService:
         )
 
     async def list_keys(self, tenant_id: str) -> list[ApiKeyRecord]:
-        return await self._manager.list_for_tenant(tenant_id)
+        """Return every key of one tenant, revoked ones included.
 
-    def _validate(self, *, tenant_id: str, owner: str, name: str, lifetime: timedelta) -> None:
-        if (
-            not tenant_id
-            or tenant_id != tenant_id.strip()
-            or any(ch.isspace() for ch in tenant_id)
-            or len(tenant_id) > 128
-        ):
-            raise ApiKeyPolicyError("tenant_id must be a non-empty identifier without whitespace")
-        if tenant_id == "*":
-            # The transport reads "*" as "every tenant"; a reader key names one.
-            raise ApiKeyPolicyError("tenant_id must name one tenant, not the '*' wildcard")
-        if not _OWNER_RE.fullmatch(owner):
-            raise ApiKeyPolicyError(
-                "owner must look like user-<name>, svc-<name> or team-<name> (lowercase, digits, '-')"
-            )
-        if not _NAME_RE.fullmatch(name):
-            raise ApiKeyPolicyError("name must be 1-128 lowercase letters, digits or '-'")
-        if lifetime < MIN_LIFETIME:
-            raise ApiKeyPolicyError("lifetime must be at least 1 hour")
-        if lifetime > self.max_lifetime:
-            days = self.max_lifetime.days
-            raise ApiKeyPolicyError(f"lifetime must not exceed {days} days in {self._environment}")
+        Args:
+            tenant_id: Tenant of the keys.
+
+        Returns:
+            The keys, newest first.
+        """
+        return await self._manager.list_for_tenant(tenant_id)
 
     @staticmethod
     def _validate_reason(reason: str) -> None:
+        """Refuse a blank reason or one longer than 256 characters."""
         if not reason.strip() or len(reason) > _MAX_REASON:
             raise ApiKeyPolicyError("a revocation reason of at most 256 characters is required")

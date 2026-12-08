@@ -1,136 +1,156 @@
-"""Issue, verify, list and revoke a reader key end to end on a migrated control DB."""
+"""Verify, list and revoke an API key end to end on a migrated control database."""
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from alembic import command
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import text
 
+from harborrag_adapters.repositories.database.control_plane import migrations
+from harborrag_adapters.repositories.database.control_plane.engine import (
+    create_control_plane_engine,
+)
 from harborrag_adapters.repositories.database.control_plane.migrations import (
     _build_config,
     head_revision,
     run_migrations,
 )
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security.access_admin import IssuedKey
+from harborrag_engine.security import BootstrapRequest, BootstrapResult
 from harborrag_runtime.composition.mcp_auth import build_api_key_verification
 from harborrag_runtime.config.settings import RuntimeSettings
-from harborrag_runtime.security import api_key_operations
+from harborrag_runtime.security import access_operations, api_key_operations
+
+pytestmark = pytest.mark.unit
+
+TENANT = "engineering"
+OPERATOR = "op@host"
+BEFORE_KEYS_MOVED = "0054"
+"""The revision before the one that moved every key into ``acl_api_keys``."""
+HEAD = api_key_operations.KeySchemaNeed.HEAD
+KEYS_MOVED = api_key_operations.KeySchemaNeed.KEYS_MOVED
+UPGRADE_HINT = "start the API once"
 
 
 @pytest.fixture
 def settings(tmp_path: Path) -> RuntimeSettings:
+    """Settings for a SQLite control database migrated to head."""
     dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
     run_migrations(dsn)
     return RuntimeSettings(control_db_url=dsn)
 
 
-@pytest.mark.asyncio
-async def test_key_lifecycle(settings: RuntimeSettings) -> None:
-    created = await api_key_operations.create_key(
-        settings,
-        operator="op@host",
-        tenant_id="engineering",
-        owner="user-demo",
-        name="laptop",
+async def _deliver_nowhere(issued: IssuedKey) -> None:
+    """Accept the key and keep it nowhere; the tests read it from the result."""
+
+
+async def _bootstrap(settings: RuntimeSettings) -> BootstrapResult:
+    """Create the tenant's first admin, whose personal key the tests verify and revoke."""
+    request = BootstrapRequest(
+        tenant_id=TenantId(TENANT),
+        email="admin.user@example.com",
+        display_name="Admin User",
+        operator=OPERATOR,
+        key_name="admin-laptop",
         lifetime=timedelta(days=1),
     )
+    return await access_operations.bootstrap_admin(settings, request, deliver=_deliver_nowhere)
+
+
+@pytest.mark.asyncio
+async def test_key_lifecycle(settings: RuntimeSettings) -> None:
+    """A bootstrap key verifies, is listed, and is refused on the next request once revoked."""
+    created = await _bootstrap(settings)
+    key_id = str(created.key.key_id)
+    owner = f"user:{created.user_id}"
 
     verifier = build_api_key_verification(settings)
-    verified = await verifier.verify_key(created.raw_key)
-    assert verified is not None and verified.tenant_id == "engineering"
+    verified = await verifier.verify_key(created.key.raw_key)
+    listed = await api_key_operations.list_keys(settings, TENANT)
+    outcome = await api_key_operations.revoke_key(
+        settings, operator=OPERATOR, key_id=key_id, reason="lost"
+    )
 
-    listed = await api_key_operations.list_keys(settings, "engineering")
-    assert [(k["key_id"], k["state"], k["created_by"]) for k in listed] == [
-        (created.key_id, "active", "op@host")
+    assert verified is not None
+    assert (verified.tenant_id, verified.owner) == (TENANT, owner)
+    assert [(key["key_id"], key["owner"], key["state"]) for key in listed] == [
+        (key_id, owner, "active")
     ]
     assert all("secret" not in field for field in listed[0])
-
-    assert (
-        await api_key_operations.revoke_key(
-            settings, operator="op@host", key_id=created.key_id, reason="lost"
-        )
-        == "revoked"
-    )
-    assert await verifier.verify_key(created.raw_key) is None  # next request is refused
-    assert (await api_key_operations.list_keys(settings, "engineering"))[0]["state"] == "revoked"
+    assert outcome == "revoked"
+    assert await verifier.verify_key(created.key.raw_key) is None
+    assert (await api_key_operations.list_keys(settings, TENANT))[0]["state"] == "revoked"
 
 
 @pytest.mark.asyncio
 async def test_revoke_owner_covers_every_active_key(settings: RuntimeSettings) -> None:
-    ids = []
-    for name in ("laptop", "desktop"):
-        created = await api_key_operations.create_key(
-            settings,
-            operator="op",
-            tenant_id="engineering",
-            owner="user-demo",
-            name=name,
-            lifetime=timedelta(hours=2),
-        )
-        ids.append(created.key_id)
+    """Revoking an owner revokes each of its active keys once."""
+    created = await _bootstrap(settings)
+    owner = f"user:{created.user_id}"
 
     revoked = await api_key_operations.revoke_owner(
-        settings, operator="op", tenant_id="engineering", owner="user-demo", reason="left"
+        settings, operator=OPERATOR, tenant_id=TENANT, owner=owner, reason="left"
+    )
+    again = await api_key_operations.revoke_owner(
+        settings, operator=OPERATOR, tenant_id=TENANT, owner=owner, reason="again"
     )
 
-    assert sorted(revoked) == sorted(ids)
-    assert not await api_key_operations.revoke_owner(
-        settings, operator="op", tenant_id="engineering", owner="user-demo", reason="again"
-    )
+    assert revoked == [str(created.key.key_id)]
+    assert again == []
 
 
 @pytest.mark.asyncio
 async def test_ensure_key_schema_reports_or_applies_missing_migrations(tmp_path: Path) -> None:
+    """Without ``migrate`` a fresh database is reported; with it, it is migrated to head.
+
+    Only the command that offers ``--migrate`` is told to use it. Mutant killed: the
+    ``--migrate`` hint given to ``list`` and ``revoke``, which have no such option.
+    """
     empty = RuntimeSettings(control_db_url=f"sqlite+aiosqlite:///{tmp_path}/fresh.db")
 
     with pytest.raises(api_key_operations.ApiKeySchemaMissing, match="--migrate"):
         await api_key_operations.ensure_key_schema(empty, migrate=False)
-    with pytest.raises(api_key_operations.ApiKeySchemaMissing, match="--migrate"):
-        await api_key_operations.ensure_key_schema(empty, migrate=False, require_head=False)
+    with pytest.raises(api_key_operations.ApiKeySchemaMissing) as without_option:
+        await api_key_operations.ensure_key_schema(empty, migrate=False, need=KEYS_MOVED)
+    assert UPGRADE_HINT in str(without_option.value)
+    assert "--migrate" not in str(without_option.value)
 
     assert await api_key_operations.ensure_key_schema(empty, migrate=True) is True
     assert await api_key_operations.ensure_key_schema(empty, migrate=False) is False
-    created = await api_key_operations.create_key(
-        empty, operator="op", tenant_id="t", owner="user-x", name="k", lifetime=timedelta(hours=1)
-    )
-    assert created.key_id
+    assert await api_key_operations.list_keys(empty, TENANT) == []
 
 
 @pytest.mark.asyncio
 async def test_migrate_refuses_a_key_table_without_a_migration_stamp(tmp_path: Path) -> None:
-    # A key table created outside alembic: upgrading from "no revision" would try to
-    # create it again and fail with a raw driver error the CLI can only name by type.
-    import sqlite3
-
+    """A key table created outside Alembic is named, because upgrading from nothing would fail."""
     path = tmp_path / "unstamped.db"
     with sqlite3.connect(path) as connection:
-        connection.execute("CREATE TABLE mcp_api_keys (key_id TEXT PRIMARY KEY)")
+        connection.execute("CREATE TABLE acl_api_keys (key_id TEXT PRIMARY KEY)")
     unstamped = RuntimeSettings(control_db_url=f"sqlite+aiosqlite:///{path}")
 
     with pytest.raises(api_key_operations.ApiKeySchemaUnstamped) as failure:
         await api_key_operations.ensure_key_schema(unstamped, migrate=True)
 
     message = str(failure.value)
-    assert "mcp_api_keys" in message and "no migration stamp" in message
+    assert "acl_api_keys" in message and "no migration stamp" in message
     assert "alembic" in message and "--migrate" in message
 
 
 @pytest.fixture
-def behind_head(tmp_path: Path) -> tuple[RuntimeSettings, str]:
+def before_keys_moved(tmp_path: Path) -> tuple[RuntimeSettings, str]:
+    """Settings for a database whose key table exists, but whose keys have not moved yet."""
     dsn = f"sqlite+aiosqlite:///{tmp_path}/behind.db"
-    command.upgrade(_build_config(dsn), "0039")
+    command.upgrade(_build_config(dsn), BEFORE_KEYS_MOVED)
     return RuntimeSettings(control_db_url=dsn), dsn
 
 
 async def _version(dsn: str) -> str:
-    from sqlalchemy import text
-
-    from harborrag_adapters.repositories.database.control_plane.engine import (
-        create_control_plane_engine,
-    )
-
+    """Return the revision the database is stamped at."""
     engine = create_control_plane_engine(dsn)
     try:
         async with engine.connect() as connection:
@@ -143,9 +163,10 @@ async def _version(dsn: str) -> str:
 
 @pytest.mark.asyncio
 async def test_migrate_upgrades_a_database_behind_head(
-    behind_head: tuple[RuntimeSettings, str],
+    before_keys_moved: tuple[RuntimeSettings, str],
 ) -> None:
-    behind, dsn = behind_head
+    """``migrate`` upgrades a database behind head, and a second run changes nothing."""
+    behind, dsn = before_keys_moved
 
     assert await api_key_operations.ensure_key_schema(behind, migrate=True) is True
 
@@ -154,56 +175,63 @@ async def test_migrate_upgrades_a_database_behind_head(
 
 
 @pytest.mark.asyncio
-async def test_behind_head_without_migrate_is_reported(
-    behind_head: tuple[RuntimeSettings, str],
+async def test_a_database_before_the_key_move_is_behind_for_every_command(
+    before_keys_moved: tuple[RuntimeSettings, str],
 ) -> None:
-    behind, dsn = behind_head
+    """Before 0055 the keys still sit in the old table, so even ``list`` and ``revoke`` stop.
 
-    with pytest.raises(api_key_operations.ApiKeySchemaBehind) as raised:
-        await api_key_operations.ensure_key_schema(behind, migrate=False)
+    Each refusal says how to upgrade; only ``bootstrap-admin``'s names ``--migrate``.
+    Mutants killed: ``KEYS_MOVED`` trusting any database that has ``acl_api_keys``, where
+    ``revoke --owner`` would report no key while the owner's keys stay active; and the
+    ``--migrate`` hint given to ``list`` and ``revoke``, which have no such option.
+    """
+    behind, dsn = before_keys_moved
+    messages = {}
 
-    message = str(raised.value)
-    assert "0039" in message and head_revision(dsn) in message and "--migrate" in message
-    assert await _version(dsn) == "0039"  # never migrated implicitly
-    # The table exists, so operations that only need it may still proceed.
-    assert (
-        await api_key_operations.ensure_key_schema(behind, migrate=False, require_head=False)
-        is False
-    )
+    for need in (HEAD, KEYS_MOVED):
+        with pytest.raises(api_key_operations.ApiKeySchemaBehind) as raised:
+            await api_key_operations.ensure_key_schema(behind, migrate=False, need=need)
+        messages[need] = str(raised.value)
+
+    for message in messages.values():
+        assert BEFORE_KEYS_MOVED in message and head_revision(dsn) in message
+        assert UPGRADE_HINT in message
+    assert "--migrate" in messages[HEAD]
+    assert "--migrate" not in messages[KEYS_MOVED]
+    assert await _version(dsn) == BEFORE_KEYS_MOVED
 
 
 @pytest.mark.asyncio
-async def test_a_constraint_rejection_becomes_a_fixed_message(
+async def test_list_and_revoke_accept_a_database_behind_head_once_the_keys_moved(
     settings: RuntimeSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def reject(*args: object, **kwargs: object) -> None:
-        raise IntegrityError("INSERT ... hunter2", {"secret_hash": "hunter2"}, Exception("hunter2"))
+    """A database at or after 0055 but behind a newer head still serves ``list`` and ``revoke``.
 
-    monkeypatch.setattr(
-        "harborrag_engine.security.ApiKeyManagementService.create_key", reject, raising=True
+    Mutant killed: the key-move check inverted, which stops revocation on every database
+    that is merely behind.
+    """
+    monkeypatch.setattr(migrations, "head_revision", lambda dsn: "9999")
+
+    assert (
+        await api_key_operations.ensure_key_schema(settings, migrate=False, need=KEYS_MOVED)
+        is False
     )
-
-    with pytest.raises(api_key_operations.ApiKeyRejected) as raised:
-        await api_key_operations.create_key(
-            settings, operator="op", tenant_id="t", owner="user-x", name="k", lifetime=timedelta(1)
-        )
-
-    assert "--migrate" in str(raised.value) and "hunter2" not in str(raised.value)
+    with pytest.raises(api_key_operations.ApiKeySchemaBehind):
+        await api_key_operations.ensure_key_schema(settings, migrate=False)
 
 
 @pytest.mark.asyncio
 async def test_revoke_key_distinguishes_unknown_from_already_revoked(
     settings: RuntimeSettings,
 ) -> None:
-    created = await api_key_operations.create_key(
-        settings, operator="op", tenant_id="t", owner="user-x", name="k", lifetime=timedelta(1)
-    )
+    """Revoking reports a revoked key, an already revoked one and an unknown ID apart."""
+    created = await _bootstrap(settings)
 
     async def revoke(key_id: str) -> str:
         return await api_key_operations.revoke_key(
-            settings, operator="op", key_id=key_id, reason="r"
+            settings, operator=OPERATOR, key_id=key_id, reason="r"
         )
 
-    assert await revoke(created.key_id) == "revoked"
-    assert await revoke(created.key_id) == "already_revoked"
+    assert await revoke(str(created.key.key_id)) == "revoked"
+    assert await revoke(str(created.key.key_id)) == "already_revoked"
     assert await revoke("f" * 24) == "not_found"

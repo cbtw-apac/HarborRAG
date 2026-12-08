@@ -12,7 +12,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GroupId, TenantId
+from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GrantId, GroupId, TenantId, UserId
+from harborrag_core.security.access_admin import (
+    AccessChange,
+    AdminPage,
+    AuditActor,
+    GroupRecord,
+    KeyRecord,
+    UserRecord,
+)
 from harborrag_core.security.access_rules import DocumentFacts, LocatedResources, Narrowing
 from harborrag_core.security.grants import Caller, Grant
 
@@ -118,6 +126,210 @@ class PermissionReader(Protocol):
 
         Returns:
             The facts of each known, fully labelled document, as a read-only mapping.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The store could not be read.
+        """
+        ...
+
+
+@runtime_checkable
+class AccessAdminStore(Protocol):
+    """Writes and reads users, groups, members, grants and keys for the admin functions.
+
+    Used with the owner database role. Every method is scoped to one tenant, and a
+    reference to anything outside that tenant counts as missing.
+    """
+
+    async def apply(self, change: AccessChange, *, actor: AuditActor, at: datetime) -> bool:
+        """Apply one access change and audit it in the same transaction.
+
+        The change and exactly one ``acl_audit_log`` row are written together. The row holds
+        ``actor``, the actor's key ID, the action, the target kind and ID, and ``details``
+        with IDs and the grant role only: never an email, a display name, a secret hash or a
+        revocation reason.
+
+        Args:
+            change: What to change.
+            actor: Who makes the change.
+            at: When the change happens, timezone-aware UTC.
+
+        Returns:
+            ``True`` once the change and its audit row are written; ``False`` when it changes
+            nothing and writes nothing, which only happens when revoking an already revoked
+            key.
+
+        Raises:
+            HarborAlreadyExistsError: A duplicate. ``existing_id`` is the existing user ID
+                for an email in any case, the group ID for a group name, ``"<group_id>:<user_id>"``
+                for a membership, the grant ID for a grant on the same group and target
+                whatever its role, and the tenant admin grant ID for a second tenant bootstrap.
+            UnknownReferenceError: A group, user, project, source (or a source not in its
+                project) or key owner is not in the change's tenant, or a change other than a
+                bootstrap names a tenant with no ``tenants`` row. When the store can tell
+                which reference failed, ``details["field"]`` names it: ``tenant_id``,
+                ``group_id``, ``user_id``, ``project_id``, ``source_id`` or ``owner``. A
+                refusal the store cannot attribute carries no field, such as a concurrent
+                change that removed a reference after the checks, or a database check on a
+                value the admin service never sends. The tenant is checked before anything
+                else. A bootstrap creates the ``tenants`` row if it is missing.
+            HarborNotFoundError: A grant, membership, group or key is missing from the tenant.
+            HarborInUseError: A group still has grants, members or any key row; ``details``
+                holds ``grant_ids``, ``member_user_ids`` and ``key_ids``.
+            HarborAuthorizationUnavailableError: The store could not be read or written.
+        """
+        ...
+
+    async def find_grant(self, tenant_id: TenantId, grant_id: GrantId) -> Grant | None:
+        """Find a grant of the tenant.
+
+        Args:
+            tenant_id: Tenant that owns the grant.
+            grant_id: Grant to find.
+
+        Returns:
+            The grant, or ``None`` when the tenant has none with this ID.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The store could not be read.
+        """
+        ...
+
+    async def find_key(self, tenant_id: TenantId, key_id: ApiKeyId) -> KeyRecord | None:
+        """Find a key of the tenant.
+
+        Args:
+            tenant_id: Tenant of the key's owner.
+            key_id: Key to find.
+
+        Returns:
+            The key, or ``None`` when the tenant has none with this ID.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The store could not be read.
+        """
+        ...
+
+    async def has_user(self, tenant_id: TenantId, user_id: UserId) -> bool:
+        """Tell whether the tenant has a user.
+
+        Args:
+            tenant_id: Tenant to look in.
+            user_id: User to look for.
+
+        Returns:
+            ``True`` when the user exists in the tenant.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The store could not be read.
+        """
+        ...
+
+    async def find_user_by_email(self, tenant_id: TenantId, email: str) -> UserRecord | None:
+        """Find the tenant's user with an email, whatever case it was stored in.
+
+        Read-only: writes no audit row. A user of another tenant with the same email is
+        never returned.
+
+        Args:
+            tenant_id: Tenant to look in.
+            email: Normalized email, as ``normalize_email`` returns it.
+
+        Returns:
+            The user, or ``None`` when the tenant has none with this email.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The store could not be read.
+        """
+        ...
+
+    async def list_users(
+        self, tenant_id: TenantId, *, limit: int, after: str | None
+    ) -> AdminPage[UserRecord]:
+        """List the tenant's users by ID ascending.
+
+        Args:
+            tenant_id: Tenant to list.
+            limit: Page size, already validated by the caller.
+            after: Last user ID of the previous page, exclusive; ``None`` for the first page.
+
+        Returns:
+            One page, with ``next_cursor`` set when more users follow.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The store could not be read.
+        """
+        ...
+
+    async def list_groups(
+        self, tenant_id: TenantId, *, limit: int, after: str | None
+    ) -> AdminPage[GroupRecord]:
+        """List the tenant's groups by ID ascending.
+
+        Args:
+            tenant_id: Tenant to list.
+            limit: Page size, already validated by the caller.
+            after: Last group ID of the previous page, exclusive; ``None`` for the first page.
+
+        Returns:
+            One page, with ``next_cursor`` set when more groups follow.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The store could not be read.
+        """
+        ...
+
+    async def list_members(
+        self, tenant_id: TenantId, group_id: GroupId, *, limit: int, after: str | None
+    ) -> AdminPage[UserRecord]:
+        """List the users of a group by user ID ascending.
+
+        Args:
+            tenant_id: Tenant of the group.
+            group_id: Group whose members to list.
+            limit: Page size, already validated by the caller.
+            after: Last user ID of the previous page, exclusive; ``None`` for the first page.
+
+        Returns:
+            One page, with ``next_cursor`` set when more members follow.
+
+        Raises:
+            HarborNotFoundError: The group is not in the tenant.
+            HarborAuthorizationUnavailableError: The store could not be read.
+        """
+        ...
+
+    async def list_grants(
+        self, tenant_id: TenantId, *, group_id: GroupId | None, limit: int, after: str | None
+    ) -> AdminPage[Grant]:
+        """List the tenant's grants by grant ID ascending.
+
+        Args:
+            tenant_id: Tenant to list.
+            group_id: Only the grants of this group, or ``None`` for all.
+            limit: Page size, already validated by the caller.
+            after: Last grant ID of the previous page, exclusive; ``None`` for the first page.
+
+        Returns:
+            One page, with ``next_cursor`` set when more grants follow.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The store could not be read.
+        """
+        ...
+
+    async def list_keys(
+        self, tenant_id: TenantId, *, limit: int, after: str | None
+    ) -> AdminPage[KeyRecord]:
+        """List the tenant's keys by key ID ascending.
+
+        Args:
+            tenant_id: Tenant of the keys' owners.
+            limit: Page size, already validated by the caller.
+            after: Last key ID of the previous page, exclusive; ``None`` for the first page.
+
+        Returns:
+            One page, with ``next_cursor`` set when more keys follow.
 
         Raises:
             HarborAuthorizationUnavailableError: The store could not be read.
