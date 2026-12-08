@@ -58,6 +58,10 @@ server, and give each deployment its own Temporal namespace.
 
 - The upgrade moves every existing MCP key into the new access tables. Each key keeps its secret, its state and its old owner, and gets read access to its tenant. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
+#### harborrag-runtime
+
+- **Breaking.** Deleting a project, or purging a connection, is refused while an access grant still names it or one of its sources; revoke those grants first. A delete without purge still works. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+
 ### Removed
 
 #### harborrag-app

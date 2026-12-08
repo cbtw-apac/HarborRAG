@@ -29,11 +29,12 @@ from harborrag_core.domain.activity import ActivityEntry
 from harborrag_core.domain.connection import CONNECTION_ID_PATTERN, Connection
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
+from harborrag_core.schemas.ids import ProjectId, TenantId
 from harborrag_engine.control_plane.connection_views import project_view, resolve_any_version
 from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.config.connectors.models import ConnectionValidationError, FieldIssue
 
-from .connection_models import ConnectionRuns
+from .connection_models import ConnectionRuns, GrantsNaming
 from .connections import ConnectionService
 from .effect_recovery import log_activity
 
@@ -56,6 +57,8 @@ class ProjectService:
         control_plane: Returns the control-plane repositories.
         runs: Returns the run registry of connections.
         connections: Connection service the removal cascade deletes through.
+        grants_naming: Names the access grants on a project or its sources, so a delete
+            they would block is refused up front; ``None`` when no access store is wired.
     """
 
     def __init__(
@@ -64,10 +67,12 @@ class ProjectService:
         control_plane: Callable[[], ControlPlaneRepositories],
         runs: Callable[[], Awaitable[ConnectionRuns]],
         connections: ConnectionService,
+        grants_naming: GrantsNaming | None = None,
     ) -> None:
         self._control_plane = control_plane
         self._runs = runs
         self._connections = connections
+        self._grants_naming = grants_naming
 
     async def list_page(
         self,
@@ -198,13 +203,17 @@ class ProjectService:
 
         Raises:
             HarborNotFoundError: No such project in the tenant.
-            HarborInUseError: It has connections and ``cascade`` is false.
+            HarborInUseError: It has connections and ``cascade`` is false, or access
+                grants name it or one of its sources; then ``details["grant_ids"]`` lists
+                them.
+            HarborAuthorizationUnavailableError: The grants could not be read.
             HarborAlreadyRunningError: One of its connections is ingesting.
             HarborUnavailableError: A connection deleted without purge could not be
                 purged; the project is kept, so try again.
         """
         control_plane = self._control_plane()
         project = await self._require(tenant_id, project_id)
+        await self._refuse_if_granted(project)
         connections = await self._project_connections(project)
         if not connections:
             await self._purge_deleted_connections(project)
@@ -300,6 +309,19 @@ class ProjectService:
             raise HarborNotFoundError(f"project {project_id!r} not found")
         return project
 
+    async def _refuse_if_granted(self, project: Project) -> None:
+        """Refuse the delete while a grant names the project or any of its sources."""
+        if self._grants_naming is None:
+            return
+        grant_ids = await self._grants_naming(
+            TenantId(project.tenant_id), project_id=ProjectId(project.id)
+        )
+        if grant_ids:
+            raise HarborInUseError(
+                "an access grant still names this project or one of its sources; revoke it first",
+                details={"grant_ids": list(grant_ids)},
+            )
+
     async def _project_connections(self, project: Project) -> list[Connection]:
         """Every connection of the project, except those deleted without purge."""
         connections, _ = await self._control_plane().connections.list(
@@ -308,7 +330,7 @@ class ProjectService:
         return connections
 
     async def _deleted_connections(self, project: Project) -> list[Connection]:
-        """The project's connections deleted without purge, kept for their documents."""
+        """Return the project's connections deleted without purge, kept for their documents."""
         connections, _ = await self._control_plane().connections.list(
             tenant_ids=frozenset({project.tenant_id}), project_id=project.id, status="deleted"
         )
