@@ -77,6 +77,11 @@ class PublicTaskStore(Protocol):
     ) -> IngestionTaskState | None:
         """Fail a PENDING task whose start was never submitted; return its state, atomically."""
 
+    async def cancel_if_unsubmitted(
+        self, task_id: str, *, reason: str
+    ) -> IngestionTaskState | None:
+        """Cancel a PENDING task whose start is unconfirmed, even if claimed; return its state."""
+
     async def claim_submission(self, task_id: str) -> str | None:
         """Claim a pending task for a start attempt; ``None`` when owned or already started."""
 

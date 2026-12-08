@@ -7,6 +7,7 @@ import logging
 from collections.abc import Sequence
 from datetime import timedelta
 from enum import Enum, auto
+from typing import assert_never
 
 from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import (
@@ -21,7 +22,12 @@ from harborrag_core.contracts.errors import (
     IngestionRetryConflictError,
 )
 from harborrag_core.contracts.events import HarborEvent, event_prefix
-from harborrag_core.ingestion import IngestionTask, IngestionTaskState
+from harborrag_core.ingestion import (
+    SUBMISSION_STATE_KEY,
+    IngestionTask,
+    IngestionTaskState,
+    SubmissionState,
+)
 from harborrag_core.ingestion.run_contracts import (
     IngestionRetryRequest,
     PreparedSourceSubmission,
@@ -51,6 +57,7 @@ from harborrag_runtime.errors import (
     WorkflowNotFoundError,
     WorkflowNotRunningError,
     WorkflowOperationError,
+    WorkflowServiceUnavailableError,
     WorkflowSubmissionError,
 )
 
@@ -66,24 +73,8 @@ from .retry_selection import retryable_document_ids
 
 logger = logging.getLogger("harborrag.runtime.application.ingestion.service")
 
-_SUBMISSION_STATE_KEY = "submission_state"
-_SUBMITTED = "submitted"
-_SUBMITTING = "submitting"
 _DEPENDENCY_UNAVAILABLE = "dependency_unavailable"
 _WORKFLOW_LOOKUP_SECONDS = 5.0
-
-
-class _StaleOutcome(Enum):
-    """What ``_fail_stale_submission`` did with a task past the submission timeout."""
-
-    FAILED = auto()
-    """The task was still unsubmitted and is now ``FAILED``; count it, don't retry it."""
-    RETRY = auto()
-    """A claim (live or stale) holds the row; let the claim/start path handle it as usual."""
-    SKIP = auto()
-    """Nothing to do: the task moved on, vanished, or the attempt itself failed."""
-
-
 _ENDED_WORKFLOW_STATES = {
     "terminated": IngestionTaskState.CANCELLED,
     "canceled": IngestionTaskState.CANCELLED,
@@ -95,6 +86,19 @@ _GONE_WORKFLOW_REASONS: dict[type[WorkflowOperationError], str] = {
     WorkflowNotFoundError: "workflow_not_found",
     WorkflowNotRunningError: "workflow_closed",
 }
+
+
+class _StaleOutcome(Enum):
+    """What the submission timeout did with one pending task."""
+
+    NOT_STALE = auto()
+    """The task is still within the timeout, so the outbox starts it as usual."""
+    FAILED = auto()
+    """The task was still unsubmitted and is now failed as ``dependency_unavailable``."""
+    RETRY = auto()
+    """A claim holds the task and its start may have landed, so the outbox retries it."""
+    SKIP = auto()
+    """The task moved on or vanished, or failing it raised."""
 
 
 async def record_control_action(
@@ -151,11 +155,9 @@ class IngestionApplicationService:
     ) -> dict[str, object]:
         """Register an ingestion and start its workflow, or return the run its key already made.
 
-        A workflow start that cannot be reached leaves the run pending for recovery: the run is
-        still accepted and answered as queued, and the outbox (``recover_pending_submissions``)
-        starts it once the workflow service is reachable again. A failed attempt keeps its
-        claim -- the start may have already landed -- so the outbox only retries it once the
-        claim goes stale, the same guarantee an outbox-started retry gets.
+        A workflow start that fails leaves the run queued, and it is still answered as
+        accepted. The outbox (``recover_pending_submissions``) starts it once the workflow
+        service is reachable again, or fails it once the submission timeout passes.
 
         Args:
             command: The validated ingestion request.
@@ -184,47 +186,12 @@ class IngestionApplicationService:
         task = registration.task
         if (
             task.status is IngestionTaskState.PENDING
-            and task.summary.get(_SUBMISSION_STATE_KEY) != _SUBMITTED
+            and task.summary.get(SUBMISSION_STATE_KEY) != SubmissionState.SUBMITTED
         ):
             submitted_source = source if registration.created else source_from_task(task)
-            # Pre-claim state: a reclaimed stale row means an earlier pass already attempted
-            # a start, so its ambiguity must survive even if this pass never calls Temporal.
-            had_prior_attempt = task.summary.get(_SUBMISSION_STATE_KEY) == _SUBMITTING
             claim = await store.claim_submission(task.task_id)
             if claim is not None:
-                start_called = False
-                try:
-                    client = await self._client_provider()
-                    start_called = True
-                    workflow = await client.start_ingestion(submitted_source)
-                except (WorkflowSubmissionError, RuntimeConnectionError) as error:
-                    log_failure(
-                        logger,
-                        "ingestion.workflow_submission_failed",
-                        error,
-                        FailureKind.CLASSIFIED,
-                        task_id=submitted_source.task_id,
-                        tenant_id=submitted_source.tenant_id,
-                        connection_id=submitted_source.connection_id,
-                    )
-                    # An attempted start is ambiguous (the workflow may already exist), so the
-                    # claim stays unless neither this nor an earlier pass ever called Temporal.
-                    if not start_called and not had_prior_attempt:
-                        await self._release_claim(store, task.task_id, claim)
-                else:
-                    await store.update_summary(
-                        task.task_id,
-                        {_SUBMISSION_STATE_KEY: _SUBMITTED},
-                    )
-                    log_event(
-                        logger,
-                        "ingestion.submitted",
-                        task_id=submitted_source.task_id,
-                        workflow_id=workflow.workflow_id,
-                        tenant_id=submitted_source.tenant_id,
-                        connection_id=submitted_source.connection_id,
-                        mode="force" if submitted_source.force_reprocess else "incremental",
-                    )
+                await self._start_claimed_source(store, task, submitted_source, claim)
         else:
             log_event(
                 logger,
@@ -248,6 +215,48 @@ class IngestionApplicationService:
             "submitted_at": submitted_at,
         }
 
+    async def _start_claimed_source(
+        self,
+        store: PublicTaskStore,
+        task: IngestionTask,
+        source: PreparedSourceSubmission,
+        claim: str,
+    ) -> None:
+        """Start a claimed run's workflow; a failed start leaves the run queued for the outbox.
+
+        The claim goes back at once when no workflow can exist, so the outbox retries the
+        run on its next pass and the submission timeout can still fail it. A start that may
+        have landed keeps its claim until it goes stale.
+        """
+        start_called = False
+        try:
+            client = await self._client_provider()
+            start_called = True
+            workflow = await client.start_ingestion(source)
+        except (WorkflowSubmissionError, RuntimeConnectionError) as error:
+            log_failure(
+                logger,
+                "ingestion.workflow_submission_failed",
+                error,
+                FailureKind.CLASSIFIED,
+                task_id=source.task_id,
+                tenant_id=source.tenant_id,
+                connection_id=source.connection_id,
+            )
+            if _claim_is_safe_to_release(task, error, start_called=start_called):
+                await self._release_claim(store, task.task_id, claim)
+            return
+        await self._confirm_submitted(store, task.task_id)
+        log_event(
+            logger,
+            "ingestion.submitted",
+            task_id=source.task_id,
+            workflow_id=workflow.workflow_id,
+            tenant_id=source.tenant_id,
+            connection_id=source.connection_id,
+            mode="force" if source.force_reprocess else "incremental",
+        )
+
     async def get_task(self, task_id: str) -> dict[str, object]:
         """Return the public document of a run.
 
@@ -270,20 +279,18 @@ class IngestionApplicationService:
 
         Each task is claimed under its row lock before the start, so the submit path
         cannot fail it in between (a started run would then hit FAILED -> RUNNING).
-        The claim is released only when nothing can have started (no client, or a
-        failure before the start call). A start call that fails is ambiguous: the
-        workflow may exist. Its claim, like that of a pass that dies mid-start,
-        stays until it is stale; the store then hands the task out again, and the
-        retry is idempotent because a start treats an existing workflow id as success.
-        A task another pass owns, or that started or settled meanwhile, yields no claim
-        and is skipped.
+        The claim is released when no workflow can exist: no client, a failure before
+        the start call, or a workflow service that stayed unreachable. Any other failed
+        start is ambiguous, since the workflow may exist. Its claim, like that of a pass
+        that dies mid-start, stays until it is stale; the store then hands the task out
+        again, and the retry is idempotent because a start treats an existing workflow id
+        as success. A task another pass owns, or that started or settled meanwhile,
+        yields no claim and is skipped. Once the workflow service is unreachable, the
+        rest of the pass skips starts, since each would wait out the client's retries.
 
-        A task with no live or stale claim, still unsubmitted past
-        ``ingestion_submission_timeout_seconds``, is not retried here: it is failed as
-        ``dependency_unavailable`` instead, so a workflow service down for a long time ends
-        most runs rather than queuing them forever. A claimed task is exempt by design --
-        its start may be ambiguous and in flight -- and keeps retrying past the timeout as
-        long as its own start attempts keep landing in that ambiguous state.
+        A task with no claim, still unsubmitted past ``ingestion_submission_timeout_seconds``,
+        is failed as ``dependency_unavailable`` instead of retried. A claimed task is exempt,
+        because its start may have landed, and keeps retrying until a start settles it.
 
         Args:
             limit: Most pending tasks to examine in this pass.
@@ -294,82 +301,99 @@ class IngestionApplicationService:
         store = await self._task_store_provider()
         timeout = timedelta(seconds=self._settings.ingestion_submission_timeout_seconds)
         recovered = 0
-        timed_out = 0
+        service_unreachable = False
         for task in await store.pending_submissions(limit=limit):
-            skip, failed = await self._handle_if_stale(store, task, timeout)
-            timed_out += int(failed)
-            if skip:
-                continue
-            # Pre-claim state: whether an earlier pass already attempted a start on this row.
-            had_prior_attempt = task.summary.get(_SUBMISSION_STATE_KEY) == _SUBMITTING
-            try:
-                claim = await store.claim_submission(task.task_id)
-                if claim is None:
+            match await self._stale_outcome(store, task, timeout):
+                case _StaleOutcome.FAILED | _StaleOutcome.SKIP:
                     continue
-            except Exception as error:  # noqa: BLE001 - one bad task must not starve the outbox
-                log_failure(
-                    logger,
-                    "ingestion.pending_submission_claim_failed",
-                    error,
-                    FailureKind.UNEXPECTED,
-                    task_id=task.task_id,
-                )
+                case _StaleOutcome.NOT_STALE | _StaleOutcome.RETRY:
+                    pass
+                case unexpected:
+                    assert_never(unexpected)
+            if service_unreachable:
                 continue
-            start_called = False
-            try:
-                client = await self._client_provider()
-                if RunKind.of(task.request) is RunKind.RETRY:
-                    retry = retry_from_task(task)
-                    start_called = True
-                    await client.start_retry_failures(retry)
-                else:
-                    source = source_from_task(task)
-                    start_called = True
-                    await client.start_ingestion(source)
-            except Exception as error:  # noqa: BLE001 - one bad task must not starve the outbox
-                log_failure(
-                    logger,
-                    "ingestion.pending_submission_recovery_failed",
-                    error,
-                    FailureKind.UNEXPECTED,
-                    task_id=task.task_id,
-                )
-                if not start_called and not had_prior_attempt:
-                    await self._release_claim(store, task.task_id, claim)
+            claim = await self._claim_for_recovery(store, task)
+            if claim is None:
                 continue
-            try:
-                await store.update_summary(task.task_id, {_SUBMISSION_STATE_KEY: _SUBMITTED})
-            except Exception as error:  # noqa: BLE001 - the run started; a stale claim is re-tried
-                log_failure(
-                    logger,
-                    "ingestion.recovered_submission_unconfirmed",
-                    error,
-                    FailureKind.UNEXPECTED,
-                    task_id=task.task_id,
-                )
-            recovered += 1
-        if timed_out:
-            logger.warning("Timed out %d pending ingestion submissions", timed_out)
+            error = await self._start_recovered(store, task, claim)
+            if error is None:
+                recovered += 1
+            elif isinstance(error, (WorkflowServiceUnavailableError, RuntimeConnectionError)):
+                service_unreachable = True
         return recovered
 
-    @classmethod
-    async def _handle_if_stale(
-        cls, store: PublicTaskStore, task: IngestionTask, timeout: timedelta
-    ) -> tuple[bool, bool]:
-        """Returns ``(skip, timed_out)``: whether to skip the claim/start path this pass, and
-        whether the task was just failed as ``dependency_unavailable``. ``(False, False)`` for a
-        task within the timeout window or one whose claim should still be retried as usual.
+    @staticmethod
+    async def _claim_for_recovery(store: PublicTaskStore, task: IngestionTask) -> str | None:
+        """Claim a pending task for an outbox start; ``None`` when owned, settled or failing."""
+        try:
+            return await store.claim_submission(task.task_id)
+        except Exception as error:  # noqa: BLE001 - one bad task must not starve the outbox
+            log_failure(
+                logger,
+                "ingestion.pending_submission_claim_failed",
+                error,
+                FailureKind.UNEXPECTED,
+                task_id=task.task_id,
+            )
+            return None
+
+    async def _start_recovered(
+        self, store: PublicTaskStore, task: IngestionTask, claim: str
+    ) -> Exception | None:
+        """Start a claimed pending task's workflow and confirm it.
+
+        Returns:
+            The error that stopped the start, or ``None`` once the workflow started.
         """
+        start_called = False
+        try:
+            client = await self._client_provider()
+            if RunKind.of(task.request) is RunKind.RETRY:
+                retry = retry_from_task(task)
+                start_called = True
+                await client.start_retry_failures(retry)
+            else:
+                source = source_from_task(task)
+                start_called = True
+                await client.start_ingestion(source)
+        except Exception as error:  # noqa: BLE001 - one bad task must not starve the outbox
+            log_failure(
+                logger,
+                "ingestion.pending_submission_recovery_failed",
+                error,
+                FailureKind.UNEXPECTED,
+                task_id=task.task_id,
+            )
+            if _claim_is_safe_to_release(task, error, start_called=start_called):
+                await self._release_claim(store, task.task_id, claim)
+            return error
+        await self._confirm_submitted(store, task.task_id)
+        return None
+
+    @staticmethod
+    async def _confirm_submitted(store: PublicTaskStore, task_id: str) -> None:
+        """Mark a started run ``submitted``; a failed write leaves a claim the outbox re-confirms."""
+        try:
+            await store.update_summary(
+                task_id, {SUBMISSION_STATE_KEY: SubmissionState.SUBMITTED.value}
+            )
+        except Exception as error:  # noqa: BLE001 - the run started; a stale claim is re-tried
+            log_failure(
+                logger,
+                "ingestion.recovered_submission_unconfirmed",
+                error,
+                FailureKind.UNEXPECTED,
+                task_id=task_id,
+            )
+
+    @classmethod
+    async def _stale_outcome(
+        cls, store: PublicTaskStore, task: IngestionTask, timeout: timedelta
+    ) -> _StaleOutcome:
+        """Fail ``task`` as ``dependency_unavailable`` if it sat unsubmitted past ``timeout``."""
         if task.submitted_at is None or utc_now() - task.submitted_at <= timeout:
-            return False, False
-        outcome = await cls._fail_stale_submission(store, task)
-        if outcome is _StaleOutcome.FAILED:
-            return True, True
-        if outcome is _StaleOutcome.RETRY:
-            # A live or stale claim holds the row (``fail_if_unsubmitted`` only touches rows
-            # awaiting submission); let the claim/start path below retry or reclaim it.
-            return False, False
-        return True, False  # _StaleOutcome.SKIP
+            return _StaleOutcome.NOT_STALE
+        return await cls._fail_stale_submission(store, task)
 
     @staticmethod
     async def _fail_stale_submission(store: PublicTaskStore, task: IngestionTask) -> _StaleOutcome:
@@ -379,12 +403,22 @@ class IngestionApplicationService:
                 task.task_id,
                 summary={**task.summary, "error_code": _DEPENDENCY_UNAVAILABLE},
             )
-        except Exception:  # noqa: BLE001 - one bad task must not starve the outbox
-            logger.exception(
-                "Timing out a pending ingestion submission failed task_id=%s", task.task_id
+        except Exception as error:  # noqa: BLE001 - one bad task must not starve the outbox
+            log_failure(
+                logger,
+                "ingestion.submission_timeout_failed",
+                error,
+                FailureKind.UNEXPECTED,
+                task_id=task.task_id,
             )
             return _StaleOutcome.SKIP
         if state is IngestionTaskState.FAILED:
+            log_event(
+                logger,
+                "ingestion.submission_timed_out",
+                level=logging.WARNING,
+                task_id=task.task_id,
+            )
             return _StaleOutcome.FAILED
         if state is IngestionTaskState.PENDING:
             return _StaleOutcome.RETRY
@@ -531,15 +565,12 @@ class IngestionApplicationService:
     async def _cancel_workflow(self, store: PublicTaskStore, task: IngestionTask) -> IngestionTask:
         """Ask the run's workflow to cancel and return the run as it now stands.
 
-        A queued source run whose workflow start was never confirmed, as of the caller's
-        snapshot, has no workflow to ask, in Temporal or out of it, so it is recorded as
-        cancelled locally without a call to the workflow service -- but only once that is
-        reconfirmed under the row's own lock; a start that races the cancel is refused by
-        the run's first activity, and a start a concurrent pass already confirmed falls
-        through to ask Temporal instead, since a workflow may now exist. A run whose
-        workflow is gone or closed some other way, such as one whose history passed the
-        namespace retention, is recorded as cancelled here too, since no workflow is left
-        to record it.
+        A queued source run whose workflow start is unconfirmed is cancelled locally,
+        without the workflow service, so it can be cancelled while Temporal is down. A
+        start confirmed since the caller's snapshot falls through to ask Temporal, since
+        a workflow now exists. A run whose workflow is gone or closed some other way, such
+        as one whose history passed the namespace retention, is recorded as cancelled here
+        too, since no workflow is left to record it.
 
         Args:
             store: The run registry.
@@ -575,24 +606,23 @@ class IngestionApplicationService:
     async def _cancel_unsubmitted(
         self, store: PublicTaskStore, task_id: str, *, reason: str
     ) -> bool:
-        """Record a queued run with no workflow as cancelled, if it is still confirmed unsubmitted.
+        """Record a queued run as cancelled while its workflow start is still unconfirmed.
 
-        Takes the submission claim first, under the row's own lock, rather than trusting the
-        caller's earlier snapshot: a claim that fails means the row moved on since then (a
-        concurrent submit or recovery pass confirmed or started it), so a workflow may now
-        exist and the caller must ask Temporal instead of forcing a local cancellation.
+        The store re-checks that under the row's lock, not the caller's snapshot. A free
+        submission claim is held meanwhile so recovery cannot start the run. A claim another
+        pass holds does not stop the cancel: a start that goes through gets no further than
+        the run's first activity, which refuses a cancelled run.
 
         Returns:
             Whether the run was recorded as cancelled here.
         """
         claim = await store.claim_submission(task_id)
-        if claim is None:
-            return False
         try:
-            await store.close_abandoned(task_id, IngestionTaskState.CANCELLED, reason=reason)
+            state = await store.cancel_if_unsubmitted(task_id, reason=reason)
         finally:
-            await self._release_claim(store, task_id, claim)
-        return True
+            if claim is not None:
+                await self._release_claim(store, task_id, claim)
+        return state is IngestionTaskState.CANCELLED
 
     async def settle_if_ended(self, task_id: str) -> bool:
         """Record the end of a run whose workflow ended without recording it.
@@ -652,6 +682,11 @@ class IngestionApplicationService:
     ) -> dict[str, object]:
         """Start a retry run of a finished run's failed documents.
 
+        The retry run is claimed before its start, as in ``submit``, so the submission
+        timeout cannot fail a start in flight. A start that fails leaves the run queued and
+        still accepted: the outbox starts it later, or the timeout fails it. A claim another
+        pass already holds means that pass starts the run, so this call starts nothing.
+
         Args:
             task_id: The finished run.
             document_ids: Documents to retry; empty retries every retryable failure.
@@ -664,7 +699,8 @@ class IngestionApplicationService:
         Raises:
             IngestionNotFoundError: No such run.
             IngestionRetryConflictError: The run is not finished or has no retryable failures.
-            HarborConnectionError: The workflow service could not take the retry.
+            HarborConnectionError: The submission timeout failed the retry run before this
+                call could claim it.
         """
         store = await self._task_store_provider()
         original = await self._required_task(store, task_id)
@@ -689,59 +725,57 @@ class IngestionApplicationService:
             actor=actor,
             actor_type=actor_type,
         )
-        # Claimed first, same as submit(), so the timeout can't fail a start still in flight.
-        claim = await store.claim_submission(registration.task.task_id)
-        if claim is None:
-            # Lost the race: recovery may have already failed this row as unsubmitted past
-            # the timeout, or another pass already claimed and is starting it. Either way,
-            # this call must not start a second, unclaimed workflow against it.
-            current = await self._required_task(store, registration.task.task_id)
-            if current.status is IngestionTaskState.FAILED:
-                raise HarborConnectionError("Ingestion retry service is temporarily unavailable.")
-            return {
-                "task_id": task_id,
-                "retry_task_id": registration.task.task_id,
-                "accepted_document_count": len(selected),
-                "message": "Failed documents accepted for retry",
-            }
-        start_called = False
-        try:
-            tenant_id = str(original.request.get("tenant_id") or self._settings.tenant_id)
-            retry = IngestionRetryRequest(
-                retry_task_id=retry_task_id,
-                original_task_id=task_id,
-                tenant_id=tenant_id,
-                document_ids=tuple(selected),
-            )
-            client = await self._client_provider()
-            start_called = True
-            await client.start_retry_failures(retry)
-        except (WorkflowSubmissionError, RuntimeConnectionError) as error:
-            # Ambiguous after the call (workflow may already exist); release only before it.
-            if not start_called:
-                await self._release_claim(store, registration.task.task_id, claim)
-            raise HarborConnectionError(
-                "Ingestion retry service is temporarily unavailable."
-            ) from error
-        try:
-            await store.update_summary(
-                registration.task.task_id,
-                {_SUBMISSION_STATE_KEY: _SUBMITTED},
-            )
-        except Exception as error:  # noqa: BLE001 - the run started; a stale claim is re-tried
-            log_failure(
-                logger,
-                "ingestion.recovered_submission_unconfirmed",
-                error,
-                FailureKind.UNEXPECTED,
-                task_id=registration.task.task_id,
-            )
-        return {
+        tenant_id = str(original.request.get("tenant_id") or self._settings.tenant_id)
+        retry = IngestionRetryRequest(
+            retry_task_id=retry_task_id,
+            original_task_id=task_id,
+            tenant_id=tenant_id,
+            document_ids=tuple(selected),
+        )
+        accepted: dict[str, object] = {
             "task_id": task_id,
             "retry_task_id": registration.task.task_id,
             "accepted_document_count": len(selected),
             "message": "Failed documents accepted for retry",
         }
+        claim = await store.claim_submission(registration.task.task_id)
+        if claim is not None:
+            await self._start_claimed_retry(store, registration.task, retry, claim)
+            return accepted
+        current = await self._required_task(store, registration.task.task_id)
+        if current.status is IngestionTaskState.FAILED:
+            raise HarborConnectionError("Ingestion retry service is temporarily unavailable.")
+        return accepted
+
+    async def _start_claimed_retry(
+        self,
+        store: PublicTaskStore,
+        task: IngestionTask,
+        retry: IngestionRetryRequest,
+        claim: str,
+    ) -> None:
+        """Start a claimed retry run's workflow; a failed start leaves it queued for the outbox.
+
+        The claim goes back at once when no workflow can exist, and stays until it goes stale
+        when the start may have landed.
+        """
+        start_called = False
+        try:
+            client = await self._client_provider()
+            start_called = True
+            await client.start_retry_failures(retry)
+        except (WorkflowSubmissionError, RuntimeConnectionError) as error:
+            log_failure(
+                logger,
+                "ingestion.retry_submission_failed",
+                error,
+                FailureKind.CLASSIFIED,
+                task_id=task.task_id,
+            )
+            if _claim_is_safe_to_release(task, error, start_called=start_called):
+                await self._release_claim(store, task.task_id, claim)
+            return
+        await self._confirm_submitted(store, task.task_id)
 
     async def _build_source(self, command: IngestionCreateCommand) -> PreparedSourceSubmission:
         """Prepare the submission of the connection ``command`` names.
@@ -803,5 +837,17 @@ def _may_await_submission(task: IngestionTask, kind: RunKind) -> bool:
     return (
         kind is RunKind.SOURCE
         and task.status is IngestionTaskState.PENDING
-        and task.summary.get(_SUBMISSION_STATE_KEY) != _SUBMITTED
+        and task.summary.get(SUBMISSION_STATE_KEY) != SubmissionState.SUBMITTED
     )
+
+
+def _claim_is_safe_to_release(task: IngestionTask, error: Exception, *, start_called: bool) -> bool:
+    """Whether a failed start leaves no workflow that might exist, so its claim can go back.
+
+    ``task`` is the run as read before this pass claimed it. A start that called Temporal
+    is ambiguous unless Temporal stayed unreachable throughout, and an earlier pass's
+    ambiguous start stays ambiguous even when this pass never calls Temporal.
+    """
+    if task.summary.get(SUBMISSION_STATE_KEY) == SubmissionState.SUBMITTING:
+        return False
+    return not start_called or isinstance(error, WorkflowServiceUnavailableError)

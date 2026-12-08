@@ -60,13 +60,13 @@ class _RacingRegistry(IngestionTaskRegistry):
             self.raced.append(await self.after_listing())
         return pending
 
-    async def close_abandoned(
-        self, task_id: str, state: IngestionTaskState, *, reason: str
-    ) -> None:
-        """Let the racing caller run, then close the run."""
+    async def cancel_if_unsubmitted(
+        self, task_id: str, *, reason: str
+    ) -> IngestionTaskState | None:
+        """Let the racing caller run, then cancel the queued run."""
         if self.before_closing is not None:
             self.raced.append(await self.before_closing())
-        await super().close_abandoned(task_id, state, reason=reason)
+        return await super().cancel_if_unsubmitted(task_id, reason=reason)
 
 
 def _service(
