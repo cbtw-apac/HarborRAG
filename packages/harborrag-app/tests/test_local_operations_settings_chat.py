@@ -152,11 +152,13 @@ async def test_a_streamed_completion_is_framed_as_events(operations: LocalOperat
     assert completion.body is None
     assert completion.events is not None
     frames = [frame async for frame in completion.events]
-    assert [frame.split(b"\n", 1)[0] for frame in frames] == [
-        b"event: response.started",
-        b"event: response.output_text.delta",
-        b"event: response.completed",
-    ]
+    lines = [frame.split(b"\n") for frame in frames]
+    ids = [int(pair[0].removeprefix(b"id: ")) for pair in lines]
+    names = [pair[1] for pair in lines]
+    assert ids == list(range(1, len(frames) + 1))
+    assert names[:3] == [b"event: run.started", b"event: retrieval.results", b"event: message.delta"]
+    assert names[-2:] == [b"event: usage", b"event: run.completed"]
+    assert all(name == b"event: citation" for name in names[3:-2])
 
 
 async def test_chat_sessions_are_listed_for_their_own_user_only(

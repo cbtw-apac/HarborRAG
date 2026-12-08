@@ -42,8 +42,9 @@ COMPLETION_RESPONSES: dict[int | str, dict[str, object]] = {
             "text/event-stream": {
                 "schema": {
                     "type": "string",
-                    "description": "response.started, one response.output_text.delta with the "
-                    "answer, then response.completed with the JSON completion body",
+                    "description": "run.started, retrieval.results, one message.delta with the "
+                    "answer, one citation per numbered source, usage, then run.completed with "
+                    "the JSON completion body",
                 }
             }
         }

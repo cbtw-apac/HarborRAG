@@ -1,6 +1,7 @@
-"""``stream: true`` until Task 7: the finished completion sent as SSE frames.
+"""``stream: true``: the finished completion sent as the Story 5 event sequence.
 
-TODO: replace with the Story 5 event stream (``run.started`` ... ``run.completed``) in Task 7.
+TODO: once the chat service streams live, drive ``message.delta`` from it instead of
+replaying the finished answer in one frame.
 """
 
 from __future__ import annotations
@@ -38,6 +39,14 @@ def _sse_frames(body: str) -> list[tuple[str, dict[str, object]]]:
     return frames
 
 
+def _sse_ids(body: str) -> list[int]:
+    ids = []
+    for block in body.strip().split("\n\n"):
+        lines = block.splitlines()
+        ids.append(int(next(line.removeprefix("id: ") for line in lines if line.startswith("id: "))))
+    return ids
+
+
 def _session(client: TestClient, tenant: str = "DEFAULT") -> str:
     response = client.post("/v1/chat/sessions", json={}, headers={"X-Tenant-Id": tenant})
     assert response.status_code == 201
@@ -57,17 +66,28 @@ def test_a_stream_sends_the_answer_then_the_completion_stored_in_history(
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
     frames = _sse_frames(response.text)
-    assert [name for name, _ in frames] == [
-        "response.started",
-        "response.output_text.delta",
-        "response.completed",
-    ]
     completion = frames[-1][1]
+    assert [name for name, _ in frames] == [
+        "run.started",
+        "retrieval.results",
+        "message.delta",
+        *(["citation"] * len(completion["citations"])),
+        "usage",
+        "run.completed",
+    ]
     assert frames[0][1] == {"session_id": session_id, "mode": "classic", "replayed": False}
-    assert frames[1][1] == {"content": completion["answer"]}
+    assert frames[1][1] == {"citations": completion["citations"]}
+    assert frames[2][1] == {"content": completion["answer"]}
+    assert [frame[1] for frame in frames[3:-2]] == completion["citations"]
+    assert frames[-2] == ("usage", completion["usage"])
+    ids = _sse_ids(response.text)
+    assert ids == list(range(1, len(frames) + 1))
+    joined = "".join(
+        frame[1]["content"] for frame in frames if frame[0] == "message.delta"
+    )
     newest = client.get(f"/v1/chat/sessions/{session_id}/messages").json()["items"][0]
     assert newest["message_id"] == completion["completion_id"]
-    assert newest["content"] == completion["answer"]
+    assert joined == newest["content"] == completion["answer"]
     assert newest["citations"] == completion["citations"]
     assert newest["trace_id"] == completion["trace_id"]
 

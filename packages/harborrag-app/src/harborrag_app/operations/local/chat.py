@@ -231,15 +231,32 @@ def _stored_answer(outcome: CompletionOutcome) -> ChatCompletionResponse:
         ) from None
 
 
-# TODO: send response.output_text.delta frames as the model generates, not one after it ends.
+# TODO: send message.delta frames as the model generates, not one after it ends.
 async def _completion_frames(
     answer: ChatCompletionResponse, *, replayed: bool
 ) -> AsyncGenerator[bytes, None]:
-    """Frame a finished answer as ``response.started``, one delta, then ``response.completed``."""
+    """Frame a finished answer as the run's event sequence.
+
+    The turn is already complete by the time this runs (see ``create_chat_completion``'s
+    docstring), so these events replay the finished answer rather than streaming it live --
+    ``message.delta`` is still one frame with the whole answer, and ``retrieval.results``
+    and ``citation`` both describe the same already-numbered citations.
+    """
     completion = json.loads(answer.model_dump_json())
-    yield sse_frame(
-        "response.started",
+    event_id = 0
+
+    def _frame(name: str, payload: object) -> bytes:
+        nonlocal event_id
+        event_id += 1
+        return sse_frame(name, payload, event_id=event_id)
+
+    yield _frame(
+        "run.started",
         {"session_id": completion["session_id"], "mode": completion["mode"], "replayed": replayed},
     )
-    yield sse_frame("response.output_text.delta", {"content": completion["answer"]})
-    yield sse_frame("response.completed", completion)
+    yield _frame("retrieval.results", {"citations": completion["citations"]})
+    yield _frame("message.delta", {"content": completion["answer"]})
+    for citation in completion["citations"]:
+        yield _frame("citation", citation)
+    yield _frame("usage", completion["usage"])
+    yield _frame("run.completed", completion)
