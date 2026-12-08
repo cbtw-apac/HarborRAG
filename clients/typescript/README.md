@@ -34,22 +34,22 @@ import { createHarborClient } from "@harborrag/api-client";
 
 const api = createHarborClient({
   baseUrl: "http://127.0.0.1:8000",
-  getToken: () => null,
+  getToken: () => "<your-harborrag-key>",
 });
 
 const health = await api.get<{ status: string }>("/healthz");
 console.log(health.status);
 ```
 
-A running API returns `ok`. If your API uses authentication, provide a token through
-`getToken`.
+A running API returns `ok`. Every `/v1` route needs a HarborRAG key, so return one from
+`getToken`; issue the first key with `harborrag auth bootstrap-admin`.
 
 - **Client options:** `baseUrl` is the API origin, such as `http://localhost:8000`.
-  `getToken` returns a bearer token, or `null` for a development backend without
-  authentication. `fetchImpl` replaces the global `fetch`.
+  `getToken` returns the HarborRAG key, sent as `Authorization: Bearer`; the probes
+  `/healthz` and `/readyz` need none. `fetchImpl` replaces the global `fetch`.
 - **Request options:** the chat and session helpers take request options as their last
-  argument: `headers`, an abort `signal`, and `tenant`, sent as `X-Tenant-Id`. Send
-  `tenant` when the token holds several tenants.
+  argument: `headers`, an abort `signal`, and `tenant`, sent as `X-Tenant-Id`. A key belongs to one
+  tenant, so `tenant` can only name that tenant, unless the key's grants span every tenant.
 - **Generic helpers:** `request(method, path, body?)` and its shortcuts `get`, `post`,
   `patch` and `delete` take the full route path, such as `/v1/admin/projects`, and no
   request options. They read JSON responses. Use a separate streaming request for
@@ -57,10 +57,9 @@ A running API returns `ok`. If your API uses authentication, provide a token thr
 - **Errors:** every non-2xx response throws `HarborApiRequestError`, with the HTTP
   `status` and the standard `envelope`
   `{"error": {"code", "message", "details", "trace_id"}}`.
-- **End user:** the server resolves the end user from a verified token claim, so provide
-  a token for the current user on each request. A shared credential needs a stable
-  signed end-user claim, named by `HARBORRAG_AUTH_USER_ID_CLAIM` (default `sub`);
-  changing that claim changes which sessions the token sees.
+- **Caller:** the server resolves the caller from the key: its user, or its group for a
+  service key. Use one key per person, because the key decides which sessions a request
+  sees. Chat is closed over HTTP until access control covers it.
 
 ## Ask a question
 

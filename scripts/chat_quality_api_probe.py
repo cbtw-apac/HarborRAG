@@ -537,7 +537,7 @@ def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", default="http://127.0.0.1:8000")
     parser.add_argument("--tenant", default="DEFAULT")
-    parser.add_argument("--token", help="Bearer token for authenticated deployments")
+    parser.add_argument("--token", help="HarborRAG API key, sent as a Bearer token")
     parser.add_argument(
         "--cases",
         type=Path,

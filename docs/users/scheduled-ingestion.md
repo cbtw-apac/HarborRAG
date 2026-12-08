@@ -16,11 +16,11 @@ created through it.
   [Quick Start](../getting-started/quick-start.md). The API fires the slots, so it needs
   Temporal as well as the workers do.
 - The API's address. The examples use the local stack's `http://127.0.0.1:8000`.
-- A bearer token in `$TOKEN` whose role is `editor` or higher; see
+- A HarborRAG key in `$TOKEN` whose role is `ingestor` or higher, sent as
+  `Authorization: Bearer $TOKEN` on the local stack too. The first key comes from
+  `harborrag auth bootstrap-admin`; see
   [Configure API authentication](configuration/workspace-mode.md#configure-api-authentication).
-  On the local stack, `env/.env.api` sets `HARBORRAG_AUTH_MODE=none`, which treats every
-  request as `owner`, so leave out the `Authorization` header there. A credential that
-  holds several tenants also sends `X-Tenant-Id`.
+  A key whose grants span every tenant also sends `X-Tenant-Id`.
 - The connection to schedule, named by its `project_id` and `connection_id`. The examples
   use the connection `demo/demo-tickets`; replace it with one of yours, which
   `GET /v1/admin/connections` or `harborrag connections list` lists. Terms such as

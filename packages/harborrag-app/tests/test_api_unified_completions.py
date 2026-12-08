@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 from test_api_chat_stream import _sse_frames
@@ -14,9 +15,10 @@ from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest
 from harborrag_core.contracts.errors import HarborUnavailableError
-from harborrag_core.domain.identity import DEFAULT_USER
 from harborrag_core.models.errors import HarborChatConnectionError
 from harborrag_runtime.application.chat.replay import CompletionAttempt
+
+pytestmark = pytest.mark.usefixtures("open_chat_routes")
 
 PATH = "/v1/chat/completions"
 
@@ -30,9 +32,10 @@ def service() -> MockAppService:
 
 
 @pytest.fixture
-def client(monkeypatch, service: MockAppService):
+def client(monkeypatch, service: MockAppService, access: AccessFixture):
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings())) as client:
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, headers=access.headers("DEFAULT.admin")) as client:
         yield client
 
 
@@ -153,10 +156,12 @@ def test_a_retrieval_outage_before_any_model_call_leaves_the_key_reusable(client
 
 
 def test_a_store_outage_before_any_model_call_names_postgres_and_frees_the_key(
-    service, monkeypatch
+    service, monkeypatch, access: AccessFixture
 ):
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings()), raise_server_exceptions=False) as client:
+    app = create_fastapi_app(ApiSettings())
+    headers = access.headers("DEFAULT.admin")
+    with TestClient(app, raise_server_exceptions=False, headers=headers) as client:
         _store_outage_frees_the_key(client, service, monkeypatch)
 
 
@@ -185,9 +190,13 @@ def _store_outage_frees_the_key(client, service, monkeypatch):
     assert retried.headers["idempotency-replayed"] == "false"
 
 
-def test_a_store_outage_reading_the_scope_checks_history_frees_the_key(service, monkeypatch):
+def test_a_store_outage_reading_the_scope_checks_history_frees_the_key(
+    service, monkeypatch, access: AccessFixture
+):
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings()), raise_server_exceptions=False) as client:
+    app = create_fastapi_app(ApiSettings())
+    headers = access.headers("DEFAULT.admin")
+    with TestClient(app, raise_server_exceptions=False, headers=headers) as client:
         session = client.post("/v1/chat/sessions", json={}).json()["session_id"]
         original = service.conversations.recent
         calls = {"count": 0}
@@ -234,11 +243,14 @@ def test_a_store_failure_after_the_answer_spends_the_key(client, service, monkey
     assert len(service.chat.requests) == 1
 
 
-def test_a_result_stored_by_an_older_release_is_not_replayed(client, service):
+def test_a_result_stored_by_an_older_release_is_not_replayed(
+    client, service, access: AccessFixture
+):
     body = {"message": "Explain the release"}
     request = ChatCompletionRequest.model_validate(body)
+    owner = access.store.user_id("DEFAULT.admin")
     attempt = CompletionAttempt(
-        service.conversations, "DEFAULT", DEFAULT_USER, "old-1", request.idempotency_hash()
+        service.conversations, "DEFAULT", owner, "old-1", request.idempotency_hash()
     )
     old = {"completion_id": "chat-1", "message": {"role": "assistant", "content": "Answer"}}
 
@@ -272,3 +284,18 @@ def test_chat_session_routes_are_the_only_conversation_routes(client):
         assert client.get(removed).status_code == 404
         assert client.post(removed, json={}).status_code == 404
         assert removed not in paths
+
+
+def test_another_users_idempotency_key_replays_nothing(client, service, access: AccessFixture):
+    """Kills replay claims shared across users: the second key would get the first one's answer."""
+    body = {"message": "Explain the release"}
+    key = {"Idempotency-Key": "shared-1"}
+
+    first = client.post(PATH, json=body, headers={**access.headers("DEFAULT.reader"), **key})
+    second = client.post(PATH, json=body, headers={**access.headers("DEFAULT.admin"), **key})
+
+    assert first.status_code == second.status_code == 200
+    assert second.headers["idempotency-replayed"] == "false"
+    assert second.json()["session_id"] is None
+    assert second.content != first.content
+    assert len(service.chat.requests) == 2

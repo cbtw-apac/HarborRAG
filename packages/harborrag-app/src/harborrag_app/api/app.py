@@ -2,9 +2,10 @@
 
 `uvicorn harborrag_app.api.app:create_fastapi_app --factory` is the deploy
 entrypoint (Dockerfile.api CMD). The factory wires settings, observability,
-trace middleware, CORS, the error envelope, auth verifier, and versioned public
-routers. The lifespan builds the app service through runtime composition and runs
-the background loops, which stop at shutdown and never block startup.
+trace middleware, CORS, the error envelope and versioned public routers. The
+lifespan builds the app service and the access service through runtime
+composition, and runs the background loops, which stop at shutdown and never
+block startup. A start-up refusal from either service stops the process.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -23,7 +25,6 @@ from fastapi.responses import RedirectResponse
 from starlette.routing import compile_path
 
 from harborrag_app import __version__
-from harborrag_app.api.auth.dependencies import build_token_verifier
 from harborrag_app.api.capacity import build_api_capacity_limiter
 from harborrag_app.api.errors import register_error_handlers
 from harborrag_app.api.metrics import ApiMetrics, ApiMetricsMiddleware
@@ -32,13 +33,15 @@ from harborrag_app.api.openapi import install_openapi
 from harborrag_app.api.ops import OpsPortMiddleware
 from harborrag_app.api.rate_limit import build_rate_limiter
 from harborrag_app.api.router import register_routes
-from harborrag_app.api.settings import ApiSettings
+from harborrag_app.api.settings import ApiSettings, reject_removed_auth_settings
 from harborrag_app.operations.local import LocalOperations
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
-from harborrag_core.domain.identity import DEFAULT_TENANT_ID
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.observability.process_logging import configure_logging
-from harborrag_runtime.application.composition.selection import select_app_service
+from harborrag_runtime.application.composition.selection import (
+    select_access_resources,
+    select_app_service,
+)
 from harborrag_runtime.errors import MissingOptionalDependencyError
 from harborrag_runtime.observability.export import TelemetryService, configure_telemetry_export
 
@@ -261,51 +264,80 @@ async def _run_schedule_slots(app: FastAPI) -> None:
 
 
 @asynccontextmanager
+async def _access_service(app: FastAPI) -> AsyncIterator[None]:
+    """Open the access service for the key check, and close it when the app stops.
+
+    ``start`` refuses an access login that can write to the access tables. That refusal
+    stops the start-up, and the access engine is closed either way. It runs after the app
+    service is composed, because composition migrates the tables the check reads.
+    """
+    resources = await asyncio.to_thread(select_access_resources)
+    try:
+        await resources.start()
+        app.state.access_service = resources.service
+        yield
+    finally:
+        await resources.aclose()
+
+
+def _start_background_loops(app: FastAPI, service: object) -> list[asyncio.Task[None]]:
+    """Start the recovery and progress loops, plus each loop the app service supports."""
+    tasks = [
+        asyncio.create_task(_recover_pending_submissions(app)),
+        asyncio.create_task(_sync_ingestion_progress(app)),
+        asyncio.create_task(_recover_pending_control_plane_effects(app)),
+    ]
+    if hasattr(service, "sync_declared_schedules"):
+        tasks.append(asyncio.create_task(_sync_declared_schedules(app)))
+    if hasattr(service, "run_schedule_slots"):
+        tasks.append(asyncio.create_task(_run_schedule_slots(app)))
+    if hasattr(service, "resume_connection_removals"):
+        tasks.append(asyncio.create_task(_resume_connection_removals(app)))
+    if hasattr(service, "source_freshness"):
+        tasks.append(asyncio.create_task(_refresh_source_freshness(app)))
+    return tasks
+
+
+async def _close_app_service(service: object) -> None:
+    """Close the app service when it has an ``aclose``, sync or async."""
+    close = getattr(service, "aclose", None)
+    if close is not None:
+        result = close()
+        if inspect.isawaitable(result):
+            await result
+
+
+@asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Compose the app service on startup (ST8 selection rule).
+    """Compose the app service and the access service on startup (ST8 selection rule).
 
-    Runs in a worker thread: production composition executes Alembic
-    migrations and a DB probe, which drive their own event loops.
-
-    selection composes an AppService; tests pass a double.
+    Composition runs in a worker thread: production composition executes Alembic
+    migrations and a DB probe, which drive their own event loops. Selection composes an
+    AppService; tests pass a double. Shutdown stops the background loops, then closes
+    the access service, the app service and the limiters, in that order.
     """
     service, mode = await asyncio.to_thread(select_app_service)
     app.state.app_service = service
     app.state.operations = LocalOperations(cast("AppService", service))
     app.state.composition_mode = mode
-    app.state.default_tenant_id = getattr(service, "default_tenant_id", DEFAULT_TENANT_ID)
     log_event(logger, "api.app_service_composed", mode=mode)
-    if hasattr(service, "start_config_provider"):
-        await service.start_config_provider()
-    await _import_connectors_once(service)
-    await _seed_settings_once(service)
-    recovery_task = asyncio.create_task(_recover_pending_submissions(app))
-    progress_task = asyncio.create_task(_sync_ingestion_progress(app))
-    control_plane_effect_recovery_task = asyncio.create_task(
-        _recover_pending_control_plane_effects(app)
-    )
-    background_tasks = [recovery_task, progress_task, control_plane_effect_recovery_task]
-    if hasattr(service, "sync_declared_schedules"):
-        background_tasks.append(asyncio.create_task(_sync_declared_schedules(app)))
-    if hasattr(service, "run_schedule_slots"):
-        background_tasks.append(asyncio.create_task(_run_schedule_slots(app)))
-    if hasattr(service, "resume_connection_removals"):
-        background_tasks.append(asyncio.create_task(_resume_connection_removals(app)))
-    if hasattr(service, "source_freshness"):
-        background_tasks.append(asyncio.create_task(_refresh_source_freshness(app)))
     try:
-        yield
+        async with _access_service(app):
+            if hasattr(service, "start_config_provider"):
+                await service.start_config_provider()
+            await _import_connectors_once(service)
+            await _seed_settings_once(service)
+            background_tasks = _start_background_loops(app, service)
+            try:
+                yield
+            finally:
+                for task in background_tasks:
+                    task.cancel()
+                await asyncio.gather(*background_tasks, return_exceptions=True)
     finally:
-        for task in background_tasks:
-            task.cancel()
-        await asyncio.gather(*background_tasks, return_exceptions=True)
         log_event(logger, "api.app_service_closing")
         try:
-            close = getattr(service, "aclose", None)
-            if close is not None:
-                result = close()
-                if inspect.isawaitable(result):
-                    await result
+            await _close_app_service(service)
         finally:
             await app.state.api_capacity_limiter.aclose()
             await app.state.rate_limiter.aclose()
@@ -319,7 +351,18 @@ def create_fastapi_app(settings: ApiSettings | None = None) -> FastAPI:
 
     A lease spans the whole response, including streamed bodies, so it must outlive the longer of
     the two server-owned deadlines.
+
+    Args:
+        settings: Process settings; read from the environment when ``None``.
+
+    Returns:
+        The app, whose lifespan composes its services.
+
+    Raises:
+        HarborConfigurationError: A variable of a removed sign-in mode is set, or CORS
+            allows every origin.
     """
+    reject_removed_auth_settings(os.environ)
     settings = settings or ApiSettings()
     configure_logging()
     configure_telemetry_export(TelemetryService.API)
@@ -333,8 +376,6 @@ def create_fastapi_app(settings: ApiSettings | None = None) -> FastAPI:
         generate_unique_id_function=lambda route: route.name,
     )
     app.state.settings = settings
-    app.state.default_tenant_id = DEFAULT_TENANT_ID
-    app.state.token_verifier = build_token_verifier(settings)
     redis_url = (
         settings.api_capacity_redis_url.get_secret_value()
         if settings.api_capacity_redis_url is not None

@@ -50,7 +50,6 @@ _REF = ConnectionRef("engineering", "jira-main")
 _NOW = datetime(2026, 11, 10, tzinfo=UTC)
 
 NO_SERVICE_CALL = {
-    "me": "describes the verified principal and reads no service",
     "list_source_types": "reads the static source-type registry, which is not an application service",
 }
 """Operations that make no application-service call, with the reason."""
@@ -79,7 +78,7 @@ class _Node:
     def __getattr__(self, name: str) -> _Node:
         return _Node(self._recorder, f"{self._path}.{name}")
 
-    def __call__(self, *args: object, **kwargs: object) -> Any:
+    def __call__(self, *args: object, **kwargs: object) -> object:
         self._recorder.calls.append(self._path)
         if self._path not in self._recorder._answers:
             raise _Unscripted(self._path)
@@ -140,7 +139,6 @@ class _Case:
 
 
 _CASES: dict[str, _Case] = {
-    "me": _Case(lambda ops: ops.me(_SCOPE.principal, tenant_id="acme"), None),
     "list_source_types": _Case(lambda ops: ops.list_source_types(_SCOPE, category=None), None),
     "list_connections": _Case(
         lambda ops: ops.list_connections(
@@ -313,7 +311,7 @@ _CASES: dict[str, _Case] = {
             if_match='W/"rev-3"',
         ),
         "settings_service.patch",
-        SettingsPatched(4, False, ()),
+        SettingsPatched(4, dry_run=False, changed=()),
     ),
     "settings_schema": _Case(
         lambda ops: ops.settings_schema(_SCOPE), "settings_service.schema", {}
@@ -331,17 +329,17 @@ _CASES: dict[str, _Case] = {
     "create_chat_session": _Case(
         lambda ops: ops.create_chat_session(_SCOPE, ChatSessionCreateRequest()),
         "start_chat_session",
-        AppResponse(True, _SESSION),
+        AppResponse(ok=True, data=_SESSION),
     ),
     "list_chat_sessions": _Case(
         lambda ops: ops.list_chat_sessions(_SCOPE, cursor=None, limit=20, q=None),
         "list_conversations",
-        AppResponse(True, {"items": [], "next_cursor": None}),
+        AppResponse(ok=True, data={"items": [], "next_cursor": None}),
     ),
     "list_conversation_messages": _Case(
         lambda ops: ops.list_conversation_messages(_SCOPE, "ses_1", cursor=None, limit=20),
         "conversation_messages",
-        AppResponse(True, {"items": [], "next_cursor": None}),
+        AppResponse(ok=True, data={"items": [], "next_cursor": None}),
     ),
 }
 
@@ -349,9 +347,10 @@ _ROLE: Role = "owner"
 
 
 async def test_every_operation_of_the_port_has_a_case() -> None:
+    """Kills: a port method with no case, or a case for an operation the CLI answers itself."""
     methods = {name for name in dir(Operations) if not name.startswith("_")}
 
-    assert set(_CASES) == methods == set(OPERATIONS)
+    assert set(_CASES) == methods == {name for name, spec in OPERATIONS.items() if spec.port}
     assert {name for name, case in _CASES.items() if case.service_call is None} == set(
         NO_SERVICE_CALL
     )
@@ -359,6 +358,7 @@ async def test_every_operation_of_the_port_has_a_case() -> None:
 
 @pytest.mark.parametrize("name", sorted(_CASES))
 async def test_an_operation_makes_exactly_its_one_application_service_call(name: str) -> None:
+    """Kills: an operation that makes no call, or more than its one application-service call."""
     case = _CASES[name]
     recorder = _Recorder({} if case.service_call is None else {case.service_call: case.answer})
 
@@ -371,6 +371,7 @@ async def test_an_operation_makes_exactly_its_one_application_service_call(name:
 
 
 async def test_the_cli_new_tenant_guard_is_one_application_service_call() -> None:
+    """Kills: a tenant guard that reads more than one application service."""
     recorder = _Recorder({"tenant_has_data": True})
 
     assert await LocalOperations(cast(Any, recorder)).tenant_has_data("acme") is True

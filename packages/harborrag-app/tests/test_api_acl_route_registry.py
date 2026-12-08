@@ -1,0 +1,185 @@
+"""Every route is classified once, with the action it needs, in the shared route registry.
+
+The registry half checks the table itself. The app half checks the access the OpenAPI
+document publishes.
+"""
+
+import pytest
+from fastapi import FastAPI
+
+from harborrag_app.api.app import create_fastapi_app
+from harborrag_app.api.settings import ApiSettings
+from harborrag_app.operations.contract import (
+    LEGACY_ROLE,
+    OPERATIONS,
+    RouteAccess,
+    RouteClass,
+    route_access,
+)
+from harborrag_core.security.access_rules import Action
+from harborrag_core.security.grants import GrantRole
+
+pytestmark = [pytest.mark.unit, pytest.mark.acl]
+
+CLOSED_ROUTES = {
+    "create_chat_completion",
+    "create_chat_session",
+    "list_chat_sessions",
+    "list_conversation_messages",
+    "list_searchable_connections",
+}
+VIEW_SOURCES_ROUTES = {
+    "list_source_types",
+    "list_connections",
+    "get_connection",
+    "read_settings",
+    "settings_schema",
+}
+MANAGE_SETTINGS_ROUTES = {
+    "list_projects",
+    "get_project",
+    "put_project",
+    "delete_project",
+    "patch_settings",
+}
+RUN_INGESTION_ROUTES = (
+    set(OPERATIONS) - CLOSED_ROUTES - VIEW_SOURCES_ROUTES - MANAGE_SETTINGS_ROUTES - {"me"}
+)
+ERROR_REF = {"$ref": "#/components/schemas/Error"}
+KEY_CHECK_ERRORS = ("401", "403", "404")
+TENANT_PARAMETERS = {("tenant_id", "query"), ("X-Tenant-Id", "header")}
+
+
+def test_every_operation_has_a_class_and_an_action() -> None:
+    """Mutant killed: an entry left PROTECTED with a management action, or a class dropped."""
+    for name, spec in OPERATIONS.items():
+        assert isinstance(spec.access.route_class, RouteClass), name
+        assert isinstance(spec.access.action, Action), name
+    assert {
+        name for name, spec in OPERATIONS.items() if spec.access.route_class is RouteClass.ADMIN
+    } == (VIEW_SOURCES_ROUTES | MANAGE_SETTINGS_ROUTES | RUN_INGESTION_ROUTES)
+    assert OPERATIONS["me"].access == RouteAccess(RouteClass.PROTECTED, Action.SEARCH)
+
+
+@pytest.mark.parametrize(
+    ("names", "action"),
+    [
+        (VIEW_SOURCES_ROUTES, Action.VIEW_SOURCES),
+        (MANAGE_SETTINGS_ROUTES, Action.MANAGE_SETTINGS),
+        (RUN_INGESTION_ROUTES, Action.RUN_INGESTION),
+        (CLOSED_ROUTES, Action.SEARCH),
+    ],
+)
+def test_route_actions_follow_the_class_table(names: set[str], action: Action) -> None:
+    """Mutant killed: a management route typed with a lower action."""
+    assert names
+    assert {OPERATIONS[name].access.action for name in names} == {action}
+
+
+@pytest.mark.parametrize("action", [Action.SEARCH, Action.READ_DOCUMENT])
+def test_route_access_rejects_a_reader_action_on_an_admin_route(action: Action) -> None:
+    """Mutant killed: a management route typed ``SEARCH``, which any reader would pass."""
+    with pytest.raises(ValueError, match="admin"):
+        RouteAccess(RouteClass.ADMIN, action)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [Action.RUN_INGESTION, Action.VIEW_SOURCES, Action.MANAGE_ACCESS, Action.MANAGE_SETTINGS],
+)
+def test_route_access_rejects_an_admin_action_on_a_protected_route(action: Action) -> None:
+    """Mutant killed: a protected route that needs more than reader."""
+    with pytest.raises(ValueError, match="protected"):
+        RouteAccess(RouteClass.PROTECTED, action)
+
+
+@pytest.mark.parametrize(
+    ("name", "role"),
+    [
+        ("me", "reader"),
+        ("list_connections", "editor"),
+        ("put_connection", "editor"),
+        ("start_ingestion", "editor"),
+        ("read_settings", "editor"),
+        ("delete_project", "admin"),
+        ("patch_settings", "admin"),
+        ("create_chat_completion", "reader"),
+    ],
+)
+def test_operation_role_is_the_legacy_level_of_its_action(name: str, role: str) -> None:
+    """Mutant killed: ``LEGACY_ROLE[INGESTOR] == "admin"``, so an ingestor fails inside."""
+    assert OPERATIONS[name].role == role
+
+
+def test_legacy_role_maps_each_grant_role() -> None:
+    """Mutant killed: a swapped or missing level in the legacy ladder."""
+    assert dict(LEGACY_ROLE) == {
+        GrantRole.READER: "reader",
+        GrantRole.INGESTOR: "editor",
+        GrantRole.ADMIN: "admin",
+    }
+
+
+def test_closed_routes_are_chat_and_the_connection_picker() -> None:
+    """Mutant killed: chat left PROTECTED, which would serve it unfiltered."""
+    closed = {
+        name for name, spec in OPERATIONS.items() if spec.access.route_class is RouteClass.CLOSED
+    }
+    assert closed == CLOSED_ROUTES
+
+
+def test_chat_completions_charge_the_chat_bucket() -> None:
+    """Mutant killed: completions charged to the default bucket."""
+    assert OPERATIONS["create_chat_completion"].access.bucket == "chat"
+    others = {name for name, spec in OPERATIONS.items() if spec.access.bucket == "chat"}
+    assert others == {"create_chat_completion"}
+
+
+def test_route_access_of_an_unknown_name_is_none() -> None:
+    """Mutant killed: an unknown route name resolving to a default class."""
+    assert route_access("no_such_route") is None
+    assert route_access("healthz") is None
+    assert route_access("me") == OPERATIONS["me"].access
+
+
+@pytest.fixture
+def app() -> FastAPI:
+    """The API with its docs routes, built without running its lifespan."""
+    return create_fastapi_app(ApiSettings(docs_enabled=True))
+
+
+def test_openapi_marks_every_operation_with_its_access(app: FastAPI) -> None:
+    """Every ``/v1`` operation publishes its class, action and lowest grant role.
+
+    Mutants killed: the legacy ``editor`` published instead of ``ingestor``, one operation
+    left unmarked, and an operation without the 404 or the tenant parameters.
+    """
+    paths = app.openapi()["paths"]
+    me = paths["/v1/me"]["get"]
+    projects = paths["/v1/admin/projects"]["get"]
+    connections = paths["/v1/admin/connections"]["get"]
+    operations = [
+        operation
+        for path, item in paths.items()
+        if path.startswith("/v1/")
+        for operation in item.values()
+    ]
+
+    assert (me["x-access"], me["x-action"], me["x-min-role"]) == ("protected", "search", "reader")
+    assert (projects["x-access"], projects["x-action"], projects["x-min-role"]) == (
+        "admin",
+        "manage_settings",
+        "admin",
+    )
+    assert (connections["x-action"], connections["x-min-role"]) == ("view_sources", "ingestor")
+    assert paths["/v1/chat/completions"]["post"]["x-access"] == "closed"
+    assert "x-access" not in paths["/healthz"]["get"]
+    assert len(operations) == len(OPERATIONS)
+    for operation in operations:
+        name = operation["operationId"]
+        assert operation["x-access"] == OPERATIONS[name].access.route_class, name
+        for status in KEY_CHECK_ERRORS:
+            schema = operation["responses"][status]["content"]["application/json"]["schema"]
+            assert schema == ERROR_REF, (name, status)
+        documented = {(parameter["name"], parameter["in"]) for parameter in operation["parameters"]}
+        assert documented >= TENANT_PARAMETERS, name

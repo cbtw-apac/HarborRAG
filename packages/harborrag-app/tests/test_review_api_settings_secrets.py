@@ -7,27 +7,36 @@ from pydantic import ValidationError
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
-from harborrag_app.api.auth.hmac import HmacTokenVerifier
 from harborrag_app.api.settings import ApiSettings
 
 pytestmark = pytest.mark.unit
 
-_AUTH_SECRET = "auth-secret-for-tests-at-least-32-bytes-Tail-9c1d"
-_SECRET_TAIL = _AUTH_SECRET[-4:]
+_REDIS_PASSWORD = "redis-password-for-tests-Tail-9c1d"
+_SECRET_TAIL = _REDIS_PASSWORD[-4:]
 
 
-def test_failed_settings_check_keeps_the_auth_secret_out_of_the_error(
+def test_failed_settings_check_keeps_the_redis_password_out_of_the_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("HARBORRAG_AUTH_SECRET", _AUTH_SECRET)
+    """Kills hidden inputs turned off, and a transport check that echoes the Redis URL."""
+    monkeypatch.setenv(
+        "HARBORRAG_API_CAPACITY_REDIS_URL", f"redis://:{_REDIS_PASSWORD}@redis.internal:6379/1"
+    )
 
     with pytest.raises(ValidationError) as caught:
-        ApiSettings(port=8000, ops_port=8000)
+        ApiSettings()
 
     message = str(caught.value)
-    assert "HARBORRAG_OPS_PORT" in message
+    assert "HARBORRAG_API_CAPACITY_REDIS_URL" in message
     assert "input_value" not in message
     assert _SECRET_TAIL not in message
+
+
+def test_the_api_binds_to_loopback_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kills a default host that listens on every interface."""
+    monkeypatch.delenv("HARBORRAG_HOST", raising=False)
+
+    assert ApiSettings().host == "127.0.0.1"
 
 
 @pytest.mark.parametrize("token", ["", "   "])
@@ -43,7 +52,7 @@ def test_blank_scrape_token_refuses_an_empty_bearer(
 ) -> None:
     monkeypatch.setenv("HARBORRAG_METRICS_SCRAPE_TOKEN", "")
     monkeypatch.setattr(api_app, "select_app_service", lambda: (MockAppService(), "test"))
-    settings = ApiSettings(auth_mode="hmac", auth_secret=_AUTH_SECRET, ops_port=9465)
+    settings = ApiSettings(ops_port=9465)
 
     with TestClient(create_fastapi_app(settings)) as client:
         response = client.get(
@@ -51,9 +60,3 @@ def test_blank_scrape_token_refuses_an_empty_bearer(
         )
 
     assert response.status_code == 401
-
-
-def test_hmac_verifier_repr_hides_the_signing_secret() -> None:
-    verifier = HmacTokenVerifier(secret=_AUTH_SECRET)
-
-    assert _SECRET_TAIL not in repr(verifier)

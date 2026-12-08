@@ -8,6 +8,7 @@ import json
 from collections.abc import AsyncIterator
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi import Response
 from fastapi.testclient import TestClient
@@ -63,13 +64,16 @@ def _context(deadline_seconds: float = 600.0) -> ResponseContext:
     return ResponseContext(settings, Response())
 
 
-def _client(service: MockAppService, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def _client(
+    service: MockAppService, monkeypatch: pytest.MonkeyPatch, access: AccessFixture
+) -> TestClient:
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    return TestClient(create_fastapi_app(ApiSettings()))
+    return TestClient(create_fastapi_app(ApiSettings()), headers=access.headers("DEFAULT.admin"))
 
 
 def test_stream_replays_backlog_and_closes_for_an_already_terminal_task(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     """A terminal task's stream is pure backlog replay -- no live tail is opened."""
     events = [
@@ -77,7 +81,7 @@ def test_stream_replays_backlog_and_closes_for_an_already_terminal_task(
         HarborEvent(name="task.t1.run.completed", trace_id="t1", payload={"n": 2}),
     ]
     service = _StreamingAppService(events=events)
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events")
 
     assert response.status_code == 200
@@ -89,6 +93,7 @@ def test_stream_replays_backlog_and_closes_for_an_already_terminal_task(
 
 def test_stream_frames_carry_the_event_sequence_as_the_sse_id(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     """Each frame's ``id:`` is the durable seq, so a client can resume past it."""
     events = [
@@ -96,7 +101,7 @@ def test_stream_frames_carry_the_event_sequence_as_the_sse_id(
         HarborEvent(name="task.t1.run.completed", trace_id="t1", payload={"n": 2}, seq=6),
     ]
     service = _StreamingAppService(events=events)
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events")
 
     frames = _sse_frames_with_id(response.text)
@@ -105,10 +110,11 @@ def test_stream_frames_carry_the_event_sequence_as_the_sse_id(
 
 def test_stream_forwards_last_event_id_header_as_the_backlog_cursor(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     """A reconnecting EventSource's Last-Event-ID resumes the backlog past it."""
     service = _StreamingAppService(events=[])
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": "5"})
 
     assert response.status_code == 200
@@ -117,9 +123,10 @@ def test_stream_forwards_last_event_id_header_as_the_backlog_cursor(
 
 def test_stream_ignores_a_malformed_last_event_id_header(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     service = _StreamingAppService(events=[])
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get(
             "/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": "not-a-number"}
         )
@@ -130,9 +137,10 @@ def test_stream_ignores_a_malformed_last_event_id_header(
 
 def test_stream_of_a_task_with_no_backlog_returns_an_empty_stream(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     service = _StreamingAppService(events=[])
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events")
 
     assert response.status_code == 200
@@ -142,9 +150,12 @@ def test_stream_of_a_task_with_no_backlog_returns_an_empty_stream(
 
 def test_stream_of_another_tenants_run_is_a_plain_enveloped_404(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
-    with _client(MockAppService(), monkeypatch) as client:
-        response = client.get("/v1/admin/ingestions/t1/events", headers={"X-Tenant-Id": "globex"})
+    with _client(MockAppService(), monkeypatch, access) as client:
+        response = client.get(
+            "/v1/admin/ingestions/t1/events", headers=access.headers("globex.admin")
+        )
 
     assert response.status_code == 404
     assert response.headers["content-type"].startswith("application/json")
@@ -297,6 +308,7 @@ async def test_stream_past_its_deadline_ends_with_a_deadline_exceeded_error_even
 
 def test_route_streams_the_whole_run_sequence_with_increasing_ids(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     sequence = [
         (
@@ -330,7 +342,7 @@ def test_route_streams_the_whole_run_sequence_with_increasing_ids(
         HarborEvent(name=f"task.t1.{name}", trace_id="t1", payload=payload, seq=index * 10)
         for index, (name, payload) in enumerate(sequence, start=1)
     ]
-    with _client(_StreamingAppService(events=events), monkeypatch) as client:
+    with _client(_StreamingAppService(events=events), monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events")
 
     frames = _sse_frames_with_id(response.text)
@@ -387,6 +399,7 @@ async def test_a_quiet_run_opens_at_once_and_ends_with_a_deadline_error_event(
 @pytest.mark.asyncio
 async def test_a_quiet_run_pings_and_outlives_the_request_timeout(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     """The stream deadline is longer than the request deadline: the stream must not be cut."""
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 0.2)
@@ -419,7 +432,11 @@ async def test_a_quiet_run_pings_and_outlives_the_request_timeout(
         "raw_path": b"/v1/admin/ingestions/t1/events",
         "query_string": b"",
         "root_path": "",
-        "headers": [(b"last-event-id", b"7"), (b"host", b"test")],
+        "headers": [
+            (b"last-event-id", b"7"),
+            (b"host", b"test"),
+            (b"authorization", access.headers("DEFAULT.admin")["Authorization"].encode()),
+        ],
         "client": ("127.0.0.1", 1),
         "server": ("test", 80),
         "state": {},
@@ -441,10 +458,11 @@ async def test_a_quiet_run_pings_and_outlives_the_request_timeout(
 
 def test_reconnecting_to_an_ended_run_with_nothing_after_the_id_answers_204(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     service = _StreamingAppService(events=[])
     service.ingestion_operations = _Operations("succeeded")
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": "9"})
 
     assert response.status_code == 204
@@ -453,11 +471,12 @@ def test_reconnecting_to_an_ended_run_with_nothing_after_the_id_answers_204(
 
 def test_an_ended_run_with_events_after_the_id_still_streams(
     monkeypatch: pytest.MonkeyPatch,
+    access: AccessFixture,
 ) -> None:
     events = [HarborEvent(name="task.t1.run.completed", trace_id="t1", payload={}, seq=9)]
     service = _StreamingAppService(events=events)
     service.ingestion_operations = _Operations("succeeded")
-    with _client(service, monkeypatch) as client:
+    with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events", headers={"Last-Event-ID": "8"})
 
     assert response.status_code == 200

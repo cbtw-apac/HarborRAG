@@ -11,11 +11,10 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, Path, Query, Response
 from fastapi.responses import JSONResponse
 
-from harborrag_app.api.auth.access import require_role
 from harborrag_app.api.capacity_dependency import require_api_capacity
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.errors import documented_error_responses
-from harborrag_app.operations.contract import OPERATIONS, dump_body, route_kwargs
+from harborrag_app.operations.contract import dump_body, route_kwargs
 from harborrag_app.operations.etags import Preconditions
 from harborrag_app.operations.schemas.connections import ID_PATTERN, IngestionOut
 from harborrag_app.operations.schemas.schedules import (
@@ -79,7 +78,6 @@ PreconditionsDependency = Annotated[Preconditions, Depends(_preconditions)]
     summary="List schedules",
     responses=_LIST_ERRORS,
     **route_kwargs("list_schedules"),
-    dependencies=[Depends(require_role(OPERATIONS["list_schedules"].role))],
 )
 async def list_schedules(
     operations: OperationsDependency,
@@ -95,7 +93,6 @@ async def list_schedules(
     summary="Get a schedule",
     responses=_READ_ERRORS,
     **route_kwargs("get_schedule"),
-    dependencies=[Depends(require_role(OPERATIONS["get_schedule"].role))],
 )
 async def get_schedule(
     schedule_id: ScheduleId,
@@ -114,7 +111,6 @@ async def get_schedule(
     summary="Create or replace a schedule",
     responses={201: {"model": ScheduleOut, "description": "Created"}, **_PUT_ERRORS},
     **route_kwargs("put_schedule"),
-    dependencies=[Depends(require_role(OPERATIONS["put_schedule"].role))],
 )
 async def put_schedule(
     schedule_id: ScheduleId,
@@ -137,7 +133,6 @@ async def put_schedule(
     summary="Delete a schedule",
     responses=_READ_ERRORS,
     **route_kwargs("delete_schedule"),
-    dependencies=[Depends(require_role(OPERATIONS["delete_schedule"].role))],
 )
 async def delete_schedule(
     schedule_id: ScheduleId, operations: OperationsDependency, scope: ScopeDependency
@@ -151,7 +146,6 @@ async def delete_schedule(
     summary="Pause a schedule",
     responses=_PAUSE_ERRORS,
     **route_kwargs("pause_schedule"),
-    dependencies=[Depends(require_role(OPERATIONS["pause_schedule"].role))],
 )
 async def pause_schedule(
     schedule_id: ScheduleId,
@@ -171,7 +165,6 @@ async def pause_schedule(
     summary="Resume a schedule",
     responses=_READ_ERRORS,
     **route_kwargs("resume_schedule"),
-    dependencies=[Depends(require_role(OPERATIONS["resume_schedule"].role))],
 )
 async def resume_schedule(
     schedule_id: ScheduleId,
@@ -190,7 +183,6 @@ async def resume_schedule(
     summary="Trigger a schedule now",
     responses=_TRIGGER_ERRORS,
     **route_kwargs("trigger_schedule"),
-    dependencies=[Depends(require_role(OPERATIONS["trigger_schedule"].role))],
 )
 async def trigger_schedule(
     schedule_id: ScheduleId,

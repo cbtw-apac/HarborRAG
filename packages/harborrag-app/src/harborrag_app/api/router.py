@@ -1,9 +1,14 @@
-"""Top-level router composition for the HTTP application."""
+"""Top-level router composition for the HTTP application.
+
+Every route under ``/v1`` runs the key check, so a router mounted there needs no guard of
+its own. The probes and the API docs sit outside ``/v1`` and need no key.
+"""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, FastAPI
 
+from harborrag_app.api.auth.access import authorize_request
 from harborrag_app.api.deadline import enforce_deadline
 from harborrag_app.api.probes import router as probes_router
 from harborrag_app.api.v1.admin.connection_routes import routers as connection_admin_routers
@@ -19,11 +24,10 @@ PUBLIC_PREFIX = "/v1"
 
 def register_routes(app: FastAPI) -> None:
     """Mount the probes at the root and the public API under ``/v1``."""
-
     app.include_router(probes_router)
     public = APIRouter(
         prefix=PUBLIC_PREFIX,
-        dependencies=[Depends(enforce_deadline, scope="function")],
+        dependencies=[Depends(enforce_deadline, scope="function"), Depends(authorize_request)],
     )
     for router in (
         me_router,

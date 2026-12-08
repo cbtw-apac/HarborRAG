@@ -6,35 +6,14 @@ file-length gate.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
-import jwt
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
-
-_AUTH_SECRET = "test-secret-at-least-32-bytes-long-for-hs256"
-
-
-def _tenant_token(*, tenants: list[str]) -> str:
-    now = datetime.now(UTC)
-    return jwt.encode(
-        {
-            "sub": "tenant-user",
-            "role": "owner",
-            "tenants": tenants,
-            "iat": now - timedelta(seconds=1),
-            "exp": now + timedelta(minutes=5),
-            "iss": "harborrag",
-            "aud": "harborrag-api",
-        },
-        _AUTH_SECRET,
-        algorithm="HS256",
-    )
 
 
 @pytest.fixture
@@ -58,10 +37,11 @@ def test_cross_tenant_task_ids_are_hidden_as_not_found(
     service: MockAppService,
     method: str,
     path: str,
+    access: AccessFixture,
 ) -> None:
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_AUTH_SECRET))
-    headers = {"Authorization": f"Bearer {_tenant_token(tenants=['ACME'])}"}
+    app = create_fastapi_app(ApiSettings())
+    headers = access.headers("acme.admin")
 
     with TestClient(app) as tenant_client:
         response = tenant_client.request(method, path, headers=headers)

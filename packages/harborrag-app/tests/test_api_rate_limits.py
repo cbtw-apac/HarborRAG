@@ -6,48 +6,33 @@ import asyncio
 import os
 import socket
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
+from typing import Annotated
 
-import jwt
 import pytest
+from app_test_access import KEY_ENVIRONMENT, AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi import APIRouter, Depends
 from fastapi.testclient import TestClient
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
-from harborrag_app.api.auth.access import api_routes, require_role
+from harborrag_app.api.auth.access import AuthorizedRequest, api_routes, authorize_request
 from harborrag_app.api.deadline import enforce_deadline
 from harborrag_app.api.rate_limit import LocalRateLimiter, RedisRateLimiter
 from harborrag_app.api.settings import ApiSettings
+from harborrag_app.operations.contract import OPERATIONS, OperationSpec, RouteAccess, RouteClass
+from harborrag_core.base import utc_now
 from harborrag_core.domain.project import Project
+from harborrag_core.schemas.ids import ApiKeyId, TenantId
+from harborrag_core.security.access_admin import AuditActor, KeyIssue
+from harborrag_core.security.access_rules import Action
+from harborrag_core.security.api_keys import generate_key
+from harborrag_core.security.grants import Caller, CallerKind
 from harborrag_runtime.application.control_plane.projects import ProjectService
 from harborrag_runtime.testing.connection_fakes import connection_world
 
 pytestmark = pytest.mark.unit
-
-_SECRET = "test-secret-at-least-32-bytes-long-for-hs256"
-
-
-def _token(role: str, subject: str = "u_alex") -> str:
-    now = datetime.now(UTC)
-    return jwt.encode(
-        {
-            "sub": subject,
-            "role": role,
-            "tenants": ["DEFAULT"],
-            "iat": now - timedelta(seconds=1),
-            "exp": now + timedelta(minutes=5),
-            "iss": "harborrag",
-            "aud": "harborrag-api",
-        },
-        _SECRET,
-        algorithm="HS256",
-    )
-
-
-def _bearer(role: str, subject: str = "u_alex") -> dict[str, str]:
-    return {"Authorization": f"Bearer {_token(role, subject)}"}
 
 
 class _Clock:
@@ -85,9 +70,7 @@ def service() -> _App:
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, service: _App, clock: _Clock) -> Iterator[TestClient]:
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    settings = ApiSettings(
-        auth_mode="hmac", auth_secret=_SECRET, http_rate_default=10, http_rate_chat=2
-    )
+    settings = ApiSettings(http_rate_default=10, http_rate_chat=2)
     app = create_fastapi_app(settings)
     with TestClient(app) as test_client:
         app.state.rate_limiter = LocalRateLimiter(clock=clock)
@@ -95,9 +78,10 @@ def client(monkeypatch: pytest.MonkeyPatch, service: _App, clock: _Clock) -> Ite
 
 
 def test_calls_over_the_default_limit_are_refused_until_the_window_moves(
-    client: TestClient, clock: _Clock
+    client: TestClient, clock: _Clock, access: AccessFixture
 ) -> None:
-    responses = [client.get("/v1/admin/connections", headers=_bearer("editor")) for _ in range(11)]
+    editor = access.headers("DEFAULT.ingestor")
+    responses = [client.get("/v1/admin/connections", headers=editor) for _ in range(11)]
 
     assert [response.status_code for response in responses[:10]] == [200] * 10
     refused = responses[10]
@@ -107,50 +91,89 @@ def test_calls_over_the_default_limit_are_refused_until_the_window_moves(
     assert retry_after >= 1
 
     clock.now += retry_after
-    assert client.get("/v1/admin/connections", headers=_bearer("editor")).status_code == 200
+    assert client.get("/v1/admin/connections", headers=editor).status_code == 200
 
 
-def test_the_chat_bucket_is_separate_and_per_principal(client: TestClient) -> None:
+@pytest.mark.usefixtures("open_chat_routes")
+def test_the_chat_bucket_is_separate_and_per_principal(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """Kills a rate key that drops the principal: the second caller's chat would be 429."""
+    reader = access.headers("DEFAULT.reader")
     chat = [
-        client.post("/v1/chat/completions", headers=_bearer("reader"), json={"message": "hi"})
+        client.post("/v1/chat/completions", headers=reader, json={"message": "hi"})
         for _ in range(3)
     ]
+    other = client.post(
+        "/v1/chat/completions", headers=access.headers("DEFAULT.admin"), json={"message": "hi"}
+    )
 
     assert [response.status_code for response in chat] == [200, 200, 429]
-    assert client.get("/v1/me", headers=_bearer("reader")).status_code == 200
-    assert client.get("/v1/me", headers=_bearer("admin", subject="u_admin")).status_code == 200
+    assert client.get("/v1/me", headers=reader).status_code == 200
+    assert other.status_code == 200
+
+
+def test_two_keys_of_one_caller_share_one_window(client: TestClient, access: AccessFixture) -> None:
+    """Kills a rate key built from the key ID: each key would get its own 10 calls."""
+    new_key = generate_key(KEY_ENVIRONMENT)
+    owner = Caller(CallerKind.USER, access.store.user_id("DEFAULT.reader"), TenantId("DEFAULT"))
+    issue = KeyIssue(
+        ApiKeyId(new_key.key_id),
+        owner,
+        "second-key",
+        KEY_ENVIRONMENT,
+        utc_now() + timedelta(days=1),
+        new_key.secret_hash,
+    )
+    asyncio.run(access.store.apply(issue, actor=AuditActor.system("test"), at=utc_now()))
+    first = access.headers("DEFAULT.reader")
+    second = {"Authorization": f"Bearer {new_key.raw_key}"}
+
+    statuses = [
+        client.get("/v1/me", headers=first if call % 2 == 0 else second).status_code
+        for call in range(11)
+    ]
+
+    assert statuses == [200] * 10 + [429]
 
 
 def test_probes_are_never_limited(client: TestClient) -> None:
     assert {client.get("/healthz").status_code for _ in range(100)} == {200}
 
 
-def test_a_refused_credential_is_not_charged(client: TestClient) -> None:
+def test_a_refused_credential_is_not_charged(client: TestClient, access: AccessFixture) -> None:
+    reader = access.headers("DEFAULT.reader")
     for _ in range(20):
-        assert client.get("/v1/admin/connections", headers=_bearer("reader")).status_code == 403
+        assert client.get("/v1/admin/connections", headers=reader).status_code == 403
 
-    assert client.get("/v1/admin/connections", headers=_bearer("editor")).status_code == 200
+    assert client.get("/v1/me", headers=reader).status_code == 200
 
 
-def test_a_call_is_charged_once_whatever_guards_it_passes(client: TestClient) -> None:
-    guarded = APIRouter(
-        dependencies=[Depends(require_role("reader")), Depends(require_role("editor"))]
+def test_a_call_is_charged_once_whatever_guards_it_passes(
+    client: TestClient, access: AccessFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        OPERATIONS,  # type: ignore[arg-type]  # the registry is a dict behind a Mapping type
+        "two_guards",
+        OperationSpec(RouteAccess(RouteClass.ADMIN, Action.RUN_INGESTION)),
     )
+    guarded = APIRouter(dependencies=[Depends(authorize_request)])
 
     @guarded.get("/v1/test/two-guards")
-    async def two_guards() -> dict[str, bool]:
+    async def two_guards(
+        again: Annotated[AuthorizedRequest, Depends(authorize_request, use_cache=False)],
+    ) -> dict[str, bool]:
         return {"ok": True}
 
     client.app.include_router(guarded)  # type: ignore[attr-defined]
+    editor = access.headers("DEFAULT.ingestor")
 
-    statuses = [
-        client.get("/v1/test/two-guards", headers=_bearer("editor")).status_code for _ in range(10)
-    ]
+    statuses = [client.get("/v1/test/two-guards", headers=editor).status_code for _ in range(10)]
 
     assert statuses == [200] * 10
 
 
-def test_a_limiter_outage_lets_calls_through(client: TestClient) -> None:
+def test_a_limiter_outage_lets_calls_through(client: TestClient, access: AccessFixture) -> None:
     class _Down:
         async def acquire(self, key: str, limit: int) -> float | None:
             raise ConnectionError("redis is down")
@@ -160,11 +183,12 @@ def test_a_limiter_outage_lets_calls_through(client: TestClient) -> None:
 
     client.app.state.rate_limiter = _Down()  # type: ignore[attr-defined]
 
-    assert client.get("/v1/admin/connections", headers=_bearer("editor")).status_code == 200
+    editor = access.headers("DEFAULT.ingestor")
+    assert client.get("/v1/admin/connections", headers=editor).status_code == 200
 
 
 def test_a_handler_past_its_deadline_is_504(
-    client: TestClient, service: _App, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, service: _App, monkeypatch: pytest.MonkeyPatch, access: AccessFixture
 ) -> None:
     async def slow(**_: object) -> tuple[list[object], None]:
         await asyncio.sleep(1)
@@ -173,7 +197,7 @@ def test_a_handler_past_its_deadline_is_504(
     monkeypatch.setattr(service.project_service, "list_page", slow)
     client.app.state.settings.api_request_timeout_seconds = 0.05  # type: ignore[attr-defined]
 
-    response = client.get("/v1/admin/projects", headers=_bearer("admin"))
+    response = client.get("/v1/admin/projects", headers=access.headers("DEFAULT.admin"))
 
     assert response.status_code == 504
     assert response.json()["error"]["code"] == "deadline_exceeded"

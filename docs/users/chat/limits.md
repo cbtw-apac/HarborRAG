@@ -7,6 +7,10 @@ environment variables on the API process; a request body cannot raise them.
 
 For the request and response contract, see [Chat](README.md).
 
+> **Closed over HTTP.** A missing or invalid key still gets `401`, and a tenant outside
+> the key's grants `404`; any other key gets `403 closed_under_acl` from the chat routes
+> until access control covers them. The limits below apply again then.
+
 ## Deadlines
 
 | Variable | Default | Effect |
@@ -24,9 +28,9 @@ graph expansion, is optional and adds work only to `classic` turns; see
 Two limiters guard `POST /v1/chat/completions`. Both answer `429 rate_limited`
 when a request would exceed them.
 
-The per-second limiter allows each principal (the authenticated credential)
-`HARBORRAG_HTTP_RATE_CHAT` completions per second, `2` by default, and answers
-with a `Retry-After` header. Other `/v1` routes share
+The per-second limiter allows each caller (the person or service behind the key, so
+all of its keys share one window) `HARBORRAG_HTTP_RATE_CHAT` completions per second,
+`2` by default, and answers with a `Retry-After` header. Other `/v1` routes share
 `HARBORRAG_HTTP_RATE_DEFAULT`, `10` per second.
 
 The capacity limiter counts requests per minute and requests in flight at
@@ -39,10 +43,9 @@ three scopes:
 | Tenant | `HARBORRAG_API_REQUESTS_PER_MINUTE_PER_TENANT` (`600`) | `HARBORRAG_API_MAX_INFLIGHT_PER_TENANT` (`40`) |
 
 - All three scopes must admit a request.
-- People with distinct signed user claims get separate user allowances, even
-  behind one credential; the principal and tenant limits still apply to them
-  together. With `HARBORRAG_AUTH_MODE=none`, every caller shares the one
-  `DEFAULT_USER` allowance.
+- A person's keys share one user allowance, and each person has their own, even in
+  the same tenant. A service key's allowance belongs to its service group. The
+  principal and tenant limits still apply to all of them together.
 - A rejection names the scope that refused it in `details.limit_scope`
   (`user`, `principal` or `tenant`) and the limit in `details.limit_kind`
   (`requests_per_minute` or `max_inflight`).
@@ -80,7 +83,7 @@ in-memory fallback coordinates only one process.
 
 Send an `Idempotency-Key` header, 1 to 128 characters, on
 `POST /v1/chat/completions` to make a retry safe; the body takes no key. A key
-is scoped to the tenant and the signed user and is kept for 24 hours. After
+is scoped to the tenant and the user and is kept for 24 hours. After
 that, the stored request and its answer are deleted when the next keyed request
 in the same tenant arrives, which removes up to 100 expired ones at a time.
 

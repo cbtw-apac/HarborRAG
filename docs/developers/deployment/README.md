@@ -160,11 +160,14 @@ while `uv.lock` and the package metadata are unchanged, so source-only rebuilds 
 reinstall libraries.
 
 The API binds to `127.0.0.1:8000` by default. Override `HARBORRAG_API_BIND_ADDRESS` or
-`HARBORRAG_API_PORT` when you need another local binding. The local container's internal
-wildcard listener is acknowledged by `HARBORRAG_ALLOW_INSECURE_DEV=true`, which is safe only
-while the published address stays on loopback. Configure HMAC authentication before using a
-non-loopback published address. Authentication and CORS values belong in the ignored
-`env/.env.api`.
+`HARBORRAG_API_PORT` when you need another local binding. The container listens on a
+wildcard address internally, so keep the published address on loopback. Every `/v1` route
+needs a HarborRAG key, on the local stack too: issue the first one with
+`harborrag auth bootstrap-admin` (see
+[Upgrade from 2.0.1 to 2.1.0](../../users/upgrading/2.1.0.md#5-issue-keys-with-auth-bootstrap-admin)).
+The API refuses to start while `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET` is set in
+`env/.env.api`, so remove them from a file copied from an older template. CORS values
+belong in the ignored `env/.env.api`.
 
 The API's ops port `9465`, which serves `/metrics`, is published on loopback only. `dev.sh api`
 and `dev.sh up` generate the metrics scrape token, `HARBORRAG_METRICS_SCRAPE_TOKEN`, in

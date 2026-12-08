@@ -1,8 +1,12 @@
+"""Wiring of the access service: which login, which checks, and which settings it refuses."""
+
 from __future__ import annotations
 
 import logging
+import traceback
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -13,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
 from harborrag_core.ports.access import PermissionReader
 from harborrag_engine.security.access_service import AccessService
+from harborrag_runtime.application.composition.selection import select_access_resources
 from harborrag_runtime.composition import access as access_composition
 from harborrag_runtime.composition.access import AccessResources, open_access_resources
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -21,7 +26,16 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 CONTROL_DSN = "postgresql+asyncpg://owner:control-secret@db.internal:5432/harborrag"
 ACCESS_DSN = "postgresql+asyncpg://harborrag_search:access-secret@db.internal:5432/harborrag"
-SQLITE_DSN = "sqlite+aiosqlite:///:memory:"
+MEMORY_DSN = "sqlite+aiosqlite:///:memory:"
+MEMORY_URI_DSN = "sqlite+aiosqlite:///file::memory:?uri=true"
+MEMORY_MODE_DSN = "sqlite+aiosqlite:///file:canary?mode=memory&cache=shared&uri=true"
+ENCRYPTION_KEY = "k" * 32
+
+
+@pytest.fixture
+def sqlite_dsn(tmp_path: Path) -> str:
+    """A file-backed SQLite control database of this test's own."""
+    return f"sqlite+aiosqlite:///{tmp_path}/control.db"
 
 
 class _Connection:
@@ -67,7 +81,9 @@ def _fresh_dev_log(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("env", ["staging", "prod"])
 def test_open_access_outside_dev_requires_access_db_url(env: str) -> None:
     """Mutant killed: silent fallback to the owner login outside dev."""
-    settings = RuntimeSettings(env=env, control_db_url=CONTROL_DSN, secrets_encryption_key="k" * 32)
+    settings = RuntimeSettings(
+        env=env, control_db_url=CONTROL_DSN, secrets_encryption_key=ENCRYPTION_KEY
+    )
 
     with pytest.raises(HarborConfigurationError) as raised:
         open_access_resources(settings)
@@ -79,10 +95,10 @@ def test_open_access_outside_dev_requires_access_db_url(env: str) -> None:
 
 @pytest.mark.asyncio
 async def test_open_access_in_dev_falls_back_to_control_db_and_skips_write_check(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, sqlite_dsn: str
 ) -> None:
     """Mutants killed: dev refused without a URL, or the write check run in dev."""
-    settings = RuntimeSettings(env="dev", control_db_url=SQLITE_DSN)
+    settings = RuntimeSettings(env="dev", control_db_url=sqlite_dsn)
 
     with caplog.at_level(logging.INFO, logger="harborrag.runtime.composition"):
         resources = open_access_resources(settings)
@@ -95,9 +111,9 @@ async def test_open_access_in_dev_falls_back_to_control_db_and_skips_write_check
     assert "access.lookups_use_control_login" in caplog.text
 
 
-def test_dev_fallback_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+def test_dev_fallback_is_logged_once(caplog: pytest.LogCaptureFixture, sqlite_dsn: str) -> None:
     """Mutant killed: the fallback event repeated on every build."""
-    settings = RuntimeSettings(env="dev", control_db_url=SQLITE_DSN)
+    settings = RuntimeSettings(env="dev", control_db_url=sqlite_dsn)
 
     with caplog.at_level(logging.INFO, logger="harborrag.runtime.composition"):
         open_access_resources(settings)
@@ -112,7 +128,7 @@ def test_postgres_access_url_outside_dev_checks_the_login() -> None:
         env="prod",
         control_db_url=CONTROL_DSN,
         access_db_url=ACCESS_DSN,
-        secrets_encryption_key="k" * 32,
+        secrets_encryption_key=ENCRYPTION_KEY,
     )
 
     resources = open_access_resources(settings)
@@ -120,23 +136,110 @@ def test_postgres_access_url_outside_dev_checks_the_login() -> None:
     assert resources.check_login_is_read_only is True
 
 
-def test_sqlite_access_url_outside_dev_is_not_checked() -> None:
-    """Mutant killed: write check applied to SQLite."""
+@pytest.mark.parametrize("env", ["staging", "prod"])
+def test_sqlite_access_url_outside_dev_is_refused(env: str, sqlite_dsn: str) -> None:
+    """A SQLite access store is refused outside dev (PR 3 review M3).
+
+    Mutant killed: a SQLite access store accepted outside dev, where it is not the control
+    database and holds stale or no grants.
+    """
     settings = RuntimeSettings(
-        env="staging",
+        env=env,
         control_db_url=CONTROL_DSN,
-        access_db_url=SQLITE_DSN,
-        secrets_encryption_key="k" * 32,
+        access_db_url=sqlite_dsn,
+        secrets_encryption_key=ENCRYPTION_KEY,
     )
 
+    with pytest.raises(HarborConfigurationError) as raised:
+        open_access_resources(settings)
+
+    assert "HARBORRAG_ACCESS_DB_URL" in str(raised.value)
+    assert sqlite_dsn not in str(raised.value)
+
+
+def test_sqlite_access_url_in_dev_is_not_checked(sqlite_dsn: str) -> None:
+    """Mutant killed: the SQLite refusal applied in dev, which would stop a laptop's API."""
+    settings = RuntimeSettings(env="dev", control_db_url=sqlite_dsn, access_db_url=sqlite_dsn)
+
     assert open_access_resources(settings).check_login_is_read_only is False
 
 
-def test_postgres_access_url_in_dev_is_not_checked() -> None:
+@pytest.mark.parametrize(
+    ("variable", "overrides"),
+    [
+        pytest.param("HARBORRAG_ACCESS_DB_URL", {"access_db_url": MEMORY_DSN}, id="access_url"),
+        pytest.param("HARBORRAG_CONTROL_DB_URL", {"control_db_url": MEMORY_DSN}, id="dev_fallback"),
+        pytest.param(
+            "HARBORRAG_ACCESS_DB_URL", {"access_db_url": MEMORY_URI_DSN}, id="uri_memory_file"
+        ),
+        pytest.param(
+            "HARBORRAG_CONTROL_DB_URL", {"control_db_url": MEMORY_MODE_DSN}, id="uri_memory_mode"
+        ),
+    ],
+)
+def test_in_memory_sqlite_cannot_hold_the_access_store(
+    variable: str, overrides: dict[str, str], sqlite_dsn: str
+) -> None:
+    """An in-memory SQLite database cannot hold the access store (PR 3 review M4).
+
+    Mutant killed: an in-memory access store, a separate empty database on which every
+    lookup is unavailable.
+    """
+    settings = RuntimeSettings(**{"env": "dev", "control_db_url": sqlite_dsn, **overrides})
+
+    with pytest.raises(HarborConfigurationError, match=variable):
+        open_access_resources(settings)
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        pytest.param("not a url: search:url-secret@db.internal", id="unparsable"),
+        pytest.param("postgresql+asyncpg://search:url-secret@db.internal:port/x", id="bad_port"),
+        pytest.param("nosuchdb://search:url-secret@db.internal:5432/harborrag", id="no_dialect"),
+    ],
+)
+def test_malformed_access_url_names_the_variable_never_the_url(dsn: str) -> None:
+    """A malformed access URL is refused by the setting's name (PR 3 review T35).
+
+    Mutant killed: SQLAlchemy's ``ArgumentError`` or the port's ``ValueError`` escaping,
+    which names no setting.
+    """
+    settings = RuntimeSettings(
+        env="prod",
+        control_db_url=CONTROL_DSN,
+        access_db_url=dsn,
+        secrets_encryption_key=ENCRYPTION_KEY,
+    )
+
+    with pytest.raises(HarborConfigurationError) as raised:
+        open_access_resources(settings)
+
+    text = "".join(traceback.format_exception(raised.value))
+    assert "HARBORRAG_ACCESS_DB_URL" in str(raised.value)
+    assert "url-secret" not in text
+    assert "db.internal" not in text
+
+
+def test_postgres_access_url_in_dev_is_not_checked(sqlite_dsn: str) -> None:
     """Mutant killed: write check applied in dev, which would stop the API on a laptop."""
-    settings = RuntimeSettings(env="dev", control_db_url=SQLITE_DSN, access_db_url=ACCESS_DSN)
+    settings = RuntimeSettings(env="dev", control_db_url=sqlite_dsn, access_db_url=ACCESS_DSN)
 
     assert open_access_resources(settings).check_login_is_read_only is False
+
+
+def test_select_access_resources_reads_the_environment(
+    monkeypatch: pytest.MonkeyPatch, sqlite_dsn: str
+) -> None:
+    """Mutant killed: the API's selection building the service from defaults, not the env."""
+    monkeypatch.setenv("HARBORRAG_ENV", "dev")
+    monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", sqlite_dsn)
+    monkeypatch.delenv("HARBORRAG_ACCESS_DB_URL", raising=False)
+
+    resources = select_access_resources()
+
+    assert isinstance(resources.service, AccessService)
+    assert resources.engine.url.render_as_string(hide_password=False) == sqlite_dsn
 
 
 @pytest.mark.asyncio
@@ -150,6 +253,7 @@ async def test_start_refuses_a_login_that_can_write_acl_tables() -> None:
 
 @pytest.mark.asyncio
 async def test_start_accepts_a_read_only_login() -> None:
+    """Mutant killed: a check that refuses every login, even one with no access table."""
     await _resources(_Engine(())).start()
 
 
@@ -168,6 +272,7 @@ async def test_start_reports_unreachable_store_as_unavailable() -> None:
 
 @pytest.mark.asyncio
 async def test_aclose_disposes_the_engine() -> None:
+    """Mutant killed: ``aclose`` leaving the pooled connections open."""
     engine = AsyncMock()
 
     await _resources(engine).aclose()

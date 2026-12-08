@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
-from harborrag_app.operations.schemas.common import ApiModel, VerbatimText
+from harborrag_app.operations.schemas.common import ApiModel, RouteQuery, VerbatimText
 from harborrag_app.operations.schemas.connections import IngestionOut
 
 
@@ -18,7 +18,7 @@ class IngestionPage(ApiModel):
     next_cursor: str | None = None
 
 
-class IngestionListQuery(ApiModel):
+class IngestionListQuery(RouteQuery):
     """Filters for listing ingestions."""
 
     project_id: str | None = None
@@ -51,7 +51,7 @@ class IngestionDocumentPage(ApiModel):
     next_cursor: str | None = None
 
 
-class IngestionDocumentQuery(ApiModel):
+class IngestionDocumentQuery(RouteQuery):
     """Filter and paging for an ingestion's documents."""
 
     status: Literal["all", "succeeded", "skipped", "failed"] = "all"
@@ -87,7 +87,7 @@ class FailurePage(ApiModel):
     total: int | None = None
 
 
-class FailureQuery(ApiModel):
+class FailureQuery(RouteQuery):
     """Filters for listing failures."""
 
     project_id: str | None = None

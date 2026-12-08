@@ -7,8 +7,11 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from app_test_access import AccessFixture, StubAccessResources, access_fixture, tenant_roles_corpus
+from app_test_access import open_chat_routes as open_chat_routes
 from typer import rich_utils
 
+from harborrag_app.api import app as api_app
 from harborrag_app.cli import environment as environment_module
 from harborrag_app.cli import project as project_module
 
@@ -16,7 +19,25 @@ SHELL_VARIABLES = (
     "HARBORRAG_LOCAL_SOURCE_ROOT",
     "HARBORRAG_TENANT_ID",
     "HARBORRAG_INGESTION_TENANT_ID",
+    "HARBORRAG_AUTH_MODE",
+    "HARBORRAG_AUTH_SECRET",
 )
+
+
+@pytest.fixture
+def access() -> AccessFixture:
+    """Keys of the DEFAULT, acme and globex role groups; a module needing others overrides it."""
+    return access_fixture(tenant_roles_corpus())
+
+
+@pytest.fixture(autouse=True)
+def _keys_checked_by_the_access_fixture(
+    monkeypatch: pytest.MonkeyPatch, access: AccessFixture
+) -> None:
+    """Make every app a test builds check keys with ``access`` instead of a database."""
+    monkeypatch.setattr(
+        api_app, "select_access_resources", lambda: StubAccessResources(access.service)
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -25,11 +46,12 @@ def _isolated_application_environment(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Use loopback auth and a durable database isolated to each test.
+    """Use a loopback host, dev keys and a durable database isolated to each test.
 
     Drops the variables a developer's shell may export (``SHELL_VARIABLES``), and pins
     ``COLUMNS`` so Rich does not wrap usage boxes at a narrow terminal's width; a test
-    that needs one of them sets it.
+    that needs one of them sets it. The rate limits are lifted because most tests call
+    with one key; tests that need limits set them.
 
     Depends on ``_restore_process_environment`` so that fixture snapshots the
     environment *before* these variables are set. Without the ordering its
@@ -38,13 +60,11 @@ def _isolated_application_environment(
     stale value back permanently -- leaking one test's temporary database into
     every suite that ran afterwards.
     """
-
     for name in SHELL_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("COLUMNS", "200")
     monkeypatch.setenv("HARBORRAG_HOST", "127.0.0.1")
     monkeypatch.setenv("HARBORRAG_ENV", "dev")
-    # Every no-auth test client calls as one principal; tests that need limits set them.
     monkeypatch.setenv("HARBORRAG_HTTP_RATE_DEFAULT", "100000")
     monkeypatch.setenv("HARBORRAG_HTTP_RATE_CHAT", "100000")
     monkeypatch.setenv(
@@ -61,7 +81,6 @@ def _restore_process_environment() -> Iterator[None]:
     ``os.environ`` (monkeypatch cannot see those writes), so restore a snapshot after
     every test to keep them from leaking into the next one.
     """
-
     saved = dict(os.environ)
     yield
     os.environ.clear()
@@ -76,7 +95,6 @@ def _restore_working_directory() -> Iterator[None]:
     test that activates a project would otherwise leave every later test running from that
     directory.
     """
-
     saved = os.getcwd()
     yield
     os.chdir(saved)
@@ -92,7 +110,6 @@ def cli_project(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     ``HARBORRAG_PROJECT`` selects the project explicitly, so discovery neither walks up out
     of ``tmp_path`` nor depends on where pytest was started.
     """
-
     root = tmp_path / "project"
     root.mkdir()
     (root / "harborrag.yaml").write_text("runtime: {}\n", encoding="utf-8")
@@ -110,7 +127,6 @@ def _reset_active_project(monkeypatch: pytest.MonkeyPatch) -> None:
     this raises instead of quietly creating a new attribute and letting every test share
     process-level activation state again.
     """
-
     monkeypatch.setattr(project_module, "_ACTIVE", None)
     monkeypatch.setattr(project_module, "_INVOCATION", None)
     monkeypatch.setattr(environment_module, "_stack_tenant_id", None)
