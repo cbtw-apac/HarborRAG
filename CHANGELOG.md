@@ -17,6 +17,7 @@ server, and give each deployment its own Temporal namespace.
 - Run a connection's ingestion on an interval or a cron timetable with `/v1/admin/schedules`. Create, update, pause, resume and delete schedules, and read each schedule's recent slots. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- `harborrag auth bootstrap-admin` creates a tenant's first admin user, an admin group with an admin grant on the whole tenant, and a personal key written to a private file. With `--reissue` it gives an existing tenant admin a new key after every admin key expired or was revoked. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
 #### harborrag-adapters
 
@@ -38,6 +39,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-engine
 
 - The engine turns an API key into the caller's access, checks each request against it, and re-checks search results before they are returned. Nothing uses it yet. [#177](https://github.com/cbtw-apac/HarborRAG/pull/177)
+- The engine can add users and groups, change memberships, grant and revoke access, issue, rotate and revoke keys, and explain why a person can or cannot read a document. Each change is checked against the caller's admin grants and recorded in the audit log. Nothing calls it over HTTP yet. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
 ### Changed
 
@@ -51,6 +53,16 @@ server, and give each deployment its own Temporal namespace.
 
 - **Breaking.** `ConnectionRepositoryPort.list` takes `scheduled`, and `LeaseRepositoryPort` gains `release`. Custom implementations must add them. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** `HarborAuthError` takes `forbidden` only as a keyword argument. [#177](https://github.com/cbtw-apac/HarborRAG/pull/177)
+
+#### harborrag-adapters
+
+- The upgrade moves every existing MCP key into the new access tables. Each key keeps its secret, its state and its old owner, and gets read access to its tenant. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+
+### Removed
+
+#### harborrag-app
+
+- **Breaking.** `harborrag auth keys create` is removed; a tenant's first key comes from `harborrag auth bootstrap-admin`, and keys from earlier releases keep working as their old owner. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
 ### Fixed
 
