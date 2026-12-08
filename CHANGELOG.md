@@ -22,11 +22,13 @@ server, and give each deployment its own Temporal namespace.
 
 - Migration `0050` adds the `schedules` and `schedule_slots` tables without locking existing tables. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - The control database stores users, groups, memberships, grants, API keys and an audit log, and rejects a grant or membership that crosses tenants or names a source outside its project. Two read-only database roles serve permission lookups. [#175](https://github.com/cbtw-apac/HarborRAG/pull/175)
+- Permission lookups read users, groups, grants and keys from the control database through a read-only login. They fail closed when the database is slow or down, and refuse a login that could change the access tables or shadow them. Nothing calls them yet. [#178](https://github.com/cbtw-apac/HarborRAG/pull/178)
 
 #### harborrag-runtime
 
 - The API runs the schedule worker on the `harborrag-schedules` task queue, and each schedule fires through a Temporal Schedule. Turn scheduling on and set its limits with the `schedules.*` runtime settings. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - The Temporal UI's Current Details say when HarborRAG paused a source run, or is cancelling it, and how to resume a paused run. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- New settings for the read-only database login that permission lookups use, their timeout and how long a resolved key is reused. Outside `dev` the login is required once a later release starts reading permissions. [#178](https://github.com/cbtw-apac/HarborRAG/pull/178)
 
 #### harborrag-core
 
