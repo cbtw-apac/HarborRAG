@@ -1,6 +1,7 @@
 """Chat completion documentation, scope refusals and verbatim answer text."""
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 from test_api_chat_stream import _sse_frames
@@ -9,6 +10,8 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.schemas.chat import ChatCompletionResponse
+
+pytestmark = pytest.mark.usefixtures("open_chat_routes")
 
 PATH = "/v1/chat/completions"
 
@@ -19,9 +22,10 @@ def service():
 
 
 @pytest.fixture
-def client(monkeypatch, service):
+def client(monkeypatch, service, access: AccessFixture):
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings())) as client:
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, headers=access.headers("DEFAULT.admin")) as client:
         yield client
 
 

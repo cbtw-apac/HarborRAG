@@ -239,3 +239,25 @@ async def test_refused_bootstrap_does_not_create_the_tenant_row() -> None:
 
     assert store.row_counts() == counts
     assert not (await store.locate(tenant, Narrowing())).tenant_exists
+
+
+@pytest.mark.asyncio
+async def test_remove_member_drops_the_group_from_the_loaded_key() -> None:
+    """Kills a ``remove_member`` that leaves the group, or its grants, on the loaded key."""
+    store, raw_keys = build()
+
+    store.remove_member("hr.user", "Recruitment")
+
+    loaded = await store.load_key(key_id_of(raw_keys["hr.user"]))
+    assert loaded is not None
+    assert loaded.group_ids == {store.group_id("HR")}
+    assert {grant.group_id for grant in loaded.grants} == {store.group_id("HR")}
+    assert len(loaded.grants) == 2
+
+
+def test_remove_member_of_a_non_member_is_a_key_error() -> None:
+    """Kills a ``remove_member`` that silently accepts a user outside the group."""
+    store, _ = build()
+
+    with pytest.raises(KeyError):
+        store.remove_member("eng.user", "Recruitment")

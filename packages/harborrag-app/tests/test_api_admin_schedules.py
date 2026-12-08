@@ -9,10 +9,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from app_test_schedules import FakeScheduleService
 from fastapi.testclient import TestClient
-from test_api_admin_connections import _SECRET, _token
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
@@ -61,13 +61,15 @@ def schedules() -> FakeScheduleService:
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, schedules: FakeScheduleService) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, schedules: FakeScheduleService, access: AccessFixture
+) -> Iterator[TestClient]:
     service = MockAppService()
     service.schedule_service = schedules
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    settings = ApiSettings(auth_mode="hmac", auth_secret=_SECRET, http_rate_default=1000)
+    settings = ApiSettings(http_rate_default=1000)
     with TestClient(create_fastapi_app(settings)) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('editor', ['acme'])}"
+        test_client.headers.update(access.headers("acme.ingestor"))
         yield test_client
 
 
@@ -77,13 +79,17 @@ def _error(response: Any) -> tuple[int, str]:
 
 @pytest.mark.parametrize(("method", "path"), _ROUTES)
 def test_a_reader_is_refused_before_the_service(
-    client: TestClient, schedules: FakeScheduleService, method: str, path: str
+    client: TestClient,
+    schedules: FakeScheduleService,
+    method: str,
+    path: str,
+    access: AccessFixture,
 ) -> None:
     response = client.request(
         method,
         path,
         json=_BODY if method == "PUT" else None,
-        headers={"Authorization": f"Bearer {_token('reader', ['acme'])}"},
+        headers=access.headers("acme.reader"),
     )
 
     assert _error(response) == (403, "forbidden")
@@ -146,7 +152,7 @@ def test_a_connection_ref_that_does_not_fit_is_refused(
 
 
 def test_put_creates_then_overwrites_with_a_new_etag(
-    client: TestClient, schedules: FakeScheduleService
+    client: TestClient, schedules: FakeScheduleService, access: AccessFixture
 ) -> None:
     created = client.put(_PATH, json=_BODY)
     read = client.get(_PATH)
@@ -154,7 +160,7 @@ def test_put_creates_then_overwrites_with_a_new_etag(
 
     assert (created.status_code, created.headers["ETag"]) == (201, 'W/"rev-1"')
     assert created.json()["connection_ref"] == "demo/demo-tickets"
-    assert created.json()["created_by"] == "u_alex"
+    assert created.json()["created_by"] == access.principal_id("acme.ingestor")
     assert (read.status_code, read.headers["ETag"]) == (200, 'W/"rev-1"')
     assert read.json() == created.json()
     assert (overwritten.status_code, overwritten.headers["ETag"]) == (200, 'W/"rev-2"')
@@ -167,7 +173,7 @@ def test_put_creates_then_overwrites_with_a_new_etag(
             interval="PT1H",
             jitter="PT5M",
         ),
-        "actor": "u_alex",
+        "actor": access.principal_id("acme.ingestor"),
         "conditions": WriteConditions(),
     }
     assert schedules.calls[-1].arguments["conditions"] == WriteConditions(expected_version=1)
@@ -300,7 +306,7 @@ def test_delete_answers_204_and_the_schedule_is_gone(client: TestClient) -> None
 
 
 def test_pause_records_the_reason_and_resume_clears_the_pause(
-    client: TestClient, schedules: FakeScheduleService
+    client: TestClient, schedules: FakeScheduleService, access: AccessFixture
 ) -> None:
     client.put(_PATH, json=_BODY)
 
@@ -310,13 +316,16 @@ def test_pause_records_the_reason_and_resume_clears_the_pause(
     assert paused.status_code == 200
     assert paused.json()["state"] == "paused"
     assert paused.json()["paused"]["reason"] == "Jira maintenance window"
-    assert paused.json()["paused"]["by"] == "u_alex"
+    assert paused.json()["paused"]["by"] == access.principal_id("acme.ingestor")
     assert (resumed.status_code, resumed.json()["state"], resumed.json()["paused"]) == (
         200,
         "active",
         None,
     )
-    assert schedules.calls[-1].arguments == {"key": _KEY, "actor": "u_alex"}
+    assert schedules.calls[-1].arguments == {
+        "key": _KEY,
+        "actor": access.principal_id("acme.ingestor"),
+    }
     assert (paused.headers["ETag"], resumed.headers["ETag"]) == ('W/"rev-2"', 'W/"rev-3"')
 
 
@@ -330,7 +339,7 @@ def test_the_etag_of_a_pause_lets_the_next_put_through(client: TestClient) -> No
 
 
 def test_pause_without_a_body_passes_no_reason(
-    client: TestClient, schedules: FakeScheduleService
+    client: TestClient, schedules: FakeScheduleService, access: AccessFixture
 ) -> None:
     client.put(_PATH, json=_BODY)
 
@@ -338,7 +347,11 @@ def test_pause_without_a_body_passes_no_reason(
 
     assert response.status_code == 200
     assert response.json()["state"] == "paused"
-    assert schedules.calls[-1].arguments == {"key": _KEY, "reason": None, "actor": "u_alex"}
+    assert schedules.calls[-1].arguments == {
+        "key": _KEY,
+        "reason": None,
+        "actor": access.principal_id("acme.ingestor"),
+    }
 
 
 def test_trigger_answers_202_with_the_run_acting_as_the_schedule(client: TestClient) -> None:

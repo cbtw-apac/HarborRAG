@@ -37,20 +37,17 @@ from harborrag_app.cli.output import OutputFormat, print_body
 from harborrag_app.cli.tenant_guard import confirm_tenant_write
 from harborrag_app.cli.views import render
 from harborrag_app.operations import Saved
-from harborrag_app.operations.schemas.connections import ProjectOut, ProjectWriteRequest
-from harborrag_app.operations.schemas.me import MeOut, MePrincipal
+from harborrag_app.operations.schemas.connections import (
+    ProjectOut,
+    ProjectPage,
+    ProjectWriteRequest,
+)
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborNotFoundError
 from harborrag_runtime.application import AppResponse
 from harborrag_runtime.config.connectors.models.spec import ConnectionValidationError, FieldIssue
 
 pytestmark = pytest.mark.unit
 
-_ME = MeOut(
-    principal=MePrincipal(principal_type="user", principal_id="cli:alex", name="cli:alex"),
-    tenant_id="DEFAULT",
-    tenants=["*"],
-    role="owner",
-)
 _STAMP = datetime(2026, 11, 10, tzinfo=UTC)
 _PROJECT = ProjectOut(
     project_id="harborrag-workspace",
@@ -62,6 +59,7 @@ _PROJECT = ProjectOut(
     created_at=_STAMP,
     updated_at=_STAMP,
 )
+_PAGE = ProjectPage(items=[_PROJECT], next_cursor=None)
 _TRACE = re.compile(r" \(trace [0-9a-f]{8}…\)$")
 
 
@@ -86,7 +84,9 @@ def _hermetic(cli_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeOperations:
-    operations = FakeOperations(results={"me": _ME, "put_project": Saved(_PROJECT, "e1", True)})
+    operations = FakeOperations(
+        results={"list_projects": _PAGE, "put_project": Saved(_PROJECT, "e1", True)}
+    )
     monkeypatch.setattr(invoke, "local_operations", serving(operations))
     return operations
 
@@ -104,30 +104,31 @@ def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]
     return code, captured.out, captured.err
 
 
-def test_me_prints_the_body_as_json_for_the_cli_principal(
+def test_a_command_prints_the_body_as_json_for_the_cli_principal(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code, out, _ = _run(capsys, "me", "-o", "json")
+    code, out, _ = _run(capsys, "projects", "list", "-o", "json")
 
     assert code == 0
-    assert MeOut.model_validate_json(out) == _ME
+    assert ProjectPage.model_validate_json(out) == _PAGE
     [call] = fake.calls
-    principal = call.args[0]
+    scope = call.args[0]
+    principal = scope.principal  # type: ignore[attr-defined]  # the call's Scope
     assert (principal.subject, principal.role, principal.tenant_ids) == (
         f"cli:{getpass.getuser()}",
         "owner",
         frozenset({"*"}),
     )
-    assert call.kwargs == {"tenant_id": "DEFAULT"}
+    assert scope.tenant_id == "DEFAULT"  # type: ignore[attr-defined]  # the call's Scope
 
 
-def test_me_prints_json_when_stdout_is_not_a_terminal(
+def test_a_command_prints_json_when_stdout_is_not_a_terminal(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code, out, _ = _run(capsys, "me")
+    code, out, _ = _run(capsys, "projects", "list")
 
     assert code == 0
-    assert json.loads(out) == _ME.model_dump(mode="json")
+    assert json.loads(out) == _PAGE.model_dump(mode="json")
 
 
 def test_output_from_the_environment_beats_the_profile_and_the_flag_beats_both(
@@ -139,13 +140,13 @@ def test_output_from_the_environment_beats_the_profile_and_the_flag_beats_both(
     config = _config(tmp_path, {"default": {"output": "json"}})
     monkeypatch.setenv("HARBORRAG_OUTPUT", "yaml")
 
-    _, from_environment, _ = _run(capsys, "me", "--config", config)
-    _, from_flag, _ = _run(capsys, "me", "--config", config, "-o", "table")
+    _, from_environment, _ = _run(capsys, "projects", "list", "--config", config)
+    _, from_flag, _ = _run(capsys, "projects", "list", "--config", config, "-o", "table")
 
     assert not from_environment.startswith("{")
-    assert yaml.safe_load(from_environment) == _ME.model_dump(mode="json")
-    assert "role: owner" in from_flag
-    assert not from_flag.startswith(("{", "principal:"))
+    assert yaml.safe_load(from_environment) == _PAGE.model_dump(mode="json")
+    assert "harborrag-workspace" in from_flag
+    assert not from_flag.startswith(("{", "items:"))
 
 
 def test_a_profile_with_an_api_url_waits_for_remote_mode(
@@ -153,7 +154,7 @@ def test_a_profile_with_an_api_url_waits_for_remote_mode(
 ) -> None:
     config = _config(tmp_path, {"default": {"api_url": "https://harborrag.example.com"}})
 
-    code, _, err = _run(capsys, "me", "--config", config)
+    code, _, err = _run(capsys, "projects", "list", "--config", config)
 
     assert code == 2
     assert "v2.1.0" in err
@@ -165,8 +166,8 @@ def test_an_unknown_profile_is_a_usage_error(
 ) -> None:
     config = _config(tmp_path, {"default": {"tenant": "DEMO"}})
 
-    in_file, _, _ = _run(capsys, "me", "--config", config, "--profile", "staging")
-    without_file, _, _ = _run(capsys, "me", "--profile", "staging")
+    in_file, _, _ = _run(capsys, "projects", "list", "--config", config, "--profile", "staging")
+    without_file, _, _ = _run(capsys, "projects", "list", "--profile", "staging")
 
     assert (in_file, without_file) == (2, 2)
     assert fake.calls == []
@@ -175,9 +176,9 @@ def test_an_unknown_profile_is_a_usage_error(
 def test_a_missing_resource_prints_one_error_line_and_exits_3(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake.errors["me"] = HarborNotFoundError("connection default/x not found")
+    fake.errors["list_projects"] = HarborNotFoundError("connection default/x not found")
 
-    code, out, err = _run(capsys, "me", "-o", "table")
+    code, out, err = _run(capsys, "projects", "list", "-o", "table")
 
     assert code == 3
     assert out == ""
@@ -188,9 +189,9 @@ def test_a_missing_resource_prints_one_error_line_and_exits_3(
 def test_json_mode_prints_the_http_error_envelope(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake.errors["me"] = HarborNotFoundError("connection default/x not found")
+    fake.errors["list_projects"] = HarborNotFoundError("connection default/x not found")
 
-    code, _, err = _run(capsys, "me", "-o", "json")
+    code, _, err = _run(capsys, "projects", "list", "-o", "json")
     error = json.loads(err)["error"]
 
     assert code == 3
@@ -204,9 +205,9 @@ def test_field_issues_follow_the_message_and_exit_2(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
     issue = FieldIssue("config.source_path", "must be inside /data/sources")
-    fake.errors["me"] = ConnectionValidationError([issue])
+    fake.errors["list_projects"] = ConnectionValidationError([issue])
 
-    code, _, err = _run(capsys, "me", "-o", "table")
+    code, _, err = _run(capsys, "projects", "list", "-o", "table")
 
     assert code == 2
     assert err.startswith("error 422 validation_error: ")
@@ -218,9 +219,9 @@ def test_field_issues_follow_the_message_and_exit_2(
 def test_a_lost_temporal_connection_is_unavailable_and_exits_6(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake.errors["me"] = raised_in_temporal_client()
+    fake.errors["list_projects"] = raised_in_temporal_client()
 
-    code, _, err = _run(capsys, "me", "-o", "table")
+    code, _, err = _run(capsys, "projects", "list", "-o", "table")
 
     assert code == 6
     assert err.startswith("error 503 dependency_unavailable: ")
@@ -424,16 +425,15 @@ class _Unready(MockAppService):
         return AppResponse(False, {}, "control-plane migrations failed")
 
 
-def test_me_runs_the_real_operation_over_the_built_service(
+def test_a_command_runs_the_real_operation_over_the_built_service(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(invoke, "runtime_app_service", MockAppService)
 
-    code, out, _ = _run(capsys, "me", "--tenant", "DEMO")
+    code, out, err = _run(capsys, "source-types", "list", "--tenant", "DEMO")
 
-    assert code == 0
-    assert json.loads(out)["principal"]["principal_id"] == f"cli:{getpass.getuser()}"
-    assert json.loads(out)["tenant_id"] == "DEMO"
+    assert code == 0, err
+    assert "jira" in {item["source_type"] for item in json.loads(out)["items"]}
 
 
 def test_an_unready_control_plane_is_one_unavailable_line(
@@ -441,7 +441,7 @@ def test_an_unready_control_plane_is_one_unavailable_line(
 ) -> None:
     monkeypatch.setattr(invoke, "runtime_app_service", _Unready)
 
-    code, _, err = _run(capsys, "me", "-o", "table")
+    code, _, err = _run(capsys, "projects", "list", "-o", "table")
 
     assert code == 6
     assert err.startswith("error 503 dependency_unavailable: Control plane is not ready")
@@ -451,9 +451,9 @@ def test_an_unready_control_plane_is_one_unavailable_line(
 def test_an_internal_error_is_the_only_thing_on_stderr(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake.errors["me"] = ValueError("boom")
+    fake.errors["list_projects"] = ValueError("boom")
 
-    code, _, err = _run(capsys, "me", "-o", "json")
+    code, _, err = _run(capsys, "projects", "list", "-o", "json")
 
     assert code == 1
     assert json.loads(err)["error"]["code"] == "internal_error"
@@ -510,7 +510,7 @@ def test_a_failed_local_setup_prints_one_envelope_that_says_what_to_fix(
 ) -> None:
     monkeypatch.setattr(invoke, "runtime_app_service", factory)
 
-    code, _, err = _run(capsys, "me", "-o", "json")
+    code, _, err = _run(capsys, "projects", "list", "-o", "json")
     error = json.loads(err)["error"]
 
     assert (code, error["code"], error["message"]) == expected
@@ -522,8 +522,8 @@ def test_the_renamed_tenant_variable_is_named_in_the_error(
 ) -> None:
     monkeypatch.setenv("HARBORRAG_INGESTION_TENANT_ID", "acme")
 
-    json_code, _, json_err = _run(capsys, "me", "-o", "json")
-    table_code, _, table_err = _run(capsys, "me", "-o", "table")
+    json_code, _, json_err = _run(capsys, "projects", "list", "-o", "json")
+    table_code, _, table_err = _run(capsys, "projects", "list", "-o", "table")
     error = json.loads(json_err)["error"]
 
     assert (json_code, table_code) == (1, 1)
@@ -541,9 +541,9 @@ def test_a_run_from_a_project_subdirectory_leaves_stderr_to_the_error(
 ) -> None:
     (cli_project / "sub").mkdir()
     monkeypatch.chdir(cli_project / "sub")
-    fake.errors["me"] = HarborNotFoundError("connection default/x not found")
+    fake.errors["list_projects"] = HarborNotFoundError("connection default/x not found")
 
-    code, _, err = _run(capsys, "me", "-o", "json")
+    code, _, err = _run(capsys, "projects", "list", "-o", "json")
 
     assert code == 3
     assert json.loads(err)["error"]["code"] == "not_found"
@@ -555,7 +555,7 @@ def test_debug_logging_shows_the_cause_of_a_failure(
     monkeypatch.setenv("HARBORRAG_LOG_LEVEL", "DEBUG")
     monkeypatch.setattr(invoke, "runtime_app_service", _unconfigured)
 
-    code, _, err = _run(capsys, "me", "-o", "table")
+    code, _, err = _run(capsys, "projects", "list", "-o", "table")
 
     assert code == 1
     assert "Control-plane database is ahead of this build" in err
@@ -573,10 +573,10 @@ def test_a_success_still_prints_the_warnings_it_logged(
 
     monkeypatch.setattr(invoke, "runtime_app_service", warned)
 
-    code, out, err = _run(capsys, "me", "-o", "json")
+    code, out, err = _run(capsys, "source-types", "list", "-o", "json")
 
     assert code == 0
-    assert json.loads(out)["role"] == "owner"
+    assert json.loads(out)["items"]
     assert "Control-plane schema check skipped" in err
 
 

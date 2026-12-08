@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Self
 
 from harborrag_core.base import utc_now
+from harborrag_core.contracts.errors import HarborNotFoundError
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ports.access import LoadedKey, PermissionReader
 from harborrag_core.schemas.ids import (
@@ -180,6 +181,22 @@ class InMemoryAccessStore(InMemoryAccessAdmin, PermissionReader):
         if len(kept) == len(self._grants):
             raise KeyError((group_name, source_key))
         self._grants = kept
+
+    def remove_member(self, key_name: str, group_name: str) -> None:
+        """Remove a user from a group, as ``MembershipRemoval`` does but without an audit row.
+
+        Args:
+            key_name: Name of the personal key whose user leaves the group.
+            group_name: Name of the group.
+
+        Raises:
+            KeyError: The name is unknown, or the user is not a member of the group.
+        """
+        user = self._user_records[self._users[key_name]]
+        try:
+            self._drop_membership(user.tenant_id, user.user_id, self._groups[group_name])
+        except HarborNotFoundError as exc:
+            raise KeyError((key_name, group_name)) from exc
 
     def revoke_key(self, name: str, at: datetime) -> None:
         """Mark the key ``name`` revoked at ``at``."""

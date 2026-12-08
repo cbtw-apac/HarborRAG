@@ -14,11 +14,9 @@ from typing import Annotated, cast
 
 from fastapi import Depends, Request, Response
 
-from harborrag_app.api.auth.dependencies import get_principal
-from harborrag_app.api.auth.tenancy import TenantDependency
+from harborrag_app.api.auth.access import AuthorizedDependency
 from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.port import Operations
-from harborrag_app.operations.principal import Principal
 from harborrag_app.operations.scope import Scope
 from harborrag_runtime.application import BaseAppService
 
@@ -27,7 +25,7 @@ from harborrag_runtime.application import BaseAppService
 class ResponseContext:
     """Settings and response a route needs to set headers.
 
-    Args:
+    Attributes:
         settings: API settings.
         response: Response being built.
     """
@@ -55,11 +53,9 @@ def get_operations(request: Request) -> Operations:
     return operations
 
 
-def operation_scope(
-    principal: Annotated[Principal, Depends(get_principal)], tenant: TenantDependency
-) -> Scope:
-    """Return the verified caller and the tenant the request acts in."""
-    return Scope(principal, tenant)
+def operation_scope(authorized: AuthorizedDependency) -> Scope:
+    """Return the caller the key check verified and the tenant it chose."""
+    return Scope(authorized.principal, authorized.context.tenant_id)
 
 
 OperationsDependency = Annotated[Operations, Depends(get_operations)]

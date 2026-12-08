@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
@@ -44,10 +45,12 @@ REMOVED = [
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def client(monkeypatch: pytest.MonkeyPatch, access: AccessFixture) -> Iterator[TestClient]:
     service = MockAppService()
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings())) as client:
+    with TestClient(
+        create_fastapi_app(ApiSettings()), headers=access.headers("DEFAULT.admin")
+    ) as client:
         yield client
 
 

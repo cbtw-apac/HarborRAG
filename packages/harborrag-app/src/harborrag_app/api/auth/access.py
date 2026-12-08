@@ -1,81 +1,150 @@
-"""Route guards that run credential, tenant and role checks in that order.
+"""The one key check every ``/v1`` route runs before its handler.
 
-A failed check never reaches the handler.
+The checks run in a fixed order and the first failure decides: a route missing from the
+registry fails closed, a bad key is 401, a tenant or item outside the grants is 404, a role
+too low is 403, a closed route is 403, and then the call is charged to the caller's rate.
+The raw key never reaches a log line or an error message.
+
+Typical usage example:
+
+    public = APIRouter(prefix="/v1", dependencies=[Depends(authorize_request)])
 """
 
-from collections.abc import Callable, Iterator, Sequence
-from functools import cache
-from typing import Annotated, Any
+from __future__ import annotations
 
-from fastapi import Depends, Request, routing
-from fastapi.dependencies.models import Dependant
+import logging
+from collections.abc import Generator, Sequence
+from dataclasses import dataclass
+from typing import Annotated, Any, assert_never
+
+from fastapi import Depends, Request, Security, routing
 from fastapi.routing import APIRoute
-from starlette.routing import BaseRoute
+from fastapi.security import HTTPAuthorizationCredentials
+from starlette.routing import BaseRoute, Route
 
-from harborrag_app.operations.principal import Principal, authorize_role
-from harborrag_core.domain.member import ROLE_ORDER, Role
+from harborrag_app.operations.contract import RouteAccess, RouteClass, TargetCheck, route_access
+from harborrag_app.operations.principal import Principal, principal_for
+from harborrag_core.contracts.errors import (
+    ClosedUnderAclError,
+    HarborAuthError,
+    HarborConfigurationError,
+)
+from harborrag_core.observability.log_events import log_event
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security.access_rules import Action
+from harborrag_core.security.context import AccessContext
+from harborrag_core.security.grants import CallerAccess
+from harborrag_engine.security.access_service import AccessRequest, AccessService
 
-from ..rate_limit import RateBucket, charge
-from .dependencies import get_principal
-from .tenancy import resolve_tenant, tenant_header
+from ..rate_limit import charge
+from .dependencies import UNAUTHENTICATED, bearer_scheme, get_access_service
+from .tenancy import requested_tenant
 
-_MINIMUM_ROLE = "minimum_role"
-_SCOPES_TENANT = "scopes_tenant"
+logger = logging.getLogger("harborrag.app.api.auth")
 
 
-@cache
-def require_role(
-    minimum: Role, *, tenant: bool = True, bucket: RateBucket = "default"
-) -> Callable[..., Any]:
-    """Build the guard for a route whose lowest role is ``minimum``.
+@dataclass(frozen=True, slots=True)
+class AuthorizedRequest:
+    """A request whose key passed the check, with what the caller may reach.
 
-    The guard verifies the credential, then the tenant, then the role, and only then
-    charges the call to the principal's rate bucket. With ``tenant=False`` an
-    ``X-Tenant-Id`` the credential does not hold is still refused, but a credential with
-    several tenants may omit it, for routes that take their tenant from the request or
-    need none.
+    Attributes:
+        access: The caller, its groups and their grants, as the key resolved them.
+        context: The tenant the request acts in and the scope searches filter on.
+        principal: The caller as the operations' role checks read it.
+    """
+
+    access: CallerAccess
+    context: AccessContext
+    principal: Principal
+
+
+async def authorize_request(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)],
+    tenant: Annotated[TenantId | None, Depends(requested_tenant)],
+    service: Annotated[AccessService, Depends(get_access_service)],
+) -> AuthorizedRequest:
+    """Check the request's key against its route's entry in the registry.
+
+    FastAPI runs this once per request, however many dependencies ask for it.
 
     Args:
-        minimum: The lowest role that may call the route.
-        tenant: Whether the route acts in one tenant picked from the credential.
-        bucket: The rate bucket the call is charged to.
+        request: The request being served.
+        credentials: The ``Authorization: Bearer`` credential, if any.
+        tenant: The tenant the request names, or ``None`` for the key's own.
+        service: Resolves keys and decides what the caller may do.
 
     Returns:
-        A dependency that returns the caller's ``Principal``.
+        The caller's access, the decision and the principal for the role checks.
+
+    Raises:
+        HarborConfigurationError: The route has no entry in the registry (opaque 500).
+        HarborAuthError: The key is missing or invalid (401), or the role is too low (403).
+        TenantRequiredError: A caller who reaches every tenant named none.
+        HarborNotFoundError: The tenant lies outside the caller's grants.
+        ClosedUnderAclError: The route is closed to every caller for now.
+        HarborAuthorizationUnavailableError: The permission store could not be read.
+        HarborRateLimitError: The caller's rate window is full.
     """
-    tenant_check = resolve_tenant if tenant else tenant_header
-
-    async def guard(
-        request: Request,
-        principal: Annotated[Principal, Depends(get_principal)],
-        _tenant: Annotated[str | None, Depends(tenant_check)],
-    ) -> Principal:
-        """Pass the principal through when its role clears the minimum and its bucket has room."""
-        authorize_role(principal, minimum)
-        await charge(request, principal, bucket)
-        return principal
-
-    setattr(guard, _MINIMUM_ROLE, minimum)
-    setattr(guard, _SCOPES_TENANT, tenant)
-    return guard
-
-
-def _guards(dependant: Dependant) -> list[Any]:
-    """Collect every guard in a dependency tree."""
-    found = [dependant.call] if hasattr(dependant.call, _MINIMUM_ROLE) else []
-    for child in dependant.dependencies:
-        found.extend(_guards(child))
-    return found
+    route = route_access(_route_name(request))
+    if route is None:
+        raise HarborConfigurationError("route has no access classification")
+    if credentials is None:
+        raise HarborAuthError(UNAUTHENTICATED)
+    access = await _caller_access(service, credentials.credentials)
+    context = await service.check_request(
+        access, AccessRequest(_checked_action(route), tenant_id=tenant)
+    )
+    if route.route_class is RouteClass.CLOSED:
+        raise ClosedUnderAclError()
+    principal = principal_for(access, context.tenant_id)
+    await charge(request, principal, route.bucket)
+    return AuthorizedRequest(access, context, principal)
 
 
-def api_routes(routes: Sequence[BaseRoute]) -> Iterator[Any]:
+AuthorizedDependency = Annotated[AuthorizedRequest, Depends(authorize_request)]
+
+
+def _route_name(request: Request) -> str:
+    """Return the name of the route the request matched, or ``""`` when it has none."""
+    route = request.scope.get("route")
+    return route.name if isinstance(route, Route) else ""
+
+
+async def _caller_access(service: AccessService, raw_key: str) -> CallerAccess:
+    """Resolve the key, answering every kind of rejection with the one 401 message."""
+    try:
+        return await service.context_for_key(raw_key)
+    except HarborAuthError as exc:
+        if exc.forbidden:
+            raise
+        log_event(logger, "api.key_rejected")
+        raise HarborAuthError(UNAUTHENTICATED) from None
+
+
+def _checked_action(route: RouteAccess) -> Action:
+    """Return the action the key check decides on for ``route``.
+
+    A route whose use case checks its target itself only has its tenant resolved here.
+    ``SEARCH`` is the reader action that does just that.
+    """
+    match route.target:
+        case TargetCheck.TENANT:
+            return route.action
+        case TargetCheck.USE_CASE:
+            return Action.SEARCH
+        case _:
+            assert_never(route.target)
+
+
+def api_routes(routes: Sequence[BaseRoute]) -> Generator[Any, None, None]:
     """Yield every API route with its full path and its routers' dependencies.
 
     Args:
         routes: An application's ``routes``.
 
-    Returns:
-        Route-like objects with ``path``, ``methods`` and ``dependant``.
+    Yields:
+        Any: Route-like objects with ``name``, ``path`` and ``methods``.
     """
     iterate = getattr(routing, "iter_route_contexts", None)
     if iterate is None:
@@ -84,14 +153,3 @@ def api_routes(routes: Sequence[BaseRoute]) -> Iterator[Any]:
     for context in iterate(routes):
         if isinstance(context.original_route, APIRoute):
             yield context
-
-
-def minimum_role(route: Any) -> Role | None:
-    """Return the lowest role that may call ``route``, or ``None`` when it has no guard."""
-    roles: list[Role] = [getattr(guard, _MINIMUM_ROLE) for guard in _guards(route.dependant)]
-    return sorted(roles, key=ROLE_ORDER.__getitem__)[-1] if roles else None
-
-
-def scopes_tenant(route: Any) -> bool:
-    """Whether ``route`` acts in one tenant picked from the credential."""
-    return any(getattr(guard, _SCOPES_TENANT) for guard in _guards(route.dependant))

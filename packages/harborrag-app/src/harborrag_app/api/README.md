@@ -53,14 +53,15 @@ generated metrics scrape token and `dev.sh api` for the API alone are in the
 The application lifespan builds one `AppService` and closes it at process shutdown.
 `AppService` is defined in `harborrag_runtime.application` and built through the runtime's
 production composition. Its control database is `HARBORRAG_CONTROL_DB_URL`, a local SQLite
-file by default. Outside `HARBORRAG_ENV=dev`, SQLite and `HARBORRAG_AUTH_MODE=none` are both
-refused at startup.
+file by default. Outside `HARBORRAG_ENV=dev`, SQLite is refused at startup. The process also refuses to
+start while `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET` is set; see
+[Authentication, keys and tenants](#authentication-keys-and-tenants).
 
 The lifespan also wraps the `AppService` in `LocalOperations`, the in-process
 implementation of the `Operations` port in `harborrag_app/operations/`. Every `/v1` route
 takes it through `OperationsDependency` and the caller and tenant through
-`ScopeDependency`, both in `dependencies.py`. `/v1/me` takes its guard's principal and the
-optional tenant instead of a scope, since it can answer with no tenant picked.
+`ScopeDependency`, both in `dependencies.py`. `/v1/me` takes `AuthorizedDependency`
+instead of a scope, because it reads only the key's own access.
 
 Each route parses its input, calls the port method named after it, and turns the result
 into the status code and headers: `ETag`, `Location`, `Idempotency-Replayed`, and the
@@ -78,39 +79,42 @@ missing Temporal SDK stops the loop with
 
 ## Routes
 
-The live schema at `/openapi.json` is authoritative; `x-min-role` on each operation gives
-its lowest role.
+The live schema at `/openapi.json` is authoritative. Each `/v1` operation carries
+`x-access` (its class: `protected`, `admin` or `closed`), `x-action` and `x-min-role`
+(the lowest key role: `reader`, `ingestor` or `admin`), taken from the route registry the
+key check also reads. A `closed` route answers `403 closed_under_acl` to a valid key in its own tenant until
+access control covers it.
 
-| Method | Path | Lowest role | Behavior |
+| Method | Path | Class and lowest role | Behavior |
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | none | Liveness; calls no dependency |
 | `GET` | `/readyz` | none | `200` when Postgres, Redis, Temporal, Qdrant and the graph store answer, else `503`; same body both ways |
-| `GET` | `/v1/me` | `reader` | The credential's principal, tenants and role |
-| `GET` | `/v1/admin/source-types` | `editor` | Source types with their credential and config schemas |
-| `GET` | `/v1/admin/connections` | `editor` | Connections in the tenant, cursor-paged (`project_id`, `source_type`, `status` including `deleting`, `scheduled`); each carries its `next_run_at` |
-| `GET` `PUT` `DELETE` | `/v1/admin/projects/{project_id}/connections/{connection_id}` | `editor` | Read, create or update, delete a connection |
-| `POST` | `/v1/admin/projects/{project_id}/connections/{connection_id}/test` | `editor` | Test a connection |
-| `POST` `GET` | `/v1/admin/ingestions` | `editor` | Start an ingestion of the connection named in the body; list runs (`project_id`, `connection_ref`, `status`, `trigger`, `schedule_id`, `created_after`, `limit`, `cursor`) |
-| `GET` | `/v1/admin/ingestions/{ingestion_id}` | `editor` | One run in the explorer `Ingestion` shape |
-| `GET` | `/v1/admin/ingestions/{ingestion_id}/documents` | `editor` | Per-document results, `?status=all\|succeeded\|skipped\|failed` |
-| `GET` | `/v1/admin/ingestions/{ingestion_id}/events` | `editor` | Server-Sent Events of one run: `run.status`, `stage.progress`, `document.failed`, `run.completed` |
-| `POST` | `/v1/admin/ingestions/{ingestion_id}/pause`, `/resume`, `/cancel` | `editor` | `200` with the run after waiting for the new status; `409 invalid_state` from a state that cannot take the action |
-| `POST` | `/v1/admin/ingestions/{ingestion_id}/retry-failures` | `editor` | `202` with the new run and `Location` |
-| `GET` | `/v1/admin/failures` | `editor` | Failure inbox with `counts` and optional `total` |
-| `POST` | `/v1/admin/failures/retry` | `editor` | Retry failures by `ids` or `filter`; one run per original run; `409` when none match |
-| `GET` | `/v1/admin/schedules` | `editor` | Schedules in the tenant, newest first, each with its latest slot (`project_id`, `connection_ref`, `operation`, `state`, `due_before`, `limit`, `cursor`) |
-| `GET` `PUT` `DELETE` | `/v1/admin/schedules/{schedule_id}` | `editor` | Read a schedule with its last 20 slots, create (`201`) or overwrite (`200`) one, delete one (`204`) |
-| `POST` | `/v1/admin/schedules/{schedule_id}/pause`, `/resume` | `editor` | `200` with the schedule and its `ETag`; pausing a paused or resuming an active schedule changes nothing, `ETag` included |
-| `POST` | `/v1/admin/schedules/{schedule_id}/trigger` | `editor` | `202` with the new run and `Location`; the run acts as the schedule, even while it is paused |
-| `GET` | `/v1/admin/settings` | `editor` for `connection:` levels, else `admin` | Read the overrides or the effective values at a `level` |
-| `PATCH` | `/v1/admin/settings` | `admin` | Change settings at a `level`, with `If-Match` |
-| `GET` | `/v1/admin/settings/schema` | `editor` | The runtime settings by group: type, range, levels, when a change applies, description |
-| `GET` | `/v1/admin/projects` | `admin` | Projects in the tenant, cursor-paged |
-| `GET` `PUT` `DELETE` | `/v1/admin/projects/{project_id}` | `admin` | Read, create or update, delete a project |
-| `GET` | `/v1/projects/{project_id}/connections` | `reader` | Connections a reader can search in a project |
-| `POST` `GET` | `/v1/chat/sessions` | `reader` | Create a session scoped to one project for its life (`422 reference_not_found` for a project the tenant lacks); list the caller's own, newest first, `q` searches titles |
-| `GET` | `/v1/chat/sessions/{session_id}/messages` | `reader` | A session's messages, newest first, with citations and `trace_id`; `404` for another reader's session |
-| `POST` | `/v1/chat/completions` | `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE |
+| `GET` | `/v1/me` | `protected`, `reader` | The key's caller, groups, grants and highest role; see [`GET /v1/me`](#get-v1me) |
+| `GET` | `/v1/admin/source-types` | `admin`, `ingestor` | Source types with their credential and config schemas |
+| `GET` | `/v1/admin/connections` | `admin`, `ingestor` | Connections in the tenant, cursor-paged (`project_id`, `source_type`, `status` including `deleting`, `scheduled`); each carries its `next_run_at` |
+| `GET` `PUT` `DELETE` | `/v1/admin/projects/{project_id}/connections/{connection_id}` | `admin`, `ingestor` | Read, create or update, delete a connection |
+| `POST` | `/v1/admin/projects/{project_id}/connections/{connection_id}/test` | `admin`, `ingestor` | Test a connection |
+| `POST` `GET` | `/v1/admin/ingestions` | `admin`, `ingestor` | Start an ingestion of the connection named in the body; list runs (`project_id`, `connection_ref`, `status`, `trigger`, `schedule_id`, `created_after`, `limit`, `cursor`) |
+| `GET` | `/v1/admin/ingestions/{ingestion_id}` | `admin`, `ingestor` | One run in the explorer `Ingestion` shape |
+| `GET` | `/v1/admin/ingestions/{ingestion_id}/documents` | `admin`, `ingestor` | Per-document results, `?status=all\|succeeded\|skipped\|failed` |
+| `GET` | `/v1/admin/ingestions/{ingestion_id}/events` | `admin`, `ingestor` | Server-Sent Events of one run: `run.status`, `stage.progress`, `document.failed`, `run.completed` |
+| `POST` | `/v1/admin/ingestions/{ingestion_id}/pause`, `/resume`, `/cancel` | `admin`, `ingestor` | `200` with the run after waiting for the new status; `409 invalid_state` from a state that cannot take the action |
+| `POST` | `/v1/admin/ingestions/{ingestion_id}/retry-failures` | `admin`, `ingestor` | `202` with the new run and `Location` |
+| `GET` | `/v1/admin/failures` | `admin`, `ingestor` | Failure inbox with `counts` and optional `total` |
+| `POST` | `/v1/admin/failures/retry` | `admin`, `ingestor` | Retry failures by `ids` or `filter`; one run per original run; `409` when none match |
+| `GET` | `/v1/admin/schedules` | `admin`, `ingestor` | Schedules in the tenant, newest first, each with its latest slot (`project_id`, `connection_ref`, `operation`, `state`, `due_before`, `limit`, `cursor`) |
+| `GET` `PUT` `DELETE` | `/v1/admin/schedules/{schedule_id}` | `admin`, `ingestor` | Read a schedule with its last 20 slots, create (`201`) or overwrite (`200`) one, delete one (`204`) |
+| `POST` | `/v1/admin/schedules/{schedule_id}/pause`, `/resume` | `admin`, `ingestor` | `200` with the schedule and its `ETag`; pausing a paused or resuming an active schedule changes nothing, `ETag` included |
+| `POST` | `/v1/admin/schedules/{schedule_id}/trigger` | `admin`, `ingestor` | `202` with the new run and `Location`; the run acts as the schedule, even while it is paused |
+| `GET` | `/v1/admin/settings` | `admin`, `ingestor` | Read the overrides or the effective values at a `level` |
+| `PATCH` | `/v1/admin/settings` | `admin`, `admin` | Change settings at a `level`, with `If-Match` |
+| `GET` | `/v1/admin/settings/schema` | `admin`, `ingestor` | The runtime settings by group: type, range, levels, when a change applies, description |
+| `GET` | `/v1/admin/projects` | `admin`, `admin` | Projects in the tenant, cursor-paged |
+| `GET` `PUT` `DELETE` | `/v1/admin/projects/{project_id}` | `admin`, `admin` | Read, create or update, delete a project |
+| `GET` | `/v1/projects/{project_id}/connections` | `closed`, `reader` | Connections a reader can search in a project |
+| `POST` `GET` | `/v1/chat/sessions` | `closed`, `reader` | Create a session scoped to one project for its life (`422 reference_not_found` for a project the tenant lacks); list the caller's own, newest first, `q` searches titles |
+| `GET` | `/v1/chat/sessions/{session_id}/messages` | `closed`, `reader` | A session's messages, newest first, with citations and `trace_id`; `404` for another reader's session |
+| `POST` | `/v1/chat/completions` | `closed`, `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE |
 
 The request and response details of the ingestion and failure routes, including the
 event stream's frames, resume and deadline, are in
@@ -122,8 +126,9 @@ the schedule routes in
 [Scheduled ingestion](../../../../../docs/users/scheduled-ingestion.md), and the chat
 routes in the [Chat guide](../../../../../docs/users/chat/README.md).
 
-A run in another tenant is `404 not_found`, and these routes take no `?tenant_id`
-parameter. A failure's `stage` is one of `capture`, `interpret`, `commit`, `derive` and
+A run in another tenant is `404 not_found`, and every `/v1` route takes the optional
+`?tenant_id` parameter described in [Authentication, keys and tenants](#authentication-keys-and-tenants).
+A failure's `stage` is one of `capture`, `interpret`, `commit`, `derive` and
 `publish`, mapped from the workflow activity that failed:
 
 | Activity | Stage |
@@ -174,36 +179,44 @@ Every response carries `X-Trace-Id`, 32 lowercase hex characters that also appea
 logs. The API keeps a valid `X-Trace-Id` or W3C `traceparent` the caller sends, and mints
 one otherwise.
 
-## Authentication, roles and tenants
+## Authentication, keys and tenants
 
-`HARBORRAG_AUTH_MODE` takes one of:
+A HarborRAG key is the only credential on `/v1`. Every route except the probes needs
+`Authorization: Bearer <key>`. JWTs and `HARBORRAG_AUTH_MODE=none` no longer exist: the
+process refuses to start while `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET` is set
+(`REMOVED_AUTH_VARIABLES` lists the names), and names the variable in the error. Issue
+the first key with `harborrag auth bootstrap-admin`; see
+[Issue keys with `auth bootstrap-admin`](../../../../../docs/users/upgrading/2.1.0.md#5-issue-keys-with-auth-bootstrap-admin).
 
-- `none`: local development only; every request is an implicit `owner` principal.
-- `hmac`: verifies HS256 bearer JWTs with `HARBORRAG_AUTH_SECRET`.
-- `oidc`: reserved and not implemented; application creation fails fast.
+Each route checks, in order, the key, the tenant and the key's role; a failed check never
+reaches the handler:
 
-`HARBORRAG_ENV=staging` and `prod` refuse `none`. HMAC secrets must hold at least 32 UTF-8
-bytes. Tokens must carry the `sub`, `role`, `tenants`, `iat`, `exp`, `iss` and `aud`
-claims, and may carry `name`. `HARBORRAG_AUTH_USER_ID_CLAIM` selects the signed end-user
-claim (`sub` by default).
-
-An MCP reader key (`hrk_<env>_v1_...`) is accepted as the same bearer credential. It
-authenticates as role `reader` in its one tenant, and `GET /v1/me` reports it as
-`principal.principal_type = "api_key"`.
-
-Each route checks, in order, the credential, the tenant and the role; a failed check
-never reaches the handler:
-
-- A missing, invalid or expired credential is `401 unauthenticated` with
+- A missing, invalid, expired or revoked key is `401 unauthenticated` with
   `WWW-Authenticate: Bearer`, and one message whatever check failed.
-- The tenant comes from the credential. A credential with one tenant needs no header; a
-  wildcard (`*`) credential without `X-Tenant-Id` acts in `DEFAULT`. A credential with
-  several tenants names one with `X-Tenant-Id`, else every route except `/v1/me` answers
-  `400 tenant_required`. A tenant the credential does not hold is `403 tenant_forbidden`.
-  See [Tenants](../../../../../docs/users/connections.md#tenants).
+- A key belongs to one tenant, and a request that names none acts in it. A request names
+  a tenant with `X-Tenant-Id` or `?tenant_id=`. Naming another tenant is `404 not_found`
+  unless the key's grants span every tenant, and such a key that names none gets
+  `400 tenant_required`. See
+  [Tenants](../../../../../docs/users/connections.md#tenants).
+- A target outside the key's grants is `404 not_found`, the same answer as a missing one.
 - A role below the route's lowest role is `403 forbidden`. Roles stack:
-  `reader < editor < admin < owner`.
-- Another tenant's resource reads as `404 not_found`, never `403`.
+  `reader < ingestor < admin`, and a grant covers a tenant, a project or one source. The
+  management routes (`/v1/admin/*`) need a tenant-wide grant of the route's role, so a
+  project-scoped ingestor or admin gets `403 forbidden` on them for now.
+- A `closed` route (chat, and the connection picker `GET /v1/projects/{project_id}/connections`)
+  is `403 closed_under_acl` for a valid key in its own tenant until access control covers
+  it. The key and tenant checks run first, so a bad key is still `401`.
+- Permissions that cannot be read are `503 dependency_unavailable`; there is no
+  unrestricted fallback.
+
+### `GET /v1/me`
+
+`GET /v1/me` describes the key that made the request and reads nothing else. The body
+holds `principal_id` (`user:<id>` or `group:<id>`), `caller_kind` (`user` or `service`),
+`user_id` (`null` for a service key), `key_id`, `tenant_id`, `group_ids`, `grants` and
+`role`. Each grant has `grant_id`, `group_id`, `tenant_id`, `project_id`, `source_id`,
+`all_tenants` and `role`; `role` is the highest role among them, or `null` without
+grants. The body carries no name, email or key secret.
 
 ## Rate limits and deadlines
 
@@ -238,8 +251,8 @@ before its stream opens. A streamed ingestion event body has its own
 ## Metrics
 
 `GET /metrics` answers only on `HARBORRAG_OPS_PORT` (9465), and only to
-`Authorization: Bearer <HARBORRAG_METRICS_SCRAPE_TOKEN>`. Any other credential, a user
-token included, is `401`; any other path on the ops port is `404`, and the public port has
+`Authorization: Bearer <HARBORRAG_METRICS_SCRAPE_TOKEN>`. Any other credential, a
+HarborRAG key included, is `401`; any other path on the ops port is `404`, and the public port has
 no `/metrics`. The body is the API registry in the Prometheus
 `text/plain; version=0.0.4` format: HTTP request counters and durations by route
 template, build information, process metrics, and `harborrag_schedule_slots_total`, the
@@ -263,12 +276,7 @@ API process settings use the `HARBORRAG_` prefix. The model is `ApiSettings` in
 | `HARBORRAG_OPS_PORT` | `9465` | Ops port serving `/metrics`; must differ from the public port |
 | `HARBORRAG_METRICS_SCRAPE_TOKEN` | unset | Bearer token Prometheus sends to `/metrics`; unset refuses every scrape |
 | `HARBORRAG_ENV` | `dev` | `dev`, `staging` or `prod` process policy |
-| `HARBORRAG_AUTH_MODE` | `none` | `none`, `hmac` or `oidc` |
-| `HARBORRAG_ALLOW_INSECURE_DEV` | `false` | Acknowledge disabled auth on a non-loopback development listener |
-| `HARBORRAG_AUTH_SECRET` | unset | Shared HS256 secret |
-| `HARBORRAG_AUTH_ISSUER` | `harborrag` | Required JWT issuer |
-| `HARBORRAG_AUTH_AUDIENCE` | `harborrag-api` | Required JWT audience |
-| `HARBORRAG_AUTH_USER_ID_CLAIM` | `sub` | Signed end-user claim used for session and memory ownership |
+| `HARBORRAG_ACCESS_DB_URL` | control database in `dev` | Read-only `harborrag_search` login for permission lookups; required outside `dev` |
 | `HARBORRAG_CORS_ORIGINS` | `[]` | JSON list of allowed browser origins |
 | `HARBORRAG_DOCS_ENABLED` | `true` in `dev` | Enables Swagger at `/docs` and `/openapi.json` |
 | `HARBORRAG_MAX_REQUEST_BODY_BYTES` | `1048576` | Largest body accepted before parsing |
@@ -312,7 +320,7 @@ uv run python -m harborrag_app.api.export_openapi > openapi.json
 api/
 ├── app.py, router.py, settings.py, serve.py, dependencies.py
 ├── errors.py, middleware.py   # errors.py holds the handlers
-├── auth/                 # credentials, tenants and the ordered role guard
+├── auth/                 # key check, tenants and the ordered role guard
 ├── probes.py
 ├── ops.py, metrics.py    # the ops port and its Prometheus registry
 ├── rate_limit.py, deadline.py, capacity*.py

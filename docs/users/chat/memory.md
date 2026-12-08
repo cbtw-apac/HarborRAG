@@ -9,32 +9,28 @@ leaving them out of a prompt does not erase them.
 
 For the request and response contract, see [Chat](README.md).
 
+> **Closed over HTTP.** A missing or invalid key still gets `401`, and a tenant outside
+> the key's grants `404`; any other key gets `403 closed_under_acl` from the chat routes
+> until access control covers them. Sessions stay stored and reachable again then.
+
 ## Identity and scope
 
-With authentication on (`HARBORRAG_AUTH_MODE=hmac`), sessions are stored and
-looked up by `(tenant, user_id, session_id)`:
+Sessions are stored and looked up by `(tenant, user_id, session_id)`:
 
-- `user_id` comes from the verified JWT claim that
-  `HARBORRAG_AUTH_USER_ID_CLAIM` names, `sub` by default. The claim must stay
-  the same for one person across requests. A token without that claim is
-  refused with `401`.
-- When one service credential acts for several people, set the variable to
-  another stable signed claim, such as `oid`, and issue each person a token
-  carrying it. Each person then has their own sessions.
-- The credential subject is kept for the audit trail.
-- Another signed user in the same tenant cannot open the session, even with
-  its ID; it answers `404`, the same as an unknown session.
+- `user_id` is the person behind the key, or `group:<id>` for a service key. All of a
+  person's keys reach the same sessions, and a key moved from an earlier release keeps
+  its old owner, such as `user-alex`.
+- The caller's `principal_id` is kept for the audit trail.
+- Another user in the same tenant cannot open the session, even with its ID; it
+  answers `404`, the same as an unknown session.
 - HTTP never takes a user ID from the request body or query.
-
-With `HARBORRAG_AUTH_MODE=none`, the local development default, every caller
-shares one identity, `DEFAULT_USER`.
 
 The `harborrag chat` CLI and application-service calls that pass no user also
 use `DEFAULT_USER`. Direct SDK callers can pass an explicit user. Tenant
 authorization applies in every case.
 
 Sessions stored under the shared `DEFAULT_USER` identity by an authenticated
-deployment before user claims were introduced need a trusted owner mapping
+deployment before keys named their callers need a trusted owner mapping
 before they can be given to individual people; the API never shows them to
 every user.
 
@@ -98,8 +94,8 @@ curl "http://127.0.0.1:8000/v1/chat/sessions/<session-id>/messages?limit=20" \
   --header "Authorization: Bearer $TOKEN"
 ```
 
-Replace `<session-id>` with a `session_id` from the first call. A credential
-that holds several tenants also sends `--header "X-Tenant-Id: <tenant>"`.
+Replace `<session-id>` with a `session_id` from the first call. A key whose
+grants span every tenant also sends `--header "X-Tenant-Id: <tenant>"`.
 
 Both lists answer `{"items": [...], "next_cursor": null}`:
 
@@ -121,7 +117,7 @@ endpoints.
 
 2.0.0 has no HTTP route or CLI command that erases history. From Python,
 `MemoryAdministrationService.erase_user` in `harborrag_runtime.memory.administration`
-erases everything kept for one signed user in one tenant:
+erases everything kept for one user in one tenant:
 
 - every chat session of the user, with its messages, title and session memories,
   whether or not it produced a memory;

@@ -7,15 +7,14 @@ from collections.abc import Iterator
 from dataclasses import replace
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
-from test_api_admin_connections import _BODY, _PATH, _SECRET, _token
+from test_api_admin_connections import _BODY, _PATH
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
-from harborrag_app.api.auth.dependencies import get_principal
 from harborrag_app.api.settings import ApiSettings
-from harborrag_app.operations.principal import Principal
 from harborrag_core.domain.project import Project
 from harborrag_runtime.application.control_plane.projects import ProjectService
 from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connection_world
@@ -47,11 +46,13 @@ def app_service() -> _App:
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, app_service: _App) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, app_service: _App, access: AccessFixture
+) -> Iterator[TestClient]:
     monkeypatch.setattr(api_app, "select_app_service", lambda: (app_service, "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('editor', ['acme'])}"
+        test_client.headers.update(access.headers("acme.ingestor"))
         assert test_client.put(_PATH, json=_BODY).status_code == 201
         yield test_client
 
@@ -65,15 +66,15 @@ def test_starting_an_ingestion_answers_202_with_its_location(client: TestClient)
     assert response.headers["location"] == f"/v1/admin/ingestions/{body['ingestion_id']}"
 
 
-def test_a_start_by_an_api_key_records_it_as_the_trigger(client: TestClient) -> None:
-    key = Principal(
-        subject="key_1", role="editor", tenant_ids=frozenset({"acme"}), token_kind="api_key"
-    )
-    client.app.dependency_overrides[get_principal] = lambda: key  # type: ignore[attr-defined]
-
+def test_a_start_by_an_api_key_records_it_as_the_trigger(
+    client: TestClient, access: AccessFixture
+) -> None:
     started = client.post(_START, json=_TARGET)
 
-    assert started.json()["triggered_by"] == {"principal_type": "api_key", "principal_id": "key_1"}
+    assert started.json()["triggered_by"] == {
+        "principal_type": "api_key",
+        "principal_id": access.principal_id("acme.ingestor"),
+    }
     assert (
         client.get(started.headers["location"]).json()["triggered_by"]
         == started.json()["triggered_by"]
@@ -173,10 +174,8 @@ def test_a_scoped_run_is_not_supported_yet(client: TestClient) -> None:
     assert response.json()["error"]["code"] == "not_supported"
 
 
-def test_a_reader_cannot_start_an_ingestion(client: TestClient) -> None:
-    response = client.post(
-        _START, json=_TARGET, headers={"Authorization": f"Bearer {_token('reader', ['acme'])}"}
-    )
+def test_a_reader_cannot_start_an_ingestion(client: TestClient, access: AccessFixture) -> None:
+    response = client.post(_START, json=_TARGET, headers=access.headers("acme.reader"))
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "forbidden"

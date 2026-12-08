@@ -39,7 +39,6 @@ from harborrag_app.operations.schemas.ingestions import (
     FailureRetryAccepted,
     IngestionPage,
 )
-from harborrag_app.operations.schemas.me import MeOut, MePrincipal
 from harborrag_app.operations.schemas.settings import (
     SettingChangeOut,
     SettingsOut,
@@ -201,12 +200,6 @@ _ANSWER = ChatCompletionResponse(
 )
 
 SAMPLES: Mapping[str, object] = {
-    "me": MeOut(
-        principal=MePrincipal(principal_type="user", principal_id="cli:alex", name="cli:alex"),
-        tenant_id="DEFAULT",
-        tenants=["*"],
-        role="owner",
-    ),
     "list_projects": ProjectPage(items=[_PROJECT], next_cursor=None),
     "get_project": Tagged(_PROJECT, _ETAG),
     "put_project": Saved(_PROJECT, _ETAG, created=True),

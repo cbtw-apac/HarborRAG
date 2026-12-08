@@ -6,9 +6,9 @@ from collections.abc import Iterator
 from typing import Any, Literal
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
-from test_api_admin_connections import _SECRET, _token
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
@@ -67,34 +67,40 @@ def app_service() -> _App:
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, app_service: _App) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, app_service: _App, access: AccessFixture
+) -> Iterator[TestClient]:
     monkeypatch.setattr(api_app, "select_app_service", lambda: (app_service, "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('editor', ['acme'])}"
+        test_client.headers.update(access.headers("acme.ingestor"))
         test_client.headers["X-Tenant-Id"] = "acme"
         yield test_client
 
 
 @pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
 def test_a_control_action_answers_200_with_the_run(
-    client: TestClient, app_service: _App, action: Literal["pause", "resume", "cancel"]
+    client: TestClient,
+    app_service: _App,
+    access: AccessFixture,
+    action: Literal["pause", "resume", "cancel"],
 ) -> None:
     response = client.post(f"{_BASE}/ing_9/{action}")
 
     assert response.status_code == 200
     assert response.json()["ingestion_id"] == "ing_9"
     assert response.json()["status"] == "paused"
+    actor = access.principal_id("acme.ingestor")
     assert app_service.ingestion_operations.calls == [
         (
             action,
-            {"tenant_id": "acme", "ingestion_id": "ing_9", "action": action, "actor": "u_alex"},
+            {"tenant_id": "acme", "ingestion_id": "ing_9", "action": action, "actor": actor},
         )
     ]
 
 
 def test_retry_failures_answers_202_with_the_new_run_and_its_location(
-    client: TestClient, app_service: _App
+    client: TestClient, app_service: _App, access: AccessFixture
 ) -> None:
     response = client.post(f"{_BASE}/ing_9/retry-failures", json={"document_ids": ["d1"]})
 
@@ -104,8 +110,8 @@ def test_retry_failures_answers_202_with_the_new_run_and_its_location(
     assert app_service.ingestion_operations.calls[0][1] == {
         "tenant_id": "acme",
         "ingestion_id": "ing_9",
-        "actor": "u_alex",
-        "actor_type": "user",
+        "actor": access.principal_id("acme.ingestor"),
+        "actor_type": "api_key",
         "document_ids": ["d1"],
     }
 
@@ -121,8 +127,8 @@ def test_the_restart_action_does_not_exist(client: TestClient) -> None:
     assert client.post(f"{_BASE}/ing_9/restart").status_code == 404
 
 
-def test_a_reader_cannot_control_a_run(client: TestClient) -> None:
-    headers = {"Authorization": f"Bearer {_token('reader', ['acme'])}"}
+def test_a_reader_cannot_control_a_run(client: TestClient, access: AccessFixture) -> None:
+    headers = access.headers("acme.reader")
 
     assert client.post(f"{_BASE}/ing_9/pause", headers=headers).status_code == 403
 

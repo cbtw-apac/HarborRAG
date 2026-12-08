@@ -20,12 +20,11 @@ from harborrag_app.operations.readiness import (
 )
 from harborrag_runtime.config.settings import RuntimeSettings
 
-_SECRET = SecretStr("s" * 32)
 _DEPENDENCIES = ("postgres", "redis", "temporal", "qdrant", "graph")
 
 
 def _settings() -> ApiSettings:
-    return ApiSettings(auth_mode="hmac", auth_secret=_SECRET)
+    return ApiSettings()
 
 
 def _constant(result: bool, calls: list[str], name: str) -> Callable[[], Awaitable[bool]]:

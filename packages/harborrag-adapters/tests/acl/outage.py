@@ -62,7 +62,8 @@ class SilentProxy(SilentServer):
 
     Until ``go_silent`` it forwards bytes both ways. After it, it drops every byte on the
     open connections and accepts new ones without answering, so a query already sent, or
-    a cancel request for it, never gets a reply.
+    a cancel request for it, never gets a reply. ``resume`` forwards new connections again;
+    a connection accepted while silent stays silent.
 
     Args:
         upstream_port: Port on 127.0.0.1 to forward to.
@@ -76,6 +77,10 @@ class SilentProxy(SilentServer):
     def go_silent(self) -> None:
         """Stop answering, on open connections and on new ones."""
         self._silent = True
+
+    def resume(self) -> None:
+        """Forward new connections again, as a store that has recovered does."""
+        self._silent = False
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Forward a connection to the upstream, or hold it silent once the proxy is."""

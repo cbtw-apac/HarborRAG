@@ -8,11 +8,10 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, Header, Query, Response
+from fastapi import APIRouter, Body, Header, Query, Response
 
-from harborrag_app.api.auth.access import require_role
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
-from harborrag_app.operations.contract import OPERATIONS, route_kwargs
+from harborrag_app.operations.contract import route_kwargs
 from harborrag_app.operations.schemas.settings import SettingsOut, SettingsPatchOut
 
 from .dependencies import error_responses
@@ -37,12 +36,12 @@ router = APIRouter(prefix="/admin/settings", tags=["Settings"])
     summary="Read settings at a level",
     responses=error_responses(403, 422),
     **route_kwargs("read_settings"),
-    dependencies=[Depends(require_role(OPERATIONS["read_settings"].role))],
 )
 async def read_settings(
     operations: OperationsDependency,
     scope: ScopeDependency,
     response: Response,
+    *,
     level: LevelQuery = None,
     effective: bool = False,
 ) -> SettingsOut:
@@ -57,7 +56,6 @@ async def read_settings(
     summary="Change settings at a level",
     responses=error_responses(403, 409, 412, 422),
     **route_kwargs("patch_settings"),
-    dependencies=[Depends(require_role(OPERATIONS["patch_settings"].role))],
 )
 async def patch_settings(  # noqa: PLR0913 - body, level, flags, precondition and caller
     operations: OperationsDependency,
@@ -66,6 +64,7 @@ async def patch_settings(  # noqa: PLR0913 - body, level, flags, precondition an
         dict[str, Any], Body(description="Key to new value; null removes the override")
     ],
     response: Response,
+    *,
     level: LevelQuery = None,
     dry_run: bool = False,
     reindex: bool = False,
@@ -84,7 +83,6 @@ async def patch_settings(  # noqa: PLR0913 - body, level, flags, precondition an
     summary="JSON schema of every setting",
     responses=error_responses(403),
     **route_kwargs("settings_schema"),
-    dependencies=[Depends(require_role(OPERATIONS["settings_schema"].role))],
 )
 async def settings_schema(
     operations: OperationsDependency, scope: ScopeDependency

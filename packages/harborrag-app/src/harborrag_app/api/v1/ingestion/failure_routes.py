@@ -6,11 +6,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from harborrag_app.api.auth.access import require_role
 from harborrag_app.api.capacity_dependency import require_api_capacity
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.errors import documented_error_responses
-from harborrag_app.operations.contract import OPERATIONS, route_kwargs
+from harborrag_app.operations.contract import route_kwargs
 from harborrag_app.operations.schemas.ingestions import (
     FailurePage,
     FailureQuery,
@@ -37,7 +36,6 @@ _ERROR_RESPONSES = documented_error_responses(
     "",
     responses=_ERROR_RESPONSES,
     **route_kwargs("list_failures"),
-    dependencies=[Depends(require_role(OPERATIONS["list_failures"].role))],
 )
 async def list_failures(
     operations: OperationsDependency,
@@ -52,7 +50,6 @@ async def list_failures(
     "/retry",
     responses=_ERROR_RESPONSES,
     **route_kwargs("retry_failures"),
-    dependencies=[Depends(require_role(OPERATIONS["retry_failures"].role))],
 )
 async def retry_failures(
     operations: OperationsDependency, scope: ScopeDependency, body: FailureRetryRequest

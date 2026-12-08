@@ -417,12 +417,15 @@ class InMemoryAccessAdmin(AccessAdminStore):
             {"group_id": change.group_id, "user_id": change.user_id},
         )
 
-    def _remove_member(self, change: MembershipRemoval, stamp: _Stamp) -> None:
-        user = self._user_in(change.tenant_id, change.user_id)
-        group = self._group_in(change.tenant_id, change.group_id)
-        if user is None or group is None or change.group_id not in self._memberships[user.user_id]:
+    def _drop_membership(self, tenant_id: TenantId, user_id: UserId, group_id: GroupId) -> None:
+        user = self._user_in(tenant_id, user_id)
+        group = self._group_in(tenant_id, group_id)
+        if user is None or group is None or group_id not in self._memberships[user.user_id]:
             raise _not_found()
-        self._memberships[user.user_id] -= {change.group_id}
+        self._memberships[user.user_id] -= {group_id}
+
+    def _remove_member(self, change: MembershipRemoval, stamp: _Stamp) -> None:
+        self._drop_membership(change.tenant_id, change.user_id, change.group_id)
         self._audit(
             stamp,
             change.tenant_id,

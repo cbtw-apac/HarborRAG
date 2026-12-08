@@ -81,9 +81,9 @@ class PermissionReader(Protocol):
     async def caller_grants(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:
         """Return the caller's group IDs and the grants those groups hold.
 
-        Read fresh, without any cache, for the admin ``explain`` operation and the HTTP
-        ``/v1/me`` endpoint. Only groups of ``caller.tenant_id`` count, so a caller named
-        with another tenant has no groups and no grants. So does a service caller whose
+        Read fresh, without any cache, for the admin ``explain`` operation. Only groups
+        of ``caller.tenant_id`` count, so a caller named with another tenant has no
+        groups and no grants. So does a service caller whose
         group no longer exists.
 
         Args:

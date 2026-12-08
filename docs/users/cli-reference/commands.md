@@ -26,7 +26,6 @@ Each command calls the operation behind its HTTP route, with the same input, out
 | [`harborrag ingestions resume`](#harborrag-ingestions-resume) | `resume_ingestion` | `POST /v1/admin/ingestions/{ingestion_id}/resume` |
 | [`harborrag ingestions retry-failures`](#harborrag-ingestions-retry-failures) | `retry_ingestion_failures` | `POST /v1/admin/ingestions/{ingestion_id}/retry-failures` |
 | [`harborrag ingestions start`](#harborrag-ingestions-start) | `start_ingestion` | `POST /v1/admin/ingestions` |
-| [`harborrag me`](#harborrag-me) | `me` | `GET /v1/me` |
 | [`harborrag projects create`](#harborrag-projects-create) | `put_project` | `PUT /v1/admin/projects/{project_id}` |
 | [`harborrag projects delete`](#harborrag-projects-delete) | `delete_project` | `DELETE /v1/admin/projects/{project_id}` |
 | [`harborrag projects get`](#harborrag-projects-get) | `get_project` | `GET /v1/admin/projects/{project_id}` |
@@ -47,6 +46,7 @@ These commands have no HTTP route, because HTTP cannot do their job.
 | [`harborrag auth keys list`](#harborrag-auth-keys-list) | API keys are listed from the CLI; the HTTP admin API comes in a later release |
 | [`harborrag auth keys revoke`](#harborrag-auth-keys-revoke) | API keys are revoked from the CLI; the HTTP admin API comes in a later release |
 | [`harborrag doctor`](#harborrag-doctor) | Checks the local project, configuration and services |
+| [`harborrag me`](#harborrag-me) | Shows the local operator the CLI acts as |
 | [`harborrag settings export`](#harborrag-settings-export) | Prints the stored overrides as a settings file; no HTTP route in v2.0.0 |
 | [`harborrag settings import`](#harborrag-settings-import) | Writes a settings file as one revision; no HTTP route in v2.0.0 |
 
@@ -65,6 +65,7 @@ These operations have no command.
 | `list_ingestion_documents` | `GET /v1/admin/ingestions/{ingestion_id}/documents` | Per-document drill-down of a run is a web console view |
 | `list_schedules` | `GET /v1/admin/schedules` | Schedules are managed over HTTP; no `schedules` command yet |
 | `list_searchable_connections` | `GET /v1/projects/{project_id}/connections` | Feeds the chat's connection picker for readers |
+| `me` | `GET /v1/me` | Describes the presented API key; the CLI acts as the local operator |
 | `pause_schedule` | `POST /v1/admin/schedules/{schedule_id}/pause` | Schedules are managed over HTTP; no `schedules` command yet |
 | `put_schedule` | `PUT /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
 | `readyz` | `GET /readyz` | Readiness probe for the orchestrator; `doctor` runs the same checks locally |
@@ -470,7 +471,7 @@ harborrag ingestions start [OPTIONS] REF
 
 ## harborrag me
 
-Show the principal, role and tenants the CLI acts with.
+Show the local operator the CLI acts as and the tenant it acts in.
 
 ```text
 harborrag me [OPTIONS]

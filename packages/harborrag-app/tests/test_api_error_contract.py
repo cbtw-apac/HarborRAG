@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Iterator
 
 import asyncpg
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi import APIRouter
 from fastapi.testclient import TestClient
@@ -52,7 +53,9 @@ def service() -> _ProjectApp:
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, service: _ProjectApp) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, service: _ProjectApp, access: AccessFixture
+) -> Iterator[TestClient]:
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     app = create_fastapi_app(ApiSettings())
     failing = APIRouter()
@@ -72,7 +75,9 @@ def client(monkeypatch: pytest.MonkeyPatch, service: _ProjectApp) -> Iterator[Te
         )
 
     app.include_router(failing)
-    with TestClient(app, raise_server_exceptions=False) as test_client:
+    with TestClient(
+        app, raise_server_exceptions=False, headers=access.headers("DEFAULT.admin")
+    ) as test_client:
         yield test_client
 
 
@@ -231,6 +236,7 @@ def test_a_wrong_method_keeps_405_and_allow(client: TestClient) -> None:
     assert _error(response)["code"] == "not_found"
 
 
+@pytest.mark.usefixtures("open_chat_routes")
 def test_a_chat_validation_error_uses_the_catalog(client: TestClient) -> None:
     response = client.post("/v1/chat/completions", json={})
 

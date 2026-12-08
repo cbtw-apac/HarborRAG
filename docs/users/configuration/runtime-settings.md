@@ -178,10 +178,8 @@ sync after the edit reprocesses them once more; see
 
 ## Read and change settings over HTTP
 
-Calls need an API bearer token in `$TOKEN`; see
-[Configure API authentication](workspace-mode.md#configure-api-authentication). The dev
-stack's `env/.env.api` sets `HARBORRAG_AUTH_MODE=none`, a development-only mode that
-treats every request as an owner.
+Calls need a HarborRAG key in `$TOKEN`, on the dev stack too; see
+[Configure API authentication](workspace-mode.md#configure-api-authentication).
 
 `GET /v1/admin/settings?level=<level>` returns the overrides at the level;
 `effective=true` returns every key's `{value, origin}`. The `ETag` header carries the
@@ -202,7 +200,7 @@ effective value at the level; `to`: new override). A `null` value removes an ove
 
 | Status | Cause |
 | --- | --- |
-| `403 forbidden` | role too low: `PATCH /v1/admin/settings` needs `admin`; `GET /v1/admin/settings` needs `admin`, or `editor` for `connection:` levels; `GET /v1/admin/settings/schema` needs `editor` |
+| `403 forbidden` | role too low: `PATCH /v1/admin/settings` needs `admin`; `GET /v1/admin/settings` needs `admin`, or `ingestor` for `connection:` levels; `GET /v1/admin/settings/schema` needs `ingestor` |
 | `409 reindex_required` | the key applies as `reindex` |
 | `412 precondition_failed` | `If-Match` is stale: someone else changed settings first |
 | `422 validation_error` | no `If-Match` (`field = "If-Match"`); unknown key; wrong type or range; a `capture.file_types` entry outside the shared list; `chunking.overlap_tokens` at or above the effective `chunking.max_tokens`; key not allowed at the level; boot-only key; `retrieval.rerank: true` with no `rerank` section in the catalog; `?reindex=true`; malformed `level` |

@@ -15,7 +15,6 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, Header, Query, Response
 from fastapi.responses import StreamingResponse
 
-from harborrag_app.api.auth.access import require_role
 from harborrag_app.api.capacity_dependency import require_api_capacity
 from harborrag_app.api.dependencies import (
     OperationsDependency,
@@ -25,7 +24,7 @@ from harborrag_app.api.dependencies import (
 from harborrag_app.api.errors import documented_error_responses
 from harborrag_app.api.sse import bounded_sse_frames, with_heartbeat
 from harborrag_app.api.v1.admin.dependencies import error_responses
-from harborrag_app.operations.contract import OPERATIONS, route_kwargs
+from harborrag_app.operations.contract import route_kwargs
 from harborrag_app.operations.schemas.connections import IngestionOut, IngestionStartRequest
 from harborrag_app.operations.schemas.ingestions import (
     IngestionDocumentPage,
@@ -70,7 +69,6 @@ or 409 -- documenting them would only mislead callers.
     summary="Start an ingestion",
     responses=error_responses(409, 422, 501),
     **route_kwargs("start_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["start_ingestion"].role))],
 )
 async def start_ingestion(
     operations: OperationsDependency,
@@ -88,7 +86,6 @@ async def start_ingestion(
     "",
     responses=LIST_ERROR_RESPONSES,
     **route_kwargs("list_ingestions"),
-    dependencies=[Depends(require_role(OPERATIONS["list_ingestions"].role))],
 )
 async def list_ingestions(
     operations: OperationsDependency,
@@ -103,7 +100,6 @@ async def list_ingestions(
     "/{ingestion_id}",
     responses=ERROR_RESPONSES,
     **route_kwargs("get_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["get_ingestion"].role))],
 )
 async def get_ingestion(
     ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
@@ -116,7 +112,6 @@ async def get_ingestion(
     "/{ingestion_id}/documents",
     responses=ERROR_RESPONSES,
     **route_kwargs("list_ingestion_documents"),
-    dependencies=[Depends(require_role(OPERATIONS["list_ingestion_documents"].role))],
 )
 async def list_ingestion_documents(
     ingestion_id: str,
@@ -132,7 +127,6 @@ async def list_ingestion_documents(
     "/{ingestion_id}/events",
     responses=ERROR_RESPONSES,
     **route_kwargs("stream_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["stream_ingestion"].role))],
 )
 async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and header
     ingestion_id: str,
@@ -205,7 +199,6 @@ def _sse_frame(event: HarborEvent, ingestion_id: str) -> bytes:
     "/{ingestion_id}/pause",
     responses=ERROR_RESPONSES,
     **route_kwargs("pause_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["pause_ingestion"].role))],
 )
 async def pause_ingestion(
     ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
@@ -218,7 +211,6 @@ async def pause_ingestion(
     "/{ingestion_id}/resume",
     responses=ERROR_RESPONSES,
     **route_kwargs("resume_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["resume_ingestion"].role))],
 )
 async def resume_ingestion(
     ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
@@ -231,7 +223,6 @@ async def resume_ingestion(
     "/{ingestion_id}/cancel",
     responses=ERROR_RESPONSES,
     **route_kwargs("cancel_ingestion"),
-    dependencies=[Depends(require_role(OPERATIONS["cancel_ingestion"].role))],
 )
 async def cancel_ingestion(
     ingestion_id: str, operations: OperationsDependency, scope: ScopeDependency
@@ -244,7 +235,6 @@ async def cancel_ingestion(
     "/{ingestion_id}/retry-failures",
     responses=ERROR_RESPONSES,
     **route_kwargs("retry_ingestion_failures"),
-    dependencies=[Depends(require_role(OPERATIONS["retry_ingestion_failures"].role))],
 )
 async def retry_ingestion_failures(  # noqa: PLR0913 - the route's dependencies and body
     ingestion_id: str,

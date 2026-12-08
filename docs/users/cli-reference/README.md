@@ -37,15 +37,16 @@ uv run harborrag me -o yaml
 ```
 
 ```yaml
-principal:
-  principal_type: user
-  principal_id: cli:alex
-  name: cli:alex
+principal: cli:alex
 tenant_id: DEFAULT
-tenants:
-- '*'
-role: owner
+mode: local
 ```
+
+`harborrag me` describes the local operator, not a key. Over HTTP, `GET /v1/me` describes
+the key that made the request: `principal_id`, `caller_kind`, `user_id` (`null` for a
+service key), `key_id`, `tenant_id`, `group_ids`, `grants` (each with `grant_id`,
+`group_id`, `tenant_id`, `project_id`, `source_id`, `all_tenants` and `role`) and `role`,
+the highest role among the grants or `null`. It carries no name, email or key secret.
 
 ### Find the HTTP route of a command
 
