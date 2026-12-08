@@ -23,6 +23,7 @@ server, and give each deployment its own Temporal namespace.
 - Migration `0050` adds the `schedules` and `schedule_slots` tables without locking existing tables. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - The control database stores users, groups, memberships, grants, API keys and an audit log, and rejects a grant or membership that crosses tenants or names a source outside its project. Two read-only database roles serve permission lookups. [#175](https://github.com/cbtw-apac/HarborRAG/pull/175)
 - Permission lookups read users, groups, grants and keys from the control database through a read-only login. They fail closed when the database is slow or down, and refuse a login that could change the access tables or shadow them. Nothing calls them yet. [#178](https://github.com/cbtw-apac/HarborRAG/pull/178)
+- The upgrade labels every existing document with its project and source in small committed batches, without re-ingesting anything. A run that stops part way resumes where it stopped. Documents whose source no longer exists stay unlabelled and are counted in the upgrade log. [#179](https://github.com/cbtw-apac/HarborRAG/pull/179)
 
 #### harborrag-runtime
 

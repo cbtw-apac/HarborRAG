@@ -23,6 +23,8 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -59,6 +61,9 @@ POSTGRES_SCHEMA = pytest.param(
 )
 SCHEMA_BACKENDS = [SQLITE_SCHEMA, POSTGRES_SCHEMA]
 """SQLite and PostgreSQL for a schema test whose SQLite run is ``unit``."""
+BACKFILL_REVISION = "0054"
+BACKFILL_BATCH_SIZE = 5
+"""Documents per page that ``small_batches`` makes migration 0054 walk."""
 WORLD_BACKENDS = [pytest.param("in_memory", marks=pytest.mark.unit), *SQL_WORLD_BACKENDS]
 """Every ``PermissionReader`` the contract suite runs against."""
 
@@ -293,6 +298,25 @@ async def empty_database_url(acl_postgres_admin_url: sa.URL) -> AsyncIterator[sa
         yield acl_postgres_admin_url.set(database=name)
     finally:
         await _run_outside_transaction(acl_postgres_admin_url, _drop_database(name))
+
+
+@pytest.fixture
+def small_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every Alembic command in the test walk documents in pages of five.
+
+    Alembic loads each revision file by path for every command, so the patch goes on
+    the 0054 module of the script directory that the command builds.
+    """
+    build = ScriptDirectory.from_config
+
+    def from_config(config: Config) -> ScriptDirectory:
+        script = build(config)
+        migration = script.get_revision(BACKFILL_REVISION)
+        assert migration is not None
+        monkeypatch.setattr(migration.module, "BATCH_SIZE", BACKFILL_BATCH_SIZE)
+        return script
+
+    monkeypatch.setattr(ScriptDirectory, "from_config", from_config)
 
 
 @pytest.fixture
