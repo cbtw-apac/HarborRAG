@@ -38,7 +38,7 @@ from harborrag_core.security.access_rules import (
     required_role,
     scope_for,
 )
-from harborrag_core.security.api_keys import hash_key, hash_matches, parse_key
+from harborrag_core.security.api_keys import KEY_ENVIRONMENTS, hash_key, hash_matches, parse_key
 from harborrag_core.security.context import AccessContext, AccessScope
 from harborrag_core.security.grants import CallerAccess, GrantRole, ResourceRef
 
@@ -101,7 +101,9 @@ class AccessServiceOptions:
     cache_size: int = 10_000
 
     def __post_init__(self) -> None:
-        """Reject a cache time above 60 seconds or a cache that holds nothing."""
+        """Reject an unknown environment, a cache time above 60 seconds or an empty cache."""
+        if self.environment not in KEY_ENVIRONMENTS:
+            raise ValueError(f"environment must be one of {', '.join(KEY_ENVIRONMENTS)}")
         if not timedelta(0) < self.cache_ttl <= MAX_CACHE_TTL:
             raise ValueError("cache_ttl must be above zero and at most 60 seconds")
         if self.cache_size < 1:
@@ -229,7 +231,8 @@ class AccessService:
 
         Raises:
             TenantRequiredError: The caller reaches every tenant and the request names none.
-            HarborNotFoundError: The tenant or a named item lies outside the grants.
+            HarborNotFoundError: The tenant or a named item lies outside the grants, or a
+                tenant named by a caller who reaches every tenant does not exist.
             HarborAuthError: The role is too low for the action (``forbidden`` is set).
             HarborAuthorizationUnavailableError: The permission store could not be read.
         """
@@ -237,7 +240,7 @@ class AccessService:
         scope = scope_for(access.grants, tenant)
         narrowing = request.narrowing
         located = LocatedResources(projects={}, sources={})
-        if narrowing.project_ids or narrowing.source_ids:
+        if _is_foreign_tenant(access, tenant) or narrowing.project_ids or narrowing.source_ids:
             located = await self._reader.locate(
                 tenant,
                 Narrowing(
@@ -245,6 +248,8 @@ class AccessService:
                     source_ids=narrowing.source_ids | scope.source_ids,
                 ),
             )
+        if _is_foreign_tenant(access, tenant) and not located.tenant_exists:
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         narrowed = narrow(scope, narrowing, located)
         _require_role(access, request, tenant, located)
         return AccessContext(
@@ -341,6 +346,11 @@ def _chosen_tenant(access: CallerAccess, request: AccessRequest) -> TenantId:
     if request.tenant_id != access.caller.tenant_id and not reaches_all:
         raise HarborNotFoundError(NOT_FOUND_MESSAGE)
     return request.tenant_id
+
+
+def _is_foreign_tenant(access: CallerAccess, tenant: TenantId) -> bool:
+    """Tell whether the request reaches a tenant other than the caller's own."""
+    return tenant != access.caller.tenant_id
 
 
 def _action_targets(

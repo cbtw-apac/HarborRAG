@@ -242,6 +242,12 @@ def test_cache_ttl_above_60_seconds_rejected() -> None:
         AccessServiceOptions(environment="dev", cache_ttl=timedelta(seconds=61))
 
 
+def test_access_service_options_reject_unknown_environment() -> None:
+    """Kills the mutant that drops the environment validation."""
+    with pytest.raises(ValueError, match="environment"):
+        AccessServiceOptions(environment="production")
+
+
 @pytest.mark.asyncio
 async def test_store_unavailable_raises_and_is_not_cached(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock

@@ -243,10 +243,13 @@ class LocatedResources:
     Attributes:
         projects: Tenant of each project that exists.
         sources: Tenant, project and source of each source that exists.
+        tenant_exists: The requested tenant has a ``tenants`` row or a project; ``False`` when
+            unknown, so a caller never reaches a tenant the store did not confirm.
     """
 
     projects: Mapping[ProjectId, TenantId]
     sources: Mapping[SourceId, ResourceRef]
+    tenant_exists: bool = False
 
 
 def narrow(scope: AccessScope, narrowing: Narrowing, located: LocatedResources) -> AccessScope:

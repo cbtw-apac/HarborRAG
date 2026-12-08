@@ -20,6 +20,7 @@ from harborrag_core.ports.access import LoadedKey, PermissionReader
 from harborrag_core.schemas.ids import (
     ApiKeyId,
     DocumentId,
+    GrantId,
     GroupId,
     ProjectId,
     SourceId,
@@ -44,6 +45,11 @@ from harborrag_core.testing.acl_canary import (
 KEY_LIFETIME = timedelta(days=90)
 
 
+def descending_grant_ids(count: int) -> list[GrantId]:
+    """Return ``count`` new grant IDs, highest first, to assign in corpus order."""
+    return sorted((new_grant_id() for _ in range(count)), reverse=True)
+
+
 @dataclass(frozen=True)
 class _StoredKey:
     key_id: ApiKeyId
@@ -59,10 +65,12 @@ class InMemoryAccessStore(PermissionReader):
 
     Build it with ``from_corpus``. Project IDs are the project keys, and source, document
     and version IDs follow the ``canary_*_id`` helpers. Users and groups get random IDs,
-    found by name through ``user_id`` and ``group_id``.
+    found by name through ``user_id`` and ``group_id``. Grant IDs are random too, but
+    descend in corpus order, so a reader that returns grants in corpus order instead of
+    by grant ID is caught.
 
     Attributes:
-        fail: When true, every method counts the call and raises
+        fail: When true, every method that reads the store counts the call and raises
             ``HarborAuthorizationUnavailableError``.
         calls: Number of calls per method name.
     """
@@ -75,10 +83,12 @@ class InMemoryAccessStore(PermissionReader):
         self.calls = Counter()
         self._users: dict[str, UserId] = {}
         self._groups: dict[str, GroupId] = {}
+        self._group_tenants: dict[GroupId, TenantId] = {}
         self._memberships: dict[UserId, frozenset[GroupId]] = {}
         self._grants: list[Grant] = []
         self._keys: dict[ApiKeyId, _StoredKey] = {}
         self._key_ids: dict[str, ApiKeyId] = {}
+        self._tenants: set[TenantId] = set()
         self._projects: dict[ProjectId, TenantId] = {}
         self._sources: dict[SourceId, ResourceRef] = {}
         self._documents: dict[DocumentId, DocumentFacts] = {}
@@ -204,12 +214,15 @@ class InMemoryAccessStore(PermissionReader):
                     if source_id in self._sources
                 }
             ),
+            tenant_exists=tenant_id in self._tenants,
         )
 
     async def document_facts(
         self, document_ids: Collection[DocumentId]
     ) -> Mapping[DocumentId, DocumentFacts]:
-        """Return the facts of the documents that exist."""
+        """Return the facts of the documents that exist; no IDs never reach the store."""
+        if not document_ids:
+            return MappingProxyType({})
         self._enter("document_facts")
         return MappingProxyType(
             {
@@ -225,11 +238,21 @@ class InMemoryAccessStore(PermissionReader):
             raise HarborAuthorizationUnavailableError("permission store unavailable")
 
     def _grants_of(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:
+        """Return the caller's groups in its own tenant and their grants by grant ID."""
         if caller.kind is CallerKind.SERVICE:
-            group_ids = frozenset({GroupId(caller.id)})
+            if caller.id in self._deleted_owners or caller.id not in self._groups.values():
+                return frozenset(), ()
+            candidates = frozenset({GroupId(caller.id)})
         else:
-            group_ids = self._memberships.get(UserId(caller.id), frozenset())
-        return group_ids, tuple(grant for grant in self._grants if grant.group_id in group_ids)
+            candidates = self._memberships.get(UserId(caller.id), frozenset())
+        group_ids = frozenset(
+            group_id for group_id in candidates if self._group_tenants[group_id] == caller.tenant_id
+        )
+        grants = sorted(
+            (grant for grant in self._grants if grant.group_id in group_ids),
+            key=lambda grant: grant.grant_id,
+        )
+        return group_ids, tuple(grants)
 
     def _replace_key(
         self, name: str, *, expires_at: datetime | None = None, revoked_at: datetime | None = None
@@ -243,7 +266,9 @@ class InMemoryAccessStore(PermissionReader):
         )
 
     def _load_resources(self, corpus: CanaryCorpus) -> None:
+        self._tenants.update(TenantId(tenant.tenant_id) for tenant in corpus.tenants)
         for project in corpus.projects:
+            self._tenants.add(TenantId(project.tenant_id))
             self._projects[canary_project_id(project.key)] = TenantId(project.tenant_id)
         for source in corpus.sources:
             project = corpus.project(source.project_key)
@@ -269,11 +294,15 @@ class InMemoryAccessStore(PermissionReader):
 
     def _load_groups(self, corpus: CanaryCorpus) -> None:
         for group in corpus.groups:
-            self._groups[group.name] = new_group_id()
-        for grant in corpus.grants:
+            group_id = new_group_id()
+            self._groups[group.name] = group_id
+            self._group_tenants[group_id] = TenantId(group.tenant_id)
+        for grant_id, grant in zip(
+            descending_grant_ids(len(corpus.grants)), corpus.grants, strict=True
+        ):
             self._grants.append(
                 Grant(
-                    new_grant_id(),
+                    grant_id,
                     self._groups[grant.group_name],
                     grant_target(corpus, grant),
                     grant.role,

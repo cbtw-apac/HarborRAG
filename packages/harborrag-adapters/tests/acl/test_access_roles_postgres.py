@@ -10,7 +10,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -29,6 +29,9 @@ from harborrag_adapters.repositories.database.control_plane.access_reader_grants
     acl_tables_writable,
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import _build_config
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    create_access_engine,
+)
 from harborrag_adapters.repositories.database.control_plane.reader_grants import (
     MCP_READER_LOGIN,
 )
@@ -62,6 +65,12 @@ _READABLE_COLUMNS = """
       AND a.attnum > 0
       AND NOT a.attisdropped
       AND (NOT :readable_only OR has_column_privilege(c.oid, a.attnum, 'SELECT'))
+"""
+_ACL_GRANTS_SCHEMA = """
+    SELECT n.nspname
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE c.oid = 'acl_grants'::regclass
 """
 
 
@@ -453,6 +462,45 @@ async def test_acl_tables_writable_lists_tables_reached_without_a_direct_write_g
 
     assert before == ()
     assert after == tuple(name.format(**names) for name in escalation.writable)
+
+
+async def test_access_engine_reads_public_tables_whatever_the_login_search_path(
+    acl_postgres_url: sa.URL, acl_login_url: LoginUrl
+) -> None:
+    """The login's own ``search_path`` cannot put a shadow ``acl_grants`` before ``public``.
+
+    A scratch login owns a schema named after itself, holding its own ``acl_grants``,
+    and sets its ``search_path`` to that schema first. A plain session follows it; a
+    session of ``create_access_engine`` still resolves ``acl_grants`` in ``public``.
+    Kills the mutant: ``search_path`` missing from the engine's ``server_settings``.
+    """
+    login = f"acl_probe_{uuid4().hex[:12]}"
+    for statement in (
+        f"CREATE ROLE {login} NOLOGIN IN ROLE {ACCESS_READER_ROLE}",
+        f"CREATE SCHEMA {login} AUTHORIZATION {login}",
+        f"CREATE TABLE {login}.acl_grants (grant_id text)",
+        f"ALTER ROLE {login} SET search_path = {login}, public",
+    ):
+        await _owner_execute(acl_postgres_url, statement)
+    try:
+        url = await acl_login_url(login)
+        async with _engine(url) as plain, plain.connect() as connection:
+            plain_path = await connection.scalar(sa.text("SHOW search_path"))
+            plain_schema = await connection.scalar(sa.text(_ACL_GRANTS_SCHEMA))
+        access = create_access_engine(
+            url.render_as_string(hide_password=False), lookup_timeout=timedelta(seconds=5)
+        )
+        try:
+            async with access.connect() as connection:
+                access_path = await connection.scalar(sa.text("SHOW search_path"))
+                access_schema = await connection.scalar(sa.text(_ACL_GRANTS_SCHEMA))
+        finally:
+            await access.dispose()
+    finally:
+        await _drop_scratch_roles(acl_postgres_url, login)
+
+    assert (plain_path, plain_schema) == (f"{login}, public", login)
+    assert (access_path, access_schema) == ("public", "public")
 
 
 async def test_downgrade_revokes_the_reader_grants(

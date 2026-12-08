@@ -29,6 +29,9 @@ the variables that locate them. Settings an administrator changes at runtime are
 | `HARBORRAG_CONTROL_DB_URL` | `sqlite+aiosqlite:///./harborrag_control.db` | Control database, where connections, runs and settings live; must not be SQLite unless `HARBORRAG_ENV=dev` |
 | `HARBORRAG_CONTROL_DB_POOL_SIZE` | `40` | Connections each Postgres control-database pool keeps, 1 to 100 |
 | `HARBORRAG_CONTROL_DB_MAX_OVERFLOW` | `32` | Extra connections each pool opens under load, 0 to 200 |
+| `HARBORRAG_ACCESS_DB_URL` | None | Read-only database login for permission lookups. The process that opens the access store refuses to start without it when `HARBORRAG_ENV` is `staging` or `prod`, and refuses a PostgreSQL login that can write to or block writes to an access table, or create objects in the database or in a schema. In `dev` it falls back to the control database |
+| `HARBORRAG_ACCESS_LOOKUP_TIMEOUT_SECONDS` | `2.0` | Longest one permission lookup may take, above 0 and at most 30; a lookup that takes longer is refused as unavailable |
+| `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` | `60` | Seconds a resolved key is reused, 1 to 60; a revoked key stops working within this time |
 | `HARBORRAG_SECRETS_ENCRYPTION_KEY` | None | Encrypts stored connector credentials; with a control database that is not SQLite, every process that opens them (API, worker, checkout CLI) needs it, with the same value |
 | `HARBORRAG_TEMPORAL_TARGET` | `localhost:7233` | Temporal frontend |
 | `HARBORRAG_TEMPORAL_NAMESPACE` | `connection.namespace` in `config/temporal.yaml`, `harborrag` as shipped | Temporal namespace; give each deployment its own, because Temporal Schedule and workflow IDs are unique only within a namespace |
