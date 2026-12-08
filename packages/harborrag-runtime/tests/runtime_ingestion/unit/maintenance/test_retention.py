@@ -29,11 +29,9 @@ from harborrag_core.ingestion import (
 )
 from harborrag_core.schemas.object_store import PutObjectRequest
 from harborrag_core.storage import StorageFamily, StorageOperationContext
-from harborrag_runtime.ingestion import (
-    DocumentReleaseService,
-    ProjectionCleanupService,
-    RetiredVersionPurgeService,
-)
+from harborrag_engine.ingestion.maintenance.cleanup import ProjectionCleanupService
+from harborrag_engine.ingestion.release.service import DocumentReleaseService
+from harborrag_runtime.ingestion import RetiredVersionPurgeService
 from harborrag_runtime.ingestion.maintenance.retention import RetiredVersionPurgeBatch
 
 from ...fixtures.connectors import SourceConnector
@@ -44,6 +42,9 @@ from ...fixtures.release import (
     build_release_resources,
     release_request,
 )
+from .retention_fixtures import expire_purge_lease
+
+pytestmark = pytest.mark.unit
 
 _CONTEXT = StorageOperationContext.system("default")
 
@@ -86,7 +87,6 @@ async def _release_twice_and_clean(
     connector: SourceConnector,
 ) -> _Released:
     """Publish a metadata change so the first version retires, then clean it."""
-
     dependencies = build_dependencies(resources)
     service = DocumentReleaseService(dependencies)
     await service.provision(tenant_id="default")
@@ -121,9 +121,17 @@ def _service(
 ) -> RetiredVersionPurgeService:
     return RetiredVersionPurgeService(
         control=control,
-        object_store=store,  # type: ignore[arg-type]
+        object_store=store,  # type: ignore[arg-type]  # stand-in with only list and delete
         retention_days=retention_days,
     )
+
+
+def _event(caplog: pytest.LogCaptureFixture, event: str) -> logging.LogRecord:
+    """Return the one captured record of ``event``, with no dropped fields."""
+    records = [record for record in caplog.records if record.__dict__.get("event") == event]
+    assert len(records) == 1
+    assert "dropped_fields" not in records[0].__dict__
+    return records[0]
 
 
 @pytest.mark.asyncio
@@ -131,6 +139,12 @@ async def test_purge_deletes_version_owned_objects_and_keeps_shared_ones(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Purge deletes version-owned objects and keeps shared ones.
+
+    Same bytes share one content-addressed raw object. Objects no version records, such as
+    a shared parse cache entry and a task plan, survive, as does a sibling id that merely
+    extends the retired id. A second run finds nothing eligible, so the purge is idempotent.
+    """
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     async with control, resources.store:
@@ -142,13 +156,10 @@ async def test_purge_deletes_version_owned_objects_and_keeps_shared_ones(
         assert retired_snapshot.raw_artifact is not None
         assert retired_snapshot.raw_metadata_artifact is not None
         assert active_snapshot.raw_artifact is not None
-        # Same bytes, same content-addressed raw object.
         assert retired_snapshot.raw_artifact.key == active_snapshot.raw_artifact.key
-        # Objects no version records: a shared parse cache entry and a task plan.
         for bucket, key in (
             (ARTIFACT_BUCKET, f"parsed/{released.document_id}/parser-v1/hash.json"),
             (ARTIFACT_BUCKET, "source-plans/task-1/scan-1.json"),
-            # A sibling id that merely extends the retired id must survive.
             (ARTIFACT_BUCKET, f"comments/{released.document_id}/{released.retired}x.json"),
         ):
             await resources.store.put(
@@ -196,9 +207,15 @@ async def test_purge_deletes_version_owned_objects_and_keeps_shared_ones(
         assert active is not None
         assert str(active.document_version_id) == released.active
         assert await control.reliability.projection_manifest(released.active) is not None
-        assert "Retired version purged" in caplog.text
+        purged_event = _event(caplog, "ingestion.version_purged")
+        assert purged_event.levelno == logging.INFO
+        assert purged_event.__dict__["document_version_id"] == released.retired
+        assert purged_event.__dict__["deleted_objects_count"] == batch.deleted_objects
+        batch_event = _event(caplog, "ingestion.version_purge_batch_completed")
+        assert batch_event.__dict__["source_scope_id"] == "docs"
+        assert batch_event.__dict__["retention_seconds"] == 0
+        assert batch_event.__dict__["purged_count"] == 1
 
-        # Idempotent: nothing is eligible on the next run.
         again = await _service(control, resources.store).run_scope(
             tenant_id="default",
             source_scope_id="docs",
@@ -250,7 +267,7 @@ class _FailingStore:
         self.fail = True
 
     async def list(self, bucket: str, prefix: str, *, limit: int, context: object) -> list:
-        return await self._store.list(bucket, prefix, limit=limit, context=context)  # type: ignore[arg-type]
+        return await self._store.list(bucket, prefix, limit=limit, context=context)  # type: ignore[arg-type]  # passed through
 
     async def delete(self, bucket: str, key: str, *, context: object) -> bool:
         if self.fail and key.startswith("chunks/"):
@@ -263,7 +280,7 @@ class _FailingStore:
                     operation="delete",
                 ),
             )
-        return await self._store.delete(bucket, key, context=context)  # type: ignore[arg-type]
+        return await self._store.delete(bucket, key, context=context)  # type: ignore[arg-type]  # passed through
 
 
 @pytest.mark.asyncio
@@ -271,6 +288,12 @@ async def test_a_storage_error_leaves_the_version_purging_for_the_next_run(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """A storage error leaves the version PURGING for the next run.
+
+    Some objects may already be gone, so the version stays claimed: replay keeps waiting
+    on it and the next run resumes the purge rather than restarting it. The failed purge
+    keeps its lease as a backoff; once it lapses the next run resumes the purge.
+    """
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     async with control, resources.store:
@@ -284,14 +307,23 @@ async def test_a_storage_error_leaves_the_version_purging_for_the_next_run(
             )
         snapshot = await control.document_versions.get_version(released.retired)
         assert (failed.purged, failed.failed) == (0, 1)
-        assert "error_type=HarborStorageConnectionError" in caplog.text
+        failure = _event(caplog, "ingestion.version_purge_failed")
+        assert failure.levelno == logging.ERROR
+        assert failure.__dict__["error_type"] == "HarborStorageConnectionError"
+        assert failure.__dict__["document_version_id"] == released.retired
+        assert "object store unavailable" not in failure.getMessage()
         assert snapshot is not None
-        # Some objects may already be gone, so the version stays claimed: replay keeps
-        # waiting on it and the next run resumes the purge rather than restarting it.
         assert snapshot.state == DocumentVersionState.PURGING
         assert snapshot.canonical_artifact is not None
         assert await control.reliability.projection_manifest(released.retired) is not None
 
+        assert (
+            await _service(control, store).run_scope(
+                tenant_id="default",
+                source_scope_id="docs",
+            )
+        ).eligible == 0
+        await expire_purge_lease(control, released.retired)
         store.fail = False
         retried = await _service(control, store).run_scope(
             tenant_id="default",
@@ -343,7 +375,6 @@ async def test_the_periodic_sweep_purges_scopes_that_are_never_reingested(
     tmp_path: Path,
 ) -> None:
     """``run_all`` needs no source run: it finds expired versions in every scope."""
-
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     async with control, resources.store:
@@ -362,6 +393,10 @@ async def test_the_periodic_sweep_purges_scopes_that_are_never_reingested(
 
 @pytest.mark.asyncio
 async def test_the_worker_sweeps_on_its_interval_and_stops_with_the_worker() -> None:
+    """The worker sweeps on its interval and stops with the worker.
+
+    A failed sweep waits for the next interval.
+    """
     import asyncio
 
     from harborrag_runtime.temporal.worker import _retention_runner
@@ -376,16 +411,16 @@ async def test_the_worker_sweeps_on_its_interval_and_stops_with_the_worker() -> 
             if calls == 2:
                 stop.set()
             if calls == 1:
-                raise RuntimeError("storage briefly down")  # a failed sweep waits for the next
+                raise RuntimeError("storage briefly down")
             return RetiredVersionPurgeBatch()
 
     runtime = type("Runtime", (), {"retention": _Retention()})()
     settings = type("Settings", (), {"retired_version_purge_interval_hours": 0.01 / 3600})()
 
-    runner = _retention_runner(settings, runtime, stop)  # type: ignore[arg-type]
+    runner = _retention_runner(settings, runtime, stop)  # type: ignore[arg-type]  # stub settings
     assert runner is not None
     await asyncio.wait_for(runner, timeout=5)
 
     assert calls == 2
     disabled = type("Settings", (), {"retired_version_purge_interval_hours": 0})()
-    assert _retention_runner(disabled, runtime, stop) is None  # type: ignore[arg-type]
+    assert _retention_runner(disabled, runtime, stop) is None  # type: ignore[arg-type]  # stub settings

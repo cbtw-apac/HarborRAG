@@ -102,35 +102,22 @@ def test_config_document_rejects_invalid_files(tmp_path: Path) -> None:
         load_config_document(invalid)
 
 
-def test_profile_and_override_merging() -> None:
+def test_override_merging() -> None:
     document = {
         "chat": {
             "timeouts": {"request_seconds": 10},
             "routing": {"strategy": "ordered"},
         },
-        "profiles": {
-            "prod": {"chat": {"timeouts": {"request_seconds": 20}}},
-            "embed-only": {"embed": {"default_model": "x"}},
-        },
     }
     prepared = prepare_config_section(
         document,
         section="chat",
-        profile="prod",
         overrides={"routing": {"strategy": "weighted"}},
     )
-    assert prepared["timeouts"]["request_seconds"] == 20
+    assert prepared["timeouts"]["request_seconds"] == 10
     assert prepared["routing"]["strategy"] == "weighted"
-    assert (
-        prepare_config_section(document, section="chat", profile="embed-only", overrides=None)[
-            "timeouts"
-        ]["request_seconds"]
-        == 10
-    )
-    with pytest.raises(ValueError, match="unknown"):
-        prepare_config_section(document, section="chat", profile="missing", overrides=None)
     with pytest.raises(ValueError, match="mapping"):
-        prepare_config_section({"chat": []}, section="chat", profile=None, overrides=None)
+        prepare_config_section({"chat": []}, section="chat", overrides=None)
 
 
 def test_merge_config_mappings_is_recursive_and_non_mutating() -> None:
@@ -302,3 +289,45 @@ def test_common_config_validation() -> None:
     config = chat_config()
     assert config.sanitized_dump()["models"]["primary"]["deployments"][0]["api_key"] == "**********"
     assert HarborChatSecurityConfig().allow_custom_providers is False
+
+
+def _deployment(name: str) -> dict[str, object]:
+    return {
+        "name": name,
+        "provider": "openai",
+        "model": "openai/gpt-test",
+        "api_key": "${HARBOR_TEST_MODEL_KEY}",
+    }
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        # Two deployments with one name fail a model validator.
+        {"models": {"primary": {"deployments": [_deployment("a"), _deployment("a")]}}},
+        # Plaintext remote Redis, with the password in the URL.
+        {
+            "models": {"primary": {"deployments": [_deployment("a")]}},
+            "cache": {"enabled": True, "backend": "redis"},
+            "redis": {"url": "redis://:${HARBOR_TEST_MODEL_KEY}@10.0.0.5:6379"},
+        },
+    ],
+)
+def test_a_validation_error_never_echoes_an_expanded_secret(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, object]
+) -> None:
+    """Pydantic repeats the input in its message, after ``${VAR}`` expansion.
+
+    The ``models validate`` CLI prints that message and runtime startup raises
+    it, so every key in the environment reached stderr and logs.
+    """
+
+    from harborrag_adapters.models.chat import HarborChatClientConfig
+
+    monkeypatch.setenv("HARBOR_TEST_MODEL_KEY", "sk-ENVSECRET123456")
+    with pytest.raises(ValidationError) as caught:
+        HarborChatClientConfig.from_dict({"default_model": "primary", **overrides})
+    message = str(caught.value)
+    # Pydantic elides the middle of a long input, so look for either end too.
+    for fragment in ("sk-ENVSECRET123456", "sk-ENVS", "ET123456"):
+        assert fragment not in message

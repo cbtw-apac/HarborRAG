@@ -23,6 +23,8 @@ from harborrag_mcp_server.server.explorer import (
 )
 from harborrag_mcp_server.server.server import McpServer
 
+pytestmark = pytest.mark.unit
+
 fastmcp = pytest.importorskip("fastmcp")
 pytest.importorskip("prefab_ui")
 
@@ -44,7 +46,7 @@ def _hit(chunk_id: str, text: str, score: float) -> RetrievalResult:
             "document_id": "document-1",
             "document_version_id": "version-1",
             "record_kind": "evidence",
-            "chunk_kind": "text",
+            "chunk_kind": ["text"],
             "connector_type": "local",
             "citation_locator": {},
             "quality_score": None,
@@ -95,10 +97,12 @@ def _explorer(registry: McpServer):
 
 
 def _reader_token(tenants: list[str]) -> SimpleNamespace:
+    """Build a reader token; fastmcp 4.1 keys session state by its client, issuer and subject."""
     return SimpleNamespace(
         claims={"sub": "reader-1", "role": "reader", "tenants": tenants},
         client_id="client",
         scopes=["mcp:read"],
+        subject="reader-1",
     )
 
 
@@ -144,6 +148,7 @@ def test_the_ui_server_requires_authentication_like_the_reader_server() -> None:
 
 @pytest.mark.asyncio
 async def test_the_rendered_ui_calls_only_registered_backend_tools() -> None:
+    """Evidence reaches the conversation only when the user chooses to send it."""
     async with fastmcp.Client(_explorer(_registry())) as client:
         registered = {tool.name for tool in await client.list_tools()}
         result = await client.call_tool(EXPLORER_ENTRY_TOOL, {"tenant_id": "tenant-1"})
@@ -155,7 +160,6 @@ async def test_the_rendered_ui_calls_only_registered_backend_tools() -> None:
     state = result.structured_content["state"]
     assert state["tenant_id"] == "tenant-1"
     assert state["tab"] == "search"
-    # Evidence reaches the conversation only when the user chooses to send it.
     assert '"action": "sendMessage"' in payload
     assert '"action": "updateContext"' in payload
     assert result.content[0].text
@@ -425,3 +429,55 @@ def test_ui_check_lists_only_the_explorer_tools(tmp_path, monkeypatch, capsys) -
     monkeypatch.chdir(tmp_path)
     assert ui_main(["--check"]) == 0
     assert json.loads(capsys.readouterr().out) == EXPLORER_TOOLS
+
+
+@pytest.mark.asyncio
+async def test_reads_and_searches_clamp_to_the_tenants_own_limits(tmp_path) -> None:
+    config_path = tmp_path / "mcp.yaml"
+    config_path.write_text(
+        "version: 1\ntenants:\n  acme:\n    tools:\n"
+        "      get_document_context:\n        defaults: {limit: 4}\n        limits: {limit: 4}\n"
+        "      vector_search:\n        defaults: {top_k: 3}\n        limits: {top_k: 3}\n",
+        encoding="utf-8",
+    )
+    runtime = _Runtime()
+    registry = _registry(runtime)
+    registry.configuration = McpConfigurationStore.load(
+        path=config_path, specs=registry.list_tools(), audit=McpAuditLog(), environment={}
+    )
+
+    async with fastmcp.Client(_explorer(registry)) as client:
+        document = await client.call_tool(
+            "explorer_read", {"tenant_id": "acme", "document_id": "document-1"}
+        )
+        evidence = await client.call_tool(
+            "explorer_read", {"tenant_id": "acme", "evidence_id": "chunk-1"}
+        )
+        await client.call_tool(
+            "explorer_search", {"query": "failover", "tenant_id": "acme", "top_k": 20}
+        )
+        await client.call_tool(
+            "explorer_read", {"tenant_id": "tenant-1", "document_id": "document-1"}
+        )
+
+    assert document.structured_content["kind"] == "document"
+    assert evidence.structured_content["chunks"], "the window fits the tenant's limit"
+    assert [request.limit for request in runtime.knowledge.context_requests] == [4, 4, 10]
+    assert runtime.retrieval.requests[-1].top_k == 3
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reading_window_still_shows_the_evidence(monkeypatch) -> None:
+    runtime = _Runtime()
+
+    async def broken_context(request):
+        raise RuntimeError("context backend is down")
+
+    monkeypatch.setattr(runtime.knowledge, "get_document_context", broken_context)
+    async with fastmcp.Client(_explorer(_registry(runtime))) as client:
+        result = await client.call_tool(
+            "explorer_read", {"tenant_id": "tenant-1", "evidence_id": "chunk-1"}
+        )
+
+    assert result.structured_content["kind"] == "evidence"
+    assert result.structured_content["chunks"] == []

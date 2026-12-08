@@ -18,14 +18,15 @@ from harborrag_core.ingestion import (
     SourceIdentity,
     SourceRelationDescriptor,
 )
+from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
+from harborrag_engine.ingestion.source.models import PlannedDocumentRelease, SourceIngestionRequest
 from harborrag_runtime.serialization import to_json_value
-
-from ..document.models import DocumentReleaseRequest
-from .models import PlannedDocumentRelease, SourceIngestionRequest
 
 
 @dataclass(frozen=True, slots=True)
 class PendingSourceRelease:
+    """A discovered item paired with the release planned for it."""
+
     item: DiscoveredSourceItem
     release: PlannedDocumentRelease
 
@@ -42,6 +43,7 @@ class SourceDescriptorMapper:
         request: SourceIngestionRequest,
         descriptor: ConnectorDocumentDescriptor,
     ) -> tuple[PendingSourceRelease, ...]:
+        """Map a connector descriptor to the releases it contributes."""
         sources = (
             (descriptor.source, descriptor.admission),
             *((bound, self._bound_admission(bound)) for bound in descriptor.bound_records),
@@ -76,6 +78,7 @@ class SourceDescriptorMapper:
                             processing=request.processing,
                             configuration_fingerprint=request.configuration_fingerprint,
                             force_reprocess=request.force_reprocess,
+                            run_settings=request.run_settings,
                         ),
                         document_id=document_id,
                     ),
@@ -113,7 +116,7 @@ class SourceDescriptorMapper:
             return source.id
         if not str(relative_path).strip():
             raise ValueError("source relative_path must be non-empty when provided")
-        value = str(relative_path).strip().replace("\\", "/")
+        value = str(relative_path).replace("\\", "/")
         if value.startswith(("/", "../")) or "/../" in f"/{value}/":
             raise ValueError("source relative_path must stay inside its source scope")
         return value

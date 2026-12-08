@@ -11,8 +11,17 @@ class MissingOptionalDependencyError(RuntimeConfigurationError):
     """A requested runtime capability was not installed."""
 
 
+class VectorIndexSchemaError(RuntimeConfigurationError):
+    """The existing vector index does not match the configured vector schema.
+
+    Raised while a run provisions its projection structures. Retrying cannot
+    help, and the operator needs both dimensions to decide between changing the
+    configuration and re-creating the index.
+    """
+
+
 class RuntimeConnectionError(ConnectionError):
-    """Raised when the runtime cannot connect to Temporal."""
+    """Raised when the runtime cannot reach Temporal or a storage backend."""
 
 
 class WorkflowSubmissionError(RuntimeError):
@@ -38,15 +47,6 @@ class WorkflowNotFoundError(WorkflowOperationError):
 
     Separated from the general operation failure so transports can answer a
     missing run with "not found" instead of reporting an upstream fault.
-    """
-
-
-class WorkflowNotRetryableError(WorkflowOperationError):
-    """Raised when a retry names artifacts the run cannot retry.
-
-    The run workflow only checkpoints failed and quarantined artifacts, and
-    discards retry requests for anything else without a trace. Refusing those
-    up front keeps a no-op from being reported as a successful retry.
     """
 
 

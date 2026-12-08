@@ -4,9 +4,27 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from harborrag_adapters.connectors.schemas import ConnectorQuery
+from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 
 from .config import LocalFileConfig
+
+LOCAL_QUERY_FILTER_KEYS: frozenset[str] = frozenset(
+    {
+        "allowed_extensions",
+        "extensions",
+        "excluded_extensions",
+        "include_paths",
+        "exclude_paths",
+        "include_globs",
+        "exclude_globs",
+        "file_paths",
+        "paths",
+        "files",
+        "include_comments",
+        "build_graph",
+        "attachment_ids",
+    }
+)
 
 
 def extension_filter(

@@ -17,6 +17,7 @@ from harborrag_adapters.topology.descriptions import (
 )
 from harborrag_core.base import utc_now
 from harborrag_core.chunking import ChunkRecord
+from harborrag_core.chunking.tokenization import ApproximateTokenCounter
 from harborrag_core.contracts import HarborConflictError
 from harborrag_core.ingestion import (
     DocumentIdentityBuilder,
@@ -25,6 +26,7 @@ from harborrag_core.ingestion import (
     GraphOwnershipScope,
     KnowledgeNodeKind,
 )
+from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.ports.description_generation import UsageAwareDescriptionPort
 from harborrag_core.ports.summary_projection import SummaryExecutionRepositoryPort
 from harborrag_core.ports.topology import TopologyBudgetRepositoryPort
@@ -50,6 +52,7 @@ from harborrag_core.topology.derived import (
 )
 from harborrag_core.topology.extraction import digest
 from harborrag_core.topology.text_policy import PARENT_DESCRIPTION_MAX_WORDS
+from harborrag_engine.topology.reservation_deadline import reservation_seconds
 from harborrag_engine.topology.summary_planner import SummaryPlanNode
 from harborrag_engine.topology.summary_reducer import (
     SummaryBudgetDeferred,
@@ -57,20 +60,47 @@ from harborrag_engine.topology.summary_reducer import (
     input_digest,
 )
 from harborrag_runtime.config.settings import RuntimeSettings
-from harborrag_runtime.tokenization import ApproximateTokenCounter
 
 from .budgeted_extractor import EnrichmentDeferredError
 from .entity_summary_index import EntitySummaryIndex
-from .reservation_deadline import reservation_seconds
 
 logger = logging.getLogger("harborrag.runtime.topology")
 type SummaryPlanLoader = Callable[
     [SummaryLease, SummarySnapshot], Awaitable[tuple[SummaryPlanNode, ...]]
 ]
 
+_RESERVED_EXTRA_INPUT_TOKENS = 2048
+"""Input tokens reserved per call beyond the counted packet JSON."""
+
+_MAX_RENEW_INTERVAL_SECONDS = 20
+"""Longest wait between lease renewals, however long the lease."""
+
+_MAX_ERROR_CODE_LENGTH = 128
+"""Longest error code a finished run records."""
+
+_MAX_FACET_VALUE_CHARS = 200
+"""Longest facet value copied onto a card."""
+
+_MAX_FACET_VALUES = 24
+"""Most values one facet keeps."""
+
+_MAX_FACET_DOCUMENT_IDS = 64
+"""Most source document IDs one facet records as its provenance."""
+
 
 @dataclass
 class BudgetedSummaryGenerator:
+    """Description generator that checks each call against the topology budget.
+
+    Attributes:
+        delegate: The model that writes descriptions and reports its usage.
+        repository: Reserves budget for the lease's calls.
+        budget: Settles what each reserved call actually spent.
+        lease: The summary run the calls belong to.
+        settings: Runtime settings holding the cost ceilings.
+        spent_usd: What this run has spent so far, in US dollars.
+    """
+
     delegate: UsageAwareDescriptionPort
     repository: SummaryExecutionRepositoryPort
     budget: TopologyBudgetRepositoryPort
@@ -84,6 +114,11 @@ class BudgetedSummaryGenerator:
         *,
         max_words: int = PARENT_DESCRIPTION_MAX_WORDS,
     ) -> DescriptionOutput:
+        """Generate a description for the packets within the budget.
+
+        A dossier is allowed more words than a navigation card, so the reservation has to cover them
+        or a wide budget would be admitted against a narrow one's estimate.
+        """
         ceiling = self.settings.topology_llm_operation_cost_usd
         if ceiling is None:
             raise SummaryBudgetDeferred("provider_cost_ceiling_unconfigured")
@@ -95,10 +130,10 @@ class BudgetedSummaryGenerator:
             reservation_id=uuid4().hex,
             purpose="parent_description",
             input_tokens=calls
-            * (ApproximateTokenCounter().count(description_prompt_json(packets)) + 2048),
-            # A dossier is allowed more words than a navigation card, so the
-            # reservation has to cover them or a wide budget would be admitted
-            # against a narrow one's estimate.
+            * (
+                ApproximateTokenCounter().count(description_prompt_json(packets))
+                + _RESERVED_EXTRA_INPUT_TOKENS
+            ),
             output_tokens=calls * self._output_tokens(max_words),
             cost_usd=ceiling,
             operation_key=digest(
@@ -131,19 +166,29 @@ class BudgetedSummaryGenerator:
 
     def _output_tokens(self, max_words: int) -> int:
         """Reserve exactly what the request will be allowed to spend."""
-
         return description_output_tokens(max_words, self.settings.topology_parent_max_output_tokens)
 
 
 @dataclass(frozen=True)
 class SummaryProjectionService:
+    """Generate and store summaries for one tenant's pending topology nodes.
+
+    Attributes:
+        repository: Summary leases, snapshots and accepted cards.
+        budget: Settles what each model call spent.
+        settings: Runtime settings holding leases, timeouts and cost ceilings.
+        generator_factory: Builds the description model for one lease.
+        load_inputs: Loads the plan of nodes one lease summarizes.
+        entity_index: Makes entity cards searchable. ``None`` when the summary
+            worker has no vector backend, so cards are written and readable but
+            not searchable.
+    """
+
     repository: SummaryExecutionRepositoryPort
     budget: TopologyBudgetRepositoryPort
     settings: RuntimeSettings
     generator_factory: Callable[[SummaryLease], UsageAwareDescriptionPort]
     load_inputs: SummaryPlanLoader
-    # Absent when the deployment has no vector backend wired into the summary
-    # worker; cards are still written and still readable, only not searchable.
     entity_index: EntitySummaryIndex | None = None
 
     async def run_once(
@@ -153,6 +198,10 @@ class SummaryProjectionService:
         source_scope_id: str | None = None,
         heartbeat: Callable[[], None] | None = None,
     ) -> str:
+        """Run one summary pass and return its status.
+
+        Lease expiry allows another worker to reuse completed reductions.
+        """
         lease = await self.repository.claim(
             tenant_id,
             lease_seconds=self.settings.topology_lease_seconds,
@@ -171,31 +220,52 @@ class SummaryProjectionService:
             current = await self.repository.finish(lease)
             return "current" if current else "superseded"
         except asyncio.CancelledError:
-            # Lease expiry allows another worker to reuse completed reductions.
             raise
         except Exception as error:
             blocked, code = _summary_failure(error)
-            details = {
-                "tenant_id": lease.tenant_id,
-                "source_scope_id": lease.source_scope_id,
-                "error_code": code,
-                "blocked": blocked,
-            }
             if blocked:
-                logger.info("Summary projection blocked", extra=details)
+                log_event(
+                    logger,
+                    "topology.summary_projection_blocked",
+                    tenant_id=lease.tenant_id,
+                    source_scope_id=lease.source_scope_id,
+                    error_code=code,
+                )
             else:
-                logger.warning("Summary projection attempt failed", exc_info=True, extra=details)
-            await self.repository.finish(lease, error_code=code[:128], blocked=blocked)
+                log_failure(
+                    logger,
+                    "topology.summary_projection_failed",
+                    error,
+                    FailureKind.EXPECTED,
+                    tenant_id=lease.tenant_id,
+                    source_scope_id=lease.source_scope_id,
+                    error_code=code,
+                )
+            await self.repository.finish(
+                lease, error_code=code[:_MAX_ERROR_CODE_LENGTH], blocked=blocked
+            )
             return "blocked" if blocked else "failed"
 
     async def _renew(self, lease: SummaryLease, heartbeat: Callable[[], None] | None) -> None:
+        """Heartbeat and renew the lease until the task is cancelled."""
+        renew_interval = min(_MAX_RENEW_INTERVAL_SECONDS, self.settings.topology_lease_seconds / 3)
         while True:
             if heartbeat:
                 heartbeat()
-            await asyncio.sleep(min(20, self.settings.topology_lease_seconds / 3))
+            await asyncio.sleep(renew_interval)
             await self.repository.renew(lease, lease_seconds=self.settings.topology_lease_seconds)
 
     async def _complete(self, lease: SummaryLease) -> None:
+        """Generate and accept every card of the lease's scope, wave by wave.
+
+        ``max_calls`` is configured per document, and a scope run covers them all.
+        Spend is still bounded by the tenant's daily token/cost caps. Cards are generated in
+        dependency waves: every section, then every document, then the entities. Within a wave
+        nothing depends on anything else, so the tenant's card concurrency applies -- the old
+        one-at-a-time walk spent hours on a scope that needs minutes. Entity cards compose every
+        document under the entity. While the scope is still being ingested each one would be
+        superseded by the next publish, so leaves are built now and entities wait.
+        """
         if lease.source_scope_id == "@tenant":
             await self._complete_tenant(lease)
             return
@@ -217,21 +287,12 @@ class SummaryProjectionService:
                 BudgetedSummaryGenerator(
                     self.generator_factory(lease), repository, self.budget, lease, self.settings
                 ),
-                # ``max_calls`` is configured per document; a scope run covers them
-                # all. Spend is still bounded by the tenant's daily token/cost caps.
                 max_calls=lease.policy.max_calls * max(1, len(snapshot.document_versions)),
             ),
             semaphore=asyncio.Semaphore(lease.policy.max_concurrency),
         )
-        # Cards are generated in dependency waves: every section, then every
-        # document, then the entities. Within a wave nothing depends on anything
-        # else, so the tenant's card concurrency applies -- the old one-at-a-time
-        # walk spent hours on a scope that needs minutes.
         for wave in _waves(plan):
             if any(item.kind not in LEAF_SUMMARY_KINDS for item in wave):
-                # Entity cards compose every document under the entity. While the
-                # scope is still being ingested each one would be superseded by the
-                # next publish, so leaves are built now and entities wait.
                 if await repository.ingestion_active(lease.tenant_id, lease.source_scope_id):
                     raise HarborConflictError("SUMMARY_INGESTION_ACTIVE")
                 if not await repository.scope_current(lease):
@@ -244,19 +305,21 @@ class SummaryProjectionService:
             await self._publish_entities(lease, tuple(run.entities))
 
     async def _bounded_card(self, run: _Run, item: SummaryPlanNode) -> None:
-        """One card at a time per semaphore slot -- the model call *and* the accept.
+        """Produce one card inside a semaphore slot, the model call and the accept alike.
 
         Bounding only the model call let a wave of a few hundred shortcut cards open
         a database session each for ``accept`` at once and exhaust the control-plane
         pool. The limit is on cards in flight, which is also what the budget means.
         """
-
         async with run.semaphore:
             await self._card(run, item)
 
     async def _card(self, run: _Run, item: SummaryPlanNode) -> None:
-        """Produce and accept one node's card."""
+        """Produce and accept one node's card.
 
+        The entity's own document is the one its direct chunks belong to; attachments hang beneath
+        it as their own entities.
+        """
         lease, policy = run.lease, run.lease.policy
         direct = tuple(chunk for chunk in item.direct_chunks if chunk.content.strip())
         metadata: dict[str, object] = {
@@ -287,8 +350,6 @@ class SummaryProjectionService:
         else:
             card, key = await run.reducer.reduce(item.kind, metadata, inputs)
         if item.kind == "SourceEntity":
-            # The entity's own document is the one its direct chunks belong to;
-            # attachments hang beneath it as their own entities.
             own = tuple(dict.fromkeys(str(chunk.document_id) for chunk in direct))
             card = _with_facets(card, item.node, policy, own or item.document_ids)
         versions = {
@@ -336,27 +397,29 @@ class SummaryProjectionService:
 
         A failure here must not fail the run: the cards are already accepted and
         readable, and the index is rebuilt from them on the next pass. Losing a
-        search entry point is a degraded result; losing the binding is not.
+        search entry point is a degraded result; losing the binding is not. It is
+        logged as an error all the same: until it succeeds, ``find_entities`` and
+        ``facet.*`` filters answer nothing for the scope, and a failure that repeats
+        every run must be alertable rather than a warning nobody reads.
         """
-
         if self.entity_index is None or not await self.repository.scope_current(lease):
             return
         try:
             await self.entity_index.publish(
                 lease.tenant_id, lease.source_scope_id, bindings, lease.policy.facets
             )
-        except Exception:
-            logger.warning(
-                "Entity summary index publication failed",
-                exc_info=True,
-                extra={
-                    "tenant_id": lease.tenant_id,
-                    "source_scope_id": lease.source_scope_id,
-                    "entities": len(bindings),
-                },
+        except Exception as error:  # noqa: BLE001 - the index publish is retried next build
+            log_failure(
+                logger,
+                "topology.entity_index_publish_failed",
+                error,
+                tenant_id=lease.tenant_id,
+                source_scope_id=lease.source_scope_id,
+                entity_count=len(bindings),
             )
 
     async def _complete_tenant(self, lease: SummaryLease) -> None:
+        """Generate and accept the tenant card from its children's cards."""
         repository = self.repository
         snapshot = await repository.snapshot(lease)
         children = await repository.tenant_inputs(lease)
@@ -429,10 +492,12 @@ class _Run:
 
 
 def _waves(plan: tuple[SummaryPlanNode, ...]) -> tuple[tuple[SummaryPlanNode, ...], ...]:
-    """Group the plan by dependency depth; every node's children are in an earlier wave."""
+    """Group the plan by dependency depth; every node's children are in an earlier wave.
 
+    The planner emits children before parents.
+    """
     depth: dict[str, int] = {}
-    for item in plan:  # the planner emits children before parents
+    for item in plan:
         depth[item.node.node_key] = 1 + max(
             (depth[child] for child in item.children if child in depth), default=-1
         )
@@ -449,14 +514,16 @@ def _shortcut(
     direct: tuple[ChunkRecord, ...],
     cards: dict[str, SummaryCard],
 ) -> tuple[SummaryCard, str] | None:
-    """A card that needs no model: the content already fits, or there is one child.
+    """Return a card that needs no model, when the content fits or there is one child.
 
     A section holding one 250-token comment does not need a model to say what it
     says; neither does an attachment entity whose only child is the document card
     written a moment earlier. Both were a model call each -- together well over
     half of every run -- and the model's answer was a paraphrase of the input.
-    """
 
+    A verbatim card of children that carry facets keeps their union; leaves have none today, but the
+    rule is what makes the shortcut safe to widen later.
+    """
     words = policy.card_words.for_kind(item.kind)
     if not direct and len(item.children) == 1:
         child = cards[item.children[0]]
@@ -472,8 +539,6 @@ def _shortcut(
     joined = "\n\n".join(text for text in texts if text)
     if not joined or len(joined.split()) > words or len(joined) > description_max_chars(words):
         return None
-    # A verbatim card of children that carry facets keeps their union; leaves have
-    # none today, but the rule is what makes the shortcut safe to widen later.
     return SummaryCard(description=joined), generation_key(
         tenant_id, policy, ["verbatim", texts, words], fingerprint=policy.leaf_fingerprint
     )
@@ -487,58 +552,68 @@ def _with_facets(
 ) -> SummaryCard:
     """Copy the connector's structured fields onto the card as its facets.
 
-    A Jira *Stage* field is the recruiter's own statement, so it is copied as-is
+    A Jira *Stage* field is the editor's own statement, so it is copied as-is
     rather than read back out of the content by a model. ``document_ids`` is the
     provenance to record: a source entity node carries no document id of its own,
     so the caller names the document(s) the fields came from.
-    """
 
+    One value per member, so ``skill_set == java`` matches a card whose Skill Set is Java and Python
+    -- as ``fields.skill_set`` does on evidence.
+    """
     if not policy.facets:
         return card
     fields = _node_fields(node)
     copied: dict[str, SummaryAttribute] = {}
     for facet in policy.facets:
-        value = fields.get(facet.field.strip().casefold())
-        if not value:
+        values = tuple(
+            dict.fromkeys(
+                value[:_MAX_FACET_VALUE_CHARS]
+                for member in fields.get(facet.field.strip().casefold(), ())
+                if (value := member.strip())
+            )
+        )[:_MAX_FACET_VALUES]
+        if not values:
             continue
         copied[facet.name] = SummaryAttribute(
             name=facet.name,
-            values=(value[:200],),
-            from_document_ids=tuple(sorted(document_ids))[:64],
+            values=values,
+            from_document_ids=tuple(sorted(document_ids))[:_MAX_FACET_DOCUMENT_IDS],
         )
     if not copied:
         return card
     return card.model_copy(update={"attributes": tuple(copied.values())})
 
 
-def _node_fields(node: GraphNodeRecord) -> dict[str, str]:
-    """Every field a facet may name on this node, keyed case-insensitively.
+def _node_fields(node: GraphNodeRecord) -> dict[str, tuple[str, ...]]:
+    """Return every field a facet may name on this node, keyed case-insensitively.
 
     Standard issue attributes come first (``status``, ``priority``, ``labels``, ...):
     the pipeline stage of a candidate is the issue status, not a custom field. A
     custom field answers to its field id and to its display name alike.
-    """
 
-    fields: dict[str, str] = {}
+    Each field keeps its members: a list attribute (``labels``) as its items, and
+    a typed custom field as the lines of its text. Prose fields never reach the
+    node, so a line break in a typed field's text is where the connector joined
+    one option, user or value to the next.
+    """
+    fields: dict[str, tuple[str, ...]] = {}
     for key, value in node.attributes.items():
         if key == "custom_fields" or value in (None, "", [], {}):
             continue
-        rendered = ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
-        fields[str(key).strip().casefold()] = rendered
+        members = tuple(str(v) for v in value) if isinstance(value, list) else (str(value),)
+        fields[str(key).strip().casefold()] = members
     rows = node.attributes.get("custom_fields")
     for row in rows if isinstance(rows, list) else ():
         if not isinstance(row, dict) or not row.get("value"):
             continue
         for key in ("field_id", "name"):
             if row.get(key):
-                fields[str(row[key]).strip().casefold()] = str(row["value"])
+                fields[str(row[key]).strip().casefold()] = tuple(str(row["value"]).splitlines())
     return fields
 
 
 def _coverage_mode(chunks: tuple[str, ...], missing: tuple[str, ...]) -> SummaryCoverage:
-    """Say which of the three things a card is: written over everything, over
-    part of it, or over nothing."""
-
+    """Say whether a card covers everything, part of it, or nothing."""
     if missing:
         return "partial"
     return "complete" if chunks else "empty"
@@ -551,7 +626,7 @@ class _CoverageLedger:
     An attachment still in OCR, or one whose file type nothing can parse, is
     discovered long before it is parsed. Reading the gap from discovery rather
     than from what published is what lets a card say it is partial instead of
-    silently describing a candidate without their CV.
+    silently describing an issue without its attached design document.
     """
 
     by_parent: dict[str, tuple[str, ...]]
@@ -559,13 +634,16 @@ class _CoverageLedger:
 
     @classmethod
     def of(cls, missing: tuple[MissingSourceDocument, ...]) -> _CoverageLedger:
+        """Group the missing source documents by the node that should contain them.
+
+        A child of an absent parent has no node to belong to either, so it rises to the source level
+        rather than disappearing from the count.
+        """
         identifiers = {item.document_id for item in missing}
         by_parent: dict[str, tuple[str, ...]] = {}
         orphans: tuple[str, ...] = ()
         for item in missing:
             parent = item.parent_document_id
-            # A child of an absent parent has no node to belong to either, so it
-            # rises to the source level rather than disappearing from the count.
             if parent is None or parent in identifiers:
                 orphans += (item.document_id,)
                 continue
@@ -573,6 +651,7 @@ class _CoverageLedger:
         return cls(by_parent, orphans)
 
     def missing_for(self, kind: str, documents: tuple[str, ...]) -> tuple[str, ...]:
+        """Return the undelivered documents a ``kind`` node over ``documents`` covers."""
         found = {item for parent in documents for item in self.by_parent.get(parent, ())}
         if kind in {"DataSource", "Tenant"}:
             found.update(self.orphans)
@@ -581,7 +660,6 @@ class _CoverageLedger:
 
 def _summary_failure(error: BaseException) -> tuple[bool, str]:
     """Classify every concurrent failure; infrastructure errors take precedence."""
-
     leaves = _exception_leaves(error)
     blocked_types = (SummaryBudgetDeferred, EnrichmentDeferredError, HarborConflictError)
     failures = tuple(cause for cause in leaves if not isinstance(cause, blocked_types))
@@ -596,6 +674,7 @@ def _summary_failure(error: BaseException) -> tuple[bool, str]:
 
 
 def _exception_leaves(error: BaseException) -> tuple[BaseException, ...]:
+    """Return the leaf exceptions of ``error``, flattening exception groups."""
     if isinstance(error, BaseExceptionGroup):
         return tuple(leaf for child in error.exceptions for leaf in _exception_leaves(child))
     return (error,)

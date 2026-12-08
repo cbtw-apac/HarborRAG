@@ -1,21 +1,38 @@
+"""Temporal activities for source-level ingestion steps.
+
+Each activity body runs inside ``ActivityObservability.boundary``, which logs its stage,
+workflow, activity and attempt. Discovery and finalization also bind the source's tenant,
+scope and connector type, so the events here add only the run's own IDs and counts.
+"""
+
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
+from contextlib import AbstractContextManager
+from datetime import timedelta
 from time import perf_counter
+from typing import cast
 
+import temporalio
 from temporalio import activity
 from temporalio.api.workflowservice.v1 import (
+    GetSystemInfoRequest,
     PauseWorkflowExecutionRequest,
     UnpauseWorkflowExecutionRequest,
 )
 from temporalio.client import Client
+from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 from temporalio.service import RPCError, RPCStatusCode
 
 from harborrag_adapters.connectors.base import BaseConnector
 from harborrag_adapters.connectors.harbor_connector import HarborConnector
+from harborrag_core.contracts.errors import HarborConflictError
+from harborrag_core.ingestion.run_contracts import RunKind
+from harborrag_core.observability.log_events import log_context, log_event
 from harborrag_core.storage import StorageOperationContext
-from harborrag_runtime.ingestion.composition import IngestionRuntime
-from harborrag_runtime.ingestion.source.models import (
+from harborrag_engine.ingestion.source.models import (
     RelationRepairProgress,
     SourceDiscoveryRun,
     SourceDispatchSummary,
@@ -23,18 +40,23 @@ from harborrag_runtime.ingestion.source.models import (
     SourcePlanCheckpoint,
     SourcePlanIndex,
 )
-from harborrag_runtime.ingestion.source.tasks import source_scan_id
+from harborrag_engine.ingestion.source.tasks import source_scan_id
+from harborrag_runtime.ingestion.composition import IngestionRuntime
+from harborrag_runtime.ingestion.source.skips import run_skip_summary
 
 from .activity_observability import ActivityObservability
 from .conversion import to_artifact_reference, to_source_request, to_workflow_artifact
 from .heartbeats import heartbeat_while, last_heartbeat_detail
 from .schemas import (
+    SourceBatchStatus,
     SourceCancellationInput,
+    SourceCancellationResult,
     SourceDiscoveryResult,
     SourceFailureInput,
     SourceFinalizationInput,
     SourceIngestionInput,
     SourceIngestionResult,
+    SourceIngestionStatus,
     SourcePauseInput,
     SourceResumeInput,
     WorkflowExecutionControlInput,
@@ -42,37 +64,160 @@ from .schemas import (
 )
 
 logger = logging.getLogger("harborrag.runtime.temporal.source_activities")
+_CONTROL_IDENTITY = "harborrag-runtime"
+"""Identity Temporal records for the pause controls this worker sends."""
+_PAUSE_CONTROL_SETTLED = frozenset(
+    {RPCStatusCode.FAILED_PRECONDITION, RPCStatusCode.NOT_FOUND, RPCStatusCode.UNIMPLEMENTED}
+)
+"""Statuses meaning the workflow is closed, already in the requested state, or not pausable."""
+
+# Finish RPC work before the workflow's five-second native-pause activity can time out.
+_NATIVE_PAUSE_RPC_BUDGET_SECONDS = 4
+_NATIVE_PAUSE_RPC_TIMEOUT = timedelta(seconds=2)
+
+
+def _version_at_least(version: str, minimum: tuple[int, int, int]) -> bool:
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+    return match is not None and tuple(map(int, match.groups())) >= minimum
 
 
 class SourceActivitiesMixin:
-    """Source discovery, cancellation, failure, and finalization boundaries."""
+    """Source discovery, cancellation, failure, and finalization activities.
+
+    The class that mixes this in sets the runtime, the activity observability and the
+    Temporal client.
+    """
 
     _runtime: IngestionRuntime
     _observability: ActivityObservability
     _temporal_client: Client | None
 
+    @activity.defn(name="harborrag.close_cancelled_source_execution")
+    async def close_cancelled_source_execution(self) -> None:
+        """Deliver native cancellation after the source workflow has drained and persisted."""
+        if self._temporal_client is None:
+            raise RuntimeError("Temporal client is required for workflow cancellation")
+        info = activity.info()
+        if info.workflow_id is None or info.workflow_run_id is None:
+            raise RuntimeError("Source cancellation requires a workflow execution")
+        await self._temporal_client.get_workflow_handle(
+            info.workflow_id, run_id=info.workflow_run_id
+        ).cancel()
+
+    @activity.defn(name="harborrag.read_cancelled_source_result")
+    async def read_cancelled_source_result(
+        self, request: SourceCancellationInput
+    ) -> SourceIngestionResult | None:
+        """Read a scheduled source's graceful cancellation summary from its closed execution."""
+        if self._temporal_client is None:
+            raise RuntimeError("Temporal client is required to read a cancellation result")
+        return cast(
+            SourceIngestionResult | None,
+            await self._temporal_client.get_workflow_handle(
+                RunKind.SOURCE.workflow_id(request.task_id)
+            ).query(
+                "get_graceful_cancel_result", result_type=cast(type, SourceIngestionResult | None)
+            ),
+        )
+
     @activity.defn(name="harborrag.pause_workflow_execution")
-    async def pause_workflow_execution(self, request: WorkflowExecutionControlInput) -> None:
+    async def pause_workflow_execution(self, request: WorkflowExecutionControlInput) -> bool:
+        """Return whether Temporal accepted the native pause for this execution."""
         if self._temporal_client is None:
             raise RuntimeError("Temporal client is required for workflow pause control")
         info = activity.info()
         try:
-            await self._temporal_client.workflow_service.pause_workflow_execution(
-                PauseWorkflowExecutionRequest(
-                    namespace=self._temporal_client.namespace,
-                    workflow_id=request.workflow_id,
-                    identity="harborrag-runtime",
-                    reason="Source ingestion pause requested",
-                    request_id=f"{info.workflow_id}:{info.activity_id}",
+            async with asyncio.timeout(_NATIVE_PAUSE_RPC_BUDGET_SECONDS):
+                if request.run_id and not await self._should_pause_source(
+                    self._temporal_client, request
+                ):
+                    return False
+                await self._temporal_client.workflow_service.pause_workflow_execution(
+                    PauseWorkflowExecutionRequest(
+                        namespace=self._temporal_client.namespace,
+                        workflow_id=request.workflow_id,
+                        run_id=request.run_id or "",
+                        identity=_CONTROL_IDENTITY,
+                        reason="Source ingestion pause requested",
+                        request_id=f"{info.workflow_id}:{info.activity_id}",
+                    ),
+                    timeout=_NATIVE_PAUSE_RPC_TIMEOUT,
                 )
-            )
         except RPCError as error:
-            if error.status is RPCStatusCode.UNIMPLEMENTED:
+            if error.status in _PAUSE_CONTROL_SETTLED:
+                return False
+            raise
+        return True
+
+    async def _should_pause_source(
+        self, client: Client, request: WorkflowExecutionControlInput
+    ) -> bool:
+        if not await self._supports_native_pause(client):
+            return False
+        status = cast(
+            SourceIngestionStatus,
+            await client.get_workflow_handle(request.workflow_id, run_id=request.run_id).query(
+                "get_status",
+                result_type=SourceIngestionStatus,
+                rpc_timeout=_NATIVE_PAUSE_RPC_TIMEOUT,
+            ),
+        )
+        return status.native_pause_pending and status.paused and not status.cancel_requested
+
+    @activity.defn(name="harborrag.pause_batch_execution")
+    async def pause_batch_execution(self, request: WorkflowExecutionControlInput) -> None:
+        """Natively pause a source batch child that its signal already paused.
+
+        Mirrors the root's native pause so the Temporal UI shows the batch ``Paused`` too.
+        It is skipped where native pause can strand a run (server < 1.32.2 or SDK < 1.37),
+        and for a batch that a resume or cancel already released. A closed batch has
+        nothing to pause.
+        """
+        if self._temporal_client is None:
+            raise RuntimeError("Temporal client is required for workflow pause control")
+        client = self._temporal_client
+        info = activity.info()
+        try:
+            async with asyncio.timeout(_NATIVE_PAUSE_RPC_BUDGET_SECONDS):
+                if not await self._supports_native_pause(client):
+                    return
+                status = cast(
+                    SourceBatchStatus,
+                    await client.get_workflow_handle(request.workflow_id).query(
+                        "get_status",
+                        result_type=SourceBatchStatus,
+                        rpc_timeout=_NATIVE_PAUSE_RPC_TIMEOUT,
+                    ),
+                )
+                if not status.paused or status.cancel_requested:
+                    return
+                await client.workflow_service.pause_workflow_execution(
+                    PauseWorkflowExecutionRequest(
+                        namespace=client.namespace,
+                        workflow_id=request.workflow_id,
+                        identity=_CONTROL_IDENTITY,
+                        reason="Source ingestion pause requested",
+                        request_id=f"{info.workflow_id}:{info.activity_id}",
+                    ),
+                    timeout=_NATIVE_PAUSE_RPC_TIMEOUT,
+                )
+        except RPCError as error:
+            if error.status in _PAUSE_CONTROL_SETTLED:
                 return
             raise
 
+    @staticmethod
+    async def _supports_native_pause(client: Client) -> bool:
+        if not _version_at_least(temporalio.__version__, (1, 37, 0)):
+            return False
+        system = await client.workflow_service.get_system_info(
+            GetSystemInfoRequest(), timeout=_NATIVE_PAUSE_RPC_TIMEOUT
+        )
+        return _version_at_least(system.server_version, (1, 32, 2))
+
     @activity.defn(name="harborrag.unpause_workflow_execution")
     async def unpause_workflow_execution(self, request: WorkflowExecutionControlInput) -> None:
+        """Unpause the workflow execution natively, treating a settled status as done."""
         if self._temporal_client is None:
             raise RuntimeError("Temporal client is required for workflow pause control")
         info = activity.info()
@@ -81,16 +226,13 @@ class SourceActivitiesMixin:
                 UnpauseWorkflowExecutionRequest(
                     namespace=self._temporal_client.namespace,
                     workflow_id=request.workflow_id,
-                    identity="harborrag-runtime",
+                    identity=_CONTROL_IDENTITY,
                     reason="Source ingestion resume requested",
                     request_id=f"{info.workflow_id}:{info.activity_id}",
                 )
             )
         except RPCError as error:
-            if error.status in {
-                RPCStatusCode.FAILED_PRECONDITION,
-                RPCStatusCode.UNIMPLEMENTED,
-            }:
+            if error.status in _PAUSE_CONTROL_SETTLED:
                 return
             raise
 
@@ -99,48 +241,92 @@ class SourceActivitiesMixin:
         self,
         source: SourceIngestionInput,
     ) -> SourceDiscoveryResult:
-        with self._observability.boundary("DiscoverSourceItems"):
-            logger.info(
-                "Source discovery started task_id=%s tenant=%s connector=%s",
+        """Discover the source's items and store the plan.
+
+        The plan is its page index, written last. Paged discovery already persisted every page,
+        and an unpaged one is paged here. Nothing writes, or holds, the whole plan at once.
+
+        A Temporal cancel closes the run's scan and cancels the run within a second, but this
+        attempt hears of it only at its next heartbeat. A walk of a cancelled run that meets its
+        closed scan first stops without logging a failure, because nothing can use its result.
+
+        Args:
+            source: The source run to discover.
+
+        Returns:
+            The scan, its stored plan, its document count and its skips by reason.
+
+        Raises:
+            ApplicationError: Benign and non-retryable when the run was cancelled under the walk.
+        """
+        with _source_log_context(source), self._observability.boundary("DiscoverSourceItems"):
+            try:
+                return await self._discover_source_items(source)
+            except HarborConflictError:
+                if not await self._runtime.sources.is_cancelled(source.task_id):
+                    raise
+                log_event(
+                    logger,
+                    "ingestion.discovery_stopped",
+                    reason="run_cancelled",
+                    task_id=source.task_id,
+                )
+        raise ApplicationError(
+            "source discovery stopped because the run was cancelled",
+            type="source_discovery_cancelled",
+            non_retryable=True,
+            category=ApplicationErrorCategory.BENIGN,
+        )
+
+    async def _discover_source_items(self, source: SourceIngestionInput) -> SourceDiscoveryResult:
+        """Replay the stored plan, or walk the source and store a new one."""
+        log_event(
+            logger,
+            "ingestion.discovery_started",
+            task_id=source.task_id,
+            connection_id=source.connector_name,
+        )
+        request = to_source_request(source)
+        context = StorageOperationContext.system(source.tenant_id)
+        scan_id = source_scan_id(source.task_id)
+        replay = await self._runtime.source_plans.find(
+            task_id=source.task_id,
+            scan_id=scan_id,
+            context=context,
+        )
+        if replay is not None:
+            replayed = await self._runtime.source_plans.documents(replay, context=context)
+            await self._runtime.sources.complete_discovery(scan_id)
+            await self._runtime.sources.record_discovery_planned(
                 source.task_id,
-                source.tenant_id,
-                source.connector_name,
+                replayed.document_count,
             )
-            request = to_source_request(source)
-            context = StorageOperationContext.system(source.tenant_id)
-            scan_id = source_scan_id(source.task_id)
-            replay = await self._runtime.source_plans.find(
+            self._observability.record_discovery(
+                source.connector_type,
+                replayed.document_count,
+                replayed=True,
+            )
+            log_event(
+                logger,
+                "ingestion.discovery_plan_replayed",
                 task_id=source.task_id,
                 scan_id=scan_id,
-                context=context,
+                documents_count=replayed.document_count,
             )
-            if replay is not None:
-                replayed = await self._runtime.source_plans.documents(replay, context=context)
-                await self._runtime.sources.complete_discovery(scan_id)
-                await self._runtime.sources.record_discovery_planned(
-                    source.task_id,
-                    replayed.document_count,
-                )
-                self._observability.record_discovery(
-                    source.connector_type,
-                    replayed.document_count,
-                    replayed=True,
-                )
-                logger.info(
-                    "Source discovery plan replayed task_id=%s scan_id=%s documents=%d",
-                    source.task_id,
-                    scan_id,
-                    replayed.document_count,
-                )
-                return SourceDiscoveryResult(
-                    scan_id=scan_id,
-                    plan_reference=to_workflow_artifact(replay),
-                    document_count=replayed.document_count,
-                )
-            connector = self._runtime.connector(
-                source.connector_name,
-                configuration_fingerprint=source.configuration_fingerprint,
+            return SourceDiscoveryResult(
+                scan_id=scan_id,
+                plan_reference=to_workflow_artifact(replay),
+                document_count=replayed.document_count,
+                skipped_by_reason=await self._runtime.sources.discovery_skip_counts(source.task_id),
             )
+        connector = await self._runtime.connector(
+            tenant_id=source.tenant_id,
+            task_id=source.task_id,
+            configuration_fingerprint=source.configuration_fingerprint,
+            run_settings=source.run_settings,
+        )
+        health = self._runtime.connection_health
+        try:
             if bool(getattr(getattr(connector, "capabilities", None), "pagination", False)):
                 discovery = await self._discover_checkpointed_pages(
                     source,
@@ -157,47 +343,52 @@ class SourceActivitiesMixin:
                     ),
                     detail="discover-legacy-source",
                 )
-            # The plan is its page index, written last: paged discovery already
-            # persisted every page, and an unpaged one is paged here. Nothing
-            # writes, or holds, the whole plan at once.
-            if discovery.page_counts:
-                index = SourcePlanIndex.from_page_counts(discovery.page_counts)
-                reference = await self._runtime.source_plans.put_index(
-                    task_id=source.task_id,
-                    scan_id=discovery.scan_id,
-                    index=index,
-                    context=context,
-                )
-                document_count = index.document_count
-            else:
-                reference = await self._runtime.source_plans.put_pages_and_index(
-                    task_id=source.task_id,
-                    scan_id=discovery.scan_id,
-                    planned=discovery.planned,
-                    context=context,
-                )
-                document_count = len(discovery.planned)
-            await self._runtime.sources.complete_discovery(discovery.scan_id)
-            await self._runtime.sources.record_discovery_planned(
-                source.task_id,
-                document_count,
+        except Exception as error:
+            await health.record_failure(
+                tenant_id=source.tenant_id, source_key=source.connection_id, error=error
             )
-            self._observability.record_discovery(
-                source.connector_type,
-                document_count,
-                replayed=False,
-            )
-            logger.info(
-                "Source discovery completed task_id=%s scan_id=%s documents=%d",
-                source.task_id,
-                discovery.scan_id,
-                document_count,
-            )
-            return SourceDiscoveryResult(
+            raise
+        await health.record_success(tenant_id=source.tenant_id, source_key=source.connection_id)
+        if discovery.page_counts:
+            index = SourcePlanIndex.from_page_counts(discovery.page_counts)
+            reference = await self._runtime.source_plans.put_index(
+                task_id=source.task_id,
                 scan_id=discovery.scan_id,
-                plan_reference=to_workflow_artifact(reference),
-                document_count=document_count,
+                index=index,
+                context=context,
             )
+            document_count = index.document_count
+        else:
+            reference = await self._runtime.source_plans.put_pages_and_index(
+                task_id=source.task_id,
+                scan_id=discovery.scan_id,
+                planned=discovery.planned,
+                context=context,
+            )
+            document_count = len(discovery.planned)
+        await self._runtime.sources.complete_discovery(discovery.scan_id)
+        await self._runtime.sources.record_discovery_planned(
+            source.task_id,
+            document_count,
+        )
+        self._observability.record_discovery(
+            source.connector_type,
+            document_count,
+            replayed=False,
+        )
+        log_event(
+            logger,
+            "ingestion.discovery_completed",
+            task_id=source.task_id,
+            scan_id=discovery.scan_id,
+            documents_count=document_count,
+        )
+        return SourceDiscoveryResult(
+            scan_id=discovery.scan_id,
+            plan_reference=to_workflow_artifact(reference),
+            document_count=document_count,
+            skipped_by_reason=await self._runtime.sources.discovery_skip_counts(source.task_id),
+        )
 
     async def _discover_checkpointed_pages(
         self,
@@ -214,7 +405,6 @@ class SourceActivitiesMixin:
         checkpoint, and the plan index written from these counts is how every
         later reader finds them.
         """
-
         await self._runtime.sources.begin_discovery(request)
         document_count = 0
         page_counts: list[int] = []
@@ -311,15 +501,15 @@ class SourceActivitiesMixin:
                 )
             except RuntimeError:
                 pass
-            logger.info(
-                "Source discovery checkpoint task_id=%s page=%d roots=%d "
-                "documents=%d replayed=%s duration_ms=%.1f",
-                source.task_id,
-                page_number,
-                root_count,
-                document_count,
-                replayed,
-                duration * 1000,
+            log_event(
+                logger,
+                "ingestion.discovery_page_checkpointed",
+                mode="replayed" if replayed else "discovered",
+                task_id=source.task_id,
+                page_count=page_number,
+                root_count=root_count,
+                documents_count=document_count,
+                duration_ms=round(duration * 1000, 1),
             )
             if next_cursor is None:
                 return SourceDiscoveryRun(
@@ -330,22 +520,30 @@ class SourceActivitiesMixin:
             cursor = next_cursor
 
     @activity.defn(name="harborrag.cancel_source_ingestion")
-    async def cancel_source_ingestion(self, request: SourceCancellationInput) -> None:
+    async def cancel_source_ingestion(
+        self, request: SourceCancellationInput
+    ) -> SourceCancellationResult:
+        """Cancel the source ingestion and return its skips at discovery and per document."""
         with self._observability.boundary("CancelSourceIngestion"):
             await self._runtime.sources.cancel(request.task_id)
+            skips = await run_skip_summary(self._runtime.control, request.task_id)
+            return SourceCancellationResult(skipped_by_reason=skips["skipped_by_reason"])
 
     @activity.defn(name="harborrag.pause_source_ingestion")
     async def pause_source_ingestion(self, request: SourcePauseInput) -> None:
+        """Pause the source ingestion."""
         with self._observability.boundary("PauseSourceIngestion"):
             await self._runtime.sources.pause(request.task_id)
 
     @activity.defn(name="harborrag.resume_source_ingestion")
     async def resume_source_ingestion(self, request: SourceResumeInput) -> None:
+        """Resume the source ingestion."""
         with self._observability.boundary("ResumeSourceIngestion"):
             await self._runtime.sources.resume(request.task_id)
 
     @activity.defn(name="harborrag.record_source_failure")
     async def record_source_failure(self, request: SourceFailureInput) -> None:
+        """Record the source ingestion failure."""
         with self._observability.boundary("RecordSourceFailure"):
             await self._runtime.sources.fail(request.task_id, error_code=request.error_code)
 
@@ -354,16 +552,21 @@ class SourceActivitiesMixin:
         self,
         request: SourceFinalizationInput,
     ) -> SourceIngestionResult:
-        with self._observability.boundary("FinalizeSourceIngestion"):
+        """Finalize the source ingestion.
+
+        Relation repair and removal reconciliation scale with the source, so a large one runs well
+        past any single fixed budget. The heartbeat is what tells a slow finalization from a dead
+        worker. It carries repair progress, so a retry resumes where this one stopped.
+        """
+        with (
+            _source_log_context(request.source),
+            self._observability.boundary("FinalizeSourceIngestion"),
+        ):
             source = to_source_request(request.source)
             planned = await self._runtime.source_plans.documents(
                 to_artifact_reference(request.plan_reference),
                 context=StorageOperationContext.system(request.source.tenant_id),
             )
-            # Relation repair and removal reconciliation scale with the source,
-            # so a large one runs well past any single fixed budget; the
-            # heartbeat is what tells a slow finalization from a dead worker.
-            # It carries repair progress, so a retry resumes where this one stopped.
             progress = RelationRepairProgress.resume(last_heartbeat_detail())
             outcome = await heartbeat_while(
                 self._runtime.sources.finish(
@@ -379,16 +582,16 @@ class SourceActivitiesMixin:
                 ),
                 detail=progress,
             )
-            logger.info(
-                "Source ingestion finalized task_id=%s status=%s discovered=%d "
-                "published=%d unchanged=%d failed=%d removals=%d",
-                outcome.task_id,
-                outcome.status.value,
-                outcome.discovered,
-                outcome.published,
-                outcome.unchanged,
-                outcome.failed,
-                len(outcome.removal_candidates),
+            log_event(
+                logger,
+                "ingestion.source_finalized",
+                status=outcome.status.value,
+                task_id=outcome.task_id,
+                discovered_count=outcome.discovered,
+                published_count=outcome.published,
+                unchanged_count=outcome.unchanged,
+                failed_count=outcome.failed,
+                removals_count=len(outcome.removal_candidates),
             )
             return SourceIngestionResult(
                 task_id=outcome.task_id,
@@ -401,4 +604,15 @@ class SourceActivitiesMixin:
                 removal_count=len(outcome.removal_candidates),
                 unresolved_relations=outcome.unresolved_relations,
                 status=outcome.status.value,
+                skipped=outcome.skipped,
+                skipped_by_reason=outcome.skipped_by_reason,
             )
+
+
+def _source_log_context(source: SourceIngestionInput) -> AbstractContextManager[None]:
+    """Bind the source's tenant, scope and connector type to every event of the activity."""
+    return log_context(
+        tenant_id=source.tenant_id,
+        source_scope_id=source.source_scope_id,
+        connector_type=source.connector_type,
+    )

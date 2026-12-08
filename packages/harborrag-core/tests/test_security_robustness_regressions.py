@@ -3,13 +3,15 @@ from __future__ import annotations
 import inspect
 from datetime import UTC, datetime, timedelta
 from math import inf, nan
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
+from harborrag_core.base import StrictModel
 from harborrag_core.chunking import RelationType
+from harborrag_core.domain.connection import Connection
 from harborrag_core.domain.provider import Provider
-from harborrag_core.domain.source_config import SourceConfig
 from harborrag_core.ingestion import (
     GraphEdgeRecord,
     GraphEntityType,
@@ -27,7 +29,6 @@ from harborrag_core.ports.memory import (
     MemoryType,
 )
 from harborrag_core.retrieval.graph import GraphPath
-from harborrag_core.schemas.state import WorkflowState
 from harborrag_core.security.url_policy import URLPolicy, URLPolicyError
 
 
@@ -86,7 +87,9 @@ def test_tenant_owned_aggregates_and_secret_references_are_validated() -> None:
             config={"api-key": "raw-secret"},
         )
     with pytest.raises(ValueError, match="secret reference"):
-        SourceConfig(
+        Connection(
+            connection_id="docs",
+            source_key="p1/docs",
             id="source-1",
             tenant_id="DEFAULT",
             project_id="project-1",
@@ -127,12 +130,12 @@ def test_model_error_diagnostics_are_sanitized_recursively() -> None:
     assert "camel-secret" not in rendered
 
 
+class _PayloadRecord(StrictModel):
+    payload: dict[str, Any]
+
+
 def test_strict_models_recursively_freeze_mutable_containers() -> None:
-    state = WorkflowState(
-        workflow_id="workflow-1",
-        tenant_id="tenant-a",
-        payload={"nested": {"items": [1]}},
-    )
+    state = _PayloadRecord(payload={"nested": {"items": [1]}})
     with pytest.raises(TypeError, match="immutable"):
         state.payload["new"] = 2
     with pytest.raises(TypeError, match="immutable"):

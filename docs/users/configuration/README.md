@@ -1,44 +1,80 @@
 # Configuration
 
-## If you created your project with `harborrag init`
+This section is for operators who change what HarborRAG ingests, which models it calls,
+or how it parses, chunks and searches documents. Configuration lives in three places:
 
-Everything lives in the project folder and you rarely need more than two files:
-
-| To change… | Edit | Then |
+| Place | Holds | Changed by |
 | --- | --- | --- |
-| your API key, a service URL, a source folder or token | `.env` | `harborrag doctor` |
-| which sources are ingested | `config/connectors.yaml` (+ the `${VARIABLES}` it names, in `.env`) | `harborrag doctor`, then `harborrag ingest run NAME` |
-| the chat or embedding model | `config/models.yaml` | `harborrag doctor`; re-ingest with `--force-reprocess` if the *embedding* model changed |
-| how PDFs, Office files and images are parsed | `config/parsers.yaml` | re-ingest the affected files |
+| YAML files under `config/` | What to do: sources, parsers, chunking, models, the knowledge graph, MCP tools. Values only; secrets are named by their environment variable | Editing the file, then restarting |
+| Environment files in `env/` | Secrets and service addresses. Git-ignored; `scripts/deployment/dev.sh bootstrap` creates them from the templates in `env-example/` | Editing the file, then recreating the container; it reads `env/` files only when created, so a restart is not enough |
+| Runtime settings | Keys an administrator changes while HarborRAG runs, stored in the control database (HarborRAG's own state) | HTTP or the `harborrag settings` commands |
 
-Rules that keep this simple:
+## Pages in this section
 
-- **Secrets and machine-specific values go in `.env`; the YAML files only reference them**
-  as `${NAME}`. The CLI loads the project's `.env` automatically; the shell environment
-  always wins over it, and `.env` wins over the `runtime:` defaults in `harborrag.yaml`.
-- **Nothing is picked up silently.** Every command finds the project by walking up from your
-  current directory to `harborrag.yaml` (or via `--project DIR`), and only trusts a folder
-  you own. `harborrag doctor` validates all four files and names any blank variable.
-- **Re-running `harborrag init`** inside the project asks before overwriting the YAML files
-  and never overwrites `.env` (a fresh copy goes to `.env.new`).
+| Page | Covers |
+| --- | --- |
+| [Connector Configuration](connector-config.md) | Data sources in `config/sources/connectors.yaml` and each provider's options |
+| [Parser Configuration](parser-config.md) | How PDFs, Office files and images become text; the OCR server |
+| [Chunking Configuration](chunking-config.md) | Chunk sizes, per-source profiles, splitting oversized code and prose |
+| [Graph Build Configuration](graph-build-config.md) | Entity extraction, summaries and per-tenant graph budgets |
+| [Model Configuration](model-config.md) | Chat, embedding and reranking models and the LiteLLM gateway |
+| [Runtime Settings](runtime-settings.md) | Settings you change without a restart, over HTTP or with `harborrag settings import` |
+| [Engine Configuration](config-file-reference.md) | Every `HARBORRAG_*` environment variable the worker, API and MCP server read |
+| [Tenant and Workspace Status](workspace-mode.md) | Tenants, projects and their limits |
 
-The rest of this page describes each file in depth and how the repository checkout wires
-the same files through Compose.
+Chat prompts are covered in [Chat](../chat/README.md).
 
-## The four configuration files
+## The `config/` folder
 
-HarborRAG has four independent configuration paths:
+| Folder | Files | Page |
+| --- | --- | --- |
+| `config/` | `temporal.yaml`; optional, git-ignored `settings.yaml` that seeds runtime settings on first start | [Temporal Configuration](../../../deploy/temporal/README.md), [Runtime Settings](runtime-settings.md#seed-file-and-drift) |
+| `config/sources/` | `connectors.yaml`, `connectors.example.yaml`, `schedules.example.yaml` (copy to git-ignored `schedules.yaml`) | [Connector Configuration](connector-config.md), [Scheduled Ingestion](../scheduled-ingestion.md) |
+| `config/ingestion/` | `parsers.yaml`, `chunking.yaml` | [Parser Configuration](parser-config.md), [Chunking Configuration](chunking-config.md) |
+| `config/graph/` | `build.yaml`, `ontologies/example.yaml` | [Graph Build Configuration](graph-build-config.md) |
+| `config/models/` | `models.yaml`, `models.production.example.yaml` | [Model Configuration](model-config.md) |
+| `config/mcp/` | `server.yaml`, `keys.example.yaml` (copy to git-ignored `keys.yaml`) | [Configure MCP tools](../detailed-guides/mcp-server/tool-configuration.md), [Tenant-bound reader keys](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access) |
 
-1. [Connector Configuration](connector-config.md) - versioned YAML loaded by `harborrag-runtime`.
-2. [Parser Configuration](parser-config.md) - versioned YAML loaded by `harborrag-runtime`.
-3. [Model Configuration](model-config.md) - YAML or JSON loaded by the chat, embedding, and reranking clients in `harborrag-adapters`.
-4. [Temporal Configuration](../../../deploy/temporal/README.md) - versioned YAML for connection policy, workers, queues, retries, and workflow timeouts.
+- Compose mounts `config/` read-only into the API, worker and MCP server. Each process
+  reads its files at start: restart it after an edit (no image rebuild).
+- `*.example.yaml` files and `env-example/` templates are never loaded: copy them, or
+  pass their paths explicitly.
+- `config/ingestion/parsers.yaml` keeps inactive alternatives as commented blocks,
+  because its bytes are part of the processing identity.
+- Each file's location is a setting, such as `HARBORRAG_PARSER_CONFIG_PATH`
+  ([Engine Configuration](config-file-reference.md)).
 
-[Engine Configuration](config-file-reference.md) documents the small code-constructed engine dataclasses. [Tenant and Workspace Status](workspace-mode.md) explains tenant-aware repository context and what is not yet available as a workspace feature.
+## Change a setting
 
-For the composed chat surfaces and stored prompt catalog, see
-[Chat](../chat/README.md). For MCP tool defaults, limits, tenant overrides, and
-the authenticated configuration UI, see
-[MCP Setup and Integration](../detailed-guides/mcp-server/setup-and-integration.md).
+| To change | Edit | Then |
+| --- | --- | --- |
+| Model endpoint URL, key or model names | `env/.env.models` | Recreate API and worker containers ¹ |
+| Models per family, or their provider | `config/models/models.yaml` | Restart API and worker |
+| Connector token or password | `env/.env.connector` | Recreate the worker container; its next run reads the new value |
+| Which sources are ingested; a source's URL or folder | First start: `config/sources/connectors.yaml` + `env/.env.connector`. Later: `harborrag connections create`/`update`, or the API | See [Connections](../connections.md) ² |
+| PDF and image parsing; OCR server | `config/ingestion/parsers.yaml`; `HARBORRAG_OCR_SERVER_URL` in `env/.env.parser` | Restart API and worker ³ |
+| Chunk sizes and profiles | `config/ingestion/chunking.yaml` | Restart API and worker ³ |
+| Per tenant, project or connection: retrieval size, reranking, capture limits, PDF engine, OCR, chunk size/overlap, embedding batch size, ingestion concurrency/timeouts/attempts/batch size | A runtime setting: HTTP, `harborrag settings set` or `harborrag settings import` | Nothing ([Runtime Settings](runtime-settings.md)) |
 
-The checked-in `*.example.yaml` and `.env.*.example` files in the repository are references, not automatically loaded runtime files. Copy them for an environment or pass their paths explicitly. Outside a scaffolded project the CLI loads only the checkout's `env/.env.connector`, `env/.env.parser` and `env/.env.models`; inside one it loads the project `.env`.
+1. A new embedding model needs a re-index
+   ([Model Configuration](model-config.md#the-shipped-catalog)).
+2. The CLI writes connections only once `HARBORRAG_CONTROL_DB_URL` points it at the
+   stack's Postgres ([details](../cli-reference/README.md#run-from-a-repository-checkout)).
+3. Parser changes reprocess each connection's documents on its next sync. Chunking
+   changes re-chunk documents on their next ingestion.
+
+`harborrag doctor` validates the connector, parser, chunking and model files and names
+any blank variable the model catalog or an enabled remote connector needs. The `dev.sh`
+commands are in [Checkout quick start](../../developers/checkout-quick-start.md).
+
+### Which environment files the CLI loads
+
+From a checkout, the CLI loads `env/.env.connector`, `env/.env.parser`,
+`env/.env.models`, and some variables from two more files. Exported variables win.
+
+- `env/.env.database`: MinIO credentials, `HARBORRAG_LOCAL_SOURCE_ROOT`, an uncommented
+  `HARBORRAG_CONTROL_DB_URL` and its matching `HARBORRAG_SECRETS_ENCRYPTION_KEY`.
+- `env/.env.api`: `HARBORRAG_CORPUS_ACCESS_MODE`, `HARBORRAG_CORPUS_SHARED_TENANT_ID`,
+  `HARBORRAG_TENANT_ID` (the CLI's last default tenant).
+
+[Deployment](../../developers/deployment/README.md) lists the files each service reads.

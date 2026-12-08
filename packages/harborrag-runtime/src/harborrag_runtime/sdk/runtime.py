@@ -10,34 +10,49 @@ from typing import TYPE_CHECKING, cast
 from harborrag_core.ingestion import ExecutionCapabilityError
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.models.chat import HarborChatRequest, HarborChatResponse, HarborChatStreamChunk
-from harborrag_engine.retrieval import RetrievalLane
+from harborrag_engine.retrieval import RetrievalLane as RetrievalLane
 
 from ..chat import ChatFacade, ChatPrompt, RuntimeChatService, TenantModelSources
 from ..contracts import (
     ExecutionMode,
-    GraphPathRequest,
-    GraphPathResponse,
-    GraphSubgraphRequest,
-    GraphSubgraphResponse,
-    GraphTripletRequest,
-    GraphTripletResponse,
     IngestionRequest,
     IngestionResult,
     IngestionStatus,
     IngestionTaskReference,
-    RetrievalRequest,
-    RetrievalResponse,
+)
+from ..contracts import (
+    GraphPathRequest as GraphPathRequest,
+)
+from ..contracts import (
+    GraphPathResponse as GraphPathResponse,
+)
+from ..contracts import (
+    GraphSubgraphRequest as GraphSubgraphRequest,
+)
+from ..contracts import (
+    GraphSubgraphResponse as GraphSubgraphResponse,
+)
+from ..contracts import (
+    GraphTripletRequest as GraphTripletRequest,
+)
+from ..contracts import (
+    GraphTripletResponse as GraphTripletResponse,
+)
+from ..contracts import (
+    RetrievalRequest as RetrievalRequest,
+)
+from ..contracts import (
+    RetrievalResponse as RetrievalResponse,
 )
 from ..execution import IngestionExecutor, build_ingestion_executor
 from ..execution.contracts import DurableIngestionExecutor
-from ..memory import MemoryFacade
 from .configuration import HarborRAGConfig
 from .facades import GraphFacade, IngestionFacade, KnowledgeFacade, RetrievalFacade
 
 if TYPE_CHECKING:
+    from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
+
     from ..config.settings import RuntimeSettings
-    from ..memory.context_service import RuntimeMemoryContextService
-    from ..retrieval import RuntimeRetrievalService
 
 type ExecutorFactory = Callable[[ExecutionMode, "RuntimeSettings"], IngestionExecutor]
 type RetrievalFactory = Callable[["RuntimeSettings"], Awaitable["RuntimeRetrievalService"]]
@@ -66,7 +81,6 @@ class HarborRAG:
         self.ingestion = IngestionFacade(self)
         self.retrieval = RetrievalFacade(self)
         self.graph = GraphFacade(self)
-        self.memory = MemoryFacade(self)
         self.knowledge = KnowledgeFacade(self)
         self._executor: IngestionExecutor | None = None
         self._executor_started = False
@@ -77,10 +91,6 @@ class HarborRAG:
         self._retrieval_factory = retrieval_factory
         self._chat_runtime_factory = chat_runtime_factory
         self._chat_runtime: RuntimeChatService | None = None
-        # The memory layer borrows retrieval lazily so entity anchoring can read
-        # the tenant's knowledge graph without opening a graph client for
-        # deployments that never resolve a mention.
-        self._memory_runtime: RuntimeMemoryContextService | None = None
         self._retrieval_lock = asyncio.Lock()
 
     @classmethod
@@ -194,17 +204,6 @@ class HarborRAG:
     ) -> HarborChatResponse:
         return await self._chat_service().complete(request, prompt=prompt)
 
-    def _memory_context_service(self) -> RuntimeMemoryContextService:
-        if self._memory_runtime is None:
-            from ..memory.context_service import RuntimeMemoryContextService
-
-            self._memory_runtime = RuntimeMemoryContextService(
-                self.config.runtime,
-                retrieval_provider=self._retrieval_service,
-                index_provider=self._retrieval_service,
-            )
-        return self._memory_runtime
-
     def _chat_stream(
         self,
         request: HarborChatRequest,
@@ -222,7 +221,6 @@ class HarborRAG:
         async with self._lifecycle_lock:
             results = await asyncio.gather(
                 *([self._chat_runtime.aclose()] if self._chat_runtime is not None else []),
-                *([self._memory_runtime.aclose()] if self._memory_runtime is not None else []),
                 self._close_retrieval(),
                 self._close_executor(),
                 return_exceptions=True,
@@ -242,23 +240,3 @@ class HarborRAG:
         if self._executor is not None:
             await self._executor.aclose()
             self._executor = None
-
-
-__all__ = [
-    "ExecutionMode",
-    "GraphPathRequest",
-    "GraphPathResponse",
-    "GraphSubgraphRequest",
-    "GraphSubgraphResponse",
-    "GraphTripletRequest",
-    "GraphTripletResponse",
-    "HarborRAG",
-    "HarborRAGConfig",
-    "IngestionRequest",
-    "IngestionResult",
-    "IngestionStatus",
-    "IngestionTaskReference",
-    "RetrievalLane",
-    "RetrievalRequest",
-    "RetrievalResponse",
-]

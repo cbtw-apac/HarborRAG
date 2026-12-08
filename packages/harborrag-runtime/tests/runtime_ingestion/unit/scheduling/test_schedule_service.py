@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 
 import pytest
 
+from harborrag_runtime.ingestion.connections import ConnectionNotFoundError
 from harborrag_runtime.scheduling import ScheduleService
 from harborrag_runtime.scheduling.config import ScheduleCatalog
 from harborrag_runtime.scheduling.errors import (
@@ -22,6 +24,8 @@ from harborrag_runtime.scheduling.models import (
     ScheduleView,
     SourceScheduleTarget,
 )
+
+pytestmark = pytest.mark.unit
 
 
 class _Backend:
@@ -98,7 +102,7 @@ def _definition(**overrides) -> ScheduleDefinition:
 
 
 def _service(backend: _Backend) -> ScheduleService:
-    return ScheduleService(backend, lambda submission: object())  # type: ignore[arg-type,return-value]
+    return ScheduleService(backend, _prepared)  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
@@ -235,6 +239,35 @@ async def test_sync_reports_conflicts_and_rejections_and_keeps_going() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_rejected_schedule_is_logged_with_a_hint_and_without_the_error_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The operator needs to know where to look; the error's own text stays out of the log."""
+    backend = _Backend()
+    backend.rejected.add("rejected")
+    service = _service(backend)
+    caplog.set_level(logging.INFO, logger="harborrag.runtime.scheduling")
+
+    await service.sync(
+        ScheduleCatalog(
+            schedules=(_definition(schedule_id="rejected", owner=ScheduleOwner.CONFIG),)
+        )
+    )
+
+    (record,) = [
+        item
+        for item in caplog.records
+        if item.__dict__.get("event") == "scheduling.declared_schedule_rejected"
+    ]
+    assert record.levelno == logging.ERROR
+    assert record.__dict__["schedule_id"] == "rejected"
+    assert record.__dict__["error_type"] == "ScheduleValidationError"
+    assert "hint=" in record.getMessage()
+    assert "Temporal rejected" not in record.getMessage()
+    assert record.exc_info is None
+
+
+@pytest.mark.asyncio
 async def test_prune_deletes_only_undeclared_config_schedules() -> None:
     backend = _Backend()
     service = _service(backend)
@@ -296,10 +329,14 @@ async def test_concurrent_and_cancelling_overlaps_are_rejected(overlap: Schedule
 
 @pytest.mark.asyncio
 async def test_create_rejects_a_connector_that_does_not_resolve() -> None:
-    def prepare(submission):
-        raise ValueError(f"connector {submission.connector_name!r} is not configured")
+    async def prepare(submission):
+        raise ConnectionNotFoundError(f"connection {submission.connector_name!r} does not exist")
 
     service = ScheduleService(_Backend(), prepare)
 
-    with pytest.raises(ScheduleValidationError, match="not configured"):
+    with pytest.raises(ScheduleValidationError, match="does not exist"):
         await service.create_schedule(_definition())
+
+
+async def _prepared(_submission: object) -> object:
+    return object()

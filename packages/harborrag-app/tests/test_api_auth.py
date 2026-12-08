@@ -13,13 +13,11 @@ from app_test_auth import MockTokenVerifier
 from fastapi.testclient import TestClient
 
 from harborrag_app.api.app import create_fastapi_app
-from harborrag_app.api.auth.dependencies import authorize_tenant
-from harborrag_app.api.auth.principal import Principal
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.contracts.errors import HarborAuthError, HarborCapabilityError
 
 SECRET = "test-secret-at-least-32-bytes-long-for-hs256"
-PROTECTED = "/v1/ingestions/missing/cancel"
+PROTECTED = "/v1/admin/ingestions/missing/cancel"
 
 
 @pytest.fixture(autouse=True)
@@ -62,26 +60,7 @@ def test_none_mode_grants_implicit_owner() -> None:
     with TestClient(create_fastapi_app(ApiSettings())) as client:
         response = client.post(PROTECTED)
         assert response.status_code == 404
-        assert response.json()["error"]["code"] == "INGESTION_NOT_FOUND"
-
-
-@pytest.mark.blackbox
-def test_metrics_requires_admin_in_hmac_mode() -> None:
-    """Operational metrics do not expose process data without admin auth."""
-    with _hmac_client() as client:
-        assert client.get("/metrics").status_code == 404
-        assert client.get("/api/v1/metrics").status_code == 401
-        reader = client.get(
-            "/api/v1/metrics",
-            headers={"Authorization": f"Bearer {_token('reader')}"},
-        )
-        assert reader.status_code == 403
-        admin = client.get(
-            "/api/v1/metrics",
-            headers={"Authorization": f"Bearer {_token('admin')}"},
-        )
-        assert admin.status_code == 200
-        assert "harborrag_api_info" in admin.text
+        assert response.json()["error"]["code"] == "not_found"
 
 
 @pytest.mark.blackbox
@@ -122,7 +101,8 @@ def test_hmac_mode_enforces_auth_and_roles(
         response = client.post(PROTECTED, headers=headers)
         assert response.status_code == expected_status
         if expected_status in {401, 403}:
-            assert response.json()["error"]["code"] == "harbor_auth_error"
+            expected_code = "unauthenticated" if expected_status == 401 else "forbidden"
+            assert response.json()["error"]["code"] == expected_code
 
 
 @pytest.mark.blackbox
@@ -135,7 +115,7 @@ def test_oidc_mode_is_a_declared_missing_capability() -> None:
 @pytest.mark.blackbox
 def test_non_string_role_claim_is_401_not_500() -> None:
     """A JWT whose role claim is not a string (e.g. a list) must be rejected
-    as 401 harbor_auth_error, never crash the lookup into a 500."""
+    as 401 unauthenticated, never crash the lookup into a 500."""
     bad = jwt.encode(
         {
             "sub": "u1",
@@ -151,7 +131,7 @@ def test_non_string_role_claim_is_401_not_500() -> None:
     with _hmac_client() as client:
         response = client.post(PROTECTED, headers={"Authorization": f"Bearer {bad}"})
         assert response.status_code == 401
-        assert response.json()["error"]["code"] == "harbor_auth_error"
+        assert response.json()["error"]["code"] == "unauthenticated"
 
 
 @pytest.mark.blackbox
@@ -185,11 +165,12 @@ def test_dev_env_disabled_auth_logs_a_loud_warning(caplog: pytest.LogCaptureFixt
     """`env` and `auth_mode` both default to permissive values, so a real
     deployment that forgets HARBORRAG_ENV=prod boots wide open with no
     signal. The prod check can't catch that misconfiguration, so booting
-    with auth disabled must never be silent."""
-    # The application intentionally disables propagation from the ``harborrag``
-    # namespace so uvicorn's root handlers do not duplicate every record. Attach
-    # pytest's capture handler to that namespace directly instead of relying on
-    # test order to leave propagation enabled.
+    with auth disabled must never be silent.
+
+    The application intentionally disables propagation from the ``harborrag`` namespace so uvicorn's
+    root handlers do not duplicate every record. Attach pytest's capture handler to that namespace
+    directly instead of relying on test order to leave propagation enabled.
+    """
     namespace_logger = logging.getLogger("harborrag")
     namespace_logger.addHandler(caplog.handler)
     try:
@@ -224,16 +205,37 @@ def test_disabled_auth_requires_explicit_opt_in_for_non_loopback_binding() -> No
     assert app.state.token_verifier is None
 
 
-def test_tenant_authorization_is_independent_of_global_role() -> None:
-    principal = Principal(
-        subject="admin-1",
-        role="owner",
-        tenant_ids=frozenset({"tenant-a"}),
-    )
+@pytest.mark.blackbox
+def test_disabled_auth_refuses_a_request_that_arrived_on_a_network_interface() -> None:
+    """The startup guard reads ``HARBORRAG_HOST``, not the socket uvicorn binds.
 
-    authorize_tenant(principal, "tenant-a")
-    with pytest.raises(HarborAuthError, match="tenant access"):
-        authorize_tenant(principal, "tenant-b")
+    ``uvicorn ... --factory --host 0.0.0.0`` with no environment set passed it
+    and served an implicit owner on every interface. The local address of the
+    connection is what decides.
+    """
+
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, base_url="http://192.0.2.10") as client:
+        response = client.post(PROTECTED)
+    assert response.status_code == 403
+    assert "loopback" in response.json()["error"]["message"]
+
+
+@pytest.mark.blackbox
+def test_disabled_auth_serves_a_request_that_arrived_on_loopback() -> None:
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.post(PROTECTED)
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+
+
+@pytest.mark.blackbox
+def test_disabled_auth_on_a_network_interface_needs_the_explicit_opt_in() -> None:
+    app = create_fastapi_app(ApiSettings(host="0.0.0.0", allow_insecure_dev=True))
+    with TestClient(app, base_url="http://192.0.2.10") as client:
+        response = client.post(PROTECTED)
+    assert response.status_code == 404
 
 
 @pytest.mark.whitebox

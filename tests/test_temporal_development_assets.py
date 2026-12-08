@@ -38,17 +38,16 @@ def test_worker_config_paths_are_absolute_container_paths() -> None:
         )
         assert f"{variable}: /app/config/" in temporal
         assert f"${{{variable}:-" not in temporal
-    assert "../../config:/app/config:ro" not in temporal
 
 
-def test_api_mounts_config_while_worker_uses_baked_runtime_configuration() -> None:
+def test_api_and_worker_mount_the_same_config_directory() -> None:
     api = (ROOT / "deploy/compose/docker-compose.yml").read_text(encoding="utf-8")
     temporal = TEMPORAL_COMPOSE.read_text(encoding="utf-8")
     dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
 
     assert "../../config:/app/config:ro" in api
-    assert "../../config:/app/config:ro" not in temporal
-    assert "../../config/temporal.yaml:/app/config/temporal.yaml:ro" in temporal
+    assert "../../config:/app/config:ro" in temporal
+    assert "../../config/temporal.yaml:/app/config/temporal.yaml:ro" not in temporal
     assert "COPY config ./config" in dockerfile
 
 
@@ -56,10 +55,10 @@ def test_api_and_worker_pin_the_executable_graph_build_policy() -> None:
     api = (ROOT / "deploy/compose/docker-compose.yml").read_text(encoding="utf-8")
     temporal = TEMPORAL_COMPOSE.read_text(encoding="utf-8")
 
-    expected = "HARBORRAG_GRAPH_BUILD_CONFIG_PATH: /app/config/topology/graph_build.yaml"
+    expected = "HARBORRAG_GRAPH_BUILD_CONFIG_PATH: /app/config/graph/build.yaml"
     assert expected in api
     assert expected in temporal
-    assert (ROOT / "config/topology/graph_build.yaml").is_file()
+    assert (ROOT / "config/graph/build.yaml").is_file()
 
 
 def test_temporal_secret_is_explicitly_scoped_to_api_and_worker() -> None:
@@ -92,7 +91,7 @@ def test_worker_image_installs_durable_artifact_adapters() -> None:
     dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
 
     adapter_extras = (
-        "chunking,control-plane,falkordb,langfuse,llm,opentelemetry,parsers,"
+        "chunking,chunking-code,control-plane,falkordb,langfuse,llm,opentelemetry,parsers,"
         "pdf-liteparse,postgres,qdrant,redis,s3,tables"
     )
     release_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
@@ -132,9 +131,7 @@ def test_server_only_temporal_does_not_interpolate_worker_encryption_secret() ->
     assert "require_control_plane_encryption_key" not in temporal_function
     assert "require_control_plane_encryption_key" in worker_function
     assert "require_control_plane_encryption_key" in api_function
-    assert up_function.index("require_control_plane_encryption_key") < up_function.index(
-        "start_data"
-    )
+    assert up_function.index("bootstrap_environment") < up_function.index("start_data")
 
 
 def test_temporal_startup_and_dependents_require_cluster_health() -> None:
@@ -153,3 +150,18 @@ def test_temporal_startup_and_dependents_require_cluster_health() -> None:
     assert "up --detach temporal-schema temporal" in temporal_function
     assert "require_temporal_server" in temporal_function
     assert "up --detach temporal-namespace temporal-ui" in temporal_function
+
+
+def test_worker_keeps_sharepoint_sign_in_in_a_volume_it_owns() -> None:
+    """Device-code tokens rotate on use, so the worker needs its own writable copy."""
+
+    compose = (ROOT / "deploy/compose/docker-compose.temporal.yml").read_text(encoding="utf-8")
+    token_dir = "/var/lib/harborrag/.harborrag/sharepoint"
+
+    assert f"harborrag_sharepoint_tokens:{token_dir}" in compose
+    assert "name: harborrag-sharepoint-tokens" in compose
+    # A named volume copies ownership from the image path on first use; without the
+    # directory it would be created root-owned and the non-root worker could not write.
+    for dockerfile in ("Dockerfile.temporal-worker", "Dockerfile.temporal-worker.gpu"):
+        text = (ROOT / "deploy/docker" / dockerfile).read_text(encoding="utf-8")
+        assert token_dir in text.split("chown -R harborrag:harborrag", 1)[0]

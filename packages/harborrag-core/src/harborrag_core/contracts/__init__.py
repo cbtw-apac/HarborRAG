@@ -7,6 +7,7 @@ from .chunking import (
     TokenCounter,
 )
 from .errors import (
+    HarborAlreadyRunningError,
     HarborAuthError,
     HarborCapabilityError,
     HarborConfigurationError,
@@ -14,9 +15,10 @@ from .errors import (
     HarborConnectionError,
     HarborDeadlineExceeded,
     HarborError,
-    HarborImportError,
+    HarborImmutableFieldError,
+    HarborInUseError,
     HarborNotFoundError,
-    HarborNotSupportedError,
+    HarborPreconditionFailedError,
     HarborRateLimitError,
     HarborSecretDecryptionError,
     HarborSecurityError,
@@ -25,6 +27,7 @@ from .errors import (
 from .events import HarborEvent
 
 __all__ = [
+    "HarborAlreadyRunningError",
     "HarborAuthError",
     "HarborCapabilityError",
     "HarborConfigurationError",
@@ -33,10 +36,11 @@ __all__ = [
     "HarborDeadlineExceeded",
     "HarborError",
     "HarborEvent",
-    "HarborImportError",
+    "HarborImmutableFieldError",
+    "HarborInUseError",
     "HarborNotFoundError",
+    "HarborPreconditionFailedError",
     "HarborRateLimitError",
-    "HarborNotSupportedError",
     "HarborSecretDecryptionError",
     "HarborSecurityError",
     "HarborValidationError",

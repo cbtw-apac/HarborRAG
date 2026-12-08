@@ -1,3 +1,8 @@
+"""Metrics and Temporal failure translation at ingestion activity boundaries.
+
+Entry point: ActivityObservability.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -9,11 +14,17 @@ from time import perf_counter
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from harborrag_core.ingestion import IngestionFailureClassifier
 from harborrag_core.invariants import HarborInvariantError
-from harborrag_engine.ingestion import IngestionFailureClassifier
+from harborrag_core.observability.log_events import (
+    FailureKind,
+    log_context,
+    log_event,
+    log_failure,
+)
 from harborrag_engine.ingestion.chunking.schemas import ChunkingStatistics
-from harborrag_runtime.ingestion.document.models import DocumentReleaseOutcome
-from harborrag_runtime.ingestion.document.stage_models import (
+from harborrag_engine.ingestion.release.models import DocumentReleaseOutcome
+from harborrag_engine.ingestion.release.stage_models import (
     PreparedDocumentStage,
     RawCaptureStageResult,
 )
@@ -26,8 +37,19 @@ from harborrag_runtime.ingestion.observability import (
     IngestionTelemetry,
     SubprocessOutcomeLabel,
 )
+from harborrag_runtime.observability.workflow_trace import workflow_trace
 
 logger = logging.getLogger("harborrag.runtime.temporal.activities")
+
+_PROGRAMMING_ERRORS = (
+    AssertionError,
+    AttributeError,
+    IndexError,
+    KeyError,
+    NameError,
+    NotImplementedError,
+    TypeError,
+)
 
 _ACTIVITY_STAGES = {
     "DiscoverSourceItems": IngestionStage.DISCOVERY,
@@ -58,7 +80,12 @@ _ACTIVITY_STAGES = {
 
 
 class ActivityObservability:
-    """Decorate activity boundaries and translate stage results into metrics."""
+    """Decorate activity boundaries and translate stage results into metrics.
+
+    Args:
+        telemetry: Ingestion metrics sink.
+        failures: Classifier of stage failures; the ingestion default when omitted.
+    """
 
     def __init__(
         self,
@@ -71,8 +98,20 @@ class ActivityObservability:
 
     @contextmanager
     def boundary(self, stage: str) -> Iterator[None]:
-        """Emit telemetry and convert domain failures into Temporal retry intent."""
+        """Emit telemetry and convert domain failures into Temporal retry intent.
 
+        A connector that declines one item names the standard skip reason; it rides in the
+        failure details so the document result can record it. The original error is not
+        chained, so its message, which can hold a file name or a signed URL, stays out of
+        Temporal history; the failure type carries its safe code.
+
+        Args:
+            stage: Activity stage name; must be in ``_ACTIVITY_STAGES``.
+
+        Raises:
+            HarborInvariantError: The stage has no metric stage.
+            ApplicationError: The wrapped activity failed; retryable per its classification.
+        """
         try:
             metric_stage = _ACTIVITY_STAGES[stage]
         except KeyError:
@@ -82,58 +121,58 @@ class ActivityObservability:
             ) from None
         context = _activity_log_context()
         started_at = perf_counter()
-        logger.debug(
-            "Activity started stage=%s workflow_id=%s activity_id=%s attempt=%d",
-            stage,
-            context.workflow_id,
-            context.activity_id,
-            context.attempt,
-        )
-        with self._telemetry.stage(metric_stage, attempt=context.attempt):
+        with (
+            log_context(
+                stage=stage,
+                workflow_id=context.workflow_id,
+                activity_id=context.activity_id,
+                attempt=context.attempt,
+            ),
+            workflow_trace(context.workflow_id, context.run_id),
+            self._telemetry.stage(
+                metric_stage, attempt=context.attempt, attributes=context.span_attributes()
+            ) as observation,
+        ):
+            log_event(logger, "ingestion.activity_started", level=logging.DEBUG)
             try:
                 yield
             except ApplicationError as error:
                 self._record_verification_failure(metric_stage)
-                logger.error(
-                    "Activity failed stage=%s workflow_id=%s activity_id=%s "
-                    "attempt=%d error_code=%s error_type=%s",
-                    stage,
-                    context.workflow_id,
-                    context.activity_id,
-                    context.attempt,
-                    error.type or "application_error",
-                    type(error).__name__,
+                log_failure(
+                    logger,
+                    "ingestion.activity_failed",
+                    error,
+                    FailureKind.CLASSIFIED,
+                    error_code=error.type or "application_error",
                 )
                 raise
             except Exception as error:
                 self._record_verification_failure(metric_stage)
                 failure = self._failures.classify(stage, error)
-                logger.error(
-                    "Activity failed stage=%s workflow_id=%s activity_id=%s "
-                    "attempt=%d error_code=%s error_type=%s status_code=%s retryable=%s",
-                    stage,
-                    context.workflow_id,
-                    context.activity_id,
-                    context.attempt,
-                    failure.code,
-                    type(error).__name__,
-                    getattr(error, "status_code", None),
-                    failure.retryable,
+                observation.fail(error, code=failure.code, retryable=failure.retryable)
+                log_failure(
+                    logger,
+                    "ingestion.activity_failed",
+                    error,
+                    _failure_kind(error),
+                    error_code=failure.code,
+                    retryable=failure.retryable,
+                    category_kind=failure.category.value,
                 )
+                skip_reason = getattr(error, "skip_reason", None)
+                details = (skip_reason,) if isinstance(skip_reason, str) and skip_reason else ()
                 raise ApplicationError(
                     "ingestion activity failed; inspect restricted worker logs",
+                    *details,
                     type=failure.code,
                     non_retryable=not failure.retryable,
-                ) from error
+                ) from None
             else:
-                logger.debug(
-                    "Activity completed stage=%s workflow_id=%s activity_id=%s "
-                    "attempt=%d duration_ms=%.1f",
-                    stage,
-                    context.workflow_id,
-                    context.activity_id,
-                    context.attempt,
-                    (perf_counter() - started_at) * 1000,
+                log_event(
+                    logger,
+                    "ingestion.activity_completed",
+                    level=logging.DEBUG,
+                    duration_ms=round((perf_counter() - started_at) * 1000, 1),
                 )
 
     def record_discovery(
@@ -143,6 +182,7 @@ class ActivityObservability:
         *,
         replayed: bool,
     ) -> None:
+        """Count discovered or replayed documents of a connector."""
         self._telemetry.record_documents(
             (DocumentMetricOutcome.REPLAYED if replayed else DocumentMetricOutcome.DISCOVERED),
             connector_type,
@@ -157,6 +197,7 @@ class ActivityObservability:
         duration_seconds: float,
         replayed: bool,
     ) -> None:
+        """Record one discovery page's size and duration."""
         self._telemetry.record_discovery_page(
             connector_type,
             root_count=root_count,
@@ -169,10 +210,20 @@ class ActivityObservability:
         capture: RawCaptureStageResult,
         connector_type: str,
     ) -> None:
+        """Count an admitted capture and its raw artifact bytes.
+
+        An unchanged capture records nothing: publication is the terminal document outcome,
+        including the idempotent no-op for unchanged versions, so counting the skip there
+        keeps one document from incrementing the outcome twice.
+
+        Args:
+            capture: The capture stage's result.
+            connector_type: The connector that fetched the document.
+
+        Raises:
+            HarborInvariantError: A changed capture has no raw reference.
+        """
         if capture.unchanged:
-            # Publication is the terminal document outcome, including the
-            # idempotent no-op used for unchanged versions. Count the skip
-            # there so one document never increments the outcome twice.
             return
         self._telemetry.record_documents(
             DocumentMetricOutcome.ADMITTED,
@@ -186,6 +237,7 @@ class ActivityObservability:
         )
 
     def record_prepared(self, prepared: PreparedDocumentStage) -> None:
+        """Record the canonical artifact bytes of a prepared document."""
         if prepared.canonical_reference is not None:
             self._telemetry.record_artifact_bytes(
                 ArtifactMetricKind.CANONICAL,
@@ -193,6 +245,7 @@ class ActivityObservability:
             )
 
     def record_chunking(self, statistics: ChunkingStatistics | None) -> None:
+        """Record chunk counts and tokens from chunking statistics."""
         if statistics is None:
             return
         self._telemetry.record_chunks(
@@ -218,6 +271,7 @@ class ActivityObservability:
         outcome: DocumentReleaseOutcome,
         connector_type: str,
     ) -> None:
+        """Count an activated or skipped document from its release outcome."""
         self._telemetry.record_documents(
             (
                 DocumentMetricOutcome.ACTIVATED
@@ -228,12 +282,22 @@ class ActivityObservability:
         )
 
     def record_document_failure(self, connector_type: str) -> None:
+        """Count a failed document of a connector."""
         self._telemetry.record_documents(
             DocumentMetricOutcome.FAILED,
             connector_type,
         )
 
     def record_subprocess_outcome(self, stage: str, outcome: SubprocessOutcomeLabel) -> None:
+        """Record how a stage's subprocess ended.
+
+        Args:
+            stage: Activity stage name; must be in ``_ACTIVITY_STAGES``.
+            outcome: How the subprocess ended.
+
+        Raises:
+            HarborInvariantError: The stage has no metric stage.
+        """
         try:
             metric_stage = _ACTIVITY_STAGES[stage]
         except KeyError:
@@ -250,12 +314,32 @@ class ActivityObservability:
 
 @dataclass(frozen=True, slots=True)
 class _ActivityLogContext:
+    """Where the current activity runs, for its logs and its span.
+
+    Attributes:
+        workflow_id: The workflow that scheduled the activity.
+        activity_id: The activity's ID within that workflow.
+        attempt: The activity attempt, starting at 1.
+        run_id: The workflow run, which selects the trace the span joins.
+        workflow_type: The workflow's registered type name.
+    """
+
     workflow_id: str
     activity_id: str
     attempt: int
+    run_id: str = "outside-temporal"
+    workflow_type: str = "outside-temporal"
+
+    def span_attributes(self) -> dict[str, str | int | float]:
+        """Return the workflow identity to put on the stage span."""
+        return {
+            "temporal.workflow_id": self.workflow_id,
+            "temporal.workflow_type": self.workflow_type,
+        }
 
 
 def _activity_log_context() -> _ActivityLogContext:
+    """Return the running activity's identity, or placeholders outside Temporal."""
     try:
         info = activity.info()
     except RuntimeError:
@@ -268,4 +352,13 @@ def _activity_log_context() -> _ActivityLogContext:
         workflow_id=info.workflow_id or "outside-workflow",
         activity_id=info.activity_id,
         attempt=info.attempt,
+        run_id=info.workflow_run_id or "outside-workflow",
+        workflow_type=info.workflow_type or "outside-workflow",
+    )
+
+
+def _failure_kind(error: Exception) -> FailureKind:
+    """Return UNEXPECTED, with its traceback, for a bug; CLASSIFIED for every known cause."""
+    return (
+        FailureKind.UNEXPECTED if isinstance(error, _PROGRAMMING_ERRORS) else FailureKind.CLASSIFIED
     )

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
-from itertools import islice
 from time import perf_counter
 
 from harborrag_adapters.connectors.base import BaseConnector
@@ -18,13 +18,15 @@ from harborrag_adapters.repositories.database import (
     IngestionControlPlaneDatabase,
 )
 from harborrag_core.domain.source import SourceRecord
-
-from .descriptor_mapping import PendingSourceRelease, SourceDescriptorMapper
-from .models import (
+from harborrag_core.observability.log_events import log_event
+from harborrag_engine.ingestion.source.models import (
     PlannedDocumentRelease,
     SourceDiscoveryPage,
     SourceIngestionRequest,
 )
+
+from .descriptor_mapping import PendingSourceRelease, SourceDescriptorMapper
+from .skips import bind_connector_run, discovery_skip_summary
 
 _LEGACY_ROOT_BATCH_SIZE = 50
 _REGISTRATION_BATCH_SIZE = 200
@@ -33,7 +35,11 @@ logger = logging.getLogger("harborrag.runtime.ingestion.source_discovery")
 
 
 class SourceDiscoveryPlanner:
-    """Persist one authoritative scan and prepare globally dispatchable jobs."""
+    """Persist one authoritative scan and prepare globally dispatchable jobs.
+
+    Args:
+        control: Control-plane database that records the scan and the task's progress.
+    """
 
     def __init__(self, control: IngestionControlPlaneDatabase) -> None:
         self._control = control
@@ -46,6 +52,7 @@ class SourceDiscoveryPlanner:
         *,
         scan_id: str,
     ) -> tuple[PlannedDocumentRelease, ...]:
+        """Discover the source's documents and plan a release for each."""
         if bool(getattr(getattr(connector, "capabilities", None), "pagination", False)):
             return await self._discover_native_pages(request, connector, scan_id=scan_id)
         return await self._discover_legacy(request, connector, scan_id=scan_id)
@@ -59,8 +66,12 @@ class SourceDiscoveryPlanner:
         cursor: str | None,
         page_size: int | None = None,
     ) -> SourceDiscoveryPage:
-        """Fetch, describe, and register one native provider page."""
+        """Fetch, describe, and register one native provider page.
 
+        A paged connector replays its traversal from the start, so its skips after any page cover
+        every page so far.
+        """
+        bind_connector_run(connector, request.task_id)
         provider_started = perf_counter()
         page = await asyncio.to_thread(
             connector.discover_page,
@@ -90,16 +101,17 @@ class SourceDiscoveryPlanner:
             batch = pending[:_REGISTRATION_BATCH_SIZE]
             del pending[:_REGISTRATION_BATCH_SIZE]
             planned.extend(await self._record_batch(scan_id, batch))
-        logger.info(
-            "Source discovery page task_id=%s roots=%d documents=%d has_next=%s "
-            "provider_ms=%.1f descriptor_ms=%.1f concurrency=%d",
-            request.task_id,
-            len(page.records),
-            len(planned),
-            page.next_cursor is not None,
-            provider_seconds * 1000,
-            descriptor_seconds * 1000,
-            descriptor_concurrency,
+        await self._record_skips(request, connector)
+        log_event(
+            logger,
+            "ingestion.discovery_page_completed",
+            task_id=request.task_id,
+            roots_count=len(page.records),
+            documents_count=len(planned),
+            page_status="has_next" if page.next_cursor is not None else "last",
+            provider_ms=round(provider_seconds * 1000, 1),
+            descriptor_ms=round(descriptor_seconds * 1000, 1),
+            concurrency_count=descriptor_concurrency,
         )
         return SourceDiscoveryPage(
             planned=tuple(planned),
@@ -154,31 +166,51 @@ class SourceDiscoveryPlanner:
         *,
         scan_id: str,
     ) -> tuple[PlannedDocumentRelease, ...]:
+        """Walk the connector's roots in a worker thread, a bounded batch at a time.
+
+        Cancelling the walk cannot interrupt the thread, so the walk sets ``stop`` as it
+        exits and the thread stops reading the source after the root in hand.
+        """
+        bind_connector_run(connector, request.task_id)
         roots = iter(connector.discover(request.query))
+        stop = threading.Event()
         planned: list[PlannedDocumentRelease] = []
         pending: list[PendingSourceRelease] = []
         root_count = 0
-        while root_batch := await asyncio.to_thread(self._next_roots, roots):
-            descriptors = await self._describe_roots(
-                connector,
-                root_batch,
-                concurrency=self._descriptor_concurrency(
+        try:
+            while root_batch := await asyncio.to_thread(self._next_roots, roots, stop):
+                descriptors = await self._describe_roots(
                     connector,
-                    request.discovery_concurrency,
-                ),
-            )
-            for descriptor in descriptors:
-                pending.extend(self._descriptors.releases(request, descriptor))
-                root_count += 1
-                while len(pending) >= _REGISTRATION_BATCH_SIZE:
-                    batch = pending[:_REGISTRATION_BATCH_SIZE]
-                    del pending[:_REGISTRATION_BATCH_SIZE]
-                    planned.extend(await self._record_batch(scan_id, batch))
-            if pending:
-                planned.extend(await self._record_batch(scan_id, pending))
-                pending.clear()
-            await self._record_progress(request, root_count=root_count, planned=len(planned))
+                    root_batch,
+                    concurrency=self._descriptor_concurrency(
+                        connector,
+                        request.discovery_concurrency,
+                    ),
+                )
+                for descriptor in descriptors:
+                    pending.extend(self._descriptors.releases(request, descriptor))
+                    root_count += 1
+                    while len(pending) >= _REGISTRATION_BATCH_SIZE:
+                        batch = pending[:_REGISTRATION_BATCH_SIZE]
+                        del pending[:_REGISTRATION_BATCH_SIZE]
+                        planned.extend(await self._record_batch(scan_id, batch))
+                if pending:
+                    planned.extend(await self._record_batch(scan_id, pending))
+                    pending.clear()
+                await self._record_progress(request, root_count=root_count, planned=len(planned))
+        finally:
+            stop.set()
+        await self._record_skips(request, connector)
         return tuple(planned)
+
+    async def _record_skips(
+        self,
+        request: SourceIngestionRequest,
+        connector: BaseConnector | HarborConnector,
+    ) -> None:
+        skips = discovery_skip_summary(connector)
+        if skips is not None:
+            await self._control.tasks.update_summary(request.task_id, skips)
 
     @staticmethod
     async def _describe_roots(
@@ -188,7 +220,6 @@ class SourceDiscoveryPlanner:
         concurrency: int,
     ) -> tuple[ConnectorDocumentDescriptor, ...]:
         """Describe roots concurrently while preserving provider result order."""
-
         descriptors: list[ConnectorDocumentDescriptor] = []
         for offset in range(0, len(roots), concurrency):
             batch = roots[offset : offset + concurrency]
@@ -215,11 +246,12 @@ class SourceDiscoveryPlanner:
                 "admitted": planned,
             },
         )
-        logger.info(
-            "Source discovery progress task_id=%s roots=%d documents=%d",
-            request.task_id,
-            root_count,
-            planned,
+        log_event(
+            logger,
+            "ingestion.discovery_progress",
+            task_id=request.task_id,
+            roots_count=root_count,
+            documents_count=planned,
         )
 
     @staticmethod
@@ -251,5 +283,14 @@ class SourceDiscoveryPlanner:
         )
 
     @staticmethod
-    def _next_roots(roots: Iterator[SourceRecord]) -> tuple[SourceRecord, ...]:
-        return tuple(islice(roots, _LEGACY_ROOT_BATCH_SIZE))
+    def _next_roots(
+        roots: Iterator[SourceRecord], stop: threading.Event
+    ) -> tuple[SourceRecord, ...]:
+        """Read up to a batch of roots, checking ``stop`` before each one."""
+        batch: list[SourceRecord] = []
+        while len(batch) < _LEGACY_ROOT_BATCH_SIZE and not stop.is_set():
+            root = next(roots, None)
+            if root is None:
+                break
+            batch.append(root)
+        return tuple(batch)

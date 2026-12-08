@@ -1,5 +1,1 @@
-"""Public ingestion API."""
-
-from .routes import router
-
-__all__ = ["router"]
+"""Ingestion runs under ``/v1/admin/ingestions`` and the failure inbox under ``/v1/admin/failures``."""

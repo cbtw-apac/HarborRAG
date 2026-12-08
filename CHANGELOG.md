@@ -7,247 +7,415 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Follow the [upgrade guide](docs/users/upgrading/2.0.1.md): start the API before the MCP
+server, and give each deployment its own Temporal namespace.
+
 ### Added
 
-- Parse legacy Microsoft Office binary files: Word 97-2003 `.doc`
-  (body, tables, headers/footers, text boxes, notes) and PowerPoint 97-2003
-  `.ppt`/`.pps` (slide text and speaker notes; templates by MIME type) through new `doc` and
-  `ppt` engines built on `olefile`, which the `parsers`, `document`,
-  `presentation`, and `parsers-all` extras now install. Encrypted files are
-  rejected as password-protected and Word 6/95 files as unsupported.
+#### harborrag-app
 
-- Links to items no ingested scope has published get an external stub node in the graph
-  (`ExternalSourceEntity`-style: a `SourceEntity` marked `external`, keyed by tenant, connector,
-  connection and source item id -- never by scope -- and carrying the provider id only, no
-  title or metadata from the unread source). Relation repair persists each unresolved link
-  (`unresolved_source_relations`, migration 0039), and every source run finishes with a
-  reverse pass that re-repairs documents elsewhere whose link targets are now published, so
-  the link moves from the stub to the real node. Stubs nothing references are pruned after a
-  grace period.
+- Run a connection's ingestion on an interval or a cron timetable with `/v1/admin/schedules`. Create, update, pause, resume and delete schedules, and read each schedule's recent slots. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
+- Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
-- Retention TTL for retired document versions (`HARBORRAG_RETIRED_VERSION_RETENTION_DAYS`,
-  default 30 days; `0` purges as soon as eligible, `off` disables). After a source-scope
-  run's projection cleanup, every version of that scope that has been RETIRED for longer
-  than the TTL, and whose projection cleanup job has COMPLETED, is purged: its object-store
-  artifacts (canonical, chunks and chunk index, representations, relations, comments,
-  tables, projection files) are deleted, raw source and metadata objects are deleted only
-  when no other unpurged version of the document references them, and its
-  `projection_manifests` row is dropped. The version row is kept, with its artifact columns
-  cleared, in the new `PURGED` state (migration 0038), so task results still resolve; the
-  shared parse cache (`parsed/`) and source plans are never touched, and a storage error
-  leaves the version RETIRED for the next run. Re-ingesting content identical to a purged
-  version rebuilds that version from scratch. The cleanup activity result reports
-  `purged_versions` and `purge_failed_versions`.
-  A purge first claims the version (`RETIRED` -> `PURGING`); while it is claimed a replay of
-  the same content is refused as transient and retried, so it can never be restored onto
-  artifacts that are being deleted, and an interrupted purge resumes on the next run. Besides
-  the purge after each source run, every worker sweeps all scopes every
-  `HARBORRAG_RETIRED_VERSION_PURGE_INTERVAL_HOURS` (default 24; `0` disables).
-- `harborrag auth keys create|list|revoke`: hashed, tenant-bound MCP reader keys with a
-  bounded lifetime, stored in the control database (`mcp_api_keys`, migration 0036) and
-  verified on every request. `HARBORRAG_MCP_AUTH_MODE=api_key` accepts them (and keeps the
-  loopback owner token for the status UI); the UI's tool playground now accepts reader keys
-  for their own tenant. The secret is written once to a `0600` file, never printed.
-- Pause, resume and cancel of an ingestion run append a `task.<id>.control` event naming the
-  action and who asked for it, next to the run's progress events.
-- `harborrag init` scaffolds a self-contained project directory (`harborrag.yaml`, `.env`,
-  `config/` catalogs, `docker-compose.yml`) with provider presets for OpenAI, Azure OpenAI,
-  Gemini, and OpenAI-compatible gateways. The CLI discovers the project by walking up from
-  the current directory (`--project` / `HARBORRAG_PROJECT` override). When the default
-  service ports are taken, `init` moves the stack to a free offset (`--ports-offset N` to force).
-  `init` asks which data sources to ingest (local folder, GitHub, Confluence, Jira; or
-  `--connectors LIST`) and scaffolds a connector plus `.env` variables for each.
-- `harborrag ingest run CONNECTOR` executes an ingestion in-process (direct mode) with
-  inline progress; no Temporal or worker required.
-- `harborrag doctor` now checks the project, catalogs, environment, Qdrant, FalkorDB, the
-  object store and the control database, and checks Temporal only with `--temporal`.
-- The `harborrag` command ships with every install of `harborrag`, including the bare one;
-  `harborrag[local]` adds the clients the local stack needs.
-- Source-entity summaries can be searched, not only read. With
-  `HARBORRAG_SUMMARY_ENTITY_INDEX_ENABLED=true`, each accepted source-entity card is
-  published as its own vector point, and a query that matches one expands into the evidence
-  chunks beneath that entity. This is what lets a question spanning an issue's body, its
-  comments and an attached file reach that issue, which chunk search alone cannot do. The
-  point carries no card text: a hit yields a node key, and the summary authority re-checks
-  the binding's permission dependencies and freshness before releasing any chunk.
-- Summary cards carry `attributes`: named facets (a short reusable name, its values, and the
-  documents each value was copied from) that make a card filterable as well as readable.
-- `HARBORRAG_SUMMARY_ENTITY_CARD_MAX_WORDS` (default `60`) sets how long a source-entity card
-  may be, so the level that spans documents can be a dossier while section and document cards
-  stay navigation hints. The budget is part of the summary policy fingerprint, so widening it
-  regenerates only the cards it applies to.
-- Source scopes can declare **facets** in `config/topology/graph_build.yaml`: the named,
-  filterable facts every source-entity card carries. Each facet names a structured field the
-  connector already extracted (`field: "Skill Set"` -- a custom field by display name or id,
-  or a standard attribute such as `status`) and copies its value verbatim, with no model call;
-  a Jira issue node now carries its typed custom fields for this. Facets land on the entity
-  point as indexed `facet.<name>` payload, so `filters: {"facet.stage": "placed"}` selects
-  entities without forcing the flat lane, and a new `find_entities` reader tool ranks whole
-  entities against a question within a facet selection, returning each one's summary, facets
-  and released evidence ids.
-- Every evidence chunk of a Jira issue carries the issue's typed custom fields as a `fields`
-  payload map keyed by normalized field name (`Skill Set` -> `fields.skill_set`, `Years of
-  experience` -> `fields.years_of_experience`). Values keep their type, so
-  `{"fields.skill_set": "Data Engineering"}` matches exactly and a range condition works on a
-  number. A `fields.*` filter also reaches the issue's attachments: retrieval resolves it to
-  the matching issues, then searches their evidence and every document attached to them
-  (each attachment chunk now carries `parent_source_item_id`), so a CV is found through the
-  candidate issue whose fields describe it without copying those fields onto the CV. Documents
-  ingested before this change gain the map and the link on their next reprocessing.
-- The Temporal worker now hands its vector repository and embed client to the summary
-  projection, so `HARBORRAG_SUMMARY_ENTITY_INDEX_ENABLED` takes effect on the durable worker,
-  not only on the standalone `topology summaries worker` CLI.
+#### harborrag-adapters
+
+- Migration `0050` adds the `schedules` and `schedule_slots` tables without locking existing tables. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+
+#### harborrag-runtime
+
+- The API runs the schedule worker on the `harborrag-schedules` task queue, and each schedule fires through a Temporal Schedule. Turn scheduling on and set its limits with the `schedules.*` runtime settings. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
+- The Temporal UI's Current Details say when HarborRAG paused a source run, or is cancelling it, and how to resume a paused run. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 ### Changed
 
-- A source link is one graph edge however many documents declare it. Each relation type has
-  one owner: the attachment owns `has_attachment`, the child owns `parent_of`, the outward
-  issue owns `blocks`/`duplicates`, the smaller source item id owns `relates_to`; the other end
-  asserts the edge only when the far end is not published or does not declare the link back.
-  Jira subtasks and Confluence page attachment lists no longer draw a second, parent-owned
-  edge, and a GitHub ref -> commit link is one shared edge instead of one per file. The Jira
-  connector now declares `parent_of` for an issue's subtasks. Existing parallel edges heal on
-  the next ingestion run of each scope.
-- A document skipped by relation repair (its artifacts were cleaned) no longer counts as an
-  unresolved relation, and `unresolved_relations` counts each distinct target and predicate
-  once.
+#### harborrag-app
 
-- One tenant namespace in every store: `{prefix}_{tenant_id}` (default `harborrag_DEFAULT`) is
-  the Qdrant collection stem (`harborrag_DEFAULT_evidence`), the FalkorDB graph name and the
-  object-store key prefix (`harborrag_DEFAULT/…`, no longer a SHA-256 of the tenant), so a tenant
-  is found and removed by one name per store. `HARBORRAG_STORAGE_NAMESPACE_PREFIX` replaces
-  `HARBORRAG_QDRANT_COLLECTION_PREFIX` and `HARBORRAG_FALKORDB_TENANT_GRAPH_PREFIX`.
-  **Existing data is not moved**: reset the stores and re-ingest after upgrading.
-- Evidence points carry `graph_chunk_node_key` and `graph_source_node_key` (indexed), the
-  chunk's graph node and its document's source entity, so a vector hit joins the graph directly.
-- Summarization is off in the shipped `config/topology/graph_build.yaml` (`summarization.enabled:
-  false`), and the switch now stops all summary work, not just the worker: publishing, retiring and
-  permission imports no longer take the summary tenant lock or mark `summary_scopes` dirty, and
-  retrieval no longer joins summary views onto graph nodes. Rebuild the worker image to pick up the
-  YAML. After turning it back on, run `harborrag topology summaries backfill` so scopes published
-  while it was off are summarized.
-- An issue or page no longer asserts its own `HAS_ATTACHMENT` edge to an attachment that is a
-  separate document: the attachment's projection owns that edge. Every pair used to have two
-  parallel edges, the extra one owned by the container's version and carrying its full metadata.
-  Existing duplicates are removed by relation repair on the next ingestion run of the scope.
-- Search collapses identical chunk text per subject (the source item, or an attachment's parent)
-  instead of across the whole corpus. The same file attached twice to one issue still shows once,
-  but the same comment on different issues (for example a status line on each candidate) is no
-  longer reduced to a single hit.
-- LiteParse is the default parser engine. A new `liteparse` PDF profile (LiteParse, then
-  PyMuPDF) is the default wherever a profile was not named (it was `balanced`, which starts with
-  PyMuPDF), and the image parser's default `ocr_engine` is `liteparse` instead of `pytesseract`.
-  `harborrag init` now scaffolds `pdf-liteparse` and `image-liteparse` (Docling and RapidOCR stay
-  as commented alternatives) and writes `HARBORRAG_OCR_SERVER_URL=` to `.env`. The adapters
-  `parsers` and `image` extras install `liteparse`, so the default engine is always present.
-- The LiteParse OCR server is opt-in. `config/parsers.yaml` reads `HARBORRAG_OCR_SERVER_URL`
-  with no default, and `env/.env.parser` carries the variable (empty in the example). Unset or
-  empty, the PDF and image parsers use no OCR server and LiteParse OCRs locally with Tesseract;
-  previously they fell back to `http://ppocr-server:8888/ocr`. To keep using the server, set
-  `HARBORRAG_OCR_SERVER_URL=http://ppocr-server:8888/ocr` (or `http://localhost:8888/ocr` on the host).
-- MinIO now runs from `cgr.dev/chainguard/minio` (pinned by digest) in the dev stack and in
-  `harborrag init` projects, because `quay.io/minio/minio` refuses anonymous pulls. The image
-  runs as uid 65532 rather than root, so a `minio_data` volume written by the old image may hold
-  root-owned files: fix it once with
-  `docker run --rm -v <project>_minio_data:/data alpine chown -R 65532:65532 /data`, or reset it.
-- Ingestion is sized for the shared 4-vCPU / 15 GB host instead of for I/O latency.
-  `worker.max_concurrent_activities` drops from 12 to 4 (24 slots and executor threads per
-  worker process instead of 72), `ingestion.document_concurrency` from 32 to 8, and the example
-  worker replica count stays at 2. Every Compose service now has an overridable CPU and memory
-  ceiling (`HARBORRAG_<SERVICE>_CPUS` / `_MEMORY`), and Redis is bounded at 512 MB with
-  `volatile-lru`. Without the ceilings, a full Jira run drove the host into memory thrash: it
-  became unreachable and nothing was OOM-killed.
-- Ingestion workers pass already-loaded HarborRAG modules through the Temporal workflow sandbox
-  (`temporal/sandbox.py`), so it no longer re-imports them for every workflow run (about 320 ms
-  to 1 ms of CPU per document workflow). Workflow modules and their parent packages stay
-  sandboxed. The passthrough is configured on the runner because the in-module
-  `imports_passed_through()` form leaves base-class modules unresolvable when workflow inputs
-  are decoded.
-- `parse_and_normalize` parses in-process. The isolated-subprocess attempt before it could not
-  pickle the preparation stages and failed on every document before falling back.
-- Source dispatch plans are stored as pages with an index, and a document workflow resolves
-  its record from one cached page instead of downloading and parsing the whole plan. Per-
-  document cost no longer grows with the plan, which is what a 400,000-document run needs.
-- Summary reads (`entity_evidence`, `views`) run in a snapshot-isolated read-only
-  transaction and never lock or write; tenant rollups are queued by the worker's
-  `reconcile` when every source ACL is resolved and public, instead of by a reader.
-- `HARBORRAG_SECRETS_ENCRYPTION_KEY` is required by `CompositionRoot.production` (the one
-  place that opens the secret store), not by every `RuntimeSettings`; reader-only processes
-  such as the MCP server no longer receive it.
-- `ingest start --wait` and `ingest watch` render an inline progress block instead of a
-  full-screen dashboard; `watch --events` streams NDJSON.
-- A summary's `coverage_mode` can now be `partial`, not only `complete` or `empty`. Coverage
-  is read from discovery -- the connector lists an issue's attachments and comments before any
-  of them is parsed -- so a card written while an attachment is still in OCR, or is of a type
-  nothing can parse, says so and names how many documents are missing, instead of silently
-  describing a candidate without their CV. A partial card is superseded automatically once the
-  missing document lands.
-- Direct-mode commands (`ingest run`, `retrieve`, `chat`, `doctor`) no longer import the
-  Temporal client, so they work on a bare or `[local]` install; durable commands explain
-  that `harborrag[temporal]` is required instead of failing with an import error.
-- `config/parsers.yaml` setting values may reference the environment with `${VARIABLE}` or
-  `${VARIABLE:-default}`, as `config/models.yaml` already did. The LiteParse OCR server URL
-  uses it: `HARBORRAG_OCR_SERVER_URL` (see `env-example/.env.parser.example`) moves both the
-  PDF and the image parser off the `ppocr-server` container alias - for example to
-  `http://localhost:8888/ocr` for a host run - without editing the catalog. A bare
-  `${VARIABLE}` that is unset fails the load; secrets keep using the `secrets` block.
-- FalkorDB names a tenant's graph `{falkordb_tenant_graph_prefix}_{tenant_id}` instead of
-  appending a SHA-256 digest of the tenant, matching the Qdrant collection naming so a graph
-  is recognizable without a lookup. The tenant must use the same charset Qdrant requires
-  (1-128 ASCII letters, digits, `.`, `_`, or `-`, beginning with a letter or digit).
-  Deployments that already wrote digest-named graphs must rename them or reindex, and
-  projection inventories now report the tenant's graph rather than `HARBORRAG_FALKORDB_GRAPH`.
+- Ingestions started by a schedule report `triggered_by.principal_type` `schedule`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- **Breaking.** A `GET /v1/admin/ingestions` cursor issued before the upgrade is refused once with `422 validation_error`. Request the first page again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
-### Removed
+#### harborrag-core
 
-- The Textual ingestion dashboard and the `textual` dependency of `harborrag-app`.
-- Three redundant MCP reader tools, leaving eleven: `composed_evidence_search` (use
-  `vector_search` with `mode: local_semantic`, then `fetch_evidence`), `verify_citations`
-  (`fetch_evidence` already rechecks publication, permissions and the expected
-  document/version), and `get_document_metadata` (`get_document_context` now returns
-  `document_title`). Remove their entries from a customised `mcp.yaml`, which rejects
-  unknown tools. The Explorer's "Deep evidence" search mode goes with them, and the reader
-  port and SDK drop `get_document_metadata` / `DocumentMetadataRequest` /
-  `DocumentMetadataResponse`; `list_documents` still returns `DocumentMetadata`.
-
-### Security
-
-- The MCP server connects to PostgreSQL as a read-only role (`SELECT` on the ingestion
-  tables and `mcp_api_keys`, `default_transaction_read_only`) and to MinIO as a user that can
-  only read the artifact bucket; it no longer holds the owner/root credentials or the
-  secrets encryption key. The MCP Compose file no longer opts into plaintext remote backends.
-- Issued reader keys cannot name the `*` wildcard tenant, at issuance, verification and in the
-  database constraint; the file-backed key list refuses it too.
-- Project discovery only trusts a `harborrag.yaml` whose directory is owned by the current
-  user and not world-writable; `--project` opts in explicitly. The CLI announces the project
-  it activated, and `harborrag doctor` never echoes environment values or pydantic input dumps.
+- **Breaking.** `ConnectionRepositoryPort.list` takes `scheduled`, and `LeaseRepositoryPort` gains `release`. Custom implementations must add them. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 ### Fixed
 
-- Report corrupt and encrypted legacy `.xls` workbooks as parser rejections
-  (`ParseError` / `PasswordProtectedError`) instead of leaking `xlrd.XLRDError`.
-- Ingesting a large source no longer fails in discovery. The discovery and finalization
-  activities had fixed 30- and 15-minute budgets per attempt, so a Jira project of tens of
-  thousands of issues exhausted its retries before listing finished (`TimeoutError`). Both
-  budgets are now `timeouts.discovery_seconds` / `timeouts.finalization_seconds` in
-  `config/temporal.yaml` (12h / 6h there; 30 / 15 minutes when unset), frozen into each run
-  like `retries`, and finalization now heartbeats. The dispatch plan is also no longer
-  assembled in memory: paged discovery keeps only page counts and hands on the page index,
-  and finalization and retry selection read the plan one page at a time. Runs started
-  earlier keep their whole-plan artifact and still finish.
-- The MCP `vector_search` and graph tools advertised an `outputSchema` with an unresolvable
-  `#/$defs/SummaryAttribute` reference, so clients rejected them; summary schemas are now
-  fully inlined.
-- Revalidate retrieval candidates against the authoritative active document
-  versions immediately before returning results, preventing a concurrent
-  publication from exposing a superseded document version.
+#### harborrag-app
+
+- Cancelling an ingestion cancels its documents in flight, so the run reaches `cancelled` within seconds. Run `retry-failures` to process those documents again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Cancelling a queued run whose workflow never started records it as `cancelled` instead of answering `503`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Starting an ingestion right after the previous run ended no longer answers `409 already_running`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- `status=deleting` lists the connections being removed, and ingestion listings keep the runs of a deleted connection. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Deleting a connection, or a project with `cascade=true`, removes its schedules first. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+
+#### harborrag-runtime
+
+- A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 ### Security
 
-- Require operator-supplied PostgreSQL, MinIO, and Grafana passwords instead
-  of checked-in Compose fallbacks. Existing development environments must add
-  the required database credentials and create the separate protected
-  monitoring environment file before restarting the affected stacks.
+#### Deployment
+
+- **Breaking.** Migration `0051` lets the MCP server's PostgreSQL login read only an explicit list of tables, and the MCP server refuses to start while it can read any other. The migrating role needs `CREATEROLE`. Run the migration before deploying the new MCP server. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157)
+
+### Known limitations
+
+A cancelled document can keep writing until its next heartbeat; retrieval never returns what it
+leaves behind. The failure inbox's `project_id` and `connection_ref` filters find nothing for a
+deleted connection.
+
+## [2.0.0] - 2026-12-03
+
+**Upgrading from 2.0.0a2?** Back up the control database before starting the new API.
+Some migrations delete data that a downgrade cannot restore. Start one API process, wait
+for `/readyz`, then start the workers, provision MCP reader accounts, and re-ingest each
+connection in `force` mode. Check the renamed CLI commands before restarting automation.
+`harborrag-memory` is no longer published: uninstall it before you install 2.0.0. Follow the
+[upgrade checklist](docs/users/upgrading/2.0.0.md).
+
+### Added
+
+#### harborrag-app
+
+- Manage projects, connections, ingestions, failed documents, and settings from the CLI using the same names and response formats as the HTTP API. [#133](https://github.com/cbtw-apac/HarborRAG/pull/133)
+- Track an ingestion through a resumable event stream and retry failed documents from the failure inbox. [#114](https://github.com/cbtw-apac/HarborRAG/pull/114)
+- Inspect and change runtime settings over HTTP or with `harborrag settings`. Changes are stored in PostgreSQL, and each ingestion records which settings revision it used. [#114](https://github.com/cbtw-apac/HarborRAG/pull/114) [#133](https://github.com/cbtw-apac/HarborRAG/pull/133)
+- Set file type and size limits, OCR languages, chunk overlap, embedding batch size, and ingestion retry limits without editing worker configuration. [#142](https://github.com/cbtw-apac/HarborRAG/pull/142)
+- An ingestion's `stages` lists the five pipeline stages (`capture`, `interpret`, `commit`, `derive`, `publish`) with how many documents finished each stage, how many failed in it, and the total. [#156](https://github.com/cbtw-apac/HarborRAG/pull/156)
+
+#### harborrag-adapters
+
+- Split oversized Markdown at headings and fences, prose at sentence boundaries, and code at syntax boundaries. Code chunks retain indentation and language information. [#108](https://github.com/cbtw-apac/HarborRAG/pull/108)
+
+#### harborrag-engine
+
+- Filter SharePoint search results by author, timestamps, source URL, and site, drive, or item IDs after re-ingestion. [#121](https://github.com/cbtw-apac/HarborRAG/pull/121)
+- Rerank passages before chat answers a question. Configure a rerank model and enable `retrieval.rerank` for the tenant or project. [#115](https://github.com/cbtw-apac/HarborRAG/pull/115)
+
+#### harborrag-mcp-server
+
+- Run `harborrag-mcp --preflight` to check backend connections before opening a client. The HTTP launcher reports missing settings and stops a server that fails its health check. [#137](https://github.com/cbtw-apac/HarborRAG/pull/137)
+
+#### harborrag-runtime
+
+- Set `HARBORRAG_CORPUS_SHARED_TENANT_ID=*` to share every tenant's corpus under `tenant_shared`, so an MCP tool call, chat request, or CLI `--tenant` reads the whole published corpus of the tenant it names. The API and MCP env templates set `*`; the code default stays `source_acl`, and which tenants a credential may name is unchanged. A shared tenant ID that is neither `*` nor a valid tenant ID stops startup instead of matching no tenant. [Corpus mode setup](docs/users/upgrading/2.0.0.md#set-the-corpus-mode-for-chat) · [#155](https://github.com/cbtw-apac/HarborRAG/pull/155)
+
+#### Documentation
+
+- Added [MCP client setup](docs/users/detailed-guides/mcp-server/clients.md) for Claude Desktop, Claude Code, Cursor, VS Code, Codex, Zed, and Gemini CLI, with examples for local stdio and Streamable HTTP.
+
+### Fixed
+
+#### harborrag-adapters
+
+- Confluence pages list each attachment once when the page body and attachment list refer to the same file. [#129](https://github.com/cbtw-apac/HarborRAG/pull/129)
+- Local files, GitHub paths, and SharePoint folders with significant spaces retain their names. Files whose names differ only in Unicode normalization remain separate documents. [#138](https://github.com/cbtw-apac/HarborRAG/pull/138) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- Local file metadata includes creation and modification times. Reading a file no longer triggers a new version just because its access time changed. [#116](https://github.com/cbtw-apac/HarborRAG/pull/116) [#128](https://github.com/cbtw-apac/HarborRAG/pull/128) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- Selecting a parser for one format preserves the other formats in its family. Invalid parser settings now stop API and worker startup and identify what to fix. [#119](https://github.com/cbtw-apac/HarborRAG/pull/119) [#132](https://github.com/cbtw-apac/HarborRAG/pull/132)
+- Tables in Word, PowerPoint, HTML, EPUB, and Jira content retain their rows and columns as Markdown. Retrieval tools report the stored chunk kind. [#144](https://github.com/cbtw-apac/HarborRAG/pull/144)
+
+#### harborrag-app
+
+- An unchanged project update preserves its version and ETag and leaves the activity feed unchanged. [#125](https://github.com/cbtw-apac/HarborRAG/pull/125)
+- Files excluded by extension appear in ingestion discovery and skip counts. [#136](https://github.com/cbtw-apac/HarborRAG/pull/136)
+
+#### harborrag-engine
+
+- Metadata-only edits update search filters and reuse existing vectors. An unchanged document records the latest source change key so subsequent runs can skip it. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- Semantic and graph retrieval work with larger collections. Graph tools can search readable source scopes when a reader has access to more than 10,000 documents. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+
+#### harborrag-runtime
+
+- A new source run can show `Paused` or `Canceled` in Temporal as well as HarborRAG. Native pause requires `workflow.native_pause`, Temporal Server 1.32.2+, and Python SDK 1.37+. Use the HarborRAG CLI or API to control the run. [#147](https://github.com/cbtw-apac/HarborRAG/pull/147)
+- With `workflow.native_pause` on, pausing an ingestion also natively pauses its running batch, so Temporal shows `harborrag.source_batch` as `Paused` along with `harborrag.source_ingestion`. Unpausing the ingestion in the Temporal UI resumes its active batch and lets the source workflow complete. [#153](https://github.com/cbtw-apac/HarborRAG/pull/153) [#158](https://github.com/cbtw-apac/HarborRAG/pull/158)
+- Cancellation during discovery, document processing, or retry preserves run status and counters. Scheduled runs skip a connection that already has an active or paused run. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- Document retries now heartbeat. Upgrade workers serving `harborrag-io` before or alongside workers serving `harborrag-transform` so retries can finish. [Worker upgrade order](docs/users/upgrading/2.0.0.md#upgrade-the-services-in-order) · [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- Startup reports both schema revisions if a newer build has already migrated the control database. [#109](https://github.com/cbtw-apac/HarborRAG/pull/109)
+
+### Changed
+
+#### harborrag-app
+
+- **Breaking.** Replace `source` and `ingest` commands with `connections` and `ingestions`. Pass `PROJECT_ID/CONNECTION_ID` and use `-o json` for machine-readable output. Update scripts that read the old JSON envelope or exit codes. [CLI migration guide](docs/users/upgrading/2.0.0.md#update-scripts-for-cli-v200) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133)
+- **Breaking.** Chat completions accept `message`, return numbered citations and usage, and create a one-off answer when `session_id` is omitted. Chat sessions and ingestion routes also have new response and event formats. [HTTP client changes](docs/users/upgrading/2.0.0-reference.md#http-api-changes) · [#114](https://github.com/cbtw-apac/HarborRAG/pull/114)
+- **Breaking.** `auth keys create` and `auth keys revoke --owner` require an explicit tenant. Automation that issues or revokes reader keys must pass `--tenant`. [#133](https://github.com/cbtw-apac/HarborRAG/pull/133)
+
+#### harborrag-engine
+
+- **Breaking.** Replace `updated_at` with `last_modified` in saved search filters and evidence consumers. [Evidence filter changes](docs/users/upgrading/2.0.0.md#evidence-filters) · [#143](https://github.com/cbtw-apac/HarborRAG/pull/143)
+
+#### harborrag-runtime
+
+- Connections are stored in the control database. Fresh installations import the example YAML once. Edit connections through the API or CLI after startup. [#107](https://github.com/cbtw-apac/HarborRAG/pull/107) [#111](https://github.com/cbtw-apac/HarborRAG/pull/111) [#112](https://github.com/cbtw-apac/HarborRAG/pull/112)
+- **Breaking.** Configuration files moved into domain directories. Model credentials are set per model family, and the API, workers, and CLI now share `HARBORRAG_TENANT_ID`. [Configuration checklist](docs/users/upgrading/2.0.0.md#update-the-configuration) · [#114](https://github.com/cbtw-apac/HarborRAG/pull/114) [#133](https://github.com/cbtw-apac/HarborRAG/pull/133) [#137](https://github.com/cbtw-apac/HarborRAG/pull/137)
+- **Breaking.** Ingestion requires the code grammars included with the worker image and the `local` and `production` extras. Custom installations need them before the next run. [#108](https://github.com/cbtw-apac/HarborRAG/pull/108)
+- **Breaking.** Update custom integrations for the new Python import paths, service methods, and logger names. [Python and logging changes](docs/users/upgrading/2.0.0-reference.md#python-import-paths-and-service-methods) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- **Breaking.** Review each connection’s file-type allowlist before its first full sync. Files outside the new defaults can leave the index. [Connection upgrade steps](docs/users/upgrading/2.0.0-reference.md#connections) · [#107](https://github.com/cbtw-apac/HarborRAG/pull/107)
+- **Breaking.** SharePoint rejects a page size above 100. Set older connections that use 200 to 100 or less before their next sync. [#135](https://github.com/cbtw-apac/HarborRAG/pull/135)
+
+#### Deployment
+
+- `scripts/deployment/dev.sh up` and `dev.sh api` create or refresh the MCP server's read-only PostgreSQL and MinIO accounts once the API is healthy, including after an upgrade or `dev.sh down --volumes`. If that step fails, the start prints a warning and continues; run `dev.sh mcp-access` to retry it. `dev.sh up` starts the API, which runs the migrations, before the workers. [#152](https://github.com/cbtw-apac/HarborRAG/pull/152)
+- The API migrates legacy source rows into connections and removes retired agent data. Check database lock requirements and take a backup before migration. [Migration table](docs/users/upgrading/2.0.0.md#control-database-migrations) · [#111](https://github.com/cbtw-apac/HarborRAG/pull/111) [#130](https://github.com/cbtw-apac/HarborRAG/pull/130) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- The documentation dispatch workflow can notify a downstream documentation repository on a main-branch documentation change or a HarborRAG release. [#127](https://github.com/cbtw-apac/HarborRAG/pull/127)
+- MCP containers join the local data network and publish HTTP on loopback. Docker Desktop users can run them without enabling host networking. [#137](https://github.com/cbtw-apac/HarborRAG/pull/137)
+- **Breaking.** If Qdrant uses a nondefault HTTP port and gRPC is preferred, set `HARBORRAG_QDRANT_GRPC_PORT` explicitly. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+
+#### Documentation
+
+- The [Quick Start](docs/getting-started/quick-start.md) walks from a local checkout to a cited answer. The [MCP guide](docs/users/detailed-guides/mcp-server/setup-and-integration.md) and [upgrade guide](docs/users/upgrading/README.md) now link to separate client, configuration, and operations instructions.
+- Clarified model and connector setup, Docker Desktop use, and MCP search filters. [#110](https://github.com/cbtw-apac/HarborRAG/pull/110) [#118](https://github.com/cbtw-apac/HarborRAG/pull/118)
+
+### Removed
+
+#### harborrag-app
+
+- **Breaking.** `harborrag init`, `harborrag retrieve`, and `harborrag topology` are retired. Run new installations from a checkout, and use MCP search or `harborrag chat` for retrieval. Existing projects with a `harborrag.yaml` still work. [#133](https://github.com/cbtw-apac/HarborRAG/pull/133)
+
+#### harborrag-memory
+
+- **Breaking.** `harborrag-memory` is no longer published, and the `memory` extra of `harborrag` is gone. The conversation history it kept for chat (messages, titles, turn locks, usage records, the conversation directory, administration and erasure) ships in `harborrag-runtime` as `harborrag_runtime.memory`. Replace `harborrag_memory.<module>` imports with `harborrag_runtime.memory.<module>`, drop `harborrag-memory` from your requirements, and run `pip uninstall harborrag-memory` before you install 2.0.0. [Removed symbols and replacements](docs/users/upgrading/2.0.0-reference.md#removed-symbols-and-their-replacements)
+- **Breaking.** The unused long-term memory pipeline is removed: `HarborRAG().memory`, `MemoryManager`, rolling summaries, query rewriting, recall, entity anchoring and fact extraction, with every `HARBORRAG_MEMORY_*` setting and the `langchain` extra of `harborrag-adapters`. Chat already replayed only the last three exchanges, so answers do not change. `HARBORRAG_MEMORY_*` variables are ignored; delete `memory_*` keys from `runtime:` in `harborrag.yaml` or an SDK configuration file, which now refuse them. Erasing a user still removes the memories earlier releases stored in the control database; the vectors of memories that a 2.0.0a2 application extracted stay in Qdrant unless you remove them as described in [Erase a user's history](docs/users/chat/memory.md#erase-a-users-history). [Removed symbols and replacements](docs/users/upgrading/2.0.0-reference.md#removed-symbols-and-their-replacements)
+
+#### harborrag-runtime
+
+- **Breaking.** Legacy SDK knowledge methods, unused storage and parser aliases, and the unused memory extraction queue have been removed. [Removed symbols and replacements](docs/users/upgrading/2.0.0-reference.md#removed-symbols-and-their-replacements) · [#133](https://github.com/cbtw-apac/HarborRAG/pull/133) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+
+### Security
+
+#### harborrag-adapters
+
+- **Breaking.** Connectors constructed in Python require explicit credentials. GitHub and SharePoint enforce the configured source root, and outbound requests validate the destination before following redirects. [#117](https://github.com/cbtw-apac/HarborRAG/pull/117) [#120](https://github.com/cbtw-apac/HarborRAG/pull/120) [#124](https://github.com/cbtw-apac/HarborRAG/pull/124) [#139](https://github.com/cbtw-apac/HarborRAG/pull/139)
+- **Breaking.** For model endpoints that require authentication, set an explicit API key on the deployment. A keyless configuration no longer forwards a provider key from the process environment. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- SharePoint compares a URL entry in `allowed_sites` with the site URL Microsoft Graph reports, never the configured `site_url`. Before, a connection with a `site_id` and a `site_url` naming different sites could read the `site_id` site when only the `site_url` site was allowlisted. Such a connection now records the site as skipped with `NOT_IN_ALLOWLIST` and reads nothing. [#162](https://github.com/cbtw-apac/HarborRAG/pull/162) [#166](https://github.com/cbtw-apac/HarborRAG/pull/166)
+- SharePoint sign-in errors redact client secrets and tenant details. Model validation, parser failures, and database diagnostics also omit sensitive inputs. [#123](https://github.com/cbtw-apac/HarborRAG/pull/123) [#143](https://github.com/cbtw-apac/HarborRAG/pull/143) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- Jira role- or group-restricted comments are excluded from ingestion. Run each Jira connection once without a date filter to remove previously indexed restricted comments from active search. [Jira refresh instructions](docs/users/upgrading/2.0.0.md#run-each-jira-connection-once-in-full) · [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+
+#### harborrag-app
+
+- **Breaking.** HTTP API keys read with their owner’s permissions. Chat sessions and idempotent replays also use the owner identity. Under `source_acl`, connection listings and MCP source counts reflect the documents the reader can access. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- Scraping the operations metrics endpoint requires a nonblank `HARBORRAG_METRICS_SCRAPE_TOKEN`. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+
+#### harborrag-runtime
+
+- Erasing a user also erases their chat sessions, messages, session memories, and stored completion requests. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+
+#### Deployment
+
+- **Breaking.** Migration `0049` clears legacy plaintext credentials and marks affected connections as errors. Re-enter the fields named in each connection’s status before running it. [Recovery steps](docs/users/upgrading/2.0.0.md#set-cleared-credentials-again) · [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- **Breaking.** MCP and Explorer use read-only PostgreSQL and MinIO accounts. On Compose, `scripts/deployment/dev.sh up` creates them; elsewhere, create them before starting MCP. [Account setup](docs/users/upgrading/2.0.0.md#upgrade-the-services-in-order) · MCP HTTP also limits requests per credential and checks the host and origin. [#137](https://github.com/cbtw-apac/HarborRAG/pull/137) [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+- **Breaking.** Remote Qdrant, FalkorDB, and Temporal require TLS in staging and production. Insecure-remote overrides apply only in development. [#140](https://github.com/cbtw-apac/HarborRAG/pull/140)
+
+### Known limitations
+
+Graph and vector indexing still share a failure path. Permanently rejected documents may be fetched
+again on the next run. Large graph searches, bulk retries, and replay of some closed alpha1
+workflows also have restrictions. [Known limitations and affected operations](docs/users/upgrading/2.0.0-reference.md#known-limitations)
+
+## [2.0.0a2] - 2026-10-26
+
+Stored data is not migrated from 2.0.0a1: back up the control database and re-ingest every
+source. Follow the [upgrade guide](docs/users/upgrading/README.md) before upgrading; entries marked
+**Breaking** need action.
+
+### Added
+
+#### harborrag
+
+- The `harborrag` CLI ships with every install; `harborrag[local]` adds the local-stack clients [#59](https://github.com/cbtw-apac/HarborRAG/pull/59)
+
+#### harborrag-adapters
+
+- Parsing for legacy Word `.doc` and PowerPoint `.ppt`/`.pps` files [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- SharePoint connector: crawl sites, libraries, folders or selected files, with allowlists and optional site pages [#90](https://github.com/cbtw-apac/HarborRAG/pull/90)
+- SharePoint device-code sign-in, including for the Docker worker [#90](https://github.com/cbtw-apac/HarborRAG/pull/90) [#99](https://github.com/cbtw-apac/HarborRAG/pull/99)
+- Jira custom fields are filterable on issues and their attachments [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+
+#### harborrag-app
+
+- `harborrag init` scaffolds a ready-to-run project with provider presets and data-source setup [#59](https://github.com/cbtw-apac/HarborRAG/pull/59)
+- `harborrag ingest run` runs an ingestion in-process, without Temporal [#59](https://github.com/cbtw-apac/HarborRAG/pull/59)
+- `harborrag doctor` checks the project, configuration and every backing store [#59](https://github.com/cbtw-apac/HarborRAG/pull/59) [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- `harborrag auth keys` issues, lists and revokes tenant-bound MCP reader keys [#85](https://github.com/cbtw-apac/HarborRAG/pull/85) [#89](https://github.com/cbtw-apac/HarborRAG/pull/89)
+- `--timeout` option for `ingest watch`, `wait` and `start --wait` [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- `ingest start` takes the connector positionally, like `ingest run` [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- Pause, resume and cancel actions are recorded in the run's events [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+
+#### harborrag-engine
+
+- Placeholder graph nodes for links to sources not yet ingested, replaced once the target is published [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+
+#### harborrag-mcp-server
+
+- `find_entities` tool to search whole entities by facet [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+
+#### harborrag-runtime
+
+- Automatic purge of retired document versions after a configurable retention period [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Searchable entity summaries that lead to their supporting evidence [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Summary facets: filterable attributes copied from connector fields [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Configurable entity summary length [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+
+### Fixed
+
+#### harborrag-adapters
+
+- Corrupt or encrypted `.xls` files are reported as parser rejections [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- SharePoint handles deleted items and expired tokens without failing the run [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- Legacy secrets are migrated to the correct tenant [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+#### harborrag-app
+
+- Interrupting or failing `ingest run` no longer leaves the run stuck [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- The API no longer submits the same run twice [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- `ingest pause`, `resume`, `cancel`, `status` and `watch` report correct results for finished and partial runs [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- Clearer error messages that never include credentials, and faster CLI startup [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+
+#### harborrag-engine
+
+- Retrieval works for users who can read more than 10,000 documents [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- Entity search honours all filters, and facet filters are case-insensitive [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- Graph reads and relation repair handle placeholder nodes and cross-scope links reliably [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+#### harborrag-mcp-server
+
+- Tool output schemas are valid for MCP clients again [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- `find_entities` reports unknown facets instead of returning an empty result [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- A broken API key file denies access instead of revoking every key [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- Over-limit `mcp.yaml` values are lowered with a warning instead of stopping the server [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+#### harborrag-memory
+
+- Memory retention settings are enforced [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- Memory recall works without an embedding model [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+#### harborrag-runtime
+
+- Large sources no longer time out during discovery [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Pausing and resuming an ingestion no longer fails the run or loses its progress [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- Re-ingesting content while its old version is being purged retries instead of failing [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- A retried chat request no longer interferes with a slow response still in progress [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- Summary and chat client failures no longer take down ingestion workers [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- A late cancellation can no longer overwrite a completed agent run [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- A warning is logged when a removed storage prefix setting is still set [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- One concise log line per failed document [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+
+#### Deployment
+
+- Removed unused variables from `env-example` [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+### Changed
+
+#### harborrag-adapters
+
+- **Breaking:** one storage namespace per tenant across Qdrant, FalkorDB and the object store; re-ingest after upgrading [#85](https://github.com/cbtw-apac/HarborRAG/pull/85) [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- LiteParse is the default parser, and the OCR server is now opt-in [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- `config/parsers.yaml` supports environment variables [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- **Breaking:** SharePoint requires the `Sites.Selected` permission and limits file types by default [#90](https://github.com/cbtw-apac/HarborRAG/pull/90)
+- SharePoint shares one rate limit across workers, skips unreadable folders, and caps retries per file [#96](https://github.com/cbtw-apac/HarborRAG/pull/96) [#101](https://github.com/cbtw-apac/HarborRAG/pull/101)
+- **Breaking:** Jira custom-field filter keys handle accented names; update saved filters and re-ingest [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- Local connectors reject unknown filters, and partial scans no longer retire documents [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+
+#### harborrag-app
+
+- **Breaking:** standardized CLI exit codes; failed or partial runs now exit 1 [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- In a repository checkout, ingestion uses the stack's PostgreSQL and object-store settings instead of a local SQLite database [#95](https://github.com/cbtw-apac/HarborRAG/pull/95) [#99](https://github.com/cbtw-apac/HarborRAG/pull/99)
+- `auth keys` requires an up-to-date control database and reports clearer errors [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- Run ids cannot be reused [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- Clearer ingestion API responses when Temporal is unreachable or no longer knows a run [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- Inline progress display replaces the full-screen dashboard [#59](https://github.com/cbtw-apac/HarborRAG/pull/59)
+- Local commands no longer require Temporal to be installed [#59](https://github.com/cbtw-apac/HarborRAG/pull/59)
+- `harborrag init` keeps existing project files [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- CLI file paths resolve from the current directory [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+#### harborrag-engine
+
+- Each source link is stored as a single graph edge, and duplicate attachment edges are removed [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Duplicate search results are collapsed per source instead of across the whole corpus [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Vector search results link directly to their graph nodes [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- More accurate unresolved-relation counts [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+
+#### harborrag-mcp-server
+
+- **Breaking:** graph chunk edges now point from structure to chunk, and graph traversal limits are lower [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- The MCP Explorer respects each tenant's limits [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+#### harborrag-memory
+
+- Project-scope memories stay within the session unless enabled, and summary prompts are bounded [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+#### harborrag-runtime
+
+- Summarization is off by default [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Summaries indicate when some source documents are still missing [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Summary reads no longer lock or write data [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Faster summary updates and publication [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- Retired-version cleanup starts sooner and exposes metrics [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- Ingestion defaults tuned for smaller hosts [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Faster ingestion workflows, with per-document cost independent of source size [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- The secrets encryption key is only required by processes that open secrets [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- Failed documents report a clear error code and stage, and parser rejections are not retried [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- Startup fails on mismatched embedding dimensions [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+
+#### Deployment
+
+- MinIO uses a new image that runs as a non-root user [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+
+### Deprecated
+
+#### harborrag-adapters
+
+- The Confluence `max_child_pages` setting is ignored with a warning [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+### Removed
+
+#### harborrag-app
+
+- Textual ingestion dashboard [#59](https://github.com/cbtw-apac/HarborRAG/pull/59)
+
+#### harborrag-mcp-server
+
+- **Breaking:** `composed_evidence_search`, `verify_citations` and `get_document_metadata` tools; use `vector_search`, `fetch_evidence` and `get_document_context` instead [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+
+#### harborrag-memory
+
+- Unused `HARBORRAG_MEMORY_PII_REDACTION` setting [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+### Security
+
+#### harborrag-adapters
+
+- The `.ppt` parser is protected against crafted files that expand into huge output [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- SharePoint tokens are stored safely, and pre-authenticated download links are no longer kept [#96](https://github.com/cbtw-apac/HarborRAG/pull/96) [#98](https://github.com/cbtw-apac/HarborRAG/pull/98)
+- Model configuration errors no longer print API keys [#98](https://github.com/cbtw-apac/HarborRAG/pull/98)
+
+#### harborrag-app
+
+- Project discovery only trusts directories owned by the current user [#59](https://github.com/cbtw-apac/HarborRAG/pull/59)
+- Errors and logs no longer expose credentials [#95](https://github.com/cbtw-apac/HarborRAG/pull/95)
+- Unauthenticated mode refuses non-local requests unless explicitly allowed [#98](https://github.com/cbtw-apac/HarborRAG/pull/98)
+
+#### harborrag-core
+
+- More credential field names are detected and redacted [#98](https://github.com/cbtw-apac/HarborRAG/pull/98)
+
+#### harborrag-engine
+
+- Retrieval diagnostics no longer reveal documents the caller cannot read [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+#### harborrag-mcp-server
+
+- Reader keys cannot target all tenants [#85](https://github.com/cbtw-apac/HarborRAG/pull/85)
+- In API key mode, the owner token is only accepted for single-tenant deployments [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+- The MCP server no longer receives the secrets encryption key [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+#### harborrag-memory
+
+- Shared memories can only be deleted or replaced by their author or a user with the required role [#96](https://github.com/cbtw-apac/HarborRAG/pull/96)
+
+#### harborrag-runtime
+
+- A tenant reindex no longer touches other tenants' cleanup jobs [#98](https://github.com/cbtw-apac/HarborRAG/pull/98)
 
 ## [2.0.0a1] - 2026-08-27
 
@@ -256,712 +424,122 @@ distribution filenames, dependency pins, and release tags use the canonical
 PEP 440 version `2.0.0a1`; release tooling also accepts `2.0.0-alpha` as an
 operator-facing alias.
 
-### Documentation
-
-- Rebuilt the public documentation website around HarborRAG 2.0.0 capabilities,
-  limitations, package boundaries, and project lineage.
-- Added a publication-manifest hero, interactive ingestion/retrieval explorer,
-  accessible interface examples, and responsive navigation while retaining the
-  existing visual assets and splitting presentation code into focused modules.
-- Added public data-lifecycle, runtime-reliability, publication, and security
-  guidance plus a CI guard against publishing private reference material.
-
-### Changed
-
-#### Project renamed: Qdrant-loader → HarborRAG
-
-- Qdrant-loader is now **HarborRAG**, restructured from a single Qdrant-coupled ingestion tool into a modular, provider-agnostic RAG framework. The old `qdrant-loader` / `qdrant-loader-core` / `qdrant-loader-mcp-server` packages are replaced by eight ports-and-adapters packages (`harborrag-core`, `harborrag-adapters`, `harborrag-engine`, `harborrag-memory`, `harborrag-runtime`, `harborrag-app`, `harborrag-mcp-server`, `harborrag`), so connectors, parsers, model providers, and storage backends can evolve independently instead of being hardwired to Qdrant and a fixed provider set.
-- Documentation, Docker assets, and CI workflows updated to reflect the new package layout and naming.
-
-> This is a breaking rename: import paths, package names, and CLI/config references from `qdrant-loader` do not carry over. See [README.md](README.md) for the current architecture.
-
-## [1.0.3] - 2026-06-08
-
 ### Added
 
-#### Qdrant-loader
+#### harborrag
 
-- Queue-based ingestion architecture with SQLite job queue, worker pool, scheduler, and new `serve`/`jobs`/`webhook` CLI flows [#269] [#280] [#281] [#284] [#289] [#291] [#294] [#307]
-- Excel ingestion improvements and Jira Data Center custom field mapping support [#251] [#276]
-- `updated_after` filter for Jira connector to limit ingestion to issues updated after a given date [#267]
-- Container deployment setup with dedicated Dockerfiles and `docker-compose.yaml` [#278]
+- HarborRAG 2.0: a modular, provider-agnostic RAG framework built from eight independently testable packages [#1](https://github.com/cbtw-apac/HarborRAG/pull/1) [#6](https://github.com/cbtw-apac/HarborRAG/pull/6)
+- One `harborrag` install, with extras for the CLI, HTTP API, MCP server, chat, Temporal and each storage provider [#31](https://github.com/cbtw-apac/HarborRAG/pull/31)
+- Python SDK with ingestion, retrieval, graph and chat services behind one async client [#32](https://github.com/cbtw-apac/HarborRAG/pull/32)
 
-#### Qdrant-loader-core
+#### harborrag-adapters
 
-- Bedrock and Gemini provider support in the LLM/embedding layer [#275] [#292]
-- Sparse retrieval primitives for hybrid search flows [#184]
+- Connectors for local files, GitHub, Confluence, Jira and SharePoint, including comments and attachments [#2](https://github.com/cbtw-apac/HarborRAG/pull/2) [#6](https://github.com/cbtw-apac/HarborRAG/pull/6)
+- Parsers for text, Markdown, HTML, JSON, CSV/Excel, Word, ODT, EPUB, PowerPoint, images and PDF [#2](https://github.com/cbtw-apac/HarborRAG/pull/2) [#9](https://github.com/cbtw-apac/HarborRAG/pull/9)
+- Choice of PDF engines: PyMuPDF, Docling, LiteParse, MinerU or PaddleOCR [#2](https://github.com/cbtw-apac/HarborRAG/pull/2) [#9](https://github.com/cbtw-apac/HarborRAG/pull/9)
+- Chat, embedding and reranking clients with configurable providers [#4](https://github.com/cbtw-apac/HarborRAG/pull/4)
+- Storage on PostgreSQL, S3-compatible object storage, Qdrant, FalkorDB and Redis [#5](https://github.com/cbtw-apac/HarborRAG/pull/5) [#7](https://github.com/cbtw-apac/HarborRAG/pull/7)
+- Confluence pages are converted into structured text and tables [#16](https://github.com/cbtw-apac/HarborRAG/pull/16)
+- Optional attachment ingestion for Confluence and Jira [#19](https://github.com/cbtw-apac/HarborRAG/pull/19)
+- Local file discovery reports skipped files with a reason [#14](https://github.com/cbtw-apac/HarborRAG/pull/14)
 
-#### Qdrant-loader-mcp-server
+#### harborrag-app
 
-- Qdrant hybrid search support with sparse+dense pipeline integration [#184]
+- `harborrag` operator CLI [#1](https://github.com/cbtw-apac/HarborRAG/pull/1)
+- HTTP control-plane API with authentication, role-based access, health checks and a standard error format [#7](https://github.com/cbtw-apac/HarborRAG/pull/7)
+- Read APIs for projects, sources, activity, settings and metrics [#11](https://github.com/cbtw-apac/HarborRAG/pull/11)
+- Ingestion and connection APIs with live progress streaming [#25](https://github.com/cbtw-apac/HarborRAG/pull/25) [#34](https://github.com/cbtw-apac/HarborRAG/pull/34)
 
-### Fixed
+#### harborrag-engine
 
-#### Qdrant-loader
+- Ingestion pipeline that skips unchanged documents instead of re-parsing and re-embedding them [#12](https://github.com/cbtw-apac/HarborRAG/pull/12) [#22](https://github.com/cbtw-apac/HarborRAG/pull/22)
+- Table-aware chunking [#15](https://github.com/cbtw-apac/HarborRAG/pull/15) [#16](https://github.com/cbtw-apac/HarborRAG/pull/16)
+- Dense, sparse and hybrid retrieval that only cites the current version of a document [#12](https://github.com/cbtw-apac/HarborRAG/pull/12) [#27](https://github.com/cbtw-apac/HarborRAG/pull/27)
+- Knowledge graph of document structure and source relationships [#12](https://github.com/cbtw-apac/HarborRAG/pull/12) [#38](https://github.com/cbtw-apac/HarborRAG/pull/38)
+- Retrieval-grounded chat with streaming, and a bounded multi-turn agent [#22](https://github.com/cbtw-apac/HarborRAG/pull/22)
 
-- Queue concurrency and failure-path hardening, including race-condition fixes and safer startup/auth/readiness handling [#307] [#311]
-- State DB and Alembic path resolution reliability, plus safer rollback behavior for multi-project transactions [#270] [#285] [#290]
-- Deleted Jira issues are now cleaned up from Qdrant during re-ingestion and delete flows [#307]
-- Empty-chunk regression prevention and CORS environment configuration fixes [#268] [#293]
+#### harborrag-mcp-server
 
-### Changed
+- MCP server with `vector_search` and graph tools for triplets, paths and subgraphs [#10](https://github.com/cbtw-apac/HarborRAG/pull/10) [#22](https://github.com/cbtw-apac/HarborRAG/pull/22) [#27](https://github.com/cbtw-apac/HarborRAG/pull/27)
 
-#### Qdrant-loader
+#### harborrag-memory
 
-- Ingestion pipeline refactored to a streaming-oriented flow for queue-driven execution [#295]
+- Short-term and working memory for chat sessions [#22](https://github.com/cbtw-apac/HarborRAG/pull/22)
 
-## [1.0.2] - 2026-05-12
+#### harborrag-runtime
 
-### Changed
+- Durable ingestion on Temporal: survives worker restarts, retries single documents, and supports pause, resume and cancel [#12](https://github.com/cbtw-apac/HarborRAG/pull/12) [#24](https://github.com/cbtw-apac/HarborRAG/pull/24)
+- Rebuild vector and graph indexes from stored content without re-crawling sources [#12](https://github.com/cbtw-apac/HarborRAG/pull/12)
+- Temporal settings in YAML configuration [#32](https://github.com/cbtw-apac/HarborRAG/pull/32)
+
+#### Deployment
+
+- Docker Compose stack and `dev.sh` scripts to run the full stack locally [#22](https://github.com/cbtw-apac/HarborRAG/pull/22) [#32](https://github.com/cbtw-apac/HarborRAG/pull/32)
 
 #### Documentation
 
-- Updated contributing guide for external contributors [#273]
+- Public documentation website with interactive architecture and feature sections [#31](https://github.com/cbtw-apac/HarborRAG/pull/31) [#40](https://github.com/cbtw-apac/HarborRAG/pull/40)
+- Data-lifecycle, runtime-reliability, publication and security guides [#31](https://github.com/cbtw-apac/HarborRAG/pull/31)
 
-## [1.0.1] - 2026-04-23
+#### Development
+
+- Pre-commit and pre-push hooks running the same quality gates as CI [#28](https://github.com/cbtw-apac/HarborRAG/pull/28)
 
 ### Fixed
 
-#### Qdrant-loader
+#### harborrag-adapters
 
-- Fixed UI layout issues across website pages [#253]
-- Privacy policy `last_updated` fallback now uses template file mtime instead of build date when Git timestamp is unavailable [#259]
+- CMYK images are converted before OCR [#37](https://github.com/cbtw-apac/HarborRAG/pull/37)
+- Clearer errors for undecodable text files and password-protected presentations [#18](https://github.com/cbtw-apac/HarborRAG/pull/18) [#22](https://github.com/cbtw-apac/HarborRAG/pull/22)
+
+#### harborrag-engine
+
+- Retrieval never returns a superseded document version during a concurrent publish [#31](https://github.com/cbtw-apac/HarborRAG/pull/31)
+- Graph subgraph search returns complete results and no longer times out on large graphs [#35](https://github.com/cbtw-apac/HarborRAG/pull/35)
+- Jira subtasks no longer appear as a separate node from their parent issue [#33](https://github.com/cbtw-apac/HarborRAG/pull/33)
+- The graph keeps page and issue membership separate from document structure across all connectors [#38](https://github.com/cbtw-apac/HarborRAG/pull/38)
+- Relation filters only accept relation types the graph actually stores [#36](https://github.com/cbtw-apac/HarborRAG/pull/36)
+
+#### harborrag-mcp-server
+
+- The local MCP HTTP server works on Windows [#26](https://github.com/cbtw-apac/HarborRAG/pull/26)
+
+#### harborrag-runtime
+
+- Parsing falls back to in-process when a subprocess cannot start, instead of failing the document [#30](https://github.com/cbtw-apac/HarborRAG/pull/30)
 
 #### Documentation
 
-- Updated docs and removed broken internal links [#258]
-
-## [1.0.0] - 2026-04-09
-
-### Added
-
-#### Qdrant-loader
-
-- Contextual embeddings for enriched chunk context during ingestion [#221]
-
-### Fixed
-
-#### Qdrant-loader
-
-- Jira Cloud connection failure due to deprecated search API endpoints [#215]
-- Duplicate chunks for Python files by rewriting AST parser [#217]
-- Duplicate document IDs causing missing chunks in metric tracking [#222]
-- Ingestion metrics: aligned size metrics and aggregated project results [#222]
-- JQL injection and query breaking when configuration values include special characters [#223]
-- Jira connector validation for environment configuration and connection errors [#224]
-- Optional `issue_types` and `include_statuses` configuration for Jira connector [#223]
-- Error message sanitization to prevent accidental exposure of sensitive data [#230]
-- Contextual embedding content formatting [#228]
-- YAML syntax error and broken markdown in configuration documentation [#231]
-
-#### Qdrant-loader-core
-
-- Sensitive data redaction in logging processors [#230]
-
-#### Qdrant-loader-mcp-server
-
-- Embedding logic and configuration for local (Ollama) model support [#229]
-- `vector_search_service` to use correct `embedding_model` parameter [#229]
-- Retry logic and failure context reporting in search pipeline [#229]
+- Website build fixes for link checking, coverage pages, UTF-8 output and asset paths [#43](https://github.com/cbtw-apac/HarborRAG/pull/43) [#44](https://github.com/cbtw-apac/HarborRAG/pull/44) [#45](https://github.com/cbtw-apac/HarborRAG/pull/45) [#48](https://github.com/cbtw-apac/HarborRAG/pull/48)
 
 ### Changed
 
-#### Qdrant-loader
+#### harborrag
 
-- Aligned configuration templates with Ollama-first and OpenAI unified setup [#231]
-- Migrated pip/venv to uv for monorepo package management [#220]
-- Updated deprecated GitHub Actions from Node.js 20 to Node.js 24 [#227]
-- Updated website UI to v1 [#219]
-
-## [0.9.0] - 2026-03-26
-
-### Added
-
-#### Qdrant-loader
-
-- `enable_semantic_analysis` global NLP kill switch in `chunking` config to skip spaCy/LDA processing entirely for faster ingestion [#189]
-- `enable_enhanced_semantic_analysis` opt-in flag in `chunking` config to gate advanced NLP fields (`pos_tags`, `dependencies`, `document_similarity`) [#195]
-
-#### Qdrant-loader-mcp-server
-
-- `expand_chunk_context` MCP tool to retrieve surrounding chunks for richer context around a specific chunk [#185]
-- `cluster_session_id` required parameter to `expand_cluster` tool schema for session isolation [#175]
-
-### Fixed
-
-#### Qdrant-loader
-
-- Semantic analyzer now filters out garbage/punctuation-only entities from NLP metadata [#178]
-- Improved semantic similarity caching to avoid self-matches and keep similarity results fresh across repeated enhanced analyses [#195]
-
-#### Qdrant-loader-mcp-server
-
-- Instance-level `_clustering_cache` causing cross-request data leakage in `IntelligenceHandler`; replaced with session-scoped store with TTL cleanup [#175]
-- MCP server concurrency improved with FastAPI-centric workers and semaphore-based search load distribution [#176]
-- Removed redundant top-level `schemas.py` that duplicated per-tool schema modules [#181]
-- Search handler config instance de-duplicated to eliminate redundant initialization [#174]
-
-### Changed
-
-#### Qdrant-loader-mcp-server
-
-- CLI and transport layer refactored: `server.py` centralizes startup; HTTP handler split into focused route modules [#176]
-
-## [0.8.1] - 2026-03-24
-
-### Fixed
-
-- CI secret injection restricted to develop/main branches only [#187]
-- CI secrets and integration tests skipped for fork/Dependabot PRs [#187]
-
-### Changed
-
-- Removed `uv.lock` from version control tracking [#187]
-
-## [0.8.0] - 2026-03-17
-
-### Removed
-
-#### Qdrant-loader
-
-- Legacy binary Office formats (`.doc`/`.ppt`) no longer supported [#145]
-
-### Fixed
-
-#### Qdrant-loader
-
-- Unsupported-type fallback now skips ingestion for legacy `.doc`/`.ppt` files [#145]
-- Excel chunk overlap consistency [#142]
-- `.xls` inputs now treated as Excel files for chunking strategy and metadata [#141]
-
-#### Qdrant-loader-mcp-server
-
-- Applied NLP processing only to keyword-search flow [#134]
-- Lazily loaded `qdrant-client`, `spaCy`, and network imports in MCP server [#132]
-- Reduced CLI startup time by lazily loading the OpenAI SDK [#131]
-
-### Added
-
-#### Qdrant-loader-mcp-server
-
-- Cross-encoder reranking to improve retrieval relevance [#151]
-- `expand_document` MCP tool to expand context around a specific chunk [#149]
-- `expand_cluster` MCP tool with detailed analysis of document grouping and relationships [#146]
-- WRRF ranking for hybrid search to improve result quality [#133]
-
-### Changed
-
-- Simplified configuration with smart defaults and a setup wizard [#144]
-
-## [0.7.6] - 2026-01-22
-
-### Changed
-
-- Documentation terminology updated from "Release Notes" to "Changelog" [#112]
-- Applied consistent formatting across workflow and updated navigation links [#112]
-
-## [0.7.5] - 2026-01-20
-
-### Fixed
-
-#### Qdrant-loader-mcp-server
-
-- Mixed document types (dict/object) causing "Untitled" and empty `content_preview` in results [#92]
-- Incorrect usage of NestedCondition for `project_ids` filter replaced with dot notation [#97]
-- Search results not respecting user-specified `limit` parameter (now defaults to 5) [#98]
-
-### Added
-
-#### Qdrant-loader-mcp-server
-
-- Optional `similarity_threshold` parameter (default 0.7) to `find_similar_documents` for filtering by minimum similarity score [#91]
-- Separate `fetch_limit` from user `limit` with configurable defaults for better control [#98]
-
-### Changed
-
-#### Qdrant-loader-mcp-server
-
-- Updated `reason` field from `explanation` to `recommendation_reason` in complementary content results [#100]
-- Enhanced validation for text field types to prevent display issues [#92]
-
-## [0.7.4] - 2025-12-11
-
-### Fixed
-
-#### Qdrant-loader
-
-- Windows asyncio event loop crashes with signal handling and stdio support [#76]
-- --log-level CLI option not working after logging initialization [#63]
-- Missing prometheus-client dependency causing import errors [#75]
-- Deprecated langchain.text_splitter import warnings [#76]
-
-#### Qdrant-loader-mcp-server
-
-- Missing Spacy dependency causing Cursor MCP crash on startup [#82]
-- MCP Search API compatibility issues with qdrant-client 1.16 [#78]
-
-### Added
-
-#### Qdrant-loader
-
-- Test suite cross-platform support [#76]
-
-## [0.7.3] - 2025-09-11
-
-### Fixed
-
-#### Qdrant-loader
-
-- Logging duplication where CLI commands printed each log message 2-4 times [#56]
-
-### Changed
-
-#### Qdrant-loader-core
-
-- Unified logging architecture with centralized configuration across all packages [#56]
-- Idempotent setup with new `reconfigure()` method [#56]
-
-## [0.7.2] - 2025-09-05
-
-### Changed
-
-- Internal inter-package dependencies now pinned to unified release version [#54]
-- Enhanced dry-run output to preview internal dependency pin changes [#54]
-- Enforced explicit release order: bump → update classifiers → pin deps → commit → tag → release [#54]
-- Updated commit messages to reflect classifier and internal dependency updates [#54]
-
-## [0.7.1] - 2025-09-04
-
-### Added
-
-#### Qdrant-loader-core
-
-- Azure OpenAI support with robust endpoint handling (BETA) [#52]
-- Ollama endpoint handling [#52]
-- Unified `global.llm.*` configuration for provider-agnostic setup [#52]
-- Structured logging for LLM requests (provider, operation, model, latency) [#52]
-- Secret redaction in logs [#52]
-- Normalized exception mapping across providers [#52]
-
-### Changed
-
-#### Qdrant-loader-core
-
-- Vector size now read from config instead of hardcoded `1536` defaults [#52]
-- Centralized LLM layer with provider adapters [#52]
-- Direct OpenAI imports removed from application code [#52]
-- Tests and documentation updated for provider-agnostic architecture [#52]
-
-#### Qdrant-loader-mcp-server
-
-- MCP server prefers config file loading with CLI/env/file precedence [#53]
-
-### Deprecated
-
-#### Qdrant-loader-core
-
-- Legacy fields `global.embedding.*` and `file_conversion.markitdown.*` (deprecation warnings shown) [#52]
+- License changed to Apache 2.0 [#3](https://github.com/cbtw-apac/HarborRAG/pull/3)
 
 ### Security
 
-#### Qdrant-loader-mcp-server
+#### harborrag-adapters
 
-- Redacted `--print-config` for MCP server [#53]
+- Connector credentials are encrypted at rest [#25](https://github.com/cbtw-apac/HarborRAG/pull/25)
+- Outbound requests to private or disallowed addresses are blocked [#8](https://github.com/cbtw-apac/HarborRAG/pull/8)
 
-## [0.6.1] - 2025-08-13
+#### harborrag-app
 
-### Fixed
+- Every control-plane API call is limited to the caller's tenant [#23](https://github.com/cbtw-apac/HarborRAG/pull/23)
+- Secrets are redacted from API responses and diagnostics [#8](https://github.com/cbtw-apac/HarborRAG/pull/8) [#11](https://github.com/cbtw-apac/HarborRAG/pull/11)
+- Production refuses to run on the default SQLite database [#8](https://github.com/cbtw-apac/HarborRAG/pull/8)
 
-#### Qdrant-loader-mcp-server
+#### harborrag-mcp-server
 
-- Timeout and error issues in `detect_document_conflicts` tool (achieved P95 latency 8-10s) [#45]
-- AttributeError in conflict formatter: `'dict' object has no attribute 'document_id'` [#45]
+- The audit log refuses symlinks and other unsafe files [#26](https://github.com/cbtw-apac/HarborRAG/pull/26) [#27](https://github.com/cbtw-apac/HarborRAG/pull/27)
 
-### Added
+#### Deployment
 
-#### Qdrant-loader-mcp-server
+- Database, MinIO and Grafana passwords must be supplied by the operator [#31](https://github.com/cbtw-apac/HarborRAG/pull/31)
 
-- Tiered analysis with intelligent document pair prioritization [#45]
-- Parallel processing with concurrent Qdrant vector retrieval [#45]
-- 8 configuration options for conflict detection performance tuning [#45]
-- Detailed performance statistics in tool responses [#45]
-- Optional per-call parameter overrides for conflict detection [#45]
-
-### Changed
-
-#### Qdrant-loader-mcp-server
-
-- Strict budgeting for expensive LLM calls (default 2 pairs) [#45]
-- Graceful degradation with partial results instead of hard failures [#45]
-- Tool schema enhanced with performance parameters [#45]
-- Error handling for malformed document data [#45]
-
-## [0.6.0] - 2025-08-12
-
-### Added
-
-#### Qdrant-loader-mcp-server
-
-- FastAPI-based HTTP transport alongside stdio transport [#43]
-- Server-Sent Events (SSE) streaming capabilities [#43]
-- `--transport` CLI option to choose between stdio and HTTP modes [#43]
-- Health check endpoints for production deployment [#43]
-- Structured tool output with JSON content [#43]
-- Tool behavioral annotations for all 8 tools [#43]
-- Protocol version validation with graceful degradation [#43]
-- Comprehensive session management for HTTP connections [#43]
-
-### Changed
-
-#### Qdrant-loader-mcp-server
-
-- MCP Protocol upgraded from 2024-11-05 to 2025-06-18 [#43]
-- Modular transport layer with clean separation [#43]
-- Error handling with improved messages [#43]
-- Connection handling performance optimizations [#43]
-
-## [0.5.1] - 2025-07-28
-
-### Changed
-
-#### Qdrant-loader-core
-
-- All chunking strategies refactored into modular components [#39]
-- Dedicated classes for document parsing, section splitting, metadata extraction [#39]
-- HTML chunking with robust handling for empty content and malformed HTML [#39]
-- Code and JSON strategy complete modular redesign [#39]
-- Chunk processing with additional metadata fields [#39]
-- Configuration templates with new strategy-specific options [#39]
-
-## [0.5.0] - 2025-07-25
-
-### Added
-
-#### Qdrant-loader-mcp-server
-
-- Cross-document intelligence: similarity analysis, clustering, relationship detection [#35]
-- Intent-aware adaptive search with AI-powered query understanding [#35]
-- Knowledge graph integration with entity relationships [#35]
-- Topic-driven search chaining with automatic discovery [#35]
-- Dynamic faceted search with real-time generation [#35]
-- spaCy integration for advanced NLP processing [#35]
-
-#### Qdrant-loader
-
-- `--force` flag to bypass change detection for complete reprocessing [#35]
-
-### Changed
-
-#### Qdrant-loader-core
-
-- Topic extraction with enhanced LDA modeling [#35]
-- Entity recognition with structured conversion [#35]
-- Chunking with improved timeout handling [#35]
-- Structured logging for semantic analysis [#35]
-
-## [0.4.15] - 2025-07-22
-
-### Fixed
-
-#### Qdrant-loader-core
-
-- Critical chunking inconsistency (all strategies now use character-based `chunk_size`) [#33]
-
-### Changed
-
-#### Qdrant-loader-core
-
-- Markdown strategy refactored into focused components [#33]
-- Hierarchical metadata with intelligent section analysis [#33]
-- Split level detection based on document structure [#33]
-- Boundary detection using tokenizer for word/token boundaries [#33]
-
-### Added
-
-#### Qdrant-loader-core
-
-- Comprehensive integration tests for strategy consistency [#33]
-
-## [0.4.14] - 2025-07-13
-
-### Fixed
-
-#### Qdrant-loader-core
-
-- Regex error in Excel table detection: `bad character range |-\s` [#33]
-- Large Excel tables treated as single massive chunks [#33]
-- Token limit warnings for large Excel chunks [#33]
-
-### Changed
-
-#### Qdrant-loader-core
-
-- Logical unit management with intelligent splitting at line boundaries [#33]
-- Efficient chunking for large Excel files [#33]
-- Error handling with better error messages [#33]
-- Table structure preservation during chunking [#33]
-
-## [0.4.13] - 2025-07-11
-
-### Added
-
-#### Qdrant-loader-core
-
-- Sheet-aware sectioning for Excel files (split on H2 headers) [#33]
-- Table-aware chunking with specialized `_split_excel_sheet_content` method [#33]
-- Intelligent content detection based on `original_file_type` metadata [#33]
-- 3 test cases for Excel chunking scenarios [#33]
-
-### Changed
-
-#### Qdrant-loader-core
-
-- Excel-to-markdown chunking in MarkdownChunkingStrategy [#33]
-- Context-aware splitting with different header level thresholds [#33]
-- Metadata tracking with `is_excel_sheet` field [#33]
-- Table boundary preservation in chunking [#33]
-
-## [0.4.12] - 2025-07-10
-
-### Fixed
-
-#### Qdrant-loader-core
-
-- Missing chunk overlap in MarkdownChunkingStrategy [#33]
-
-### Added
-
-#### Qdrant-loader-core
-
-- Intelligent overlap calculation using paragraph/sentence boundaries [#33]
-- Comprehensive overlap testing [#33]
-
-### Changed
-
-#### Qdrant-loader-core
-
-- Overlap configuration support (0 for no overlap, up to 25% for context) [1f53556]
-
-## [0.4.11] - 2025-07-10
-
-### Fixed
-
-#### Qdrant-loader-core
-
-- File size detection limits for larger documents [6160435]
-- MarkdownChunkingStrategy not respecting `chunk_size` configuration [6160435]
-- Unique chunk ID generation (chunks had identical IDs causing overwrites) [6160435]
-
-### Added
-
-#### Qdrant-loader-core
-
-- `max_chunks_per_document` configuration parameter [6160435]
-
-### Changed
-
-#### Qdrant-loader-core
-
-- Chunk count management with configurable limits [6160435]
-- Error messages with actionable configuration advice [6160435]
-- Section limits now dynamic (50% of max_chunks_per_document) [6160435]
-
-### Removed
-
-#### Qdrant-loader-core
-
-- Conflicting `max_document_size` parameter [6160435]
-
-## [0.4.10] - 2025-06-18
-
-### Fixed
-
-#### Qdrant-loader
-
-- Duplicate debug logging with `[DEBUG] [DEBUG]` tags [c72a872]
-- Mixed path separators in Windows log output [c72a872]
-- .txt file processing when `file_types: []` was empty [c72a872]
-
-#### Qdrant-loader-core
-
-- Windows file URL parsing for LocalFile connector [c72a872]
-- Git connector document URL generation with Windows paths [c72a872]
-
-### Changed
-
-#### Qdrant-loader
-
-- Logging verbosity control for third-party libraries [c72a872]
-- Emoji handling for Windows console [c72a872]
-- SQLite logs now suppressed [c72a872]
-
-#### Qdrant-loader-core
-
-- Path normalization across all connectors [c72a872]
-- Timeout handling (threading on Windows, signals on Unix) [c72a872]
-
-### Added
-
-#### Qdrant-loader
-
-- 38 Windows compatibility test cases [c72a872]
-
-## [0.4.9] - 2025-06-18
-
-### Fixed
-
-#### Qdrant-loader-core
-
-- Missing `content_type="md"` field in `_create_deleted_document` method [430cb2a]
-
-## [0.4.8] - 2025-06-17
-
-### Fixed
-
-#### Qdrant-loader-core
-
-- Windows file URL parsing in LocalFile Connector [b60e6e0]
-- Git Connector document URL generation with Windows paths [b60e6e0]
-- File conversion timeout handling for cross-platform [b60e6e0]
-- MarkItDown Windows signal compatibility [b60e6e0]
-
-#### Qdrant-loader
-
-- Console emoji handling for Windows [b60e6e0]
-- Duplicate log level display [b60e6e0]
-
-### Added
-
-#### Qdrant-loader
-
-- 38 Windows compatibility test cases [b60e6e0]
-
-## [0.4.7] - 2025-06-09
-
-### Fixed
-
-#### Qdrant-loader
-
-- Upgrade instructions to include `qdrant-loader-mcp-server` package [fecc0dc]
-
-#### Qdrant-loader-core
-
-- Branch display logic to default to 'main' when unknown [fecc0dc]
-
-### Changed
-
-#### Qdrant-loader
-
-- Configuration template with detailed comments [fecc0dc]
-- Release script with automatic RELEASE_NOTES.md validation [fecc0dc]
-
-#### Qdrant-loader-core
-
-- Logging in PublicDocsConnector [fecc0dc]
-
-## [0.4.6] - 2025-06-03
-
-### Added
-
-#### Qdrant-loader
-
-- Automatic update notifications when new versions available [3604f92]
-- Non-intrusive background version checking [3604f92]
-
-## [0.4.5] - 2025-06-03
-
-### Fixed
-
-#### Qdrant-loader
-
-- Version detection using `importlib.metadata.version()` [#25]
-
-#### Qdrant-loader-core
-
-- Circular imports in config → connectors → config cycle [#25]
-
-### Changed
-
-#### Qdrant-loader
-
-- CLI startup time reduced by 60-67% for basic commands [#24]
-  - `--help`: ~6.8s → 2.33s (66% improvement)
-  - `--version`: ~6.3s → 2.57s (59% improvement)
-- Lazy loading for heavy modules (96-97% import time reduction) [#25]
-
-### Added
-
-#### Qdrant-loader-core
-
-- Warning capture system for Excel file processing [#25]
-- Structured logging for openpyxl warnings [#25]
-- Smart detection for "Data Validation" and "Conditional Formatting" warnings [#25]
-- Summary reporting for unsupported Excel features [#25]
-
-## [0.4.4] - 2025-06-03
-
-### Fixed
-
-#### Qdrant-loader-core
-
-- File conversion initialization with missing `set_file_conversion_config` calls [#21]
-- Converted files using wrong chunking strategy [#21]
-- NLP processing skipped for converted files [#21]
-- MarkdownChunkingStrategy infinite loops with very long words [#21]
-
-#### Qdrant-loader
-
-- ResourceManager cleanup causing workers to exit prematurely [#21]
-
-### Added
-
-#### Qdrant-loader-core
-
-- Safety limits: `MAX_CHUNKS_PER_SECTION = 100` and `MAX_CHUNKS_PER_DOCUMENT = 500` [#21]
-- Handling for words longer than `max_size` [#21]
-- Comprehensive tests for converted file NLP processing [#21]
-
-### Changed
-
-#### Qdrant-loader-core
-
-- Strategy selection based on conversion status [#21]
-- Metadata propagation for converted files [#21]
-- `MAX_CHUNKS_TO_PROCESS` increased from 100 to 1000 chunks [#21]
-- Large document handling (up to ~1000KB text limit) [#21]
-
-#### Qdrant-loader
-
-- Change detection for incremental updates [#21]
-- Signal handling for graceful shutdown [#21]
-
-[2.0.0a1]: https://github.com/cbtw-apac/HarborRAG/compare/qdrant-loader-v1.0.3...harborrag-v2.0.0a1
-[1.0.3]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v1.0.2...qdrant-loader-v1.0.3
-[1.0.2]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v1.0.1...qdrant-loader-v1.0.2
-[1.0.1]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v1.0.0...qdrant-loader-v1.0.1
-[1.0.0]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.9.0...qdrant-loader-v1.0.0
-[0.9.0]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.8.1...qdrant-loader-v0.9.0
-[0.8.1]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.8.0...qdrant-loader-v0.8.1
-[0.8.0]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.7.6...qdrant-loader-v0.8.0
-[0.7.6]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.7.5...qdrant-loader-v0.7.6
-[0.7.5]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.7.4...qdrant-loader-v0.7.5
-[0.7.4]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.7.3...qdrant-loader-v0.7.4
-[0.7.3]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.7.2...qdrant-loader-v0.7.3
-[0.7.2]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.7.1...qdrant-loader-v0.7.2
-[0.7.1]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.6.1...qdrant-loader-v0.7.1
-[0.6.1]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.6.0...qdrant-loader-v0.6.1
-[0.6.0]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.5.1...qdrant-loader-v0.6.0
-[0.5.1]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.5.0...qdrant-loader-v0.5.1
-[0.5.0]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.15...qdrant-loader-v0.5.0
-[0.4.15]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.14...qdrant-loader-v0.4.15
-[0.4.14]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.13...qdrant-loader-v0.4.14
-[0.4.13]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.12...qdrant-loader-v0.4.13
-[0.4.12]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.11...qdrant-loader-v0.4.12
-[0.4.11]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.10...qdrant-loader-v0.4.11
-[0.4.10]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.9...qdrant-loader-v0.4.10
-[0.4.9]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.8...qdrant-loader-v0.4.9
-[0.4.8]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.7...qdrant-loader-v0.4.8
-[0.4.7]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.6...qdrant-loader-v0.4.7
-[0.4.6]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.5...qdrant-loader-v0.4.6
-[0.4.5]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.4...qdrant-loader-v0.4.5
-[0.4.4]: https://github.com/martin-papy/qdrant-loader/compare/qdrant-loader-v0.4.2...qdrant-loader-v0.4.4
+[Unreleased]: https://github.com/cbtw-apac/HarborRAG/compare/harborrag-v2.0.0...HEAD
+[2.0.0]: https://github.com/cbtw-apac/HarborRAG/compare/harborrag-v2.0.0a2...harborrag-v2.0.0
+[2.0.0a2]: https://github.com/cbtw-apac/HarborRAG/compare/harborrag-v2.0.0a1...harborrag-v2.0.0a2
+[2.0.0a1]: https://github.com/cbtw-apac/HarborRAG/releases/tag/harborrag-v2.0.0a1

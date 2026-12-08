@@ -1,87 +1,69 @@
-"""The exported OpenAPI schema is valid, stable JSON with the M0 surface (ST10)."""
+"""The exported OpenAPI schema is valid, stable JSON with the v2.0.0 surface."""
 
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
 from harborrag_app import __version__
 from harborrag_app.api.export_openapi import export_openapi
 
+_ERROR_REF = {"$ref": "#/components/schemas/Error"}
+_STANDARD_ERRORS = {"401", "403", "429", "500", "503", "504"}
+
 
 @pytest.mark.blackbox
-def test_export_produces_stable_schema_with_m0_surface() -> None:
-    """Schema parses, carries the title/version, the M0 routes, and the
+def test_export_produces_stable_schema_with_the_v2_surface() -> None:
+    """Schema parses, carries the title/version, exactly the v2.0.0 routes, and the
     bearer security scheme; two exports are byte-identical (diffable in CI)."""
     rendered = export_openapi()
     schema = json.loads(rendered)
     assert schema["info"]["title"] == "HarborRAG Control Plane API"
     assert schema["info"]["version"] == __version__
     paths = schema["paths"]
-    assert {
-        "/api/v1/metrics",
-        "/api/v1/health",
-        "/api/v1/readyz",
-        "/api/v1/diagnostics",
-        "/api/v1/ingestions",
-        "/api/v1/ingestions/{run_id}",
-        "/api/v1/ingestions/{run_id}/actions",
-        "/api/v1/ingestions/{run_id}/result",
-        "/v1/ingestions",
-        "/v1/ingestions/{task_id}",
-        "/v1/ingestions/{task_id}/documents",
-        "/v1/ingestions/{task_id}/pause",
-        "/v1/ingestions/{task_id}/resume",
-        "/v1/ingestions/{task_id}/cancel",
-        "/v1/ingestions/{task_id}/retry-failures",
-        "/v1/connections",
+    assert set(paths) == {
+        "/healthz",
+        "/readyz",
+        "/v1/admin/connections",
+        "/v1/admin/failures",
+        "/v1/admin/failures/retry",
+        "/v1/admin/ingestions",
+        "/v1/admin/ingestions/{ingestion_id}",
+        "/v1/admin/ingestions/{ingestion_id}/cancel",
+        "/v1/admin/ingestions/{ingestion_id}/documents",
+        "/v1/admin/ingestions/{ingestion_id}/events",
+        "/v1/admin/ingestions/{ingestion_id}/pause",
+        "/v1/admin/ingestions/{ingestion_id}/resume",
+        "/v1/admin/ingestions/{ingestion_id}/retry-failures",
+        "/v1/admin/projects",
+        "/v1/admin/projects/{project_id}",
+        "/v1/admin/projects/{project_id}/connections/{connection_id}",
+        "/v1/admin/projects/{project_id}/connections/{connection_id}/test",
+        "/v1/admin/schedules",
+        "/v1/admin/schedules/{schedule_id}",
+        "/v1/admin/schedules/{schedule_id}/pause",
+        "/v1/admin/schedules/{schedule_id}/resume",
+        "/v1/admin/schedules/{schedule_id}/trigger",
+        "/v1/admin/settings",
+        "/v1/admin/settings/schema",
+        "/v1/admin/source-types",
         "/v1/chat/completions",
         "/v1/chat/sessions",
-        "/v1/chat/sessions/{session_id}",
         "/v1/chat/sessions/{session_id}/messages",
-        "/v1/agent/sessions",
-        "/v1/agent/sessions/{session_id}",
-        "/v1/agent/sessions/{session_id}/messages",
-        "/v1/agent/runs/{run_id}/resume",
-        "/v1/agent/completions",
-        "/v1/retrieval/vector",
-        "/v1/retrieval/graph/triplets",
-        "/v1/retrieval/graph/paths",
-        "/v1/retrieval/graph/subgraphs",
-        "/v1/memory/memories",
-        "/v1/memory/memories/{memory_id}",
-        "/v1/memory/sessions/{session_id}",
-        "/v1/memory/users/{user_id}",
-        "/v1/admin/projections/{tenant}",
-    } <= set(paths)
-    assert set(paths["/v1/ingestions"]) >= {"get", "post"}
-    assert set(paths["/v1/connections"]) == {"get"}
-    assert set(paths["/v1/chat/completions"]) >= {"post"}
-    assert "get" not in paths["/v1/chat/completions"]
-    assert set(paths["/v1/agent/completions"]) >= {"post"}
-    assert "get" not in paths["/v1/agent/completions"]
-    assert "/v1/retrieval/search" not in paths
-    assert set(paths["/v1/agent/sessions"]) == {"get", "post"}
+        "/v1/me",
+        "/v1/projects/{project_id}/connections",
+    }
+    assert set(paths["/v1/chat/completions"]) == {"post"}
     assert set(paths["/v1/chat/sessions"]) == {"get", "post"}
-    assert set(paths["/v1/chat/sessions/{session_id}"]) == {"patch", "delete"}
     assert set(paths["/v1/chat/sessions/{session_id}/messages"]) == {"get"}
-    assert set(paths["/v1/memory/memories"]) == {"get"}
-    assert set(paths["/v1/memory/users/{user_id}"]) == {"delete"}
-    for path in (
-        "/api/v1/diagnostics",
-        "/api/v1/ingestions",
-        "/api/v1/ingestions/{run_id}",
-        "/api/v1/ingestions/{run_id}/actions",
-        "/api/v1/ingestions/{run_id}/result",
-    ):
-        assert all(operation["deprecated"] is True for operation in paths[path].values())
     assert "HTTPBearer" in schema["components"]["securitySchemes"]
     assert rendered == export_openapi()
 
 
 @pytest.mark.blackbox
-def test_chat_and_agent_request_examples_are_sendable_as_written() -> None:
+def test_chat_request_examples_are_sendable_as_written() -> None:
     """The docs schema example must be a body a reader can paste and send.
 
     Every optional field on these requests carries a pattern, so without an
@@ -94,16 +76,9 @@ def test_chat_and_agent_request_examples_are_sendable_as_written() -> None:
     schema = json.loads(export_openapi())
     components = schema["components"]["schemas"]
     # Optional fields whose generated values would name absent resources.
-    unsendable = {"project_id", "model"}
+    unsendable = {"project_id", "project_ids", "connections", "session_id", "model"}
 
-    for name in (
-        "ChatCompletionRequest",
-        "AgentCompletionRequest",
-        "AgentResumeRequest",
-        "ChatSessionCreateRequest",
-        "AgentSessionCreateRequest",
-        "ConversationRenameRequest",
-    ):
+    for name in ("ChatCompletionRequest", "ChatSessionCreateRequest"):
         examples = components[name].get("examples")
         assert examples, f"{name} must publish a request example"
         for example in examples:
@@ -120,11 +95,7 @@ def test_chat_and_agent_request_examples_are_sendable_as_written() -> None:
                     assert value.strip(), f"{name} example field {field!r} is blank"
 
     # The required fields must actually be present, or the example cannot be sent.
-    for name, required in (
-        ("ChatCompletionRequest", {"prompt"}),
-        ("AgentCompletionRequest", {"prompt"}),
-        ("AgentResumeRequest", {"session_id"}),
-    ):
+    for name, required in (("ChatCompletionRequest", {"message"}),):
         example = components[name]["examples"][0]
         assert required <= set(example), f"{name} example omits {required - set(example)}"
 
@@ -133,6 +104,96 @@ def test_chat_and_agent_request_examples_are_sendable_as_written() -> None:
 
     body = schema["paths"]["/v1/chat/completions"]["post"]["requestBody"]
     examples = body["content"]["application/json"]["examples"]
-    assert next(iter(examples)) == "existing_session"
-    assert examples["existing_session"]["value"]["session_id"].startswith("session-")
-    assert "session_id" not in examples["new_session"]["value"]
+    assert next(iter(examples)) == "question"
+    assert "session_id" not in examples["question"]["value"]
+    assert examples["session_question"]["value"]["session_id"].startswith("ses_")
+
+
+_OPERATION_IDS = {
+    ("get", "/v1/me"): "me",
+    ("get", "/v1/admin/source-types"): "list_source_types",
+    ("get", "/v1/admin/connections"): "list_connections",
+    ("get", "/v1/admin/projects/{project_id}/connections/{connection_id}"): "get_connection",
+    ("put", "/v1/admin/projects/{project_id}/connections/{connection_id}"): "put_connection",
+    ("delete", "/v1/admin/projects/{project_id}/connections/{connection_id}"): "delete_connection",
+    ("post", "/v1/admin/projects/{project_id}/connections/{connection_id}/test"): "test_connection",
+    ("get", "/v1/admin/projects"): "list_projects",
+    ("get", "/v1/admin/projects/{project_id}"): "get_project",
+    ("put", "/v1/admin/projects/{project_id}"): "put_project",
+    ("delete", "/v1/admin/projects/{project_id}"): "delete_project",
+    ("get", "/v1/projects/{project_id}/connections"): "list_searchable_connections",
+    ("post", "/v1/admin/ingestions"): "start_ingestion",
+    ("get", "/v1/admin/ingestions"): "list_ingestions",
+    ("get", "/v1/admin/ingestions/{ingestion_id}"): "get_ingestion",
+    ("get", "/v1/admin/ingestions/{ingestion_id}/documents"): "list_ingestion_documents",
+    ("get", "/v1/admin/ingestions/{ingestion_id}/events"): "stream_ingestion",
+    ("post", "/v1/admin/ingestions/{ingestion_id}/pause"): "pause_ingestion",
+    ("post", "/v1/admin/ingestions/{ingestion_id}/resume"): "resume_ingestion",
+    ("post", "/v1/admin/ingestions/{ingestion_id}/cancel"): "cancel_ingestion",
+    ("post", "/v1/admin/ingestions/{ingestion_id}/retry-failures"): "retry_ingestion_failures",
+    ("get", "/v1/admin/failures"): "list_failures",
+    ("post", "/v1/admin/failures/retry"): "retry_failures",
+    ("get", "/v1/admin/schedules"): "list_schedules",
+    ("get", "/v1/admin/schedules/{schedule_id}"): "get_schedule",
+    ("put", "/v1/admin/schedules/{schedule_id}"): "put_schedule",
+    ("delete", "/v1/admin/schedules/{schedule_id}"): "delete_schedule",
+    ("post", "/v1/admin/schedules/{schedule_id}/pause"): "pause_schedule",
+    ("post", "/v1/admin/schedules/{schedule_id}/resume"): "resume_schedule",
+    ("post", "/v1/admin/schedules/{schedule_id}/trigger"): "trigger_schedule",
+    ("get", "/v1/admin/settings"): "read_settings",
+    ("patch", "/v1/admin/settings"): "patch_settings",
+    ("get", "/v1/admin/settings/schema"): "settings_schema",
+    ("post", "/v1/chat/completions"): "create_chat_completion",
+    ("post", "/v1/chat/sessions"): "create_chat_session",
+    ("get", "/v1/chat/sessions"): "list_chat_sessions",
+    ("get", "/v1/chat/sessions/{session_id}/messages"): "list_conversation_messages",
+    ("get", "/healthz"): "healthz",
+    ("get", "/readyz"): "readyz",
+}
+
+
+@pytest.fixture(scope="module")
+def openapi() -> dict[str, Any]:
+    return json.loads(export_openapi())
+
+
+def test_every_operation_declares_its_role(openapi: dict[str, Any]) -> None:
+    for path, item in openapi["paths"].items():
+        if path.startswith("/v1/"):
+            for method, operation in item.items():
+                assert operation.get("x-min-role") in {"reader", "editor", "admin", "owner"}, (
+                    method,
+                    path,
+                )
+
+
+def test_every_error_response_uses_the_shared_error_schema(openapi: dict[str, Any]) -> None:
+    for path, item in openapi["paths"].items():
+        if not path.startswith("/v1/"):
+            continue
+        for method, operation in item.items():
+            responses = operation["responses"]
+            assert _STANDARD_ERRORS <= set(responses), (method, path)
+            for status, response in responses.items():
+                if int(status) >= 400:
+                    schema = response["content"]["application/json"]["schema"]
+                    assert schema == _ERROR_REF, (method, path, status)
+
+
+def test_framework_validation_schemas_are_gone(openapi: dict[str, Any]) -> None:
+    schemas = openapi["components"]["schemas"]
+
+    assert "HTTPValidationError" not in schemas
+    assert "ValidationError" not in schemas
+    assert set(schemas["Error"]["required"]) == {"error"}
+
+
+@pytest.mark.blackbox
+def test_operation_ids_are_route_names(openapi: dict[str, Any]) -> None:
+    actual = {
+        (method, path): operation["operationId"]
+        for path, item in openapi["paths"].items()
+        for method, operation in item.items()
+    }
+
+    assert actual == _OPERATION_IDS

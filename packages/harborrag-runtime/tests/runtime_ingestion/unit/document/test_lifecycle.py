@@ -12,10 +12,8 @@ from harborrag_core.ingestion import (
     SourceAdmissionDecision,
 )
 from harborrag_core.storage import StorageOperationContext
-from harborrag_runtime.ingestion import (
-    DocumentReleaseService,
-    ProjectionCleanupService,
-)
+from harborrag_engine.ingestion.maintenance.cleanup import ProjectionCleanupService
+from harborrag_engine.ingestion.release.service import DocumentReleaseService
 
 from ...fixtures.connectors import SourceConnector
 from ...fixtures.release import (
@@ -97,7 +95,7 @@ async def test_cleanup_removes_retired_vector_and_graph_projections(
             ),
             connector,
         )
-        with caplog.at_level(logging.INFO, logger="harborrag.runtime.ingestion.cleanup"):
+        with caplog.at_level(logging.INFO, logger="harborrag.engine.ingestion.maintenance.cleanup"):
             result = await ProjectionCleanupService(
                 control=control,
                 vector_store=dependencies.vector_store,
@@ -124,6 +122,46 @@ async def test_cleanup_removes_retired_vector_and_graph_projections(
         assert job.status == CleanupJobState.COMPLETED
         assert "Projection cleanup completed" in caplog.text
         assert "Projection cleanup batch completed jobs=1 claimed=1 completed=1" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_wide_cleanup_drain_leaves_other_tenants_jobs_pending(
+    tmp_path: Path,
+) -> None:
+    """Another tenant's drain must not claim and complete this tenant's job.
+
+    It ran under the wrong storage context, so it deleted nothing, yet marked
+    the job COMPLETED; retention then purged the manifest and the retired
+    projections were orphaned for good.
+    """
+
+    control = build_control_plane(tmp_path)
+    resources = build_release_resources(control)
+    connector = SourceConnector()
+    async with control, resources.store:
+        dependencies = build_dependencies(resources)
+        service = DocumentReleaseService(dependencies)
+        await service.provision(tenant_id="default")
+        first = await service.release(release_request(source_version="1"), connector)
+        connector.labels = ["production"]
+        await service.release(
+            release_request(
+                source_version="1",
+                discovery_decision=SourceAdmissionDecision.METADATA_CHANGED,
+            ),
+            connector,
+        )
+
+        result = await ProjectionCleanupService(
+            control=control,
+            vector_store=dependencies.vector_store,
+            graph_store=resources.graph,
+        ).run_pending(tenant_id="tenant-other")
+
+        job = await control.reliability.cleanup_for_version(str(first.document_version_id))
+        assert result.claimed == 0
+        assert job is not None
+        assert job.status == CleanupJobState.PENDING
 
 
 @pytest.mark.asyncio

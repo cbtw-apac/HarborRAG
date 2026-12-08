@@ -4,7 +4,24 @@ from __future__ import annotations
 
 from pathlib import Path
 
+# Tests patch fastmcp.server.dependencies.get_access_token, but fastmcp imports sessions
+# lazily and sessions binds that function by name. Imported first inside a patched test,
+# it would keep the fake for the rest of the worker; importing it here pins the real one.
+import fastmcp.server.sessions  # noqa: F401
 import pytest
+
+SHELL_VARIABLES = (
+    "HARBORRAG_LOCAL_SOURCE_ROOT",
+    "HARBORRAG_TENANT_ID",
+    "HARBORRAG_INGESTION_TENANT_ID",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_from_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop the variables a developer's shell may export; a test that needs one sets it."""
+    for name in SHELL_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

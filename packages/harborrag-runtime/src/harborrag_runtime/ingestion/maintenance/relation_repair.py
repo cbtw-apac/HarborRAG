@@ -1,23 +1,29 @@
-"""Repair graph relations after source publication or reindexing."""
+"""Graph relation repair after source publication or reindexing.
+
+A reverse repair re-repairs at most ``_MAX_RESOLVABLE_DECLARERS`` declarers per pass, so
+one run cannot be held hostage by a tenant's whole backlog; the next run picks up where
+the cursor stops.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
 from harborrag_adapters.repositories.database.ingestion_control import UnresolvedSourceRelation
-from harborrag_adapters.repositories.errors import HarborStorageNotFoundError
 from harborrag_core.chunking import ChunkRecord
+from harborrag_core.contracts.errors import StorageNotFoundError
 from harborrag_core.domain.document import Document
 from harborrag_core.ingestion import (
     ActiveSourceDocument,
     ChangeFingerprintBuilder,
     ProcessingProfile,
 )
+from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.ports import KnowledgeGraphRepositoryPort
 from harborrag_core.ports.artifacts import CanonicalDocumentArtifactPort, ChunkArtifactReaderPort
 from harborrag_core.storage import StorageOperationContext
@@ -28,9 +34,8 @@ from harborrag_engine.ingestion import (
     GraphProjectionInput,
     target_connector_type,
 )
-
-from ..document.models import DocumentReleaseRequest
-from .relation_supersession import document_relations
+from harborrag_engine.ingestion.maintenance.relation_supersession import document_relations
+from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
 
 logger = logging.getLogger("harborrag.runtime.ingestion.relation_repair")
 
@@ -39,14 +44,26 @@ class PlannedRelease(Protocol):
     """Structural input required by relation repair after source dispatch."""
 
     @property
-    def document_id(self) -> str: ...
+    def document_id(self) -> str:
+        """Document the release published."""
+        ...
 
     @property
-    def request(self) -> DocumentReleaseRequest: ...
+    def request(self) -> DocumentReleaseRequest:
+        """Request the release ran with."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
 class RelationRepairResult:
+    """Counts of one repair pass.
+
+    Attributes:
+        repaired_documents: Documents whose source relations were reconciled.
+        resolved_relations: Relations that now point at a published target.
+        unresolved_relations: Distinct (target, predicate) links still missing a target.
+    """
+
     repaired_documents: int
     resolved_relations: int
     unresolved_relations: int
@@ -54,21 +71,40 @@ class RelationRepairResult:
 
 @dataclass(frozen=True, slots=True)
 class _RepairTarget:
+    """One document a repair pass reconciles.
+
+    Attributes:
+        document_id: Document to repair.
+        processing_fingerprint: Fingerprint the active version must carry; ``None`` accepts
+            whatever profile it was processed with, because a declarer re-repaired for a new
+            target belongs to another run's configuration.
+        graph_projection_version: Graph projection version the repaired edges are built with.
+    """
+
     document_id: str
-    # None accepts whatever profile the active version was processed with: a declarer
-    # re-repaired because its target appeared belongs to another run's configuration.
     processing_fingerprint: str | None
     graph_projection_version: str
 
 
-# Re-repair at most this many declarers per pass, so one run cannot be held hostage by a
-# tenant's whole backlog; the next run picks up where the cursor stops.
 _MAX_RESOLVABLE_DECLARERS = 10_000
 _RESOLVABLE_PAGE = 500
+_MAX_REINDEXED_DOCUMENTS = 100_000
+_DEFAULT_REPAIR_CONCURRENCY = 8
 
 
 class GraphRelationRepairService:
-    """Resolve cross-document edges after a bounded source batch publishes."""
+    """Resolve cross-document edges after a bounded source batch publishes.
+
+    Args:
+        control: Document control plane with active versions and unresolved relations.
+        canonical_artifacts: Reader of canonical documents.
+        chunk_reader: Reader of chunk artifacts.
+        graph_store: Graph store the relations are replaced in.
+        max_concurrency: Documents repaired concurrently.
+
+    Raises:
+        ValueError: ``max_concurrency`` is below one.
+    """
 
     def __init__(
         self,
@@ -77,7 +113,7 @@ class GraphRelationRepairService:
         canonical_artifacts: CanonicalDocumentArtifactPort,
         chunk_reader: ChunkArtifactReaderPort,
         graph_store: KnowledgeGraphRepositoryPort,
-        max_concurrency: int = 8,
+        max_concurrency: int = _DEFAULT_REPAIR_CONCURRENCY,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("relation repair concurrency must be positive")
@@ -95,6 +131,18 @@ class GraphRelationRepairService:
         *,
         tenant_id: str,
     ) -> RelationRepairResult:
+        """Repair the links of the documents a source batch just published.
+
+        Does not prune stubs: finalization calls this once per plan page and a prune scans the
+        tenant's whole graph, so ``repair_resolvable`` prunes once, after it.
+
+        Args:
+            planned: Releases of the batch.
+            tenant_id: Tenant that owns the documents.
+
+        Returns:
+            Counts of what the pass repaired.
+        """
         context = StorageOperationContext.system(tenant_id)
         results = await self._repair_targets(
             tuple(
@@ -109,7 +157,6 @@ class GraphRelationRepairService:
             ),
             context=context,
         )
-        await self._prune_stubs(context)
         return self._result(results)
 
     async def repair_resolvable(
@@ -126,11 +173,27 @@ class GraphRelationRepairService:
         Every repair persists what it could not resolve; this walks the declarers whose
         targets are now active and repairs them, which re-points their links at the real
         nodes (or drops them where the far end owns the edge) and orphans the stubs.
-        """
 
+        The declarers belong to other scopes and other runs, so one that fails to repair
+        is logged and skipped rather than failing the caller's task: its unresolved rows
+        stay, and a later run retries it. This is also where the stubs orphaned by this
+        pass and by the caller's forward repairs are pruned, once.
+
+        Pages by a cursor rather than "until nothing is left": a declarer whose repair
+        still leaves its row (a failed or skipped repair) would otherwise loop forever.
+
+        Args:
+            tenant_id: Tenant whose declarers to repair.
+            graph_projection_version: Graph projection version the repaired edges are built with.
+            limit: Most declarers this pass visits.
+
+        Returns:
+            Counts of what the pass repaired; failed declarers count nothing.
+        """
         context = StorageOperationContext.system(tenant_id)
         cursor = ""
         totals: list[tuple[int, int, int]] = []
+        failed: list[str] = []
         visited = 0
         while visited < limit:
             page = await self._control.unresolved_relations.resolvable_declaring_documents(
@@ -151,29 +214,40 @@ class GraphRelationRepairService:
                         for document_id in page
                     ),
                     context=context,
+                    failed=failed,
                 )
             )
             visited += len(page)
-            # A cursor, not "until nothing is left": a target repair still declines
-            # (an ambiguous cross-connector match) would otherwise loop forever.
             cursor = page[-1]
+        if failed:
+            log_event(
+                logger,
+                "ingestion.relation_repair_declarers_skipped",
+                level=logging.WARNING,
+                tenant_id=tenant_id,
+                failed_count=len(failed),
+                visited_count=visited,
+            )
         await self._prune_stubs(context)
         return self._result(totals)
 
     async def _prune_stubs(self, context: StorageOperationContext) -> None:
         """Remove stubs nothing points at any more; a failure only delays the cleanup."""
-
         try:
             pruned = await self._graph.prune_external_stubs(context=context)
         except Exception as error:  # noqa: BLE001 -- pruning is best-effort housekeeping
-            logger.warning(
-                "External stub pruning failed tenant_id=%s error_type=%s",
-                context.tenant_id,
-                type(error).__name__,
+            log_failure(
+                logger,
+                "ingestion.stub_prune_failed",
+                error,
+                FailureKind.EXPECTED,
+                tenant_id=context.tenant_id,
             )
             return
         if pruned:
-            logger.info("External stubs pruned tenant_id=%s count=%d", context.tenant_id, pruned)
+            log_event(
+                logger, "ingestion.stubs_pruned", tenant_id=context.tenant_id, pruned_count=pruned
+            )
 
     async def repair_reindexed(
         self,
@@ -181,12 +255,22 @@ class GraphRelationRepairService:
         tenant_id: str,
         processing: ProcessingProfile,
         anchor_document_id: str | None,
-        limit: int = 100_000,
+        limit: int = _MAX_REINDEXED_DOCUMENTS,
     ) -> RelationRepairResult:
-        """Restore active source edges after retired target nodes are cleaned."""
+        """Restore active source edges after retired target nodes are cleaned.
 
+        Args:
+            tenant_id: Tenant whose documents to repair.
+            processing: Processing profile the repaired documents' active versions carry.
+            anchor_document_id: Limit the repair to this document's source scopes.
+            limit: Most documents this pass repairs, from 1 to 100000.
+
+        Returns:
+            Counts of what the pass repaired.
+        """
         fingerprint = self._fingerprints.processing_fingerprint(profile=processing)
         document_ids = await self._control.document_versions.active_relation_document_ids(
+            tenant_id=tenant_id,
             processing_fingerprint=fingerprint,
             anchor_document_id=anchor_document_id,
             limit=limit,
@@ -211,19 +295,39 @@ class GraphRelationRepairService:
         targets: Sequence[_RepairTarget],
         *,
         context: StorageOperationContext,
+        failed: list[str] | None = None,
     ) -> tuple[tuple[int, int, int], ...]:
-        slots = asyncio.Semaphore(self._max_concurrency)
+        """Repair every target; with ``failed``, record a failing one there and go on.
+
+        Failures are caught per target rather than with ``gather(return_exceptions=True)``,
+        which would also swallow a cancelled activity's ``CancelledError``. Without
+        ``failed``, the first failure cancels the other repairs and is raised as itself,
+        so a retried finalization never waits behind the failed attempt's repairs.
+        """
 
         async def repair(target: _RepairTarget) -> tuple[int, int, int]:
-            async with slots:
+            try:
                 return await self._repair_one(
                     target.document_id,
                     expected_processing_fingerprint=target.processing_fingerprint,
                     graph_projection_version=target.graph_projection_version,
                     context=context,
                 )
+            except Exception as error:
+                if failed is None:
+                    raise
+                log_failure(
+                    logger,
+                    "ingestion.relation_repair_declarer_failed",
+                    error,
+                    FailureKind.EXPECTED,
+                    tenant_id=context.tenant_id,
+                    document_id=target.document_id,
+                )
+                failed.append(target.document_id)
+                return (0, 0, 0)
 
-        return tuple(await asyncio.gather(*(repair(target) for target in targets)))
+        return await _run_bounded(repair, targets, limit=self._max_concurrency)
 
     @staticmethod
     def _result(results: Sequence[tuple[int, int, int]]) -> RelationRepairResult:
@@ -241,6 +345,34 @@ class GraphRelationRepairService:
         graph_projection_version: str,
         context: StorageOperationContext,
     ) -> tuple[int, int, int]:
+        """Reconcile one active document's source relations with the graph.
+
+        Skips a document whose active artifacts were cleaned: relation repair is a degradable
+        follow-up and an old deployment can keep an active Postgres version after its
+        disposable artifact generation is gone, so failing or retrying the whole source
+        ingestion for it would be wrong. A skip is not "unresolved": nothing says any of its
+        links lack a target.
+
+        Replaces the owning version's whole link set, including an empty set. That handles
+        reverse links and targets that moved after a prior repair, which reconstructing the
+        initial guessed endpoints cannot name.
+
+        Args:
+            document_id: Document to repair.
+            expected_processing_fingerprint: Fingerprint the active version must carry;
+                ``None`` accepts any.
+            graph_projection_version: Graph projection version the repaired edges are built with.
+            context: Storage context of the repair's tenant.
+
+        Returns:
+            Repaired-document, resolved-relation and unresolved-link counts; the last counts
+            one per distinct (target, predicate), so a link repeated on the document is still
+            one missing target.
+
+        Raises:
+            RuntimeError: The active document lacks canonical graph inputs.
+            ValueError: The repaired projection fails verification.
+        """
         snapshot = await self._control.document_versions.active_snapshot(document_id)
         if snapshot is None:
             return (0, 0, 0)
@@ -262,18 +394,16 @@ class GraphRelationRepairService:
                     context=context,
                 ),
             )
-        except HarborStorageNotFoundError:
-            # Relation repair is a degradable follow-up. Old deployments can
-            # retain an active Postgres version after its disposable artifact
-            # generation was cleaned. Do not fail or repeatedly retry the
-            # entire source ingestion for that stale repair target.
-            logger.warning(
-                "Skipping relation repair because active artifacts are unavailable "
-                "document_id=%s document_version_id=%s",
-                document_id,
-                snapshot.document_version_id,
+        except StorageNotFoundError as error:
+            log_failure(
+                logger,
+                "ingestion.relation_repair_skipped",
+                error,
+                FailureKind.EXPECTED,
+                document_id=document_id,
+                document_version_id=str(snapshot.document_version_id),
+                reason="artifacts_unavailable",
             )
-            # Skipped, not unresolved: nothing here says any of its links lack a target.
             return (0, 0, 0)
         source_ids = tuple(dict.fromkeys(relation.target_id for relation in document.relations))
         if not source_ids:
@@ -313,9 +443,6 @@ class GraphRelationRepairService:
             for node_key in (relation.source_node_key, relation.target_node_key)
         }
         nodes = tuple(node for node in graph.nodes if node.node_key in endpoint_keys)
-        # Reconcile the whole owning version's link set, including an empty set.
-        # This handles reverse links and targets that moved after a prior repair;
-        # reconstructing the initial guessed endpoints cannot name those edges.
         await self._graph.replace_source_relations(
             str(snapshot.document_version_id),
             nodes,
@@ -347,8 +474,6 @@ class GraphRelationRepairService:
         return (
             int(bool(relations)),
             len(relations),
-            # One per distinct (target, predicate): a link repeated on the document is
-            # still one missing target.
             len(graph.unresolved_relations),
         )
 
@@ -384,10 +509,8 @@ class GraphRelationRepairService:
             connector = target_connector_type(declaring_connector, source_item_id).casefold()
             by_connector.setdefault(connector, []).append(source_item_id)
 
-        async def resolve(
-            connector: str,
-            ids: Sequence[str],
-        ) -> dict[str, ActiveSourceDocument]:
+        async def resolve(group: tuple[str, list[str]]) -> dict[str, ActiveSourceDocument]:
+            connector, ids = group
             if connector == declaring_connector:
                 return await self._control.document_versions.resolve_active_sources(
                     tenant_id=context.tenant_id,
@@ -401,8 +524,9 @@ class GraphRelationRepairService:
                 source_item_ids=ids,
             )
 
-        groups = tuple(by_connector.items())
-        resolved = await asyncio.gather(*(resolve(connector, ids) for connector, ids in groups))
+        resolved = await _run_bounded(
+            resolve, tuple(by_connector.items()), limit=self._max_concurrency
+        )
         return {
             source_item_id: target
             for targets in resolved
@@ -417,14 +541,17 @@ class GraphRelationRepairService:
         resolved_targets: Mapping[str, GraphDocumentTarget],
         graph_projection_version: str,
     ) -> GraphProjectionBatch:
+        """Build the graph projection with external stubs for unresolved targets.
+
+        Repair is where a link is known to be unresolvable, so it is the only build that may
+        stand an external stub in for the missing target.
+        """
         return self._builder.build(
             GraphProjectionInput(
                 document=document,
                 chunks=chunks,
                 resolved_targets=resolved_targets,
                 graph_projection_version=graph_projection_version,
-                # Repair is where a link is known to be unresolvable, so it is the only
-                # build that may stand an external stub in for the missing target.
                 external_stubs=True,
             )
         )
@@ -436,3 +563,30 @@ class GraphRelationRepairService:
         if not text:
             raise ValueError(f"canonical document is missing its {key}")
         return text
+
+
+async def _run_bounded[ItemT, ResultT](
+    operation: Callable[[ItemT], Awaitable[ResultT]],
+    items: Iterable[ItemT],
+    *,
+    limit: int,
+) -> tuple[ResultT, ...]:
+    """Run ``operation`` on every item, at most ``limit`` at once, in item order.
+
+    The first failure cancels the other operations and is raised as itself, with its cause,
+    rather than inside an ``ExceptionGroup``.
+    """
+    slots = asyncio.Semaphore(limit)
+
+    async def bounded(item: ItemT) -> ResultT:
+        async with slots:
+            return await operation(item)
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(bounded(item)) for item in items]
+    except ExceptionGroup as errors:
+        first_error = errors.exceptions[0]
+    else:
+        return tuple(task.result() for task in tasks)
+    raise first_error

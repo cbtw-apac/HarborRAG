@@ -80,7 +80,11 @@ class FakeStore:
         self.contexts.append(("revoke_by_owner", context))
         revoked = []
         for key_id, record in self.records.items():
-            if (record.tenant_id, record.owner) == (tenant_id, owner) and record.revoked_at is None:
+            if (
+                (record.tenant_id, record.owner) == (tenant_id, owner)
+                and record.revoked_at is None
+                and record.expires_at > at  # like the SQL: an expired key is not active
+            ):
                 await self.revoke(key_id, at=at, by=by, reason=reason, context=context)
                 revoked.append(key_id)
         return revoked
@@ -99,7 +103,7 @@ def _issued(
     record = ApiKeyRecord(
         key_id=new.key_id,
         tenant_id="engineering",
-        owner="user-huy",
+        owner="user-demo",
         name="laptop",
         secret_hash=new.secret_hash,
         environment=environment,
@@ -130,7 +134,7 @@ async def test_a_valid_key_yields_the_stored_tenant(store, verifier) -> None:
 
     assert verified is not None
     assert verified.tenant_id == "engineering"
-    assert verified.owner == "user-huy"
+    assert verified.owner == "user-demo"
     assert verified.key_id == record.key_id
     assert verified.expires_at == record.expires_at
 
@@ -198,8 +202,8 @@ async def test_create_stores_only_the_hash_and_returns_the_key_once(store, manag
     created = await management.create_key(
         operator="operator@host",
         tenant_id="engineering",
-        owner="user-huy",
-        name="huy-laptop",
+        owner="user-demo",
+        name="demo-laptop",
         lifetime=timedelta(days=30),
     )
 
@@ -240,7 +244,7 @@ async def test_an_unknown_tenant_is_refused_and_nothing_is_stored(store, managem
         await management.create_key(
             operator="op",
             tenant_id="never-ingested",
-            owner="user-huy",
+            owner="user-demo",
             name="laptop",
             lifetime=timedelta(days=1),
         )
@@ -251,11 +255,11 @@ async def test_an_unknown_tenant_is_refused_and_nothing_is_stored(store, managem
 @pytest.mark.parametrize(
     ("owner", "name", "tenant"),
     [
-        ("Huy Nguyen", "k", "t"),
-        ("huy", "k", "t"),
-        ("user-huy", "Bad Name", "t"),
-        ("user-huy", "k", " t"),
-        ("user-huy", "k", ""),
+        ("Alex Example", "k", "t"),
+        ("demo", "k", "t"),
+        ("user-demo", "Bad Name", "t"),
+        ("user-demo", "k", " t"),
+        ("user-demo", "k", ""),
     ],
 )
 async def test_bad_identifiers_are_rejected(store, management, owner, name, tenant) -> None:
@@ -299,7 +303,7 @@ async def test_revoke_owner_only_touches_that_owners_active_keys(store, manageme
     _, other = _issued(store, owner="user-other")
 
     revoked = await management.revoke_owner(
-        operator="op", tenant_id="engineering", owner="user-huy", reason="left"
+        operator="op", tenant_id="engineering", owner="user-demo", reason="left"
     )
 
     assert set(revoked) == {a.key_id, b.key_id}
@@ -328,13 +332,13 @@ async def test_each_operation_runs_under_the_scope_its_contract_names(store, man
     await management.create_key(
         operator="op",
         tenant_id="engineering",
-        owner="user-huy",
+        owner="user-demo",
         name="k",
         lifetime=timedelta(days=1),
     )
     await management.list_keys(operator="op", tenant_id="engineering")
     await management.revoke_owner(
-        operator="op", tenant_id="engineering", owner="user-huy", reason="r"
+        operator="op", tenant_id="engineering", owner="user-demo", reason="r"
     )
     await management.revoke_key(operator="op", key_id=record.key_id, reason="r")
 

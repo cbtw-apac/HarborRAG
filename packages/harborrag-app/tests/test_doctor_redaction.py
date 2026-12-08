@@ -13,8 +13,8 @@ import pytest
 from app_test_fixtures import MockAppService
 from doctor_test_support import project, unreachable
 
+from harborrag_app.cli import invoke as cli_runner
 from harborrag_app.cli import main as cli
-from harborrag_app.cli import runner as cli_runner
 from harborrag_app.cli.doctor import probes
 
 
@@ -37,16 +37,16 @@ def test_probe_errors_never_echo_url_credentials_or_query() -> None:
 def test_doctor_never_prints_the_value_of_a_bad_source_path(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    project(tmp_path, monkeypatch, capsys, api_key="sk-test")
+    project(tmp_path, monkeypatch, api_key="sk-test")
     unreachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
-    monkeypatch.setenv("LOCAL_SOURCE_PATH", "sk-live-secret-looking-value")
+    monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", "sk-live-secret-looking-value")
 
-    cli.main(["doctor", "--json"])
+    cli.main(["doctor", "-o", "json"])
 
     out = capsys.readouterr().out
-    checks = {c["name"]: c for c in json.loads(out)["data"]["checks"]}
-    assert checks["source path"]["status"] == "fail"
+    checks = {c["name"]: c for c in json.loads(out)["checks"]}
+    assert checks["source path"]["status"] == "warn"
     assert "sk-live-secret-looking-value" not in out
 
 
@@ -55,19 +55,17 @@ def test_doctor_does_not_echo_a_valid_source_path_either(
 ) -> None:
     """The ok branch used to print `VAR=value`; a catalog can name any variable here."""
 
-    project(tmp_path, monkeypatch, capsys, api_key="sk-test")
+    project(tmp_path, monkeypatch, api_key="sk-test")
     unreachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
     secret_looking = tmp_path / "sk-live-looking-folder"
     secret_looking.mkdir()
-    monkeypatch.setenv("LOCAL_SOURCE_PATH", str(secret_looking))
+    monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", str(secret_looking))
 
-    cli.main(["doctor", "--json"])
+    cli.main(["doctor", "-o", "json"])
 
     out = capsys.readouterr().out
-    assert {c["name"]: c for c in json.loads(out)["data"]["checks"]}["source path"][
-        "status"
-    ] == "ok"
+    assert {c["name"]: c for c in json.loads(out)["checks"]}["source path"]["status"] == "ok"
     assert "sk-live-looking-folder" not in out
 
 
@@ -136,3 +134,30 @@ def test_foreign_exception_text_is_still_collapsed() -> None:
 
     assert detail == "RuntimeError"
     assert "hunter2" not in detail
+
+
+@pytest.mark.parametrize("body", [None, "chat: [unclosed\n"])
+def test_model_catalog_rescan_failure_is_a_failed_check(
+    body: str | None, tmp_path: Path, monkeypatch
+) -> None:
+    """The blank-variable rescan reads and parses the file again; that must not escape."""
+
+    from types import SimpleNamespace
+
+    from harborrag_app.cli.doctor import environment
+
+    catalog = tmp_path / "models.yaml"
+    if body is not None:
+        catalog.write_text(body, encoding="utf-8")
+    # The catalog loader accepted the file; the second read or parse is what fails.
+    monkeypatch.setattr(
+        environment,
+        "describe_model_catalog",
+        lambda path: SimpleNamespace(chat_default="c", embed_default="e"),
+    )
+
+    check = environment.models_check(catalog)
+
+    assert check.status == "fail"
+    assert check.name == "models catalog"
+    assert str(catalog) in check.detail

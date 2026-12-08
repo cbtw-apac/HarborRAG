@@ -7,15 +7,20 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from harborrag_core.ingestion import IngestionTaskState
+from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission, RunSettings
+from harborrag_core.ingestion.source_query import ProcessingProfileInput
 from harborrag_core.security import AccessContext
+from harborrag_runtime.config.errors import ConnectorConfigurationError
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.contracts import ExecutionMode, IngestionRequest
+from harborrag_runtime.errors import WorkflowRunAlreadyStartedError
 from harborrag_runtime.execution import build_ingestion_executor
 from harborrag_runtime.execution.direct import DirectIngestionExecutor
 from harborrag_runtime.execution.temporal import TemporalIngestionExecutor
-from harborrag_runtime.ingestion_contracts import PreparedSourceSubmission
-from harborrag_runtime.source_query import ProcessingProfileInput
+from harborrag_runtime.ingestion.connections import ConnectionNotFoundError
 from harborrag_runtime.temporal.gateway import to_temporal_source
+
+pytestmark = pytest.mark.unit
 
 
 def _request() -> IngestionRequest:
@@ -187,35 +192,56 @@ async def test_direct_executor_runs_and_closes_runtime(monkeypatch) -> None:
                 published=2,
                 unchanged=2,
                 failed=0,
+                skipped=3,
             )
 
     class Runtime:
         def __init__(self) -> None:
             self.sources = Sources()
+            self.control = SimpleNamespace(tasks=SimpleNamespace(get=AsyncMock(return_value=None)))
             self.started = 0
             self.closed = 0
 
         async def start(self) -> None:
             self.started += 1
 
-        def connector(self, name: str, *, configuration_fingerprint: str):
-            calls.append((name, configuration_fingerprint))
+        connection_resolver = object()
+        connection_stores = None
+
+        async def connector(
+            self,
+            *,
+            tenant_id: str,
+            task_id: str,
+            configuration_fingerprint: str,
+            run_settings: object = None,
+        ):
+            calls.append((task_id, configuration_fingerprint, run_settings))
             return "connector"
 
         async def close(self) -> None:
             self.closed += 1
 
     runtime = Runtime()
-    source_input = SimpleNamespace(configuration_fingerprint="fingerprint-1")
+    pinned = RunSettings("rev_2", max_document_mb=5)
+    source_input = SimpleNamespace(
+        tenant_id="tenant-1",
+        task_id="task-1",
+        configuration_fingerprint="fingerprint-1",
+        run_settings=pinned,
+    )
     monkeypatch.setattr(
         direct_module,
         "build_ingestion_runtime",
         lambda _settings: runtime,
     )
     monkeypatch.setattr(
+        direct_module, "resolve_request_connection", AsyncMock(return_value="connection")
+    )
+    monkeypatch.setattr(
         direct_module,
         "build_ingestion_input",
-        lambda _settings, _request: source_input,
+        lambda _settings, _request, *, connection: source_input,
     )
     monkeypatch.setattr(
         direct_module,
@@ -232,17 +258,18 @@ async def test_direct_executor_runs_and_closes_runtime(monkeypatch) -> None:
     assert runtime.started == 1
     assert runtime.closed == 1
     assert calls == [
-        ("docs", "fingerprint-1"),
+        ("task-1", "fingerprint-1", pinned),
         (("converted", source_input), "connector"),
     ]
     assert result.task_id == "task-1"
     assert result.status == "COMPLETED"
-    assert (result.discovered, result.published, result.unchanged, result.failed) == (
-        4,
-        2,
-        2,
-        0,
-    )
+    assert (
+        result.discovered,
+        result.published,
+        result.unchanged,
+        result.failed,
+        result.skipped,
+    ) == (4, 2, 2, 0, 3)
 
 
 @pytest.mark.asyncio
@@ -279,6 +306,7 @@ async def test_temporal_executor_submits_controls_and_reads_results(
                 published=2,
                 unchanged=1,
                 failed=0,
+                skipped=2,
             )
 
         async def get_status(self, task_id: str):
@@ -309,11 +337,24 @@ async def test_temporal_executor_submits_controls_and_reads_results(
             cls.connect_calls += 1
             return client
 
+    stores = SimpleNamespace(
+        connections=object(),
+        revisions=object(),
+        engine=object(),
+        config_store=object(),
+        aclose=AsyncMock(),
+    )
     monkeypatch.setattr(temporal_module, "IngestionTemporalClient", ClientFactory)
+    config = SimpleNamespace(start=AsyncMock(), aclose=AsyncMock())
+    monkeypatch.setattr(temporal_module, "build_connection_stores", Mock(return_value=stores))
+    monkeypatch.setattr(temporal_module, "build_config_provider", Mock(return_value=config))
+    monkeypatch.setattr(
+        temporal_module, "resolve_request_connection", AsyncMock(return_value="connection")
+    )
     monkeypatch.setattr(
         temporal_module,
         "build_ingestion_input",
-        lambda _settings, _request: source_input,
+        lambda _settings, _request, *, connection: source_input,
     )
     executor = TemporalIngestionExecutor(RuntimeSettings())
     request = _request()
@@ -328,14 +369,18 @@ async def test_temporal_executor_submits_controls_and_reads_results(
     await executor.aclose()
 
     assert ClientFactory.connect_calls == 1
+    stores.aclose.assert_awaited_once_with()
+    config.start.assert_awaited_once_with()
+    config.aclose.assert_awaited_once_with()
     assert (reference.task_id, reference.workflow_id) == ("task-1", "workflow-1")
     assert result.status == "completed"
-    assert (result.discovered, result.published, result.unchanged, result.failed) == (
-        3,
-        2,
-        1,
-        0,
-    )
+    assert (
+        result.discovered,
+        result.published,
+        result.unchanged,
+        result.failed,
+        result.skipped,
+    ) == (3, 2, 1, 0, 2)
     assert status.paused is True
     assert status.cancel_requested is False
     assert calls == [
@@ -387,17 +432,22 @@ def test_submission_maps_public_request_without_losing_query_controls(
     captured = None
     expected = object()
 
-    def capture(_settings, source):
+    connection = object()
+
+    def capture(_settings, source, *, connection: object):
         nonlocal captured
-        captured = source
+        captured = (source, connection)
         return expected
 
     monkeypatch.setattr(submission_module, "prepare_configured_source_submission", capture)
 
-    result = submission_module.build_ingestion_input(RuntimeSettings(), _request())
+    result = submission_module.build_ingestion_input(
+        RuntimeSettings(), _request(), connection=connection
+    )
 
     assert result is expected
-    assert captured is not None
+    assert captured is not None and captured[1] is connection
+    captured = captured[0]
     assert captured.task_id == "task-1"
     assert captured.tenant_id == "tenant-1"
     assert captured.connector_name == "docs"
@@ -414,3 +464,126 @@ def test_submission_maps_public_request_without_losing_query_controls(
     assert captured.discovery_page_size == 25
     assert captured.discovery_concurrency == 2
     assert captured.document_concurrency == 3
+
+
+@pytest.mark.asyncio
+async def test_direct_rejects_an_unknown_connection_before_connecting(monkeypatch) -> None:
+    from harborrag_runtime.execution import direct as direct_module
+
+    runtime = SimpleNamespace(
+        start=AsyncMock(), close=AsyncMock(), connection_resolver=object(), connection_stores=None
+    )
+    monkeypatch.setattr(direct_module, "build_ingestion_runtime", Mock(return_value=runtime))
+    monkeypatch.setattr(
+        direct_module,
+        "resolve_request_connection",
+        AsyncMock(side_effect=ConnectionNotFoundError("connection 'x' does not exist")),
+    )
+    executor = DirectIngestionExecutor(RuntimeSettings())
+
+    with pytest.raises(ConnectionNotFoundError, match="does not exist"):
+        await executor.run(_request())
+
+    runtime.start.assert_not_called()
+    runtime.close.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_direct_resolves_connector_before_connecting(monkeypatch) -> None:
+    from harborrag_runtime.execution import direct as direct_module
+
+    runtime = SimpleNamespace(
+        start=AsyncMock(),
+        close=AsyncMock(),
+        connection_resolver=object(),
+        connection_stores=None,
+        connector=AsyncMock(side_effect=ConnectorConfigurationError("source_path is missing")),
+    )
+    monkeypatch.setattr(direct_module, "build_ingestion_runtime", Mock(return_value=runtime))
+    monkeypatch.setattr(direct_module, "resolve_request_connection", AsyncMock())
+    monkeypatch.setattr(
+        direct_module,
+        "build_ingestion_input",
+        Mock(
+            return_value=SimpleNamespace(
+                tenant_id="tenant-1",
+                task_id="task-1",
+                configuration_fingerprint="f",
+                run_settings=None,
+            )
+        ),
+    )
+    executor = DirectIngestionExecutor(RuntimeSettings())
+
+    with pytest.raises(ConnectorConfigurationError, match="source_path"):
+        await executor.run(_request())
+
+    runtime.start.assert_not_called()
+    runtime.close.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_direct_rejects_reused_terminal_run_id(monkeypatch) -> None:
+    from harborrag_runtime.execution import direct as direct_module
+
+    finished = SimpleNamespace(status=IngestionTaskState.COMPLETED)
+    runtime = SimpleNamespace(
+        start=AsyncMock(),
+        close=AsyncMock(),
+        connection_resolver=object(),
+        connection_stores=None,
+        connector=AsyncMock(return_value="connector"),
+        control=SimpleNamespace(tasks=SimpleNamespace(get=AsyncMock(return_value=finished))),
+        sources=SimpleNamespace(ingest=AsyncMock()),
+    )
+    monkeypatch.setattr(direct_module, "build_ingestion_runtime", Mock(return_value=runtime))
+    monkeypatch.setattr(direct_module, "resolve_request_connection", AsyncMock())
+    monkeypatch.setattr(
+        direct_module,
+        "build_ingestion_input",
+        Mock(
+            return_value=SimpleNamespace(
+                tenant_id="tenant-1",
+                task_id="task-1",
+                configuration_fingerprint="f",
+                run_settings=None,
+            )
+        ),
+    )
+    executor = DirectIngestionExecutor(RuntimeSettings())
+
+    with pytest.raises(WorkflowRunAlreadyStartedError, match="already used"):
+        await executor.run(_request())
+
+    runtime.control.tasks.get.assert_awaited_once_with("task-1")
+    runtime.sources.ingest.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_direct_mode_migrates_then_imports_on_a_fresh_database(tmp_path, monkeypatch) -> None:
+    from harborrag_runtime.composition.connection_stores import build_connection_stores
+
+    source = tmp_path / "docs"
+    source.mkdir()
+    connectors = tmp_path / "connectors.yaml"
+    connectors.write_text(
+        f"version: 1\nconnectors:\n  workspace:\n    provider: local\n"
+        f"    settings:\n      source_path: {source}\n",
+        encoding="utf-8",
+    )
+    settings = RuntimeSettings(
+        control_db_url=f"sqlite+aiosqlite:///{tmp_path}/fresh.db",
+        connector_config_path=connectors,
+    )
+    stores = build_connection_stores(settings)
+    runtime = SimpleNamespace(connection_stores=stores)
+    executor = DirectIngestionExecutor(settings)
+
+    await executor._import_connectors_once(runtime)  # type: ignore[arg-type]  # namespace stands in for the runtime
+    await executor._import_connectors_once(runtime)  # type: ignore[arg-type]  # namespace stands in for the runtime
+
+    imported = await stores.connections.get_by_source_key(
+        tenant_id="DEFAULT", source_key="workspace"
+    )
+    assert imported is not None and imported.source_type == "local_file"
+    await stores.aclose()

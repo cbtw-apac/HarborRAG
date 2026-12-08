@@ -2,16 +2,83 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
-from harborrag_app.workflow_control.errors import (
+from harborrag_core.contracts.errors import (
+    IngestionActionStateError,
     IngestionAlreadyCompletedError,
-    IngestionCursorError,
+    IngestionNotFoundError,
 )
-from harborrag_app.workflow_control.ingestion.models import IngestionCreateCommand
-from harborrag_app.workflow_control.schemas import AppResponse
+from harborrag_core.contracts.events import HarborEvent
+from harborrag_engine.ingestion.models import IngestionCreateCommand
+from harborrag_runtime.application.ingestion.follower import IngestionFollower
+from harborrag_runtime.application.ingestion.starter import IngestionStarter
+from harborrag_runtime.application.schemas import AppResponse
+
+
+class FixtureIngestionOperations:
+    """Run reads of the tenant ``DEFAULT``, which owns every run the doubles know."""
+
+    async def list(self, *, tenant_id: str, **_filters: object) -> dict[str, Any]:
+        return {
+            "items": [await self.get(tenant_id=tenant_id, ingestion_id="ing_1")],
+            "next_cursor": None,
+        }
+
+    async def get(self, *, tenant_id: str, ingestion_id: str) -> dict[str, Any]:
+        if tenant_id != "DEFAULT":
+            raise IngestionNotFoundError(f"ingestion {ingestion_id!r} not found")
+        return {
+            "ingestion_id": ingestion_id,
+            "tenant_id": tenant_id,
+            "project_id": "proj-1",
+            "connection_id": "smoke-local",
+            "mode": "incremental",
+            "status": "running",
+            "counters": {"discovered": 2, "processed": 1, "skipped": 0, "failed": 0},
+            "stages": [],
+            "error_category": None,
+            "triggered_by": {"principal_type": "user", "principal_id": "u_alex"},
+            "settings_revision": "",
+            "workflow_id": f"harborrag-source:{ingestion_id}",
+            "run_id": ingestion_id,
+            "trace_id": "",
+            "links": {"temporal": "", "grafana": "", "langfuse": ""},
+            "created_at": datetime(2026, 8, 1, 9, 24, tzinfo=UTC),
+            "finished_at": None,
+        }
+
+    async def documents(
+        self, *, tenant_id: str, ingestion_id: str, **_page: object
+    ) -> dict[str, Any]:
+        await self.get(tenant_id=tenant_id, ingestion_id=ingestion_id)
+        return {
+            "items": [
+                {
+                    "document_ref": "adr/0001.md",
+                    "document_id": "document:1",
+                    "status": "succeeded",
+                    "stage": "publish",
+                    "error_category": None,
+                    "duration_ms": None,
+                }
+            ],
+            "next_cursor": None,
+        }
+
+    async def act(self, *, tenant_id: str, ingestion_id: str, **_action: object) -> dict[str, Any]:
+        if ingestion_id == "complete":
+            raise IngestionActionStateError("the ingestion is already complete")
+        return await self.get(tenant_id=tenant_id, ingestion_id=ingestion_id)
+
+    async def retry_failures(
+        self, *, tenant_id: str, ingestion_id: str, **_retry: object
+    ) -> dict[str, Any]:
+        await self.get(tenant_id=tenant_id, ingestion_id=ingestion_id)
+        return await self.get(tenant_id=tenant_id, ingestion_id=str(uuid4()))
 
 
 class IngestionServiceFixture:
@@ -19,9 +86,32 @@ class IngestionServiceFixture:
 
     submissions: list[IngestionCreateCommand]
     idempotency: dict[str, str]
-    task_list_calls: list[dict[str, object]]
     direct_runs: list[dict[str, object]]
     direct_final_status: str = "completed"
+    ingestion_operations: Any = FixtureIngestionOperations()
+    connection_service: Any
+    project_service: Any
+    stream_ingestion_events: Any
+
+    @property
+    def ingestion_starter(self) -> IngestionStarter:
+        """The real starter over the double's project, connection and run services, once it has them."""
+        return IngestionStarter(
+            projects=self.project_service,
+            connections=self.connection_service,
+            runs=self.ingestion_operations,
+        )
+
+    @property
+    def ingestion_follower(self) -> IngestionFollower:
+        """The real follower over the double's run reads and its ``stream_ingestion_events``."""
+        return IngestionFollower(runs=self.ingestion_operations, events=self._ingestion_events)
+
+    def _ingestion_events(
+        self, task_id: str, *, after_seq: int | None = None
+    ) -> AsyncGenerator[HarborEvent, None]:
+        """The events of a run from the subclass's ``stream_ingestion_events``, when it has one."""
+        return self.stream_ingestion_events(task_id, after_seq=after_seq)  # type: ignore[no-any-return]
 
     async def run_ingestion(  # noqa: PLR0913 - mirrors the service port
         self,
@@ -40,7 +130,7 @@ class IngestionServiceFixture:
         filters: Mapping[str, object] | None = None,
         force_reprocess: bool = False,
     ) -> AppResponse:
-        # Every option `ingest run` forwards, so a test can assert the request it made.
+        """Every option `ingest run` forwards, so a test can assert the request it made."""
         self.direct_runs.append(
             {
                 "tenant_id": tenant_id,
@@ -69,20 +159,6 @@ class IngestionServiceFixture:
                     "unchanged": 0,
                     "failed": 0,
                 }
-            },
-        )
-
-    def ingest_once(self) -> AppResponse:
-        return AppResponse(
-            True,
-            {
-                "documents": ["mock://app/1"],
-                "summary": {
-                    "discovered": 1,
-                    "loaded": 1,
-                    "parsed": 1,
-                    "indexed": 0,
-                },
             },
         )
 
@@ -127,57 +203,6 @@ class IngestionServiceFixture:
             "message": "Processing admitted documents",
         }
 
-    async def list_tasks(
-        self,
-        *,
-        tenants: frozenset[str] | None,
-        statuses: Sequence[str] | None,
-        cursor: str | None,
-        limit: int,
-    ) -> dict[str, object]:
-        if cursor == "not-base64":
-            raise IngestionCursorError("Task cursor is invalid.")
-        self.task_list_calls.append(
-            {"tenants": tenants, "statuses": statuses, "cursor": cursor, "limit": limit}
-        )
-        return {
-            "items": [await self.get_task("00000000-0000-4000-8000-000000000001")],
-            "next_cursor": "eyJzdWJtaXR0ZWRfYXQiOiIyMDI2LTA4LTAxVDA5OjI0OjAwKzAwOjAwIn0",
-        }
-
-    async def list_connections(self) -> dict[str, object]:
-        return {
-            "items": [
-                {"connection_id": "confluence-main", "source_type": "confluence"},
-                {"connection_id": "harborrag-workspace", "source_type": "local"},
-            ]
-        }
-
-    async def list_documents(
-        self,
-        *,
-        task_id: str,
-        status: str | None,
-        cursor: str | None,
-        limit: int,
-    ) -> dict[str, object]:
-        del task_id, status, cursor, limit
-        return {
-            "items": [
-                {
-                    "document_id": "document:1",
-                    "source_item_id": "adr/0001.md",
-                    "document_kind": "file",
-                    "title": "ADR-0001",
-                    "status": "SUCCESS",
-                    "active_document_version_id": "document-version:1",
-                    "failure": None,
-                    "updated_at": datetime(2026, 8, 1, 9, 25, tzinfo=UTC),
-                }
-            ],
-            "next_cursor": None,
-        }
-
     async def pause(self, task_id: str, *, actor: str | None = None) -> dict[str, object]:
         if task_id == "complete":
             raise IngestionAlreadyCompletedError("The ingestion task is already complete.")
@@ -217,69 +242,3 @@ class IngestionServiceFixture:
             "accepted_document_count": len(document_ids) or 1,
             "message": "Failed documents accepted for retry",
         }
-
-    async def start_ingestion(  # noqa: PLR0913 - mirrors the legacy CLI service port
-        self,
-        *,
-        tenant_id: str,
-        connector_name: str,
-        run_id: str | None = None,
-        connection_id: str | None = None,
-        source_scope_id: str | None = None,
-        path: str | None = None,
-        pattern: str | None = None,
-        recursive: bool = True,
-        updated_after: str | None = None,
-        max_artifacts: int | None = None,
-        include_attachments: bool = True,
-        filters: Mapping[str, object] | None = None,
-        force_reprocess: bool = False,
-        batch_size: int | None = None,
-        document_concurrency: int | None = None,
-        wait: bool = False,
-    ) -> AppResponse:
-        del (
-            force_reprocess,
-            include_attachments,
-            max_artifacts,
-            path,
-            pattern,
-            recursive,
-            updated_after,
-            wait,
-        )
-        return AppResponse(
-            True,
-            {
-                "run": {
-                    "run_id": run_id or "mock-run",
-                    "tenant_id": tenant_id,
-                    "connector_name": connector_name,
-                    "connection_id": connection_id or connector_name,
-                    "source_scope_id": source_scope_id or "mock-scope",
-                    "filters": dict(filters or {}),
-                    "batch_size": batch_size,
-                    "document_concurrency": document_concurrency,
-                },
-                "workflow": {"workflow_id": "mock-workflow"},
-            },
-        )
-
-    async def ingestion_status(self, run_id: str) -> AppResponse:
-        return AppResponse(True, {"status": {"run_id": run_id, "status": "completed"}})
-
-    async def ingestion_result(self, run_id: str) -> AppResponse:
-        return AppResponse(True, {"result": {"run_id": run_id, "status": "completed"}})
-
-    async def control_ingestion(
-        self,
-        run_id: str,
-        action: str,
-    ) -> AppResponse:
-        return AppResponse(
-            True,
-            {"run_id": run_id, "action": action},
-        )
-
-
-__all__ = ["IngestionServiceFixture"]

@@ -1,4 +1,8 @@
-"""Reader-only service composition and ownership."""
+"""Reader-only service composition and ownership.
+
+Everything built here only reads. Over Postgres the application refuses to start
+when the MCP login can read a table outside the MCP allow-list.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_engine.tools.catalog import build_reader_tool_catalog
 from harborrag_engine.tools.dispatcher import ToolInvoker
 from harborrag_engine.tools.references import KnowledgeReferenceStore
@@ -13,25 +18,49 @@ from harborrag_runtime.observability.tool_audit import build_tool_execution_audi
 from harborrag_runtime.retrieval.facades import GraphFacade, KnowledgeFacade, RetrievalFacade
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    from harborrag_core.ports.tenant_directory import TenantDirectory
+    from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
     from harborrag_runtime.config.settings import RuntimeSettings
-    from harborrag_runtime.retrieval.service import RuntimeRetrievalService
+    from harborrag_runtime.config_store import CachedConfigProvider
+
+_POSTGRES_DSN_PREFIX = "postgresql"
+_CONFIG_POOL_SIZE = 2
+_CONFIG_MAX_OVERFLOW = 2
 
 
 @dataclass
 class ReaderApplication:
+    """The reader-only services of one process and the resources behind them.
+
+    Attributes:
+        settings: The runtime settings the services are built from.
+        references: Knowledge references shared with the tool catalog.
+        config_provider: Tenant-level settings over Postgres, or None on SQLite.
+        tenant_directory: Finds the tenants that hold content, or None on SQLite.
+            It crosses tenants, so reader tools never receive it.
+    """
+
     settings: RuntimeSettings
     references: KnowledgeReferenceStore = field(default_factory=KnowledgeReferenceStore)
     _service: RuntimeRetrievalService | None = field(default=None, init=False, repr=False)
+    config_provider: CachedConfigProvider | None = field(default=None, init=False, repr=False)
+    tenant_directory: TenantDirectory | None = field(default=None, init=False, repr=False)
+    _config_engine: AsyncEngine | None = field(default=None, init=False, repr=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        """Build the facades, the tool catalog and the Postgres-backed readers."""
         self.retrieval = RetrievalFacade(self)
         self.graph = GraphFacade(self)
         self.knowledge = KnowledgeFacade(self)
         self.tools = build_reader_tool_catalog(self, self.references)
         self.invoker = ToolInvoker(self.tools, audit=build_tool_execution_audit())
+        self._build_control_database_readers()
 
     async def _retrieval_service(self) -> RuntimeRetrievalService:
+        """Connect the retrieval backends on first use and reuse them afterwards."""
         async with self._lock:
             if self._service is None:
                 from harborrag_runtime.retrieval.composition import connect_retrieval_service
@@ -40,14 +69,78 @@ class ReaderApplication:
             return self._service
 
     async def start(self) -> None:
+        """Start the settings provider, check the login's grants, then connect retrieval.
+
+        Over Postgres, a connection as the MCP login that can read a table outside
+        the MCP allow-list stops the start before any retrieval backend connects.
+
+        Raises:
+            HarborUnavailableError: The settings store is unreachable, or the
+                login's grants cannot be read.
+            HarborConfigurationError: The MCP login can read a table outside its
+                allow-list; the message names the tables.
+        """
+        if self.config_provider is not None:
+            await self.config_provider.start()
+        if self._config_engine is not None:
+            await _require_reader_grants(self._config_engine)
         await self._retrieval_service()
 
+    def _build_control_database_readers(self) -> None:
+        """Build the settings provider and the tenant directory over Postgres.
+
+        Both exist before :meth:`start` and share one small connection pool. The
+        settings provider is not started here.
+        """
+        dsn = self.settings.control_db_url.get_secret_value()
+        if not dsn.startswith(_POSTGRES_DSN_PREFIX):
+            return
+        from harborrag_adapters.repositories.database.control_plane.engine import (
+            create_control_plane_engine,
+        )
+        from harborrag_adapters.repositories.database.ingestion_control.tenant_directory import (
+            SqlTenantDirectory,
+        )
+        from harborrag_runtime.composition.config_store import build_config_provider
+
+        self._config_engine = create_control_plane_engine(
+            dsn, pool_size=_CONFIG_POOL_SIZE, max_overflow=_CONFIG_MAX_OVERFLOW, pool_pre_ping=True
+        )
+        self.config_provider = build_config_provider(self.settings, engine=self._config_engine)
+        self.tenant_directory = SqlTenantDirectory(self._config_engine)
+
     async def aclose(self) -> None:
+        """Stop the settings provider and release every connection this application opened."""
+        if self.config_provider is not None:
+            await self.config_provider.aclose()
+        if self._config_engine is not None:
+            await self._config_engine.dispose()
         async with self._lock:
             if self._service is not None:
                 service, self._service = self._service, None
                 await service.aclose()
 
 
+async def _require_reader_grants(engine: AsyncEngine) -> None:
+    """Refuse to serve while the MCP login can read a table outside its allow-list.
+
+    The fix comes before the table names, because a start-up report may cut a long
+    list short.
+    """
+    from harborrag_adapters.repositories.database.control_plane.reader_grants import (
+        MCP_READER_LOGIN,
+        tables_beyond_reader_grants,
+    )
+
+    tables = await tables_beyond_reader_grants(engine)
+    if tables:
+        raise HarborConfigurationError(
+            f"Postgres login {MCP_READER_LOGIN} can read {len(tables)} tables outside the MCP "
+            "allow-list; apply the control-plane migrations, which set its grants, or revoke "
+            f"its SELECT on: {', '.join(tables)}"
+        )
+
+
 def open_reader_application(settings: RuntimeSettings) -> ReaderApplication:
+    """Build the reader application for ``settings`` without connecting it."""
     return ReaderApplication(settings)

@@ -1,17 +1,21 @@
-"""Validate declarative connector configuration and produce typed definitions."""
+"""Validation of declarative connector configuration into typed definitions.
+
+Each connector parses on its own, so one invalid entry never hides the others.
+Warnings name the connector and the setting, never a setting's value.
+"""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, LiteralString
 
+from harborrag_core.observability.log_events import log_event
+from harborrag_runtime.config.connectors.models import source_types
 from harborrag_runtime.config.connectors.providers import (
     PYTHON_ONLY_CONFIG_FIELDS,
-    SECRET_CONFIG_FIELDS,
     canonical_provider_name,
-    config_factory,
-    config_field_names,
     supported_provider_names,
     validate_literal_collection_shapes,
 )
@@ -24,7 +28,23 @@ from harborrag_runtime.config.loading import (
     require_string_mapping,
 )
 
+logger = logging.getLogger("harborrag.runtime.config.connectors")
+
 _CONNECTOR_KEYS = frozenset({"enabled", "environment", "provider", "secrets", "settings"})
+_DEPRECATED_SETTINGS: Mapping[str, Mapping[str, LiteralString]] = {
+    "confluence": {
+        "max_child_pages": (
+            "Delete max_child_pages from the connector configuration, which a later release "
+            "will reject: it was removed after 2.0.0a1 and has no effect, because every "
+            "listed content_ids page is now ingested with its whole subtree."
+        ),
+    },
+}
+"""Settings a release removed but still accepts, per provider, with the operator's hint.
+
+Each is dropped with a WARNING, so a config file written for the previous release keeps
+loading for one more release instead of turning that connector into an invalid definition.
+"""
 
 
 def parse_connector_definitions(
@@ -97,6 +117,7 @@ def _parse_definition(
         name,
         definition.get("secrets", {}),
     )
+    _drop_deprecated_settings(name, provider, settings, setting_environment)
     _validate_provider_fields(
         name,
         provider,
@@ -104,16 +125,16 @@ def _parse_definition(
         setting_environment,
         secret_environment,
     )
-    factory = config_factory(provider)
-    if factory is not None:
+    if source_types.canonical(provider) is not None:
         try:
-            validate_literal_collection_shapes(factory, settings)
+            validate_literal_collection_shapes(source_types.provider_factory(provider), settings)
         except ValueError as exc:
             raise ConnectorConfigurationError(
                 f"Connector {name!r} ({provider}) is invalid: {exc}"
             ) from exc
     _validate_yaml_boundaries(
         name,
+        provider,
         settings,
         setting_environment,
         secret_environment,
@@ -135,7 +156,7 @@ def _parse_provider(name: str, raw_provider: object) -> str:
     if not isinstance(raw_provider, str) or not raw_provider.strip():
         raise ConnectorConfigurationError(f"Connector {name!r} must define a non-empty provider")
     provider = canonical_provider_name(raw_provider)
-    if config_factory(provider) is None:
+    if source_types.canonical(provider) is None:
         supported = ", ".join(supported_provider_names())
         raise ConnectorConfigurationError(
             f"Connector {name!r} uses unsupported provider {raw_provider!r}; "
@@ -172,6 +193,28 @@ def _parse_setting_environment(name: str, raw: object) -> dict[str, str]:
     )
 
 
+def _drop_deprecated_settings(
+    name: str,
+    provider: str,
+    settings: dict[str, Any],
+    setting_environment: dict[str, str],
+) -> None:
+    """Remove removed-but-tolerated settings in place, with a WARNING each."""
+    for setting, hint in _DEPRECATED_SETTINGS.get(provider, {}).items():
+        found = setting in settings or setting in setting_environment
+        settings.pop(setting, None)
+        setting_environment.pop(setting, None)
+        if found:
+            log_event(
+                logger,
+                "config.connector_setting_deprecated",
+                level=logging.WARNING,
+                hint=hint,
+                connector_id=name,
+                connector_type=provider,
+            )
+
+
 def _validate_provider_fields(
     name: str,
     provider: str,
@@ -180,12 +223,11 @@ def _validate_provider_fields(
     secret_environment: dict[str, str],
 ) -> None:
     """Reject fields absent from the selected provider config dataclass."""
-    factory = config_factory(provider)
-    if factory is None:  # Provider support was checked before this call.
+    if source_types.canonical(provider) is None:
         raise ConnectorConfigurationError(
             f"Connector {name!r} uses unsupported provider {provider!r}"
         )
-    known_fields = config_field_names(factory)
+    known_fields = source_types.dataclass_fields(provider)
     configured_fields = set(settings) | set(setting_environment) | set(secret_environment)
     unknown = sorted(configured_fields - known_fields)
     if unknown:
@@ -196,19 +238,21 @@ def _validate_provider_fields(
 
 def _validate_yaml_boundaries(
     name: str,
+    provider: str,
     settings: dict[str, Any],
     setting_environment: dict[str, str],
     secret_environment: dict[str, str],
 ) -> None:
     """Keep plaintext secrets and Python objects outside declarative YAML."""
-    protected = sorted(set(settings) & SECRET_CONFIG_FIELDS)
+    secret_fields = source_types.secret_dataclass_fields(provider)
+    protected = sorted(set(settings) & secret_fields)
     if protected:
         raise ConnectorConfigurationError(
             f"Connector {name!r} must reference secret setting(s) through "
             f"secrets/*_env: {', '.join(protected)}"
         )
 
-    environment_secrets = sorted(set(setting_environment) & SECRET_CONFIG_FIELDS)
+    environment_secrets = sorted(set(setting_environment) & secret_fields)
     if environment_secrets:
         raise ConnectorConfigurationError(
             f"Connector {name!r} must reference secret setting(s) through "

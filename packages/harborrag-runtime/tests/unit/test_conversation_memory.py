@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
-from typing import Any, cast
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,9 +12,8 @@ from harborrag_runtime.memory import (
     ConversationMessage,
     ConversationRole,
     ConversationTurn,
-    DatabaseConversationMemory,
-    InMemoryConversationMemory,
 )
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 
 @pytest.mark.asyncio
@@ -82,70 +78,18 @@ async def test_memory_validates_operations_on_unknown_sessions() -> None:
 
 
 @pytest.mark.asyncio
-async def test_database_memory_delegates_and_closes_its_engine() -> None:
-    repository = SimpleNamespace(
-        recent=AsyncMock(return_value=(ConversationTurn("question", "answer"),)),
-        create=AsyncMock(),
-        exists=AsyncMock(return_value=True),
-        append=AsyncMock(),
-        clear=AsyncMock(),
-    )
-    engine = SimpleNamespace(dispose=AsyncMock())
-    memory = DatabaseConversationMemory(
-        repository=cast(Any, repository),
-        engine=cast(Any, engine),
-    )
-    identity = ConversationIdentity("tenant", "principal", "session", "user")
-    turn = ConversationTurn("question", "answer")
-
-    assert await memory.recent(identity, limit=5) == (turn,)
-    await memory.create(identity)
-    assert await memory.exists(identity) is True
-    await memory.append(identity, turn)
-    await memory.clear(identity)
-    await memory.aclose()
-
-    repository.recent.assert_awaited_once_with(identity, limit=5)
-    repository.create.assert_awaited_once_with(identity, kind="chat", title=None)
-    repository.exists.assert_awaited_once_with(identity, kind=None)
-    repository.append.assert_awaited_once_with(identity, turn)
-    repository.clear.assert_awaited_once_with(identity)
-    engine.dispose.assert_awaited_once_with()
-
-
-@pytest.mark.asyncio
-async def test_memory_binds_sessions_to_their_kind() -> None:
+async def test_eviction_drops_the_session_state_with_the_session() -> None:
     memory = InMemoryConversationMemory(max_sessions=1)
-    chat = ConversationIdentity("tenant", "principal", "chat-session", "user")
-    agent = ConversationIdentity("tenant", "principal", "agent-session", "user")
+    first = ConversationIdentity("tenant", "principal", "first-session", "user")
+    second = ConversationIdentity("tenant", "principal", "second-session", "user")
 
-    await memory.create(chat)
-    assert await memory.exists(chat, kind="chat") is True
-    assert await memory.exists(chat, kind="agent") is False
-    assert await memory.exists(chat) is True
+    await memory.create(first)
+    assert await memory.exists(first) is True
 
-    await memory.create(agent, kind="agent")
-    assert await memory.exists(agent, kind="agent") is True
-    assert await memory.exists(agent, kind="chat") is False
-    # Eviction drops the kind record together with the session.
-    assert await memory.exists(chat) is False
-    assert memory._state.keys() == {agent}
-
-
-@pytest.mark.asyncio
-async def test_database_memory_forwards_session_kind() -> None:
-    repository = SimpleNamespace(create=AsyncMock(), exists=AsyncMock(return_value=False))
-    memory = DatabaseConversationMemory(
-        repository=cast(Any, repository),
-        engine=cast(Any, SimpleNamespace(dispose=AsyncMock())),
-    )
-    identity = ConversationIdentity("tenant", "principal", "session", "user")
-
-    await memory.create(identity, kind="agent")
-    assert await memory.exists(identity, kind="agent") is False
-
-    repository.create.assert_awaited_once_with(identity, kind="agent", title=None)
-    repository.exists.assert_awaited_once_with(identity, kind="agent")
+    await memory.create(second)
+    assert await memory.exists(second) is True
+    assert await memory.exists(first) is False
+    assert memory._state.keys() == {second}
 
 
 def _message(message_id: str, role: ConversationRole, content: str) -> ConversationMessage:
@@ -154,6 +98,11 @@ def _message(message_id: str, role: ConversationRole, content: str) -> Conversat
 
 @pytest.mark.asyncio
 async def test_in_memory_messages_round_trip_and_derive_turns() -> None:
+    """A blank assistant stub stays in raw history without displacing the completed answer.
+
+    The blank assistant stub stays in raw history but does not displace the completed answer in the
+    derived conversation-turn view.
+    """
     memory = InMemoryConversationMemory()
     identity = ConversationIdentity("tenant", "principal", "session", "user")
     await memory.create(identity)
@@ -173,10 +122,8 @@ async def test_in_memory_messages_round_trip_and_derive_turns() -> None:
     stored = await memory.recent_messages(identity, limit=10)
     assert stored[:4] == messages
     assert [m.role for m in stored[4:]] == ["user", "assistant"]
-    assert stored[4].message_id.startswith("msg-")
+    assert stored[4].message_id.startswith("msg_")
     assert await memory.recent_messages(identity, limit=1) == stored[-1:]
-    # The blank assistant stub stays in raw history but does not displace
-    # the completed answer in the derived conversation-turn view.
     assert await memory.recent(identity, limit=5) == (
         ConversationTurn("q-1", "a-1"),
         ConversationTurn("q-2", "a-2"),
@@ -230,29 +177,3 @@ async def test_in_memory_message_bound_is_two_messages_per_turn() -> None:
 def test_in_memory_memory_satisfies_the_history_repository_protocol() -> None:
     repository: ConversationHistoryRepository = InMemoryConversationMemory()
     assert isinstance(repository, InMemoryConversationMemory)
-
-
-@pytest.mark.asyncio
-async def test_database_memory_forwards_message_methods() -> None:
-    message = _message("m-1", "user", "q")
-    repository = SimpleNamespace(
-        append_messages=AsyncMock(),
-        recent_messages=AsyncMock(return_value=(message,)),
-        messages_after=AsyncMock(return_value=(message,)),
-        clear_messages=AsyncMock(),
-    )
-    memory = DatabaseConversationMemory(
-        repository=cast(Any, repository),
-        engine=cast(Any, SimpleNamespace(dispose=AsyncMock())),
-    )
-    identity = ConversationIdentity("tenant", "principal", "session", "user")
-
-    await memory.append_messages(identity, (message,))
-    assert await memory.recent_messages(identity, limit=3) == (message,)
-    assert await memory.messages_after(identity, after_message_id="m-0", limit=3) == (message,)
-    await memory.clear_messages(identity)
-
-    repository.append_messages.assert_awaited_once_with(identity, (message,))
-    repository.recent_messages.assert_awaited_once_with(identity, limit=3)
-    repository.messages_after.assert_awaited_once_with(identity, after_message_id="m-0", limit=3)
-    repository.clear_messages.assert_awaited_once_with(identity)

@@ -1,7 +1,7 @@
 """Project a tenant's stored chat catalog onto a validated client configuration.
 
 The tenant owns its logical models and their deployments; the operator still
-owns everything else. So the shared ``config/models.yaml`` document is loaded
+owns everything else. So the shared ``config/models/models.yaml`` document is loaded
 and only its ``chat.default_model`` and ``chat.models`` are replaced. Timeouts,
 retry and routing policy, response caching, telemetry privacy, and -- most
 importantly -- ``chat.security`` stay exactly as the deployment set them, which
@@ -17,6 +17,7 @@ plain string.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -216,7 +217,9 @@ async def build_tenant_chat_config(
                 for deployment in definition.deployments
             ]
         }
-    document = load_config_document(shared_config_path)
+    # A synchronous YAML file read: off the event loop, so a cold build for one
+    # tenant never stalls every other request this process is serving.
+    document = await asyncio.to_thread(load_config_document, shared_config_path)
     shared = document.get("chat")
     section: dict[str, Any] = dict(shared) if isinstance(shared, Mapping) else {}
     section["models"] = models
@@ -230,6 +233,3 @@ async def build_tenant_chat_config(
         raise
     except Exception as exc:
         raise TenantChatConfigError(str(exc)) from exc
-
-
-__all__ = ["TenantChatConfigError", "build_tenant_chat_config"]

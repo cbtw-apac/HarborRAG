@@ -1,21 +1,42 @@
 [project]
 name = "harborrag-adapters"
-version = "2.0.0a1"
+version = "2.0.0"
 description = "Provider adapters for HarborRAG."
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "harborrag-core==2.0.0a1",
+    "harborrag-core==2.0.0",
+    "python-dotenv>=1,<2",
     "requests>=2.28.0",
     "sqlalchemy[asyncio]>=2.0,<3",
     "aiosqlite>=0.20,<1",
 ]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+]
 
 [project.optional-dependencies]
 chunking = ["langchain-text-splitters>=1.1,<2"]
-langchain = ["langchain-core>=1.5,<2"]
+# Syntax-aware code splitting. Pins must match GRAMMAR_SET in
+# harborrag_adapters/chunking/languages.py: split boundaries depend on them.
+chunking-code = [
+    "tree-sitter>=0.25,<0.26",
+    "tree-sitter-bash>=0.25,<0.26",
+    "tree-sitter-c>=0.24,<0.25",
+    "tree-sitter-c-sharp>=0.23,<0.24",
+    "tree-sitter-cpp>=0.23,<0.24",
+    "tree-sitter-go>=0.25,<0.26",
+    "tree-sitter-java>=0.23,<0.24",
+    "tree-sitter-javascript>=0.25,<0.26",
+    "tree-sitter-php>=0.25,<0.26",
+    "tree-sitter-python>=0.25,<0.26",
+    "tree-sitter-ruby>=0.23,<0.24",
+    "tree-sitter-rust>=0.24,<0.25",
+    "tree-sitter-typescript>=0.23,<0.24",
+]
+chunking-tokens = ["tiktoken>=0.9,<1"]
 control-plane = [
     "sqlalchemy[asyncio]>=2.0,<3",
     "alembic>=1.13",
@@ -24,8 +45,8 @@ control-plane = [
     "cryptography>=42,<51",
 ]
 redis = ["redis>=5,<6"]
-s3 = ["aioboto3>=13,<14"]
-qdrant = ["qdrant-client>=1.10,<2"]
+s3 = ["aiobotocore>=3,<4"]
+qdrant = ["qdrant-client>=1.17,<1.20"]
 falkordb = ["falkordb>=1.0,<2"]
 postgres = ["asyncpg>=0.30,<1"]
 tables = ["pyarrow==25.0.0"]
@@ -112,19 +133,20 @@ parsers-all = [
     "xlrd>=2.0.1",
 ]
 llm = [
-    "litellm>=1.90.0,<1.92.0",
+    "litellm>=1.106.0,<1.106.5",
     "pydantic>=2.13,<3",
     "PyYAML>=6.0,<7",
 ]
 langfuse = ["langfuse>=4,<5"]
 opentelemetry = [
-    "opentelemetry-api>=1.43,<2",
-    "opentelemetry-sdk>=1.43,<2",
+    "opentelemetry-api>=1.45.2,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.1,<2",
+    "opentelemetry-sdk>=1.45.1,<2",
 ]
 test = [
-    "litellm>=1.90.0,<1.92.0",
-    "opentelemetry-api>=1.43,<2",
-    "opentelemetry-sdk>=1.43,<2",
+    "litellm>=1.106.0,<1.106.5",
+    "opentelemetry-api>=1.45.2,<2",
+    "opentelemetry-sdk>=1.45.1,<2",
     "Pillow>=10.0.0",
     "pytesseract>=0.3.13",
     "pytest>=9,<10",
@@ -132,6 +154,8 @@ test = [
     "pytest-cov>=7.1,<8",
     "python-dotenv>=1,<2",
     "pyarrow==25.0.0",
+    "tree-sitter>=0.25,<0.26",
+    "tree-sitter-python>=0.25,<0.26",
 ]
 dev = [
     "ruff>=0.12,<1",

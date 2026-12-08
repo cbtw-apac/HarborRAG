@@ -1,11 +1,11 @@
-"""Conversation-memory port shared by chat, agents, and persistence adapters.
+"""Conversation-memory port shared by chat and persistence adapters.
 
 Two views of the same history coexist here. ``ConversationMessage`` is the
-canonical per-message record (user, assistant, tool, and system messages with
-their tool-call and citation payloads); ``ConversationTurn`` is the legacy
-completed user/assistant pair that chat and agent prompt builders still
-consume. Adapters persist messages only and derive turns from them with
-``turns_from_messages`` so both views can never disagree.
+canonical per-message record (user, assistant and system messages with their
+citation payloads); ``ConversationTurn`` is the completed user/assistant pair
+that chat prompt builders consume. Adapters persist messages only and
+derive turns from them with ``turns_from_messages`` so both views can never
+disagree.
 """
 
 from __future__ import annotations
@@ -21,14 +21,7 @@ from uuid import uuid4
 from harborrag_core.domain.validation import require_identity_fields
 from harborrag_core.ports.completion_requests import CompletionRequestStore
 
-ConversationKind = Literal["chat", "agent"]
-"""The mode that created a conversation, retained for listing and filtering.
-
-Chat and agent completions can continue the same owned session; its original
-kind is metadata and does not restrict which mode may serve the next turn.
-"""
-
-ConversationRole = Literal["user", "assistant", "tool", "system"]
+ConversationRole = Literal["user", "assistant", "system"]
 """Who authored one persisted conversation message."""
 
 MAX_CONVERSATION_TITLE_LENGTH = 200
@@ -80,13 +73,13 @@ def decode_conversation_cursor(cursor: str) -> str:
 def new_session_id() -> str:
     """Generate one API-safe opaque conversation session identifier."""
 
-    return f"session-{uuid4().hex}"
+    return f"ses_{uuid4().hex}"
 
 
 def new_message_id() -> str:
     """Generate one API-safe opaque conversation message identifier."""
 
-    return f"msg-{uuid4().hex}"
+    return f"msg_{uuid4().hex}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,10 +133,7 @@ class ConversationMessage:
     content: str
     created_at: datetime
     token_count: int | None = None
-    tool_calls_json: str | None = None
-    tool_call_id: str | None = None
     citations_json: str | None = None
-    run_id: str | None = None
     partial: bool = False
     """True when the stored text is only what a stream delivered before it ended.
 
@@ -152,6 +142,12 @@ class ConversationMessage:
     but a reader must be able to tell it apart from a finished answer, so the
     flag is part of the canonical record and not a transport detail.
     """
+    mode: str | None = None
+    """The chat mode that wrote an assistant answer; ``None`` on user messages."""
+    trace_id: str | None = None
+    """The trace of the completion that wrote an assistant answer."""
+    feedback: str | None = None
+    """The reader's ``up`` or ``down`` on an assistant answer; ``None`` until given."""
 
     def __post_init__(self) -> None:
         if not self.message_id.strip():
@@ -166,10 +162,10 @@ def turns_from_messages(messages: Iterable[ConversationMessage]) -> tuple[Conver
     """Derive completed user/assistant turns from oldest-first messages.
 
     A turn is a user message followed by the next completed assistant reply.
-    Partial, blank, and tool-call answers are skipped, as are tool and system
-    messages; a user message with no completed assistant reply yet
-    (or displaced by a later user message) does not form a turn, and an
-    assistant message without a preceding user message is ignored.
+    Partial and blank answers are skipped, as are system messages; a user
+    message with no completed assistant reply yet (or displaced by a later
+    user message) does not form a turn, and an assistant message without a
+    preceding user message is ignored.
     """
 
     turns: list[ConversationTurn] = []
@@ -190,7 +186,7 @@ def complete_message_pairs(
 ) -> tuple[ConversationMessage, ...]:
     """Return the newest complete user/assistant pairs, retaining message metadata.
 
-    Tool-call assistant messages and partial answers are not completed replies.
+    Partial and blank answers are not completed replies.
     A later user message displaces an unanswered question. The returned pairs
     are oldest-first so they can be inserted directly into a model prompt.
     """
@@ -211,12 +207,7 @@ def complete_message_pairs(
 def is_complete_reply(message: ConversationMessage) -> bool:
     """Whether a message is a completed assistant answer suitable for history."""
 
-    return bool(
-        message.role == "assistant"
-        and not message.partial
-        and message.content.strip()
-        and message.tool_calls_json in (None, "", "[]")
-    )
+    return bool(message.role == "assistant" and not message.partial and message.content.strip())
 
 
 class ConversationMemory(Protocol):
@@ -279,6 +270,22 @@ class ConversationMessageStore(Protocol):
         """
         ...
 
+    async def history_page(
+        self,
+        identity: ConversationIdentity,
+        *,
+        before_message_id: str | None,
+        limit: int,
+    ) -> tuple[ConversationMessage, ...]:
+        """Return up to ``limit`` history messages older than ``before_message_id``, newest first.
+
+        History holds user messages and assistant answers that are not
+        ``partial``; system messages and cut-short answers are left out.
+        ``None`` pages from the newest message. A ``before_message_id`` that
+        is not a history message of ``identity`` raises ``ValueError``.
+        """
+        ...
+
     async def clear_messages(self, identity: ConversationIdentity) -> None: ...
 
 
@@ -289,17 +296,14 @@ class ConversationSessions(Protocol):
         self,
         identity: ConversationIdentity,
         *,
-        kind: ConversationKind = "chat",
         title: str | None = None,
-    ) -> None: ...
+        project_id: str | None = None,
+    ) -> None:
+        """Create the session; ``project_id`` scopes it for its whole life."""
+        ...
 
-    async def exists(
-        self,
-        identity: ConversationIdentity,
-        *,
-        kind: ConversationKind | None = None,
-    ) -> bool:
-        """Report whether the session exists; ``kind`` additionally requires a match."""
+    async def exists(self, identity: ConversationIdentity) -> bool:
+        """Report whether the session exists."""
         ...
 
     async def delete(self, identity: ConversationIdentity) -> bool:
@@ -311,17 +315,28 @@ class ConversationSessions(Protocol):
         """
         ...
 
+    async def erase_completions(self, *, tenant_id: str, user_id: str) -> int:
+        """Delete every stored completion request of one end user, returning how many.
+
+        Requests with and without a session go, stored answers included, so a key
+        the user sent before can be claimed again.
+        """
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class ConversationSummaryRow:
-    """One row of a conversation listing, without any message content."""
+    """One row of a conversation listing, without any message content.
+
+    ``message_count`` counts the messages ``history_page`` returns.
+    """
 
     session_id: str
-    kind: ConversationKind
     title: str | None
     created_at: datetime
     updated_at: datetime
     message_count: int
+    project_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,21 +350,29 @@ class ConversationPage:
 class ConversationDirectory(Protocol):
     """Listing and renaming of the conversations one human owns."""
 
-    async def list_conversations(
+    async def list_conversations(  # noqa: PLR0913 - one listing filter per argument
         self,
         *,
         tenant_id: str,
         user_id: str,
-        kind: ConversationKind | None = None,
         cursor: str | None = None,
         limit: int = 20,
+        title_query: str | None = None,
     ) -> ConversationPage:
         """Return the user's conversations newest-activity first.
 
         ``limit`` is clamped to 1..``MAX_CONVERSATION_PAGE_LIMIT``. ``cursor``
         is opaque and only valid for this ordering; an unknown or malformed
         cursor raises ``ValueError`` rather than silently paging from the start.
+        ``title_query`` keeps titles that contain it, ignoring case, matched
+        literally.
         """
+        ...
+
+    async def get_conversation(
+        self, identity: ConversationIdentity
+    ) -> ConversationSummaryRow | None:
+        """Read one of the caller's conversations, or ``None`` when it is not theirs."""
         ...
 
     async def rename_conversation(
@@ -411,32 +434,3 @@ class ConversationHistoryRepository(
     Protocol,
 ):
     """Session lifecycle, both history views, and the conversation directory."""
-
-
-__all__ = [
-    "CONVERSATION_CURSOR_ERROR",
-    "MAX_CONVERSATION_PAGE_LIMIT",
-    "MAX_CONVERSATION_TITLE_LENGTH",
-    "ConversationDirectory",
-    "ConversationHistoryRepository",
-    "ConversationIdentity",
-    "ConversationKind",
-    "ConversationMemory",
-    "ConversationMessage",
-    "ConversationMessageStore",
-    "ConversationPage",
-    "ConversationRepository",
-    "ConversationRole",
-    "ConversationSessions",
-    "ConversationSummaryRow",
-    "ConversationTurn",
-    "ConversationTurnLeases",
-    "decode_conversation_cursor",
-    "complete_message_pairs",
-    "encode_conversation_cursor",
-    "new_message_id",
-    "is_complete_reply",
-    "new_session_id",
-    "normalize_conversation_title",
-    "turns_from_messages",
-]

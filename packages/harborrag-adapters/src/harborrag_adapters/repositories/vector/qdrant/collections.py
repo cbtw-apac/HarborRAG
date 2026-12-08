@@ -7,6 +7,7 @@ from typing import Any
 from harborrag_adapters.repositories.errors import HarborStorageValidationError
 from harborrag_adapters.repositories.telemetry import traced_repository_operation
 from harborrag_adapters.repositories.vector.qdrant.client import QdrantDBClient
+from harborrag_adapters.repositories.vector.qdrant.errors import translate_qdrant_errors
 from harborrag_adapters.repositories.vector.qdrant.mapping import QdrantMapper
 from harborrag_adapters.repositories.vector.qdrant.query import QdrantQueryExecutor
 from harborrag_core.indexing import VectorIndexSpec
@@ -32,6 +33,7 @@ class QdrantCollectionMixin:
     _collection_locks: dict[tuple[str, str], asyncio.Lock]
 
     @traced_repository_operation("ensure_index")
+    @translate_qdrant_errors
     async def ensure_index(
         self,
         spec: VectorIndexSpec,
@@ -98,9 +100,18 @@ class QdrantCollectionMixin:
             spec.sparse_idf,
         )
         if persisted_shape != requested_shape:
+            error_context = self._queries.error_context("ensure_index", spec.index_name)
+            # Both dimensions are plain integers, so callers may surface them to the
+            # operator; they are the usual reason a re-configured run cannot start.
+            error_context.metadata.update(
+                existing_dimension=persisted.dimension,
+                configured_dimension=spec.dimension,
+            )
             raise HarborStorageValidationError(
-                f"index {spec.index_name!r} already exists with another vector schema",
-                context=self._queries.error_context("ensure_index", spec.index_name),
+                f"index {spec.index_name!r} already exists with another vector schema "
+                f"(existing_dimension={persisted.dimension}, "
+                f"configured_dimension={spec.dimension})",
+                context=error_context,
             )
         info = await self._database.raw.get_collection(name)
         existing_indexes = getattr(info, "payload_schema", {}) or {}
@@ -179,6 +190,7 @@ class QdrantCollectionMixin:
         )
 
     @traced_repository_operation("index_exists")
+    @translate_qdrant_errors
     async def index_exists(
         self,
         name: str,
@@ -189,6 +201,7 @@ class QdrantCollectionMixin:
         return bool(await self._database.raw.collection_exists(physical_name))
 
     @traced_repository_operation("delete_index")
+    @translate_qdrant_errors
     async def delete_index(
         self,
         name: str,

@@ -1,44 +1,28 @@
 # User Documentation
 
-New here? Start with the [Quick Start](../getting-started/quick-start.md) -
-`pip install`, `harborrag init`, and your first answer in about ten minutes.
+Use these guides to connect your own sources, index them and ask questions about
+what they contain. If you're setting up HarborRAG for the first time, start with the
+[Quick Start](../getting-started/quick-start.md) and get a cited answer from the example
+documents.
 
-## By task
+## Pages in this section
 
-| You want to… | Go here |
+| I want to… | Start here |
 | --- | --- |
-| Point HarborRAG at your own sources | [Configuration](configuration/README.md) |
-| Run ingestion and retrieval from a terminal | [CLI Reference](cli-reference/README.md) |
-| Use it as a Python library | [Python SDK](python-sdk/README.md) |
-| Ask questions over your content | [Chat](chat/README.md) |
-| Connect an IDE or agent | [MCP Tools](detailed-guides/mcp-server/README.md) |
-| Understand re-ingestion and retries | [Ingestion Modes](ingestion-modes.md) |
-| Fix something that broke | [Troubleshooting](troubleshooting/README.md) |
-
-## Configuration in detail
-
-- [Connector configuration](configuration/connector-config.md) - where your documents come from
-- [Parser configuration](configuration/parser-config.md) - how they are read, including PDF and OCR backends
-- [Model configuration](configuration/model-config.md) - chat, embedding, and reranking providers
-- [Engine configuration](configuration/config-file-reference.md) - runtime and repository settings
-- [Tenant and workspace status](configuration/workspace-mode.md) - multi-tenant scoping
-
-## What HarborRAG exposes today
-
-| Surface | What it does |
-| --- | --- |
-| CLI | `init`, `doctor`, `chat`, `retrieve`, and the `ingest` subgroup: `ingest run` executes in-process, the other `ingest` commands drive Temporal |
-| HTTP API | `/v1/...` public contract - ingestion, retrieval, chat, agent, admin; `/api/v1/...` operational routes |
-| MCP | nine read-only evidence, source, and graph tools over stdio or bearer-authenticated loopback HTTP, plus a browser playground |
-
-The MCP server implements stdio plus bearer-authenticated, loopback-only Streamable HTTP.
-TLS, remote exposure, and production token verification remain deployment-owned. The
-[project status](../getting-started/what-is-harborrag.md#capability-status) records the
-current boundary.
+| Add a Jira, Confluence, SharePoint, GitHub or local source | [Connections](connections.md) |
+| Index a source or follow a run | [Start and control ingestions](connections.md#start-and-control-ingestions), [ingestion modes](ingestion-modes.md) |
+| Keep my index up to date automatically | [Scheduled ingestion](scheduled-ingestion.md) |
+| Ask a question and see its sources | [Chat](chat/README.md) |
+| Search from an IDE or AI assistant | [MCP setup](detailed-guides/mcp-server/setup-and-integration.md), [connect your MCP client](detailed-guides/mcp-server/clients.md) |
+| Integrate HarborRAG into a Python application | [Python SDK](python-sdk/README.md) |
+| Find a terminal command or flag | [CLI reference](cli-reference/README.md) |
+| Change how HarborRAG parses, indexes or searches | [Configuration](configuration/README.md), [runtime settings](configuration/runtime-settings.md) |
+| Decide who can access indexed documents | [Tenant access](configuration/workspace-mode.md#read-access-inside-a-tenant) |
+| Fix an error or update a deployment | [Troubleshooting](troubleshooting/README.md), [upgrading](upgrading/README.md) |
 
 ## Going deeper
 
-For direct Python use of connectors, parsers, model clients, and repositories, read
-[`packages/harborrag-adapters/README.md`](../../packages/harborrag-adapters/README.md) and
-the family README nearest the implementation. To add a new provider, see
-[Extending HarborRAG](../developers/extending/README.md).
+Browse the [documentation index](../TOC.md) for the full list of guides. See
+[Extending HarborRAG](../developers/extending/README.md) to add a provider or the
+[`harborrag-adapters` README](../../packages/harborrag-adapters/README.md) to use an
+adapter directly from Python.

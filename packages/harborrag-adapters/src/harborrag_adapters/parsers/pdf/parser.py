@@ -8,10 +8,12 @@ from time import perf_counter
 from typing import ClassVar
 
 from harborrag_adapters.parsers.common.base import HarborParser
+from harborrag_adapters.parsers.common.limits import PDF_MAX_PAGES
 from harborrag_adapters.parsers.common.models import ParserAttempt, ParseRequest, ParseResult
 from harborrag_adapters.parsers.common.utils import (
     get_parser_logger,
     input_label,
+    name_digest,
     parser_log_extra,
 )
 from harborrag_adapters.parsers.errors import EncryptedPdfError
@@ -21,8 +23,10 @@ from harborrag_adapters.parsers.pdf.config import (
     PDFRouterConfig,
 )
 from harborrag_adapters.parsers.pdf.normalization import PDFNormalizer
+from harborrag_adapters.parsers.pdf.page_limit import PdfPageLimit
 from harborrag_adapters.parsers.pdf.parser_failures import (
     TYPED_ENGINE_FAILURES,
+    engine_failure_reason,
     raise_pdf_failure,
 )
 from harborrag_adapters.parsers.pdf.parser_support import PDFParserSupportMixin
@@ -47,6 +51,7 @@ class HarborPDFParser(PDFParserSupportMixin, HarborParser):
         engines: Sequence[HarborPDFEngine] | None = None,
         backends: Sequence[HarborPDFEngine] | None = None,
         min_content_chars: int = 20,
+        max_pages: int | None = PDF_MAX_PAGES,
         profile: PDFParserProfile | str = PDFParserProfile.LITEPARSE,
         router: PDFEngineRouter | None = None,
         router_config: PDFRouterConfig | None = None,
@@ -65,6 +70,7 @@ class HarborPDFParser(PDFParserSupportMixin, HarborParser):
             )
         engine_list = list(configured_engines)
         self.min_content_chars = min_content_chars
+        self.page_limit = PdfPageLimit(max_pages)
         self._registry = PDFEngineRegistry(tuple(engine_list))
         if router is None:
             resolved_router_config = router_config or self._router_config(
@@ -95,8 +101,8 @@ class HarborPDFParser(PDFParserSupportMixin, HarborParser):
 
         if self._is_empty_request(request):
             parser_logger.info(
-                "PDF input %s is empty (0 bytes); returning empty content",
-                request.filename or request.source_uri,
+                "PDF input name_digest=%s is empty (0 bytes); returning empty content",
+                name_digest(request.filename or request.source_uri),
             )
             metadata = request.options.get("metadata", {})
             return self._normalizer.normalize(
@@ -106,6 +112,7 @@ class HarborPDFParser(PDFParserSupportMixin, HarborParser):
                 warnings=[],
             )
         self._guard_request_size(request)
+        self._guard_page_count(request)
 
         for engine in self._router.resolve_candidates(request):
             started = perf_counter()
@@ -147,7 +154,7 @@ class HarborPDFParser(PDFParserSupportMixin, HarborParser):
                 continue
             except Exception as error:  # noqa: BLE001
                 duration_ms = (perf_counter() - started) * 1000
-                message = f"failed ({error})"
+                message = f"failed ({engine_failure_reason(error)})"
                 attempts.append(
                     ParserAttempt(
                         engine=engine.name,
@@ -158,10 +165,10 @@ class HarborPDFParser(PDFParserSupportMixin, HarborParser):
                 )
                 warnings.append(f"{engine.name}: {message}")
                 parser_logger.warning(
-                    "PDF engine %s failed for %s: %s",
+                    "PDF engine %s failed for name_digest=%s: %s",
                     engine.name,
-                    request.filename or request.source_uri,
-                    error,
+                    name_digest(request.filename or request.source_uri),
+                    engine_failure_reason(error),
                 )
                 continue
 
@@ -236,6 +243,7 @@ class HarborPDFParser(PDFParserSupportMixin, HarborParser):
                 warnings=[],
             )
         self._guard_size(input)
+        self.page_limit.check(input)
 
         for engine in self._router.resolve_candidates(request):
             parser_logger.debug(
@@ -286,7 +294,7 @@ class HarborPDFParser(PDFParserSupportMixin, HarborParser):
                 continue
             except Exception as error:  # noqa: BLE001
                 duration_ms = (perf_counter() - started) * 1000
-                message = f"failed ({error})"
+                message = f"failed ({engine_failure_reason(error)})"
                 attempts.append(
                     ParserAttempt(
                         engine=engine.name,
@@ -300,7 +308,7 @@ class HarborPDFParser(PDFParserSupportMixin, HarborParser):
                     "PDF engine %s failed for %s: %s",
                     engine.name,
                     input_label(input),
-                    error,
+                    engine_failure_reason(error),
                 )
                 continue
 

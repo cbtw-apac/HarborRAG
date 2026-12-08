@@ -1,12 +1,15 @@
 [project]
 name = "harborrag-core"
-version = "2.0.0a1"
+version = "2.0.0"
 description = "Core contracts, domain, ports, execution, observability, and security for HarborRAG."
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = ["pydantic>=2.13,<3"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+]
 
 [build-system]
 requires = ["hatchling"]

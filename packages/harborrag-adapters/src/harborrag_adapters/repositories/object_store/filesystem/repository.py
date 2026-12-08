@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
+import logging
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -43,9 +45,24 @@ from harborrag_core.storage import (
 _META_SUFFIX = ".harbor-meta.json"
 _LOCK_SUFFIX = ".harbor-lock"
 
+logger = logging.getLogger("harborrag.adapters.object_store.filesystem")
+
+
+@functools.cache
+def _warn_relative_root() -> None:
+    """Log, once per process, that a relative root depends on the working directory."""
+    logger.warning(
+        "Filesystem object-store root is relative and resolves against the process "
+        "working directory; set HARBORRAG_OBJECT_STORE_ROOT to an absolute path"
+    )
+
 
 class FilesystemObjectStore(FilesystemAccessMixin, HarborObjectStore):
-    """Stores objects beneath a trusted filesystem root with traversal protection."""
+    """Stores objects beneath a trusted filesystem root with traversal protection.
+
+    A relative root resolves against the process working directory when the store is
+    built, and the first such store in a process logs a warning.
+    """
 
     def __init__(
         self,
@@ -62,6 +79,8 @@ class FilesystemObjectStore(FilesystemAccessMixin, HarborObjectStore):
             self._namespace_prefix = config.namespace_prefix
         if root is None:
             raise ValueError("filesystem object-store root is required")
+        if not root.expanduser().is_absolute():
+            _warn_relative_root()
         self._root = root.expanduser().resolve()
         self._instance_name = instance_name
         self._telemetry = RepositoryTelemetry(
@@ -319,13 +338,15 @@ class FilesystemObjectStore(FilesystemAccessMixin, HarborObjectStore):
         context: StorageOperationContext,
     ) -> list[ObjectMetadata]:
         bucket_root = self._tenant_root(bucket, context)
+        # Keys map "\" to a path separator on disk, so compare prefixes the same way.
+        prefix = prefix.replace("\\", "/")
         try:
             if not bucket_root.exists():
                 return []
             output: list[ObjectMetadata] = []
             for meta_path in sorted(bucket_root.rglob(f"*{_META_SUFFIX}")):
                 target = Path(str(meta_path)[: -len(_META_SUFFIX)])
-                key = target.relative_to(bucket_root).as_posix()
+                key = self._key_for_path(target, bucket_root)
                 if not key.startswith(prefix):
                     continue
                 metadata = ObjectMetadata.model_validate_json(
