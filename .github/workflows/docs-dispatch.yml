@@ -30,9 +30,24 @@ jobs:
             TAG=""; PKG=""; CHANNEL=main; REASON=$GITHUB_EVENT_NAME
           fi
           printf 'version=%s\ntag=%s\npackage=%s\nchannel=%s\nreason=%s\n' "$VERSION" "$TAG" "$PKG" "$CHANNEL" "$REASON" >> "$GITHUB_OUTPUT"
+      # Short-lived token from the dispatch-only GitHub App `cbtw-harborrag-docs-dispatch`
+      # (Contents: write only, installed on harborrag-doc-website only, not a bypass actor or on any
+      # push allowlist there). It is NOT the docs-sync App that opens and auto-merges sync PRs.
+      # NOTE: `repositories` takes the repo NAME. If harborrag-doc-website is renamed or transferred,
+      # this step fails (the dispatch call below uses the repo ID and would still work); update it here.
+      - name: Create docs-dispatch App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DOCS_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DOCS_DISPATCH_APP_PRIVATE_KEY }}
+          owner: cbtw-apac
+          repositories: harborrag-doc-website
+          permission-contents: write
       - name: Dispatch to harborrag-doc-website
+        id: dispatch
         env:
-          TOKEN: ${{ secrets.DOCS_DISPATCH_TOKEN }}
+          TOKEN: ${{ steps.app-token.outputs.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           CHANNEL: ${{ steps.meta.outputs.channel }}
           PKG: ${{ steps.meta.outputs.package }}
@@ -64,6 +79,8 @@ jobs:
             --connect-timeout 15 \
             --max-time 60 \
             https://api.github.com/repositories/1361045329/dispatches -d @payload.json)
+          # Saved for the Teams card: a 4xx means GitHub rejected the request and no sync started.
+          echo "http_status=$STATUS" >> "$GITHUB_OUTPUT"
           if [ "$STATUS" != "204" ]; then
             echo "::error::Docs dispatch failed: expected HTTP 204, got $STATUS"
             cat response.json >&2 || true
@@ -79,6 +96,9 @@ jobs:
           PKG: ${{ steps.meta.outputs.package }}
           VERSION: ${{ steps.meta.outputs.version }}
           REASON: ${{ steps.meta.outputs.reason }}
+          TOKEN_OUTCOME: ${{ steps.app-token.outcome }}
+          DISPATCH_OUTCOME: ${{ steps.dispatch.outcome }}
+          HTTP_STATUS: ${{ steps.dispatch.outputs.http_status }}
         run: |
           set -euo pipefail
           if [ -z "${WEBHOOK:-}" ]; then
@@ -92,6 +112,19 @@ jobs:
             push)            TRIGGER="Documentation updates" ;;
             *)                   TRIGGER="$GITHUB_EVENT_NAME" ;;
           esac
+          if [ "$DISPATCH_OUTCOME" = "failure" ] && [[ "${HTTP_STATUS:-}" =~ ^4[0-9][0-9]$ ]]; then
+            STAGE="Dispatch request (HTTP $HTTP_STATUS)"
+            DETAIL="GitHub rejected the docs dispatch to harborrag-doc-website with HTTP $HTTP_STATUS, so no docs sync started. Check the docs-dispatch App installation and permissions (Contents: write on harborrag-doc-website) and the error in the run logs, then re-run."
+          elif [ "$DISPATCH_OUTCOME" = "failure" ]; then
+            STAGE="Dispatch request${HTTP_STATUS:+ (HTTP $HTTP_STATUS)}"
+            DETAIL="the docs dispatch to harborrag-doc-website did not complete successfully, and the workflow could not confirm that GitHub accepted it. A docs sync may or may not have started. Please check the run logs and the destination repo's Actions before retrying."
+          elif [ "$TOKEN_OUTCOME" = "failure" ]; then
+            STAGE="App token"
+            DETAIL="the workflow could not create a token for the docs-dispatch GitHub App, so nothing was sent to harborrag-doc-website and no docs sync started. Check the App installation and DOCS_DISPATCH_APP_CLIENT_ID / DOCS_DISPATCH_APP_PRIVATE_KEY, then re-run."
+          else
+            STAGE="Preparation"
+            DETAIL="the workflow failed before contacting GitHub, so nothing was sent to harborrag-doc-website and no docs sync started. Please check the run logs, then re-run."
+          fi
           PAYLOAD=$(jq -n \
             --arg repo "$GITHUB_REPOSITORY" \
             --arg run_url "$RUN_URL" \
@@ -105,6 +138,8 @@ jobs:
             --arg version "$VERSION" \
             --arg package "${PKG:-}" \
             --arg reason "${REASON:-}" \
+            --arg stage "$STAGE" \
+            --arg detail "$DETAIL" \
             --arg time "$(TZ=Asia/Ho_Chi_Minh date '+%Y-%m-%d %H:%M (GMT+7)')" \
             '
             ($sha | if . == "" then "not resolved" else .[0:7] end) as $short_sha
@@ -131,12 +166,13 @@ jobs:
                       type: "TextBlock",
                       wrap: true,
                       spacing: "Medium",
-                      text: "Hello team, the docs dispatch to harborrag-doc-website did not complete successfully, and the workflow could not confirm that GitHub accepted it. A docs sync may or may not have started. Please check the run logs and the destination repo's Actions before retrying."
+                      text: "Hello team, \($detail)"
                     },
                     {
                       type: "FactSet",
                       spacing: "Medium",
                       facts: [
+                        { title: "Failed at",       value: $stage },
                         { title: "Channel",         value: $channel },
                         { title: "Package",         value: $package },
                         { title: "Version",         value: $version },
