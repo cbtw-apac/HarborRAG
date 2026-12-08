@@ -653,8 +653,9 @@ uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
 ```
 
 - `create` makes a hashed, tenant-bound reader key for an explicit `--tenant`, with a
-  lifetime such as `7d` or `12h`. The owner is `user-<name>`, `svc-<name>` or
-  `team-<name>`. The secret goes only to a new file, `~/.harborrag/keys/<name>.key`
+  lifetime such as `7d` or `12h`. The owner is `user-<name>` or `svc-<name>`. The
+  tenant must already be known, which means at least one ingestion has been submitted
+  for it. The secret goes only to a new file, `~/.harborrag/keys/<name>.key`
   unless `--secret-output` names another, never to the terminal. `--migrate` applies
   pending control-database migrations when the key table is missing.
 - `list` shows a tenant's keys with their state, never hashes or secrets.
@@ -664,8 +665,10 @@ uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
 `auth keys` takes the global options and prints like the other commands. A command
 prints the object itself, such as `{"key_id": …, "secret_written_to": …}` for `create`
 and `{"keys": […]}` for `list`, in `-o table`, `json` or `yaml`. A failure is the common
-[error envelope](#read-errors-and-exit-codes) with its exit code: `2` for a policy
-violation such as a lifetime over the limit, `3` for a key that does not exist, `4` when
+[error envelope](#read-errors-and-exit-codes) with its exit code: `1` for a missing,
+unreadable, empty or non-private management DSN file, `2` for a policy violation such as
+a lifetime over the limit or an unknown tenant (`reference_not_found`), `3` for a key
+that does not exist, `4` when
 the database rejects the key row, and `6` when the key table is missing, behind or
 unreachable. `list` defaults `--tenant` like the resource commands; see
 [Global options](#global-options). `create` and `revoke` never default it: `create`
@@ -675,10 +678,13 @@ explicit `--tenant`, so revoking every key of an owner cannot hit a default tena
 accident; both refuse with exit 2. `--secret-output -` is refused, because the secret
 goes only to a file.
 
-The operator notices of `auth keys` print on stderr only when the command succeeds, so
-a failure's stderr is the error envelope alone. The exception is the warning that the
-control database is the local SQLite default, which prints at once so a failure on the
-wrong database carries its hint.
+`auth keys` reads the control database DSN from the file that
+`HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names, so the DSN never appears in argv or shell
+history. The file must be readable only by you (mode `0600`), and its DSN wins over
+`HARBORRAG_CONTROL_DB_URL` and `env/.env.database`. Each command refuses to start
+without it, before it touches the filesystem. The operator notices of `auth keys` print
+on stderr only when the command succeeds, so a failure's stderr is the error envelope
+alone.
 
 Lifetime limits, the key format and how the MCP server checks keys are in
 [Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access).

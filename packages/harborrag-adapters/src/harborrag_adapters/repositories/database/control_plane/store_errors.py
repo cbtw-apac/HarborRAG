@@ -29,6 +29,3 @@ def store_errors(message: str) -> Generator[None]:
         # re-raises raw. Whatever it was, the answer is the same: deny, and let
         # the caller tell an outage from a bad key by the exception type.
         raise AuthStoreUnavailable(message) from exc
-
-
-__all__ = ["store_errors"]

@@ -149,17 +149,22 @@ async def test_revoke_is_recorded_once_and_keeps_the_first_reason(sessions: Sess
 @pytest.mark.asyncio
 async def test_revoke_by_owner_returns_only_the_keys_it_changed(sessions: SessionFactory) -> None:
     manager = SqlApiKeyManager(sessions)
-    await manager.create(_record("a" * 24, created_at=NOW - timedelta(minutes=2)))
-    await manager.create(_record("b" * 24, created_at=NOW - timedelta(minutes=1)))
-    await manager.create(_record("c" * 24, revoked_at=NOW - timedelta(days=1)))
-    await manager.create(_record("d" * 24, owner="user-other"))
+    await manager.create(
+        _record("a" * 24, created_at=NOW - timedelta(minutes=2)), context=ENGINEERING
+    )
+    await manager.create(
+        _record("b" * 24, created_at=NOW - timedelta(minutes=1)), context=ENGINEERING
+    )
+    await manager.create(_record("c" * 24, revoked_at=NOW - timedelta(days=1)), context=ENGINEERING)
+    await manager.create(_record("d" * 24, owner="user-other"), context=ENGINEERING)
     # Expired keys are not "active": revoke-by-owner leaves them (and their audit) alone.
     await manager.create(
-        _record("e" * 24, created_at=NOW - timedelta(days=3), expires_at=NOW - timedelta(days=1))
+        _record("e" * 24, created_at=NOW - timedelta(days=3), expires_at=NOW - timedelta(days=1)),
+        context=ENGINEERING,
     )
 
     revoked = await manager.revoke_by_owner(
-        "engineering", "user-demo", at=NOW, by="op", reason="left team"
+        "engineering", "user-demo", at=NOW, by="op", reason="left team", context=ENGINEERING
     )
 
     assert revoked == ["a" * 24, "b" * 24]
@@ -266,14 +271,12 @@ async def test_manager_reports_an_unreachable_store_as_unavailable(tmp_path: Pat
             with pytest.raises(AuthStoreUnavailable):
                 await manager.create(_record("0123456789abcdef01234567"), context=ENGINEERING)
             with pytest.raises(AuthStoreUnavailable):
-                await manager.revoke("0123456789abcdef01234567", at=NOW, by="op", reason="r")
-            with pytest.raises(AuthStoreUnavailable):
-                await manager.revoke_by_owner(
-                    "engineering", "user-demo", at=NOW, by="op", reason="r"
+                await manager.revoke(
+                    "0123456789abcdef01234567", at=NOW, by="op", reason="r", context=PLATFORM
                 )
             with pytest.raises(AuthStoreUnavailable):
                 await manager.revoke_by_owner(
-                    "engineering", "user-huy", at=NOW, by="op", reason="r", context=ENGINEERING
+                    "engineering", "user-demo", at=NOW, by="op", reason="r", context=ENGINEERING
                 )
             with pytest.raises(AuthStoreUnavailable):
                 await manager.list_for_tenant("engineering", context=ENGINEERING)
@@ -364,7 +367,7 @@ async def test_repositories_refuse_a_context_of_the_wrong_scope(sessions: Sessio
             await manager.list_for_tenant("engineering", context=wrong)
         with pytest.raises(HarborError):
             await manager.revoke_by_owner(
-                "engineering", "user-huy", at=NOW, by="op", reason="r", context=wrong
+                "engineering", "user-demo", at=NOW, by="op", reason="r", context=wrong
             )
 
     stored = await reader.get_by_key_id(key_id, context=PLATFORM)

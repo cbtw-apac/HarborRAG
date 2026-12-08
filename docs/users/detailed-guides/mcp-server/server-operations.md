@@ -201,7 +201,7 @@ change the server.
 1. Set `HARBORRAG_MCP_AUTH_MODE=api_key` in `env/.env.mcp` and restart the
    server.
 2. Inside your repository checkout, create a key. `auth keys create` requires
-   `--tenant`, `--owner` (`user-<name>`, `svc-<name>` or `team-<name>`),
+   `--tenant`, `--owner` (`user-<name>` or `svc-<name>`),
    `--name` (the device or workload) and `--expires-in`. `--tenant` names the
    tenant the key may read and never defaults, so a mistyped tenant cannot mint
    a key in the wrong one:
@@ -233,7 +233,7 @@ uv run harborrag auth keys revoke --tenant engineering --owner user-alex --reaso
   output file (created exclusively, mode `0600`) and never printed; deliver it
   through your secret-sharing tool and delete the file.
 - Every lifetime is bounded: at least 1 hour, and at most 7 days when
-  `HARBORRAG_ENV=dev`, 30 days in `staging` and 90 days in `prod`. On a dev
+  `HARBORRAG_ENV=dev`, 90 days in `staging` and 90 days in `prod`. On a dev
   stack, `--expires-in 30d` is refused and the CLI prints the rule.
 - A key is bound to the environment it was issued in and refused elsewhere.
   `mcp.sh` starts the server with the API's `HARBORRAG_ENV` from `env/.env.api`
@@ -262,11 +262,14 @@ uv run harborrag auth keys revoke --tenant engineering --owner user-alex --reaso
 ### Where the CLI stores keys
 
 `harborrag auth keys` writes to the same control database as the API, with the
-owner credentials. Like every HarborRAG command, it runs inside a repository
-checkout: it derives the database address from `env/.env.database` and takes
-`HARBORRAG_ENV` from `env/.env.api`, unless `HARBORRAG_CONTROL_DB_URL` or
-`HARBORRAG_ENV` is exported. It warns when it would fall back to the local
-SQLite default, which no MCP server reads.
+owner credentials. It reads that database's DSN from the file
+`HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names, which must be readable only by
+you (mode `0600`), so the DSN never appears in argv or shell history. That DSN
+wins over `HARBORRAG_CONTROL_DB_URL` and `env/.env.database`, and the command
+refuses to start without it. Like every HarborRAG command, it runs inside a
+repository checkout and takes `HARBORRAG_ENV` from `env/.env.api` unless
+`HARBORRAG_ENV` is exported. A key is issued only for a tenant that already has
+a submitted ingestion.
 
 The older file-backed key list, `config/mcp/keys.yaml` with hashes in
 environment variables, still works with `HARBORRAG_MCP_KEY_STORE=file`, but new

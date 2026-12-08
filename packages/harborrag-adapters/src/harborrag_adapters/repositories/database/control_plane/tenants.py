@@ -34,6 +34,3 @@ class SqlTenantDirectory:
                         sa.select(sa.exists().where(INGESTION_TASKS.c.tenant_id == tenant_id))
                     )
                 )
-
-
-__all__ = ["SqlTenantDirectory"]

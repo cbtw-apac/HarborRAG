@@ -19,6 +19,3 @@ class TenantDirectory(Protocol):
         Tenant discovery is global by nature, so ``context`` must be platform-scoped.
         """
         ...
-
-
-__all__ = ["TenantDirectory"]
