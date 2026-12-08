@@ -121,6 +121,9 @@ DOCUMENTS = Table(
         "source_item_id",
         name="uq_document_source_identity",
     ),
+    CheckConstraint(
+        "(project_id IS NULL) = (source_id IS NULL)", name="ck_documents_labels_complete"
+    ),
 )
 
 DOCUMENT_VERSIONS = Table(
