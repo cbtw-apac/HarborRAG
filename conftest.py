@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import sys
+from collections.abc import Generator
+from typing import Any
+
+import pytest
+
+ACL_STRICT_ENV = "HARBORRAG_ACL_STRICT"
+"""Set to ``1`` in the ``acl-gates`` job so a skipped ACL test fails the run."""
+
+_ACL_MARKER = "acl"
+_STRICT_ON = "1"
 
 
 def _import_langchain_without_transformers() -> None:
@@ -17,7 +28,6 @@ def _import_langchain_without_transformers() -> None:
     lifted straight after, so Docling and anything else can still import
     ``transformers`` normally.
     """
-
     if "transformers" in sys.modules:
         return
     sys.modules["transformers"] = None  # type: ignore[assignment]
@@ -31,3 +41,37 @@ def _import_langchain_without_transformers() -> None:
 
 
 _import_langchain_without_transformers()
+
+
+def fail_skipped_acl_test(item: pytest.Item, report: pytest.TestReport, *, strict: bool) -> None:
+    """Turn a skipped ``acl`` report into a failure when ``strict`` is set.
+
+    Applies to the setup and call phases. An xfail stays as it is, because it is
+    declared in code and reviewed. Module-level skips never reach this hook, so
+    ACL fixtures skip inside fixtures.
+
+    Args:
+        item: The test the report belongs to.
+        report: The report to change in place.
+        strict: Whether ``HARBORRAG_ACL_STRICT=1`` is in force.
+    """
+    if not strict or report.outcome != "skipped" or hasattr(report, "wasxfail"):
+        return
+    if report.when not in {"setup", "call"} or item.get_closest_marker(_ACL_MARKER) is None:
+        return
+    reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
+    report.outcome = "failed"
+    report.longrepr = (
+        f"acl test skipped under {ACL_STRICT_ENV}=1: {reason.removeprefix('Skipped: ')}"
+    )
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, Any, None]:
+    """Apply ``fail_skipped_acl_test`` to each report when strict mode is on."""
+    outcome = yield
+    fail_skipped_acl_test(
+        item, outcome.get_result(), strict=os.environ.get(ACL_STRICT_ENV) == _STRICT_ON
+    )
