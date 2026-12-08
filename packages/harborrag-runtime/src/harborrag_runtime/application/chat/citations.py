@@ -156,6 +156,10 @@ def citation_record(n: int, result: RetrievalResult) -> CitationRecord:
     document_id = str(metadata.get("document_id", ""))
     locator = metadata.get("citation_locator")
     page = locator.get("page_start") if isinstance(locator, dict) else None
+    document_version_id = metadata.get("document_version_id")
+    document_kind = metadata.get("document_kind")
+    section_path = metadata.get("section_path")
+    source_item_id = metadata.get("source_item_id")
     return CitationRecord(
         n=n,
         chunk_id=result.id,
@@ -166,6 +170,10 @@ def citation_record(n: int, result: RetrievalResult) -> CitationRecord:
         snippet=snippet(result.text),
         url=citation_uri(locator),
         page=page if isinstance(page, int) and not isinstance(page, bool) else None,
+        document_version_id=document_version_id if isinstance(document_version_id, str) else None,
+        document_kind=document_kind if isinstance(document_kind, str) and document_kind else None,
+        section_path=list(section_path) if isinstance(section_path, list) else [],
+        source_item_id=source_item_id if isinstance(source_item_id, str) else None,
     )
 
 

@@ -31,7 +31,19 @@ COMPLETION_FIELDS = {
     "citations",
     "usage",
 }
-CITATION_FIELDS = {"n", "chunk_id", "document_id", "title", "snippet", "url", "page"}
+CITATION_FIELDS = {
+    "n",
+    "chunk_id",
+    "document_id",
+    "title",
+    "snippet",
+    "url",
+    "page",
+    "document_version_id",
+    "document_kind",
+    "section_path",
+    "source_item_id",
+}
 USAGE_FIELDS = {
     "mode",
     "reasoning",

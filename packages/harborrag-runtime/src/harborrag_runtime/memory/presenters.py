@@ -65,6 +65,10 @@ def _citation(position: int, item: dict[str, object]) -> dict[str, object]:
     n = item.get("n")
     url = item.get("url")
     page = item.get("page")
+    document_version_id = item.get("document_version_id")
+    document_kind = item.get("document_kind")
+    section_path = item.get("section_path")
+    source_item_id = item.get("source_item_id")
     return {
         "n": n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else position,
         "chunk_id": str(item.get("chunk_id", "")),
@@ -73,6 +77,12 @@ def _citation(position: int, item: dict[str, object]) -> dict[str, object]:
         "snippet": str(item.get("snippet") or ""),
         "url": url if isinstance(url, str) else None,
         "page": page if isinstance(page, int) and not isinstance(page, bool) else None,
+        "document_version_id": document_version_id if isinstance(document_version_id, str) else None,
+        "document_kind": document_kind if isinstance(document_kind, str) else None,
+        "section_path": [heading for heading in section_path if isinstance(heading, str)]
+        if isinstance(section_path, list)
+        else [],
+        "source_item_id": source_item_id if isinstance(source_item_id, str) else None,
     }
 
 
