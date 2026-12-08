@@ -1,7 +1,8 @@
 """Project use cases: list, read, create or update, and delete with its connections.
 
 Project ids are unique across tenants in 2.0.0 storage, so an id another
-tenant holds is reported as ``already_exists``.
+tenant holds is reported as ``already_exists``. A project is deleted only after every
+connection of it is gone, the ones deleted without purge included.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from typing import Any
+from typing import Any, Final
 from uuid import uuid4
 
 from harborrag_core.base import utc_now
@@ -21,6 +22,7 @@ from harborrag_core.contracts.errors import (
     HarborInUseError,
     HarborNotFoundError,
     HarborPreconditionFailedError,
+    HarborUnavailableError,
     HarborValidationError,
 )
 from harborrag_core.domain.activity import ActivityEntry
@@ -36,6 +38,9 @@ from .connections import ConnectionService
 from .effect_recovery import log_activity
 
 logger = logging.getLogger("harborrag.runtime.application.control_plane.projects")
+
+_NO_JOB: Final = ""
+"""Job ID of a purge that runs inside the delete request, which no job records."""
 
 
 class ProjectIdTakenError(HarborConflictError):
@@ -91,6 +96,13 @@ class ProjectService:
     async def get(self, *, tenant_id: str, project_id: str) -> tuple[dict[str, Any], int]:
         """Return a project's view and version.
 
+        Args:
+            tenant_id: Tenant of the project.
+            project_id: Project to read.
+
+        Returns:
+            The API view with connection and document counts, and the version.
+
         Raises:
             HarborNotFoundError: No such project in the tenant.
         """
@@ -110,11 +122,24 @@ class ProjectService:
     ) -> tuple[dict[str, Any], bool, int]:
         """Create or update a project.
 
+        A body that changes nothing stores nothing: the version stays and no activity
+        entry is written, but a stale ``If-Match`` still fails.
+
+        Args:
+            tenant_id: Tenant of the project.
+            project_id: Project to write; it must match the ``connection_id`` pattern.
+            name: Display name; it must not be blank.
+            description: Free text, or None for none.
+            actor: Subject of the caller's token.
+            expected_version: ``If-Match`` version, when sent.
+            create_only: ``If-None-Match: *`` was sent.
+
         Returns:
             The view, whether it was created, and the stored version.
 
         Raises:
             ConnectionValidationError: ``project_id`` breaks the id pattern.
+            HarborValidationError: ``name`` is blank.
             ProjectIdTakenError: Another tenant already uses ``project_id``.
             HarborPreconditionFailedError: ``If-Match`` or ``If-None-Match`` does not hold.
         """
@@ -147,8 +172,6 @@ class ProjectService:
         replacement = replace(existing, name=name, description=description or "")
         expected = resolve_any_version(expected_version, existing.version)
         if replacement.name == existing.name and replacement.description == existing.description:
-            # A body that changes nothing stores nothing: keep the version and
-            # skip the activity entry, but still honour a stale If-Match.
             if expected is not None and expected != existing.version:
                 raise HarborPreconditionFailedError("project changed since it was read")
             return await self._view(existing), False, existing.version
@@ -161,6 +184,15 @@ class ProjectService:
     ) -> str | None:
         """Delete a project; with connections, only as a background cascade.
 
+        Connections deleted without purge do not count as in use. They are purged in
+        the request when the project has no other connection, else by the cascade.
+
+        Args:
+            tenant_id: Tenant of the project.
+            project_id: Project to delete.
+            actor: Subject of the caller's token.
+            cascade: Remove the project's connections in the background first.
+
         Returns:
             None when the empty project was deleted, else the cascade's job id.
 
@@ -168,11 +200,14 @@ class ProjectService:
             HarborNotFoundError: No such project in the tenant.
             HarborInUseError: It has connections and ``cascade`` is false.
             HarborAlreadyRunningError: One of its connections is ingesting.
+            HarborUnavailableError: A connection deleted without purge could not be
+                purged; the project is kept, so try again.
         """
         control_plane = self._control_plane()
         project = await self._require(tenant_id, project_id)
         connections = await self._project_connections(project)
         if not connections:
+            await self._purge_deleted_connections(project)
             await control_plane.projects.delete(project_id, tenant_ids=frozenset({tenant_id}))
             await self._record(project, "deleted", actor)
             return None
@@ -212,14 +247,19 @@ class ProjectService:
     async def finish_deletion(self, project: Project, *, job_id: str) -> None:
         """Remove every connection of the project, then the project itself.
 
-        While a connection remains, the job stays running with its last error, so
+        The connections deleted without purge are purged first, then the live ones.
+        While any connection remains, the job stays running with its last error, so
         the next start's ``resume_deletions`` tries again; it succeeds only once
         the project row is gone.
+
+        Args:
+            project: Project to remove.
+            job_id: The ``delete_project`` job that records the outcome.
         """
         control_plane = self._control_plane()
-        for connection in await self._project_connections(project):
+        for connection in await self._removable_connections(project):
             await self._connections.finish_deletion(connection, job_id=job_id, purge=True)
-        remaining = await self._project_connections(project)
+        remaining = await self._removable_connections(project)
         job = await control_plane.jobs.get(job_id, tenant_ids=frozenset({project.tenant_id}))
         if remaining:
             if job is not None:
@@ -261,11 +301,41 @@ class ProjectService:
         return project
 
     async def _project_connections(self, project: Project) -> list[Connection]:
-        """Every connection of the project."""
+        """Every connection of the project, except those deleted without purge."""
         connections, _ = await self._control_plane().connections.list(
             tenant_ids=frozenset({project.tenant_id}), project_id=project.id
         )
         return connections
+
+    async def _deleted_connections(self, project: Project) -> list[Connection]:
+        """The project's connections deleted without purge, kept for their documents."""
+        connections, _ = await self._control_plane().connections.list(
+            tenant_ids=frozenset({project.tenant_id}), project_id=project.id, status="deleted"
+        )
+        return connections
+
+    async def _removable_connections(self, project: Project) -> list[Connection]:
+        """Every connection that must go before the project, the deleted ones first."""
+        return [
+            *await self._deleted_connections(project),
+            *await self._project_connections(project),
+        ]
+
+    async def _purge_deleted_connections(self, project: Project) -> None:
+        """Purge the project's connections deleted without purge, in this request.
+
+        Args:
+            project: Project about to be deleted.
+
+        Raises:
+            HarborUnavailableError: One could not be purged and still holds the project.
+        """
+        for connection in await self._deleted_connections(project):
+            await self._connections.finish_deletion(connection, job_id=_NO_JOB, purge=True)
+        if await self._deleted_connections(project):
+            raise HarborUnavailableError(
+                "a deleted connection of the project could not be purged; try again"
+            )
 
     async def _view(self, project: Project) -> dict[str, Any]:
         """Return the API view with connection and document counts."""
@@ -302,6 +372,12 @@ def _encode_cursor(project_id: str) -> str:
 
 def _decode_cursor(value: str) -> str:
     """Project id a cursor points after.
+
+    Args:
+        value: Cursor from a previous page.
+
+    Returns:
+        The project id the next page starts after.
 
     Raises:
         HarborValidationError: The cursor is malformed.

@@ -1,3 +1,10 @@
+"""SQLAlchemy tables of the ingestion records, from source scopes to cleanup jobs.
+
+Keep each table equal to what the control-plane migrations build. A key that joins
+these tables to the control-plane models, such as ``fk_documents_source_labels``,
+exists only in its migration.
+"""
+
 from __future__ import annotations
 
 from sqlalchemy import (
@@ -105,6 +112,8 @@ DOCUMENTS = Table(
     Column("active_document_version_id", String(128), nullable=True),
     Column("created_at", UTCDateTime(), nullable=False),
     Column("updated_at", UTCDateTime(), nullable=False),
+    Column("project_id", Text, nullable=True),
+    Column("source_id", Text, nullable=True),
     UniqueConstraint(
         "tenant_id",
         "connector_type",
@@ -184,16 +193,17 @@ INGESTION_TASKS = Table(
         name="ck_ingestion_task_idempotency_pair",
     ),
 )
-# Serves the public task list: filter by tenant, then walk
-# (submitted_at, task_id) descending, as a backward scan of this ascending
-# index (revision 0019). Without it every page sorts the tenant's whole task
-# history instead of scanning the keyset.
-Index(
+_TASK_LISTING_INDEX = Index(
     "ix_ingestion_tasks_tenant_submitted",
     INGESTION_TASKS.c.tenant_id,
     INGESTION_TASKS.c.submitted_at,
     INGESTION_TASKS.c.task_id,
 )
+"""Index the public task list walks as a backward keyset scan (revision 0019).
+
+The list filters by tenant, then walks ``(submitted_at, task_id)`` descending.
+Without the index every page sorts the tenant's whole task history.
+"""
 Index(
     "uq_ingestion_task_idempotency_key",
     INGESTION_TASKS.c.tenant_id,
@@ -234,14 +244,15 @@ TASK_DOCUMENT_RESULTS = Table(
     Column("result", JSON, nullable=False, default=dict),
     Column("completed_at", UTCDateTime(), nullable=False),
 )
-# Progress is a count per status over one task, polled every few seconds while
-# the task runs. Without this the poll reads every result row of the task from
-# the heap; with it the count is answered from the index alone.
-Index(
+_TASK_PROGRESS_INDEX = Index(
     "ix_task_document_results_task_status",
     TASK_DOCUMENT_RESULTS.c.task_id,
     TASK_DOCUMENT_RESULTS.c.status,
 )
+"""Index that answers a running task's progress poll, a count per status, alone.
+
+Without it each poll, every few seconds, reads every result row of the task.
+"""
 
 DOCUMENT_FAILURES = Table(
     "document_failures",
@@ -322,9 +333,6 @@ REINDEX_JOBS = Table(
     ),
 )
 
-# A source link whose target no ingested scope has published, as last seen by relation
-# repair of the declaring document. The graph points such a link at an external stub;
-# this row is how a later run finds who to re-repair once the target is ingested.
 UNRESOLVED_SOURCE_RELATIONS = Table(
     "unresolved_source_relations",
     METADATA,
@@ -344,6 +352,12 @@ UNRESOLVED_SOURCE_RELATIONS = Table(
     Column("relation_type", String(64), nullable=False),
     Column("updated_at", UTCDateTime(), nullable=False),
 )
+"""Source links whose target no ingested scope has published yet.
+
+Each row is what relation repair of the declaring document last saw. The graph points
+such a link at an external stub, and a later run reads this row to find which
+documents to repair again once the target is ingested.
+"""
 Index(
     "ix_unresolved_source_relations_target",
     UNRESOLVED_SOURCE_RELATIONS.c.tenant_id,

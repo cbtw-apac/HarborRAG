@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
@@ -11,8 +9,10 @@ from harborrag_core.contracts.errors import (
     HarborInUseError,
     HarborNotFoundError,
     HarborPreconditionFailedError,
+    HarborUnavailableError,
 )
 from harborrag_core.domain.project import Project
+from harborrag_core.testing.acl_canary import CBTW
 from harborrag_core.testing.fakes import FakeSecrets
 from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
 from harborrag_runtime.application.control_plane.connections import ConnectionService
@@ -33,9 +33,12 @@ from harborrag_runtime.testing.connection_fakes import (
 
 pytestmark = pytest.mark.unit
 
+type Services = tuple[ProjectService, ConnectionService, ControlPlaneRepositories, Removal]
+
 
 @pytest.fixture
-def services() -> tuple[ProjectService, ConnectionService, ControlPlaneRepositories, Removal]:
+def services() -> Services:
+    """Return the project and connection services over in-memory stores."""
     runs = Runs()
     removal = Removal()
     control_plane = fake_control_plane(
@@ -61,7 +64,8 @@ def services() -> tuple[ProjectService, ConnectionService, ControlPlaneRepositor
 
 
 @pytest.mark.asyncio
-async def test_put_creates_then_updates_under_preconditions(services: Any) -> None:
+async def test_put_creates_then_updates_under_preconditions(services: Services) -> None:
+    """A put creates, then updates under If-Match, and refuses ids it may not use."""
     projects, *_ = services
 
     view, created, version = await projects.put(
@@ -117,7 +121,8 @@ async def test_put_creates_then_updates_under_preconditions(services: Any) -> No
 
 
 @pytest.mark.asyncio
-async def test_put_with_an_unchanged_body_keeps_version_and_activity(services: Any) -> None:
+async def test_put_with_an_unchanged_body_keeps_version_and_activity(services: Services) -> None:
+    """A put that changes nothing keeps the version and writes no activity entry."""
     projects, _, control_plane, _ = services
     await projects.put(
         tenant_id="acme", project_id="qc1347-bug", name="Bug repro", description=None, actor="u"
@@ -152,7 +157,8 @@ async def test_put_with_an_unchanged_body_keeps_version_and_activity(services: A
 
 
 @pytest.mark.asyncio
-async def test_list_pages_by_id_and_filters_by_name(services: Any) -> None:
+async def test_list_pages_by_id_and_filters_by_name(services: Services) -> None:
+    """Projects page in id order, and a query keeps the names that contain it."""
     projects, *_ = services
     for project_id, name in (("b", "Beta"), ("a", "Alpha"), ("c", "Gamma")):
         await projects.put(
@@ -169,7 +175,8 @@ async def test_list_pages_by_id_and_filters_by_name(services: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_delete_needs_cascade_once_connections_exist(services: Any) -> None:
+async def test_delete_needs_cascade_once_connections_exist(services: Services) -> None:
+    """An empty project is deleted at once; one with connections needs a cascade."""
     projects, connections, control_plane, removal = services
     await projects.put(
         tenant_id="acme", project_id="demo", name="DEMO", description=None, actor="u"
@@ -196,7 +203,8 @@ async def test_delete_needs_cascade_once_connections_exist(services: Any) -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_cascade_that_hits_a_failure_finishes_on_resume(services: Any) -> None:
+async def test_a_cascade_that_hits_a_failure_finishes_on_resume(services: Services) -> None:
+    """A cascade whose removal fails stays running until a resume finishes it."""
     projects, connections, control_plane, removal = services
     await projects.put(
         tenant_id="acme", project_id="demo", name="DEMO", description=None, actor="u"
@@ -222,3 +230,104 @@ async def test_a_cascade_that_hits_a_failure_finishes_on_resume(services: Any) -
     assert still_there is not None
     assert finished is not None and finished.status == "succeeded"
     assert await control_plane.projects.get("demo", tenant_ids=None) is None
+
+
+DELETED_KEY = ConnectionKey(CBTW, "demo", "demo-wiki")
+LIVE_KEY = ConnectionKey(CBTW, "demo", "demo-tickets")
+
+
+async def _project_with_deleted_connection(services: Services, *, live: bool) -> None:
+    """Create project ``demo`` with a connection deleted without purge, and a live one if asked."""
+    projects, connections, *_ = services
+    await projects.put(tenant_id=CBTW, project_id="demo", name="DEMO", description=None, actor="u")
+    await connections.put(DELETED_KEY, JIRA_WRITE, actor="u")
+    await connections.delete(DELETED_KEY, actor="u")
+    if live:
+        await connections.put(LIVE_KEY, JIRA_WRITE, actor="u")
+    await connections.aclose()
+
+
+async def _deleted_rows(control_plane: ControlPlaneRepositories) -> list[str]:
+    """Return the IDs of the connections kept as ``deleted``."""
+    deleted, _ = await control_plane.connections.list(tenant_ids=None, status="deleted")
+    return [connection.id for connection in deleted]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["cascade", "no_live_connections"])
+async def test_project_removal_purges_its_deleted_connections(
+    services: Services, path: str
+) -> None:
+    """Removing a project purges the connections deleted without purge, then the project.
+
+    A project whose only connections are deleted is not refused as in use. Kills the
+    mutants that skip the deleted connections on either path: their rows would stay and
+    block the project delete on the ``sources`` foreign key.
+    """
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=path == "cascade")
+
+    job_id = await projects.delete(
+        tenant_id=CBTW, project_id="demo", actor="u", cascade=path == "cascade"
+    )
+    await connections.aclose()
+
+    assert (job_id is not None) is (path == "cascade")
+    assert await control_plane.projects.get("demo", tenant_ids=None) is None
+    assert await _deleted_rows(control_plane) == []
+    purged = {(call["source_key"], call["purge"]) for call in removal.calls[1:]}
+    assert ("demo/demo-wiki", True) in purged
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_project_whose_deleted_connection_fails_to_purge_is_kept(
+    services: Services,
+) -> None:
+    """A failed purge keeps the project and answers unavailable, and a retry finishes it."""
+    projects, _, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=False)
+    removal.fail = True
+
+    with pytest.raises(HarborUnavailableError):
+        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    kept = await control_plane.projects.get("demo", tenant_ids=None)
+    deleted_after_failure = await _deleted_rows(control_plane)
+    retried = await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+
+    assert kept is not None
+    assert len(deleted_after_failure) == 1
+    assert retried is None
+    assert await control_plane.projects.get("demo", tenant_ids=None) is None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_cascade_waits_for_a_deleted_connection_that_fails_to_purge(
+    services: Services,
+) -> None:
+    """A cascade keeps its job running while a deleted connection remains.
+
+    The deleted connection is purged first, so the one failure hits it. Kills the
+    mutant that counts only live connections as remaining, which would delete the
+    project over the deleted row.
+    """
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=True)
+    removal.fail = True
+
+    job_id = await projects.delete(tenant_id=CBTW, project_id="demo", actor="u", cascade=True)
+    await connections.aclose()
+    assert job_id is not None
+    interrupted = await control_plane.jobs.get(job_id, tenant_ids=None)
+    kept = await control_plane.projects.get("demo", tenant_ids=None)
+    await projects.resume_deletions()
+    finished = await control_plane.jobs.get(job_id, tenant_ids=None)
+
+    assert interrupted is not None
+    assert (interrupted.status, interrupted.last_error) == ("running", "connections remain")
+    assert kept is not None
+    assert finished is not None and finished.status == "succeeded"
+    assert await control_plane.projects.get("demo", tenant_ids=None) is None
+    assert await _deleted_rows(control_plane) == []

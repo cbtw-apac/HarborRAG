@@ -405,8 +405,10 @@ error.
   stack's `default/harborrag-workspace` names `/data/sources`, which exists only in the
   containers, so from a checkout it answers `"ok": false` and exits 8 while the same test
   over HTTP passes.
-- `delete` removes the connection's documents, stored secrets and row in the
-  background, and prints the job; `--purge` also drops its ingestion history.
+- `delete` removes the connection's documents and stored secrets in the background,
+  and prints the job. Without `--purge` the connection is hidden and its source row stays
+  as `deleted`; creating the same `connection_id` again revives it. `--purge` also drops
+  its ingestion history and the row.
 - `list --source-type` takes a source type exactly as the API names it: `jira`,
   `confluence`, `sharepoint`, `local_file` or `github`. A provider alias or another
   spelling, such as `local` or `Jira`, is `422 validation_error`, exit 2.
@@ -415,7 +417,10 @@ error.
 fails with `409 in_use`, exit 4, and removes nothing. `--cascade` also removes its
 connections, documents and secrets in the background and prints the job. A project
 without connections is deleted at once, with or without `--cascade`, and the command
-prints nothing in JSON and YAML and `Done.` in a table.
+prints nothing in JSON and YAML and `Done.` in a table. A project whose only
+connections were deleted without `--purge` purges them first, in the same call; if that
+fails the call answers `503` and keeps the project, and running it again finishes the
+purge.
 
 The fields, statuses and errors are in [Connections](../connections.md).
 

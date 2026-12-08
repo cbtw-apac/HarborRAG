@@ -2,7 +2,9 @@
 
 ``put`` replaces the whole config (secret keep, rotate or clear; ETag preconditions), ``test``
 saves nothing, ``sync`` allows one active ingestion per connection, and ``delete`` removes the
-connection from every store in the background, resumed after a restart. Does not speak HTTP.
+connection from every store in the background, resumed after a restart. Without purge, the
+row stays hidden as ``deleted`` and a ``put`` of the same ``connection_id`` revives it. Does
+not speak HTTP.
 """
 
 from __future__ import annotations
@@ -299,7 +301,8 @@ class ConnectionService:
                 a field fails its schema, an endpoint changed while a stored secret would
                 be kept, or an ``api`` write sets a new ``env:`` reference or changes an
                 operator-only field.
-            HarborImmutableFieldError: The connection exists with another source type.
+            HarborImmutableFieldError: The connection exists, or was deleted without
+                purge, with another source type.
             HarborPreconditionFailedError: ``If-Match`` or ``If-None-Match`` does not hold.
             HarborConflictError: Without either, another write landed twice in a row
                 between reading the connection and saving it.
@@ -371,7 +374,13 @@ class ConnectionService:
         expected_version = resolve_any_version(
             expected_version, existing.version if existing else None
         )
-        check_preconditions(existing, spec, expected_version, create_only)
+        check_preconditions(
+            existing,
+            spec,
+            expected_version,
+            create_only=create_only,
+            deleted_source_type=None if existing else await self._deleted_source_type(key),
+        )
         refuse_operator_fields(spec, write, existing, origin)
         sent, keep = plan_credentials(write.credentials, existing, spec)
         validated = validate_write(
@@ -409,6 +418,20 @@ class ConnectionService:
         )
         return await self._result(
             key, stored, actor, created=outcome == "created", sync_now=sync_now
+        )
+
+    async def _deleted_source_type(self, key: ConnectionKey) -> str | None:
+        """Return the source type of the connection deleted without purge under ``key``."""
+        deleted, _ = await self._control_plane().connections.list(
+            tenant_ids=frozenset({key.tenant_id}), project_id=key.project_id, status="deleted"
+        )
+        return next(
+            (
+                connection.source_type
+                for connection in deleted
+                if connection.connection_id == key.connection_id
+            ),
+            None,
         )
 
     async def _result(
@@ -596,7 +619,8 @@ class ConnectionService:
         Args:
             key: The connection's tenant, project and ``connection_id``.
             actor: Subject of the caller's token.
-            purge: Also drop the connection's Postgres history.
+            purge: Also drop the connection's Postgres history and its row. Without it
+                the row stays, hidden, with status ``deleted``.
 
         Returns:
             The ID of the removal job.
@@ -627,7 +651,17 @@ class ConnectionService:
         return job.id
 
     async def finish_deletion(self, connection: Connection, *, job_id: str, purge: bool) -> None:
-        """Remove the schedules, documents, secrets, then the row; idempotent and resumable."""
+        """Remove the schedules, documents and secrets, then retire the row.
+
+        Without ``purge`` the row stays with status ``deleted``, because the documents
+        kept in Postgres still name it as their source. With ``purge`` the row goes too.
+        Idempotent and resumable.
+
+        Args:
+            connection: The connection to remove, ``deleting`` or ``deleted``.
+            job_id: Job that records the outcome; an unknown ID records nothing.
+            purge: Also drop the connection's Postgres history and its row.
+        """
         marker = (connection.tenant_id, connection.source_key)
         if marker in self._removing:
             return
@@ -657,12 +691,8 @@ class ConnectionService:
                 ):
                     refs.update(ref for ref in snapshot.secret_refs if ref.startswith("secret://"))
             await retire_refs(control_plane, sorted(refs), tenant_id=connection.tenant_id)
-            await control_plane.connections.delete(
-                tenant_id=connection.tenant_id,
-                project_id=connection.project_id,
-                connection_id=connection.connection_id,
-            )
-        except Exception as error:
+            await self._retire_row(connection, job_id=job_id, purge=purge)
+        except Exception as error:  # noqa: BLE001 - logged and recorded on the job
             log_failure(
                 logger,
                 "control_plane.connection_removal_failed",
@@ -681,6 +711,28 @@ class ConnectionService:
             return
         if job is not None and job.job_type == _DELETE_CONNECTION_JOB:
             await control_plane.jobs.save(_finished(job, "succeeded"))
+
+    async def _retire_row(self, connection: Connection, *, job_id: str, purge: bool) -> None:
+        """Delete the row after a purge; otherwise keep it, hidden, with status ``deleted``.
+
+        Without purge only a row still ``deleting`` is hidden, so a connection revived
+        before a late or second finisher gets here stays visible.
+        """
+        control_plane = self._control_plane()
+        if purge:
+            await control_plane.connections.delete(
+                tenant_id=connection.tenant_id,
+                project_id=connection.project_id,
+                connection_id=connection.connection_id,
+            )
+            return
+        await control_plane.connections.set_status(
+            tenant_id=connection.tenant_id,
+            source_key=connection.source_key,
+            status="deleted",
+            detail={"job_id": job_id},
+            only_from=frozenset({"deleting"}),
+        )
 
     async def _remove_schedules(self, connection: Connection) -> None:
         """Remove the connection's schedules first, so no slot starts a run during removal."""

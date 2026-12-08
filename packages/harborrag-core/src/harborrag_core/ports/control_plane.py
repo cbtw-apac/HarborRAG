@@ -47,6 +47,13 @@ class ProjectRepositoryPort(Protocol):
     async def update(self, project: Project, *, expected_version: int | None = None) -> Project:
         """Persist changes to an existing project, advance its version and return it.
 
+        Args:
+            project: The project with its changes.
+            expected_version: Fail unless the stored version equals this value.
+
+        Returns:
+            The stored project with its new version.
+
         Raises:
             HarborPreconditionFailedError: ``expected_version`` is not the stored version.
         """
@@ -62,20 +69,27 @@ class ConnectionRepositoryPort(Protocol):
     ingestion addresses it by ``(tenant_id, source_key)``. ``put`` is the only
     write that changes configuration and advances ``version``. See
     ``ProjectRepositoryPort`` for ``tenant_ids``.
+
+    A connection deleted without purge keeps its row with status ``deleted``, because
+    its documents still name the row's ``id`` as their source. Every read hides such a
+    row except ``list`` with ``status="deleted"``. The row keeps its ``source_key``.
     """
 
     async def get(
         self, *, tenant_id: str, project_id: str, connection_id: str
     ) -> Connection | None:
-        """One connection by its public identity, or None."""
+        """One connection by its public identity, or None when it is missing or deleted."""
 
     async def get_by_source_key(self, *, tenant_id: str, source_key: str) -> Connection | None:
-        """One connection by the key ingestion stores on documents and scopes, or None."""
+        """One connection by the key ingestion stores on documents and scopes.
+
+        Returns None when the connection is missing or deleted.
+        """
 
     async def get_by_id(
         self, connection_pk: str, *, tenant_ids: frozenset[str] | None
     ) -> Connection | None:
-        """One connection by its internal id within ``tenant_ids``, or None."""
+        """One connection by internal id within ``tenant_ids``, or None if missing or deleted."""
 
     async def list(  # noqa: PLR0913 - the spec's list filters plus paging
         self,
@@ -94,7 +108,7 @@ class ConnectionRepositoryPort(Protocol):
             tenant_ids: Allowed tenant scope; ``None`` is unrestricted.
             project_id: Keep one project only.
             source_type: Keep one source type only.
-            status: Keep one status only.
+            status: Keep one status only. ``None`` keeps every status but ``deleted``.
             limit: Page size; ``None`` returns every match on one page.
             cursor: ``next_cursor`` from the previous page.
             scheduled: ``True`` keeps connections with a schedule that is not paused,
@@ -116,11 +130,17 @@ class ConnectionRepositoryPort(Protocol):
     ) -> tuple[Connection, ConnectionPutOutcome]:
         """Create or overwrite a connection, advancing ``version`` on overwrite.
 
+        A put over a deleted connection revives it as a create: it keeps the stored
+        internal id, so documents labelled with the source stay valid, and its version
+        keeps counting, so a version read before the delete never matches. Revival
+        keeps the stored ``source_type`` too, so it refuses another one.
+
         Args:
-            connection: The connection to store. On overwrite its internal id,
-                ``source_key`` and creation stamps are taken from the stored row.
-            expected_version: Fail unless the stored version equals this value.
-            create_only: Fail when the connection already exists.
+            connection: The connection to store. On overwrite or revival its internal
+                id, ``source_key`` and creation stamps are taken from the stored row.
+            expected_version: Fail unless the stored version equals this value. A
+                deleted connection fails as a missing one.
+            create_only: Fail when the connection already exists and is not deleted.
 
         Returns:
             The stored connection and whether it was created or overwritten.
@@ -128,6 +148,8 @@ class ConnectionRepositoryPort(Protocol):
         Raises:
             HarborPreconditionFailedError: ``expected_version`` or ``create_only``
                 does not hold, including a concurrent writer winning the race.
+            HarborImmutableFieldError: The put would revive a deleted connection with
+                another ``source_type``.
             HarborConflictError: ``source_key`` is already used in the tenant.
         """
 
@@ -142,6 +164,10 @@ class ConnectionRepositoryPort(Protocol):
     ) -> bool:
         """Record a status change without touching ``version``.
 
+        Unlike the reads, it also reaches a row with status ``deleted``. A caller that
+        retires a row passes ``only_from=frozenset({"deleting"})``, so a connection
+        revived in the meantime stays visible.
+
         Args:
             tenant_id: Owning tenant.
             source_key: Connection to update.
@@ -150,11 +176,12 @@ class ConnectionRepositoryPort(Protocol):
             only_from: Change the status only when the current one is in this set.
 
         Returns:
-            True when a row changed.
+            True when a row matched and changed; False when none has ``source_key`` or
+            its status is not in ``only_from``.
         """
 
     async def delete(self, *, tenant_id: str, project_id: str, connection_id: str) -> None:
-        """Remove the row; a missing row is a no-op."""
+        """Remove the row, deleted or not; a missing row is a no-op."""
 
 
 class ConnectionRevisionRepositoryPort(Protocol):
@@ -252,10 +279,12 @@ class ProviderRepositoryPort(Protocol):
 
 
 class MemberRepositoryPort(Protocol):
-    """Workspace members and their RBAC roles (plan §8.1). See ``ProjectRepositoryPort`` for
-    ``tenant_ids`` (``list``/``delete`` only -- ``get_by_subject`` is the identity-bootstrap
-    lookup that establishes which tenants a subject belongs to in the first place, so it
-    cannot itself be scoped by tenant)."""
+    """Workspace members and their RBAC roles (plan §8.1).
+
+    See ``ProjectRepositoryPort`` for ``tenant_ids``, which only ``list`` and ``delete``
+    take. ``get_by_subject`` is the identity-bootstrap lookup that finds which tenants a
+    subject belongs to, so it cannot itself be scoped by tenant.
+    """
 
     async def list(self, *, tenant_ids: frozenset[str] | None) -> list[Member]:
         """Members visible to ``tenant_ids``."""
@@ -441,6 +470,12 @@ class ScheduleRepositoryPort(Protocol):
         ``next_run_at``. A change advances ``version`` and records ``actor`` as
         ``updated_by``.
 
+        Args:
+            tenant_id: Tenant that owns the schedule.
+            schedule_id: Schedule to change.
+            paused: Why, by whom and when it is paused, or None to resume it.
+            actor: Subject recorded as ``updated_by`` when the schedule changes.
+
         Returns:
             The stored schedule, or None when it does not exist.
         """
@@ -452,6 +487,11 @@ class ScheduleRepositoryPort(Protocol):
 
     async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
         """Count a failed run, or reset the count after a successful one.
+
+        Args:
+            tenant_id: Tenant that owns the schedule.
+            schedule_id: Schedule whose run ended.
+            failed: The run failed; False resets the count.
 
         Returns:
             ``consecutive_failures`` after the change; 0 for a missing schedule.
@@ -487,4 +527,5 @@ class TenantScopedRepositoryProvider(Protocol[TRepository_co]):
     only records matching ``access.tenant_id`` and stamp that tenant on writes.
     """
 
-    def for_access(self, access: AccessContext) -> TRepository_co: ...
+    def for_access(self, access: AccessContext) -> TRepository_co:
+        """Return the repository view bound to ``access.tenant_id``."""
