@@ -64,7 +64,12 @@ from harborrag_runtime.rate_limiting import build_connector_rate_limiter
 
 from .chunking_profile import build_refiner, default_chunking_config
 from .composition import IngestionRuntime
-from .connections import ConnectionHealth, ConnectionResolver, ConnectorPool
+from .connections import (
+    ConnectionHealth,
+    ConnectionResolver,
+    ConnectorPool,
+    SourceLabelResolver,
+)
 from .document.normalizers import default_source_document_normalizer_builder
 from .document.run_tools import RunTools
 from .failure_classification import ingestion_failure_classifier
@@ -216,6 +221,7 @@ class IngestionRuntimeBuilder:
             max_concurrency=settings.graph_relation_repair_concurrency,
         )
         config = build_config_provider(settings, engine=stores.engine, store=stores.config_store)
+        source_labels = SourceLabelResolver(stores.connections, stores.projects)
         return IngestionRuntime(
             connector_pool=ConnectorPool(
                 revisions=stores.revisions,
@@ -229,8 +235,12 @@ class IngestionRuntimeBuilder:
             ),
             connection_health=ConnectionHealth(stores.connections),
             connection_resolver=ConnectionResolver(
-                stores.connections, stores.revisions, run_settings=RunSettingsResolver(config)
+                stores.connections,
+                stores.revisions,
+                labels=source_labels,
+                run_settings=RunSettingsResolver(config),
             ),
+            source_labels=source_labels,
             connection_stores=stores,
             config=config,
             processing=build_processing_profile(

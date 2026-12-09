@@ -27,9 +27,14 @@ from harborrag_adapters.repositories.graph.falkordb import (  # noqa: E402
     FalkorKnowledgeGraphRepository,
 )
 from harborrag_core.ingestion import GRAPH_SCHEMA_VERSION  # noqa: E402
+from harborrag_core.ingestion.label_rules import GraphWriteLabels  # noqa: E402
+from harborrag_core.ingestion.labels import SourceLabels  # noqa: E402
 from harborrag_core.schemas.storage import StorageOperationContext  # noqa: E402
 
 logger = logging.getLogger("harborrag.graph_eval.gate_mutation_check")
+
+LABELS = GraphWriteLabels(SourceLabels(TENANT_ID, "prj_graph_eval", "src_graph_eval"), TENANT_ID)
+"""Labels the eval corpus is written with; its documents' source scope is the tenant."""
 
 # (name, violation Cypher, substring the resulting gate failure must contain) —
 # one entry per gated census in metrics.py. Every mutation must carry tenant_id and
@@ -93,6 +98,7 @@ DETACH DELETE node
 
 
 async def run() -> int:
+    """Seed the corpus, inject each violation and report whether every gate fired."""
     corpus = build_corpus()
     try:
         client = build_client(GRAPH_NAME)
@@ -123,7 +129,9 @@ async def run() -> int:
             await repository.provision()
             await repository.delete_tenant_projection(context=context)
             for batch in corpus.batches.values():
-                await repository.write_projection(batch.nodes, batch.relations, context=context)
+                await repository.write_projection(
+                    batch.nodes, batch.relations, labels=LABELS, context=context
+                )
             for name, statement, _ in _MUTATIONS:
                 result = await client.write(statement, parameters)
                 # A MATCH-anchored mutation whose endpoints moved matches nothing and

@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
+from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
 
 from harborrag_core.ingestion import DocumentIngestionOutcome
+from harborrag_core.ingestion.labels import SourceLabels
+from harborrag_core.testing.control_plane_fakes import (
+    FakeConnectionRepository,
+    FakeConnectionRevisionRepository,
+    FakeProjectRepository,
+)
 from harborrag_engine.ingestion.source.models import PlannedDocuments
+from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.config.temporal import TemporalRuntimeConfig
+from harborrag_runtime.ingestion.connections import ConnectionResolver
 from harborrag_runtime.temporal import ingestion_activities as activity_module
 from harborrag_runtime.temporal import source_activities as source_activities_module
 from harborrag_runtime.temporal.ingestion_activities import IngestionActivities
@@ -20,9 +31,12 @@ from harborrag_runtime.temporal.schemas import (
     DocumentIngestionInput,
     PreparedDocument,
     RawCaptureResult,
+    ScheduledSourcePreparationInput,
     WorkflowArtifactReference,
     WorkflowExecutionControlInput,
 )
+from runtime_ingestion.connection_support import connection_row, label_resolver, project_row
+from runtime_ingestion.recording_support import RecordingOperations
 
 pytestmark = pytest.mark.whitebox
 
@@ -37,61 +51,67 @@ def _artifact() -> WorkflowArtifactReference:
     )
 
 
-class RecordingOperations:
-    def __init__(self, **results: object) -> None:
-        self.results = results
-        self.calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
-
-    def __getattr__(self, name: str) -> Any:
-        async def operation(*args: object, **kwargs: object) -> object:
-            self.calls.append((name, args, kwargs))
-            connector_factory = kwargs.get("connector_factory")
-            if callable(connector_factory):
-                await connector_factory()
-            return self.results.get(name)
-
-        return operation
-
-
 class RecordingObservability:
+    """Activity observability double that records boundaries and metric calls."""
+
     def __init__(self) -> None:
         self.boundaries: list[str] = []
         self.records: list[tuple[str, tuple[object, ...]]] = []
 
     @contextmanager
-    def boundary(self, name: str):  # type: ignore[no-untyped-def]
+    def boundary(self, name: str) -> Iterator[None]:
+        """Record that an activity boundary named ``name`` was entered."""
         self.boundaries.append(name)
         yield
 
     def record_capture(self, *args: object) -> None:
+        """Record a capture metric."""
         self.records.append(("capture", args))
 
     def record_prepared(self, *args: object) -> None:
+        """Record a preparation metric."""
         self.records.append(("prepared", args))
 
     def record_chunking(self, *args: object) -> None:
+        """Record a chunking metric."""
         self.records.append(("chunking", args))
 
     def record_publication(self, *args: object) -> None:
+        """Record a publication metric."""
         self.records.append(("publication", args))
 
     def record_document_failure(self, *args: object) -> None:
+        """Record a document failure metric."""
         self.records.append(("document_failure", args))
 
     def record_subprocess_outcome(self, *args: object) -> None:
+        """Record a parser subprocess outcome metric."""
         self.records.append(("subprocess_outcome", args))
 
 
 class FixedDocumentResolver:
+    """Plan document resolver that returns the same planned document for every request.
+
+    Args:
+        planned: The planned document every lookup returns.
+    """
+
     def __init__(self, planned: object) -> None:
         self.planned = planned
 
     async def get(self, request: object) -> object:
+        """Return the fixed planned document."""
         del request
         return self.planned
 
 
 class RecordingPlans:
+    """Source plan repository double that records which of its methods were called.
+
+    Args:
+        planned: Planned documents every read returns.
+    """
+
     def __init__(self, planned: tuple[object, ...]) -> None:
         self.planned = planned
         self.find_result: object | None = object()
@@ -99,26 +119,31 @@ class RecordingPlans:
         self.calls: list[str] = []
 
     async def find(self, **kwargs: object) -> object | None:
+        """Record the lookup and return ``find_result``."""
         del kwargs
         self.calls.append("find")
         return self.find_result
 
     async def get(self, reference: object, **kwargs: object) -> tuple[object, ...]:
+        """Record the read and return the planned documents."""
         del reference, kwargs
         self.calls.append("get")
         return self.planned
 
     async def documents(self, reference: object, **kwargs: object) -> PlannedDocuments:
+        """Record the read and return the planned documents as one page."""
         del reference, kwargs
         self.calls.append("documents")
         return PlannedDocuments.of(cast(Any, self.planned))
 
     async def put(self, **kwargs: object) -> object:
+        """Record the write and return ``put_reference``."""
         del kwargs
         self.calls.append("put")
         return self.put_reference
 
     async def put_pages_and_index(self, **kwargs: object) -> object:
+        """Record the paged write and return ``put_reference``."""
         del kwargs
         self.calls.append("put_pages_and_index")
         return self.put_reference
@@ -131,6 +156,7 @@ def _planned_document() -> SimpleNamespace:
         configuration_fingerprint="config-v1",
         source_identity=SimpleNamespace(connector_type=connector_type),
         run_settings=None,
+        labels=SourceLabels("tenant-1", "default", "src_0000000000000000000000000000a11a"),
     )
     return SimpleNamespace(document_id="doc-1", request=request)
 
@@ -184,6 +210,7 @@ def _build_activities() -> tuple[
 async def test_native_workflow_pause_controls_update_temporal_ui_execution_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Pause and unpause call the server's native controls with a stable request ID."""
     activities, *_ = _build_activities()
     workflow_service = SimpleNamespace(
         pause_workflow_execution=AsyncMock(
@@ -221,6 +248,7 @@ async def test_native_workflow_pause_controls_update_temporal_ui_execution_statu
 async def test_unpause_already_running_batch_is_idempotent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Unpausing a batch that is not paused succeeds without an error."""
     activities, *_ = _build_activities()
     workflow_service = SimpleNamespace(
         unpause_workflow_execution=AsyncMock(
@@ -252,9 +280,10 @@ async def test_unpause_already_running_batch_is_idempotent(
 async def test_document_activities_delegate_every_stage_and_record_outcomes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Each document activity calls its stage service and records the outcome."""
     heartbeat_details: list[object] = []
 
-    async def heartbeat(operation: Any, *, detail: object, **_kw: object) -> object:
+    async def heartbeat(operation: Awaitable[object], *, detail: object, **_kw: object) -> object:
         heartbeat_details.append(detail)
         return await operation
 
@@ -373,10 +402,12 @@ class FlakyGraphProjections:
         self._graph_write_attempts = 0
 
     async def write_vector_projection(self, *args: object) -> object:
+        """Record the vector write and succeed."""
         self.calls.append(("write_vector_projection", args))
         return "prepared-stage"
 
     async def write_graph_projection(self, *args: object) -> object:
+        """Record the graph write; fail the first attempt and succeed after."""
         self.calls.append(("write_graph_projection", args))
         self._graph_write_attempts += 1
         if self._graph_write_attempts == 1:
@@ -414,3 +445,43 @@ async def test_graph_projection_retry_does_not_replay_the_vector_write(
         "write_graph_projection",
     ]
     assert projections.calls[1][1] == projections.calls[2][1]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_scheduled_preparation_with_invalid_mapping_is_non_retryable() -> None:
+    """A scheduled firing whose connection maps to no project fails once, with its code.
+
+    Mutant killed: the mapping error caught by the generic clause, which gives the
+    type ``SourceMappingError`` instead of ``source_mapping_invalid``.
+    """
+    connections, revisions = FakeConnectionRepository(), FakeConnectionRevisionRepository()
+    await connections.put(connection_row("local", config={"source_path": "/data/sources"}))
+    foreign = project_row(tenant_id="tenant-2")
+    runtime = SimpleNamespace(
+        control=SimpleNamespace(
+            source_scans=SimpleNamespace(has_running_scan=AsyncMock(return_value=False)),
+            connection_records=SimpleNamespace(active_task=AsyncMock(return_value=None)),
+        ),
+        source_plans=None,
+        connection_resolver=ConnectionResolver(
+            connections,
+            revisions,
+            labels=label_resolver(connections, FakeProjectRepository({foreign.id: foreign})),
+        ),
+    )
+    activities = IngestionActivities(
+        cast(Any, runtime), settings=RuntimeSettings(), temporal_config=TemporalRuntimeConfig()
+    )
+
+    with pytest.raises(ApplicationError) as raised:
+        await activities.prepare_scheduled_source(
+            ScheduledSourcePreparationInput(
+                task_id="scheduled-1", tenant_id="tenant-1", connection_id="docs"
+            )
+        )
+
+    assert raised.value.type == "source_mapping_invalid"
+    assert raised.value.non_retryable is True
+    assert raised.value.message == "source mapping is invalid"
+    assert revisions.revisions == {}

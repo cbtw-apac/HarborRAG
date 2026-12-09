@@ -1,10 +1,14 @@
-"""Typed incidence projection: facts stay canonical sidecars, not property nodes."""
+"""Typed incidence projection: facts stay canonical sidecars, not property nodes.
+
+Every node row and edge property map carries the labels of the build's document.
+"""
 
 import json
 import re
 from dataclasses import dataclass
 from typing import Any
 
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology import DocumentTopologyBuild
 from harborrag_core.topology.extraction import digest
@@ -16,12 +20,29 @@ from .typed_topology_validation import validate_typed_build
 
 @dataclass(frozen=True)
 class TypedTopologyRows:
+    """Rows of one semantic-v2 build.
+
+    Attributes:
+        nodes: Chunk and entity view records.
+        edges: Typed mention and assertion edges between those records.
+    """
+
     nodes: tuple[dict[str, Any], ...]
     edges: tuple[dict[str, Any], ...]
 
 
 @dataclass(frozen=True)
 class TypedEdgeSpec:
+    """One typed edge before it gets the build's common properties.
+
+    Attributes:
+        source: Record key the edge starts from.
+        target: Record key the edge ends at.
+        relation_type: Relationship type, an upper-case Cypher identifier.
+        identity: Mention or assertion ID the edge stands for.
+        attributes: Edge properties specific to this edge.
+    """
+
     source: str
     target: str
     relation_type: str
@@ -30,9 +51,24 @@ class TypedEdgeSpec:
 
 
 class TypedTopologyBuilder:
-    def build(self, build: DocumentTopologyBuild, tenant_id: str) -> TypedTopologyRows:
+    """Build the chunk and entity view records of a semantic-v2 build and their edges."""
+
+    def build(
+        self, build: DocumentTopologyBuild, tenant_id: str, *, labels: SourceLabels
+    ) -> TypedTopologyRows:
+        """Return the build's rows, each node row and edge stamped with ``labels``.
+
+        Args:
+            build: The accepted build.
+            tenant_id: Tenant that owns the build.
+            labels: Labels of the build's document.
+
+        Returns:
+            The node and edge rows.
+        """
         validate_typed_build(build, tenant_id)
         common = {
+            **labels.payload(),
             "tenant_id": tenant_id,
             "build_id": build.build_id,
             "document_id": build.document_id,
@@ -150,14 +186,31 @@ class TypedTopologyBuilder:
 
 
 class TypedTopologyProjection:
+    """Write and verify a semantic-v2 build as isolated topology records.
+
+    Args:
+        database: Graph of the build's tenant.
+    """
+
     def __init__(self, database: FalkorDBClient) -> None:
         self._database = database
         self._builder = TypedTopologyBuilder()
 
     async def write(
-        self, build: DocumentTopologyBuild, *, context: StorageOperationContext
+        self,
+        build: DocumentTopologyBuild,
+        *,
+        labels: SourceLabels,
+        context: StorageOperationContext,
     ) -> None:
-        rows = self._builder.build(build, str(context.tenant_id))
+        """Merge the build's labelled records, then its labelled typed edges.
+
+        Args:
+            build: The accepted build.
+            labels: Labels of the build's document.
+            context: Storage context of the tenant that owns the build.
+        """
+        rows = self._builder.build(build, str(context.tenant_id), labels=labels)
         for start in range(0, len(rows.nodes), 250):
             await self._database.write(
                 "UNWIND $rows AS row MERGE (n:TopologyRecord {tenant_id: row.tenant_id, "
@@ -188,9 +241,23 @@ class TypedTopologyProjection:
                 )
 
     async def verify(
-        self, build: DocumentTopologyBuild, *, context: StorageOperationContext
+        self,
+        build: DocumentTopologyBuild,
+        *,
+        labels: SourceLabels,
+        context: StorageOperationContext,
     ) -> bool:
-        rows = self._builder.build(build, str(context.tenant_id))
+        """Report whether the stored records and edges match the labelled build exactly.
+
+        Args:
+            build: The build that was written.
+            labels: Labels of the build's document.
+            context: Storage context of the tenant that owns the build.
+
+        Returns:
+            ``True`` when the store holds exactly the build's rows.
+        """
+        rows = self._builder.build(build, str(context.tenant_id), labels=labels)
         params = {"tenant_id": str(context.tenant_id), "build_id": build.build_id}
         nodes = await read_rows(
             self._database,

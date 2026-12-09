@@ -13,6 +13,7 @@ from harborrag_core.ingestion import (
     ProcessingProfile,
 )
 from harborrag_core.ingestion.connector_contracts import ConnectorQuery
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.limits import (
     validate_discovery_concurrency,
     validate_discovery_page_size,
@@ -28,7 +29,28 @@ DISCOVERY_SKIPS_KEY = "discovery_skipped_by_reason"
 
 @dataclass(frozen=True, slots=True)
 class SourceIngestionRequest:
-    """Everything one source ingestion run needs, resolved against the connector catalog."""
+    """Everything one source ingestion run needs, resolved against the connector catalog.
+
+    Attributes:
+        tenant_id: Tenant that owns the connection.
+        task_id: The run.
+        connector_name: Connection name the catalog resolved.
+        connector_type: Connector type of the connection.
+        connection_id: Stored connection the run reads.
+        source_scope_id: Scope inside the connection.
+        configuration_fingerprint: Fingerprint of the connection snapshot the run uses.
+        processing: The run's processing identity.
+        query: Filters that narrow what the connector lists.
+        force_reprocess: Reprocess documents whose identity is unchanged.
+        discovery_page_size: Items requested per discovery page.
+        discovery_concurrency: Discovery pages fetched at once.
+        document_concurrency: Documents processed at once.
+        missing_threshold: Consecutive completed scans an item must be missing from
+            before it is removed.
+        run_settings: Settings pinned for the run, or ``None`` for the boot values.
+        labels: Access labels of the connection. ``None`` only on a run submitted
+            before labels existed.
+    """
 
     tenant_id: str
     task_id: str
@@ -45,6 +67,7 @@ class SourceIngestionRequest:
     document_concurrency: int = 8
     missing_threshold: int = 2
     run_settings: RunSettings | None = None
+    labels: SourceLabels | None = None
 
     def __post_init__(self) -> None:
         """Reject blank identities and out-of-range limits."""
@@ -151,7 +174,7 @@ class PlannedDocumentRelease:
 class SourceDiscoveryRun:
     """Result of one discovery pass.
 
-    Args:
+    Attributes:
         scan_id: Identity of the scan.
         planned: Planned releases; empty for paged discovery, whose documents already live in
             persisted pages and would otherwise outgrow a worker.
@@ -173,7 +196,7 @@ class PlannedDocuments:
     thousands of documents that tuple, and the JSON it was parsed from, no
     longer fit beside the rest of a worker.
 
-    Args:
+    Attributes:
         document_count: Documents in the plan.
         read_pages: Takes the page to start from, so a resumed walk skips what it already read.
     """

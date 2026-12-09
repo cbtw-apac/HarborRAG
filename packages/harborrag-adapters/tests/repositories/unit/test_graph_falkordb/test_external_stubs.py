@@ -14,15 +14,21 @@ from harborrag_core.ingestion import (
     GraphOwnershipScope,
     KnowledgeNodeKind,
 )
+from harborrag_core.ingestion.label_rules import GraphWriteLabels
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.storage import StorageOperationContext
 
 from .fakes import FakeFalkorDBClient, FakeQueryResult, HeaderItem
 from .test_knowledge import repository
 
+pytestmark = pytest.mark.unit
+
 CONTEXT = StorageOperationContext.system("tenant-1")
+LABELS = GraphWriteLabels(SourceLabels("tenant-1", "prj_links", "src_links"), "scope-a")
 
 
 def _stub() -> GraphNodeRecord:
+    """Return the external stand-in for a Jira issue no scope has published."""
     return GraphNodeRecord(
         node_key="graph-v2-external-source-entity:stub",
         node_kind=KnowledgeNodeKind.SOURCE_ENTITY,
@@ -38,9 +44,10 @@ def _stub() -> GraphNodeRecord:
 
 @pytest.mark.asyncio
 async def test_a_stub_is_written_as_a_refreshed_external_placeholder() -> None:
+    """A stub goes through the placeholder path, flagged and touched on every write."""
     client = FakeFalkorDBClient()
 
-    await knowledge_writes.upsert_nodes(client, (_stub(),), context=CONTEXT)
+    await knowledge_writes.upsert_nodes(client, (_stub(),), labels=LABELS, context=CONTEXT)
 
     statement, parameters = client.write_calls[-1]
     row = parameters["rows"][0]
@@ -54,6 +61,7 @@ async def test_a_stub_is_written_as_a_refreshed_external_placeholder() -> None:
 
 @pytest.mark.asyncio
 async def test_pruning_matches_only_edgeless_external_stubs_past_the_grace_period() -> None:
+    """Pruning reads and deletes only edgeless stubs older than the grace period."""
     client = FakeFalkorDBClient()
     client.read_results = [
         FakeQueryResult([HeaderItem("node_key")], [["graph-v2-external-source-entity:stub"]])
@@ -77,6 +85,7 @@ async def test_pruning_matches_only_edgeless_external_stubs_past_the_grace_perio
 
 @pytest.mark.asyncio
 async def test_pruning_writes_nothing_when_no_stub_is_orphaned() -> None:
+    """Pruning deletes nothing when no stub is edgeless."""
     client = FakeFalkorDBClient()
     client.read_results = [FakeQueryResult([HeaderItem("node_key")], [])]
 
@@ -86,6 +95,7 @@ async def test_pruning_writes_nothing_when_no_stub_is_orphaned() -> None:
 
 @pytest.mark.asyncio
 async def test_a_negative_grace_period_is_rejected() -> None:
+    """A negative grace period is refused."""
     with pytest.raises(ValueError):
         await repository(FakeFalkorDBClient()).prune_external_stubs(
             context=CONTEXT, grace_seconds=-1
@@ -94,6 +104,7 @@ async def test_a_negative_grace_period_is_rejected() -> None:
 
 @pytest.mark.asyncio
 async def test_pruning_pages_through_a_backlog_in_bounded_batches() -> None:
+    """Pruning reads and deletes stubs one bounded page at a time."""
     client = FakeFalkorDBClient()
     client.read_results = [
         FakeQueryResult([HeaderItem("node_key")], [["stub-1"], ["stub-2"]]),
@@ -116,6 +127,7 @@ async def test_pruning_pages_through_a_backlog_in_bounded_batches() -> None:
 
 @pytest.mark.asyncio
 async def test_a_non_positive_prune_batch_is_rejected() -> None:
+    """A prune batch of zero is refused."""
     with pytest.raises(ValueError):
         await knowledge_admin.prune_external_stubs(
             FakeFalkorDBClient(), context=CONTEXT, batch_size=0
@@ -123,6 +135,7 @@ async def test_a_non_positive_prune_batch_is_rejected() -> None:
 
 
 def test_the_graph_acl_checks_a_stub_against_the_tenant_not_its_last_writer_scope() -> None:
+    """The read filter lets a stub through on the tenant, not on its recorded scope."""
     # The stub key is scope-free, so the source_scope_id it carries is whichever
     # declarer was projected last; checking it flipped visibility with ingestion order.
     predicate = " ".join(access_predicate("node").split())
@@ -136,6 +149,7 @@ def test_the_graph_acl_checks_a_stub_against_the_tenant_not_its_last_writer_scop
 
 @pytest.mark.asyncio
 async def test_removing_a_scope_leaves_shared_stubs_for_pruning() -> None:
+    """Deleting a scope keeps the stubs other scopes may still link to."""
     client = FakeFalkorDBClient()
 
     await repository(client).delete_source_scope("scope-a", context=CONTEXT)
@@ -148,10 +162,11 @@ async def test_removing_a_scope_leaves_shared_stubs_for_pruning() -> None:
 
 
 def test_a_stub_read_back_from_the_graph_maps_to_a_node_record() -> None:
+    """A stored stub, write-side flags included, maps back to its node record."""
     # The top-level ``external`` flag and ``stub_touched_at`` clock are write-side
     # properties; left in, the strict record rejected every read that reached a stub.
     row = FalkorDBMapper.encode_properties(
-        knowledge_writes._node_row(_stub(), tenant_id="tenant-1")
+        knowledge_writes._node_row(_stub(), labels=LABELS, tenant_id="tenant-1")
     )
     row["stub_touched_at"] = 1_760_000_000_000
 

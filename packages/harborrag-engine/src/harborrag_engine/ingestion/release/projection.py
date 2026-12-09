@@ -9,6 +9,7 @@ from harborrag_core.ingestion import (
     ProjectionVerificationError,
     PublicationPolicy,
 )
+from harborrag_core.ingestion.label_rules import GraphWriteLabels
 from harborrag_engine.ingestion import (
     ProjectionManifestInput,
     VectorProjectionBuilder,
@@ -16,7 +17,11 @@ from harborrag_engine.ingestion import (
 )
 from harborrag_engine.ingestion.release.dependencies import DocumentReleaseDependencies
 from harborrag_engine.ingestion.release.lifecycle import DocumentVersionLifecycle
-from harborrag_engine.ingestion.release.models import DocumentReleaseOutcome, DocumentReleaseRequest
+from harborrag_engine.ingestion.release.models import (
+    DocumentReleaseOutcome,
+    DocumentReleaseRequest,
+    require_labels,
+)
 from harborrag_engine.ingestion.release.projection_coordinator import (
     DocumentProjectionCoordinator,
     ProjectionVerificationRequest,
@@ -26,6 +31,26 @@ from harborrag_engine.ingestion.release.projection_material import (
     vector_batch,
 )
 from harborrag_engine.ingestion.release.stage_models import PreparedDocumentStage
+
+
+def graph_write_labels(request: DocumentReleaseRequest) -> GraphWriteLabels:
+    """Return the labels the release's graph write stamps, by rule GL.
+
+    The writer's scope is the source scope without surrounding spaces, the form the
+    chunker stamps on every chunk and so the scope the graph builder keys records with.
+
+    Args:
+        request: The document's release request.
+
+    Returns:
+        The run's labels with the document's own source scope.
+
+    Raises:
+        SourceLabelsInvalidError: The request was planned without labels.
+    """
+    return GraphWriteLabels(
+        require_labels(request), request.source_identity.source_scope_id.strip()
+    )
 
 
 class DocumentProjectionStages:
@@ -157,6 +182,7 @@ class DocumentProjectionStages:
         )
         await self._dependencies.vector_store.stage(
             vector_batch(points),
+            labels=require_labels(request),
             context=self._material.context(request),
         )
 
@@ -165,7 +191,7 @@ class DocumentProjectionStages:
         request: DocumentReleaseRequest,
         prepared: PreparedDocumentStage,
     ) -> None:
-        """Write the manifest's graph projection to the graph store and mark it staged."""
+        """Write the manifest's graph projection with the run's labels and mark it staged."""
         if not prepared.requires_processing:
             return
         manifest = await self._material.manifest(prepared.document_version_id)
@@ -178,6 +204,7 @@ class DocumentProjectionStages:
         await self._dependencies.graph_store.write_projection(
             nodes,
             relations,
+            labels=graph_write_labels(request),
             context=self._material.context(request),
         )
         await self._lifecycle.advance(
@@ -191,6 +218,10 @@ class DocumentProjectionStages:
         prepared: PreparedDocumentStage,
     ) -> None:
         """Verify both projections against their stores and mark the version verified.
+
+        Args:
+            request: The document's release request.
+            prepared: The staged candidate version.
 
         Raises:
             ProjectionVerificationError: The projections do not match the manifest.
@@ -234,6 +265,9 @@ class DocumentProjectionStages:
         prepared: PreparedDocumentStage,
     ) -> DocumentReleaseOutcome:
         """Publish the candidate version when its decision requires publication.
+
+        Args:
+            prepared: The staged candidate version.
 
         Returns:
             The release outcome with projection counts when the version was processed.

@@ -23,6 +23,7 @@ from harborrag_core.ingestion import (
     SourceIdentity,
     reject_runtime_fields,
 )
+from harborrag_core.ingestion.labels import labels_from_json, labels_to_json
 from harborrag_core.ingestion.run_contracts import RunSettings
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
@@ -333,8 +334,14 @@ class SourcePlanRepository:
 
     @staticmethod
     def _dump(item: PlannedDocumentRelease) -> dict[str, object]:
+        """Serialize one plan entry.
+
+        An entry without labels has no ``labels`` key, so it is written exactly as a
+        plan stored before labels existed.
+        """
         request = item.request
         source = request.source
+        labelled = {"labels": labels_to_json(request.labels)} if request.labels is not None else {}
         return {
             "document_id": item.document_id,
             "request": {
@@ -363,6 +370,7 @@ class SourcePlanRepository:
                 "run_settings": (
                     request.run_settings.to_json() if request.run_settings is not None else None
                 ),
+                **labelled,
             },
         }
 
@@ -379,6 +387,7 @@ class SourcePlanRepository:
             raise ValueError("source dispatch plan source is invalid")
         updated_at = source.get("updated_at")
         decision = request.get("discovery_decision")
+        labels = request.get("labels")
         return PlannedDocumentRelease(
             document_id=str(value["document_id"]),
             request=DocumentReleaseRequest(
@@ -409,5 +418,6 @@ class SourcePlanRepository:
                 ),
                 force_reprocess=bool(request.get("force_reprocess", False)),
                 run_settings=RunSettings.from_json(request.get("run_settings")),
+                labels=labels_from_json(labels) if labels is not None else None,
             ),
         )

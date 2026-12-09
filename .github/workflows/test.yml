@@ -246,6 +246,15 @@ jobs:
         image: qdrant/qdrant:v1.18.3
         ports:
           - 6333:6333
+      falkordb:
+        image: falkordb/falkordb:v4.20.1
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -280,6 +289,7 @@ jobs:
           HARBORRAG_ACL_STRICT: "1"
           HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://harborrag_ci:harborrag-ci-only@127.0.0.1:5432/harborrag_acl
           HARBORRAG_ACL_TEST_QDRANT_URL: http://127.0.0.1:6333
+          HARBORRAG_ACL_TEST_FALKORDB_URL: redis://127.0.0.1:6379
         run: uv run python -m pytest packages tests -m acl -n 0 -p no:cacheprovider -v
 
   test-summary:

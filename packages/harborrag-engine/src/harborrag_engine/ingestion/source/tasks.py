@@ -5,6 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
+from harborrag_core.ingestion.labels import labels_to_json
 from harborrag_engine.ingestion.source.models import SourceIngestionRequest
 
 
@@ -17,7 +18,11 @@ def source_scan_id(task_id: str) -> str:
 
 
 def pending_source_task(request: SourceIngestionRequest) -> IngestionTask:
-    """Build the one canonical, runtime-free task record for a source request."""
+    """Build the one canonical, runtime-free task record for a source request.
+
+    The ``labels`` key is written only when the request has labels. A task registered
+    before labels existed therefore keeps its identity when its worker registers it again.
+    """
     query = request.query
     pinned = (
         {
@@ -27,6 +32,7 @@ def pending_source_task(request: SourceIngestionRequest) -> IngestionTask:
         if request.run_settings is not None
         else {}
     )
+    labelled = {"labels": labels_to_json(request.labels)} if request.labels is not None else {}
     return IngestionTask(
         task_id=request.task_id,
         source_scope_id=request.source_scope_id,
@@ -52,5 +58,6 @@ def pending_source_task(request: SourceIngestionRequest) -> IngestionTask:
             "processing": request.processing.model_dump(mode="json"),
             "force_reprocess": request.force_reprocess,
             **pinned,
+            **labelled,
         },
     )

@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from runtime_ingestion.connection_support import project_row
 
 from harborrag_core.config_store import SettingsLevel, SettingsSnapshot, resolve_effective
 from harborrag_core.domain.connection import ConnectionBuilder
@@ -15,6 +16,7 @@ from harborrag_core.ingestion.run_contracts import RunSettings, SourceSubmission
 from harborrag_core.testing.control_plane_fakes import (
     FakeConnectionRepository,
     FakeConnectionRevisionRepository,
+    FakeProjectRepository,
 )
 from harborrag_engine.ingestion.recovery import source_from_task
 from harborrag_runtime.application.ingestion.connection_sources import ConnectionSourceInputBuilder
@@ -44,8 +46,10 @@ async def _builder(provider: _Provider | None) -> ConnectionSourceInputBuilder:
         .config({"source_path": "/data/sources"})
         .build()
     )
+    default = project_row()
     plane: Any = SimpleNamespace(
         connections=connections,
+        projects=FakeProjectRepository({default.id: default}),
         connection_revisions=FakeConnectionRevisionRepository(),
         config=provider,
     )
@@ -59,6 +63,7 @@ _SUBMISSION = SourceSubmission(
 
 @pytest.mark.asyncio
 async def test_start_resolves_the_connection_run_settings() -> None:
+    """A start pins the run settings of the connection it resolves."""
     resolved = await (await _builder(_Provider())).resolve(_SUBMISSION)
 
     assert resolved.run_settings == RunSettings("rev_4", None, 256, None)
@@ -66,6 +71,7 @@ async def test_start_resolves_the_connection_run_settings() -> None:
 
 @pytest.mark.asyncio
 async def test_start_without_a_config_provider_pins_nothing() -> None:
+    """A start without a config provider pins no run settings."""
     resolved = await (await _builder(None)).resolve(_SUBMISSION)
 
     assert resolved.run_settings is None
@@ -73,6 +79,7 @@ async def test_start_without_a_config_provider_pins_nothing() -> None:
 
 @pytest.mark.asyncio
 async def test_recovery_restores_pinned_settings() -> None:
+    """Recovery restores the pinned settings from the task row and never resolves them again."""
     provider = _Provider()
     pinned = RunSettings("rev_4", "docling", 256, 2)
     task = IngestionTask(
@@ -113,24 +120,28 @@ async def test_recovery_restores_pinned_settings() -> None:
 
 
 def test_recovery_runs_at_the_pinned_document_concurrency() -> None:
+    """Recovery runs at the document concurrency the run pinned."""
     task = _stored_task(RunSettings("rev_4", None, None, 2))
 
     assert source_from_task(task).document_concurrency == 2
 
 
 def test_recovery_without_a_pinned_concurrency_keeps_the_default() -> None:
+    """Recovery without a pinned concurrency keeps the default of 8."""
     task = _stored_task(RunSettings("rev_4", None, 256, None))
 
     assert source_from_task(task).document_concurrency == 8
 
 
 def test_recovery_runs_at_the_pinned_batch_size() -> None:
+    """Recovery runs at the batch size the run pinned."""
     task = _stored_task(RunSettings("rev_4", None, None, None, None, None, 100))
 
     assert source_from_task(task).batch_size == 100
 
 
 def test_recovery_without_a_pinned_batch_size_keeps_the_default() -> None:
+    """Recovery without a pinned batch size keeps the default of 200."""
     task = _stored_task(RunSettings("rev_4", None, 256, None))
 
     assert source_from_task(task).batch_size == 200

@@ -32,6 +32,8 @@ from harborrag_runtime.temporal.schemas import SourceIngestionInput
 
 from ...fixtures.connectors import DescriptorConnector
 from ...fixtures.release import (
+    RELEASE_LABELS,
+    FixedLabelResolver,
     build_control_plane,
     build_release_resources,
     build_release_service,
@@ -39,18 +41,29 @@ from ...fixtures.release import (
     source_request,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class CountingDescriptorConnector(DescriptorConnector):
+    """Descriptor connector that counts its discovery walks."""
+
     def __init__(self) -> None:
         super().__init__()
         self.discovery_calls = 0
 
     def discover(self, query):
+        """Count the walk, then discover as the descriptor connector does."""
         self.discovery_calls += 1
         return super().discover(query)
 
 
 class CheckpointedDescriptorConnector(DescriptorConnector):
+    """Paginated connector of three files whose second page fails once.
+
+    Attributes:
+        capabilities: Native pagination with concurrent descriptions.
+    """
+
     capabilities = ConnectorCapabilities(pagination=True, concurrent_describe=True)
 
     def __init__(self) -> None:
@@ -62,9 +75,11 @@ class CheckpointedDescriptorConnector(DescriptorConnector):
         self._descriptor_lock = threading.Lock()
 
     def discover(self, query):
+        """Fail: a paginated connector is only walked page by page."""
         raise AssertionError("native pagination must not call discover")
 
     def discover_page(self, query, *, cursor, page_size):
+        """Return the page at ``cursor``; the second page fails on its first request."""
         del query, page_size
         self.page_cursors.append(cursor)
         if cursor is None:
@@ -78,6 +93,7 @@ class CheckpointedDescriptorConnector(DescriptorConnector):
         return ConnectorPage((self._record("three.txt"),), None)
 
     def describe(self, record: SourceRecord) -> ConnectorDocumentDescriptor:
+        """Describe ``record`` slowly, tracking how many descriptions overlap."""
         with self._descriptor_lock:
             self.active_descriptors += 1
             self.max_active_descriptors = max(
@@ -105,6 +121,7 @@ class CheckpointedDescriptorConnector(DescriptorConnector):
 async def test_discovery_replay_uses_plan_written_before_scan_completion(
     tmp_path,
 ) -> None:
+    """A plan stored before the scan completed is replayed, not discovered again."""
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     connector = CountingDescriptorConnector()
@@ -136,6 +153,7 @@ async def test_discovery_replay_uses_plan_written_before_scan_completion(
             source_plans=plans,
             connector=AsyncMock(return_value=connector),
             connection_health=ConnectionHealth(None),
+            source_labels=FixedLabelResolver(),
         )
         activities = IngestionActivities(cast(Any, runtime))
 
@@ -184,6 +202,7 @@ async def test_native_discovery_resumes_from_immutable_page_checkpoint(tmp_path)
             source_plans=plans,
             connector=AsyncMock(return_value=connector),
             connection_health=ConnectionHealth(None),
+            source_labels=FixedLabelResolver(),
         )
         activities = IngestionActivities(cast(Any, runtime))
         source = _source_input(
@@ -248,4 +267,5 @@ def _source_input(
             sparse_encoder_profile=processing.sparse_encoder_profile,
             graph_projection_version=processing.graph_projection_version,
         ),
+        labels=RELEASE_LABELS,
     )

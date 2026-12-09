@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.ingestion import IngestionTask
+from harborrag_core.ingestion.labels import SourceLabels, labels_from_json
 from harborrag_core.ingestion.run_contracts import (
     IngestionRetryRequest,
     PreparedSourceSubmission,
@@ -19,7 +20,8 @@ def source_from_task(task: IngestionTask) -> PreparedSourceSubmission:
     """Rebuild the safe workflow input for a retried durable submission.
 
     The pinned ``ingestion.concurrency`` and ``ingestion.batch_size`` are restored
-    from the run's settings; without one the workflow default applies.
+    from the run's settings; without one the workflow default applies. A task
+    registered before labels existed rebuilds without labels.
     """
     request = task.request
     processing = _mapping(request.get("processing"), "processing")
@@ -30,9 +32,10 @@ def source_from_task(task: IngestionTask) -> PreparedSourceSubmission:
     # TODO: store each run's resolved document_concurrency so recovery stops falling back to 8.
     concurrency = run_settings.document_concurrency if run_settings else None
     batch_size = run_settings.batch_size if run_settings else None
+    tenant_id = _required_text(request, "tenant_id")
     return PreparedSourceSubmission(
         task_id=task.task_id,
-        tenant_id=_required_text(request, "tenant_id"),
+        tenant_id=tenant_id,
         connector_name=str(request["connector_name"]),
         connector_type=str(request["connector_type"]),
         connection_id=str(request["connection_id"]),
@@ -56,6 +59,7 @@ def source_from_task(task: IngestionTask) -> PreparedSourceSubmission:
         **({"document_concurrency": concurrency} if concurrency is not None else {}),
         **({"batch_size": batch_size} if batch_size is not None else {}),
         run_settings=run_settings,
+        labels=_labels(request.get("labels"), tenant_id=tenant_id),
     )
 
 
@@ -76,6 +80,22 @@ def retry_from_task(task: IngestionTask) -> IngestionRetryRequest:
         tenant_id=_required_text(request, "tenant_id"),
         document_ids=tuple(document_ids),
     )
+
+
+def _labels(stored: object, *, tenant_id: str) -> SourceLabels | None:
+    """Rebuild the run's labels, or ``None`` for a task registered before labels existed.
+
+    Labels that are malformed or belong to another tenant are refused alike.
+    """
+    if stored is None:
+        return None
+    try:
+        labels = labels_from_json(stored)
+    except ValueError as error:
+        raise HarborValidationError("stored ingestion labels are invalid") from error
+    if labels.tenant_id != tenant_id:
+        raise HarborValidationError("stored ingestion labels are invalid")
+    return labels
 
 
 def _mapping(value: object, label: str) -> dict[str, object]:

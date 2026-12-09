@@ -50,6 +50,12 @@ from .sql_world import SqlCanaryWorld
 ACL_POSTGRES_URL_ENV = "HARBORRAG_ACL_TEST_POSTGRES_URL"
 """Names a disposable PostgreSQL whose login may create databases and change roles."""
 
+ACL_QDRANT_URL_ENV = "HARBORRAG_ACL_TEST_QDRANT_URL"
+"""Names a disposable Qdrant whose collections the tests may create and delete."""
+
+ACL_FALKORDB_URL_ENV = "HARBORRAG_ACL_TEST_FALKORDB_URL"
+"""Names a disposable FalkorDB whose graphs the tests may create and delete."""
+
 LoginUrl = Callable[[str], Awaitable[sa.URL]]
 """Give a role LOGIN and a fresh password, and return its URL on the test database."""
 
@@ -272,6 +278,36 @@ def acl_postgres_admin_url() -> sa.URL:
             pytest.fail(f"{ACL_POSTGRES_URL_ENV} is required in CI")
         pytest.skip(f"{ACL_POSTGRES_URL_ENV} is not set")
     return sa.make_url(value)
+
+
+@pytest.fixture(scope="session")
+def acl_qdrant_url() -> str:
+    """Return the disposable Qdrant named by the environment, or skip without one.
+
+    The skip sits in a fixture so the strict ACL hook sees it. Under CI a missing
+    variable fails the test instead.
+    """
+    value = os.environ.get(ACL_QDRANT_URL_ENV)
+    if not value:
+        if os.environ.get("CI"):
+            pytest.fail(f"{ACL_QDRANT_URL_ENV} is required in CI")
+        pytest.skip(f"{ACL_QDRANT_URL_ENV} is not set")
+    return value
+
+
+@pytest.fixture(scope="session")
+def acl_falkordb_url() -> str:
+    """Return the disposable FalkorDB named by the environment, or skip without one.
+
+    The skip sits in a fixture so the strict ACL hook sees it. Under CI a missing
+    variable fails the test instead.
+    """
+    value = os.environ.get(ACL_FALKORDB_URL_ENV)
+    if not value:
+        if os.environ.get("CI"):
+            pytest.fail(f"{ACL_FALKORDB_URL_ENV} is required in CI")
+        pytest.skip(f"{ACL_FALKORDB_URL_ENV} is not set")
+    return value
 
 
 @pytest.fixture(scope="session")

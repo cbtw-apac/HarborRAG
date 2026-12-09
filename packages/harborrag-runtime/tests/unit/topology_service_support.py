@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from pathlib import Path
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
 from harborrag_adapters.repositories.backends.sqlite import prepare_sqlite_database
@@ -33,6 +34,7 @@ from harborrag_core.ingestion import (
     ProjectionManifest,
     SourceIdentity,
 )
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.security.context import AccessContext
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology import ExtractionOutput, ExtractionProfile, TopologyPolicy
@@ -40,8 +42,13 @@ from harborrag_core.topology.config import TenantIndexingConfig
 from harborrag_core.topology.permissions import ResolvedPermissionSnapshot
 from harborrag_runtime.topology.service import TopologyEnrichmentService, TopologyResources
 
+LABELS = SourceLabels("DEFAULT", "prj_topology", "src_topology")
+"""Labels every document the harness publishes is registered with, unless told otherwise."""
+
 
 class FakeExtractor:
+    """Entity extractor double that counts its calls and returns a fixed output."""
+
     def __init__(self):
         self.calls = 0
         self.inputs = []
@@ -61,6 +68,7 @@ class FakeExtractor:
         )
 
     async def extract(self, value, **kwargs):
+        """Count the call and return the fixed output, or a span of the input if adaptive."""
         self.calls += 1
         self.inputs.append(value)
         if self.adaptive:
@@ -82,29 +90,55 @@ class FakeExtractor:
 
     @asynccontextmanager
     async def factory(self, profile):
+        """Yield this extractor for any profile."""
         yield self
 
 
 class FakeProjection:
+    """In-memory topology projection that keeps each build with the labels it was written with.
+
+    ``write_labels`` and ``verify_labels`` record the labels of every call, in call order.
+    """
+
     def __init__(self):
         self.builds = {}
+        self.labels = {}
+        self.write_labels = []
+        self.verify_labels = []
         self.valid = True
         self.before_write = None
 
-    async def write(self, build, *, context):
+    async def write(self, build, *, labels, context):
+        """Keep the build and its labels, after running ``before_write`` when set."""
         if self.before_write:
             await self.before_write()
+        self.write_labels.append(labels)
         self.builds[build.build_id] = build
+        self.labels[build.build_id] = labels
 
-    async def verify(self, build, *, context):
-        return self.valid and self.builds.get(build.build_id) == build
+    async def verify(self, build, *, labels, context):
+        """Report whether the same build was written with the same labels."""
+        self.verify_labels.append(labels)
+        return (
+            self.valid
+            and self.builds.get(build.build_id) == build
+            and self.labels.get(build.build_id) == labels
+        )
 
     async def delete_build(self, build_id, *, context):
+        """Forget the build."""
         self.builds.pop(build_id, None)
+        self.labels.pop(build_id, None)
 
 
 class Harness:
-    def __init__(self, tmp_path):
+    """A topology service over a SQLite control plane, memory artifacts and test doubles.
+
+    Args:
+        tmp_path: Directory of the SQLite database.
+    """
+
+    def __init__(self, tmp_path: Path):
         self.control = IngestionControlPlaneDatabase(
             SQLAlchemyDBClient(
                 backend="sqlite",
@@ -124,6 +158,7 @@ class Harness:
         self.access = AccessContext.system("DEFAULT")
         self.graph = FakeProjection()
         self.include_graph = False
+        self.document_labels = LABELS
         self.policy = TopologyPolicy(
             tenant_id="DEFAULT",
             source_scope_id="scope",
@@ -141,6 +176,7 @@ class Harness:
         self.service = TopologyEnrichmentService(self.resources)
 
     async def __aenter__(self):
+        """Connect the stores and enable topology for the tenant and its ``scope``."""
         await self.control.connect()
         await self.store.connect()
         await self.control.topology.configure_indexing(
@@ -150,10 +186,12 @@ class Harness:
         return self
 
     async def __aexit__(self, *args):
+        """Close the stores."""
         await self.store.close()
         await self.control.close()
 
     async def permit(self, document_id):
+        """Make the source and the document public and processable for an hour."""
         now = utc_now()
         for kind, resource in (("source", "scope"), ("document", document_id)):
             await self.control.topology.set_permissions(
@@ -179,6 +217,10 @@ class Harness:
         content="Harbor is a service.",
         extra_content=(),
     ):
+        """Publish one local document version and return its candidate.
+
+        The document is registered with ``document_labels``; ``None`` leaves it unlabelled.
+        """
         source = SourceIdentity(
             tenant_id="DEFAULT",
             connector_type=ConnectorType.LOCAL,
@@ -218,6 +260,7 @@ class Harness:
             document_version_id=version_id,
             source_identity=source,
             fingerprints=fingerprints,
+            labels=self.document_labels,
         )
         chunk = ChunkRecord(
             strategy_version="c1",

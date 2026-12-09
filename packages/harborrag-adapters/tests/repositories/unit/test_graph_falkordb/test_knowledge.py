@@ -1,3 +1,5 @@
+"""FalkorDB knowledge-graph writes, provisioning, verification and parameterized reads."""
+
 from __future__ import annotations
 
 import pytest
@@ -17,6 +19,8 @@ from harborrag_core.ingestion import (
     GraphOwnershipScope,
     KnowledgeNodeKind,
 )
+from harborrag_core.ingestion.label_rules import GraphWriteLabels
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.retrieval import (
     GraphAccessScope,
     GraphPathQuery,
@@ -26,10 +30,18 @@ from harborrag_core.schemas.storage import StorageOperationContext
 
 from .fakes import FakeFalkorDBClient, FakeQueryResult, HeaderItem
 
+pytestmark = pytest.mark.unit
+
 _RELATION_INDEXES = ("tenant_id", "relation_id", "document_version_id")
 
 
+def write_labels(tenant_id: str = "tenant-1") -> GraphWriteLabels:
+    """Return the labels a writer of ``scope-1`` in ``tenant_id`` stamps."""
+    return GraphWriteLabels(SourceLabels(tenant_id, "prj_graph", "src_graph"), "scope-1")
+
+
 def repository(client: FakeFalkorDBClient) -> FalkorKnowledgeGraphRepository:
+    """Return a knowledge-graph repository over the fake client."""
     return FalkorKnowledgeGraphRepository(
         FalkorDBGraphConfig(),
         client=client,  # type: ignore[arg-type]
@@ -37,6 +49,7 @@ def repository(client: FakeFalkorDBClient) -> FalkorKnowledgeGraphRepository:
 
 
 def nodes() -> tuple[GraphNodeRecord, GraphNodeRecord]:
+    """Return a document version node and its section, both of ``scope-1``."""
     return (
         GraphNodeRecord(
             node_key="node-document",
@@ -71,6 +84,7 @@ def nodes() -> tuple[GraphNodeRecord, GraphNodeRecord]:
 
 
 def relation() -> GraphEdgeRecord:
+    """Return the containment relation from the document version to its section."""
     return GraphEdgeRecord(
         relation_id="relation-1",
         relation_type=RelationType.CONTAINS,
@@ -88,6 +102,7 @@ def relation() -> GraphEdgeRecord:
 
 @pytest.mark.asyncio
 async def test_provision_creates_exact_indexes_and_unique_node_constraint() -> None:
+    """Provisioning indexes every filtered property and adds the tenant-keyed constraint."""
     client = FakeFalkorDBClient()
 
     await repository(client).connect()
@@ -128,6 +143,7 @@ async def test_provision_creates_exact_indexes_and_unique_node_constraint() -> N
 
 @pytest.mark.asyncio
 async def test_provision_replaces_the_pre_tenancy_uniqueness_constraint() -> None:
+    """Provisioning drops the node-key-only constraint and keys the new one by tenant."""
     client = FakeFalkorDBClient()
 
     await repository(client).connect()
@@ -143,6 +159,7 @@ async def test_provision_replaces_the_pre_tenancy_uniqueness_constraint() -> Non
 
 @pytest.mark.asyncio
 async def test_node_merge_is_keyed_by_tenant_so_a_shared_node_key_cannot_collide() -> None:
+    """The same node key written by two tenants merges into two nodes."""
     # Version-owned node keys (DocumentVersion, Structure, Chunk) do not hash the tenant,
     # so an identical node_key reaching two tenants is representable. Without tenant_id in
     # the merge key the second write would overwrite the first tenant's node.
@@ -154,6 +171,7 @@ async def test_node_merge_is_keyed_by_tenant_so_a_shared_node_key_cannot_collide
         await graph.write_projection(
             shared,
             (),
+            labels=write_labels(tenant_id),
             context=StorageOperationContext.system(tenant_id=tenant_id),
         )
 
@@ -172,13 +190,14 @@ async def test_node_merge_is_keyed_by_tenant_so_a_shared_node_key_cannot_collide
 
 @pytest.mark.asyncio
 async def test_node_writes_replace_properties_so_dropped_fields_cannot_persist() -> None:
+    """Node and relation writes replace the whole property map instead of patching it."""
     # SET node += row patches; a property removed from a later projection would survive
     # forever. SET node = row replaces the map, which is what makes re-projection honest.
     client = FakeFalkorDBClient()
     graph = repository(client)
     context = StorageOperationContext.system(tenant_id="tenant-1")
 
-    await graph.write_projection(nodes(), (relation(),), context=context)
+    await graph.write_projection(nodes(), (relation(),), labels=write_labels(), context=context)
 
     for statement, _ in client.write_calls:
         if "KnowledgeNode:" in statement:
@@ -191,12 +210,13 @@ async def test_node_writes_replace_properties_so_dropped_fields_cannot_persist()
 
 @pytest.mark.asyncio
 async def test_replayed_writes_use_merge_and_keep_source_values_parameterized() -> None:
+    """A replayed write merges, and source text reaches the store only as a parameter."""
     client = FakeFalkorDBClient()
     graph = repository(client)
     context = StorageOperationContext.system(tenant_id="tenant-1")
 
-    await graph.write_projection(nodes(), (relation(),), context=context)
-    await graph.write_projection(nodes(), (relation(),), context=context)
+    await graph.write_projection(nodes(), (relation(),), labels=write_labels(), context=context)
+    await graph.write_projection(nodes(), (relation(),), labels=write_labels(), context=context)
 
     assert len(client.write_calls) == 6
     node_statements = [
@@ -223,6 +243,7 @@ async def test_replayed_writes_use_merge_and_keep_source_values_parameterized() 
 
 @pytest.mark.asyncio
 async def test_verification_checks_endpoints_and_duplicate_identities() -> None:
+    """A complete read-back with matching endpoints verifies."""
     client = FakeFalkorDBClient()
     client.read_results = [
         FakeQueryResult(
@@ -253,6 +274,7 @@ async def test_verification_checks_endpoints_and_duplicate_identities() -> None:
 
 @pytest.mark.asyncio
 async def test_partial_graph_readback_prevents_verification() -> None:
+    """A read-back missing a node and a relation does not verify."""
     client = FakeFalkorDBClient()
     client.read_results = [
         FakeQueryResult(
@@ -283,6 +305,7 @@ async def test_partial_graph_readback_prevents_verification() -> None:
 
 @pytest.mark.asyncio
 async def test_triplet_search_is_parameterized_and_tenant_scoped() -> None:
+    """Triplet search binds the tenant, the subject and the readable documents."""
     client = FakeFalkorDBClient()
     subject, object_node = nodes()
     client.read_results = [
@@ -330,6 +353,7 @@ async def test_triplet_search_is_parameterized_and_tenant_scoped() -> None:
 
 @pytest.mark.asyncio
 async def test_path_search_returns_explicit_canonical_paths() -> None:
+    """Path search runs a bounded shortest-path query between two resolved nodes."""
     client = FakeFalkorDBClient()
     document, section = nodes()
     path_nodes = [node.model_dump(mode="json") for node in (document, section)]
