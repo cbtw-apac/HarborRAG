@@ -96,6 +96,8 @@ class ApiSettings(BaseSettings):
     # this budget ends with one in-band ``event: error`` frame instead of a
     # truncated body.
     api_stream_timeout_seconds: float = Field(default=600.0, ge=1.0, le=3600.0)
+    # Keeps idle proxies/load balancers from closing a quiet chat SSE connection.
+    chat_stream_heartbeat_seconds: float = Field(default=15.0, ge=0.1, le=300.0)
     docs_enabled: bool = True
 
     @model_validator(mode="before")

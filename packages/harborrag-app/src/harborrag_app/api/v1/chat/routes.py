@@ -17,6 +17,8 @@ from harborrag_app.api.capacity_dependency import ApiCapacityDependency
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.errors import documented_error_responses
 from harborrag_app.api.middleware import current_trace_id
+from harborrag_app.api.settings import ApiSettings
+from harborrag_app.api.sse import with_heartbeat
 from harborrag_app.operations.contract import OPERATIONS, route_kwargs
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest
 
@@ -106,8 +108,13 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
     )
     replayed = str(completion.replayed).lower()
     if completion.events is not None:
-        return StreamingResponse(
+        settings: ApiSettings = http.app.state.settings
+        events = with_heartbeat(
             completion.events,
+            interval_seconds=settings.chat_stream_heartbeat_seconds,
+        )
+        return StreamingResponse(
+            events,
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-store",
