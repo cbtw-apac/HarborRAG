@@ -259,21 +259,28 @@ See the [Chat guide](../users/chat/README.md).
 scripts/deployment/mcp.sh --check
 ```
 
-That performs a real MCP handshake and prints the eleven advertised retrieval tools without
+That performs a real MCP handshake and prints the twelve advertised retrieval tools without
 opening provider connections.
 
-The MCP server reads Postgres and MinIO with read-only accounts of its own, not the owner
-credentials in `env/.env.database`. The migrations create the Postgres role and its grants, and
-`dev.sh up` and `dev.sh api` give both accounts their passwords once the API is healthy, including
-after `dev.sh down --volumes`. When you start the data services some other way, run the step
-yourself after the migrations:
+The MCP server reads with read-only accounts of its own, not the owner credentials in
+`env/.env.database`: two Postgres logins, `harborrag_mcp` for content and `harborrag_search`
+for permission lookups, and the MinIO user `harborrag-mcp`. The migrations create both Postgres
+logins and their grants, and `dev.sh up` and `dev.sh api` give all three accounts their
+passwords once the API is healthy, including after `dev.sh down --volumes`. When you start the
+data services some other way, run the `mcp-access` step yourself after the migrations:
 
 ```bash
 scripts/deployment/dev.sh mcp-access
 ```
 
-For normal use, point your MCP client at `scripts/deployment/mcp.sh`; for a browser
-playground, run `scripts/deployment/mcp.sh --http` and open <http://127.0.0.1:8010/>. See
+Every MCP tool call runs for a HarborRAG key. Create the tenant's first one with
+`uv run harborrag auth bootstrap-admin`; see
+[Issue, list and revoke HarborRAG keys](../users/detailed-guides/mcp-server/server-operations.md#issue-list-and-revoke-harborrag-keys).
+For normal use, point your MCP client at `scripts/deployment/mcp.sh` with the key in
+`HARBORRAG_MCP_API_KEY`, as
+[Give the stdio server your key](../users/detailed-guides/mcp-server/clients.md#give-the-stdio-server-your-key)
+shows. For a browser playground, run `scripts/deployment/mcp.sh --http`, open
+<http://127.0.0.1:8010/> and send the key as the bearer token. See
 [MCP Tools](../users/detailed-guides/mcp-server/README.md) and
 [Read-only database and object-store accounts](../users/detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts).
 

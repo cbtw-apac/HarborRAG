@@ -128,7 +128,9 @@ The MCP server keeps transport and tool policy separate from model policy.
 | --- | --- | --- |
 | `HARBORRAG_MCP_CONFIG_PATH` | `config/mcp/server.yaml` | Versioned tool defaults, limits, enablement and tenant overrides |
 | `HARBORRAG_MCP_AUDIT_PATH` | `.harborrag/mcp-audit.jsonl` | Owner-only audit output of the `harborrag-mcp` launch; a relative path is under the home directory. The launch creates a missing directory with mode `0700`, and refuses to start when the directory grants access to other users or belongs to another user. A server built in Python passes `audit=McpAuditLog(path=...)` |
-| `HARBORRAG_MCP_BEARER_TOKEN` | None | Local HTTP owner token; at least 32 bytes |
+| `HARBORRAG_MCP_BEARER_TOKEN` | None | HTTP owner token, at least 32 bytes. It edits the server's configuration and reads no data; required in `local` mode |
+| `HARBORRAG_MCP_AUTH_MODE` | `local` | How the HTTP server authenticates. Both modes accept HarborRAG keys. `local` also requires the owner token and answers loopback host names only; `api_key` serves the host names in `HARBORRAG_MCP_ALLOWED_HOSTS`, such as a TLS proxy's, and accepts the owner token only when it is set. See [Operate the MCP server](../detailed-guides/mcp-server/server-operations.md#how-harborrag-keys-work) |
+| `HARBORRAG_MCP_API_KEY` | None | The HarborRAG key a stdio server acts for; set it in the environment the MCP client starts the server with. Without a well-formed key issued for the server's `HARBORRAG_ENV`, stdio [refuses to start](../detailed-guides/mcp-server/server-operations.md#start-up-refusals) |
 | `HARBORRAG_MCP_HOST` | `127.0.0.1` | HTTP bind address. One that is not loopback is refused outside a development container; see `HARBORRAG_MCP_ALLOW_INSECURE_BIND` |
 | `HARBORRAG_MCP_ALLOWED_HOSTS` | None | Comma-separated host names the HTTP server answers besides `127.0.0.1`, `localhost` and `::1`, such as a reverse proxy's |
 | `HARBORRAG_MCP_ALLOW_INSECURE_BIND` | `false` | `true` accepts a bind beyond loopback, where tokens travel over plain HTTP. Honoured only with `HARBORRAG_ENV=dev` and with `HARBORRAG_MCP_ALLOWED_HOSTS` set. The Compose launcher sets it for its container, whose port Docker publishes on loopback |
@@ -145,7 +147,7 @@ positive integer stops the launcher.
 
 `scripts/deployment/dev.sh bootstrap` creates `env/.env.mcp` with a generated bearer
 token. See [Operate the MCP server](../detailed-guides/mcp-server/server-operations.md)
-for reader keys and the status UI, or
+for HarborRAG keys and the status UI, or
 [Configure MCP tools](../detailed-guides/mcp-server/tool-configuration.md) for tool
 settings.
 

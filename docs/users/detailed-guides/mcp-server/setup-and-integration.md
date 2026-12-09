@@ -4,7 +4,7 @@
 
 Connect an assistant or IDE and check that it can read your indexed sources.
 The MCP client is the assistant or IDE. The HarborRAG server gives it tools
-such as `list_sources`, `vector_search`, and `fetch_evidence`.
+such as `whoami`, `vector_search`, and `fetch_evidence`.
 
 ## Before you start
 
@@ -22,23 +22,24 @@ such as `list_sources`, `vector_search`, and `fetch_evidence`.
   scripts/deployment/dev.sh mcp-access
   ```
 
-The local stack's example configuration makes published content available to
-readers in tenant `DEFAULT`. Use the tenant configured for your own corpus if
-it differs. [Shared corpus access](server-operations.md#shared-corpus-access)
-explains how to check what a reader can see.
+- Have a HarborRAG key. Every tool call runs for it and reads only what its
+  grants cover. The tenant's first key comes from
+  `uv run harborrag auth bootstrap-admin`; see
+  [Issue, list and revoke HarborRAG keys](server-operations.md#issue-list-and-revoke-harborrag-keys).
+  An admin issues further keys through the admin API.
 
 ## Choose a transport
 
 | If you want to… | Choose | How it connects |
 | --- | --- | --- |
-| Connect a local assistant or IDE that launches a command | [stdio](#stdio-for-external-clients) | The client starts the wrapper using local pipes. No port or MCP token is needed. |
-| Connect an HTTP-capable client on this machine or use the browser playground | [Streamable HTTP](#local-http-and-status-ui) | You start the server first. The client connects to the loopback MCP URL with a bearer token. |
+| Connect a local assistant or IDE that launches a command | [stdio](#stdio-for-external-clients) | The client starts the wrapper using local pipes, with your key in `HARBORRAG_MCP_API_KEY`. No port is needed. |
+| Connect an HTTP-capable client on this machine or use the browser playground | [Streamable HTTP](#local-http-and-status-ui) | You start the server first. The client connects to the loopback MCP URL with your key as its bearer token. |
 
 ## stdio for external clients
 
 From the checkout root, run the launcher's built-in check. The first run may
 build the Docker image. The check prints the available tools, including
-`list_sources`, without connecting to the data services.
+`whoami`, without connecting to the data services or needing a key.
 
 ```bash
 scripts/deployment/mcp.sh --check
@@ -48,8 +49,10 @@ scripts/deployment/mcp.sh --check
 
 Choose the launch command for [macOS, Linux, or a client inside WSL 2](clients.md#macos-linux-or-a-client-running-inside-wsl-2)
 or for a [native Windows client](clients.md#a-native-windows-client-with-harborrag-in-wsl-2),
-then add it to your client's settings. The client launches
-the wrapper when it needs tools. Use `--check` only for the terminal diagnostic.
+then add it to your client's settings with your key in its `env` object, as
+[Give the stdio server your key](clients.md#give-the-stdio-server-your-key)
+shows. The client launches the wrapper when it needs tools, and the server
+refuses to start without a key. Use `--check` only for the terminal diagnostic.
 
 ## Local HTTP and status UI
 
@@ -61,23 +64,24 @@ scripts/deployment/mcp.sh --http
 
 The wrapper prints the browser status page at `http://127.0.0.1:8010/` when
 it is healthy. An MCP client uses `http://127.0.0.1:8010/mcp` with
-`Authorization: Bearer <token>`. For a personal local connection, get the
-owner token from `HARBORRAG_MCP_BEARER_TOKEN` in the ignored `env/.env.mcp`
-file. Use a client prompt or environment-backed setting to supply it.
+`Authorization: Bearer <your-harborrag-key>`. Use a client prompt or
+environment-backed setting to supply it. The owner token,
+`HARBORRAG_MCP_BEARER_TOKEN` in the ignored `env/.env.mcp` file, edits the
+server's configuration and reads no data.
 
 See [HTTP client examples](clients.md#connect-an-http-client) for setup,
-[reader keys](server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access)
+[HarborRAG keys](server-operations.md#give-mcp-clients-a-harborrag-key)
 for other readers, or [run a tool from the browser](server-operations.md#run-tools-from-the-browser).
 To stop the HTTP server, run `scripts/deployment/mcp.sh down`.
 
 ## Verify your connection
 
 1. Open your client's MCP tool list and find `harborrag`. The default catalog
-   contains eleven tools, including `list_sources` and `vector_search`.
-2. Ask the assistant to run HarborRAG's `list_sources` for tenant `DEFAULT`.
-   A successful connection returns a `sources` list. Look for the source you
-   ingested. An empty list means the tool answered, so check the tenant,
-   publication, and [corpus access](server-operations.md#shared-corpus-access).
+   contains twelve tools, including `whoami` and `vector_search`.
+2. Ask the assistant to run HarborRAG's `whoami`. A successful connection
+   returns your key's `principal_id`, `tenant_id`, `group_ids` and `grants`.
+   Check that a grant covers the source you ingested. The answer
+   `unauthenticated: invalid API key` means the client sent no usable key.
 3. Ask a question about that source and request citations. If you ingested the
    HarborRAG docs, try “How do I ingest a local folder?” The assistant can use
    `vector_search` to find matches and `fetch_evidence` to read them.
@@ -91,7 +95,7 @@ If the client cannot list tools, try the [connection checks](clients.md#troubles
 | Set up my specific app or IDE | [Connect an MCP client](clients.md) |
 | Look up tool arguments and responses | [MCP tool reference](README.md) |
 | Use filters, entity search, or the Explorer app | [Search with MCP and HarborRAG Explorer](search-and-explorer.md) |
-| Diagnose startup, issue reader keys, or manage the container | [Operate the MCP server](server-operations.md) |
+| Diagnose startup, issue HarborRAG keys, or manage the container | [Operate the MCP server](server-operations.md) |
 | Set tool limits, see the management API, or use Python | [Configure MCP tools](tool-configuration.md) |
 
 <details markdown="1">
@@ -110,9 +114,9 @@ If the client cannot list tools, try the [connection checks](clients.md#troubles
 - <a name="request-limits" id="request-limits"></a>[Request limits](server-operations.md#request-limits)
 - <a name="run-tools-from-the-browser" id="run-tools-from-the-browser"></a>[Run tools from the browser](server-operations.md#run-tools-from-the-browser)
 - <a name="configure-tools-from-the-browser" id="configure-tools-from-the-browser"></a>[Configure tools from the browser](server-operations.md#configure-tools-from-the-browser)
-- <a name="tenant-bound-reader-keys-and-shared-corpus-access" id="tenant-bound-reader-keys-and-shared-corpus-access"></a>[Tenant-bound reader keys and shared corpus access](server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access)
-- <a name="issue-list-and-revoke-reader-keys" id="issue-list-and-revoke-reader-keys"></a>[Issue, list and revoke reader keys](server-operations.md#issue-list-and-revoke-reader-keys)
-- <a name="how-reader-keys-work" id="how-reader-keys-work"></a>[How reader keys work](server-operations.md#how-reader-keys-work)
+- <a name="tenant-bound-reader-keys-and-shared-corpus-access" id="tenant-bound-reader-keys-and-shared-corpus-access"></a>[Give MCP clients a HarborRAG key](server-operations.md#give-mcp-clients-a-harborrag-key)
+- <a name="issue-list-and-revoke-reader-keys" id="issue-list-and-revoke-reader-keys"></a>[Issue, list and revoke HarborRAG keys](server-operations.md#issue-list-and-revoke-harborrag-keys)
+- <a name="how-reader-keys-work" id="how-reader-keys-work"></a>[How HarborRAG keys work](server-operations.md#how-harborrag-keys-work)
 - <a name="where-the-cli-stores-keys" id="where-the-cli-stores-keys"></a>[Where the CLI stores keys](server-operations.md#where-the-cli-stores-keys)
 - <a name="shared-corpus-access" id="shared-corpus-access"></a>[Shared corpus access](server-operations.md#shared-corpus-access)
 - <a name="container-image" id="container-image"></a>[Container image](server-operations.md#container-image)

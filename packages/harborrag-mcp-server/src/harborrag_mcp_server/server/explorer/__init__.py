@@ -6,29 +6,33 @@ FastMCP describes that UI with Prefab components: the entry tool returns a
 ``PrefabApp`` and the UI calls backend tools through ``CallTool``.
 
 The explorer is served by its own MCP server (``harborrag-mcp-ui``), so the
-reader server's catalog stays the eleven reader tools. It adds no data path of
+reader server's catalog stays the reader tools. It adds no data path of
 its own: every backend delegates to the same audited handler the reader tools
-are registered with, so a search from the UI is authenticated, tenant-bound,
-policy-checked, schema-validated and audited like a ``vector_search`` call from
-a model. A host that lets the model call a backend directly reaches that same
-boundary, nothing wider.
+are registered with, so a search from the UI runs for the caller of the presented
+key and is access-checked, policy-checked, schema-validated and audited like a
+``vector_search`` call from a model. A call that names no tenant runs in the
+caller's own tenant. A host that lets the model call a backend directly reaches
+that same boundary, nothing wider.
+
+The module has no ``from __future__ import annotations``: FastMCP builds each tool
+schema from the handler's evaluated signature, and the handlers annotate with names
+that only exist inside ``build_explorer``.
 """
 
-# No ``from __future__ import annotations``: FastMCP builds each tool schema from
-# the handler's evaluated signature, and the handlers below annotate with names
-# that only exist inside ``build_explorer``.
-
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
+from harborrag_mcp_server.server.access_refusals import ACCESS_REFUSALS, refusal_text
 from harborrag_mcp_server.server.explorer import views
 from harborrag_mcp_server.server.explorer.ui import ExplorerLayout, explorer_view
-from harborrag_mcp_server.server.http_auth import allowed_tenants
+from harborrag_mcp_server.server.server import UNAUTHENTICATED_PRINCIPAL
 
 if TYPE_CHECKING:
     from fastmcp import FastMCPApp
 
     from harborrag_core.contracts.tools import ToolSpec
+    from harborrag_mcp_server.server.callers import CallerSource
     from harborrag_mcp_server.server.server import McpServer
 
 type ToolHandler = Callable[..., Awaitable[dict[str, object]]]
@@ -46,14 +50,17 @@ EXPLORER_INSTRUCTIONS = (
     "back as a chat message citing evidence IDs."
 )
 
-# Each backend serves several modes; a mode exists only while its reader tool is
-# enabled, and a backend only while it has a mode.
 _BACKENDS: dict[str, dict[str, str]] = {
     "explorer_search": {"evidence": "vector_search", "entities": "find_entities"},
     "explorer_read": {"evidence": "fetch_evidence", "document": "get_document_context"},
     "explorer_browse": {"documents": "list_documents", "sources": "list_sources"},
     "explorer_graph": {"resolve": "resolve_graph_nodes", "expand": "graph_subgraph_search"},
 }
+"""The modes of each backend and the reader tool each mode calls.
+
+A mode exists only while its reader tool is enabled, and a backend only while it has a
+mode.
+"""
 _LIMIT_FIELDS = {
     "vector_search": ("top_k", 20),
     "find_entities": ("limit", 20),
@@ -92,43 +99,50 @@ def _tool_names_for(modes: dict[str, dict[str, str]]) -> list[str]:
 
 def explorer_modes(registry: "McpServer") -> dict[str, dict[str, str]]:
     """The enabled modes of every backend, each mapped to the reader tool it calls."""
-
     return _modes_for({spec.name for spec in registry.list_tools()})
 
 
 def explorer_tool_names(registry: "McpServer") -> list[str]:
     """The tool names the explorer registers for this registry, in order."""
-
     return _tool_names_for(explorer_modes(registry))
 
 
 def build_explorer(  # noqa: C901 - one closure per backend shares the registry state
     registry: "McpServer",
     handler: Callable[[str], ToolHandler],
+    callers: "CallerSource",
 ) -> "FastMCPApp | None":
     """Build the explorer app, or ``None`` when every tool it needs is disabled.
 
-    ``handler`` builds the audited transport handler for a reader tool name.
-    It is passed in rather than imported so this package stays independent of
-    the transport factory that owns it.
-    """
+    The registry's tool list is read once, and every mode, name, limit and catalog
+    entry comes from it. The global result ceilings size the UI's ``top_k`` control
+    only. Every call clamps to its tenant's own ceiling, which the tenant's limit
+    overrides may narrow. Each backend function is named after the tool it registers
+    as, because a Prefab ``CallTool`` reference resolves by the function's ``__name__``.
 
+    Args:
+        registry: The registry whose reader tools the backends call.
+        handler: Builds the audited transport handler for a reader tool name. It is
+            passed in rather than imported so this package stays independent of the
+            transport factory that owns it.
+        callers: Resolves the caller of the current call. A call that names no tenant
+            runs in the caller's own tenant, and one whose caller cannot be resolved
+            is audited and refused.
+
+    Returns:
+        The Explorer app, or ``None`` when no backend has an enabled mode.
+    """
     from fastmcp import FastMCPApp
     from fastmcp.exceptions import ToolError
     from mcp.types import ToolAnnotations
     from prefab_ui.app import PrefabApp
 
-    # One pass over the registry: every derived view below (modes, names,
-    # limits, catalog) comes from this list rather than re-resolving the
-    # configured tool table for each of them.
     specs = registry.list_tools()
     enabled = {spec.name for spec in specs}
     modes = _modes_for(enabled)
     names = _tool_names_for(modes)
     if not names:
         return None
-    # The global ceilings size the UI's top_k control only; every call clamps to
-    # the bound tenant's own ceiling, which its limit overrides may narrow.
     limits = {
         tool: _schema_maximum(specs, tool, name, default=default)
         for tool, (name, default) in _LIMIT_FIELDS.items()
@@ -141,8 +155,16 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
             raise ToolError(f"{mode} is not enabled on this server.")
         return reader
 
-    # Named after the tools they register as: a Prefab ``CallTool`` reference
-    # resolves by the function's ``__name__``, not by the registered name.
+    async def tenant_for(tenant_id: str, tool: str) -> str:
+        """Return the call's tenant; a caller that cannot be resolved is audited and refused."""
+        try:
+            return await _bound_tenant(tenant_id, callers)
+        except ACCESS_REFUSALS as exc:
+            await asyncio.to_thread(
+                registry.audit_refusal, tool, {}, exc, principal_id=UNAUTHENTICATED_PRINCIPAL
+            )
+            raise ToolError(refusal_text(exc)) from exc
+
     async def explorer_search(
         query: str,
         tenant_id: str = "",
@@ -151,12 +173,11 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
         lane: SearchLane = "hybrid",
     ) -> dict[str, Any]:
         """Search the tenant corpus for the explorer UI."""
-
         text = query.strip()
         if not text:
             raise ToolError("Enter a question or keywords to search.")
         reader = reader_for("explorer_search", mode)
-        tenant = _require_tenant(tenant_id, ToolError)
+        tenant = await tenant_for(tenant_id, "explorer_search")
         size = max(1, min(int(top_k), _tenant_maximum(registry, tenant, reader)))
         if mode == "entities":
             result = await handler(reader)(query=text, tenant_id=tenant, limit=size)
@@ -175,9 +196,12 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
         document_id: str = "",
         cursor: str = "",
     ) -> dict[str, Any]:
-        """Open one evidence chunk with its reading window, or a window of a document."""
+        """Open one evidence chunk with its reading window, or a window of a document.
 
-        tenant = _require_tenant(tenant_id, ToolError)
+        A document's context window carries its title, so the reader view needs no
+        second, separately audited metadata call.
+        """
+        tenant = await tenant_for(tenant_id, "explorer_read")
         chunk_id, document = evidence_id.strip(), document_id.strip()
         if chunk_id:
             reader = reader_for("explorer_read", "evidence")
@@ -205,15 +229,12 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
             arguments["cursor"] = cursor.strip()
         else:
             arguments["include_outline"] = True
-        # The context window carries the document title itself, so the reader
-        # view needs no second, separately audited metadata call.
         return views.document_reader(await handler(reader)(**arguments))
 
     async def evidence_window(
         tenant: str, item: Mapping[str, object]
     ) -> Mapping[str, object] | None:
         """The chunks around a fetched evidence item; optional, so failures are dropped."""
-
         document = item.get("document_id")
         if "get_document_context" not in enabled or not isinstance(document, str):
             return None
@@ -239,9 +260,8 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
         cursor: str = "",
     ) -> dict[str, Any]:
         """Page through the tenant's documents or sources."""
-
         reader = reader_for("explorer_browse", kind)
-        arguments: dict[str, Any] = {"tenant_id": _require_tenant(tenant_id, ToolError)}
+        arguments: dict[str, Any] = {"tenant_id": await tenant_for(tenant_id, "explorer_browse")}
         if cursor.strip():
             arguments["cursor"] = cursor.strip()
         return views.browse_rows(kind, await handler(reader)(**arguments))
@@ -253,12 +273,11 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
         selector_kind: SelectorKind = "exact_title",
     ) -> dict[str, Any]:
         """Resolve a graph node, or expand the neighborhood around one."""
-
         text = value.strip()
         if not text:
             raise ToolError("Enter a title, a provider ID or a node key.")
         reader = reader_for("explorer_graph", action)
-        tenant = _require_tenant(tenant_id, ToolError)
+        tenant = await tenant_for(tenant_id, "explorer_graph")
         if action == "resolve":
             result = await handler(reader)(
                 tenant_id=tenant, selector={"kind": selector_kind, "value": text}
@@ -318,7 +337,7 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
         tenant_id: str = "",
         mode: SearchMode = "evidence",
     ) -> PrefabApp:
-        tenant = _bound_tenant(tenant_id)
+        tenant = await tenant_for(tenant_id, EXPLORER_ENTRY_TOOL)
         start_mode = mode if mode in search_modes else (search_modes[0] if search_modes else "")
         initial = _search_result(start_mode, start_mode, "", tenant, [], [], "")
         error = ""
@@ -378,28 +397,26 @@ def _search_result(  # noqa: PLR0913 - the fields of one search result
     }
 
 
-def _bound_tenant(tenant_id: str) -> str:
-    """Return the requested tenant, else the one tenant the token is bound to."""
+async def _bound_tenant(tenant_id: str, callers: "CallerSource") -> str:
+    """Return the typed tenant, else the own tenant of the caller ``callers`` resolves.
 
+    Args:
+        tenant_id: The tenant the call names, or an empty string.
+        callers: Resolves the caller of the current call.
+
+    Returns:
+        The tenant the call runs in. The reader tool's access check still decides
+        whether the caller reaches it.
+
+    Raises:
+        HarborAuthError: No key stands behind the call.
+        HarborAuthorizationUnavailableError: The key's permissions could not be read.
+    """
     tenant = tenant_id.strip()
     if tenant:
         return tenant
-    from fastmcp.server.dependencies import get_access_token
-
-    token = get_access_token()
-    if token is None:
-        return ""
-    grants = allowed_tenants(token.claims or {})
-    if len(grants) == 1 and "*" not in grants:
-        return next(iter(grants))
-    return ""
-
-
-def _require_tenant(tenant_id: str, error: type[Exception]) -> str:
-    tenant = _bound_tenant(tenant_id)
-    if not tenant:
-        raise error("Enter a tenant ID; this token is not bound to a single tenant.")
-    return tenant
+    access = await callers()
+    return str(access.caller.tenant_id)
 
 
 def _first_sentence(description: str) -> str:
@@ -414,7 +431,6 @@ def _tenant_maximum(registry: "McpServer", tenant: str, tool: str) -> int:
     narrows its schema below the global maximum, and a request sized to the
     global one fails that tenant's schema validation.
     """
-
     name, default = _LIMIT_FIELDS[tool]
     spec = next((item.spec for item in registry.tools or () if item.spec.name == tool), None)
     if spec is not None and registry.configuration is not None:

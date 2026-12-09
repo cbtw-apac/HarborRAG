@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -54,8 +54,8 @@ from harborrag_engine.security import (
     AccessAdminOptions,
     AccessAdminService,
     ApiKeyVerificationService,
+    VerifiedKey,
 )
-from harborrag_mcp_server.server.api_keys import create_postgres_api_key_verifier
 
 from .conftest import SQL_WORLD_BACKENDS, WorldBackend, _run_outside_transaction
 from .sql_world import SqlCanaryWorld
@@ -207,17 +207,16 @@ async def test_reader_reads_acl_api_keys_owner_as_principal(key_world: _KeyWorld
 @ON_SQL_WORLDS
 @pytest.mark.asyncio
 async def test_migrated_key_keeps_its_owner_for_mcp(key_world: _KeyWorld) -> None:
-    """A migrated key acts as ``user-alex`` over MCP, so its conversations stay its own.
+    """A migrated key verifies as ``user-alex`` through the repointed key reader.
 
-    HTTP no longer uses this verifier: keys are checked by the access service there.
+    The API and the MCP server check keys through the access service, so this reader is
+    kept only until the cleanup revision; ``test_acl_key_check.py`` covers the MCP path.
     Kills the mutant: ``legacy_owner`` ignored, which makes the key act as ``group:<id>``
     and orphans the conversations ``user-alex`` owns.
     """
     migrated = await _add_migrated_key(key_world.owner, CBTW, LEGACY_OWNER)
-    verification = key_world.verification()
 
-    verified = await verification.verify_key(migrated.raw_key)
-    token = await create_postgres_api_key_verifier(verification).verify_token(migrated.raw_key)
+    verified = await key_world.verification().verify_key(migrated.raw_key)
 
     assert verified is not None
     assert (verified.key_id, verified.tenant_id, verified.owner) == (
@@ -225,8 +224,6 @@ async def test_migrated_key_keeps_its_owner_for_mcp(key_world: _KeyWorld) -> Non
         CBTW,
         LEGACY_OWNER,
     )
-    assert token is not None
-    assert token.claims["sub"] == LEGACY_OWNER
 
 
 @ON_SQL_WORLDS
@@ -377,26 +374,23 @@ async def test_revoke_by_group_includes_the_keys_moved_into_it(key_world: _KeyWo
 @ON_SQL_WORLDS
 @pytest.mark.asyncio
 async def test_mcp_verifier_accepts_acl_key_and_refuses_revoked_one(key_world: _KeyWorld) -> None:
-    """The MCP verifier accepts a key of ``acl_api_keys`` and refuses it once it is revoked.
+    """The repointed key reader accepts a key of ``acl_api_keys``, and refuses it once revoked.
 
     Kills the mutants: the reader still on ``mcp_api_keys``, where the key is unknown; and
     a revocation that the reader does not see, which keeps the key working.
     """
     world = key_world.canary
-    verifier = create_postgres_api_key_verifier(key_world.verification())
+    verification = key_world.verification()
     raw_key = world.raw_keys["eng.user"]
 
-    accepted = await verifier.verify_token(raw_key)
+    accepted = await verification.verify_key(raw_key)
     await key_world.manager.revoke(
         world.key_id("eng.user"), at=AT, by=OPERATOR, reason="laptop lost"
     )
-    refused = await verifier.verify_token(raw_key)
+    refused = await verification.verify_key(raw_key)
 
     assert accepted is not None
-    assert {name: accepted.claims[name] for name in ("sub", "tenants")} == {
-        "sub": f"user:{world.user_id('eng.user')}",
-        "tenants": [CBTW],
-    }
+    assert (accepted.owner, accepted.tenant_id) == (f"user:{world.user_id('eng.user')}", CBTW)
     assert refused is None
 
 
@@ -409,20 +403,16 @@ async def _mcp_login_url(admin_url: sa.URL, database_url: sa.URL) -> sa.URL:
     return database_url.set(username=MCP_READER_LOGIN, password=password)
 
 
-async def _verify_as_mcp(login_url: sa.URL, raw_key: str) -> Mapping[str, object] | None:
-    """Verify ``raw_key`` as the MCP server does, through its login; return the claims."""
+async def _verify_as_mcp(login_url: sa.URL, raw_key: str) -> VerifiedKey | None:
+    """Verify ``raw_key`` through the repointed key reader on the MCP login."""
     engine = create_control_plane_engine(
         login_url.render_as_string(hide_password=False), poolclass=NullPool
     )
     try:
         reader = SqlApiKeyReader(create_session_factory(engine))
-        verifier = create_postgres_api_key_verifier(
-            ApiKeyVerificationService(reader, environment="dev")
-        )
-        token = await verifier.verify_token(raw_key)
+        return await ApiKeyVerificationService(reader, environment="dev").verify_key(raw_key)
     finally:
         await engine.dispose()
-    return None if token is None else token.claims
 
 
 @pytest.mark.integration
@@ -430,7 +420,7 @@ async def _verify_as_mcp(login_url: sa.URL, raw_key: str) -> Mapping[str, object
 def test_mcp_login_verifies_a_migrated_key_end_to_end(
     acl_postgres_admin_url: sa.URL, empty_database_url: sa.URL
 ) -> None:
-    """The MCP server's login verifies a key 0055 moved, and the key acts as its old owner.
+    """The MCP login reads a key 0055 moved through the repointed reader, as its old owner.
 
     The key is issued at 0054, the database upgraded to head, and the key verified
     through the repointed reader on a connection of ``harborrag_mcp``. Kills the mutant:
@@ -465,11 +455,11 @@ def test_mcp_login_verifies_a_migrated_key_end_to_end(
         database.close()
 
     login_url = asyncio.run(_mcp_login_url(acl_postgres_admin_url, empty_database_url))
-    claims = asyncio.run(_verify_as_mcp(login_url, issued.raw_key))
+    verified = asyncio.run(_verify_as_mcp(login_url, issued.raw_key))
 
-    assert claims is not None
-    assert {name: claims[name] for name in ("sub", "tenants", "key_id")} == {
-        "sub": LEGACY_OWNER,
-        "tenants": [CBTW],
-        "key_id": issued.key_id,
-    }
+    assert verified is not None
+    assert (verified.owner, verified.tenant_id, verified.key_id) == (
+        LEGACY_OWNER,
+        CBTW,
+        issued.key_id,
+    )

@@ -7,10 +7,11 @@ import re
 from pathlib import Path
 
 import pytest
+from acl_support import CanaryAccess, canary_access
 from pydantic import BaseModel, ValidationError, field_validator
 
 import harborrag_mcp_server.__main__ as cli
-from harborrag_core.ports.api_keys import AuthStoreUnavailable
+from harborrag_engine.security import AccessService
 from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_mcp_server.preflight import describe_startup_failure
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -28,55 +29,76 @@ _MODEL_VARIABLES = (
 
 
 class _Runtime:
-    """A reader runtime that records its lifecycle instead of connecting backends."""
+    """A reader runtime that records its lifecycle instead of connecting backends.
+
+    Args:
+        access: The access service the composed server shares.
+
+    Attributes:
+        invoker: No invoker, so the registry builds its own catalog.
+        config_provider: No tenant-level settings.
+        tenant_directory: No tenant directory.
+    """
 
     invoker = None
     config_provider = None
     tenant_directory = None
 
-    def __init__(self) -> None:
+    def __init__(self, access: AccessService) -> None:
+        self.access = access
         self.references = KnowledgeReferenceStore()
         self.started = False
         self.closed = False
 
     async def start(self) -> None:
+        """Record the start."""
         self.started = True
 
     async def aclose(self) -> None:
+        """Record the close."""
         self.closed = True
 
 
-class _UnreachableKeyStore:
-    async def verify_key(self, raw_key: str) -> None:
-        raise AuthStoreUnavailable("MCP key store is unavailable")
+@pytest.fixture
+def canary() -> CanaryAccess:
+    """The canary permission store and the access service over it."""
+    return canary_access()
 
 
 @pytest.fixture(autouse=True)
-def _launch_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Start every test from an empty directory with the default local auth mode."""
+def _launch_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, canary: CanaryAccess
+) -> None:
+    """Start every test from an empty directory with the default local auth mode.
 
+    A stdio preflight composes the stdio server, so a well-formed key is set for it.
+    """
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HARBORRAG_MCP_BEARER_TOKEN", TOKEN)
+    monkeypatch.setenv("HARBORRAG_MCP_API_KEY", canary.keys["hr.user"])
     for name in ("HARBORRAG_MCP_AUTH_MODE", "HARBORRAG_MCP_KEY_STORE", "HARBORRAG_MCP_CONFIG_PATH"):
         monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
-def runtime(monkeypatch: pytest.MonkeyPatch) -> _Runtime:
+def runtime(monkeypatch: pytest.MonkeyPatch, canary: CanaryAccess) -> _Runtime:
+    """Compose the server over a runtime that connects nothing."""
     import harborrag_runtime.composition.readers as readers
 
-    fake = _Runtime()
+    fake = _Runtime(canary.service)
     monkeypatch.setattr(readers, "open_reader_application", lambda settings: fake)
     return fake
 
 
 def _error_lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    """Return the non-blank lines written to standard error."""
     return [line for line in capsys.readouterr().err.splitlines() if line.strip()]
 
 
 def test_preflight_passes_after_starting_and_stopping_the_runtime(
     runtime: _Runtime, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A preflight that starts and stops the runtime passes and prints nothing on stdout."""
     assert cli.main(["--http", "--preflight"]) == 0
 
     captured = capsys.readouterr()
@@ -88,6 +110,7 @@ def test_preflight_passes_after_starting_and_stopping_the_runtime(
 def test_preflight_names_the_model_variable_the_configuration_needs(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A model variable the configuration needs and the environment lacks is named."""
     for name in _MODEL_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(
@@ -101,14 +124,18 @@ def test_preflight_names_the_model_variable_the_configuration_needs(
     assert re.search(r"preflight failed: .*environment variable HARBORRAG_\w+ is not set", lines[0])
 
 
+@pytest.mark.acl
 def test_preflight_reports_an_unreachable_key_store(
-    runtime: _Runtime, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    runtime: _Runtime,
+    canary: CanaryAccess,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    import harborrag_runtime.composition.mcp_auth as mcp_auth
+    """A permission store the access login cannot read fails the preflight in ``api_key`` mode.
 
-    monkeypatch.setattr(
-        mcp_auth, "build_api_key_verification", lambda settings: _UnreachableKeyStore()
-    )
+    Kills: a probe that swallows the outage, so the first call is the first to find it.
+    """
+    canary.store.fail = True
     monkeypatch.setenv("HARBORRAG_MCP_AUTH_MODE", "api_key")
     monkeypatch.delenv("HARBORRAG_MCP_BEARER_TOKEN")
 
@@ -116,13 +143,15 @@ def test_preflight_reports_an_unreachable_key_store(
 
     lines = _error_lines(capsys)
     assert len(lines) == 1
-    assert "AuthStoreUnavailable" in lines[0]
+    assert "HarborAuthorizationUnavailableError" in lines[0]
+    assert canary.store.calls["load_key"] == 1
     assert runtime.closed
 
 
 def test_preflight_reports_a_missing_tool_configuration(
     runtime: _Runtime, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A tool configuration file that does not exist fails before the runtime starts."""
     assert cli.main(["--preflight", "--config", str(tmp_path / "absent.yaml")]) == 1
 
     lines = _error_lines(capsys)
@@ -132,7 +161,11 @@ def test_preflight_reports_a_missing_tool_configuration(
 
 
 def test_startup_failure_description_leaves_setting_values_out() -> None:
+    """A settings validation error is described by field, without the rejected value."""
+
     class _Settings(BaseModel):
+        """Settings with one integer field."""
+
         port: int
 
     with pytest.raises(ValidationError) as caught:
@@ -153,6 +186,7 @@ class _EchoingSettings(BaseModel):
     @field_validator("endpoint")
     @classmethod
     def _reachable(cls, value: str) -> str:
+        """Refuse every endpoint, quoting all or part of it."""
         if value.startswith("whole:"):
             raise ValueError(f"cannot reach {value}")
         host = value.partition("@")[2].partition(":")[0]
@@ -169,6 +203,7 @@ class _EchoingSettings(BaseModel):
 def test_startup_failure_description_drops_a_validator_message_that_repeats_the_value(
     endpoint: str, repeated: str
 ) -> None:
+    """A validator message that repeats part of the rejected value is replaced by its type."""
     with pytest.raises(ValidationError) as caught:
         _EchoingSettings(endpoint=endpoint)
 
@@ -182,6 +217,7 @@ def test_startup_failure_description_drops_a_validator_message_that_repeats_the_
 def test_startup_failure_description_keeps_a_validator_message_that_repeats_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A validator message that quotes nothing it rejected is kept."""
     for name in [name for name in os.environ if name.startswith("HARBORRAG_")]:
         monkeypatch.delenv(name)
     monkeypatch.setenv("HARBORRAG_ENV", "prod")
@@ -197,6 +233,7 @@ def test_startup_failure_description_keeps_a_validator_message_that_repeats_noth
 
 
 def test_startup_failure_description_keeps_a_multi_line_cause_on_one_line() -> None:
+    """A message that spans several lines is joined onto one line."""
     unreachable_backend = RuntimeError(
         "<AioRpcError of RPC that terminated with:\n"
         "\tstatus = StatusCode.UNAVAILABLE\n"

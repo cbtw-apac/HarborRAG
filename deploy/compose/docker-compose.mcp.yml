@@ -16,6 +16,8 @@ services:
         required: false
     environment:
       HARBORRAG_ENV: ${HARBORRAG_ENV:-dev}
+      # HARBORRAG_MCP_API_KEY is not set here: the launcher passes it to the stdio
+      # container alone, so a key exported in the shell never reaches the HTTP server.
       # The container listens on every interface of its own network, which the
       # server accepts only when acknowledged in a dev environment. Docker publishes
       # the port on loopback only, so do not widen the "ports" mapping below. The

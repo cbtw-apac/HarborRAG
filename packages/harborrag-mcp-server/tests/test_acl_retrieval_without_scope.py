@@ -58,7 +58,6 @@ async def test_retrieve_without_scope_returns_empty_not_error() -> None:
     result = await server.call_tool(
         "vector_search",
         {"query": "q", "tenant_id": TENANT},
-        principal_id=PRINCIPAL,
         context=ToolInvocationContext(
             access=AccessContext(principal_id=PRINCIPAL, tenant_id=TenantId(TENANT))
         ),

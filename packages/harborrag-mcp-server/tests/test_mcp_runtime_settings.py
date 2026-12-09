@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from acl_support import CanaryAccess, canary_access
 
 import harborrag_mcp_server
 from harborrag_core.config_store import SettingsLevel, SettingsSnapshot
@@ -96,26 +97,38 @@ class RecordingRetrieval:
         )
 
 
-def _server(provider: FakeConfigProvider, retrieval: RecordingRetrieval) -> McpServer:
+@pytest.fixture
+def canary() -> CanaryAccess:
+    """Return the canary permission store whose ``hr.user`` key makes every call."""
+    return canary_access()
+
+
+def _server(
+    provider: FakeConfigProvider, retrieval: RecordingRetrieval, canary: CanaryAccess
+) -> McpServer:
     runtime = SimpleNamespace(retrieval=retrieval)
-    server = McpServer(runtime=runtime, audit=McpAuditLog(), config_provider=provider)
+    server = McpServer(
+        runtime=runtime, audit=McpAuditLog(), config_provider=provider, access=canary.service
+    )
     server.configuration = McpConfigurationStore.load(
         path=PACKAGED_CONFIG, specs=server.list_tools(), audit=server.audit
     )
     return server
 
 
-async def _search(server: McpServer, **arguments: object) -> dict[str, object]:
-    return await server.call_tool(
-        "vector_search", {"query": "harbor", "tenant_id": "demo", **arguments}
-    )
+async def _search(
+    server: McpServer, canary: CanaryAccess, **arguments: object
+) -> dict[str, object]:
+    caller = await canary.service.context_for_key(canary.keys["hr.user"])
+    return await server.call_tool("vector_search", {"query": "harbor", **arguments}, caller=caller)
 
 
 @pytest.mark.asyncio
-async def test_vector_search_uses_tenant_top_k_override() -> None:
+async def test_vector_search_uses_tenant_top_k_override(canary: CanaryAccess) -> None:
+    """The tenant-level ``retrieval.top_k`` override becomes the default ``top_k``."""
     provider, retrieval = FakeConfigProvider(3), RecordingRetrieval(10)
 
-    result = await _search(_server(provider, retrieval))
+    result = await _search(_server(provider, retrieval, canary), canary)
 
     assert retrieval.requests[0].top_k == 3
     assert len(result["results"]) <= 3
@@ -123,40 +136,44 @@ async def test_vector_search_uses_tenant_top_k_override() -> None:
 
 
 @pytest.mark.asyncio
-async def test_default_origin_keeps_mcp_yaml_default() -> None:
+async def test_default_origin_keeps_mcp_yaml_default(canary: CanaryAccess) -> None:
+    """Without a tenant override, the MCP configuration's default applies."""
     retrieval = RecordingRetrieval(10)
 
-    await _search(_server(FakeConfigProvider(None), retrieval))
+    await _search(_server(FakeConfigProvider(None), retrieval, canary), canary)
 
     assert retrieval.requests[0].top_k == 5
 
 
 @pytest.mark.asyncio
-async def test_explicit_top_k_wins() -> None:
+async def test_explicit_top_k_wins(canary: CanaryAccess) -> None:
+    """A ``top_k`` the call names wins over the override."""
     retrieval = RecordingRetrieval(10)
 
-    await _search(_server(FakeConfigProvider(3), retrieval), top_k=8)
+    await _search(_server(FakeConfigProvider(3), retrieval, canary), canary, top_k=8)
 
     assert retrieval.requests[0].top_k == 8
 
 
 @pytest.mark.asyncio
-async def test_override_clamped_to_policy() -> None:
+async def test_override_clamped_to_policy(canary: CanaryAccess) -> None:
+    """An override above the policy ceiling is clamped to it."""
     retrieval = RecordingRetrieval(30)
 
-    await _search(_server(FakeConfigProvider(50), retrieval))
+    await _search(_server(FakeConfigProvider(50), retrieval, canary), canary)
 
     assert retrieval.requests[0].top_k == 20
 
 
 @pytest.mark.asyncio
-async def test_override_change_applies_without_restart() -> None:
+async def test_override_change_applies_without_restart(canary: CanaryAccess) -> None:
+    """A changed override applies to the next call without a restart."""
     provider, retrieval = FakeConfigProvider(None), RecordingRetrieval(10)
-    server = _server(provider, retrieval)
+    server = _server(provider, retrieval, canary)
 
-    await _search(server)
+    await _search(server, canary)
     provider.override = 3
-    await _search(server)
+    await _search(server, canary)
 
     assert [request.top_k for request in retrieval.requests] == [5, 3]
 
@@ -212,8 +229,9 @@ class RecordingRetrievalService:
 
 @pytest.mark.asyncio
 async def test_server_built_before_the_reader_starts_applies_the_tenant_override(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, canary: CanaryAccess
 ) -> None:
+    """A registry built before the reader runtime starts still applies the override."""
     monkeypatch.setenv("HARBORRAG_TOOL_EXECUTION_AUDIT_PATH", str(tmp_path / "execution.jsonl"))
     service = RecordingRetrievalService()
 
@@ -241,9 +259,8 @@ async def test_server_built_before_the_reader_starts_applies_the_tenant_override
         invoker=runtime.invoker,
         references=runtime.references,
         audit=McpAuditLog(),
-        corpus_mode=settings.corpus_access_mode,
-        shared_tenant_id=settings.corpus_shared_tenant_id,
         config_provider=runtime.config_provider,
+        access=canary.service,
     )
     server.configuration = McpConfigurationStore.load(
         path=PACKAGED_CONFIG, specs=server.list_tools(), audit=server.audit
@@ -251,7 +268,7 @@ async def test_server_built_before_the_reader_starts_applies_the_tenant_override
 
     await runtime.start()
     try:
-        await _search(server)
+        await _search(server, canary)
     finally:
         await runtime.aclose()
 

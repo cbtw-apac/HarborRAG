@@ -159,9 +159,9 @@ class VectorSearchTool(BaseTool):
                 filters=filters,
                 lane=lane,
                 mode=RetrievalMode(str(arguments.get("mode", RetrievalMode.FLAT.value))),
-                observe_graph=boolean(arguments, "observe_graph", False),
+                observe_graph=boolean(arguments, "observe_graph", default=False),
             )
-            include_content = boolean(arguments, "include_content", True)
+            include_content = boolean(arguments, "include_content", default=True)
         except (HarborValidationError, ValueError) as exc:
             return invalid_arguments(TOOL_NAME, exc, logger)
         return await _search(

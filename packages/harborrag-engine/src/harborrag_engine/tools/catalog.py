@@ -14,6 +14,7 @@ from .graph_search import GraphPathSearchTool, GraphSubgraphSearchTool, GraphTri
 from .reader_tools import FetchEvidenceTool, GetDocumentContextTool, ResolveGraphNodesTool
 from .source_list_tool import ListSourcesTool
 from .vector_search import VectorSearchTool
+from .whoami import WhoAmITool
 
 if TYPE_CHECKING:
     from harborrag_core.ports.reader import ReaderServices
@@ -23,8 +24,7 @@ def build_reader_tool_catalog(
     runtime: ReaderServices | None,
     references: KnowledgeReferenceStore,
 ) -> list[BaseTool]:
-    """Build the canonical read tools in their stable discovery order."""
-
+    """Build the canonical read tools in their stable discovery order, ``whoami`` last."""
     retrieval = getattr(runtime, "retrieval", None)
     knowledge = getattr(runtime, "knowledge", None)
     graph = getattr(runtime, "graph", None)
@@ -47,4 +47,5 @@ def build_reader_tool_catalog(
         ),
         ListDocumentsTool(runtime=knowledge_runtime, knowledge=knowledge, references=references),
         FindEntitiesTool(runtime=retrieval_runtime, retrieval=retrieval, references=references),
+        WhoAmITool(),
     ]

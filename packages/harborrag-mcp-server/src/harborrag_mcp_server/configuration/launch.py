@@ -10,7 +10,7 @@ Postgres owner or the MinIO root credentials of ``env/.env.database``.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, MutableMapping, Sequence
+from collections.abc import MutableMapping, Sequence
 from pathlib import Path
 
 from harborrag_runtime.config.checkout import (
@@ -23,9 +23,12 @@ from harborrag_runtime.config.checkout import (
 
 READER_DATABASE_ROLE = "harborrag_mcp"
 READER_DATABASE_PASSWORD = "POSTGRES_MCP_PASSWORD"  # noqa: S105 - a variable name, not a value
+ACCESS_DATABASE_ROLE = "harborrag_search"
+"""The read-only login permission lookups use; the MCP login cannot read the access tables."""
+ACCESS_DATABASE_PASSWORD = "POSTGRES_SEARCH_PASSWORD"  # noqa: S105 - a variable name, not a value
+ACCESS_DB_URL = "HARBORRAG_ACCESS_DB_URL"
 READER_OBJECT_STORE_USER = "harborrag-mcp"
 READER_OBJECT_STORE_PASSWORD = "MINIO_MCP_PASSWORD"  # noqa: S105 - a variable name, not a value
-_READER_ROLE_KEY = "harborrag_mcp role"
 _ACCESS_HINT = "; 'scripts/deployment/dev.sh mcp-access' sets the MCP passwords"
 _OBJECT_STORE_SECRET = "HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY"  # noqa: S105 - a setting name
 
@@ -40,32 +43,89 @@ def _set_default(environ: MutableMapping[str, str], name: str, value: str | None
         environ[name] = value
 
 
-def _with_reader_role(environ: Mapping[str, str]) -> dict[str, str]:
-    """Return the values plus the read-only role's name, under a key no env file can set."""
-    return {**environ, _READER_ROLE_KEY: READER_DATABASE_ROLE}
+def _set_login_url(
+    environ: MutableMapping[str, str],
+    variable: str,
+    *,
+    role: str,
+    password_name: str,
+    check: bool,
+) -> None:
+    """Point the database URL ``variable`` at the read-only login ``role``, unless one is set.
 
+    The role's name goes under a key no env file can set, so a file cannot swap the login.
 
-def _set_reader_database(environ: MutableMapping[str, str], *, check: bool) -> None:
-    """Point the control-database URL at the read-only role, unless one is set.
+    Args:
+        environ: The merged launch values; the URL is added to them.
+        variable: The database URL setting to fill.
+        role: The read-only login the URL names.
+        password_name: The env file value that holds the login's password.
+        check: Whether this is a catalog check, which needs no database.
 
     Raises:
         ValueError: Serving, and the password or the database name is missing.
     """
-    if CONTROL_DB_URL in environ:
+    if variable in environ:
         return
-    values = _with_reader_role(environ)
-    names = {"user_name": _READER_ROLE_KEY, "password_name": READER_DATABASE_PASSWORD}
+    role_key = f"{role} role"
+    values = {**environ, role_key: role}
+    names = {"user_name": role_key, "password_name": password_name}
     missing = missing_control_db_values(values, **names)
     if missing and not check:
         raise ValueError(
             "Checkout database configuration is missing: " + ", ".join(missing) + _ACCESS_HINT
         )
     if not missing:
-        environ[CONTROL_DB_URL] = control_db_url_from_compose(values, **names)
+        environ[variable] = control_db_url_from_compose(values, **names)
+
+
+def _set_reader_database(environ: MutableMapping[str, str], *, check: bool) -> None:
+    """Point the control-database URL at the read-only MCP role, unless one is set.
+
+    Args:
+        environ: The merged launch values; the URL is added to them.
+        check: Whether this is a catalog check, which needs no database.
+
+    Raises:
+        ValueError: Serving, and the password or the database name is missing.
+    """
+    _set_login_url(
+        environ,
+        CONTROL_DB_URL,
+        role=READER_DATABASE_ROLE,
+        password_name=READER_DATABASE_PASSWORD,
+        check=check,
+    )
+
+
+def _set_access_database(environ: MutableMapping[str, str], *, check: bool) -> None:
+    """Point the access-database URL at the read-only search login, unless one is set.
+
+    Without it, every permission lookup would run on the MCP login, which cannot read the
+    access tables, and every call would answer unavailable.
+
+    Args:
+        environ: The merged launch values; the URL is added to them.
+        check: Whether this is a catalog check, which needs no database.
+
+    Raises:
+        ValueError: Serving, and the password or the database name is missing.
+    """
+    _set_login_url(
+        environ,
+        ACCESS_DB_URL,
+        role=ACCESS_DATABASE_ROLE,
+        password_name=ACCESS_DATABASE_PASSWORD,
+        check=check,
+    )
 
 
 def _set_reader_object_store(environ: MutableMapping[str, str], *, check: bool) -> None:
     """Give the object store the read-only user's keys, unless a secret key is set.
+
+    Args:
+        environ: The merged launch values; the keys are added to them.
+        check: Whether this is a catalog check, which needs no object store.
 
     Raises:
         ValueError: Serving, and the read-only user's secret key is missing.
@@ -86,7 +146,9 @@ def _set_reader_object_store(environ: MutableMapping[str, str], *, check: bool) 
 
 
 def _checkout_defaults(root: Path, environ: MutableMapping[str, str], *, check: bool) -> None:
+    """Fill the local stack's backend addresses and read-only accounts, unless set."""
     _set_reader_database(environ, check=check)
+    _set_access_database(environ, check=check)
     _set_default(
         environ,
         "HARBORRAG_OBJECT_STORE_ENDPOINT_URL",
@@ -102,14 +164,14 @@ def _checkout_defaults(root: Path, environ: MutableMapping[str, str], *, check: 
     _set_default(environ, "HARBORRAG_FALKORDB_PORT", environ.get("FALKORDB_PORT", "6379"))
     _set_default(environ, "HARBORRAG_MODEL_CONFIG_PATH", str(root / "config/models/models.yaml"))
     _set_default(environ, "HARBORRAG_MCP_CONFIG_PATH", str(root / "config/mcp/server.yaml"))
-    _set_default(environ, "HARBORRAG_MCP_KEYS_PATH", str(root / "config/mcp/keys.yaml"))
+    _anchor_paths_at_checkout(root, environ)
 
-    # Local env files use paths relative to the checkout, even when a client
-    # launches the wrapper from another working directory.
+
+def _anchor_paths_at_checkout(root: Path, environ: MutableMapping[str, str]) -> None:
+    """Resolve relative file settings against the checkout, wherever a client launches from."""
     for name in (
         "HARBORRAG_MODEL_CONFIG_PATH",
         "HARBORRAG_MCP_CONFIG_PATH",
-        "HARBORRAG_MCP_KEYS_PATH",
         "HARBORRAG_MCP_AUDIT_PATH",
     ):
         if value := environ.get(name):
@@ -121,15 +183,15 @@ def _resolve_control_db_line(environ: MutableMapping[str, str], *, check: bool) 
 
     env/.env.mcp or an ``--env-file`` may carry a line written with ${POSTGRES_*}
     references; serving the literal template would fail at connect time. An empty line
-    falls back to the derived read-only URL.
+    falls back to the derived read-only URL. A reference that cannot be resolved stops
+    serving with its name, while a catalog check, which never opens the database, drops
+    the line.
     """
-
     if CONTROL_DB_URL not in environ:
         return
     try:
         url = resolve_compose_references(environ[CONTROL_DB_URL], environ, label=CONTROL_DB_URL)
     except ValueError:
-        # A catalog check never opens the database; serving must name the gap.
         if not check:
             raise
         url = ""

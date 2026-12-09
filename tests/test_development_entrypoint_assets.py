@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from harborrag_core.security.api_keys import generate_key
+
 ROOT = Path(__file__).resolve().parents[1]
 API_COMPOSE = ROOT / "deploy/compose/docker-compose.yml"
 DEV_SCRIPT = ROOT / "scripts/deployment/dev.sh"
@@ -215,7 +217,10 @@ def test_mcp_entrypoint_runs_the_server_container_without_other_services() -> No
 
     assert 'MCP_COMPOSE_FILE="docker-compose.mcp.yml"' in entrypoint
     assert 'MCP_SERVICE="mcp"' in entrypoint
-    assert 'run --rm --no-deps -T "${MCP_SERVICE}" --transport stdio "$@"' in launcher
+    assert (
+        'run --rm --no-deps -T -e HARBORRAG_MCP_API_KEY "${MCP_SERVICE}" --transport stdio "$@"'
+        in launcher
+    )
     assert "HARBORRAG_CONTROL_DB_URL" not in mcp_script
     assert "HARBORRAG_MODEL_CONFIG_PATH" not in mcp_script
     # The shared launcher is the only file sourced; env files go to Compose.
@@ -372,7 +377,7 @@ def test_mcp_entrypoint_stops_the_server_without_the_data_network(tmp_path: Path
         (
             (),
             "1",
-            ("run --rm --no-deps -T mcp --transport stdio",),
+            ("run --rm --no-deps -T -e HARBORRAG_MCP_API_KEY mcp --transport stdio",),
             (" build mcp", "--network none"),
         ),
         (
@@ -418,6 +423,33 @@ def test_mcp_entrypoint_drives_the_mcp_compose_service(
     else:
         # Stdio and check mode must keep stdout free for the MCP protocol.
         assert result.stdout == ""
+
+
+@pytest.mark.unit
+@pytest.mark.acl
+def test_mcp_launcher_passes_the_client_key_to_the_stdio_run_alone(tmp_path: Path) -> None:
+    """The stdio run receives ``HARBORRAG_MCP_API_KEY`` by name; no other container does.
+
+    The key comes from the MCP client's environment, and Compose copies its value, so it is
+    never on a command line.
+
+    Kills: the key passed by value on the command line, where a process listing shows it,
+    a stdio run without the key, which refuses to start, and the key handed to the
+    preflight, the HTTP server or the catalog check.
+    """
+    script, docker_log, env = _mcp_project(tmp_path)
+    key = generate_key("dev").raw_key
+    env = {**env, "MCP_IMAGE_PRESENT": "1", "HARBORRAG_MCP_API_KEY": key}
+
+    results = [_run_mcp(script, env, *arguments) for arguments in ((), ("--http",), ("--check",))]
+
+    assert [result.returncode for result in results] == [0, 0, 0], results[-1].stderr
+    calls = docker_log.read_text(encoding="utf-8").splitlines()
+    passed = [call for call in calls if "HARBORRAG_MCP_API_KEY" in call]
+    assert len(passed) == 1
+    assert "run --rm --no-deps -T -e HARBORRAG_MCP_API_KEY mcp --transport stdio" in passed[0]
+    assert all(key not in call for call in calls)
+    assert all(key not in result.stdout + result.stderr for result in results)
 
 
 @pytest.mark.unit

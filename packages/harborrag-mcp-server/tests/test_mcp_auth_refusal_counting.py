@@ -1,11 +1,16 @@
-from __future__ import annotations
+"""MCP authentication refusals are counted once each, by reason."""
 
-from types import SimpleNamespace
+from __future__ import annotations
 
 import httpx
 import pytest
+from acl_support import RECORDING_PROBE, RecordingTool, canary_access
 
-from harborrag_mcp_server.server import _request_principal_id
+from harborrag_core.contracts.errors import HarborAuthError, HarborNotFoundError
+from harborrag_core.security import AccessContext
+from harborrag_core.security.canary_corpus import TENANT_B
+from harborrag_mcp_server.audit import McpAuditLog
+from harborrag_mcp_server.server import McpServer
 from harborrag_mcp_server.server.http_auth import McpAuthRefusalCounter
 from harborrag_runtime.observability.mcp_telemetry import AuthFailureReason, shared_mcp_telemetry
 
@@ -14,6 +19,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture
 def refusals(monkeypatch: pytest.MonkeyPatch) -> list[AuthFailureReason]:
+    """Collect every auth refusal the MCP telemetry counts during the test."""
     counted: list[AuthFailureReason] = []
     monkeypatch.setattr(shared_mcp_telemetry(), "record_auth_failure", counted.append)
     return counted
@@ -30,6 +36,7 @@ async def _always_unauthorized(scope, receive, send) -> None:
 async def test_a_tokenless_request_to_the_mcp_endpoint_is_counted_once(
     refusals: list[AuthFailureReason],
 ) -> None:
+    """Only a tokenless request to the MCP endpoint counts as a missing token, once."""
     app = McpAuthRefusalCounter(_always_unauthorized, path="/mcp")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://mcp.test"
@@ -42,20 +49,28 @@ async def test_a_tokenless_request_to_the_mcp_endpoint_is_counted_once(
     assert refusals == [AuthFailureReason.MISSING_BEARER, AuthFailureReason.MISSING_BEARER]
 
 
-def test_a_tool_call_refused_for_its_role_or_tenant_is_counted(
+@pytest.mark.asyncio
+async def test_a_tool_call_refused_for_its_role_or_tenant_is_counted(
     monkeypatch: pytest.MonkeyPatch, refusals: list[AuthFailureReason]
 ) -> None:
-    dependencies = pytest.importorskip("fastmcp.server.dependencies")
-    guest = SimpleNamespace(claims={"sub": "guest-1", "role": "guest"}, client_id="client")
-    monkeypatch.setattr(dependencies, "get_access_token", lambda: guest)
-    with pytest.raises(PermissionError):
-        _request_principal_id("demo")
-    reader = SimpleNamespace(
-        claims={"sub": "reader-1", "role": "reader", "tenants": ["demo"]}, client_id="client"
-    )
-    monkeypatch.setattr(dependencies, "get_access_token", lambda: reader)
-    with pytest.raises(PermissionError):
-        _request_principal_id("other")
-    assert _request_principal_id("demo") == "reader-1"
+    """A not-found refusal counts as a tenant refusal, and a forbidden one as a role refusal.
 
-    assert refusals == [AuthFailureReason.ROLE_DENIED, AuthFailureReason.TENANT_DENIED]
+    Kills: refusals that stop being counted once the registry, not the token claims,
+    decides them.
+    """
+    access = canary_access()
+    registry = McpServer(tools=[RecordingTool()], audit=McpAuditLog(), access=access.service)
+    hr = await access.service.context_for_key(access.keys["hr.user"])
+
+    with pytest.raises(HarborNotFoundError):
+        await registry.call_tool(RECORDING_PROBE, {"tenant_id": TENANT_B}, caller=hr)
+    await registry.call_tool(RECORDING_PROBE, {}, caller=hr)
+
+    async def forbidden(caller: object, request: object) -> AccessContext:
+        raise HarborAuthError("forbidden", forbidden=True)
+
+    monkeypatch.setattr(access.service, "check_request", forbidden)
+    with pytest.raises(HarborAuthError):
+        await registry.call_tool(RECORDING_PROBE, {}, caller=hr)
+
+    assert refusals == [AuthFailureReason.TENANT_DENIED, AuthFailureReason.ROLE_DENIED]

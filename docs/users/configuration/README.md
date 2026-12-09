@@ -33,7 +33,7 @@ Chat prompts are covered in [Chat](../chat/README.md).
 | `config/ingestion/` | `parsers.yaml`, `chunking.yaml` | [Parser Configuration](parser-config.md), [Chunking Configuration](chunking-config.md) |
 | `config/graph/` | `build.yaml`, `ontologies/example.yaml` | [Graph Build Configuration](graph-build-config.md) |
 | `config/models/` | `models.yaml`, `models.production.example.yaml` | [Model Configuration](model-config.md) |
-| `config/mcp/` | `server.yaml`, `keys.example.yaml` (copy to git-ignored `keys.yaml`) | [Configure MCP tools](../detailed-guides/mcp-server/tool-configuration.md), [Tenant-bound reader keys](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access) |
+| `config/mcp/` | `server.yaml` | [Configure MCP tools](../detailed-guides/mcp-server/tool-configuration.md), [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access) |
 
 - Compose mounts `config/` read-only into the API, worker and MCP server. Each process
   reads its files at start: restart it after an edit (no image rebuild).
