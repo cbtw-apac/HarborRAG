@@ -240,6 +240,11 @@ class Usage(ApiModel):
     completion_tokens: int = Field(ge=0)
     reasoning_tokens: int = Field(ge=0)
     cost_usd: float | None
+    citations_dropped: int = Field(
+        default=0,
+        ge=0,
+        description="Invented markers (naming no retrieved passage) removed from the answer",
+    )
 
 
 class ChatCompletionResponse(ApiModel):

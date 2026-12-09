@@ -52,6 +52,7 @@ USAGE_FIELDS = {
     "completion_tokens",
     "reasoning_tokens",
     "cost_usd",
+    "citations_dropped",
 }
 QUESTION = "Which runbook covers rolling back the billing service?"
 KEY = "5f0c2b1e-8d4a-4c3e-9f7b-1a2b3c4d5e6f"
@@ -158,7 +159,7 @@ def test_usage_adds_up_every_model_call_of_the_turn(
     assert instant["usage"]["cost_usd"] == pytest.approx(0.001)  # type: ignore[index]
 
 
-def test_every_citation_has_a_marker_and_an_unknown_number_stays_as_written(
+def test_every_citation_has_a_marker_and_an_invented_number_is_dropped(
     client: TestClient,
 ) -> None:
     session_id = _session(client)
@@ -170,11 +171,12 @@ def test_every_citation_has_a_marker_and_an_unknown_number_stays_as_written(
     assert isinstance(citations, list)
     markers = {int(number) for number in MARKER.findall(answer)}
     assert {citation["n"] for citation in citations} == {1, 2}
-    assert markers == {1, 2, 9}
+    assert markers == {1, 2}
     assert (
         answer
-        == "Two runbooks match: DEMO-2 [1] and DEMO-1 [2]; see also [9]. DEMO-2 [1] covers rollback."
+        == "Two runbooks match: DEMO-2 [1] and DEMO-1 [2]; see also . DEMO-2 [1] covers rollback."
     )
+    assert body["usage"]["citations_dropped"] == 1
     first, second = citations
     assert (first["n"], first["chunk_id"], first["document_id"]) == (1, "chk_2", "doc_2")
     assert first["title"] == "DEMO-2 Rollback runbook"

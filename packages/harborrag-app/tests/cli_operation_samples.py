@@ -197,6 +197,7 @@ _ANSWER = ChatCompletionResponse(
         completion_tokens=5,
         reasoning_tokens=0,
         cost_usd=None,
+        citations_dropped=0,
     ),
 )
 

@@ -310,7 +310,7 @@ class ChatApplicationService:
                 mode=options.mode,
                 answer=text,
                 citations=numbering.citations(),
-                usage=_usage(options, calls),
+                usage=_usage(options, calls, citations_dropped=numbering.dropped),
             )
             if validate is not None:
                 validate(completion)
@@ -476,7 +476,10 @@ def _access(identity: MemoryIdentity) -> MemoryAccess:
 
 
 def _usage(
-    options: ChatExecutionOptions, calls: Sequence[HarborChatResponse | ModelCall]
+    options: ChatExecutionOptions,
+    calls: Sequence[HarborChatResponse | ModelCall],
+    *,
+    citations_dropped: int,
 ) -> CompletionUsage:
     """Total the tokens and cost of the turn's model calls; ``cost_usd`` is ``None`` when one is unpriced."""
     costs = [call.estimated_cost_usd for call in calls]
@@ -486,5 +489,6 @@ def _usage(
         prompt_tokens=sum(call.usage.prompt_tokens for call in calls),
         completion_tokens=sum(call.usage.completion_tokens for call in calls),
         reasoning_tokens=sum(call.usage.reasoning_tokens or 0 for call in calls),
+        citations_dropped=citations_dropped,
         cost_usd=None if None in costs else sum(cost for cost in costs if cost is not None),
     )

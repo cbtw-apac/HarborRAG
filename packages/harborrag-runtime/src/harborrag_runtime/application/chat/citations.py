@@ -2,9 +2,11 @@
 
 The model cites passage ``k`` of its prompt as ``[k]``, or several as ``[k, m]`` or
 ``[k-m]``. The caller sees ``[n]``, where ``n`` counts the passages in the order the
-answer first cites them, one number per bracket, so every citation is cited. Only a
-marker whose every number names a passage is rewritten. Every other bracket is left
-as written: a year such as ``[2024]``, a list or range glued to a word such as
+answer first cites them, one number per bracket, so every citation is cited. A marker
+whose every number names a passage is rewritten; one that looks like a citation but
+names no retrieved passage -- an invented ``[7]`` when only 3 were retrieved -- is
+dropped from the answer and counted in ``dropped``. Every other bracket is left as
+written: a year such as ``[2024]``, a list or range glued to a word such as
 ``m[1, 2]``, and anything inside inline code or a fenced code block.
 """
 
@@ -68,6 +70,11 @@ class CitationNumbering:
         order = sorted(self._numbers.items(), key=lambda item: item[1])
         return tuple(citation_record(n, self._passages[index - 1]) for index, n in order)
 
+    @property
+    def dropped(self) -> int:
+        """How many markers looked like a citation but named no retrieved passage."""
+        return self._dangling
+
     def check(self) -> CitationCheck | None:
         """Judge the citations of the answer fed so far.
 
@@ -111,12 +118,14 @@ class CitationNumbering:
             self._code_delimiter = ""
 
     def _renumber(self, marker: re.Match[str]) -> str:
-        """Rewrite one marker that names passages, and count one that names none."""
+        """Rewrite one marker that names passages, drop one invented, keep every other."""
         if _is_subscript(marker):
             return marker.group(0)
         indexes = self._indexes(marker.group(1))
         if indexes is None:
-            self._dangling += _looks_cited(marker.group(1))
+            if _looks_cited(marker.group(1)):
+                self._dangling += 1
+                return ""
             return marker.group(0)
         numbers = [self._numbers.setdefault(index, len(self._numbers) + 1) for index in indexes]
         return "".join(f"[{number}]" for number in dict.fromkeys(numbers))
