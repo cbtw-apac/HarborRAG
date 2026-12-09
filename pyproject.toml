@@ -196,6 +196,10 @@ addopts = [
     "--dist",
     "loadgroup",
 ]
+# A hung test fails with its stack instead of holding a CI job until the job
+# timeout. The slowest test takes seconds; a test that needs longer sets
+# @pytest.mark.timeout itself.
+timeout = 120
 markers = [
     "slow: marks tests as slow (deselect with '-m not slow')",
     "unit: fast, isolated, no I/O",
