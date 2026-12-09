@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import pytest
 from jsonschema import Draft202012Validator
-from test_authoritative_retrieval import ActiveVersions, SearchRepository
+from test_authoritative_retrieval import CONTEXT, SCOPE, SearchRepository, access_with
 
 from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.indexing import FilterOperator, VectorFilter, VectorFilterCondition
-from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import VectorSearchResult
 from harborrag_engine.ingestion.projections.vector import (
     EVIDENCE_PAYLOAD_INDEXES,
@@ -17,7 +16,6 @@ from harborrag_engine.ingestion.projections.vector import (
 )
 from harborrag_engine.ingestion.projections.vector.vector_store import SOURCE_LABEL_INDEXES
 from harborrag_engine.retrieval import (
-    ActiveVersionCandidateValidator,
     AuthoritativeProjectionSearch,
     AuthoritativeSearchRequest,
     RetrievalLane,
@@ -28,6 +26,8 @@ from harborrag_engine.retrieval.evidence_filters import (
     validate_evidence_filter,
     validate_evidence_filter_keys,
 )
+
+pytestmark = pytest.mark.unit
 
 
 def _hit(index: int, content_hash: str | None, subject: str | None = None) -> VectorSearchResult:
@@ -46,9 +46,8 @@ def _hit(index: int, content_hash: str | None, subject: str | None = None) -> Ve
 def _search(evidence: list[VectorSearchResult]) -> AuthoritativeProjectionSearch:
     return AuthoritativeProjectionSearch(
         SearchRepository(evidence),
-        ActiveVersionCandidateValidator(
-            ActiveVersions({f"document-{index}": f"active-{index}" for index in range(100)})
-        ),
+        access_with({f"document-{index}": f"active-{index}" for index in range(100)}),
+        over_fetch_factor=3,
     )
 
 
@@ -81,7 +80,8 @@ async def test_a_page_of_one_repeated_comment_is_backfilled_with_distinct_hits()
 
     result = await _search(evidence).search(
         AuthoritativeSearchRequest(lane=RetrievalLane.DENSE, top_k=5, dense_vector=(1.0,)),
-        context=StorageOperationContext.system(tenant_id="tenant-1"),
+        access=SCOPE,
+        context=CONTEXT,
     )
 
     assert [candidate.id for candidate in result.candidates] == [
@@ -117,14 +117,14 @@ async def test_the_window_widens_when_it_holds_too_few_distinct_hits() -> None:
     repository = SearchRepository(evidence)
     search = AuthoritativeProjectionSearch(
         repository,
-        ActiveVersionCandidateValidator(
-            ActiveVersions({f"document-{index}": f"active-{index}" for index in range(40)})
-        ),
+        access_with({f"document-{index}": f"active-{index}" for index in range(40)}),
+        over_fetch_factor=3,
     )
 
     result = await search.search(
         AuthoritativeSearchRequest(lane=RetrievalLane.DENSE, top_k=3, dense_vector=(1.0,)),
-        context=StorageOperationContext.system(tenant_id="tenant-1"),
+        access=SCOPE,
+        context=CONTEXT,
     )
 
     assert [candidate.id for candidate in result.candidates] == [

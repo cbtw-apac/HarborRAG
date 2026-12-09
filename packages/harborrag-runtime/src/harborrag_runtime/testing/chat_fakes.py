@@ -25,6 +25,7 @@ from harborrag_core.models.chat.enums import FinishReason, StreamEventType
 from harborrag_core.ports.usage import ModelUsageRecord, ModelUsageTotals
 from harborrag_runtime.chat import ChatPrompt
 from harborrag_runtime.contracts import RetrievalResponse
+from harborrag_runtime.retrieval.facades import RetrievalFacade
 from harborrag_runtime.sdk import RetrievalLane
 
 
@@ -259,12 +260,16 @@ def fake_runtime_config(
 
 
 class FakeRuntime:
-    """The runtime handle chat reads: a chat facade, a retrieval facade and optional extras."""
+    """The runtime handle chat reads: a chat facade, a retrieval facade and optional extras.
+
+    The retrieval facade is a ``FakeRetrievalFacade`` unless a test passes one, such as the
+    real facade the canary search world builds.
+    """
 
     def __init__(
         self,
         chat: FakeChatFacade,
-        retrieval: FakeRetrievalFacade | None = None,
+        retrieval: FakeRetrievalFacade | RetrievalFacade | None = None,
         *,
         config: SimpleNamespace | None = None,
     ) -> None:

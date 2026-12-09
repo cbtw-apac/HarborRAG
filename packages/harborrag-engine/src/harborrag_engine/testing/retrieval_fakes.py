@@ -10,7 +10,7 @@ Typical usage example:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -23,21 +23,39 @@ from harborrag_core.chunking import (
     DocumentKind,
     RecordKind,
 )
-from harborrag_core.indexing import VectorIndexRecord, VectorSearchResult
+from harborrag_core.indexing import (
+    HybridSearchQuery,
+    SparseSearchQuery,
+    VectorAccess,
+    VectorFilter,
+    VectorIndexRecord,
+    VectorSearchQuery,
+    VectorSearchResult,
+    require_vector_access,
+)
 from harborrag_core.ingestion import (
     ActiveDocumentVersion,
     DocumentIdentityBuilder,
     KnowledgeGraphTraversal,
     SparseEncoderProfile,
 )
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.schemas.ids import ChunkId, DocumentId, DocumentVersionId, TenantId
+from harborrag_core.security import AccessContext, AccessScope
+from harborrag_core.security.access_rules import DocumentFacts
+from harborrag_core.storage import StorageOperationContext
+from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_core.topology.extraction import EvidenceSpan, ExtractedAssertion, ExtractedEntity
 from harborrag_core.topology.records import CanonicalAssertion, CanonicalMention
 from harborrag_engine.ingestion import BM25SparseEncoder
 from harborrag_engine.retrieval.service.contracts import RetrievalPolicy, RetrievalResources
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
+from harborrag_engine.security import AccessService, AccessServiceOptions
 
 _EVIDENCE_CONTENT = "The activity timeout is 30 seconds."
+
+GRAPH_LANES_CLOSED_REASON = "graph lanes closed under ACL until the graph filter lands"
+"""Skip reason of every test that drives a graph lane through ``retrieve``."""
 
 
 class FakeEmbedClient:
@@ -64,39 +82,87 @@ class FakeEmbedClient:
 class FakeVectorRepository:
     """Vector repository that answers every evidence search with one point.
 
-    Searches of an index whose name has no ``evidence`` in it find nothing.
+    Searches of an index whose name has no ``evidence`` in it find nothing. Every read
+    first refuses an access the Qdrant adapter would refuse, so nothing is recorded for it.
 
     Attributes:
         dense_queries: ``(query, context)`` of every dense search.
         sparse_queries: ``(query, context)`` of every sparse search.
         hybrid_queries: ``(query, context)`` of every hybrid search.
+        accesses: The access of every accepted read, in call order.
         drop_provenance: Leave the document title and section path out of the point.
     """
 
-    dense_queries: list[tuple[Any, Any]]
-    sparse_queries: list[tuple[Any, Any]]
-    hybrid_queries: list[tuple[Any, Any]]
+    dense_queries: list[tuple[VectorSearchQuery, StorageOperationContext]]
+    sparse_queries: list[tuple[SparseSearchQuery, StorageOperationContext]]
+    hybrid_queries: list[tuple[HybridSearchQuery, StorageOperationContext]]
+    accesses: list[VectorAccess]
     drop_provenance: bool = False
 
     def __init__(self) -> None:
         self.dense_queries = []
         self.sparse_queries = []
         self.hybrid_queries = []
+        self.accesses = []
 
-    async def search(self, query: Any, *, context: Any) -> list[VectorSearchResult]:  # noqa: ANN401 - any query shape
-        """Record the dense query and return the canned results of its index."""
+    async def search(
+        self,
+        query: VectorSearchQuery,
+        *,
+        access: VectorAccess,
+        context: StorageOperationContext,
+    ) -> list[VectorSearchResult]:
+        """Check and record the dense query, then return the canned results of its index."""
+        self._accept(access, query.index_name, context)
         self.dense_queries.append((query, context))
         return self._results(query.index_name)
 
-    async def sparse_search(self, query: Any, *, context: Any) -> list[VectorSearchResult]:  # noqa: ANN401 - any query shape
-        """Record the sparse query and return the canned results of its index."""
+    async def sparse_search(
+        self,
+        query: SparseSearchQuery,
+        *,
+        access: VectorAccess,
+        context: StorageOperationContext,
+    ) -> list[VectorSearchResult]:
+        """Check and record the sparse query, then return the canned results of its index."""
+        self._accept(access, query.index_name, context)
         self.sparse_queries.append((query, context))
         return self._results(query.index_name)
 
-    async def hybrid_search(self, query: Any, *, context: Any) -> list[VectorSearchResult]:  # noqa: ANN401 - any query shape
-        """Record the hybrid query and return the canned results of its index."""
+    async def hybrid_search(
+        self,
+        query: HybridSearchQuery,
+        *,
+        access: VectorAccess,
+        context: StorageOperationContext,
+    ) -> list[VectorSearchResult]:
+        """Check and record the hybrid query, then return the canned results of its index."""
+        self._accept(access, query.index_name, context)
         self.hybrid_queries.append((query, context))
         return self._results(query.index_name)
+
+    async def distinct_values(  # noqa: PLR0913 - mirrors VectorRepositoryPort
+        self,
+        index_name: str,
+        field: str,
+        *,
+        filters: VectorFilter | None = None,
+        limit: int,
+        access: VectorAccess,
+        context: StorageOperationContext,
+    ) -> tuple[str, ...]:
+        """Check and record the read, then return no values."""
+        del field, filters, limit
+        self._accept(access, index_name, context)
+        return ()
+
+    def _accept(
+        self, access: VectorAccess, index_name: str, context: StorageOperationContext
+    ) -> None:
+        """Refuse ``access`` as the adapter would, else record it."""
+        self.accesses.append(
+            require_vector_access(access, index_name=index_name, tenant_id=context.tenant_id)
+        )
 
     def _results(self, collection: str) -> list[VectorSearchResult]:
         if "evidence" not in collection:
@@ -231,6 +297,50 @@ class MixedVectorRepository(FakeVectorRepository):
         return [*results, malformed]
 
 
+FAKE_LABELS = SourceLabels("tenant-1", "prj_test", "src_test")
+"""Tenant, project and source of every document the fake access store holds."""
+
+
+def fake_document(
+    document_id: str, active_version_id: str, *, labels: SourceLabels = FAKE_LABELS
+) -> DocumentFacts:
+    """Return the facts of a document whose ACTIVE version is ``active_version_id``."""
+    return DocumentFacts(DocumentId(document_id), labels, DocumentVersionId(active_version_id))
+
+
+def fake_access_store() -> InMemoryAccessStore:
+    """Return an access store holding ``document-1`` at ``version-1`` and ``document-2`` at ``version-2``."""
+    store = InMemoryAccessStore()
+    store.put_document(fake_document("document-1", "version-1"))
+    store.put_document(fake_document("document-2", "version-2"))
+    return store
+
+
+class SupersedingAccessStore(InMemoryAccessStore):
+    """Access store whose documents change once its first ``document_facts`` lookup answers.
+
+    It stands for a version published between the search's final check and the one after
+    the evidence is loaded.
+
+    Args:
+        changes: Facts that replace the stored ones right after the first lookup.
+    """
+
+    def __init__(self, changes: Sequence[DocumentFacts]) -> None:
+        super().__init__()
+        self._changes = tuple(changes)
+
+    async def document_facts(
+        self, document_ids: Collection[DocumentId]
+    ) -> Mapping[DocumentId, DocumentFacts]:
+        """Answer from the stored facts, then apply the pending changes once."""
+        facts = await super().document_facts(document_ids)
+        for change in self._changes:
+            self.put_document(change)
+        self._changes = ()
+        return facts
+
+
 def resources(  # noqa: PLR0913 - one override per collaborator
     *,
     embed: Any = None,  # noqa: ANN401 - any embedding client double
@@ -238,14 +348,23 @@ def resources(  # noqa: PLR0913 - one override per collaborator
     chunks: Any = None,  # noqa: ANN401 - any chunk reader double
     graph: Any = None,  # noqa: ANN401 - any graph repository double
     active_versions: Any = None,  # noqa: ANN401 - any resolver double
+    access: AccessService | None = None,
 ) -> RetrievalResources:
-    """Build retrieval resources from fakes, replacing any collaborator passed in."""
+    """Build retrieval resources from fakes, replacing any collaborator passed in.
+
+    Without ``access`` the final check reads ``fake_access_store()``.
+    """
     return RetrievalResources(
         embed_client=embed or FakeEmbedClient(),  # type: ignore[arg-type]  # structural double
         vector_repository=vectors or FakeVectorRepository(),  # type: ignore[arg-type]  # structural double
         active_versions=active_versions or FakeActiveVersions(),
         chunk_reader=chunks or FakeChunkReader(),  # type: ignore[arg-type]  # structural double
         sparse_encoder=BM25SparseEncoder(SparseEncoderProfile(profile_id="bm25-v1")),
+        access=(
+            access
+            if access is not None
+            else AccessService(fake_access_store(), AccessServiceOptions(environment="dev"))
+        ),
         graph_repository=graph,
     )
 
@@ -253,6 +372,14 @@ def resources(  # noqa: PLR0913 - one override per collaborator
 def policy() -> RetrievalPolicy:
     """Return the retrieval policy of the three-dimension test embedding model."""
     return RetrievalPolicy(embedding_model="embed", embedding_dimensions=3)
+
+
+def reader_access(tenant_id: str = "tenant-1") -> AccessContext:
+    """Return the access of a reader whose grants cover the whole of ``tenant_id``."""
+    tenant = TenantId(tenant_id)
+    return AccessContext(
+        principal_id="user:usr_reader", tenant_id=tenant, scope=AccessScope.whole_tenant(tenant)
+    )
 
 
 def mention(

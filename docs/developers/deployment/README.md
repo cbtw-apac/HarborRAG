@@ -68,9 +68,10 @@ When upgrading an existing checkout:
   existing protected `env/.env.database` before the next start.
 - `scripts/deployment/dev.sh up` (and `dev.sh api`) ends by setting the passwords of the
   read-only accounts the MCP server connects with, once the API has migrated the database and
-  so created the `harborrag_mcp` role and its grants. It writes `POSTGRES_MCP_PASSWORD` and
-  `MINIO_MCP_PASSWORD` to `env/.env.database` when they are blank, sets the role's password,
-  and creates or refreshes the `harborrag-mcp` MinIO user. `scripts/deployment/dev.sh mcp-access`
+  so created the `harborrag_mcp` and `harborrag_search` roles and their grants. It writes
+  `POSTGRES_MCP_PASSWORD`, `POSTGRES_SEARCH_PASSWORD` and `MINIO_MCP_PASSWORD` to
+  `env/.env.database` when they are blank, sets both roles' passwords, and creates or
+  refreshes the `harborrag-mcp` MinIO user. `scripts/deployment/dev.sh mcp-access`
   runs the same step on its own, for a stack you started another way; see
   [Read-only database and object-store accounts](../../users/detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts).
 - Monitoring uses a separate `env/.env.monitoring`. Create it with

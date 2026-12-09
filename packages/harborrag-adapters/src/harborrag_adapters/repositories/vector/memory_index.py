@@ -21,6 +21,9 @@ stays the system of record and recall hydrates ids through it), and
 ``MemoryQuery.as_of`` is not applied here -- the index only excludes rows
 that were invalidated at all, and point-in-time validity is evaluated by the
 SQL repository that owns the bitemporal columns.
+
+Memory points carry no source labels, so recall reads the index as a
+``SystemIndexRead``; the owner-scope filter is what confines a recall.
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ from harborrag_adapters.repositories.vector.memory_index_mapping import (
     scope_filter,
 )
 from harborrag_core.indexing import (
+    SystemIndexRead,
     VectorDistance,
     VectorIndexRecord,
     VectorSearchQuery,
@@ -90,7 +94,6 @@ class QdrantMemoryIndex:
         embedding: Sequence[float] | None = None,
     ) -> None:
         """Upsert one memory's vector and scope payload, content excluded."""
-
         tenant_id = memory.owner.tenant_id
         vector = await self._vector("index_memory", tenant_id, memory.content, embedding)
         context = self._context(tenant_id, "memory_index_write")
@@ -117,7 +120,6 @@ class QdrantMemoryIndex:
         expressed in a single query without weakening the isolation
         predicate. Hits are fused by memory id, keeping the best score.
         """
-
         tenant_id = query.owner.tenant_id
         vector = await self._vector("search_memories", tenant_id, query.text, embedding)
         context = self._context(tenant_id, "memory_index_search")
@@ -134,7 +136,9 @@ class QdrantMemoryIndex:
                 filters=filters,
             )
             async with self._guard("search_memories", tenant_id):
-                results = await self._repository.search(search, context=context)
+                results = await self._repository.search(
+                    search, access=SystemIndexRead(MEMORY_INDEX), context=context
+                )
             for result in results:
                 match = match_of(result)
                 if match is None:
@@ -146,7 +150,6 @@ class QdrantMemoryIndex:
 
     async def delete_memory(self, owner: MemoryOwner, memory_id: str) -> None:
         """Erase one memory's point from its own tenant's collection."""
-
         tenant_id = owner.tenant_id
         context = self._context(tenant_id, "memory_index_delete")
         await self._ensure_index(tenant_id, context)
@@ -189,7 +192,6 @@ class QdrantMemoryIndex:
     @asynccontextmanager
     async def _guard(self, operation: str, tenant_id: str) -> AsyncIterator[None]:
         """Let normalized storage errors through, wrap anything provider-shaped."""
-
         try:
             yield
         except HarborStorageError:

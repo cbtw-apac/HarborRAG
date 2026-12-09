@@ -1,4 +1,4 @@
-"""The step that gives the MCP server's read-only Postgres role and MinIO user their passwords."""
+"""The step that gives the MCP server's read-only Postgres logins and MinIO user their passwords."""
 
 from __future__ import annotations
 
@@ -24,12 +24,18 @@ PROJECT_FILES = (
     POLICY,
 )
 SET_PASSWORD = "ALTER ROLE harborrag_mcp LOGIN PASSWORD :'mcp_password';"
+SET_SEARCH_PASSWORD = "ALTER ROLE harborrag_search LOGIN PASSWORD :'search_password';"
+SEARCH_ROLE_MISSING = (
+    "harborrag_search does not exist yet: start the API once so the migrations create it, "
+    "then run mcp-access again"
+)
 FAKE_DOCKER = """#!/usr/bin/env sh
 printf '%s\\n' "$*" >> "$DOCKER_LOG"
 case " $* " in
   *" exec "*" postgres "*)
     cat > "$DOCKER_STDIN.postgres"
-    printf '%s' "${POSTGRES_MCP_PASSWORD:-}" > "$DOCKER_STDIN.postgres-password" ;;
+    printf '%s' "${POSTGRES_MCP_PASSWORD:-}" > "$DOCKER_STDIN.postgres-password"
+    printf '%s' "${POSTGRES_SEARCH_PASSWORD:-}" > "$DOCKER_STDIN.search-password" ;;
   *" exec "*" minio "*)
     cat > "$DOCKER_STDIN.minio"
     printf '%s' "${MINIO_MCP_PASSWORD:-}" > "$DOCKER_STDIN.minio-password" ;;
@@ -74,7 +80,13 @@ def _value(path: Path, name: str) -> str:
     return match.group(1)
 
 
+@pytest.mark.acl
 def test_mcp_access_generates_passwords_and_hands_them_over_outside_argv(tmp_path: Path) -> None:
+    """Blank passwords are generated, kept in the env file and passed only through the env.
+
+    Mutants killed: the ``harborrag_search`` password not generated, put on the docker
+    command line instead of the environment, or never set with ``ALTER ROLE``.
+    """
     script, env = _project(tmp_path, "POSTGRES_DB=harborrag\nPOSTGRES_MCP_PASSWORD=\n")
     database = tmp_path / "env/.env.database"
 
@@ -85,25 +97,40 @@ def test_mcp_access_generates_passwords_and_hands_them_over_outside_argv(tmp_pat
         result.stdout
     )
     postgres_password = _value(database, "POSTGRES_MCP_PASSWORD")
+    search_password = _value(database, "POSTGRES_SEARCH_PASSWORD")
     minio_password = _value(database, "MINIO_MCP_PASSWORD")
     assert re.fullmatch(r"[0-9a-f]{64}", postgres_password)
+    assert re.fullmatch(r"[0-9a-f]{64}", search_password)
     assert re.fullmatch(r"[0-9a-f]{64}", minio_password)
+    assert len({postgres_password, search_password, minio_password}) == 3
     assert stat.S_IMODE(database.stat().st_mode) == 0o600
     calls = (tmp_path / "docker.log").read_text(encoding="utf-8")
-    assert "exec -T -e POSTGRES_MCP_PASSWORD postgres" in calls
+    assert "exec -T -e POSTGRES_MCP_PASSWORD -e POSTGRES_SEARCH_PASSWORD postgres" in calls
     assert "exec -T -e MINIO_MCP_PASSWORD minio bash -c" in calls
     assert postgres_password not in calls
+    assert search_password not in calls
     assert minio_password not in calls
+    assert search_password not in result.stdout + result.stderr
     assert (tmp_path / "stdin.postgres-password").read_text() == postgres_password
+    assert (tmp_path / "stdin.search-password").read_text() == search_password
     assert (tmp_path / "stdin.minio-password").read_text() == minio_password
-    assert SET_PASSWORD in (tmp_path / "stdin.postgres").read_text(encoding="utf-8")
+    statements = (tmp_path / "stdin.postgres").read_text(encoding="utf-8")
+    assert SET_PASSWORD in statements
+    assert SET_SEARCH_PASSWORD in statements
     assert (tmp_path / "stdin.minio").read_bytes() == (ROOT / POLICY).read_bytes()
 
 
+@pytest.mark.acl
 def test_mcp_access_keeps_passwords_an_operator_set(tmp_path: Path) -> None:
+    """Passwords an operator wrote, quoted or with CRLF, are used as written and kept.
+
+    Mutant killed: the ``harborrag_search`` password regenerated on every run, which
+    would leave a running MCP server with a stale login.
+    """
     script, env = _project(
         tmp_path,
         'POSTGRES_DB=harborrag\nPOSTGRES_MCP_PASSWORD="operator-postgres"\n'
+        "POSTGRES_SEARCH_PASSWORD='operator-search'\n"
         "MINIO_MCP_PASSWORD=operator-minio\r\n",
     )
 
@@ -112,10 +139,17 @@ def test_mcp_access_keeps_passwords_an_operator_set(tmp_path: Path) -> None:
     assert first.returncode == second.returncode == 0, first.stderr + second.stderr
     assert "Generated" not in first.stdout + second.stdout
     assert (tmp_path / "stdin.postgres-password").read_text() == "operator-postgres"
+    assert (tmp_path / "stdin.search-password").read_text() == "operator-search"
     assert (tmp_path / "stdin.minio-password").read_text() == "operator-minio"
 
 
+@pytest.mark.acl
 def test_bootstrap_writes_the_passwords_the_mcp_compose_file_requires(tmp_path: Path) -> None:
+    """Bootstrap writes every password the MCP Compose file requires, once.
+
+    Mutant killed: bootstrap not generating ``POSTGRES_SEARCH_PASSWORD``, so every MCP
+    Compose command, ``down`` included, stops on the missing variable.
+    """
     script, env = _project(tmp_path, "")
     (tmp_path / "env/.env.database").unlink()
     for template in (ROOT / "env-example").glob(".env.*.example"):
@@ -126,7 +160,7 @@ def test_bootstrap_writes_the_passwords_the_mcp_compose_file_requires(tmp_path: 
     env = {k: v for k, v in env.items() if k != "HARBORRAG_SECRETS_ENCRYPTION_KEY"}
     database = tmp_path / "env/.env.database"
 
-    def bootstrap() -> tuple[str, str]:
+    def bootstrap() -> tuple[str, ...]:
         result = subprocess.run(
             ["bash", str(script), "bootstrap"],
             env=env,
@@ -135,7 +169,10 @@ def test_bootstrap_writes_the_passwords_the_mcp_compose_file_requires(tmp_path: 
             text=True,
         )
         assert result.returncode == 0, result.stderr
-        return _value(database, "POSTGRES_MCP_PASSWORD"), _value(database, "MINIO_MCP_PASSWORD")
+        return tuple(
+            _value(database, name)
+            for name in ("POSTGRES_MCP_PASSWORD", "POSTGRES_SEARCH_PASSWORD", "MINIO_MCP_PASSWORD")
+        )
 
     first = bootstrap()
 
@@ -144,25 +181,44 @@ def test_bootstrap_writes_the_passwords_the_mcp_compose_file_requires(tmp_path: 
     assert stat.S_IMODE(database.stat().st_mode) == 0o600
 
 
+@pytest.mark.acl
 def test_mcp_access_sets_only_the_password_and_keeps_it_out_of_the_server_log(
     tmp_path: Path,
 ) -> None:
-    script, env = _project(tmp_path, "POSTGRES_DB=harborrag\nPOSTGRES_MCP_PASSWORD=pg-demo\n")
+    """Both logins get only a password, in one quiet transaction after both roles are found.
+
+    Mutants killed: the ``harborrag_search`` password set outside the transaction that
+    turns statement logging off, its value written into the SQL, and the check that the
+    role exists removed or moved after an ``ALTER ROLE``, so a missing role no longer
+    refuses before either password changes.
+    """
+    script, env = _project(
+        tmp_path,
+        "POSTGRES_DB=harborrag\nPOSTGRES_MCP_PASSWORD=pg-demo\nPOSTGRES_SEARCH_PASSWORD=search-demo\n",
+    )
 
     result = _mcp_access(script, env)
 
     assert result.returncode == 0, result.stderr
     statements = (tmp_path / "stdin.postgres").read_text(encoding="utf-8").splitlines()
     assert statements[0] == "\\getenv mcp_password POSTGRES_MCP_PASSWORD"
+    assert statements[1] == "\\getenv search_password POSTGRES_SEARCH_PASSWORD"
     quiet = statements.index("SET LOCAL log_statement = 'none';")
-    assert statements.index("BEGIN;") < quiet < statements.index(SET_PASSWORD)
-    assert statements.index(SET_PASSWORD) < statements.index("COMMIT;")
+    first_change = min(statements.index(SET_PASSWORD), statements.index(SET_SEARCH_PASSWORD))
+    last_change = max(statements.index(SET_PASSWORD), statements.index(SET_SEARCH_PASSWORD))
+    search_check = next(
+        index for index, statement in enumerate(statements) if SEARCH_ROLE_MISSING in statement
+    )
+    assert statements.index("BEGIN;") < quiet < search_check < first_change
+    assert last_change < statements.index("COMMIT;")
     assert "SET LOCAL log_min_error_statement = panic;" in statements
     upper = "\n".join(statements).upper()
     for change in ("GRANT ", "REVOKE ", "CREATE ROLE", "DEFAULT PRIVILEGES"):
         assert change not in upper
     assert "start the API once so the migrations create it" in "\n".join(statements)
+    assert "rolname = 'harborrag_search'" in statements[search_check - 1]
     assert all("pg-demo" not in statement for statement in statements)
+    assert all("search-demo" not in statement for statement in statements)
 
 
 def test_minio_policy_reads_the_artifacts_bucket_only() -> None:

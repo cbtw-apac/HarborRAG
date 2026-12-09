@@ -1,18 +1,22 @@
-"""Authoritative retrieval service implementation."""
+"""Authoritative retrieval service implementation.
+
+Every search candidate passes the access final check twice: in the widening loop, and
+again after its evidence is loaded and before any rerank, evidence selection or result.
+"""
 
 from __future__ import annotations
 
 import logging
+from collections import Counter
+from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from time import perf_counter
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from harborrag_core.contracts.errors import (
-    HarborAuthorizationUnavailableError,
-    StorageNotFoundError,
-)
+from harborrag_core.contracts.errors import StorageNotFoundError
 from harborrag_core.contracts.reader import (
     EntityFindRequest,
     EntityFindResponse,
@@ -31,8 +35,13 @@ from harborrag_engine.retrieval import (
     AuthoritativeSearchResult,
     RetrievalLane,
 )
+from harborrag_engine.retrieval.access_guards import readable_scope, refuse_graph_search
+from harborrag_engine.retrieval.candidate_refs import candidate_ref, public_drop_counts
 from harborrag_engine.retrieval.duplicates import collapse_duplicates, duplicate_identity
-from harborrag_engine.retrieval.evidence_filters import validate_evidence_filter
+from harborrag_engine.retrieval.evidence_filters import (
+    FACET_FILTER_PREFIX,
+    validate_evidence_filter,
+)
 from harborrag_engine.retrieval.service.contracts import (
     CloseOperation,
     RetrievalDiagnostics,
@@ -43,7 +52,6 @@ from harborrag_engine.retrieval.service.contracts import (
     RetrievalTelemetry,
     RuntimeRetrievalReport,
 )
-from harborrag_engine.retrieval.service.entity_summary import split_facet_filters
 from harborrag_engine.retrieval.service.errors import no_entity_index, no_indexed_content
 from harborrag_engine.retrieval.service.evidence import (
     budget_diagnostics,
@@ -60,6 +68,7 @@ from harborrag_engine.retrieval.service.result_loader import EvidenceResultLoade
 from harborrag_engine.retrieval.service.source_fields import SourceFieldTrace, split_field_filters
 from harborrag_engine.retrieval.service.topology import TopologyRetrieval
 from harborrag_engine.retrieval.service.validation import validate_retrieval_request
+from harborrag_engine.security import AccessService, DropReason
 
 RERANK_POOL_FACTOR = 4
 RERANK_POOL_LIMIT = 100
@@ -86,9 +95,9 @@ if TYPE_CHECKING:
 class _NullRetrievalTelemetry:
     """Retrieval telemetry that records nothing."""
 
-    def record_stale_candidate_rejections(self, count: int) -> None:
-        """Drop the count."""
-        del count
+    def record_final_check_drops(self, dropped: Mapping[DropReason, int]) -> None:
+        """Drop the counts."""
+        del dropped
 
     def retrieval_step(self, step: RetrievalStep) -> AbstractContextManager[object]:
         """Return a context that traces nothing."""
@@ -97,13 +106,13 @@ class _NullRetrievalTelemetry:
 
 
 class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrievalMixin):
-    """Resolve projection visibility through Postgres before loading evidence.
+    """Search evidence within the caller's scope and keep what the access final check passes.
 
     Args:
         resources: Stores and model clients the service reads through.
         policy: Process-wide retrieval settings.
         close_resources: Close operations ``aclose`` runs, in reverse order.
-        telemetry: Metrics sink for stale-candidate rejections; ``None`` drops them.
+        telemetry: Metrics sink for final-check drops and step traces; ``None`` drops them.
     """
 
     def __init__(
@@ -148,9 +157,11 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             policy=policy.topology.model_copy(update={"semantic_weight": policy.semantic_weight}),
             contextual=resources.contextual_search,
         )
+        self._access = resources.access
         self._search = AuthoritativeProjectionSearch(
             resources.vector_repository,
-            self._candidate_validator,
+            resources.access,
+            over_fetch_factor=policy.over_fetch_factor,
         )
         self._fields = SourceFieldTrace(resources.vector_repository, EVIDENCE_INDEX)
         self._graph_search = (
@@ -181,6 +192,8 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         absent, not shown without its evidence. A missing index, and (on a shared
         corpus) hits nothing was released for, come back as reason codes rather
         than as an empty answer that looks complete -- see ``EntitySummarySearch.find``.
+        A caller whose scope is missing or reaches nothing gets the empty answer
+        before any embedding or store call, so it cannot learn whether an index exists.
         """
         request_id = f"entities-{uuid4().hex}"
         if self._entities is None or self._summaries is None:
@@ -190,6 +203,12 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             tenant_id=str(request.access.tenant_id),
             access=request.access,
         )
+        if readable_scope(request.access) is None:
+            logger.info(
+                "Entity search skipped: the caller's scope reaches nothing",
+                extra={"request_id": request_id},
+            )
+            return EntityFindResponse(request_id, ())
         dense_vector = await self._result_loader.dense_vector(request.query)
         return await self._entities.find(request, request_id, dense_vector, context)
 
@@ -206,6 +225,11 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         """Dense vector width, so a second index matches this deployment."""
         return self._policy.embedding_dimensions
 
+    @property
+    def access_service(self) -> AccessService:
+        """The access service whose final check guards every search of this service."""
+        return self._access
+
     async def retrieve(
         self,
         query: str,
@@ -213,32 +237,44 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         tenant_id: str,
         top_k: int = 10,
         options: RetrievalOptions | None = None,
-        access: AccessContext | None = None,
+        access: AccessContext,
     ) -> RuntimeRetrievalReport:
-        """Search active evidence vectors and return their canonical payload content.
+        """Search active evidence vectors within the caller's scope and return their content.
+
+        Every vector read carries ``access.scope``. A caller whose scope is missing
+        or reaches nothing gets the empty report before any embedding or store call.
+        Graph lanes do not carry a scope yet, so a graph mode, graph observation or
+        a ``facet.*`` filter is refused before any read, and the entity lane is off.
+        Candidates pass the access final check in the search and again once loaded.
+        Its drops are recorded once per search, and out-of-scope ones never reach the
+        diagnostics.
 
         Filters are split before searching. The caller's own keys are checked
         before permission conditions join them, and an unindexed key is refused
-        rather than scanned. A ``facet.*`` filter addresses entity summary points,
-        not chunks, so it is applied on the entity lane and taken out of the chunk
-        filter; left in, it would match nothing on chunks and force the flat lane.
-        A ``fields.*`` filter names an item's own fields, such as a Jira issue's
-        custom fields, which its attachments do not carry. It is resolved to the
-        matching items first and applied as their evidence or evidence attached to
-        them, so an attached document is reached through the issue it belongs to. When no item has
-        those values nothing can qualify, no entity's evidence either, and an empty
-        membership condition is not one every backend accepts, so the search is
-        skipped.
+        rather than scanned. A ``fields.*`` filter names an item's own fields, such
+        as a Jira issue's custom fields, which its attachments do not carry. It is
+        resolved to the matching items first and applied as their evidence or
+        evidence attached to them, so an attached document is reached through the
+        issue it belongs to. When no item has those values nothing can qualify, and
+        an empty membership condition is not one every backend accepts, so the
+        search is skipped.
 
-        Entity-reached chunks join the authoritative set before validation, so they
-        face the permission and active-version checks every other candidate faces,
-        and they must meet the rest of the caller's filter. With a facet filter the
-        lane selects instead of enriching: only qualifying entities' evidence
-        remains. Entity- and topology-reached chunks arrive after the search
-        collapsed its own duplicates, so duplicates are collapsed again. Graph
-        observation is optional diagnostic context and is discarded when
-        publication advanced during retrieval, so it cannot describe a candidate
-        the final authority check removed.
+        Args:
+            query: Question to search for; must not be blank.
+            tenant_id: Tenant searched; must be ``access``'s tenant.
+            top_k: Passages to return, from 1 to 100.
+            options: Lane, filters and reranking; the defaults search hybrid and flat.
+            access: The caller, whose scope bounds every read.
+
+        Returns:
+            The passages, best first, with the search's diagnostics.
+
+        Raises:
+            GraphSearchClosedError: ``options`` ask for a graph mode, graph
+                observation or a ``facet.*`` filter.
+            HarborNoIndexedContentError: The tenant has no evidence index.
+            HarborAuthorizationUnavailableError: The permission store could not be
+                read for the final check; nothing is returned.
         """
         validate_retrieval_request(query, tenant_id, top_k)
         selected = options or RetrievalOptions()
@@ -250,6 +286,15 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             tenant_id=tenant_id,
             access=access,
         )
+        if _asks_for_graph(selected):
+            refuse_graph_search()
+        scope = readable_scope(access)
+        if scope is None:
+            logger.info(
+                "Retrieval skipped: the caller's scope reaches nothing",
+                extra={"request_id": request_id},
+            )
+            return _empty_report(request_id, selected.lane, top_k)
         reranker = self._requested_reranker(selected, request_id)
         pool = rerank_pool(top_k) if reranker is not None else top_k
         step = self._telemetry.retrieval_step
@@ -265,24 +310,19 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 if selected.lane in {RetrievalLane.DENSE, RetrievalLane.HYBRID}
                 else None
             )
-        facet_filter, chunk_filter = (
-            split_facet_filters(selected.filters)
-            if self._entities is not None
-            else (None, selected.filters)
-        )
-        if facet_filter is not None:
-            selected = replace(selected, filters=chunk_filter)
-        field_filter, chunk_filter = split_field_filters(chunk_filter)
+        field_filter, chunk_filter = split_field_filters(selected.filters)
         traced: tuple[str, ...] | None = None
         missing_index: StorageNotFoundError | None = None
         with step(RetrievalStep.VECTOR_QUERY):
             try:
                 if field_filter is not None:
-                    traced = await self._traced_items(field_filter, context)
+                    traced = await self._fields.matching_items(
+                        field_filter, access=scope, context=context
+                    )
                     chunk_filter = SourceFieldTrace.scope(traced, chunk_filter)
                     selected = replace(selected, filters=chunk_filter)
                 search = (
-                    await self._readable_search(
+                    await self._search.search(
                         AuthoritativeSearchRequest(
                             lane=selected.lane,
                             top_k=pool,
@@ -291,10 +331,11 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                             filters=chunk_filter,
                             dense_weight=self._policy.dense_weight,
                         ),
-                        context,
+                        access=scope,
+                        context=context,
                     )
                     if traced != ()
-                    else AuthoritativeSearchResult((), _NO_CANDIDATES)
+                    else AuthoritativeSearchResult((), _NO_CANDIDATES, drops={})
                 )
             except StorageNotFoundError as exc:
                 missing_index = exc
@@ -304,19 +345,10 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 extra={"request_id": request_id, "tenant_id": tenant_id},
             )
             raise no_indexed_content() from missing_index
-        candidates = search.candidates
         with step(RetrievalStep.GRAPH_EXPAND):
-            if self._entities is not None and traced != ():
-                candidates = await self._entities.expand(
-                    candidates,
-                    dense_vector,
-                    context=context,
-                    facet_filter=facet_filter,
-                    chunk_filter=chunk_filter,
-                )
             topology = await self._topology.prepare(
                 query,
-                await self._permissions.validate(candidates, context),
+                search.candidates,
                 options=selected,
                 context=context,
                 dense_vector=dense_vector,
@@ -329,7 +361,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         with step(RetrievalStep.GRAPH_EXPAND):
             observation = (
                 await self._observer.observe(
-                    await self._permissions.validate(search.candidates, context),
+                    search.candidates,
                     context=context,
                     request_id=request_id,
                     memory_seeds=selected.graph_seeds,
@@ -341,17 +373,12 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             loaded, topology_diagnostics = await self._topology.finalize(
                 topology, loaded, context=context
             )
-            final_validation = await self._candidate_validator.validate(
-                tuple(candidate for candidate, _ in loaded)
+            loaded_check = await self._access.final_check(
+                scope, tuple(candidate for candidate, _ in loaded), ref=candidate_ref
             )
-            permitted = await self._permissions.validate(final_validation.accepted, context)
-            active_candidate_ids = {str(candidate.id) for candidate in permitted}
+            kept_ids = {str(candidate.id) for candidate in loaded_check.kept}
             distinct, late_duplicates = collapse_duplicates(
-                [
-                    result
-                    for candidate, result in loaded
-                    if str(candidate.id) in active_candidate_ids
-                ],
+                [result for candidate, result in loaded if str(candidate.id) in kept_ids],
                 lambda result: duplicate_identity(result.metadata),
                 limit=pool,
             )
@@ -366,23 +393,24 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 )
                 topology_diagnostics = budget_diagnostics(topology_diagnostics, tokens, excluded)
             results = results[:top_k]
-        if final_validation.rejected_count:
+        if loaded_check.dropped:
             observation = GraphObservation()
         duration_ms = (perf_counter() - started) * 1_000
         diagnostics = search.diagnostics
-        stale_count = diagnostics.stale_count + final_validation.stale_count
-        unpublished_count = diagnostics.unpublished_count + final_validation.unpublished_count
-        malformed_count = (
-            diagnostics.malformed_count + final_validation.malformed_count + load_failures
+        drops = _request_drops(search.drops, loaded_check.dropped)
+        stale_count, unpublished_count, malformed_drops = public_drop_counts(drops)
+        malformed_count = malformed_drops + load_failures
+        candidate_hits = len(search.candidates) - loaded_check.dropped.get(
+            DropReason.OUT_OF_SCOPE, 0
         )
-        self._telemetry.record_stale_candidate_rejections(stale_count)
+        self._telemetry.record_final_check_drops(drops)
         logger.info(
             "Completed authoritative retrieval",
             extra={
                 "request_id": request_id,
                 "tenant_id": tenant_id,
                 "lane": selected.lane.value,
-                "candidate_hits": len(search.candidates),
+                "candidate_hits": candidate_hits,
                 "stale_candidates": stale_count,
                 "result_count": len(results),
                 "duration_ms": duration_ms,
@@ -394,7 +422,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             results=tuple(results),
             evidence=build_evidence_bundle(tuple(results), topology.evidence, topology_diagnostics),
             diagnostics=RetrievalDiagnostics(
-                candidate_hits=len(search.candidates),
+                candidate_hits=candidate_hits,
                 stale_candidates=stale_count,
                 unpublished_candidates=unpublished_count,
                 malformed_candidates=malformed_count,
@@ -425,65 +453,18 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             )
         return self._reranker if options.rerank else None
 
-    async def _traced_items(
-        self, field_filter: VectorFilter, context: StorageOperationContext
-    ) -> tuple[str, ...]:
-        """Return the items a ``fields.*`` filter matches, among documents the caller may read.
-
-        Over the enumeration budget the pre-query ACL is the readable source
-        scopes, which can hold documents the caller may not read. Whether any item
-        matched -- and whether more than the trace limit did -- would then answer
-        a question about hidden documents' field values. Authorizing every traced
-        item first costs a lookup per item, so the request is refused instead,
-        exactly as such a principal's every request was before the scope fallback.
-        """
-        scoped = await self._permissions.scoped(field_filter, context)
-        if not scoped.exact:
-            logger.info("Fields filter refused: readable documents exceed the enumeration budget")
-            raise HarborAuthorizationUnavailableError("AUTHORIZATION_UNAVAILABLE")
-        return await self._fields.matching_items(scoped.filters, context=context)
-
-    async def _readable_search(
-        self, request: AuthoritativeSearchRequest, context: StorageOperationContext
-    ) -> AuthoritativeSearchResult:
-        """Search under the caller's ACL; report only what they may read.
-
-        With the exact readable-document condition every search candidate and
-        count already lies within the caller's documents. Under the source-scope
-        fallback they need not: the hit count, the stale, unpublished and
-        malformed counts, the window and the collapsed duplicates would each say
-        something about documents the caller cannot read. So the candidates are
-        permission-checked here, and the counts describe only those.
-        """
-        scoped = await self._permissions.scoped(request.filters, context)
-        search = await self._search.search(
-            replace(request, filters=scoped.filters), context=context
-        )
-        if scoped.exact:
-            return search
-        visible = await self._permissions.validate(search.candidates, context)
-        return AuthoritativeSearchResult(
-            visible,
-            replace(_NO_CANDIDATES, candidate_count=len(visible), accepted_count=len(visible)),
-        )
-
     @staticmethod
     def _retrieval_context(
         *,
         request_id: str,
         tenant_id: str,
-        access: AccessContext | None,
+        access: AccessContext,
     ) -> StorageOperationContext:
-        if access is not None:
-            if str(access.tenant_id) != tenant_id:
-                raise ValueError("retrieval access tenant must match tenant_id")
-            return StorageOperationContext.for_access(
-                access,
-                operation_kind="retrieval",
-                idempotency_key=request_id,
-            )
-        return StorageOperationContext.system(
-            tenant_id,
+        """Return the storage context of a caller's retrieval; ``tenant_id`` must be theirs."""
+        if str(access.tenant_id) != tenant_id:
+            raise ValueError("retrieval access tenant must match tenant_id")
+        return StorageOperationContext.for_access(
+            access,
             operation_kind="retrieval",
             idempotency_key=request_id,
         )
@@ -518,6 +499,50 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         if errors:
             raise ExceptionGroup("retrieval resource close failed", errors)
         self._closed = True
+
+
+def _asks_for_graph(options: RetrievalOptions) -> bool:
+    """Return whether ``options`` reach a graph lane: a graph mode, observation or a facet."""
+    filters = options.filters or VectorFilter()
+    fields = (
+        condition.field
+        for clause in (filters.must, filters.should, filters.must_not)
+        for condition in clause
+    )
+    return (
+        options.mode is not RetrievalMode.FLAT
+        or options.observe_graph
+        or any(field.startswith(FACET_FILTER_PREFIX) for field in fields)
+    )
+
+
+def _request_drops(*checks: Mapping[DropReason, int]) -> Mapping[DropReason, int]:
+    """Add up the drops of the search's last pass and of the check after loading."""
+    total: Counter[DropReason] = Counter()
+    for dropped in checks:
+        total.update(dropped)
+    return MappingProxyType(dict(total))
+
+
+def _empty_report(request_id: str, lane: RetrievalLane, top_k: int) -> RuntimeRetrievalReport:
+    """Return the report of a search that read nothing: no results, every count zero."""
+    return RuntimeRetrievalReport(
+        request_id=request_id,
+        lane=lane,
+        results=(),
+        diagnostics=RetrievalDiagnostics(
+            candidate_hits=0,
+            stale_candidates=0,
+            unpublished_candidates=0,
+            malformed_candidates=0,
+            search_window=0,
+            graph_nodes=0,
+            graph_relations=0,
+            graph_truncated=False,
+            duration_ms=0.0,
+            short_by=top_k,
+        ),
+    )
 
 
 def rerank_pool(top_k: int) -> int:

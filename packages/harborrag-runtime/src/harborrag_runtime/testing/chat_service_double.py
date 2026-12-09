@@ -122,5 +122,12 @@ class ChatServiceFixture:
 
     @property
     def retrieval(self) -> FakeRetrievalFacade:
-        """The fake retrieval facade and the requests it received."""
-        return self.chat_runtime.retrieval
+        """The fake retrieval facade and the requests it received.
+
+        Raises:
+            TypeError: The chat runtime's retrieval facade is not a ``FakeRetrievalFacade``.
+        """
+        retrieval = self.chat_runtime.retrieval
+        if not isinstance(retrieval, FakeRetrievalFacade):
+            raise TypeError("the chat runtime's retrieval facade is not a FakeRetrievalFacade")
+        return retrieval

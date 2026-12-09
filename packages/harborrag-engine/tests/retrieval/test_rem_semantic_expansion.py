@@ -6,6 +6,7 @@ import logging
 from dataclasses import replace
 
 import pytest
+from graph_lane_skips import GRAPH_LANES_CLOSED
 from test_contextual_evidence_search import PROFILE, Vectors, manifest, query
 
 from harborrag_core.contracts import HarborConflictError
@@ -19,6 +20,7 @@ from harborrag_engine.testing.retrieval_fakes import (
     CanonicalTopology,
     TopologyVectors,
     policy,
+    reader_access,
     resources,
 )
 
@@ -40,6 +42,7 @@ class BudgetedDerivations:
         self.kinds: list[str | None] = []
 
     async def active_derivations(self, tenant_id, *, access=None, artifact_kind=None, limit=100):
+        """Record ``artifact_kind`` and return its rows, raising past the budget."""
         del tenant_id, access
         self.kinds.append(artifact_kind)
         rows = tuple(
@@ -64,6 +67,7 @@ def _entity_view(index: int) -> DerivedArtifactRecord:
 
 
 async def test_contextual_search_ignores_other_artifact_kinds_in_its_budget() -> None:
+    """Artifacts of another kind do not count against the contextual lane's budget."""
     entity_views = tuple(_entity_view(index) for index in range(1001))
     authority = BudgetedDerivations((*entity_views, manifest()))
 
@@ -79,6 +83,7 @@ class FailingContextualLane:
     """A contextual lane whose authority refuses the request."""
 
     async def search(self, query, *, context):
+        """Raise the authority's over-budget refusal."""
         del query, context
         raise HarborConflictError("derived artifact enumeration exceeds bounded limit")
 
@@ -94,12 +99,14 @@ def _runtime(contextual) -> RuntimeRetrievalService:
     )
 
 
+@GRAPH_LANES_CLOSED
 async def test_contextual_failure_keeps_the_graph_candidates(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """A failing contextual lane is logged, and the graph candidates still return."""
     with caplog.at_level(logging.WARNING, "harborrag.engine.retrieval.service.topology"):
         report = await _runtime(FailingContextualLane()).retrieve(
-            "Alpha", tenant_id="tenant-1", options=LOCAL
+            "Alpha", tenant_id="tenant-1", options=LOCAL, access=reader_access()
         )
 
     assert [item.id for item in report.results] == ["chunk-1", "chunk-2"]
@@ -111,10 +118,14 @@ async def test_contextual_failure_keeps_the_graph_candidates(
     assert warning.request_id
 
 
+@GRAPH_LANES_CLOSED
 async def test_graph_candidates_match_a_run_without_a_contextual_lane() -> None:
-    without = await _runtime(None).retrieve("Alpha", tenant_id="tenant-1", options=LOCAL)
+    """A failing contextual lane returns what a run without one returns."""
+    without = await _runtime(None).retrieve(
+        "Alpha", tenant_id="tenant-1", options=LOCAL, access=reader_access()
+    )
     failing = await _runtime(FailingContextualLane()).retrieve(
-        "Alpha", tenant_id="tenant-1", options=LOCAL
+        "Alpha", tenant_id="tenant-1", options=LOCAL, access=reader_access()
     )
 
     assert [item.id for item in failing.results] == [item.id for item in without.results]

@@ -23,6 +23,7 @@ from harborrag_adapters.models.runtime import (
     TelemetryDispatcher,
 )
 from harborrag_engine.retrieval.service.contracts import RetrievalStep
+from harborrag_engine.security import DropReason
 
 from .connector_metrics import connector_metric_label
 from .discovery_metrics import DiscoveryMetrics
@@ -325,10 +326,15 @@ class IngestionTelemetry:
         if backlog is not None:
             self._retention_backlog.set(max(0, backlog))
 
-    def record_stale_candidate_rejections(self, count: int) -> None:
-        """Count retrieval candidates dropped because their version is no longer active."""
-        if count > 0:
-            self._stale_rejections.inc(count)
+    def record_final_check_drops(self, dropped: Mapping[DropReason, int]) -> None:
+        """Count one retrieval's final-check drops; only stale versions are exported so far.
+
+        Args:
+            dropped: Candidates the access final check dropped, per reason.
+        """
+        stale = dropped.get(DropReason.NOT_ACTIVE, 0)
+        if stale > 0:
+            self._stale_rejections.inc(stale)
 
     def retrieval_step(self, step: RetrievalStep) -> AbstractContextManager[object]:
         """Trace one retrieval step as the ``retrieval.<step>`` span.
