@@ -37,10 +37,6 @@ jobs:
           python-version: '3.12'
           enable-cache: true
       - run: uv build --all-packages --wheel --out-dir dist
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: package-wheels
-          path: dist/*.whl
       # Each check installs one wheel into its own fresh environment, so one job
       # covers every package; every package is checked even after a failure.
       - name: Install each wheel bare
