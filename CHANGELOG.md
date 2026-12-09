@@ -73,6 +73,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** `HarborAuthError` takes `forbidden` only as a keyword argument. [#177](https://github.com/cbtw-apac/HarborRAG/pull/177)
 - **Breaking.** Graph storage plug-ins must now accept source labels on every write. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - **Breaking.** Vector store plug-ins must take the caller's access on every search and refuse a call without it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- **Breaking.** Graph store plug-ins must refuse a traversal that carries no access scope. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
 
 #### harborrag-adapters
 
@@ -89,6 +90,8 @@ server, and give each deployment its own Temporal namespace.
 
 - Every search reads only the projects and sources the caller may read, inside Qdrant's dense, sparse and fused queries, and leaves out a hit whose document is stale or outside the caller's access before anything uses it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 - **Breaking.** A search with no access scope returns nothing, where it used to read the whole tenant. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- **Breaking.** Knowledge graph searches and the document and source listings refuse every call, from the MCP tools and the Python SDK alike, and so does a search that asks for the graph. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
+- Reading a passage, a document's context or its metadata by ID checks the caller's access at read time, and an item outside it answers exactly like one that does not exist. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
 
 #### Deployment
 
@@ -119,6 +122,10 @@ server, and give each deployment its own Temporal namespace.
 #### Deployment
 
 - **Breaking.** Migration `0051` lets the MCP server's PostgreSQL login read only an explicit list of tables, and the MCP server refuses to start while it can read any other. The migrating role needs `CREATEROLE`. Run the migration before deploying the new MCP server. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157)
+
+#### harborrag-engine
+
+- Citation locators that retrieval returns keep only the web page they link to, never its query, signature or credentials, nor an object-store address. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
 
 ### Known limitations
 
