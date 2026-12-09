@@ -339,6 +339,9 @@ _ESCALATIONS = {
     "create-on-database": _Escalation(
         ('GRANT CREATE ON DATABASE "{database}" TO {login}',), ("database {database}",)
     ),
+    "temporary-on-database": _Escalation(
+        ('GRANT TEMPORARY ON DATABASE "{database}" TO {login}',), ("database {database}",)
+    ),
     "create-on-another-schema": _Escalation(
         ("CREATE SCHEMA {role}", "GRANT CREATE ON SCHEMA {role} TO {login}"),
         ("schema {role}",),
@@ -416,6 +419,8 @@ async def test_acl_tables_writable_lists_tables_reached_without_a_direct_write_g
     - ``create-on-database``: database CREATE not checked. The login could create a
       schema named after itself, whose own ``acl_grants`` its default ``search_path``
       reads before ``public``'s.
+    - ``temporary-on-database``: database TEMPORARY not checked. A temporary
+      ``acl_grants`` would be read before ``public``'s on that pooled connection.
     - ``create-on-another-schema``: CREATE on schemas other than ``public`` not checked.
     - ``references-on-acl-grants``: REFERENCES not checked, or checked with
       ``has_table_privilege``, which is blind to this column grant. A foreign key from
@@ -470,3 +475,72 @@ async def test_downgrade_revokes_the_reader_grants(
 
     assert readable_after_downgrade == {}
     assert set(readable_after_upgrade) == ACL_READER_TABLES
+
+
+async def test_migrated_database_gives_public_no_temporary_tables(
+    acl_postgres_url: sa.URL, acl_postgres_template: str
+) -> None:
+    """After 0053 the search login cannot reach a temporary schema through PUBLIC.
+
+    The migrations ran on the template, and each test's copy gets the revoke again from
+    its fixture, so this reads the template. Kills the mutant that drops 0053's revoke,
+    which lets every login create a temporary ``acl_grants``.
+    """
+    async with _engine(acl_postgres_url) as engine, engine.connect() as connection:
+        may_create_temporary = await connection.scalar(
+            sa.text("SELECT has_database_privilege(:login, :database, 'TEMPORARY')"),
+            {"login": ACCESS_SEARCH_LOGIN, "database": acl_postgres_template},
+        )
+
+    assert may_create_temporary is False
+
+
+async def test_upgrade_takes_the_access_roles_out_of_a_writer_role(
+    acl_postgres_url: sa.URL, search_login_url: sa.URL
+) -> None:
+    """0053 revokes the access roles' other memberships, so none lends them a write.
+
+    Kills the mutant without that revoke: through the writer role the login could
+    delete grants, which the write check reports as ``acl_grants``.
+    """
+    writer = f"acl_probe_writer_{uuid4().hex[:12]}"
+    config = _build_config(acl_postgres_url.render_as_string(hide_password=False))
+    await _owner_execute(acl_postgres_url, f"CREATE ROLE {writer} NOLOGIN")
+    try:
+        for statement in (
+            f"GRANT DELETE ON acl_grants TO {writer}",
+            f"GRANT {writer} TO {ACCESS_SEARCH_LOGIN}",
+            f"GRANT {writer} TO {ACCESS_READER_ROLE}",
+        ):
+            await _owner_execute(acl_postgres_url, statement)
+        async with _engine(search_login_url) as search:
+            before = await acl_tables_writable(search)
+        await asyncio.to_thread(command.downgrade, config, "0052")
+        await asyncio.to_thread(command.upgrade, config, "head")
+        async with _engine(search_login_url) as search:
+            after = await acl_tables_writable(search)
+    finally:
+        await _drop_scratch_roles(acl_postgres_url, writer)
+
+    assert before == ("acl_grants",)
+    assert after == ()
+
+
+@pytest.mark.parametrize("privilege", ["DELETE", "UPDATE (role)"])
+async def test_upgrade_stops_while_public_holds_a_privilege_on_an_access_table(
+    privilege: str, acl_postgres_url: sa.URL
+) -> None:
+    """0053 refuses to finish while PUBLIC, and so the search login, may change a grant.
+
+    It names the table and does not revoke the grant itself. Kills the mutants that
+    check only named roles, which skips PUBLIC, and that read table grants only, which
+    misses the column grant.
+    """
+    config = _build_config(acl_postgres_url.render_as_string(hide_password=False))
+    await asyncio.to_thread(command.downgrade, config, "0052")
+    await _owner_execute(acl_postgres_url, f"GRANT {privilege} ON acl_grants TO PUBLIC")
+
+    with pytest.raises(
+        sa.exc.DBAPIError, match="PUBLIC holds privileges on access tables: acl_grants"
+    ):
+        await asyncio.to_thread(command.upgrade, config, "head")

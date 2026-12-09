@@ -11,15 +11,23 @@ missing; the operator gives ``harborrag_search`` its LOGIN and password, as
 ``scripts/deployment/dev.sh mcp-access`` does for the MCP login. As in 0051, both roles
 lose any SUPERUSER, CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS attribute and every
 default privilege that grants them future tables, and PUBLIC loses CREATE on schema
-``public``. The tables and columns are frozen here on purpose. The access write check
+``public``. Both roles also lose every role membership but ``harborrag_search``'s in
+``harborrag_access_read``, because a role they belong to could write what they may only
+read. PUBLIC loses TEMPORARY on the current database: a temporary table is searched
+before ``public``, so the login could otherwise shadow an access table on a pooled
+connection. The tables and columns are frozen here on purpose. The access write check
 keeps its own copy in ``control_plane.access_reader_grants``, and a test keeps the two
 equal. SQLite has no roles, so nothing runs there.
 
 The migrating role needs what 0051 needs: CREATEROLE when a role is missing or when the
-role setting, an attribute or the membership has to change, a superuser to remove
+role setting, an attribute or a membership has to change, a superuser to remove
 SUPERUSER, REPLICATION or BYPASSRLS, and ownership, or membership of the owner, of each
-public table on which either role holds a grant. A default privilege the migrating role
-cannot remove stops the upgrade with the clause to run.
+public table on which either role holds a grant. Revoking TEMPORARY from PUBLIC needs
+ownership of the database; without it Postgres only warns, and the access write check
+reports the database. A default privilege or a membership the migrating role cannot
+remove stops the upgrade with what to run. So does any privilege PUBLIC holds on an
+access table, which the search login would share: the migration does not revoke a grant
+other roles may rely on.
 
 Revision ID: 0053
 Revises: 0052
@@ -28,8 +36,8 @@ Phase: expand
 Reversible: yes; the downgrade revokes the reader role's table and column grants; both
             roles, their membership and the login's setting stay, so the next upgrade
             finds them. CONNECT on the database and USAGE on schema public stay too. The
-            removed role attributes, the removed default privileges and PUBLIC's
-            CREATE on schema public are not restored
+            removed role attributes, memberships and default privileges, and PUBLIC's
+            CREATE on schema public and TEMPORARY on the database, are not restored
 Touches: grants on tenants, acl_groups, acl_group_memberships, acl_grants, acl_api_keys,
          documents, projects and sources; roles harborrag_access_read and
          harborrag_search; no rows
@@ -71,7 +79,29 @@ _ACL_READER_COLUMNS = {
     "sources": ("id", "project_id", "tenant_id"),
 }
 
+_ACCESS_TABLES = (
+    "acl_api_keys",
+    "acl_audit_log",
+    "acl_group_memberships",
+    "acl_grants",
+    "acl_groups",
+    "acl_users",
+    "documents",
+    "projects",
+    "sources",
+    "tenants",
+)
+"""The reader's tables, the users and the audit log: PUBLIC may hold nothing on them."""
+
 _LOCK_TIMEOUT = "SET LOCAL lock_timeout = '5s'"
+
+_FOREIGN_MEMBERSHIPS = """
+    FROM pg_catalog.pg_auth_members AS m
+    JOIN pg_catalog.pg_roles AS granted ON granted.oid = m.roleid
+    JOIN pg_catalog.pg_roles AS grantee ON grantee.oid = m.member
+    WHERE grantee.rolname = 'harborrag_access_read'
+       OR (grantee.rolname = 'harborrag_search' AND granted.rolname <> 'harborrag_access_read')
+"""
 
 _CREATE_ROLES = """
 DO $$
@@ -98,10 +128,12 @@ END
 $$
 """
 
-_RESTRICT_ROLES = """
+_RESTRICT_ROLES = f"""
 DO $$
 DECLARE
     member record;
+    membership record;
+    remaining text;
 BEGIN
     FOR member IN
         SELECT rolname, concat_ws(
@@ -119,11 +151,33 @@ BEGIN
             EXECUTE format('ALTER ROLE %I %s', member.rolname, member.attributes);
         END IF;
     END LOOP;
+    FOR membership IN SELECT granted.rolname AS granted_role, grantee.rolname AS member_role
+        {_FOREIGN_MEMBERSHIPS}
+    LOOP
+        EXECUTE format('REVOKE %I FROM %I', membership.granted_role, membership.member_role);
+    END LOOP;
+    SELECT string_agg(format('%I in %I', grantee.rolname, granted.rolname), ', ')
+    INTO remaining
+    {_FOREIGN_MEMBERSHIPS};
+    IF remaining IS NOT NULL THEN
+        RAISE EXCEPTION 'the access roles still belong to other roles: %', remaining
+            USING HINT = 'As a superuser, or as the role that granted it, run REVOKE <role> '
+                'FROM <access role> for each; then apply the migrations again.';
+    END IF;
     IF EXISTS (
         SELECT FROM pg_catalog.pg_namespace AS space, aclexplode(space.nspacl) AS item
         WHERE space.nspname = 'public' AND item.grantee = 0 AND item.privilege_type = 'CREATE'
     ) THEN
         REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    END IF;
+    IF EXISTS (
+        SELECT FROM pg_catalog.pg_database AS d,
+            aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) AS item
+        WHERE d.datname = current_database()
+          AND item.grantee = 0
+          AND item.privilege_type = 'TEMPORARY'
+    ) THEN
+        EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
     END IF;
 END
 $$
@@ -181,6 +235,37 @@ BEGIN
             USING HINT = 'As a superuser or as that role, run ALTER DEFAULT PRIVILEGES <the clause> '
                 'REVOKE ALL ON TABLES FROM harborrag_search, harborrag_access_read; '
                 'then apply the migrations again.';
+    END IF;
+END
+$$
+"""
+
+
+_ACCESS_TABLE_NAMES = ", ".join(f"'{table}'" for table in _ACCESS_TABLES)
+
+_REFUSE_PUBLIC_TABLE_PRIVILEGES = f"""
+DO $$
+DECLARE
+    granted text;
+BEGIN
+    SELECT string_agg(c.relname, ', ' ORDER BY c.relname)
+    INTO granted
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS space ON space.oid = c.relnamespace
+    WHERE space.nspname = 'public'
+      AND c.relname IN ({_ACCESS_TABLE_NAMES})
+      AND (
+          EXISTS (SELECT FROM aclexplode(c.relacl) AS item WHERE item.grantee = 0)
+          OR EXISTS (
+              SELECT FROM pg_catalog.pg_attribute AS a
+              CROSS JOIN LATERAL aclexplode(a.attacl) AS item
+              WHERE a.attrelid = c.oid AND item.grantee = 0
+          )
+      );
+    IF granted IS NOT NULL THEN
+        RAISE EXCEPTION 'PUBLIC holds privileges on access tables: %', granted
+            USING HINT = 'As the owner of each table, run REVOKE ALL ON TABLE public.<table> '
+                'FROM PUBLIC; then apply the migrations again.';
     END IF;
 END
 $$
@@ -263,6 +348,7 @@ def upgrade() -> None:
     if not _on_postgres():
         return
     op.execute(_LOCK_TIMEOUT)
+    op.execute(_REFUSE_PUBLIC_TABLE_PRIVILEGES)
     op.execute(_CREATE_ROLES)
     op.execute(_RESTRICT_ROLES)
     op.execute(_REMOVE_DEFAULT_PRIVILEGES)
