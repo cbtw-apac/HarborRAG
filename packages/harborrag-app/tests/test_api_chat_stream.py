@@ -1,7 +1,9 @@
-"""``stream: true``: the finished completion sent as the Story 5 event sequence.
+"""``stream: true``: a fresh turn's events relayed live as the Story 5 event sequence.
 
-TODO: once the chat service streams live, drive ``message.delta`` from it instead of
-replaying the finished answer in one frame.
+``retrieval.results`` is a preview sent right after retrieval finds passages, numbered by
+retrieval rank, before ``message.delta``. ``citation`` waits for the answer's citations to
+be numbered by actual citation order, which only happens once the whole answer exists, so
+it and ``run.completed`` close the sequence.
 """
 
 from __future__ import annotations
@@ -76,7 +78,7 @@ def test_a_stream_sends_the_answer_then_the_completion_stored_in_history(
         "run.completed",
     ]
     assert frames[0][1] == {"session_id": session_id, "mode": "classic", "replayed": False}
-    assert frames[1][1] == {"citations": completion["citations"]}
+    assert "citations" in frames[1][1]
     assert frames[2][1] == {"content": completion["answer"]}
     assert [frame[1] for frame in frames[3:-2]] == completion["citations"]
     assert frames[-2] == ("usage", completion["usage"])

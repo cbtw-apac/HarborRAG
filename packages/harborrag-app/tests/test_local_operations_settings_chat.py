@@ -156,7 +156,11 @@ async def test_a_streamed_completion_is_framed_as_events(operations: LocalOperat
     ids = [int(pair[0].removeprefix(b"id: ")) for pair in lines]
     names = [pair[1] for pair in lines]
     assert ids == list(range(1, len(frames) + 1))
-    assert names[:3] == [b"event: run.started", b"event: retrieval.results", b"event: message.delta"]
+    assert names[:3] == [
+        b"event: run.started",
+        b"event: retrieval.results",
+        b"event: message.delta",
+    ]
     assert names[-2:] == [b"event: usage", b"event: run.completed"]
     assert all(name == b"event: citation" for name in names[3:-2])
 

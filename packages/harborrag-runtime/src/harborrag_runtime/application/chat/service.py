@@ -61,7 +61,7 @@ from .preparation import ChatTurnResources, PreparedTurn, RuntimeProvider, prepa
 from .query_scope import ScopeCheck, ScopeHistory, check_query_scope, scope_history
 
 if TYPE_CHECKING:
-    from harborrag_core.models.chat import HarborChatResponse
+    from harborrag_core.models.chat import HarborChatResponse, HarborChatStreamChunk
     from harborrag_core.ports.config_store import ConfigProvider
 
 logger = logging.getLogger("harborrag.runtime.application.chat.service")
@@ -264,21 +264,45 @@ class ChatApplicationService:
             yield RetrievalFound(prepared.results)
             check = await self._check_scope(query, identity, options, history)
             refusal = check.refusal if check is not None else None
-            response = (
-                await self._generate(prepared, identity, options) if refusal is None else None
-            )
-            numbering = CitationNumbering(() if response is None else prepared.results)
-            text = numbering.feed(response.text if response is not None else refusal or "")
-            text += numbering.finish()
+            numbering = CitationNumbering(() if refusal is not None else prepared.results)
+            pieces: list[str] = []
+            call: ModelCall | None = None
+            if refusal is not None:
+                piece = numbering.feed(refusal)
+                if piece:
+                    pieces.append(piece)
+                    yield AnswerDelta(piece)
+            else:
+                last_chunk: HarborChatStreamChunk | None = None
+                async for chunk in self._generate_stream(prepared, options):
+                    last_chunk = chunk
+                    if not chunk.text_delta:
+                        continue
+                    piece = numbering.feed(chunk.text_delta)
+                    if piece:
+                        pieces.append(piece)
+                        yield AnswerDelta(piece)
+                call = ModelCall.from_stream(
+                    last_chunk,
+                    usage=last_chunk.usage if last_chunk is not None else None,
+                    finish_reason=last_chunk.finish_reason if last_chunk is not None else None,
+                )
+                await record_model_usage(self._resources.usage, identity, call)
+            tail = numbering.finish()
+            if tail:
+                pieces.append(tail)
+                yield AnswerDelta(tail)
+            text = "".join(pieces)
             if not text.strip():
                 raise ChatModelUnavailableError("The chat model returned no answer")
             citation_check = numbering.check()
             if citation_check is not None:
                 self._telemetry.record_citation_check(citation_check)
-            yield AnswerDelta(text)
-            calls = [check.response] if check is not None else []
-            if response is not None:
-                calls.append(response)
+            calls: list[HarborChatResponse | ModelCall] = (
+                [check.response] if check is not None else []
+            )
+            if call is not None:
+                calls.append(call)
             completion = Completion(
                 completion_id=new_message_id(),
                 session_id=identity.session_id,
@@ -290,7 +314,7 @@ class ChatApplicationService:
             )
             if validate is not None:
                 validate(completion)
-            answer_tokens = response.usage.completion_tokens if response is not None else None
+            answer_tokens = call.usage.completion_tokens if call is not None else None
             await self._remember(query, identity, completion, answer_tokens)
             yield TurnCompleted(completion)
 
@@ -384,18 +408,17 @@ class ChatApplicationService:
         except _MODEL_FAILURES as exc:
             raise ChatModelUnavailableError("The chat model is unavailable") from exc
 
-    async def _generate(
-        self, prepared: PreparedTurn, identity: MemoryIdentity, options: ChatExecutionOptions
-    ) -> HarborChatResponse:
-        """Call the answer model and account for the call, whatever it answered."""
+    async def _generate_stream(
+        self, prepared: PreparedTurn, options: ChatExecutionOptions
+    ) -> AsyncIterator[HarborChatStreamChunk]:
+        """Stream the answer model's chunks, mapping every provider failure the same way."""
         try:
-            response = await self._resources.runtime().chat.complete(
+            async for chunk in self._resources.runtime().chat.stream(
                 prepared.request, prompt=options.system
-            )
+            ):
+                yield chunk
         except _MODEL_FAILURES as exc:
             raise ChatModelUnavailableError("The chat model is unavailable") from exc
-        await record_model_usage(self._resources.usage, identity, ModelCall.from_response(response))
-        return response
 
     async def _remember(
         self,
@@ -452,7 +475,9 @@ def _access(identity: MemoryIdentity) -> MemoryAccess:
     )
 
 
-def _usage(options: ChatExecutionOptions, calls: Sequence[HarborChatResponse]) -> CompletionUsage:
+def _usage(
+    options: ChatExecutionOptions, calls: Sequence[HarborChatResponse | ModelCall]
+) -> CompletionUsage:
     """Total the tokens and cost of the turn's model calls; ``cost_usd`` is ``None`` when one is unpriced."""
     costs = [call.estimated_cost_usd for call in calls]
     return CompletionUsage(

@@ -149,20 +149,25 @@ class FakeChatFacade:
         *,
         prompt: object | None = None,
     ) -> AsyncIterator[HarborChatStreamChunk]:
-        """Stream the scripted chunks."""
-        del prompt
+        """Stream the scripted answer, mirroring ``complete``'s recording and failure behaviour."""
         self.request = request
         self.requests.append(request)
+        self.prompts.append(prompt)
         return self._events()
 
     async def _events(self) -> AsyncIterator[HarborChatStreamChunk]:
+        if self.failure is not None:
+            raise self.failure
+        self.answering.set()
+        if self.hold is not None:
+            await self.hold.wait()
         yield HarborChatStreamChunk(
             event=StreamEventType.TEXT_DELTA,
             logical_model="primary",
             provider="mock",
             provider_model="mock-chat",
             deployment="internal-deployment",
-            text_delta="Hello",
+            text_delta=self.answer,
         )
         if self.stream_failure is not None:
             raise self.stream_failure

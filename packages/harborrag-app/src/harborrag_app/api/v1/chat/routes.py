@@ -44,9 +44,11 @@ COMPLETION_RESPONSES: dict[int | str, dict[str, object]] = {
             "text/event-stream": {
                 "schema": {
                     "type": "string",
-                    "description": "run.started, retrieval.results, one message.delta with the "
-                    "answer, one citation per numbered source, usage, then run.completed with "
-                    "the JSON completion body",
+                    "description": "run.started, retrieval.results with the found passages "
+                    "numbered by retrieval rank (a preview, not the final citation list), "
+                    "message.delta for each piece of the answer, one citation per numbered "
+                    "source in its final citation order, usage, then run.completed with the "
+                    "JSON completion body",
                 }
             }
         }
