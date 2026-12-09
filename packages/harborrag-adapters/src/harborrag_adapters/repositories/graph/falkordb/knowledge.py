@@ -2,15 +2,16 @@
 
 The port surface lives here; the Cypher and the row handling live in focused sibling
 modules (`knowledge_provisioning`, `knowledge_writes`, `knowledge_queries`,
-`knowledge_admin`) so each has a single reason to change.
+`knowledge_admin`, `knowledge_labels`) so each has a single reason to change.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from harborrag_adapters.repositories.graph.falkordb import (
     knowledge_admin,
+    knowledge_labels,
     knowledge_node_resolution,
     knowledge_provisioning,
     knowledge_queries,
@@ -27,6 +28,8 @@ from harborrag_core.ingestion import (
     KnowledgeGraphTraversal,
 )
 from harborrag_core.ingestion.label_rules import GraphWriteLabels
+from harborrag_core.ingestion.labels import SourceLabels
+from harborrag_core.ports.labels import GraphLabelSelection
 from harborrag_core.retrieval import (
     GraphNodeResolutionQuery,
     GraphNodeResolutionResult,
@@ -382,5 +385,49 @@ class FalkorKnowledgeGraphRepository:
     ) -> None:
         """Delete the tenant's whole projection."""
         await knowledge_admin.delete_tenant_projection(
+            await self.database_for(context, write=True), context=context
+        )
+
+    async def count_mislabelled(
+        self,
+        labels: SourceLabels,
+        selection: GraphLabelSelection,
+        *,
+        context: StorageOperationContext,
+    ) -> int:
+        """Count the selected records missing a label or holding another, one read per family."""
+        return await knowledge_labels.count_mislabelled(
+            await self.database_for(context), labels, selection, context=context
+        )
+
+    async def stamp(
+        self,
+        labels: SourceLabels,
+        selection: GraphLabelSelection,
+        *,
+        context: StorageOperationContext,
+    ) -> int:
+        """Set the labels on the selected mislabelled records, one statement per family."""
+        return await knowledge_labels.stamp(
+            await self.database_for(context, write=True), labels, selection, context=context
+        )
+
+    async def count_unlabelled(
+        self, *, known_source_ids: Collection[str], context: StorageOperationContext
+    ) -> int:
+        """Count the tenant's records lacking a known source label, or the tenant label."""
+        return await knowledge_labels.count_unlabelled(
+            await self.database_for(context), known_source_ids=known_source_ids, context=context
+        )
+
+    async def count_tenant_records_mislabelled(self, *, context: StorageOperationContext) -> int:
+        """Count the TENANT-owned and placeholder records lacking the tenant label."""
+        return await knowledge_labels.count_tenant_records_mislabelled(
+            await self.database_for(context), context=context
+        )
+
+    async def stamp_tenant_records(self, *, context: StorageOperationContext) -> int:
+        """Set the tenant label alone on the TENANT-owned and placeholder records lacking it."""
+        return await knowledge_labels.stamp_tenant_records(
             await self.database_for(context, write=True), context=context
         )

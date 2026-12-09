@@ -23,6 +23,7 @@ _COMMANDS_IN_HELP = (
     "chat",
     "doctor",
     "auth",
+    "labels",
 )
 
 
@@ -36,6 +37,7 @@ def _outside_a_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_old_name_exits_2_and_names_the_new_command(
     pair: tuple[str, str], replacement: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """An old command name exits 2 and names its replacement."""
     group, action = pair
 
     code = cli.main([group, action, "demo/jira-main", "--json", "--wait", "-x"])
@@ -53,6 +55,7 @@ def test_old_name_exits_2_and_names_the_new_command(
 def test_help_on_an_old_name_prints_the_hint_and_exits_2(
     pair: tuple[str, str], replacement: str, flag: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Help on an old command name prints the hint and exits 2."""
     group, action = pair
 
     code = cli.main([group, action, flag])
@@ -80,6 +83,7 @@ def test_help_on_an_old_name_prints_the_hint_and_exits_2(
 def test_an_old_group_alone_prints_its_hint_and_exits_2(
     group: str, hint: str, flag: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """An old group alone prints its hint and exits 2."""
     code = cli.main([group, *flag])
 
     captured = capsys.readouterr()
@@ -89,12 +93,14 @@ def test_an_old_group_alone_prints_its_hint_and_exits_2(
 
 @pytest.mark.parametrize("argv", [["retrieve", "x"], ["topology", "status"]])
 def test_removed_commands_are_unknown(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    """A removed command is unknown."""
     assert cli.main(argv) == 2
 
     assert "No such command" in capsys.readouterr().err
 
 
 def test_help_lists_only_the_spec_commands(capsys: pytest.CaptureFixture[str]) -> None:
+    """The top-level help lists only the specified commands."""
     assert cli.main(["--help"]) == 0
 
     out = capsys.readouterr().out
@@ -103,6 +109,7 @@ def test_help_lists_only_the_spec_commands(capsys: pytest.CaptureFixture[str]) -
 
 
 def test_no_output_string_names_an_old_command() -> None:
+    """No source file prints an old command name outside the legacy table."""
     source = Path(__file__).parents[1] / "src"
     legacy_table = source / "harborrag_app" / "cli" / "commands" / "legacy.py"
     pattern = re.compile(

@@ -10,14 +10,10 @@ import re
 
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
 from harborrag_adapters.repositories.graph.falkordb.knowledge_support import (
-    RELATION_IDENTIFIERS,
+    RELATIONSHIP_TYPES,
 )
 from harborrag_core.ingestion.labels import LABEL_PAYLOAD_KEYS
 
-# Indexed properties track the predicates the queries actually filter on. tenant_id leads
-# because every read, delete, and count scopes by it. owner_id is deliberately absent: it
-# duplicates tenant_id and appears in no query, serving only the writer's ownership
-# assertion.
 _INDEXED_PROPERTIES = (
     "tenant_id",
     "node_key",
@@ -25,9 +21,6 @@ _INDEXED_PROPERTIES = (
     "title_key",
     "graph_schema_version",
     "entity_type",
-    # node_kind was written on every node and filtered by nothing: the per-kind
-    # label served kind scans, so the property had no index and no reader. Health
-    # and admin queries that want one kind can now use either.
     "node_kind",
     "ownership_scope",
     "source_scope_id",
@@ -35,32 +28,53 @@ _INDEXED_PROPERTIES = (
     "document_version_id",
     *LABEL_PAYLOAD_KEYS,
 )
-# Relationship predicates were previously unindexed scans in every traversal, delete, and
-# count. Indexing tenant_id per relationship type covers the universal filter. It selects
-# nothing in a graph that holds one tenant, though, so the per-document lookups -- verify
-# by relation_id, retract and clean up by document_version_id -- need their own indexes,
-# or each one walks every edge of its type.
+"""Node properties the queries filter on, each indexed.
+
+``tenant_id`` leads because every read, delete and count scopes by it. ``node_kind`` is
+indexed so health and admin queries can select one kind by property as well as by its
+label. ``owner_id`` is left out: it duplicates ``tenant_id`` and no query reads it.
+"""
+
 _INDEXED_RELATION_PROPERTIES = ("tenant_id", "relation_id", "document_version_id")
-# The merge identity for a node is the full triple, so the uniqueness constraint must be
-# the same triple. node_key alone would both contradict the tenant merge key and reject a
-# future schema version writing the same key.
+"""Relationship properties indexed per relationship type.
+
+``tenant_id`` covers the filter every relationship query applies. It selects nothing in a
+graph that holds one tenant, so the per-document lookups (verify by ``relation_id``,
+retract and clean up by ``document_version_id``) need their own indexes, or each one
+walks every edge of its type.
+"""
+
 _NODE_CONSTRAINT_PROPERTIES = ("node_key", "graph_schema_version", "tenant_id")
-# The pre-tenancy constraint keyed node_key alone. It has to be dropped, not merely
-# superseded: left in place it rejects the second tenant of a shared node_key, which is
-# exactly the write the tenant merge key exists to allow.
+"""The node uniqueness constraint, the same triple as the node merge identity.
+
+``node_key`` alone would contradict the tenant merge key and reject a later schema
+version that writes the same key.
+"""
+
 _LEGACY_NODE_CONSTRAINT_PROPERTIES = ("node_key",)
-# FalkorDB reports idempotent DDL as "already indexed" / "... already exists". Anchoring
-# "already" to the word that follows is the point: a bare "exist" substring also matches
-# "index does not exist", which is a real failure that must propagate. The separator is
-# left loose ("already-exists", "AlreadyExists") so a provider reword cannot turn a
-# re-provision into a startup failure.
+"""The pre-tenancy constraint on ``node_key`` alone, which provisioning drops.
+
+Left in place, it rejects the second tenant of a shared ``node_key``, which is the write
+the tenant merge key exists to allow.
+"""
+
 _ALREADY_EXISTS = re.compile(r"already[\s_-]*(exists|indexed)", re.IGNORECASE)
-# Dropping a schema object that was never created is the steady state after the first
-# migration, so absence is success here. This must stay a separate matcher from
-# _ALREADY_EXISTS, which deliberately refuses to treat "does not exist" as benign.
+"""Matches FalkorDB's answer to idempotent DDL: "already indexed" or "already exists".
+
+"already" is anchored to the word that follows, because a bare "exist" also matches
+"index does not exist", a real failure that must propagate. The separator stays loose
+("already-exists", "AlreadyExists") so a provider rewording cannot turn a re-provision
+into a startup failure.
+"""
+
 _DOES_NOT_EXIST = re.compile(
     r"(does[\s_-]*not[\s_-]*exist|not[\s_-]*found|no[\s_-]*such)", re.IGNORECASE
 )
+"""Matches a drop of a schema object that was never created, which counts as success.
+
+That is the steady state after the first migration. It stays separate from
+``_ALREADY_EXISTS``, which must never treat "does not exist" as benign.
+"""
 
 
 def is_already_exists_error(error: Exception) -> bool:
@@ -74,10 +88,16 @@ def is_missing_schema_object_error(error: Exception) -> bool:
 
 
 async def provision_graph(database: FalkorDBClient) -> None:
-    """Create exact indexes and the native tenant-scoped uniqueness constraint."""
+    """Create exact indexes and the native tenant-scoped uniqueness constraint.
+
+    The legacy ``node_key`` constraint is dropped before the tenant constraint is created,
+    never the other way round. The tenant-keyed MERGE is already live when this runs, so a
+    create that raised for any reason other than "already exists" would otherwise leave
+    the legacy constraint rejecting the second tenant of a shared ``node_key``.
+    """
     for property_name in _INDEXED_PROPERTIES:
         await _create_index(database, property_name)
-    for relationship_type in sorted(set(RELATION_IDENTIFIERS.values())):
+    for relationship_type in RELATIONSHIP_TYPES:
         for property_name in _INDEXED_RELATION_PROPERTIES:
             await _create_relation_index(database, relationship_type, property_name)
     await database.write(
@@ -86,10 +106,6 @@ async def provision_graph(database: FalkorDBClient) -> None:
         "SET node.title_key = toLower(node.title)",
         {},
     )
-    # Drop before create, never the reverse. The tenant-keyed MERGE is already live by the
-    # time this runs, so leaving UNIQUE(node_key) in place rejects the second tenant of a
-    # shared node_key. Creating first and dropping second would leave exactly that state
-    # behind whenever the create raises for any reason other than "already exists".
     try:
         await database.drop_unique_node_constraint(
             label="KnowledgeNode",
