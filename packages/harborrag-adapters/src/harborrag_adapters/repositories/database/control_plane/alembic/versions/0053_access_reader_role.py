@@ -5,8 +5,9 @@ acl_groups, acl_group_memberships, acl_grants and acl_api_keys, on the ``documen
 ``tenant_id``, ``project_id``, ``source_id`` and ``active_document_version_id`` columns
 of documents, on the ``id`` and ``tenant_id`` columns of projects, on the ``id``,
 ``project_id`` and ``tenant_id`` columns of sources, and on nothing else. It never holds acl_users or
-acl_audit_log. The login ``harborrag_search`` reads through its membership, and its
-sessions start read-only. Both roles are created without a password when they are
+acl_audit_log. The login ``harborrag_search`` reads through its direct membership, granted
+even when it already reached the role through another one, which the cleanup below
+revokes; its sessions start read-only. Both roles are created without a password when they are
 missing; the operator gives ``harborrag_search`` its LOGIN and password, as
 ``scripts/deployment/dev.sh mcp-access`` does for the MCP login. As in 0051, both roles
 lose any SUPERUSER, CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS attribute and every
@@ -121,7 +122,12 @@ BEGIN
     ) THEN
         ALTER ROLE harborrag_search SET default_transaction_read_only = on;
     END IF;
-    IF NOT pg_has_role('harborrag_search', 'harborrag_access_read', 'MEMBER') THEN
+    IF NOT EXISTS (
+        SELECT FROM pg_catalog.pg_auth_members AS m
+        JOIN pg_catalog.pg_roles AS granted ON granted.oid = m.roleid
+        JOIN pg_catalog.pg_roles AS grantee ON grantee.oid = m.member
+        WHERE granted.rolname = 'harborrag_access_read' AND grantee.rolname = 'harborrag_search'
+    ) THEN
         GRANT harborrag_access_read TO harborrag_search;
     END IF;
 END

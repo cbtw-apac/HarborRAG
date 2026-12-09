@@ -526,6 +526,58 @@ async def test_upgrade_takes_the_access_roles_out_of_a_writer_role(
     assert after == ()
 
 
+_DIRECT_MEMBERSHIP = sa.text(
+    """
+    SELECT EXISTS (
+        SELECT FROM pg_catalog.pg_auth_members AS m
+        JOIN pg_catalog.pg_roles AS granted ON granted.oid = m.roleid
+        JOIN pg_catalog.pg_roles AS grantee ON grantee.oid = m.member
+        WHERE granted.rolname = :granted AND grantee.rolname = :member
+    )
+    """
+)
+
+
+async def test_upgrade_grants_the_reader_role_directly_when_reached_through_another(
+    acl_postgres_url: sa.URL, search_login_url: sa.URL
+) -> None:
+    """0053 grants the reader role to the login itself, so the cleanup cannot cut it off.
+
+    Kills the mutant that skips the grant when the login already reaches the reader
+    role through another role: the cleanup revokes that role, and the login could then
+    read none of the access tables.
+    """
+    bridge = f"acl_probe_bridge_{uuid4().hex[:12]}"
+    config = _build_config(acl_postgres_url.render_as_string(hide_password=False))
+    await _owner_execute(acl_postgres_url, f"CREATE ROLE {bridge} NOLOGIN")
+    try:
+        for statement in (
+            f"REVOKE {ACCESS_READER_ROLE} FROM {ACCESS_SEARCH_LOGIN}",
+            f"GRANT {ACCESS_READER_ROLE} TO {bridge}",
+            f"GRANT {bridge} TO {ACCESS_SEARCH_LOGIN}",
+        ):
+            await _owner_execute(acl_postgres_url, statement)
+        await asyncio.to_thread(command.downgrade, config, "0052")
+        await asyncio.to_thread(command.upgrade, config, "head")
+        async with _engine(acl_postgres_url) as owner, owner.connect() as connection:
+            direct = await connection.scalar(
+                _DIRECT_MEMBERSHIP, {"granted": ACCESS_READER_ROLE, "member": ACCESS_SEARCH_LOGIN}
+            )
+            bridged = await connection.scalar(
+                _DIRECT_MEMBERSHIP, {"granted": bridge, "member": ACCESS_SEARCH_LOGIN}
+            )
+        async with _engine(search_login_url) as search, search.connect() as connection:
+            grants = await connection.scalar(sa.text("SELECT count(*) FROM acl_grants"))
+    finally:
+        await _drop_scratch_roles(acl_postgres_url, bridge)
+        await _owner_execute(
+            acl_postgres_url, f"GRANT {ACCESS_READER_ROLE} TO {ACCESS_SEARCH_LOGIN}"
+        )
+
+    assert (direct, bridged) == (True, False)
+    assert grants == 0
+
+
 @pytest.mark.parametrize("privilege", ["DELETE", "UPDATE (role)"])
 async def test_upgrade_stops_while_public_holds_a_privilege_on_an_access_table(
     privilege: str, acl_postgres_url: sa.URL
