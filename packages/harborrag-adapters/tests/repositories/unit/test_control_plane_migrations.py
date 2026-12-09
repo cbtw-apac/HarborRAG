@@ -118,8 +118,12 @@ def test_failed_revision_keeps_earlier_revisions_committed(tmp_path: Path) -> No
 def test_autocommit_block_commits_inside_a_revision(tmp_path: Path) -> None:
     """A committed batch survives a later failure in the revision.
 
-    The mutant that drops ``transaction_per_migration`` is killed on PostgreSQL, by
-    ``test_autocommit_block_postgres.py``; SQLite has no transactional DDL.
+    This checks that the ``autocommit_block`` batch stays committed, not that the
+    revision's other DDL rolls back. SQLite itself can roll DDL back, but the sqlite3
+    driver's legacy transaction control opens no transaction before the first write, so
+    DDL issued before it commits on its own. The mutant that drops
+    ``transaction_per_migration`` is therefore killed on PostgreSQL, by
+    ``test_autocommit_block_postgres.py``.
     """
     scripts = _script_directory(
         tmp_path,
