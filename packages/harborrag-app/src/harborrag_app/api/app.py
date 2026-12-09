@@ -13,14 +13,15 @@ import asyncio
 import inspect
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, cast
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
-from starlette.routing import compile_path
+from fastapi.routing import APIRoute
+from starlette.routing import BaseRoute, compile_path
 
 from harborrag_app import __version__
 from harborrag_app.api.auth.dependencies import build_token_verifier
@@ -63,6 +64,26 @@ def _redirect_root(request: Request) -> RedirectResponse:
     """Send humans to docs when enabled, otherwise to the liveness probe."""
     settings: ApiSettings = request.app.state.settings
     return RedirectResponse(url="/docs" if settings.docs_enabled else "/healthz")
+
+
+def _documented_paths(routes: Sequence[BaseRoute], prefix: str = "") -> Iterator[str]:
+    """Yield the paths ``app.openapi()`` documents, in its order, without building the schema.
+
+    Building the whole schema to read its path list was most of the app's construction
+    time. FastAPI keeps an included router as one route entry holding the router and its
+    include options (``original_router``, ``include_context``), not copies of its routes,
+    so the walk follows those. ``test_metric_route_templates_are_the_documented_paths_in_order``
+    fails if a FastAPI upgrade changes that layout.
+    """
+    for route in routes:
+        router = getattr(route, "original_router", None)
+        if isinstance(router, APIRouter):
+            include = getattr(route, "include_context", None)
+            if getattr(include, "include_in_schema", True):
+                nested_prefix = prefix + str(getattr(include, "prefix", ""))
+                yield from _documented_paths(router.routes, nested_prefix)
+        elif isinstance(route, APIRoute) and route.include_in_schema:
+            yield prefix + route.path
 
 
 async def _recover_pending_submissions(app: FastAPI) -> None:
@@ -381,6 +402,6 @@ def create_fastapi_app(settings: ApiSettings | None = None) -> FastAPI:
     register_routes(app)
     install_openapi(app)
     app.state.api_metric_routes = tuple(
-        (path, compile_path(path)[0]) for path in app.openapi()["paths"]
+        (path, compile_path(path)[0]) for path in dict.fromkeys(_documented_paths(app.routes))
     )
     return app

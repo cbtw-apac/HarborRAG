@@ -12,17 +12,23 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from harborrag_core.ports.api_keys import ApiKeyManager, ApiKeyReader, ApiKeyRecord
+from harborrag_core.ports.known_tenants import KnownTenants
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.api_keys import generate_key, hash_matches, parse_key
+from harborrag_core.security.context import PLATFORM_TENANT_ID, AccessContext
 
 MIN_LIFETIME = timedelta(hours=1)
 MAX_LIFETIME: dict[str, timedelta] = {
     "dev": timedelta(days=7),
-    "staging": timedelta(days=30),
+    "staging": timedelta(days=90),
     "prod": timedelta(days=90),
 }
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,127}$")
-_OWNER_RE = re.compile(r"^(user|svc|team)-[a-z0-9][a-z0-9-]{0,120}$")
+_OWNER_RE = re.compile(r"^(user|svc)-[a-z0-9][a-z0-9-]{0,120}$")
 _MAX_REASON = 256
+_MAX_OPERATOR = 255  # AccessContext.principal_id holds at most this many characters
+_VERIFIER = "harborrag-mcp-server"
 _MISS_TTL = timedelta(seconds=5)
 _MISS_CACHE_SIZE = 10_000
 
@@ -33,6 +39,30 @@ def _utc_now() -> datetime:
 
 class ApiKeyPolicyError(ValueError):
     """A create or revoke request that the key policy rejects."""
+
+
+def check_key_name(name: str) -> None:
+    """Refuse a key name the policy does not allow.
+
+    The CLI checks the name before it derives the default secret file from it, so a
+    name such as ``../x`` or an absolute path never creates a directory.
+
+    Args:
+        name: The key's device or workload name.
+
+    Raises:
+        ApiKeyPolicyError: ``name`` is not 1-128 lowercase letters, digits or ``-``.
+    """
+    if not _NAME_RE.fullmatch(name):
+        raise ApiKeyPolicyError("name must be 1-128 lowercase letters, digits or '-'")
+
+
+class TenantNotFound(ApiKeyPolicyError):
+    """A key was requested for a tenant that holds nothing yet, which is most likely a typo."""
+
+
+class KeyNotFound(ApiKeyPolicyError):
+    """A revoke named a key id that does not exist."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +102,10 @@ class ApiKeyVerificationService:
             return None  # malformed or from another environment: no lookup at all
         if self._recently_missed(parsed.key_id):
             return None
-        record = await self._reader.get_by_key_id(parsed.key_id)
+        # The key id is all a request carries: its tenant is read from the record,
+        # so the lookup runs under the explicit platform scope.
+        context = StorageOperationContext.platform(_VERIFIER, operation_kind="mcp_key.verify")
+        record = await self._reader.get_by_key_id(parsed.key_id, context=context)
         if record is None:
             self._remember_miss(parsed.key_id)
             return None
@@ -129,6 +162,7 @@ class ApiKeyManagementService:
     def __init__(
         self,
         manager: ApiKeyManager,
+        tenants: KnownTenants,
         *,
         environment: str,
         clock: Callable[[], datetime] = _utc_now,
@@ -136,6 +170,7 @@ class ApiKeyManagementService:
         if environment not in MAX_LIFETIME:
             raise ValueError(f"unsupported key environment: {environment!r}")
         self._manager = manager
+        self._tenants = tenants
         self._environment = environment
         self._clock = clock
 
@@ -146,7 +181,15 @@ class ApiKeyManagementService:
     async def create_key(
         self, *, operator: str, tenant_id: str, owner: str, name: str, lifetime: timedelta
     ) -> CreatedKey:
+        self._validate_operator(operator)
         self._validate(tenant_id=tenant_id, owner=owner, name=name, lifetime=lifetime)
+        discovery = StorageOperationContext.platform(operator, operation_kind="tenant.discover")
+        if not await self._tenants.exists(tenant_id, context=discovery):
+            # Names no value: the CLI echoes this message to the operator.
+            raise TenantNotFound(
+                "tenant_id names no known tenant: it has no project, connection, settings "
+                "or ingestion yet"
+            )
         now = self._clock()
         new = generate_key(self._environment)
         record = ApiKeyRecord(
@@ -160,7 +203,9 @@ class ApiKeyManagementService:
             created_by=operator,
             expires_at=now + lifetime,
         )
-        await self._manager.create(record)
+        await self._manager.create(
+            record, context=self._tenant_context(operator, tenant_id, "mcp_key.create")
+        )
         return CreatedKey(
             key_id=new.key_id,
             tenant_id=tenant_id,
@@ -171,21 +216,46 @@ class ApiKeyManagementService:
         )
 
     async def revoke_key(self, *, operator: str, key_id: str, reason: str) -> bool:
+        self._validate_operator(operator)
         self._validate_reason(reason)
-        return await self._manager.revoke(key_id, at=self._clock(), by=operator, reason=reason)
+        # A key id names its own tenant, so revoking by id is a platform operation.
+        context = StorageOperationContext.platform(operator, operation_kind="mcp_key.revoke")
+        revoked = await self._manager.revoke(
+            key_id, at=self._clock(), by=operator, reason=reason, context=context
+        )
+        # False means unknown or already revoked; keys are never deleted, so a
+        # lookup after the fact tells the two apart without a race.
+        if not revoked and await self._manager.get_by_key_id(key_id, context=context) is None:
+            raise KeyNotFound("no key with this id")  # no input echoed
+        return revoked
 
     async def revoke_owner(
         self, *, operator: str, tenant_id: str, owner: str, reason: str
     ) -> list[str]:
+        self._validate_operator(operator)
         self._validate_reason(reason)
-        if not tenant_id.strip():
-            raise ApiKeyPolicyError("tenant_id must not be empty")
+        context = self._tenant_context(operator, tenant_id, "mcp_key.revoke_owner")
         return await self._manager.revoke_by_owner(
-            tenant_id, owner, at=self._clock(), by=operator, reason=reason
+            tenant_id, owner, at=self._clock(), by=operator, reason=reason, context=context
         )
 
-    async def list_keys(self, tenant_id: str) -> list[ApiKeyRecord]:
-        return await self._manager.list_for_tenant(tenant_id)
+    async def list_keys(self, *, operator: str, tenant_id: str) -> list[ApiKeyRecord]:
+        self._validate_operator(operator)
+        context = self._tenant_context(operator, tenant_id, "mcp_key.list")
+        return await self._manager.list_for_tenant(tenant_id, context=context)
+
+    @staticmethod
+    def _tenant_context(
+        operator: str, tenant_id: str, operation_kind: str
+    ) -> StorageOperationContext:
+        if not tenant_id.strip():
+            raise ApiKeyPolicyError("tenant_id must not be empty")
+        if tenant_id != tenant_id.strip():
+            raise ApiKeyPolicyError("tenant_id must not have surrounding whitespace")
+        if tenant_id == PLATFORM_TENANT_ID:
+            raise ApiKeyPolicyError("tenant_id must name a tenant, not the reserved platform scope")
+        access = AccessContext(principal_id=operator, tenant_id=TenantId(tenant_id))
+        return StorageOperationContext.for_access(access, operation_kind=operation_kind)
 
     def _validate(self, *, tenant_id: str, owner: str, name: str, lifetime: timedelta) -> None:
         if (
@@ -198,17 +268,23 @@ class ApiKeyManagementService:
         if tenant_id == "*":
             # The transport reads "*" as "every tenant"; a reader key names one.
             raise ApiKeyPolicyError("tenant_id must name one tenant, not the '*' wildcard")
+        if tenant_id == PLATFORM_TENANT_ID:
+            raise ApiKeyPolicyError("tenant_id must name a tenant, not the reserved platform scope")
         if not _OWNER_RE.fullmatch(owner):
             raise ApiKeyPolicyError(
-                "owner must look like user-<name>, svc-<name> or team-<name> (lowercase, digits, '-')"
+                "owner must look like user-<name>, svc-<name> (lowercase, digits, '-')"
             )
-        if not _NAME_RE.fullmatch(name):
-            raise ApiKeyPolicyError("name must be 1-128 lowercase letters, digits or '-'")
+        check_key_name(name)
         if lifetime < MIN_LIFETIME:
             raise ApiKeyPolicyError("lifetime must be at least 1 hour")
         if lifetime > self.max_lifetime:
             days = self.max_lifetime.days
             raise ApiKeyPolicyError(f"lifetime must not exceed {days} days in {self._environment}")
+
+    @staticmethod
+    def _validate_operator(operator: str) -> None:
+        if not operator.strip() or len(operator) > _MAX_OPERATOR:
+            raise ApiKeyPolicyError("the operator identity must be 1-255 characters")
 
     @staticmethod
     def _validate_reason(reason: str) -> None:

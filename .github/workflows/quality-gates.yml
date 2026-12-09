@@ -1,10 +1,11 @@
 name: Quality Gates
 
+# Pull requests run on every base branch, stacked feature branches included.
 on:
   push:
-    branches: [ main, dev/* ]
+    branches: [ main, dev/** ]
   pull_request:
-    branches: [ main, dev/* ]
+  workflow_dispatch:
 
 concurrency:
   group: quality-gates-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
@@ -13,10 +14,16 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # docling is the only path to torch and its CUDA wheels; the lint gates never import it.
+  WITHOUT_DOCLING: --no-extra pdf --no-extra pdf-docling --no-extra parsers-all --no-extra all
+
+# The gates run as parallel jobs so one failure does not hide the others' results.
 jobs:
-  build-test:
+  lint:
+    name: Lint and architecture
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -30,13 +37,93 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Install system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential
+      - name: Install dev dependencies
+        run: uv sync --all-packages --all-extras $WITHOUT_DOCLING
 
+      - name: Validate pre-commit config
+        run: uv run pre-commit validate-config .pre-commit-config.yaml
+
+      # The file hooks (whitespace, YAML/TOML/JSON syntax, merge markers, private
+      # keys). check-added-large-files passes here without looking: it checks only
+      # newly staged files. The skipped local hooks run as the make targets below.
+      - name: Pre-commit file checks
+        env:
+          SKIP: ruff-format,ruff-check,file-length,complexity-ratchet
+        run: uv run pre-commit run --all-files --show-diff-on-failure
+
+      - name: Documentation publication boundary
+        run: |
+          uv run python website/check_publication.py
+          uv run python website/check_docs_publish_path.py
+
+      - name: Lint
+        run: uv run make lint
+
+      - name: Complexity ratchet
+        run: uv run make complexity
+
+      - name: File length
+        run: uv run make file-length
+
+      - name: Import boundaries
+        run: uv run make import-boundaries
+
+      - name: Dependency direction check
+        run: uv run make deps-check
+
+      - name: Compile check
+        run: uv run make compile
+
+  typecheck:
+    name: Type check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
+        with:
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      # Every extra, docling included, so mypy checks calls into each library
+      # against that library's own types.
       - name: Install dev dependencies
         run: uv sync --all-packages --all-extras
+
+      # mypy revalidates every cached entry, so any earlier cache is a safe start: a
+      # warm cache takes the check from about two minutes to seconds.
+      - name: Restore mypy cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
+          restore-keys: |
+            mypy-${{ hashFiles('uv.lock', 'pyproject.toml') }}-
+            mypy-
+
+      - name: Type check
+        run: uv run make typecheck
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
+        with:
+          python-version: '3.12'
 
       # Ignored vulnerabilities must each carry a reason and a removal condition.
       # Prefer upgrading; only ignore when no fixed release exists upstream.
@@ -62,31 +149,16 @@ jobs:
             --ignore-vuln CVE-2026-69112 \
             --ignore-vuln GHSA-4j2p-28q2-5m79
 
-      - name: Validate pre-commit config
-        run: uv run pre-commit validate-config .pre-commit-config.yaml
-
-      - name: Documentation publication boundary
+  # Branch rules require a check named build-test, so this job keeps that name and
+  # passes only when every gate above passed.
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [lint, typecheck, audit]
+    if: always()
+    steps:
+      - name: Every gate passed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
         run: |
-          uv run python website/check_publication.py
-          uv run python website/check_docs_publish_path.py
-
-      - name: Lint
-        run: uv run make lint
-
-      - name: Complexity ratchet
-        run: uv run make complexity
-
-      - name: File length
-        run: uv run make file-length
-
-      - name: Import boundaries
-        run: uv run make import-boundaries
-
-      - name: Type check
-        run: uv run make typecheck
-
-      - name: Dependency direction check
-        run: uv run make deps-check
-
-      - name: Compile check
-        run: uv run make compile
+          echo "::error::lint=${{ needs.lint.result }} typecheck=${{ needs.typecheck.result }} audit=${{ needs.audit.result }}"
+          exit 1
