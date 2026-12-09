@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
@@ -11,10 +13,12 @@ from harborrag_core.contracts.errors import (
     HarborPreconditionFailedError,
     HarborUnavailableError,
 )
+from harborrag_core.domain.connection import Connection
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
 from harborrag_core.ingestion import IngestionTaskState
 from harborrag_core.testing.acl_canary import CBTW
+from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
 from harborrag_core.testing.fakes import FakeSecrets
 from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
 from harborrag_runtime.application.control_plane.connections import ConnectionService
@@ -308,6 +312,50 @@ async def test_a_project_whose_deleted_connection_fails_to_purge_is_kept(
     assert len(deleted_after_failure) == 1
     assert retried is None
     assert await control_plane.projects.get("demo", tenant_ids=None) is None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_connection_revived_after_the_listing_keeps_its_data_and_the_project(
+    services: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A put that revives a deleted connection between the listing and the claim wins.
+
+    The request purge claims only rows still ``deleted``, so the revived connection
+    keeps its data and secrets, the project stays, and the delete answers unavailable.
+    Kills the mutant that claims any status but ``deleting``: it would purge the live
+    connection and then delete the project.
+    """
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=False)
+    listed = FakeConnectionRepository.list
+    revivals: list[ConnectionKey] = []
+
+    async def list_then_revive(
+        repository: FakeConnectionRepository, **filters: Any
+    ) -> tuple[list[Connection], str | None]:
+        page = await listed(repository, **filters)
+        if filters.get("status") == "deleted" and not revivals:
+            revivals.append(DELETED_KEY)
+            await connections.put(DELETED_KEY, JIRA_WRITE, actor="u_ops")
+        return page
+
+    monkeypatch.setattr(FakeConnectionRepository, "list", list_then_revive)
+    removals_before = list(removal.calls)
+
+    with pytest.raises(HarborUnavailableError):
+        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    await connections.aclose()
+
+    revived = await connections.stored(DELETED_KEY)
+    secrets = control_plane.secrets
+    assert isinstance(secrets, FakeSecrets)
+    assert revivals == [DELETED_KEY]
+    assert revived.status == "active"
+    assert removal.calls == removals_before
+    assert revived.secret_refs
+    assert all((CBTW, ref) in secrets.values for ref in revived.secret_refs)
+    assert await control_plane.projects.get("demo", tenant_ids=None) is not None
 
 
 @pytest.mark.acl

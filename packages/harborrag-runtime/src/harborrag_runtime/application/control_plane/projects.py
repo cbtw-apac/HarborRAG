@@ -26,7 +26,7 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
 )
 from harborrag_core.domain.activity import ActivityEntry
-from harborrag_core.domain.connection import CONNECTION_ID_PATTERN, Connection
+from harborrag_core.domain.connection import CONNECTION_ID_PATTERN, Connection, ConnectionStatus
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
 from harborrag_engine.control_plane.connection_views import project_view, resolve_any_version
@@ -41,6 +41,8 @@ logger = logging.getLogger("harborrag.runtime.application.control_plane.projects
 
 _NO_JOB: Final = ""
 """Job ID of a purge that runs inside the delete request, which no job records."""
+_STILL_DELETED: frozenset[ConnectionStatus] = frozenset({"deleted"})
+"""The only status a request purge claims, so a connection revived since it was listed stays."""
 
 
 class ProjectIdTakenError(HarborConflictError):
@@ -329,8 +331,9 @@ class ProjectService:
     async def _purge_deleted_connections(self, project: Project) -> None:
         """Claim and purge the project's connections deleted without purge, in this request.
 
-        A connection revived before its claim is not purged. One whose purge fails goes
-        back to ``deleted``, so the next delete of the project purges it again.
+        Only a row still ``deleted`` is claimed, so a connection revived after the listing,
+        even before its claim, is not purged. One whose purge fails goes back to
+        ``deleted``, so the next delete of the project purges it again.
 
         Args:
             project: Project about to be deleted.
@@ -341,7 +344,9 @@ class ProjectService:
         """
         connections = self._control_plane().connections
         for connection in await self._deleted_connections(project):
-            if await self._connections.claim_removal(connection, job_id=_NO_JOB, purge=True):
+            if await self._connections.claim_removal(
+                connection, job_id=_NO_JOB, purge=True, only_from=_STILL_DELETED
+            ):
                 await self._connections.finish_deletion(connection, job_id=_NO_JOB, purge=True)
                 await connections.set_status(
                     tenant_id=connection.tenant_id,

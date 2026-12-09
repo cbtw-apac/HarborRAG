@@ -654,7 +654,14 @@ class ConnectionService:
         self.spawn(self.finish_deletion(connection, job_id=job.id, purge=purge))
         return job.id
 
-    async def claim_removal(self, connection: Connection, *, job_id: str, purge: bool) -> bool:
+    async def claim_removal(
+        self,
+        connection: Connection,
+        *,
+        job_id: str,
+        purge: bool,
+        only_from: frozenset[ConnectionStatus] = _CLAIMABLE_STATUSES,
+    ) -> bool:
         """Mark the connection ``deleting`` for ``job_id``, unless a removal already holds it.
 
         A ``put`` cannot write over a ``deleting`` row, so a claimed connection, a deleted
@@ -664,16 +671,20 @@ class ConnectionService:
             connection: The connection to claim, live or deleted.
             job_id: Job that records the removal.
             purge: The removal also drops the Postgres history and the row.
+            only_from: Statuses the row may have when claimed. A caller that listed
+                deleted rows passes ``{"deleted"}``, so a row revived since its listing
+                is not claimed. ``deleting`` is never claimable.
 
         Returns:
-            True when this call claimed it; False when it is gone or already ``deleting``.
+            True when this call claimed it; False when it is gone, already ``deleting``,
+            or in a status outside ``only_from``.
         """
         return await self._control_plane().connections.set_status(
             tenant_id=connection.tenant_id,
             source_key=connection.source_key,
             status="deleting",
             detail={"job_id": job_id, "purge": purge},
-            only_from=_CLAIMABLE_STATUSES,
+            only_from=only_from & _CLAIMABLE_STATUSES,
         )
 
     async def finish_deletion(self, connection: Connection, *, job_id: str, purge: bool) -> None:
