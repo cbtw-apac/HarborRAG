@@ -8,7 +8,7 @@ implemented: mypy checks it on every run.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from harborrag_core.ingestion import (
@@ -19,6 +19,7 @@ from harborrag_core.ingestion import (
     GraphSchemaMigrationVerification,
     KnowledgeGraphTraversal,
 )
+from harborrag_core.ingestion.label_rules import GraphWriteLabels, require_tenant_labels
 from harborrag_core.ports.indexing import KnowledgeGraphRepositoryPort
 from harborrag_core.schemas.storage import StorageOperationContext
 
@@ -29,16 +30,27 @@ class FakeKnowledgeGraphRepository:
 
     Nodes are keyed by ``node_key`` and relations by ``relation_id``, so writes merge and
     re-writes are idempotent, which is what the FalkorDB repository's ``MERGE`` gives.
+    Labels are worked out for every record before any is stored, as the adapter does, and
+    a placeholder never replaces a concrete node or that node's labels.
+
+    Attributes:
+        nodes: Stored nodes by node key.
+        relations: Stored relations by relation ID.
+        retracted_relations: Every relation ``delete_relations`` was asked to retract.
+        labels_by_key: Label properties of each stored record, by node key or relation ID.
     """
 
     nodes: dict[str, GraphNodeRecord] = field(default_factory=dict)
     relations: dict[str, GraphEdgeRecord] = field(default_factory=dict)
     retracted_relations: list[GraphEdgeRecord] = field(default_factory=list)
+    labels_by_key: dict[str, dict[str, str]] = field(default_factory=dict)
 
     async def connect(self) -> None:
+        """Do nothing: there is no connection."""
         return None
 
     async def close(self) -> None:
+        """Do nothing: there is no connection."""
         return None
 
     async def write_projection(
@@ -46,12 +58,16 @@ class FakeKnowledgeGraphRepository:
         nodes: Sequence[GraphNodeRecord],
         relations: Sequence[GraphEdgeRecord],
         *,
+        labels: GraphWriteLabels,
         context: StorageOperationContext,
     ) -> None:
+        """Store the records and their labels once every record could be labelled."""
         self._require_tenant(context, (node.owner_id for node in nodes))
         self._require_tenant(context, (relation.owner_id for relation in relations))
-        self.nodes.update((node.node_key, node) for node in nodes)
+        write = labelled_write(self.nodes, nodes, relations, labels=labels, context=context)
+        self.nodes.update((node.node_key, node) for node in write.nodes)
         self.relations.update((relation.relation_id, relation) for relation in relations)
+        self.labels_by_key.update(write.labels_by_key)
 
     async def verify_projection(
         self,
@@ -60,6 +76,7 @@ class FakeKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> GraphProjectionVerification:
+        """Report which of the records are missing from the store."""
         del context
         missing_nodes = tuple(
             sorted(node.node_key for node in nodes if node.node_key not in self.nodes)
@@ -90,6 +107,7 @@ class FakeKnowledgeGraphRepository:
         direction: str,
         context: StorageOperationContext,
     ) -> KnowledgeGraphTraversal:
+        """Return the node's direct neighbours, in either direction."""
         del max_depth, direction, context
         # One hop, undirected, which is all a fake needs to show that an edgeless node
         # reaches nothing -- the property the retraction contract below depends on.
@@ -125,7 +143,6 @@ class FakeKnowledgeGraphRepository:
         has staged the same placeholder without its relation yet; an edgeless node is
         unreachable by ``traverse`` above, so cleanup can reap it later.
         """
-
         self._require_tenant(context, (relation.owner_id for relation in relations))
         self.retracted_relations.extend(relations)
         for relation in relations:
@@ -137,6 +154,7 @@ class FakeKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> None:
+        """Delete the version's nodes and relations and every relation touching them."""
         del context
         removed = {
             key
@@ -157,9 +175,11 @@ class FakeKnowledgeGraphRepository:
         nodes: Sequence[GraphNodeRecord],
         relations: Sequence[GraphEdgeRecord],
         *,
+        labels: GraphWriteLabels,
         context: StorageOperationContext,
     ) -> None:
-        await self.write_projection(nodes, relations, context=context)
+        """Write the new links with their labels, then retract the version's other links."""
+        await self.write_projection(nodes, relations, labels=labels, context=context)
         retained = {relation.relation_id for relation in relations}
         obsolete = tuple(
             relation
@@ -178,7 +198,6 @@ class FakeKnowledgeGraphRepository:
         grace_seconds: int = 3600,
     ) -> int:
         """In-memory twin: no clock, so the grace period is not modelled."""
-
         del grace_seconds
         referenced = {
             key
@@ -204,6 +223,7 @@ class FakeKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> None:
+        """Retract the scope's legacy relations once the rebuilt records are all present."""
         verification = await self.verify_projection(nodes, relations, context=context)
         if not verification.valid:
             raise ValueError("rebuilt source manifests failed verification")
@@ -223,6 +243,7 @@ class FakeKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> None:
+        """Delete the item's versions, the item and the relations touching it."""
         versions = {
             str(relation.document_version_id)
             for relation in self.relations.values()
@@ -241,6 +262,7 @@ class FakeKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> None:
+        """Delete the scope's relations and nodes, keeping shared external stubs."""
         del context
         # Like the FalkorDB store: an external stub is shared by every scope linking its
         # item, so only this scope's relations to it go, and an orphan is left for
@@ -266,6 +288,7 @@ class FakeKnowledgeGraphRepository:
         active_source_item_node_keys: Sequence[str],
         context: StorageOperationContext,
     ) -> GraphSchemaMigrationVerification:
+        """Report which chunks and source items are missing from the store."""
         del context
         missing = tuple(
             sorted(chunk_id for chunk_id in evidence_chunk_ids if chunk_id not in self.nodes)
@@ -284,6 +307,7 @@ class FakeKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> None:
+        """Do nothing: the fake holds no pre-v2 records."""
         del context
 
     async def tenant_projection_counts(
@@ -291,6 +315,7 @@ class FakeKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> tuple[int, int]:
+        """Return how many nodes and relations are stored."""
         del context
         return (len(self.nodes), len(self.relations))
 
@@ -299,11 +324,13 @@ class FakeKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> None:
+        """Delete every node and relation."""
         del context
         self.nodes.clear()
         self.relations.clear()
 
     def _drop_relations_touching(self, node_keys: set[str]) -> None:
+        """Delete every relation with an endpoint among ``node_keys``."""
         self.relations = {
             key: relation
             for key, relation in self.relations.items()
@@ -314,10 +341,87 @@ class FakeKnowledgeGraphRepository:
     @staticmethod
     def _require_tenant(context: StorageOperationContext, owners: Iterable[object]) -> None:
         """Reject a cross-tenant record, the way the FalkorDB repository does."""
-
         for owner_id in owners:
             if str(owner_id) != str(context.tenant_id):
                 raise ValueError("graph record owner does not match storage tenant context")
+
+
+@dataclass(frozen=True, slots=True)
+class LabelledWrite:
+    """What one projection write stores, merged the way the FalkorDB repository merges it.
+
+    Attributes:
+        nodes: Nodes the write stores. A placeholder never replaces a concrete node,
+            whether that node was stored before or comes in the same write.
+        labels_by_key: Label properties the write stores, by node key or relation ID.
+    """
+
+    nodes: tuple[GraphNodeRecord, ...]
+    labels_by_key: dict[str, dict[str, str]]
+
+
+def labelled_write(
+    stored: Mapping[str, GraphNodeRecord],
+    nodes: Sequence[GraphNodeRecord],
+    relations: Sequence[GraphEdgeRecord],
+    *,
+    labels: GraphWriteLabels,
+    context: StorageOperationContext,
+) -> LabelledWrite:
+    """Label every record of one write by rule GL and return what the write stores.
+
+    Graph fakes call it before storing anything, so a refused record writes nothing, as
+    in the FalkorDB repository. A placeholder that meets a concrete node leaves the node
+    and its labels as they are, as the repository's ``ON MATCH`` guard does.
+
+    Args:
+        stored: Nodes the fake already holds, by node key.
+        nodes: Nodes of one write.
+        relations: Relations of the same write.
+        labels: The writer's labels and its own source scope.
+        context: Storage context of the tenant that owns the records.
+
+    Returns:
+        The nodes the write stores, with the labels of those nodes and of every relation.
+
+    Raises:
+        SourceLabelsInvalidError: A record cannot be labelled for this writer, or the
+            labels belong to another tenant than ``context``.
+    """
+    require_tenant_labels(labels.labels, str(context.tenant_id))
+    labelled_nodes = [
+        (
+            node,
+            labels.for_record(
+                ownership_scope=node.ownership_scope,
+                source_scope_id=node.source_scope_id,
+                placeholder=_is_placeholder(node),
+            ),
+        )
+        for node in nodes
+    ]
+    labels_by_key = {
+        relation.relation_id: labels.for_record(
+            ownership_scope=relation.ownership_scope,
+            source_scope_id=relation.source_scope_id,
+            placeholder=False,
+        )
+        for relation in relations
+    }
+    concrete_keys = {node.node_key for node in nodes if not _is_placeholder(node)}
+    concrete_keys.update(key for key, node in stored.items() if not _is_placeholder(node))
+    kept = [
+        (node, stamped)
+        for node, stamped in labelled_nodes
+        if not (_is_placeholder(node) and node.node_key in concrete_keys)
+    ]
+    labels_by_key.update((node.node_key, stamped) for node, stamped in kept)
+    return LabelledWrite(nodes=tuple(node for node, _ in kept), labels_by_key=labels_by_key)
+
+
+def _is_placeholder(node: GraphNodeRecord) -> bool:
+    """Return whether the node only stands in for another scope's item."""
+    return node.attributes.get("placeholder") is True
 
 
 # Checked by mypy on every run: a port method nobody implemented fails here, which is the

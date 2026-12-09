@@ -7,11 +7,14 @@ from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology.derived import ParentDescription
 
 from .fakes import FakeFalkorDBClient
-from .test_topology import CONTEXT, repository, result
+from .test_topology import CONTEXT, LABELS, repository, result
 from .test_typed_topology import readback, typed_build
+
+pytestmark = pytest.mark.unit
 
 
 def parents():
+    """Return the complete document summary of the typed build."""
     return (
         ParentDescription(
             parent_key="doc-1",
@@ -26,6 +29,7 @@ def parents():
 
 @pytest.mark.asyncio
 async def test_parent_summaries_write_directly_to_the_structural_target():
+    """A document summary lands on the document version node and leaves the build intact."""
     value = typed_build()
     client = FakeFalkorDBClient()
     graph = repository(client)
@@ -59,11 +63,12 @@ async def test_parent_summaries_write_directly_to_the_structural_target():
     # The primary typed manifest remains unchanged by the description overlay.
     nodes, edges = readback(value)
     client.read_results = [result(nodes), result(edges)]
-    assert await graph.verify(value, context=CONTEXT)
+    assert await graph.verify(value, labels=LABELS, context=CONTEXT)
 
 
 @pytest.mark.asyncio
 async def test_section_summary_targets_stable_structure_identity_not_repeated_label_path():
+    """A section summary finds its node by structure ID, not by heading path."""
     value = typed_build()
     section = ParentDescription(
         parent_key="parent-section-a",
@@ -87,6 +92,7 @@ async def test_section_summary_targets_stable_structure_identity_not_repeated_la
 @pytest.mark.asyncio
 @pytest.mark.parametrize("corruption", ["text", "missing", "duplicate"])
 async def test_parent_verification_rejects_stale_or_incomplete_projection(corruption):
+    """Verify fails on changed, missing or duplicated summaries."""
     value = typed_build()
     canonical = ParentViewBuilder().build(value, parents(), "tenant-1")[0]
     rows = [
@@ -120,6 +126,7 @@ async def test_parent_verification_rejects_stale_or_incomplete_projection(corrup
     ],
 )
 async def test_incomplete_or_foreign_parent_is_rejected_before_write(changes):
+    """An incomplete summary, or one citing foreign chunks, writes nothing."""
     client = FakeFalkorDBClient()
     altered = (parents()[0].model_copy(update=changes),)
     with pytest.raises(ValueError):
@@ -129,6 +136,7 @@ async def test_incomplete_or_foreign_parent_is_rejected_before_write(changes):
 
 @pytest.mark.asyncio
 async def test_foreign_tenant_and_duplicate_parent_keys_are_rejected():
+    """Summaries for another tenant, or with duplicate keys, write nothing."""
     client = FakeFalkorDBClient()
     with pytest.raises(ValueError, match="tenant"):
         await repository(client).write_parents(
@@ -141,6 +149,7 @@ async def test_foreign_tenant_and_duplicate_parent_keys_are_rejected():
 
 @pytest.mark.asyncio
 async def test_delete_build_removes_only_named_build_primary_and_parent_views():
+    """Deleting a build touches only that build's records and descriptions."""
     client = FakeFalkorDBClient()
     await repository(client).delete_build("build-1", context=CONTEXT)
     assert len(client.write_calls) == 3

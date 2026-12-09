@@ -11,11 +11,16 @@ from harborrag_core.ingestion import (
     GraphOwnershipScope,
     KnowledgeNodeKind,
 )
+from harborrag_core.ingestion.label_rules import GraphWriteLabels
+from harborrag_core.ingestion.labels import SourceLabels
 
 pytestmark = pytest.mark.unit
 
+LABELS = GraphWriteLabels(SourceLabels("tenant-a", "prj_pages", "src_pages"), "scope-a")
+
 
 def _node(**overrides: object) -> GraphNodeRecord:
+    """Return a Confluence page node of ``scope-a`` with ``overrides`` applied."""
     base: dict[str, object] = {
         "node_key": "node-1",
         "node_kind": KnowledgeNodeKind.SOURCE_ENTITY,
@@ -29,25 +34,29 @@ def _node(**overrides: object) -> GraphNodeRecord:
 
 
 def test_confluence_page_displays_its_human_title_not_its_page_id() -> None:
-    row = _node_row(_node(title="Handover Document"), tenant_id="tenant-a")
+    """A page with a title displays the title."""
+    row = _node_row(_node(title="Handover Document"), labels=LABELS, tenant_id="tenant-a")
 
     assert row["name"] == "Handover Document"
 
 
 def test_shared_node_identity_still_resists_a_staged_version_overwrite() -> None:
+    """A shared node keeps its provider ID as its stored title."""
     # title/title_key remain the version-safe identifier: only `name` is a display field.
-    row = _node_row(_node(title="Handover Document"), tenant_id="tenant-a")
+    row = _node_row(_node(title="Handover Document"), labels=LABELS, tenant_id="tenant-a")
 
     assert row["title"] == "91980256"
 
 
 def test_shared_node_without_a_title_still_falls_back_to_its_identifier() -> None:
-    row = _node_row(_node(), tenant_id="tenant-a")
+    """A shared node without a title displays its provider ID."""
+    row = _node_row(_node(), labels=LABELS, tenant_id="tenant-a")
 
     assert row["name"] == "91980256"
 
 
 def test_section_displays_its_ancestry_so_common_leaf_names_are_distinguishable() -> None:
+    """A nested section displays its whole heading path."""
     row = _node_row(
         _node(
             node_kind=KnowledgeNodeKind.STRUCTURE,
@@ -59,6 +68,7 @@ def test_section_displays_its_ancestry_so_common_leaf_names_are_distinguishable(
             title="Recipes",
             section_path=("Ingestion and Parsing", "Recipes"),
         ),
+        labels=LABELS,
         tenant_id="tenant-a",
     )
 
@@ -68,6 +78,7 @@ def test_section_displays_its_ancestry_so_common_leaf_names_are_distinguishable(
 
 
 def test_top_level_section_is_not_decorated() -> None:
+    """A top-level section displays its own heading only."""
     row = _node_row(
         _node(
             node_kind=KnowledgeNodeKind.STRUCTURE,
@@ -79,6 +90,7 @@ def test_top_level_section_is_not_decorated() -> None:
             title="Overview",
             section_path=("Overview",),
         ),
+        labels=LABELS,
         tenant_id="tenant-a",
     )
 

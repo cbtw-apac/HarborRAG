@@ -8,6 +8,7 @@ import pytest
 from temporalio.exceptions import ApplicationError
 
 from harborrag_core.ingestion import DocumentIngestionOutcome
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_runtime.temporal import retry_activities as retry_module
 from harborrag_runtime.temporal.dispatch import DocumentDispatchSummary
 from harborrag_runtime.temporal.plan_resolver import PlanDocumentResolver
@@ -31,14 +32,32 @@ from .test_ingestion_activities import (
 pytestmark = pytest.mark.whitebox
 
 
+class _FixedLabelResolver:
+    """Label resolver that maps every connection to the same labels.
+
+    Args:
+        labels: Labels returned for any connection.
+    """
+
+    def __init__(self, labels: SourceLabels) -> None:
+        self._labels = labels
+
+    async def resolve(self, *, tenant_id: str, source_key: str) -> SourceLabels:
+        """Return the fixed labels."""
+        return self._labels
+
+
 @pytest.mark.asyncio
 async def test_retry_activities_cover_selection_release_failure_and_finalization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Each retry activity delegates to its runtime service in order."""
     activities, _, _, sources, _, connector_calls = _build_activities()
     planned = _planned_document()
+    planned.request.source_identity.connection_id = "jira-main"
     plans = RecordingPlans((planned,))
     cast(Any, activities._runtime).source_plans = plans
+    cast(Any, activities._runtime).source_labels = _FixedLabelResolver(planned.request.labels)
     activities._documents = cast(Any, FixedDocumentResolver(planned))
     monkeypatch.setattr(retry_module, "to_workflow_artifact", lambda _reference: _artifact())
 
@@ -82,6 +101,7 @@ async def test_retry_activities_cover_selection_release_failure_and_finalization
 
 @pytest.mark.asyncio
 async def test_plan_resolver_rejects_an_out_of_range_document_index() -> None:
+    """An index past the end of the plan is refused as non-retryable."""
     plans = RecordingPlans(())
     resolver = PlanDocumentResolver(cast(Any, plans))
     request = DocumentIngestionInput("task-1", "tenant-1", "jira-main", _artifact(), 3)

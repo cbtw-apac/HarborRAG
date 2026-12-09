@@ -83,8 +83,7 @@ class PermissionReader(Protocol):
 
         Read fresh, without any cache, for the admin ``explain`` operation. Only groups
         of ``caller.tenant_id`` count, so a caller named with another tenant has no
-        groups and no grants. So does a service caller whose
-        group no longer exists.
+        groups and no grants. So does a service caller whose group no longer exists.
 
         Args:
             caller: Person or service group to look up.

@@ -23,6 +23,7 @@ from harborrag_core.ingestion import (
     ChangeFingerprintBuilder,
     ProcessingProfile,
 )
+from harborrag_core.ingestion.label_rules import GraphWriteLabels
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.ports import KnowledgeGraphRepositoryPort
 from harborrag_core.ports.artifacts import CanonicalDocumentArtifactPort, ChunkArtifactReaderPort
@@ -35,7 +36,10 @@ from harborrag_engine.ingestion import (
     target_connector_type,
 )
 from harborrag_engine.ingestion.maintenance.relation_supersession import document_relations
-from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
+from harborrag_engine.ingestion.release.models import (
+    DocumentReleaseRequest,
+    stored_document_labels,
+)
 
 logger = logging.getLogger("harborrag.runtime.ingestion.relation_repair")
 
@@ -372,6 +376,8 @@ class GraphRelationRepairService:
         Raises:
             RuntimeError: The active document lacks canonical graph inputs.
             ValueError: The repaired projection fails verification.
+            SourceLabelsInvalidError: The document has links but its row holds no labels.
+                Nothing is written.
         """
         snapshot = await self._control.document_versions.active_snapshot(document_id)
         if snapshot is None:
@@ -443,10 +449,13 @@ class GraphRelationRepairService:
             for node_key in (relation.source_node_key, relation.target_node_key)
         }
         nodes = tuple(node for node in graph.nodes if node.node_key in endpoint_keys)
+        stored = await stored_document_labels(self._control.document_versions, document_id)
+        labels = GraphWriteLabels(stored, chunks[0].source_scope_id)
         await self._graph.replace_source_relations(
             str(snapshot.document_version_id),
             nodes,
             relations,
+            labels=labels,
             context=context,
         )
         verification = await self._graph.verify_projection(

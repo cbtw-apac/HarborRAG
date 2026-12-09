@@ -28,7 +28,7 @@ from harborrag_runtime.execution.submission import (
     build_ingestion_input,
     resolve_request_connection,
 )
-from harborrag_runtime.ingestion.connections import ConnectionResolver
+from harborrag_runtime.ingestion.connections import ConnectionResolver, SourceLabelResolver
 from harborrag_runtime.temporal.client import IngestionTemporalClient
 from harborrag_runtime.temporal.gateway import to_temporal_source
 from harborrag_runtime.temporal.schemas import SourceIngestionInput
@@ -74,7 +74,10 @@ class TemporalIngestionExecutor:
                 self._config = config
             stores, config = self._stores, self._config
         resolver = ConnectionResolver(
-            stores.connections, stores.revisions, run_settings=RunSettingsResolver(config)
+            stores.connections,
+            stores.revisions,
+            labels=SourceLabelResolver(stores.connections, stores.projects),
+            run_settings=RunSettingsResolver(config),
         )
         connection = await resolve_request_connection(resolver, request)
         return to_temporal_source(
@@ -85,7 +88,8 @@ class TemporalIngestionExecutor:
         """Start a durable run without waiting for it.
 
         A ``ConnectionNotFoundError`` passes through when the request names no
-        stored connection in its tenant.
+        stored connection in its tenant, and a ``SourceMappingError`` when that
+        connection maps to no project of its tenant. Neither starts a workflow.
 
         Args:
             request: The run to start.

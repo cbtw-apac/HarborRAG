@@ -1,4 +1,10 @@
-"""Base and shared HarborRAG error types."""
+"""Base and shared HarborRAG error types.
+
+Messages carry IDs and fixed codes only, never document content, names or secrets.
+"""
+
+from collections.abc import Mapping
+from enum import StrEnum
 
 
 class HarborError(Exception):
@@ -6,7 +12,7 @@ class HarborError(Exception):
 
 
 class HarborConnectionError(HarborError):
-    """Raised when there is a connection error to an external service."""
+    """A connection to an external service failed."""
 
 
 class HarborConfigurationError(HarborError):
@@ -174,6 +180,86 @@ class ConnectionOutOfScopeError(HarborValidationError):
     """A requested connection sits outside the session's or the question's projects."""
 
     error_code = "connection_out_of_scope"
+
+
+class MappingGap(StrEnum):
+    """Why a connection cannot be mapped to its tenant, project and source labels."""
+
+    PROJECT_MISSING = "project_missing"
+    PROJECT_IN_OTHER_TENANT = "project_in_other_tenant"
+    SOURCE_MISSING = "source_missing"
+    CHANGED_SINCE_SUBMISSION = "changed_since_submission"
+
+
+class LabelGap(StrEnum):
+    """Which part of an ingestion run lacks valid tenant, project and source labels."""
+
+    RUN_UNLABELLED = "run_unlabelled"
+    DOCUMENT_UNLABELLED = "document_unlabelled"
+    DOCUMENT_MISMATCH = "document_mismatch"
+    CHUNK_UNLABELLED = "chunk_unlabelled"
+    GRAPH_UNLABELLED = "graph_unlabelled"
+
+
+_MAPPING_GAP_MESSAGES: Mapping[MappingGap, str] = {
+    MappingGap.PROJECT_MISSING: "the connection's project does not exist",
+    MappingGap.PROJECT_IN_OTHER_TENANT: "the connection's project belongs to another tenant",
+    MappingGap.SOURCE_MISSING: "the connection has no source record",
+    MappingGap.CHANGED_SINCE_SUBMISSION: (
+        "the connection's project or source changed after the run was submitted"
+    ),
+}
+_LABEL_GAP_MESSAGES: Mapping[LabelGap, str] = {
+    LabelGap.RUN_UNLABELLED: "the ingestion run carries no source labels",
+    LabelGap.DOCUMENT_UNLABELLED: "the document has no source labels",
+    LabelGap.DOCUMENT_MISMATCH: "the document's source labels do not match",
+    LabelGap.CHUNK_UNLABELLED: "a chunk of the document version lacks valid source labels",
+    LabelGap.GRAPH_UNLABELLED: "a graph record cannot be labelled for this source",
+}
+
+
+class SourceMappingError(HarborValidationError):
+    """A connection cannot be mapped to its tenant, project and source labels.
+
+    Nothing is ingested for it. Retrying the same run cannot help until the connection
+    or its project is fixed. The message is fixed per gap and ``details`` holds only the gap.
+
+    Args:
+        gap: Which part of the mapping is missing or wrong.
+
+    Attributes:
+        error_code: Catalogue code a transport answers with.
+        gap: Which part of the mapping is missing or wrong.
+    """
+
+    error_code = "source_mapping_invalid"
+    gap: MappingGap
+
+    def __init__(self, gap: MappingGap) -> None:
+        super().__init__(_MAPPING_GAP_MESSAGES[gap], {"gap": gap.value})
+        self.gap = gap
+
+
+class SourceLabelsInvalidError(HarborValidationError):
+    """A run, document, chunk or graph record lacks valid source labels.
+
+    The version is not published. The message is fixed per gap and ``details`` holds
+    only the gap.
+
+    Args:
+        gap: Which record lacks valid labels.
+
+    Attributes:
+        error_code: Safe code recorded for the failed document.
+        gap: Which record lacks valid labels.
+    """
+
+    error_code = "source_labels_invalid"
+    gap: LabelGap
+
+    def __init__(self, gap: LabelGap) -> None:
+        super().__init__(_LABEL_GAP_MESSAGES[gap], {"gap": gap.value})
+        self.gap = gap
 
 
 class ChatModelUnavailableError(HarborUnavailableError):

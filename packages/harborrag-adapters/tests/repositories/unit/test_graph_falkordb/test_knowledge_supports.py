@@ -15,12 +15,15 @@ from harborrag_core.ingestion import (
 from harborrag_core.storage import StorageOperationContext
 
 from .fakes import FakeFalkorDBClient, FakeQueryResult, HeaderItem
-from .test_knowledge import nodes, relation, repository
+from .test_knowledge import nodes, relation, repository, write_labels
+
+pytestmark = pytest.mark.unit
 
 CONTEXT = StorageOperationContext.system("tenant-1")
 
 
 def verified_rows(client: FakeFalkorDBClient) -> None:
+    """Queue the read-back of a projection whose two nodes and one relation all verify."""
     client.read_results = [
         FakeQueryResult(
             [HeaderItem("node_key"), HeaderItem("occurrences")],
@@ -40,6 +43,7 @@ def verified_rows(client: FakeFalkorDBClient) -> None:
 
 @pytest.mark.asyncio
 async def test_shared_source_rows_contain_identity_not_unpublished_provider_metadata() -> None:
+    """A shared source entity row keeps its identity and none of the provider metadata."""
     client = FakeFalkorDBClient()
     node = GraphNodeRecord(
         node_key="source-key",
@@ -53,7 +57,7 @@ async def test_shared_source_rows_contain_identity_not_unpublished_provider_meta
         attributes={"status": "new status"},
     )
 
-    await repository(client).upsert_nodes((node,), context=CONTEXT)
+    await repository(client).upsert_nodes((node,), labels=write_labels(), context=CONTEXT)
 
     stored = client.write_calls[0][1]["rows"][0]
     assert stored["title"] == "ISSUE-1"
@@ -62,13 +66,14 @@ async def test_shared_source_rows_contain_identity_not_unpublished_provider_meta
 
 @pytest.mark.asyncio
 async def test_replacement_verifies_before_retracting_only_named_version_links() -> None:
+    """Replacement verifies the new links, then deletes only this version's other links."""
     client = FakeFalkorDBClient()
     verified_rows(client)
     client.read_results.append(_types_holding(("LINKS_TO", 2), ("BLOCKS", 0)))
     support = relation().model_copy(update={"attributes": {"source_relation": True}})
 
     await repository(client).replace_source_relations(
-        "version-1", nodes(), (support,), context=CONTEXT
+        "version-1", nodes(), (support,), labels=write_labels(), context=CONTEXT
     )
 
     statement, parameters = client.write_calls[-1]
@@ -89,13 +94,14 @@ async def test_replacement_verifies_before_retracting_only_named_version_links()
 
 @pytest.mark.asyncio
 async def test_failed_replacement_verification_preserves_previous_links() -> None:
+    """A replacement that does not verify deletes no earlier link."""
     client = FakeFalkorDBClient()
     client.read_results = [FakeQueryResult([], []), FakeQueryResult([], [])]
     support = relation().model_copy(update={"attributes": {"source_relation": True}})
 
     with pytest.raises(ValueError, match="failed verification"):
         await repository(client).replace_source_relations(
-            "version-1", nodes(), (support,), context=CONTEXT
+            "version-1", nodes(), (support,), labels=write_labels(), context=CONTEXT
         )
 
     assert not any("DELETE relation" in statement for statement, _ in client.write_calls)
@@ -103,16 +109,20 @@ async def test_failed_replacement_verification_preserves_previous_links() -> Non
 
 @pytest.mark.asyncio
 async def test_empty_replacement_retracts_all_previously_resolved_links() -> None:
+    """An empty replacement deletes every earlier native link of the version."""
     client = FakeFalkorDBClient()
     client.read_results = [FakeQueryResult([], []), _types_holding(("LINKS_TO", 1))]
 
-    await repository(client).replace_source_relations("version-1", (), (), context=CONTEXT)
+    await repository(client).replace_source_relations(
+        "version-1", (), (), labels=write_labels(), context=CONTEXT
+    )
 
     assert len(client.write_calls) == 1
     assert client.write_calls[0][1]["retained_ids"] == []
 
 
 def _types_holding(*counts: tuple[str, int]) -> FakeQueryResult:
+    """Return the per-type count of the version's native links."""
     return FakeQueryResult(
         [HeaderItem("relationship_type"), HeaderItem("relations")],
         [[relationship_type, count] for relationship_type, count in counts],
@@ -121,12 +131,13 @@ def _types_holding(*counts: tuple[str, int]) -> FakeQueryResult:
 
 @pytest.mark.asyncio
 async def test_replacement_rejects_foreign_version_before_any_write() -> None:
+    """A link of another version is refused before any write."""
     client = FakeFalkorDBClient()
     support = relation().model_copy(update={"attributes": {"source_relation": True}})
 
     with pytest.raises(ValueError, match="named version"):
         await repository(client).replace_source_relations(
-            "different-version", nodes(), (support,), context=CONTEXT
+            "different-version", nodes(), (support,), labels=write_labels(), context=CONTEXT
         )
 
     assert not client.write_calls
@@ -134,6 +145,7 @@ async def test_replacement_rejects_foreign_version_before_any_write() -> None:
 
 @pytest.mark.asyncio
 async def test_legacy_retirement_requires_verified_new_scope_manifests() -> None:
+    """Legacy scope relations are deleted once the rebuilt manifests verify."""
     client = FakeFalkorDBClient()
     verified_rows(client)
 
@@ -151,6 +163,7 @@ async def test_legacy_retirement_requires_verified_new_scope_manifests() -> None
 
 @pytest.mark.asyncio
 async def test_legacy_retirement_does_not_delete_when_manifests_are_missing() -> None:
+    """Legacy scope relations stay when the rebuilt manifests do not verify."""
     client = FakeFalkorDBClient()
     client.read_results = [FakeQueryResult([], []), FakeQueryResult([], [])]
 
@@ -163,6 +176,7 @@ async def test_legacy_retirement_does_not_delete_when_manifests_are_missing() ->
 
 
 def test_source_observation_selector_columns_are_not_public_contract_fields() -> None:
+    """Write-side observation columns are dropped when a relation is read back."""
     edge = relation()
     mapped = KnowledgeGraphMapper.relation(
         {

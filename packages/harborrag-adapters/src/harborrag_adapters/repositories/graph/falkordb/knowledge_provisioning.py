@@ -1,4 +1,8 @@
-"""Idempotent schema provisioning for the FalkorDB knowledge graph."""
+"""Idempotent schema provisioning for the FalkorDB knowledge graph.
+
+Every node property a query filters on gets an index, the tenant, project and source
+labels included.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +12,7 @@ from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
 from harborrag_adapters.repositories.graph.falkordb.knowledge_support import (
     RELATION_IDENTIFIERS,
 )
+from harborrag_core.ingestion.labels import LABEL_PAYLOAD_KEYS
 
 # Indexed properties track the predicates the queries actually filter on. tenant_id leads
 # because every read, delete, and count scopes by it. owner_id is deliberately absent: it
@@ -28,6 +33,7 @@ _INDEXED_PROPERTIES = (
     "source_scope_id",
     "document_id",
     "document_version_id",
+    *LABEL_PAYLOAD_KEYS,
 )
 # Relationship predicates were previously unindexed scans in every traversal, delete, and
 # count. Indexing tenant_id per relationship type covers the universal filter. It selects
@@ -59,19 +65,16 @@ _DOES_NOT_EXIST = re.compile(
 
 def is_already_exists_error(error: Exception) -> bool:
     """Report whether an error means the schema object was already provisioned."""
-
     return bool(_ALREADY_EXISTS.search(str(error)))
 
 
 def is_missing_schema_object_error(error: Exception) -> bool:
     """Report whether an error means the schema object was already absent."""
-
     return bool(_DOES_NOT_EXIST.search(str(error)))
 
 
 async def provision_graph(database: FalkorDBClient) -> None:
     """Create exact indexes and the native tenant-scoped uniqueness constraint."""
-
     for property_name in _INDEXED_PROPERTIES:
         await _create_index(database, property_name)
     for relationship_type in sorted(set(RELATION_IDENTIFIERS.values())):

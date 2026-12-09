@@ -1,9 +1,15 @@
-"""Projection writes and read-back verification for the FalkorDB knowledge graph."""
+"""Projection writes and read-back verification for the FalkorDB knowledge graph.
+
+Every node and relation row carries the label properties rule GL gives it. All rows of a
+write are built, and so labelled, before the first statement runs, so a refused record
+leaves the graph untouched.
+"""
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
@@ -24,32 +30,155 @@ from harborrag_core.ingestion import (
     KnowledgeNodeKind,
     reject_runtime_fields,
 )
+from harborrag_core.ingestion.label_rules import GraphWriteLabels, require_tenant_labels
 from harborrag_core.storage import StorageOperationContext
+
+type _RowsByLabel = dict[str, list[dict[str, Any]]]
+"""Encoded rows grouped by the node label or relationship type they are written under."""
+
+
+@dataclass(frozen=True, slots=True)
+class _NodeRows:
+    """Encoded node rows of one write, split by the statement that writes them.
+
+    Attributes:
+        concrete: Rows that replace the stored node, by node label.
+        placeholders: Rows that only fill a gap or refresh a placeholder, by node label.
+    """
+
+    concrete: _RowsByLabel
+    placeholders: _RowsByLabel
+
+
+async def write_projection(
+    database: FalkorDBClient,
+    nodes: Sequence[GraphNodeRecord],
+    relations: Sequence[GraphEdgeRecord],
+    *,
+    labels: GraphWriteLabels,
+    context: StorageOperationContext,
+) -> None:
+    """Label every node and relation row, then merge the nodes before their relations.
+
+    Args:
+        database: Graph to write to.
+        nodes: Nodes to merge.
+        relations: Relations to merge between stored nodes.
+        labels: The writer's labels and its own source scope.
+        context: Storage context of the tenant that owns the records.
+
+    Raises:
+        SourceLabelsInvalidError: A record cannot be labelled for this writer, or the
+            labels belong to another tenant. Nothing is written.
+    """
+    node_rows = _node_rows(nodes, labels=labels, context=context)
+    relation_rows = _relation_rows(relations, labels=labels, context=context)
+    await _write_node_rows(database, node_rows)
+    await _write_relation_rows(database, relation_rows)
 
 
 async def upsert_nodes(
     database: FalkorDBClient,
     nodes: Sequence[GraphNodeRecord],
     *,
+    labels: GraphWriteLabels,
     context: StorageOperationContext,
 ) -> None:
-    """Merge node rows by tenant, node_key, and schema version, one round trip per label."""
+    """Merge labelled node rows by tenant, node_key and schema version.
 
-    grouped: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+    One round trip per node label.
+
+    Args:
+        database: Graph to write to.
+        nodes: Nodes to merge.
+        labels: The writer's labels and its own source scope.
+        context: Storage context of the tenant that owns the nodes.
+
+    Raises:
+        SourceLabelsInvalidError: A node cannot be labelled for this writer, or the labels
+            belong to another tenant. Nothing is written.
+    """
+    await _write_node_rows(database, _node_rows(nodes, labels=labels, context=context))
+
+
+async def upsert_relations(
+    database: FalkorDBClient,
+    relations: Sequence[GraphEdgeRecord],
+    *,
+    labels: GraphWriteLabels,
+    context: StorageOperationContext,
+) -> None:
+    """Merge labelled relation rows by relation_id, one round trip per relationship type.
+
+    Args:
+        database: Graph to write to.
+        relations: Relations to merge between stored nodes.
+        labels: The writer's labels and its own source scope.
+        context: Storage context of the tenant that owns the relations.
+
+    Raises:
+        SourceLabelsInvalidError: A relation cannot be labelled for this writer, or the
+            labels belong to another tenant. Nothing is written.
+    """
+    await _write_relation_rows(database, _relation_rows(relations, labels=labels, context=context))
+
+
+def _node_rows(
+    nodes: Sequence[GraphNodeRecord],
+    *,
+    labels: GraphWriteLabels,
+    context: StorageOperationContext,
+) -> _NodeRows:
+    """Build and encode every node row, refusing the write before any row is sent."""
+    require_tenant_labels(labels.labels, str(context.tenant_id))
+    concrete: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
     placeholders: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
     for node in nodes:
         if str(node.owner_id) != str(context.tenant_id):
             raise ValueError("graph node owner does not match storage tenant context")
-        row = _node_row(node, tenant_id=str(context.tenant_id))
+        row = _node_row(node, labels=labels, tenant_id=str(context.tenant_id))
         reject_runtime_fields(row)
-        target = placeholders if node.attributes.get("placeholder") is True else grouped
+        target = placeholders if node.attributes.get("placeholder") is True else concrete
         target[NODE_LABELS[node.node_kind]].append(FalkorDBMapper.encode_properties(row))
-    for label, rows in sorted(grouped.items()):
-        # tenant_id is part of the merge identity, not just a filter property. Version-owned
-        # node keys (DocumentVersion, Structure, Chunk) do not hash the tenant, so without
-        # it two tenants that produced the same document version would share one node.
-        # SET node = row replaces the whole property map instead of patching it, so a field
-        # dropped from a later projection cannot survive as stale state.
+    return _NodeRows(concrete=dict(concrete), placeholders=dict(placeholders))
+
+
+def _relation_rows(
+    relations: Sequence[GraphEdgeRecord],
+    *,
+    labels: GraphWriteLabels,
+    context: StorageOperationContext,
+) -> _RowsByLabel:
+    """Build and encode every relation row, refusing the write before any row is sent."""
+    require_tenant_labels(labels.labels, str(context.tenant_id))
+    grouped: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+    for relation in relations:
+        if str(relation.owner_id) != str(context.tenant_id):
+            raise ValueError("graph relationship owner does not match storage tenant context")
+        row = _relation_row(relation, labels=labels, tenant_id=str(context.tenant_id))
+        reject_runtime_fields(row)
+        grouped[RELATION_IDENTIFIERS[relation.relation_type]].append(
+            FalkorDBMapper.encode_properties(row)
+        )
+    return dict(grouped)
+
+
+async def _write_node_rows(database: FalkorDBClient, rows: _NodeRows) -> None:
+    """Merge concrete rows over stored nodes, then let placeholder rows fill gaps only.
+
+    ``tenant_id`` is part of the merge identity, not just a filter property. Version-owned
+    node keys (DocumentVersion, Structure, Chunk) do not hash the tenant, so without it
+    two tenants that produced the same document version would share one node. A concrete
+    row replaces the whole property map instead of patching it, so a field dropped from a
+    later projection cannot survive as stale state.
+
+    A placeholder shares the real node's key so the concrete projection can claim it
+    later. It must therefore only ever fill a gap: writing it over an existing node would
+    downgrade concrete provider metadata to a stub. A placeholder overwriting a
+    placeholder is safe and is the only refresh path these nodes have (renamed
+    above-scope ancestors, moved folders).
+    """
+    for label, rows_of_label in sorted(rows.concrete.items()):
         await database.write(
             f"""
             UNWIND $rows AS row
@@ -75,14 +204,9 @@ async def upsert_nodes(
                     THEN described_title ELSE row.title END
             SET node.title_key = toLower(node.title)
             """,
-            {"rows": rows},
+            {"rows": rows_of_label},
         )
-    for label, rows in sorted(placeholders.items()):
-        # A placeholder shares the real node's key so the concrete projection can
-        # claim it later. It must therefore only ever fill a gap: writing it over
-        # an existing node would downgrade concrete provider metadata to a stub.
-        # A placeholder overwriting a placeholder is safe and is the only refresh
-        # path these nodes have (renamed above-scope ancestors, moved folders).
+    for label, rows_of_label in sorted(rows.placeholders.items()):
         await database.write(
             f"""
             UNWIND $rows AS row
@@ -97,28 +221,13 @@ async def upsert_nodes(
             SET node.stub_touched_at = CASE
                     WHEN row.external = true THEN timestamp() ELSE node.stub_touched_at END
             """,
-            {"rows": rows},
+            {"rows": rows_of_label},
         )
 
 
-async def upsert_relations(
-    database: FalkorDBClient,
-    relations: Sequence[GraphEdgeRecord],
-    *,
-    context: StorageOperationContext,
-) -> None:
-    """Merge relation rows by relation_id, grouped so each type is one round trip."""
-
-    grouped: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
-    for relation in relations:
-        if str(relation.owner_id) != str(context.tenant_id):
-            raise ValueError("graph relationship owner does not match storage tenant context")
-        row = _relation_row(relation, tenant_id=str(context.tenant_id))
-        reject_runtime_fields(row)
-        grouped[RELATION_IDENTIFIERS[relation.relation_type]].append(
-            FalkorDBMapper.encode_properties(row)
-        )
-    for relationship_type, rows in sorted(grouped.items()):
+async def _write_relation_rows(database: FalkorDBClient, rows: _RowsByLabel) -> None:
+    """Merge relation rows by relation_id between nodes the same tenant already holds."""
+    for relationship_type, rows_of_type in sorted(rows.items()):
         await database.write(
             f"""
             UNWIND $rows AS row
@@ -137,7 +246,7 @@ async def upsert_relations(
             }}]->(target)
             SET relation = row
             """,
-            {"rows": rows},
+            {"rows": rows_of_type},
         )
 
 
@@ -171,7 +280,6 @@ async def delete_relations(
     tenant-wide prune on version and source-item cleanup reaps it. A transient node count
     is the right thing to trade against a failed ingestion.
     """
-
     grouped: defaultdict[str, list[str]] = defaultdict(list)
     for relation in relations:
         if str(relation.owner_id) != str(context.tenant_id):
@@ -202,7 +310,6 @@ async def verify_projection(
     context: StorageOperationContext,
 ) -> GraphProjectionVerification:
     """Read the staged projection back and compare it with its manifest."""
-
     node_keys = tuple(node.node_key for node in nodes)
     relation_ids = tuple(relation.relation_id for relation in relations)
     node_rows = await read_rows(
@@ -241,7 +348,6 @@ async def _read_relations(
     knowledge projection writes these types between ``KnowledgeNode`` endpoints, so
     type plus relation_id already pins the edge.
     """
-
     grouped: defaultdict[str, list[str]] = defaultdict(list)
     for relation in relations:
         grouped[RELATION_IDENTIFIERS[relation.relation_type]].append(relation.relation_id)
@@ -269,8 +375,27 @@ async def _read_relations(
     return await read_rows(database, "UNION ALL".join(branches), parameters)
 
 
-def _node_row(node: GraphNodeRecord, *, tenant_id: str) -> dict[str, Any]:
+def _node_row(node: GraphNodeRecord, *, labels: GraphWriteLabels, tenant_id: str) -> dict[str, Any]:
+    """Return the stored properties of a node, its rule GL labels included.
+
+    Args:
+        node: The node to store.
+        labels: The writer's labels and its own source scope.
+        tenant_id: Tenant the node is merged under.
+
+    Returns:
+        The node's property map, before encoding.
+
+    Raises:
+        SourceLabelsInvalidError: The node belongs to another scope and is not a
+            placeholder.
+    """
     shared = node.node_kind == KnowledgeNodeKind.SOURCE_ENTITY
+    stamped = labels.for_record(
+        ownership_scope=node.ownership_scope,
+        source_scope_id=node.source_scope_id,
+        placeholder=node.attributes.get("placeholder") is True,
+    )
     return {
         "name": _display_name(node, shared=shared),
         "description": node.description or _structural_description(node),
@@ -297,11 +422,32 @@ def _node_row(node: GraphNodeRecord, *, tenant_id: str) -> dict[str, Any]:
         **({"placeholder": True} if node.attributes.get("placeholder") is True else {}),
         # Likewise for an external stub, so pruning can find it without decoding JSON.
         **({"external": True} if node.attributes.get("external") is True else {}),
+        **stamped,
         "tenant_id": tenant_id,
     }
 
 
-def _relation_row(relation: GraphEdgeRecord, *, tenant_id: str) -> dict[str, Any]:
+def _relation_row(
+    relation: GraphEdgeRecord, *, labels: GraphWriteLabels, tenant_id: str
+) -> dict[str, Any]:
+    """Return the stored properties of a relation, its rule GL labels included.
+
+    Args:
+        relation: The relation to store.
+        labels: The writer's labels and its own source scope.
+        tenant_id: Tenant the relation is merged under.
+
+    Returns:
+        The relation's property map, before encoding.
+
+    Raises:
+        SourceLabelsInvalidError: The relation belongs to another scope.
+    """
+    stamped = labels.for_record(
+        ownership_scope=relation.ownership_scope,
+        source_scope_id=relation.source_scope_id,
+        placeholder=False,
+    )
     return {
         "relation_id": relation.relation_id,
         "relation_type": relation.relation_type.value,
@@ -320,11 +466,13 @@ def _relation_row(relation: GraphEdgeRecord, *, tenant_id: str) -> dict[str, Any
         "source_title": _observation_title(relation, "source"),
         "target_title": _observation_title(relation, "target"),
         "source_relation": relation.attributes.get("source_relation") is True,
+        **stamped,
         "tenant_id": tenant_id,
     }
 
 
 def _observation_title(relation: GraphEdgeRecord, role: str) -> str | None:
+    """Return the title the relation observed on its ``role`` end, if it recorded one."""
     observation = relation.attributes.get(f"{role}_metadata")
     return observation.get("title") if isinstance(observation, dict) else None
 
@@ -338,7 +486,6 @@ def _display_name(node: GraphNodeRecord, *, shared: bool) -> str:
     identity, which is why a shared node keeps its provider id there even when a
     human title is known here.
     """
-
     if node.title:
         # A leaf heading repeats across documents ("Overview", "Recipes"); its ancestry
         # is what makes it identifiable. section_path already carries it.
@@ -354,6 +501,7 @@ def _display_name(node: GraphNodeRecord, *, shared: bool) -> str:
 
 
 def _structural_description(node: GraphNodeRecord) -> str:
+    """Describe a node that has no description from its kind, location or title."""
     kind = node.entity_type.value.replace("_", " ")
     if node.node_kind == KnowledgeNodeKind.CHUNK:
         location = " / ".join(node.section_path)

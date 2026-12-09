@@ -1,3 +1,5 @@
+"""In-memory stand-ins for the Qdrant models and client that the vector adapter tests use."""
+
 from __future__ import annotations
 
 from enum import StrEnum
@@ -6,13 +8,20 @@ from typing import Any
 
 from harborrag_adapters.repositories.vector.qdrant.config import QdrantVectorConfig
 
+type CallArguments = dict[str, object]
+"""The keyword arguments one fake client call received."""
+
 
 class ModelValue:
-    def __init__(self, **values: Any) -> None:
+    """A Qdrant model whose constructor keywords become attributes."""
+
+    def __init__(self, **values: object) -> None:
         self.__dict__.update(values)
 
 
 class Distance(StrEnum):
+    """Distance metrics of the fake models."""
+
     COSINE = "Cosine"
     DOT = "Dot"
     EUCLID = "Euclid"
@@ -20,10 +29,14 @@ class Distance(StrEnum):
 
 
 class Modifier(StrEnum):
+    """Sparse vector modifiers of the fake models."""
+
     IDF = "idf"
 
 
 class FakeModels:
+    """The subset of ``qdrant_client.models`` that point and filter tests read."""
+
     Distance = Distance
     Modifier = Modifier
     Filter = ModelValue
@@ -34,34 +47,43 @@ class FakeModels:
 
 
 class FakeRawQdrant:
+    """Raw async Qdrant client that records calls and serves canned points."""
+
     def __init__(self) -> None:
-        self.delete_calls: list[dict[str, Any]] = []
+        self.delete_calls: list[CallArguments] = []
         self.delete_collection_calls: list[str] = []
-        self.query_calls: list[dict[str, Any]] = []
+        self.query_calls: list[CallArguments] = []
         self.points: list[Any] = []
         self.dense_points: list[Any] | None = None
         self.sparse_points: list[Any] | None = None
         self.exists = True
 
     async def collection_exists(self, name: str) -> bool:
+        """Report whether the collection exists, whatever its name."""
         del name
         return self.exists
 
-    async def get_collection(self, name: str) -> Any:
+    async def get_collection(self, name: str) -> SimpleNamespace:
+        """Return an unnamed 3-dimensional cosine collection."""
         del name
         vectors = SimpleNamespace(size=3, distance=Distance.COSINE)
         return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(vectors=vectors)))
 
-    async def delete(self, **kwargs: Any) -> None:
+    async def delete(self, **kwargs: object) -> None:
+        """Record a point deletion."""
         self.delete_calls.append(kwargs)
 
     async def delete_collection(self, *, collection_name: str) -> None:
+        """Record a collection deletion."""
         self.delete_collection_calls.append(collection_name)
 
-    async def query_points(self, **kwargs: Any) -> Any:
+    async def query_points(self, **kwargs: object) -> SimpleNamespace:
+        """Record the query and return the page of canned points for its vector lane."""
         self.query_calls.append(kwargs)
         offset = kwargs.get("offset", 0)
         limit = kwargs["limit"]
+        assert isinstance(offset, int)
+        assert isinstance(limit, int)
         selected = self.points
         if kwargs.get("using") == "dense" and self.dense_points is not None:
             selected = self.dense_points
@@ -71,6 +93,8 @@ class FakeRawQdrant:
 
 
 class FakeQdrantClient:
+    """Database client of a remote Qdrant that wraps a fake raw client."""
+
     deployment = "remote"
     storage = "remote"
     is_connected = True
@@ -79,7 +103,17 @@ class FakeQdrantClient:
         self.raw = raw
 
 
+class KeywordIndexType(StrEnum):
+    """Keyword index types of the fake models."""
+
+    KEYWORD = "keyword"
+
+
 class ExtendedModels(FakeModels):
+    """Fake models that also cover collections, payload indexes and points."""
+
+    KeywordIndexParams = ModelValue
+    KeywordIndexType = KeywordIndexType
     MatchAny = ModelValue
     IsNullCondition = ModelValue
     PayloadField = ModelValue
@@ -91,6 +125,8 @@ class ExtendedModels(FakeModels):
     HasIdCondition = ModelValue
 
     class PayloadSchemaType(StrEnum):
+        """Payload index kinds of the fake models."""
+
         BOOL = "bool"
         KEYWORD = "keyword"
         INTEGER = "integer"
@@ -98,25 +134,29 @@ class ExtendedModels(FakeModels):
 
 
 class ExtendedRawQdrant(FakeRawQdrant):
+    """Fake raw client that also describes its collection and records writes."""
+
     def __init__(self) -> None:
         super().__init__()
         self.existing_dimension = 3
-        self.existing_distance: Any = Distance.COSINE
-        self.existing_payload_schema: dict[str, Any] = {}
+        self.existing_distance: Distance | str = Distance.COSINE
+        self.existing_payload_schema: dict[str, object] = {}
         self.named_vectors = False
         self.sparse_vectors = False
-        self.create_collection_calls: list[dict[str, Any]] = []
-        self.create_payload_index_calls: list[dict[str, Any]] = []
-        self.delete_payload_index_calls: list[dict[str, Any]] = []
-        self.upsert_calls: list[dict[str, Any]] = []
+        self.create_collection_calls: list[CallArguments] = []
+        self.create_payload_index_calls: list[CallArguments] = []
+        self.delete_payload_index_calls: list[CallArguments] = []
+        self.upsert_calls: list[CallArguments] = []
         self.retrieve_records: list[Any] = []
         self.scroll_records: list[Any] = []
-        self.scroll_next_offset: Any = None
+        self.scroll_next_offset: object = None
 
-    async def get_collection(self, name: str) -> Any:
+    async def get_collection(self, name: str) -> SimpleNamespace:
+        """Describe the collection as the test configured it."""
         del name
+        vectors: SimpleNamespace | dict[str, SimpleNamespace]
         if self.named_vectors:
-            vectors: Any = {
+            vectors = {
                 "dense": SimpleNamespace(
                     size=self.existing_dimension, distance=self.existing_distance
                 )
@@ -137,28 +177,36 @@ class ExtendedRawQdrant(FakeRawQdrant):
             payload_schema=self.existing_payload_schema,
         )
 
-    async def create_collection(self, **kwargs: Any) -> None:
+    async def create_collection(self, **kwargs: object) -> None:
+        """Record a collection creation."""
         self.create_collection_calls.append(kwargs)
 
-    async def create_payload_index(self, **kwargs: Any) -> None:
+    async def create_payload_index(self, **kwargs: object) -> None:
+        """Record a payload index creation."""
         self.create_payload_index_calls.append(kwargs)
 
-    async def delete_payload_index(self, **kwargs: Any) -> None:
+    async def delete_payload_index(self, **kwargs: object) -> None:
+        """Record a payload index deletion."""
         self.delete_payload_index_calls.append(kwargs)
 
-    async def upsert(self, **kwargs: Any) -> None:
+    async def upsert(self, **kwargs: object) -> None:
+        """Record an upsert."""
         self.upsert_calls.append(kwargs)
 
-    async def retrieve(self, **kwargs: Any) -> list[Any]:
+    async def retrieve(self, **kwargs: object) -> list[Any]:
+        """Return the canned records."""
         del kwargs
         return self.retrieve_records
 
-    async def scroll(self, **kwargs: Any) -> tuple[list[Any], Any]:
+    async def scroll(self, **kwargs: object) -> tuple[list[Any], object]:
+        """Return the canned records and next offset."""
         del kwargs
         return self.scroll_records, self.scroll_next_offset
 
 
 class ExtendedQdrantClient(FakeQdrantClient):
+    """Fake client with a connection lifecycle and a ping that can fail."""
+
     def __init__(
         self,
         raw: FakeRawQdrant,
@@ -173,26 +221,32 @@ class ExtendedQdrantClient(FakeQdrantClient):
         self.close_calls = 0
 
     async def connect(self) -> None:
+        """Count the call and mark the client connected."""
         self.connect_calls += 1
         self.is_connected = True
 
     async def close(self) -> None:
+        """Count the call and mark the client disconnected."""
         self.close_calls += 1
         self.is_connected = False
 
     async def ping(self) -> None:
+        """Raise the configured error, if any."""
         if self._ping_error is not None:
             raise self._ping_error
 
 
 class Condition:
-    def __init__(self, *, field: str, operator: Any, value: Any = None) -> None:
+    """A filter condition with the attributes the adapter reads."""
+
+    def __init__(self, *, field: str, operator: object, value: object = None) -> None:
         self.field = field
         self.operator = operator
         self.value = value
 
 
 def make_config() -> QdrantVectorConfig:
+    """Return a remote Qdrant configuration that never connects."""
     return QdrantVectorConfig(
         url="http://qdrant.invalid",
         allow_insecure_remote=True,

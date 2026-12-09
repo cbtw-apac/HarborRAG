@@ -4,31 +4,39 @@ from __future__ import annotations
 
 from harborrag_core.ingestion import GraphProjectionVerification
 from harborrag_core.schemas.vector import VectorIndexScanPage
+from harborrag_core.testing.graph_fakes import labelled_write
 
 
 class InMemoryVectorRepository:
+    """Vector index double that keeps records per collection in a dict."""
+
     def __init__(self) -> None:
         self.points: dict[str, dict[str, object]] = {}
 
     async def ensure_index(self, spec, *, context) -> None:
+        """Create the collection if it does not exist yet."""
         del context
         self.points.setdefault(spec.index_name, {})
 
     async def upsert_records(self, collection, points, *, context) -> None:
+        """Insert or replace records by ID."""
         del context
         self.points.setdefault(collection, {}).update((point.id, point) for point in points)
 
     async def get_records(self, collection, ids, *, context):
+        """Return the stored records among ``ids``."""
         del context
         values = self.points.get(collection, {})
         return [values[point_id] for point_id in ids if point_id in values]
 
     async def delete_records(self, collection, ids, *, context) -> None:
+        """Delete records by ID."""
         del context
         for point_id in ids:
             self.points.get(collection, {}).pop(point_id, None)
 
     async def scan_records(self, collection, *, limit, cursor, filters=None, context):
+        """Return one page of records, filtered by document version when asked."""
         del context
         records = list(self.points.get(collection, {}).values())
         if filters is not None:
@@ -47,20 +55,32 @@ class InMemoryVectorRepository:
 
 
 class InMemoryKnowledgeGraph:
+    """Knowledge graph double that keeps every record with the labels rule GL gives it.
+
+    ``labels_by_key`` holds the label properties of each stored node and relation, and
+    ``write_labels`` the writer's labels of every write, in call order. A placeholder
+    never replaces a concrete node or that node's labels.
+    """
+
     def __init__(self) -> None:
         self.nodes = {}
         self.relations = {}
+        self.labels_by_key = {}
+        self.write_labels = []
         self.write_batches = []
         self.retracted_relations = []
         self.fail_writes = False
 
-    async def write_projection(self, nodes, relations, *, context) -> None:
-        del context
+    async def write_projection(self, nodes, relations, *, labels, context) -> None:
+        """Store the records and their labels once every record could be labelled."""
         if self.fail_writes:
             raise ConnectionError("graph unavailable")
+        write = labelled_write(self.nodes, nodes, relations, labels=labels, context=context)
+        self.write_labels.append(labels)
         self.write_batches.append((tuple(nodes), tuple(relations)))
-        self.nodes.update((node.node_key, node) for node in nodes)
+        self.nodes.update((node.node_key, node) for node in write.nodes)
         self.relations.update((relation.relation_id, relation) for relation in relations)
+        self.labels_by_key.update(write.labels_by_key)
 
     async def verify_projection(
         self,
@@ -69,6 +89,7 @@ class InMemoryKnowledgeGraph:
         *,
         context,
     ) -> GraphProjectionVerification:
+        """Report which of the records are missing from the store."""
         del context
         expected_nodes = {node.node_key for node in nodes}
         expected_relations = {relation.relation_id for relation in relations}
@@ -87,6 +108,7 @@ class InMemoryKnowledgeGraph:
         )
 
     async def delete_relations(self, relations, *, context) -> None:
+        """Record the retraction, then delete the relations by ID."""
         del context
         # Recorded, not just applied: repair writes the resolved projection immediately
         # after, so an over-broad retraction of an edge it is about to rewrite leaves no
@@ -106,6 +128,7 @@ class InMemoryKnowledgeGraph:
         *,
         context,
     ) -> None:
+        """Delete the version's nodes and relations and every relation touching them."""
         del context
         removed_node_keys = {
             key
@@ -122,9 +145,10 @@ class InMemoryKnowledgeGraph:
         }
 
     async def replace_source_relations(
-        self, document_version_id, nodes, relations, *, context
+        self, document_version_id, nodes, relations, *, labels, context
     ) -> None:
-        await self.write_projection(nodes, relations, context=context)
+        """Write the new links with their labels, then retract the version's other links."""
+        await self.write_projection(nodes, relations, labels=labels, context=context)
         retained = {relation.relation_id for relation in relations}
         obsolete = tuple(
             relation
@@ -136,6 +160,7 @@ class InMemoryKnowledgeGraph:
         await self.delete_relations(obsolete, context=context)
 
     async def prune_external_stubs(self, *, context, grace_seconds=3600) -> int:
+        """Delete external stubs nothing references and return how many."""
         del grace_seconds
         referenced = {
             key
@@ -154,6 +179,7 @@ class InMemoryKnowledgeGraph:
     async def retire_legacy_source_relations(
         self, source_scope_id, nodes, relations, *, context
     ) -> None:
+        """Retract the scope's legacy relations once the rebuilt records are all present."""
         verification = await self.verify_projection(nodes, relations, context=context)
         if not verification.valid:
             raise ValueError("rebuilt source manifests failed verification")

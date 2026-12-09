@@ -22,6 +22,7 @@ from harborrag_engine.ingestion.release.service import DocumentReleaseService
 
 from ...fixtures.connectors import DeterministicEmbedClient, SourceConnector, TextParser
 from ...fixtures.release import (
+    RELEASE_LABELS,
     ReleaseResources,
     build_control_plane,
     build_dependencies,
@@ -29,9 +30,14 @@ from ...fixtures.release import (
 )
 from ...fixtures.storage import InMemoryKnowledgeGraph, InMemoryVectorRepository
 
+pytestmark = pytest.mark.unit
+
 
 class _SpreadsheetParser(TextParser):
+    """Parser double that reads every document as a one-sheet spreadsheet table."""
+
     def parse(self, raw) -> ParsedDocument:
+        """Return one table element, whatever the raw document holds."""
         del raw
         self.calls += 1
         return ParsedDocument(
@@ -53,6 +59,7 @@ class _SpreadsheetParser(TextParser):
 async def test_jira_spreadsheet_attachment_release_publishes_verified_tables(
     tmp_path: Path,
 ) -> None:
+    """A spreadsheet attachment publishes table chunks that match the manifest's tables."""
     control = build_control_plane(tmp_path)
     resources = ReleaseResources(
         control=control,
@@ -86,6 +93,7 @@ async def test_jira_spreadsheet_attachment_release_publishes_verified_tables(
         ),
         admission=AdmissionSnapshot(source_version="attachment-v1"),
         processing=processing_profile(),
+        labels=RELEASE_LABELS,
     )
 
     async with control, resources.store:

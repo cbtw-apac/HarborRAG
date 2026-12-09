@@ -14,6 +14,7 @@ from temporalio.testing import ActivityEnvironment
 
 from harborrag_core.contracts.errors import HarborConflictError
 from harborrag_core.ingestion import IngestionTaskState
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.source_query import ProcessingProfileInput
 from harborrag_core.observability.log_events import log_event
 from harborrag_engine.ingestion.source.models import SourceIngestionOutcome
@@ -26,6 +27,8 @@ from harborrag_runtime.temporal.schemas import (
     WorkflowArtifactReference,
 )
 
+from ...fixtures.release import FixedLabelResolver
+
 pytestmark = pytest.mark.unit
 
 _TASK = "task-log-context"
@@ -34,6 +37,7 @@ _SOURCE_FIELDS = {
     "source_scope_id": "scope-a",
     "connector_type": "local",
 }
+_LABELS = SourceLabels(_SOURCE_FIELDS["tenant_id"], "prj_a", "src_a")
 _SERVICE_LOGGER = logging.getLogger("harborrag.runtime.ingestion.source.finalization")
 
 
@@ -91,6 +95,7 @@ def _source() -> SourceIngestionInput:
             sparse_encoder_profile="bm25-v1",
             graph_projection_version="graph-v1",
         ),
+        labels=_LABELS,
     )
 
 
@@ -100,6 +105,7 @@ def _activities(sources: object) -> IngestionActivities:
         source_plans=_Plans(),
         connector=_connection_being_removed,
         connection_health=ConnectionHealth(None),
+        source_labels=FixedLabelResolver(_LABELS),
     )
     return IngestionActivities(cast(Any, runtime))
 
@@ -123,6 +129,7 @@ def _source_fields(caplog: pytest.LogCaptureFixture, event: str) -> dict[str, ob
 async def test_finalization_lines_carry_the_source_fields(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Finalization lines, the service's own included, carry the source's fields."""
     request = SourceFinalizationInput(
         source=_source(),
         scan_id="scan-1",
@@ -147,6 +154,7 @@ async def test_finalization_lines_carry_the_source_fields(
 
 @pytest.mark.asyncio
 async def test_discovery_lines_carry_the_source_fields(caplog: pytest.LogCaptureFixture) -> None:
+    """Discovery lines of a run cancelled under its walk carry the source's fields."""
     with caplog.at_level(logging.INFO), pytest.raises(ApplicationError):
         await _environment().run(_activities(_CancelledSources()).discover_source_items, _source())
 
