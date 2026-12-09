@@ -59,16 +59,19 @@ class _App(MockAppService):
 
 @pytest.fixture
 def clock() -> _Clock:
+    """A clock the test moves by hand."""
     return _Clock()
 
 
 @pytest.fixture
 def service() -> _App:
+    """A mock app service with a demo project of the default tenant."""
     return _App()
 
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, service: _App, clock: _Clock) -> Iterator[TestClient]:
+    """A test client with a rate limit of 10 calls, 2 for chat, on the test clock."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     settings = ApiSettings(http_rate_default=10, http_rate_chat=2)
     app = create_fastapi_app(settings)
@@ -80,6 +83,7 @@ def client(monkeypatch: pytest.MonkeyPatch, service: _App, clock: _Clock) -> Ite
 def test_calls_over_the_default_limit_are_refused_until_the_window_moves(
     client: TestClient, clock: _Clock, access: AccessFixture
 ) -> None:
+    """The eleventh call in a window answers 429 with Retry-After, and works once it moves."""
     editor = access.headers("DEFAULT.ingestor")
     responses = [client.get("/v1/admin/connections", headers=editor) for _ in range(11)]
 
@@ -138,10 +142,12 @@ def test_two_keys_of_one_caller_share_one_window(client: TestClient, access: Acc
 
 
 def test_probes_are_never_limited(client: TestClient) -> None:
+    """The healthz probe is never rate limited."""
     assert {client.get("/healthz").status_code for _ in range(100)} == {200}
 
 
 def test_a_refused_credential_is_not_charged(client: TestClient, access: AccessFixture) -> None:
+    """Calls refused with 403 do not use up the credential's rate limit."""
     reader = access.headers("DEFAULT.reader")
     for _ in range(20):
         assert client.get("/v1/admin/connections", headers=reader).status_code == 403
@@ -152,6 +158,7 @@ def test_a_refused_credential_is_not_charged(client: TestClient, access: AccessF
 def test_a_call_is_charged_once_whatever_guards_it_passes(
     client: TestClient, access: AccessFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A call that passes two authorization guards is charged to the rate limit once."""
     monkeypatch.setitem(
         OPERATIONS,  # type: ignore[arg-type]  # the registry is a dict behind a Mapping type
         "two_guards",
@@ -174,6 +181,8 @@ def test_a_call_is_charged_once_whatever_guards_it_passes(
 
 
 def test_a_limiter_outage_lets_calls_through(client: TestClient, access: AccessFixture) -> None:
+    """When the rate limiter itself fails, calls are let through rather than refused."""
+
     class _Down:
         async def acquire(self, key: str, limit: int) -> float | None:
             raise ConnectionError("redis is down")
@@ -190,6 +199,8 @@ def test_a_limiter_outage_lets_calls_through(client: TestClient, access: AccessF
 def test_a_handler_past_its_deadline_is_504(
     client: TestClient, service: _App, monkeypatch: pytest.MonkeyPatch, access: AccessFixture
 ) -> None:
+    """A handler that outlives the request deadline answers 504 deadline_exceeded."""
+
     async def slow(**_: object) -> tuple[list[object], None]:
         await asyncio.sleep(1)
         return [], None
@@ -204,6 +215,8 @@ def test_a_handler_past_its_deadline_is_504(
 
 
 def test_every_v1_route_runs_under_the_deadline(client: TestClient) -> None:
+    """Every v1 route has the deadline dependency in its dependency tree."""
+
     def calls(dependant: object) -> set[object]:
         found = {dependant.call}  # type: ignore[attr-defined]
         for child in dependant.dependencies:  # type: ignore[attr-defined]
@@ -221,6 +234,7 @@ def test_every_v1_route_runs_under_the_deadline(client: TestClient) -> None:
 
 
 def test_the_local_window_slides() -> None:
+    """The local limiter's window slides, so a call is admitted again as old calls age out."""
     clock = _Clock()
     limiter = LocalRateLimiter(clock=clock)
 
@@ -251,6 +265,7 @@ def _redis_url() -> str | None:
 
 
 def test_the_redis_window_matches_the_local_one() -> None:
+    """The Redis limiter admits and refuses the same calls as the local one."""
     url = _redis_url()
     if url is None:
         pytest.skip("no Redis to test the shared window against")

@@ -1,3 +1,5 @@
+"""Access service key checks and scope resolution on the canary corpus."""
+
 from __future__ import annotations
 
 from datetime import timedelta
@@ -35,11 +37,13 @@ def _granted_source_ids(access: CallerAccess) -> set[str]:
 
 @pytest.fixture
 def clock() -> FakeClock:
+    """A fake clock the test advances by hand."""
     return FakeClock()
 
 
 @pytest.fixture
 def corpus_store() -> tuple[InMemoryAccessStore, dict[str, str]]:
+    """An in-memory access store from the canary corpus, with each corpus key's raw key."""
     store, raw_keys = InMemoryAccessStore.from_corpus(CANARY_CORPUS, issued_at=CANARY_ISSUED_AT)
     return store, dict(raw_keys)
 
@@ -48,6 +52,7 @@ def corpus_store() -> tuple[InMemoryAccessStore, dict[str, str]]:
 async def test_context_for_key_hr_user_has_hr_and_recruitment(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """An HR and Recruitment user's key resolves to both groups, the key ID and the CPM grant."""
     store, raw_keys = corpus_store
 
     access = await _service(store, clock).context_for_key(raw_keys["hr.user"])
@@ -61,6 +66,7 @@ async def test_context_for_key_hr_user_has_hr_and_recruitment(
 async def test_context_for_key_service_key_acts_as_its_group(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """A service key resolves to a context whose principal is its group, not a user."""
     store, raw_keys = corpus_store
 
     access = await _service(store, clock).context_for_key(raw_keys["workflow.service"])
@@ -77,6 +83,7 @@ async def test_context_for_key_rejections_are_identical_401(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]],
     clock: FakeClock,
 ) -> None:
+    """Malformed, unknown, wrong-secret, revoked, expired and foreign keys all get one 401."""
     store, raw_keys = corpus_store
     raw = raw_keys["hr.user"]
     if case == "malformed":
@@ -106,6 +113,7 @@ async def test_context_for_key_rejections_are_identical_401(
 async def test_wrong_secret_rejected_while_context_cached(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """A wrong secret is rejected even while the right key is cached, and the store is asked."""
     store, raw_keys = corpus_store
     service = _service(store, clock)
     raw = raw_keys["hr.user"]
@@ -123,6 +131,7 @@ async def test_wrong_secret_rejected_while_context_cached(
 async def test_unknown_key_is_looked_up_once_within_five_seconds(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """An unknown key is looked up once per five-second window."""
     store, _ = corpus_store
     service = _service(store, clock)
     raw = generate_key("dev").raw_key
@@ -141,6 +150,7 @@ async def test_unknown_key_is_looked_up_once_within_five_seconds(
 async def test_context_is_cached_one_store_lookup(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """Two calls with the same key look the key up in the store once."""
     store, raw_keys = corpus_store
     service = _service(store, clock)
 
@@ -154,6 +164,7 @@ async def test_context_is_cached_one_store_lookup(
 async def test_revoked_grant_invisible_after_ttl(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """A revoked grant is still seen inside the 60 second cache window and gone just after it."""
     store, raw_keys = corpus_store
     service = _service(store, clock)
     cpm = str(canary_source_id("cpm"))
@@ -171,6 +182,7 @@ async def test_revoked_grant_invisible_after_ttl(
 async def test_context_reloaded_and_rejected_after_cached_key_expires(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """A cached key that expires is reloaded after the cache window and then rejected."""
     store, raw_keys = corpus_store
     store.set_key_expiry("hr.user", CANARY_ISSUED_AT + timedelta(seconds=30))
     service = _service(store, clock)
@@ -185,6 +197,7 @@ async def test_context_reloaded_and_rejected_after_cached_key_expires(
 
 @pytest.mark.asyncio
 async def test_default_store_and_service_resolve_hr_user_under_the_real_clock() -> None:
+    """The default in-memory store and service resolve the HR user's key using the real clock."""
     store, raw_keys = InMemoryAccessStore.from_corpus(CANARY_CORPUS)
     service = AccessService(store, AccessServiceOptions(environment="dev"))
 
@@ -197,6 +210,7 @@ async def test_default_store_and_service_resolve_hr_user_under_the_real_clock() 
 async def test_context_for_key_rejects_key_whose_owner_was_deleted(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """A key whose owner has been deleted is rejected with the same unauthorized error."""
     store, raw_keys = corpus_store
     store.delete_owner("workflow.service")
 
@@ -210,6 +224,7 @@ async def test_context_for_key_rejects_key_whose_owner_was_deleted(
 async def test_cached_context_rejected_when_wall_clock_passes_expiry_inside_ttl(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """A cached context is rejected once the clock passes the key's expiry."""
     store, raw_keys = corpus_store
     store.set_key_expiry("hr.user", CANARY_ISSUED_AT + timedelta(seconds=30))
     service = _service(store, clock)
@@ -222,6 +237,7 @@ async def test_cached_context_rejected_when_wall_clock_passes_expiry_inside_ttl(
 
 
 def test_cache_ttl_above_60_seconds_rejected() -> None:
+    """A cache time-to-live above 60 seconds is refused when the options are built."""
     with pytest.raises(ValueError, match="cache_ttl"):
         AccessServiceOptions(environment="dev", cache_ttl=timedelta(seconds=61))
 
@@ -236,6 +252,7 @@ def test_access_service_options_reject_unknown_environment() -> None:
 async def test_store_unavailable_raises_and_is_not_cached(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """A store outage raises the unavailable error, is not cached, and recovers on the next call."""
     store, raw_keys = corpus_store
     service = _service(store, clock)
     store.fail = True
@@ -252,6 +269,7 @@ async def test_store_unavailable_raises_and_is_not_cached(
 async def test_cache_evicts_least_recently_used_key_when_full(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """With room for one entry, a second key evicts the first, so the first is looked up again."""
     store, raw_keys = corpus_store
     service = _service(store, clock, cache_size=1)
 
@@ -266,6 +284,7 @@ async def test_cache_evicts_least_recently_used_key_when_full(
 async def test_forget_key_drops_cached_context(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
+    """Forgetting a key drops its cached context, so the next call looks it up again."""
     store, raw_keys = corpus_store
     service = _service(store, clock)
     await service.context_for_key(raw_keys["hr.user"])

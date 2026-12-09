@@ -22,6 +22,8 @@ MAX_KEY_LIFETIME = timedelta(days=365)
 MAX_ADMIN_PAGE_LIMIT = 100
 MAX_EMAIL_LENGTH = 320
 MAX_GROUP_NAME_LENGTH = 128
+LAST_ADMIN_MESSAGE = "the change would leave the tenant without an admin"
+"""Message of the ``HarborInUseError`` that keeps a tenant's last admins in place."""
 
 
 class AuditAction(StrEnum):

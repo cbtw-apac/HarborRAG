@@ -18,6 +18,7 @@ from harborrag_app.api.settings import ApiSettings
 
 @pytest.fixture
 def service() -> MockAppService:
+    """A mock app service with its default ingestion runs."""
     return MockAppService()
 
 
@@ -39,6 +40,7 @@ def test_cross_tenant_task_ids_are_hidden_as_not_found(
     path: str,
     access: AccessFixture,
 ) -> None:
+    """Another tenant's run answers 404 not_found on every ingestion route."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     app = create_fastapi_app(ApiSettings())
     headers = access.headers("acme.admin")

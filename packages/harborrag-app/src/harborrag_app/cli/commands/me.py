@@ -15,6 +15,7 @@ from harborrag_app.cli.local_mode import cli_scope
 
 
 def command(
+    *,
     tenant: TenantOption = None,
     output: OutputOption = None,
     profile: ProfileOption = None,

@@ -171,7 +171,9 @@ def open_access_admin(
 ) -> AccessAdminResources:
     """Build the access admin service on the control database owner login without connecting.
 
-    Never uses the read-only access login: every admin change writes.
+    Never uses the read-only access login: every admin change writes. The reader also
+    runs on this login, so each call checks the actor's key and fresh grants with the same
+    login that writes the change (PR6-R3). The search path keeps ``HARBORRAG_ACCESS_DB_URL``.
 
     Args:
         settings: Runtime settings; ``control_db_url`` and ``env`` decide the wiring.

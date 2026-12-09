@@ -46,11 +46,11 @@ class _Operations:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def act(self, **kwargs: Any) -> dict[str, Any]:
+    async def act(self, **kwargs: object) -> dict[str, Any]:
         self.calls.append((kwargs["action"], kwargs))
         return {**_VIEW, "ingestion_id": kwargs["ingestion_id"]}
 
-    async def retry_failures(self, **kwargs: Any) -> dict[str, Any]:
+    async def retry_failures(self, **kwargs: object) -> dict[str, Any]:
         self.calls.append(("retry-failures", kwargs))
         return {**_VIEW, "ingestion_id": "ing_new", "status": "queued"}
 
@@ -63,6 +63,7 @@ class _App(MockAppService):
 
 @pytest.fixture
 def app_service() -> _App:
+    """The app service whose ingestion operations record each control call."""
     return _App()
 
 
@@ -70,6 +71,7 @@ def app_service() -> _App:
 def client(
     monkeypatch: pytest.MonkeyPatch, app_service: _App, access: AccessFixture
 ) -> Iterator[TestClient]:
+    """A test client of the app, signed in as the acme ingestor for tenant acme."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (app_service, "test"))
     app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
@@ -85,6 +87,7 @@ def test_a_control_action_answers_200_with_the_run(
     access: AccessFixture,
     action: Literal["pause", "resume", "cancel"],
 ) -> None:
+    """Pause, resume and cancel answer 200 and pass the tenant, run, action and actor on."""
     response = client.post(f"{_BASE}/ing_9/{action}")
 
     assert response.status_code == 200
@@ -102,6 +105,7 @@ def test_a_control_action_answers_200_with_the_run(
 def test_retry_failures_answers_202_with_the_new_run_and_its_location(
     client: TestClient, app_service: _App, access: AccessFixture
 ) -> None:
+    """Retry-failures answers 202 with the new run, its Location, the document IDs and actor."""
     response = client.post(f"{_BASE}/ing_9/retry-failures", json={"document_ids": ["d1"]})
 
     assert response.status_code == 202
@@ -119,15 +123,18 @@ def test_retry_failures_answers_202_with_the_new_run_and_its_location(
 def test_retry_failures_without_a_body_retries_every_failure(
     client: TestClient, app_service: _App
 ) -> None:
+    """Retry-failures with no body passes an empty document list, which retries every failure."""
     assert client.post(f"{_BASE}/ing_9/retry-failures").status_code == 202
     assert app_service.ingestion_operations.calls[0][1]["document_ids"] == []
 
 
 def test_the_restart_action_does_not_exist(client: TestClient) -> None:
+    """A restart action is not a route and answers 404."""
     assert client.post(f"{_BASE}/ing_9/restart").status_code == 404
 
 
 def test_a_reader_cannot_control_a_run(client: TestClient, access: AccessFixture) -> None:
+    """A reader key is refused with 403 when it tries to pause a run."""
     headers = access.headers("acme.reader")
 
     assert client.post(f"{_BASE}/ing_9/pause", headers=headers).status_code == 403
@@ -136,6 +143,7 @@ def test_a_reader_cannot_control_a_run(client: TestClient, access: AccessFixture
 @pytest.mark.asyncio
 @pytest.mark.parametrize("actor_type", ["api_key", "user"])
 async def test_a_sync_hands_the_caller_to_the_stored_run(actor_type: str) -> None:
+    """A sync records the caller's key and actor type on the command that starts the run."""
     world = connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="seed")
 

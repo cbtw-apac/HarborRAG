@@ -20,6 +20,19 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, TypeAdapter
 
+from harborrag_app.operations.schemas.access_admin import (
+    ExplainOut,
+    GrantCreatedOut,
+    GrantPage,
+    GroupCreatedOut,
+    GroupPage,
+    KeyIssuedOut,
+    KeyPage,
+    MemberPage,
+    MembershipOut,
+    UserCreatedOut,
+    UserPage,
+)
 from harborrag_app.operations.schemas.chat import (
     ChatCompletionResponse,
     MessageList,
@@ -161,9 +174,26 @@ def _spec(
 _VIEW = Action.VIEW_SOURCES
 _INGEST = Action.RUN_INGESTION
 _SETTINGS = Action.MANAGE_SETTINGS
+_ACCESS = Action.MANAGE_ACCESS
+_USE_CASE = TargetCheck.USE_CASE
 
 OPERATIONS: Mapping[str, OperationSpec] = {
     "me": _spec(protected(Action.SEARCH), MeOut, port=False),
+    "create_user": _spec(admin(_ACCESS), UserCreatedOut, status_code=201, port=False),
+    "list_users": _spec(admin(_ACCESS), UserPage, port=False),
+    "create_group": _spec(admin(_ACCESS), GroupCreatedOut, status_code=201, port=False),
+    "list_groups": _spec(admin(_ACCESS), GroupPage, port=False),
+    "delete_group": _spec(admin(_ACCESS), status_code=204, port=False),
+    "add_member": _spec(admin(_ACCESS), MembershipOut, status_code=201, port=False),
+    "list_members": _spec(admin(_ACCESS), MemberPage, port=False),
+    "remove_member": _spec(admin(_ACCESS), status_code=204, port=False),
+    "create_grant": _spec(admin(_ACCESS, _USE_CASE), GrantCreatedOut, status_code=201, port=False),
+    "list_grants": _spec(admin(_ACCESS, _USE_CASE), GrantPage, port=False),
+    "revoke_grant": _spec(admin(_ACCESS, _USE_CASE), status_code=204, port=False),
+    "issue_key": _spec(admin(_ACCESS), KeyIssuedOut, status_code=201, port=False),
+    "list_keys": _spec(admin(_ACCESS), KeyPage, port=False),
+    "revoke_key": _spec(admin(_ACCESS), status_code=204, port=False),
+    "explain_access": _spec(admin(_ACCESS, _USE_CASE), ExplainOut, port=False),
     "list_source_types": _spec(admin(_VIEW), SourceTypePage),
     "list_connections": _spec(admin(_VIEW), ConnectionPage),
     "get_connection": _spec(admin(_VIEW), ConnectionOut),

@@ -18,11 +18,13 @@ PATH = "/v1/chat/completions"
 
 @pytest.fixture
 def service():
+    """A mock app service with no seeded projects."""
     return MockAppService()
 
 
 @pytest.fixture
 def client(monkeypatch, service, access: AccessFixture):
+    """A test client of the app, signed in as the default tenant's admin."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     app = create_fastapi_app(ApiSettings())
     with TestClient(app, headers=access.headers("DEFAULT.admin")) as client:
@@ -30,12 +32,14 @@ def client(monkeypatch, service, access: AccessFixture):
 
 
 def test_openapi_documents_the_idempotency_header(client):
+    """OpenAPI documents an optional Idempotency-Key header on chat completions."""
     completion = client.app.openapi()["paths"][PATH]["post"]
     key = next(p for p in completion["parameters"] if p["name"] == "Idempotency-Key")
     assert key["in"] == "header" and not key["required"]
 
 
 def test_openapi_documents_both_media_types_and_the_explorer_response(client):
+    """OpenAPI documents both media types and the seven required completion fields."""
     completion = client.app.openapi()["paths"][PATH]["post"]
     content = completion["responses"]["200"]["content"]
     response = client.app.openapi()["components"]["schemas"]["ChatCompletionResponse"]
@@ -54,6 +58,7 @@ def test_openapi_documents_both_media_types_and_the_explorer_response(client):
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_an_out_of_scope_request_is_an_ordinary_answer_without_citations(client, service, stream):
+    """An out-of-scope request answers 200 as an ordinary answer without citations."""
     service.chat.scope = "unsupported"
     session = client.post("/v1/chat/sessions", json={}).json()["session_id"]
 
@@ -78,6 +83,7 @@ def test_an_out_of_scope_request_is_an_ordinary_answer_without_citations(client,
 
 
 def test_a_refusal_replays_without_checking_the_scope_again(client, service):
+    """Replaying a refusal with the same Idempotency-Key skips a second scope check."""
     service.chat.scope = "unsupported"
     key = {"Idempotency-Key": "refusal-replay"}
 
@@ -94,6 +100,7 @@ def test_a_refusal_replays_without_checking_the_scope_again(client, service):
 
 
 def test_the_answer_keeps_its_indentation_and_whitespace(client, service):
+    """The answer text keeps its leading spaces, indentation and trailing newline."""
     service.chat.answer = "  indented source\n    next line\n"
 
     response = client.post(PATH, json={"message": "Show the code"})
@@ -102,6 +109,7 @@ def test_the_answer_keeps_its_indentation_and_whitespace(client, service):
 
 
 def test_a_completion_body_is_its_explorer_shape_only() -> None:
+    """The completion response model has exactly the seven documented fields and no others."""
     assert set(ChatCompletionResponse.model_fields) == {
         "completion_id",
         "session_id",

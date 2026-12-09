@@ -4,6 +4,7 @@ Depends on core only; never imports adapters or vendor SDKs.
 """
 
 from .access_admin_service import (
+    ADMIN_API_REVOCATION_REASON,
     DEFAULT_ADMIN_GROUP,
     AccessAdminOptions,
     AccessAdminService,
@@ -28,6 +29,7 @@ from .api_key_service import (
 )
 
 __all__ = [
+    "ADMIN_API_REVOCATION_REASON",
     "DEFAULT_ADMIN_GROUP",
     "KEY_NAME_RE",
     "AccessAdminOptions",

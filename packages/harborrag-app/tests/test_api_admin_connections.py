@@ -54,6 +54,7 @@ class _ConnectionApp(MockAppService):
 
 @pytest.fixture
 def app_service() -> _ConnectionApp:
+    """The connection app service over a world holding one demo project of tenant acme."""
     return _ConnectionApp(
         connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
     )
@@ -63,6 +64,7 @@ def app_service() -> _ConnectionApp:
 def client(
     monkeypatch: pytest.MonkeyPatch, app_service: _ConnectionApp, access: AccessFixture
 ) -> Iterator[TestClient]:
+    """A test client of the app, signed in as the acme admin."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (app_service, "test"))
     app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
@@ -71,6 +73,7 @@ def client(
 
 
 def test_source_types_publish_every_v2_type(client: TestClient) -> None:
+    """The source types list the five v2 types, with Jira's API token write-only and secret."""
     response = client.get("/v1/admin/source-types")
     jira = next(item for item in response.json()["items"] if item["source_type"] == "jira")
 
@@ -91,6 +94,7 @@ def test_source_types_publish_every_v2_type(client: TestClient) -> None:
 def test_three_calls_add_a_jira_connection(
     client: TestClient, app_service: _ConnectionApp, access: AccessFixture
 ) -> None:
+    """A PUT creates the Jira connection with 201 and a masked token, then a POST starts a run."""
     created = client.put(_PATH, json=_BODY)
     started = client.post(
         "/v1/admin/ingestions", json={"project_id": "demo", "connection_id": "demo-tickets"}
@@ -124,6 +128,7 @@ def test_three_calls_add_a_jira_connection(
 def test_the_raw_token_reaches_no_log_line(
     client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The raw API token appears in no log line across create, run, rename, read and test."""
     caplog.set_level(logging.DEBUG)
 
     client.put(_PATH, json=_BODY)
@@ -140,6 +145,7 @@ def test_the_raw_token_reaches_no_log_line(
 
 
 def test_put_errors_follow_the_spec(client: TestClient) -> None:
+    """PUT answers stale, duplicate, retyped, invalid and unknown requests with the spec errors."""
     client.put(_PATH, json=_BODY)
 
     stale = client.put(_PATH, json=_BODY, headers={"If-Match": 'W/"rev-9"'})
@@ -178,6 +184,7 @@ def test_put_errors_follow_the_spec(client: TestClient) -> None:
 def test_list_test_sync_and_delete(
     client: TestClient, app_service: _ConnectionApp, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """Listing, testing, syncing and deleting behave per spec, including a busy delete."""
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", str(tmp_path))
     client.put(_PATH, json=_BODY)
 
@@ -213,6 +220,7 @@ def test_list_test_sync_and_delete(
 def test_the_list_filters_by_the_deleting_status_and_by_an_active_schedule(
     client: TestClient, app_service: _ConnectionApp
 ) -> None:
+    """The connection list filters by the deleting status and by having an active schedule."""
     client.put(_PATH, json=_BODY)
     client.put("/v1/admin/projects/demo/connections/demo-wiki", json=_BODY)
     connections = app_service.world.control_plane.connections
@@ -234,6 +242,7 @@ def test_the_list_filters_by_the_deleting_status_and_by_an_active_schedule(
 
 
 def test_a_connection_without_schedules_has_no_next_run(client: TestClient) -> None:
+    """A connection with no schedule reports a null next_run_at on create, read and list."""
     created = client.put(_PATH, json=_BODY)
 
     listed = client.get("/v1/admin/connections").json()["items"]
@@ -250,6 +259,7 @@ def test_projects_and_reader_chips(
     app_service: _ConnectionApp,
     access: AccessFixture,
 ) -> None:
+    """Projects can be created, renamed and deleted, and readers see only readable connections."""
     created = client.put("/v1/admin/projects/hr", json={"project_name": "HR"})
     updated = client.put(
         "/v1/admin/projects/hr", json={"project_name": "HR team"}, headers={"If-Match": 'W/"rev-1"'}
@@ -277,6 +287,7 @@ def test_projects_and_reader_chips(
 def test_the_tenant_comes_from_the_credential_or_x_tenant_id(
     client: TestClient,
 ) -> None:
+    """The tenant comes from the credential or X-Tenant-Id, and a foreign X-Tenant-Id gets 404."""
     own = client.get("/v1/admin/connections")
     picked = client.get("/v1/admin/connections", headers={"X-Tenant-Id": "acme"})
     foreign = client.get("/v1/admin/connections", headers={"X-Tenant-Id": "other"})
@@ -287,10 +298,12 @@ def test_the_tenant_comes_from_the_credential_or_x_tenant_id(
 
 
 def test_listing_ingestions_is_not_deprecated(client: TestClient) -> None:
+    """Listing ingestions carries no Deprecation header."""
     assert "Deprecation" not in client.get("/v1/admin/ingestions").headers
 
 
 def test_openapi_documents_the_connection_routes(client: TestClient) -> None:
+    """OpenAPI documents the connection routes and omits the removed sync and v1 routes."""
     schema = client.app.openapi()  # type: ignore[attr-defined]
     paths = schema["paths"]
 
@@ -311,6 +324,7 @@ def test_openapi_documents_the_connection_routes(client: TestClient) -> None:
 def test_local_connections_stay_inside_the_source_root(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """A local path outside the source root is refused with 422, and one inside is created."""
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", str(tmp_path))
     body = {"source_type": "local_file", "credentials": {}, "config": {"source_path": "/proc/self"}}
 
@@ -331,6 +345,7 @@ def _templates(client: TestClient, route: str, method: str) -> dict[str, Any]:
 
 
 def test_templates_are_offered_per_setup(client: TestClient) -> None:
+    """The PUT route offers one named template per setup, each described as a template."""
     templates = _templates(client, _ROUTE, "put")
 
     assert {name: template["summary"] for name, template in templates.items()} == {
@@ -353,6 +368,7 @@ def test_templates_are_offered_per_setup(client: TestClient) -> None:
 def test_every_template_creates_a_connection_that_builds_its_connector(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """Every published template body creates a connection whose connector can then be built."""
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", "/data/sources")
     monkeypatch.delenv("LOCAL_SOURCE_PATH", raising=False)
     templates = _templates(client, _ROUTE, "put")
@@ -391,6 +407,7 @@ def test_every_template_creates_a_connection_that_builds_its_connector(
 
 
 def test_test_route_templates_are_the_put_bodies(client: TestClient) -> None:
+    """The test route offers exactly the example bodies of the PUT route."""
     paths = client.app.openapi()["paths"]  # type: ignore[attr-defined]
     put = paths[_ROUTE]["put"]["requestBody"]["content"]["application/json"]["examples"]
     test = paths[f"{_ROUTE}/test"]["post"]["requestBody"]["content"]["application/json"]
@@ -402,6 +419,7 @@ def test_test_route_templates_are_the_put_bodies(client: TestClient) -> None:
 
 
 def test_a_project_named_by_its_display_name_points_at_its_id(client: TestClient) -> None:
+    """A display name used as a project ID answers 404 with a did-you-mean hint."""
     response = client.put("/v1/admin/projects/DEMO/connections/demo-tickets", json=_BODY)
 
     assert response.status_code == 404
@@ -409,6 +427,7 @@ def test_a_project_named_by_its_display_name_points_at_its_id(client: TestClient
 
 
 def test_advanced_settings_are_kept_replaced_and_reset(client: TestClient) -> None:
+    """Advanced settings are kept when omitted, replaced when sent, reset when empty."""
     created = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 20}})
     kept = client.put(_PATH, json=_BODY)
     replaced = client.put(_PATH, json={**_BODY, "advanced": {"page_size": None, "max_retries": 5}})
@@ -429,6 +448,7 @@ def test_advanced_settings_are_kept_replaced_and_reset(client: TestClient) -> No
 
 
 def test_sharepoint_page_size_above_100_is_refused_without_saving(client: TestClient) -> None:
+    """A SharePoint page size above 100 answers 422 on create and update and saves nothing."""
     body = _templates(client, _ROUTE, "put")["sharepoint-device_code"]["value"]
     path = "/v1/admin/projects/demo/connections/sharepoint-docs"
 
@@ -448,6 +468,7 @@ def test_sharepoint_page_size_above_100_is_refused_without_saving(client: TestCl
 
 
 def test_source_types_publish_their_advanced_schema(client: TestClient) -> None:
+    """Source types publish an advanced schema and UI group that include the page size."""
     items = {
         item["source_type"]: item for item in client.get("/v1/admin/source-types").json()["items"]
     }
@@ -457,6 +478,7 @@ def test_source_types_publish_their_advanced_schema(client: TestClient) -> None:
 
 
 def test_a_read_body_sent_back_keeps_its_secrets(client: TestClient) -> None:
+    """A body read from the API and sent back unchanged keeps the stored secrets."""
     created = client.put(_PATH, json=_BODY)
     read = client.get(_PATH).json()
 
@@ -479,6 +501,7 @@ def test_a_read_body_sent_back_keeps_its_secrets(client: TestClient) -> None:
 
 
 def test_put_body_schema_documents_method_and_secret_shapes(client: TestClient) -> None:
+    """The PUT body schema lists the auth methods and the shapes of a credential value."""
     schemas = client.app.openapi()["components"]["schemas"]  # type: ignore[attr-defined]
     credentials = schemas["ConnectionWriteRequest"]["properties"]["credentials"]
 
@@ -499,6 +522,7 @@ def test_put_body_schema_documents_method_and_secret_shapes(client: TestClient) 
 def test_a_body_built_only_from_the_published_schema_is_accepted(
     client: TestClient, source_type: str
 ) -> None:
+    """A body built only from a source type's published schemas is accepted per auth method."""
     described = next(
         item
         for item in client.get("/v1/admin/source-types").json()["items"]
@@ -542,6 +566,7 @@ def _sample(schema: dict[str, Any]) -> dict[str, Any]:
 def test_local_connections_need_a_source_root_through_the_api(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """A local connection is refused on put and test without a source root, accepted with one."""
     monkeypatch.delenv("HARBORRAG_LOCAL_SOURCE_ROOT", raising=False)
     monkeypatch.delenv("LOCAL_SOURCE_PATH", raising=False)
     body = {"source_type": "local_file", "credentials": {}, "config": {"source_path": "/proc/self"}}

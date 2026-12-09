@@ -111,11 +111,23 @@ access control covers it.
 | `GET` | `/v1/admin/settings/schema` | `admin`, `ingestor` | The runtime settings by group: type, range, levels, when a change applies, description |
 | `GET` | `/v1/admin/projects` | `admin`, `admin` | Projects in the tenant, cursor-paged |
 | `GET` `PUT` `DELETE` | `/v1/admin/projects/{project_id}` | `admin`, `admin` | Read, create or update, delete a project |
+| `POST` `GET` | `/v1/admin/users` | `admin`, `admin` | Add a user (`201`, `409 already_exists` for an email in any case); list the tenant's users by user ID |
+| `POST` `GET` | `/v1/admin/groups` | `admin`, `admin` | Create a group (`201`, `409` for a name in use); list groups by group ID |
+| `DELETE` | `/v1/admin/groups/{group_id}` | `admin`, `admin` | Delete a group (`204`); `409 in_use` while it has grants, members or keys |
+| `POST` `GET` | `/v1/admin/groups/{group_id}/members` | `admin`, `admin` | Add a user to a group (`201`); list its members by user ID |
+| `DELETE` | `/v1/admin/groups/{group_id}/members/{user_id}` | `admin`, `admin` | Remove a member (`204`); `409 in_use` when it would leave the tenant with no admin |
+| `POST` `GET` | `/v1/admin/grants` | `admin`, `admin` | Give a group a role on the tenant, a project or a source (`201`); list the grants the caller's admin grants cover, filtered by `group_id` |
+| `DELETE` | `/v1/admin/grants/{grant_id}` | `admin`, `admin` | Revoke a grant (`204`); `409 in_use` when it would leave the tenant with no admin |
+| `POST` `GET` | `/v1/admin/keys` | `admin`, `admin` | Issue a key to a user or a service group (`201`, `Cache-Control: no-store`, secret shown once); list keys without secrets |
+| `DELETE` | `/v1/admin/keys/{key_id}` | `admin`, `admin` | Revoke a key (`204`), always allowed, with the fixed reason "revoked through the admin API" |
+| `GET` | `/v1/admin/access/explain` | `admin`, `admin` | Whether `user_id` may read `document_id` now, and by which grant |
 | `GET` | `/v1/projects/{project_id}/connections` | `closed`, `reader` | Connections a reader can search in a project |
 | `POST` `GET` | `/v1/chat/sessions` | `closed`, `reader` | Create a session scoped to one project for its life (`422 reference_not_found` for a project the tenant lacks); list the caller's own, newest first, `q` searches titles |
 | `GET` | `/v1/chat/sessions/{session_id}/messages` | `closed`, `reader` | A session's messages, newest first, with citations and `trace_id`; `404` for another reader's session |
 | `POST` | `/v1/chat/completions` | `closed`, `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE |
 
+The calls of the users, groups, grants and keys routes are in
+[Administer access](../../../../../docs/users/access-administration.md).
 The request and response details of the ingestion and failure routes, including the
 event stream's frames, resume and deadline, are in
 [Start and control ingestions](../../../../../docs/users/connections.md#start-and-control-ingestions)
@@ -170,7 +182,9 @@ one envelope:
 - `code` comes from the catalog in `operations/errors.py` (`CATALOG`), which the CLI
   shares; clients branch on `code`, never on `message`.
 - `details` is `null`, an object, or for `validation_error` a list of `{field, issue}`.
-  A body that is not valid JSON fails on field `body`.
+  A body that is not valid JSON fails on field `body`. A key the request does not define
+  fails on its parent, such as `body`, with the issue `unknown field`, so the response
+  never repeats that key.
 - A connection failure no service translated is `503 dependency_unavailable`, with
   `details.dependency` naming `postgres`, `redis`, `temporal`, `qdrant` or `graph`.
 - A `405` keeps its `Allow` header and uses code `not_found`.

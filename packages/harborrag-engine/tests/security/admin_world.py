@@ -2,21 +2,40 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import timedelta
 
 from harborrag_core.contracts.errors import HarborNotFoundError
-from harborrag_core.schemas.ids import GrantId, SourceId, TenantId
+from harborrag_core.ports.access import LoadedKey
+from harborrag_core.schemas.ids import (
+    ApiKeyId,
+    DocumentId,
+    GrantId,
+    GroupId,
+    SourceId,
+    TenantId,
+    UserId,
+)
 from harborrag_core.security.access_admin import AdminPage, IssuedKey
+from harborrag_core.security.access_rules import DocumentFacts, LocatedResources, Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
+    CANARY_DOCUMENT_NAME,
     CANARY_ISSUED_AT,
     CBTW,
     PROJECT_A,
     canary_project_id,
+    canary_source_id,
 )
-from harborrag_core.security.grants import CallerAccess, GrantRole, ResourceRef
+from harborrag_core.security.grants import (
+    Caller,
+    CallerAccess,
+    CallerKind,
+    Grant,
+    GrantRole,
+    ResourceRef,
+)
 from harborrag_core.testing.access_fakes import AuditEntry, InMemoryAccessStore
 from harborrag_engine.security import (
     DEFAULT_ADMIN_GROUP,
@@ -178,6 +197,119 @@ LISTINGS: dict[str, Listing] = {
     "list_keys": lambda w, a: w.admin.list_keys(a, limit=10, cursor=None),
 }
 """Each admin listing, called with valid arguments on the canary corpus."""
+
+
+@dataclass(frozen=True)
+class AdminInputs:
+    """Inputs with which every admin change would succeed for the tenant admin.
+
+    Attributes:
+        empty_group: A group with no grants, members or keys.
+        hr: The HR group.
+        hr_user: ``hr.user``, a member of HR.
+        nogroup_user: ``nogroup.user``, a member of no group.
+        hr_key: ``hr.user``'s unrevoked key.
+        hr_cpm_grant_id: HR's reader grant on CPM.
+        hr_cpm_target: Target of that grant.
+        cpm_canary: CPM's canary document.
+    """
+
+    empty_group: GroupId
+    hr: GroupId
+    hr_user: UserId
+    nogroup_user: UserId
+    hr_key: ApiKeyId
+    hr_cpm_grant_id: GrantId
+    hr_cpm_target: ResourceRef
+    cpm_canary: DocumentId
+
+
+async def admin_inputs(world: AdminWorld) -> AdminInputs:
+    """Return the inputs of ``ADMIN_CHANGES``, creating the empty group as ``acl.admin``."""
+    admin = await world.actor("acl.admin")
+    store = world.store
+    grant_id = await grant_of(store, "HR", canary_source_id("cpm"))
+    found = await store.find_grant(TENANT, grant_id)
+    assert found is not None
+    return AdminInputs(
+        empty_group=await world.admin.create_group(admin, name="Empty"),
+        hr=store.group_id("HR"),
+        hr_user=store.user_id("hr.user"),
+        nogroup_user=store.user_id("nogroup.user"),
+        hr_key=store.key_id("hr.user"),
+        hr_cpm_grant_id=grant_id,
+        hr_cpm_target=found.target,
+        cpm_canary=store.document("cpm", CANARY_DOCUMENT_NAME).document_id,
+    )
+
+
+Change = Callable[[AccessAdminService, CallerAccess, AdminInputs], Awaitable[object]]
+
+ADMIN_CHANGES: dict[str, Change] = {
+    "add_user": lambda admin, actor, i: admin.add_user(
+        actor, email="new.hire@example.com", display_name="New Hire"
+    ),
+    "create_group": lambda admin, actor, i: admin.create_group(actor, name="Contractors"),
+    "add_member": lambda admin, actor, i: admin.add_member(
+        actor, group_id=i.hr, user_id=i.nogroup_user
+    ),
+    "remove_member": lambda admin, actor, i: admin.remove_member(
+        actor, group_id=i.hr, user_id=i.hr_user
+    ),
+    "delete_group": lambda admin, actor, i: admin.delete_group(actor, group_id=i.empty_group),
+    "grant": lambda admin, actor, i: admin.grant(
+        actor,
+        group_id=i.hr,
+        target=ResourceRef(TENANT, canary_project_id(PROJECT_A), canary_source_id("tech")),
+        role=GrantRole.READER,
+    ),
+    "revoke_grant": lambda admin, actor, i: admin.revoke_grant(actor, grant_id=i.hr_cpm_grant_id),
+    "issue_key": lambda admin, actor, i: admin.issue_key(
+        actor,
+        owner=Caller(CallerKind.USER, i.nogroup_user, TENANT),
+        name="made-by-reader",
+        lifetime=timedelta(days=1),
+    ),
+    "revoke_key": lambda admin, actor, i: admin.revoke_key(
+        actor, key_id=i.hr_key, reason="left the company"
+    ),
+    "rotate_key": lambda admin, actor, i: admin.rotate_key(
+        actor, key_id=i.hr_key, grace=timedelta(hours=1), lifetime=timedelta(days=1)
+    ),
+    "explain": lambda admin, actor, i: admin.explain(
+        actor, user_id=i.hr_user, document_id=i.cpm_canary
+    ),
+}
+"""Each admin change and ``explain``, called with ``AdminInputs`` that succeed for an admin."""
+
+
+class DelegatingReader:
+    """The store seen only as a ``PermissionReader``; subclasses override what they break.
+
+    Args:
+        store: Store every method answers from.
+    """
+
+    def __init__(self, store: InMemoryAccessStore) -> None:
+        self._store = store
+
+    async def load_key(self, key_id: ApiKeyId) -> LoadedKey | None:
+        """Load the key from the store."""
+        return await self._store.load_key(key_id)
+
+    async def caller_grants(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:
+        """Read the caller's groups and grants from the store."""
+        return await self._store.caller_grants(caller)
+
+    async def locate(self, tenant_id: TenantId, narrowing: Narrowing) -> LocatedResources:
+        """Locate the named projects and sources in the store."""
+        return await self._store.locate(tenant_id, narrowing)
+
+    async def document_facts(
+        self, document_ids: Collection[DocumentId]
+    ) -> Mapping[DocumentId, DocumentFacts]:
+        """Read the documents' facts from the store."""
+        return await self._store.document_facts(document_ids)
 
 
 async def loaded_access(store: InMemoryAccessStore, name: str) -> CallerAccess:

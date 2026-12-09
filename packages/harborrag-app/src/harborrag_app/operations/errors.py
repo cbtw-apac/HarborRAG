@@ -36,7 +36,6 @@ CATALOG: Mapping[str, int] = {
     "forbidden": 403,
     "closed_under_acl": 403,
     "graph_search_closed": 403,
-    "tenant_forbidden": 403,
     "not_found": 404,
     "already_exists": 409,
     "already_running": 409,
@@ -87,15 +86,6 @@ OPAQUE_ERRORS = (
     HarborAccessFilterRequiredError,
 )
 INTERNAL_MESSAGE = "the server could not complete the request"
-
-
-class TenantForbiddenError(HarborAuthError):
-    """The request names a tenant the credential does not hold."""
-
-    error_code = "tenant_forbidden"
-
-    def __init__(self, message: str = "the credential does not hold this tenant") -> None:
-        super().__init__(message, forbidden=True)
 
 
 _STATUS_BY_TYPE: dict[type[HarborError], int] = {
