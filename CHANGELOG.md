@@ -33,10 +33,17 @@ server, and give each deployment its own Temporal namespace.
 
 - Ingestions started by a schedule report `triggered_by.principal_type` `schedule`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** A `GET /v1/admin/ingestions` cursor issued before the upgrade is refused once with `422 validation_error`. Request the first page again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- **Breaking.** `harborrag auth keys` reads the control database DSN from the file `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names, which must be a regular file readable only by its owner, and refuses to start without it. `HARBORRAG_CONTROL_DB_URL` and `env/.env.database` no longer pick the database for these commands. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
+- **Breaking.** `auth keys create` issues a key only for a known tenant, one that holds a project, a connection or saved settings, or has had an ingestion submitted, and answers `422 reference_not_found` for any other. Owners must be `user-<name>` or `svc-<name>`; `team-<name>` is refused. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
 
 #### harborrag-core
 
 - **Breaking.** `ConnectionRepositoryPort.list` takes `scheduled`, and `LeaseRepositoryPort` gains `release`. Custom implementations must add them. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- **Breaking.** Every `ApiKeyReader` and `ApiKeyManager` method takes a `StorageOperationContext`: platform-scoped for `get_by_key_id` and `revoke`, scoped to the key's tenant for the rest. `ApiKeyManager` gains `get_by_key_id`, and the new `harborrag_core.ports.known_tenants.KnownTenants` port reports whether a tenant is known. `AccessContext` gains a `platform` scope with the reserved tenant `PLATFORM_TENANT_ID`. Custom implementations must accept and check the context. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
+
+#### harborrag-engine
+
+- **Breaking.** `ApiKeyManagementService` takes a `KnownTenants`, `list_keys` takes the `operator`, and the service raises `TenantNotFound` for an unknown tenant and `KeyNotFound` when revoking an unknown key ID. Keys issued in `staging` may live up to 90 days instead of 30. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
 
 ### Fixed
 
