@@ -26,6 +26,7 @@ from harborrag_runtime.application.control_plane.projects import (
     ProjectIdTakenError,
     ProjectService,
 )
+from harborrag_runtime.application.control_plane.removal_hold import RemovalHold
 from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.config.connectors.models import ConnectionValidationError
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -355,6 +356,42 @@ async def test_a_connection_revived_after_the_listing_keeps_its_data_and_the_pro
     assert removal.calls == removals_before
     assert revived.secret_refs
     assert all((CBTW, ref) in secrets.values for ref in revived.secret_refs)
+    assert await control_plane.projects.get("demo", tenant_ids=None) is not None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_purge_held_by_another_pass_is_left_deleting_not_restored(
+    services: Services,
+) -> None:
+    """A request purge that finds its connection held by another pass leaves it to that pass.
+
+    Recovery on another process can hold the row once the request claims it. The row
+    stays ``deleting`` for the holder to finish, and the delete answers unavailable.
+    Kills the mutant that returns the row to ``deleted`` after any pass: a put could
+    then revive it while the holder still removes its data.
+    """
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=False)
+    deleted, _ = await control_plane.connections.list(tenant_ids=None, status="deleted")
+    source_key = deleted[0].source_key
+    recovery = RemovalHold(
+        control_plane=control_plane,
+        tenant_id=CBTW,
+        source_key=source_key,
+        job_id="",
+        holder="recovery-process",
+    )
+    assert await control_plane.leases.try_acquire(recovery.lease, recovery.holder, ttl_seconds=60)
+    removals_before = list(removal.calls)
+
+    with pytest.raises(HarborUnavailableError):
+        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    await connections.aclose()
+
+    row = await control_plane.connections.get_by_source_key(tenant_id=CBTW, source_key=source_key)
+    assert row is not None and row.status == "deleting"
+    assert removal.calls == removals_before
     assert await control_plane.projects.get("demo", tenant_ids=None) is not None
 
 

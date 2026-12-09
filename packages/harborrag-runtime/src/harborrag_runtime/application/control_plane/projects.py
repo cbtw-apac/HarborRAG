@@ -36,6 +36,7 @@ from harborrag_runtime.config.connectors.models import ConnectionValidationError
 from .connection_models import ConnectionRuns
 from .connections import ConnectionService
 from .effect_recovery import log_activity
+from .removal_hold import RemovalFailure
 
 logger = logging.getLogger("harborrag.runtime.application.control_plane.projects")
 
@@ -249,8 +250,8 @@ class ProjectService:
 
         The connections deleted without purge are purged first, then the live ones.
         Each is claimed as ``deleting`` before its pass, so none can be revived or
-        rewritten while it is removed; one that is ingesting is left for the next
-        pass. While any connection remains, the job stays running with its last error,
+        rewritten while it is removed; one that is ingesting, or already ``deleting``
+        for another removal, is left for the next pass. While any connection remains, the job stays running with its last error,
         so the next start's ``resume_deletions`` tries again; it succeeds only once the
         project row is gone.
 
@@ -333,7 +334,9 @@ class ProjectService:
 
         Only a row still ``deleted`` is claimed, so a connection revived after the listing,
         even before its claim, is not purged. One whose purge fails goes back to
-        ``deleted``, so the next delete of the project purges it again.
+        ``deleted``, so the next delete of the project purges it again. The pass returns
+        it while it still holds the row, so the row never leaves ``deleting`` while
+        another pass, such as recovery on another process, may be removing its data.
 
         Args:
             project: Project about to be deleted.
@@ -342,18 +345,12 @@ class ProjectService:
             HarborUnavailableError: One could not be purged, or a connection was revived
                 or created meanwhile; either way it still holds the project.
         """
-        connections = self._control_plane().connections
         for connection in await self._deleted_connections(project):
             if await self._connections.claim_removal(
                 connection, job_id=_NO_JOB, purge=True, only_from=_STILL_DELETED
             ):
-                await self._connections.finish_deletion(connection, job_id=_NO_JOB, purge=True)
-                await connections.set_status(
-                    tenant_id=connection.tenant_id,
-                    source_key=connection.source_key,
-                    status="deleted",
-                    detail={"job_id": _NO_JOB},
-                    only_from=frozenset({"deleting"}),
+                await self._connections.finish_deletion(
+                    connection, job_id=_NO_JOB, purge=True, failure=RemovalFailure.RESTORE
                 )
         if await self._removable_connections(project):
             raise HarborUnavailableError(

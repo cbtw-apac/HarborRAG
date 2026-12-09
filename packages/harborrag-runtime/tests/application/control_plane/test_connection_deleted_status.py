@@ -168,14 +168,15 @@ async def test_a_late_finisher_leaves_a_revived_connection_alone(
 
     A second finisher, such as one resumed on another process, re-reads the row and
     runs only while it is still ``deleting``. Kills the mutant that drops that re-read:
-    the late pass would remove the revived connection's data, retire its secrets and,
-    with purge, drop its row.
+    the late pass would remove the revived connection's schedules and data, retire its
+    secrets and, with purge, drop its row.
     """
     await world.service.put(KEY, JIRA_WRITE, actor="u")
     before_delete = await world.service.stored(KEY)
     job_id = await world.service.delete(KEY, actor="u")
     await world.service.aclose()
     await world.service.put(KEY, JIRA_WRITE, actor="u_ops")
+    schedules_after_revival = list(world.schedule_removals)
     removals_after_revival = list(world.removal.calls)
     secrets_after_revival = dict(world.secrets.values)
 
@@ -183,5 +184,7 @@ async def test_a_late_finisher_leaves_a_revived_connection_alone(
 
     revived = await world.service.stored(KEY)
     assert (revived.id, revived.status) == (before_delete.id, "active")
+    assert schedules_after_revival == [KEY]
+    assert world.schedule_removals == schedules_after_revival
     assert world.removal.calls == removals_after_revival
     assert world.secrets.values == secrets_after_revival
