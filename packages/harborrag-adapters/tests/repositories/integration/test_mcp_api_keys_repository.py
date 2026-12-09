@@ -429,10 +429,11 @@ async def test_a_tenant_is_known_by_what_an_operator_put_in_it(
         if holding == "project":
             session.add(_project("engineering"))
         elif holding == "connection":
-            # A connection needs a project row; one in another tenant isolates the rule.
-            session.add(_project("elsewhere"))
+            # fk_sources_project_tenant puts a connection's project in its tenant, so the
+            # project alone already makes the tenant known; this case pins the outcome only.
+            session.add(_project("engineering"))
             await session.flush()
-            session.add(_connection("engineering", project_id="proj-elsewhere"))
+            session.add(_connection("engineering", project_id="proj-engineering"))
         else:
             session.add(
                 SettingRevisionRow(

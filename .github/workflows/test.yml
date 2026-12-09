@@ -172,13 +172,17 @@ jobs:
         run: uv sync --all-packages --all-extras $WITHOUT_DOCLING
 
       # The MCP key repository tests are unmarked, so the package jobs run them on
-      # SQLite only; the second run adds their PostgreSQL variants.
+      # SQLite only; the second run adds their PostgreSQL variants. The ACL tests
+      # change server-wide roles, so the third run takes them one at a time (-n 0).
       - name: Run integration tests with coverage
+        env:
+          HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
         run: |
           mkdir -p covdata
-          uv run python -m pytest packages -m integration -q --durations=25 --cov --cov-report= --cov-fail-under=0
+          uv run python -m pytest packages -m "integration and not acl" -q --durations=25 --cov --cov-report= --cov-fail-under=0
           uv run python -m pytest packages/harborrag-adapters/tests/repositories/integration/test_mcp_api_keys_repository.py \
             -k postgresql -q --cov --cov-append --cov-report= --cov-fail-under=0
+          uv run python -m pytest packages -m "integration and acl" -n 0 -q --cov --cov-append --cov-report= --cov-fail-under=0
 
       - name: Upload coverage data
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
