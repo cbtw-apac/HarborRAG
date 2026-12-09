@@ -10,6 +10,7 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: uv
     directory: /

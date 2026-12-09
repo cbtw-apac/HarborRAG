@@ -65,6 +65,9 @@ jobs:
             uv venv /tmp/base-venv
             # The base schema is generated with the base branch's locked versions; a
             # base whose lock this uv cannot export installs unconstrained, as before.
+            # Every base command runs with --directory /tmp/base: uv pip install applies
+            # the override-dependencies of the workspace it runs in, and the head's
+            # overrides can contradict the base lock.
             base_constraints=()
             if [ -f /tmp/base/uv.lock ] && uv export --directory /tmp/base --frozen --all-packages \
                 --all-extras --no-dev --no-emit-workspace --no-hashes --quiet \
@@ -77,7 +80,7 @@ jobs:
                 # A base branch from before harborrag-memory moved into harborrag-runtime.
                 base_memory=(-e /tmp/base/packages/harborrag-memory)
               fi
-              VIRTUAL_ENV=/tmp/base-venv uv pip install "${base_constraints[@]}" \
+              VIRTUAL_ENV=/tmp/base-venv uv pip install --directory /tmp/base "${base_constraints[@]}" \
                 -e /tmp/base/packages/harborrag-core \
                 -e "/tmp/base/packages/harborrag-adapters[control-plane]" \
                 "${base_memory[@]}" \
@@ -86,7 +89,8 @@ jobs:
                 -e "/tmp/base/packages/harborrag-app[api]"
             else
               # A base branch that publishes the layers as one harborrag distribution.
-              VIRTUAL_ENV=/tmp/base-venv uv pip install "${base_constraints[@]}" -e "/tmp/base[api,control-plane]"
+              VIRTUAL_ENV=/tmp/base-venv uv pip install --directory /tmp/base "${base_constraints[@]}" \
+                -e "/tmp/base[api,control-plane]"
             fi
             /tmp/base-venv/bin/python -m harborrag_app.api.export_openapi > /tmp/openapi-base.json
           else
