@@ -28,6 +28,7 @@ ME_CONTRACT_FIELDS = {
     "group_ids",
     "grants",
     "role",
+    "legacy_owner",
 }
 
 

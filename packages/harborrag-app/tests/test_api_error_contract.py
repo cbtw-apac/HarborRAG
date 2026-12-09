@@ -255,7 +255,6 @@ def test_a_wrong_method_keeps_405_and_allow(client: TestClient) -> None:
     assert _error(response)["code"] == "not_found"
 
 
-@pytest.mark.usefixtures("open_chat_routes")
 def test_a_chat_validation_error_uses_the_catalog(client: TestClient) -> None:
     """A chat request missing its message fails with the catalog's ``validation_error``."""
     response = client.post("/v1/chat/completions", json={})

@@ -253,6 +253,7 @@ def _key_statement(key_id: ApiKeyId) -> sa.Select[Any]:
             AclApiKeyRow.group_id.label("key_group_id"),
             AclApiKeyRow.expires_at,
             AclApiKeyRow.revoked_at,
+            AclApiKeyRow.legacy_owner,
             owner_group.group_id.label("owner_group_id"),
             caller_group_id.label("group_id"),
             *_GRANT_COLUMNS,
@@ -379,6 +380,7 @@ def _loaded_key(rows: _Rows) -> LoadedKey | None:
         revoked_at=key.revoked_at,
         group_ids=group_ids,
         grants=grants,
+        legacy_owner=key.legacy_owner,
     )
 
 

@@ -59,7 +59,8 @@ A running API returns `ok`. Every `/v1` route needs a HarborRAG key, so return o
   `{"error": {"code", "message", "details", "trace_id"}}`.
 - **Caller:** the server resolves the caller from the key: its user, or its group for a
   service key. Use one key per person, because the key decides which sessions a request
-  sees. Chat is closed over HTTP until access control covers it.
+  sees. Chat reads only what the key's grants cover, and a project or connection outside
+  them answers `404 not_found`.
 
 ## Ask a question
 
@@ -86,7 +87,8 @@ A citation's `snippet` is source text: render it as text, not raw HTML.
 
 Pass `idempotencyKey` in the request options; it is sent as `Idempotency-Key`. A retry
 with the same key and body within 24 hours returns the stored answer without a second
-model call, even when `stream` differs. Use a new key for each new turn; when a key must
+model call, even when `stream` differs, as long as the key may still read the same part of
+the tenant. Use a new key for each new turn; when a key must
 be replaced after a failure is in
 [Retry without duplicates](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/limits.md#retry-without-duplicates).
 
@@ -130,6 +132,9 @@ The server side of the stream is in
 
 - **Unknown events** are skipped, and the generator ends at `response.completed`.
 - **Errors before the stream starts** throw `HarborApiRequestError`.
+- **An `error` event** throws `HarborChatStreamError` with the event's `code`, such as
+  `unauthenticated` when the key stops passing its access check mid-stream, or
+  `stream_error` when the event has none.
 - **A broken stream** throws `HarborChatStreamError` with one of these codes:
   - `invalid_content_type`: the response is not `text/event-stream`;
   - `missing_body`: the response has no body;
@@ -153,7 +158,12 @@ const history = await api.getSessionHistory(session.session_id, { limit: 50 }, {
 ```
 
 - **`createSession`:** `title` and `project_id` are optional. The project is fixed for
-  the life of the session, and retrieval reads only its connections.
+  the life of the session, and retrieval reads only its connections. A project that does
+  not exist, or that the key's grants do not reach, throws `HarborApiRequestError` with
+  status `404`.
+- **History is closed:** the server answers `getSessionHistory` with
+  `403 closed_under_acl` until access control covers it, so the call throws
+  `HarborApiRequestError`.
 - **Pages:** `listSessions` returns the caller's sessions, newest activity first;
   `getSessionHistory` returns a session's messages, newest first. Both answer
   `{"items", "next_cursor"}`; pass `next_cursor` as `cursor` for the next page, and stop

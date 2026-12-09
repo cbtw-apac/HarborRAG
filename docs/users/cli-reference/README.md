@@ -45,8 +45,10 @@ mode: local
 `harborrag me` describes the local operator, not a key. Over HTTP, `GET /v1/me` describes
 the key that made the request: `principal_id`, `caller_kind`, `user_id` (`null` for a
 service key), `key_id`, `tenant_id`, `group_ids`, `grants` (each with `grant_id`,
-`group_id`, `tenant_id`, `project_id`, `source_id`, `all_tenants` and `role`) and `role`,
-the highest role among the grants or `null`. It carries no name, email or key secret.
+`group_id`, `tenant_id`, `project_id`, `source_id`, `all_tenants` and `role`), `role`,
+the highest role among the grants or `null`, and `legacy_owner`, the old owner such as
+`user-alex` that a key moved from an earlier release acts for, else `null`. It carries
+no name, email or key secret.
 
 ### Find the HTTP route of a command
 
@@ -507,21 +509,16 @@ error 422 validation_error: connection default/harborrag-workspace cannot run in
 
 ## Ask a grounded question
 
-`chat` calls `POST /v1/chat/completions` with `stream: false` and prints the answer with
-its numbered citations; `-o json` prints the completion body.
+`chat` runs the operation of `POST /v1/chat/completions` with `stream: false` and prints
+the answer with its numbered citations; `-o json` prints the completion body.
 
-The CLI reads the corpus mode from the API's env file, so it answers from the same
-documents as HTTP chat. The shipped `env-example/.env.api.example` sets
-`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-`HARBORRAG_CORPUS_SHARED_TENANT_ID=*`. From a checkout the CLI reads exactly
-those two lines of `env/.env.api` (the file named by `API_ENV_FILE` when you set it),
-plus the `HARBORRAG_TENANT_ID` line as its default tenant, and nothing else in that
-file. An exported variable outranks the file. With `*` every tenant reads its whole
-corpus; with one tenant named instead, only that tenant does and any other stays on
-`source_acl`, where a caller with no source permissions gets no sources. To return
-every tenant to `source_acl`, remove both lines and restart the API. An `env/.env.api` created from an older template has
-neither line: add them, then restart the API. `harborrag doctor` shows the
-`corpus mode` for the tenant the CLI acts in.
+The CLI takes no key. It reads as the local operator, a reader of the whole tenant the
+command acts in, whatever the corpus access mode. It reads the access database for the
+final access check on every passage and to look up the projects you name: with
+`HARBORRAG_ENV=dev`, the default, through the control database login, and with
+`staging` or `prod` through `HARBORRAG_ACCESS_DB_URL`, which must then be set. Content
+indexed before the upgrade to 2.1.0 is found only once `harborrag labels backfill` has
+labelled it.
 
 Ask:
 
@@ -531,7 +528,9 @@ uv run harborrag chat "Explain HarborRAG in one paragraph." -o json
 
 Without `--session-id` it asks a one-off question, which stores nothing;
 `--project-id` limits a one-off question to a project. `--session-id` continues a
-session created over HTTP. `--connection-ref` narrows the search to a connection, and
+session stored for `DEFAULT_USER`, the user the CLI acts as; a session created over HTTP
+belongs to its key's user and answers `404 not_found`, exit 3. `--connection-ref`
+narrows the search to a connection, and
 `--mode` picks `classic` (the default) or `instant`. `advanced` and `auto` pass
 validation but answer `422 mode_unavailable`, exit 2, until v2.1.0.
 
@@ -583,9 +582,10 @@ What to expect from a checkout:
   its line in `env/.env.database`. When it names a directory that does not exist on this
   machine, for example `/data/sources`, which only the containers have, the line also
   warns, because the API and workers resolve it in their own filesystem.
-- The `corpus mode` line names the mode chat uses for the tenant the command acts in. It
-  is `ok` for `tenant_shared` and warns for `source_acl`, where chat reads only the sources
-  the caller has permissions for. See [Ask a grounded question](#ask-a-grounded-question).
+- The `corpus mode` line names the corpus access mode that `HARBORRAG_CORPUS_ACCESS_MODE`
+  and `HARBORRAG_CORPUS_SHARED_TENANT_ID` give the tenant the command acts in. It is `ok`
+  for `tenant_shared` and warns for `source_acl`. `harborrag chat` does not use the mode;
+  see [Ask a grounded question](#ask-a-grounded-question).
 - The `control db` line warns, `using the local sqlite fallback, not the stack's Postgres`,
   while `HARBORRAG_CONTROL_DB_URL` is unset in a checkout; writes refuse that database, as
   [above](#run-from-a-repository-checkout) describes.

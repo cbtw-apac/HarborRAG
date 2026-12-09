@@ -206,6 +206,10 @@ class SqlCanaryWorld:
         """Make the key ``name`` expire at ``at``."""
         await self._update_key(name, expires_at=at)
 
+    async def set_legacy_owner(self, name: str, owner: str) -> None:
+        """Give the key ``name`` an old owner, as migration 0055 does for a moved key."""
+        await self._update_key(name, legacy_owner=owner)
+
     async def revoke_grant(self, group_name: str, source_key: str) -> None:
         """Delete the grants a group holds on one source.
 
@@ -262,7 +266,7 @@ class SqlCanaryWorld:
         await self.close()
         self.open_reader(BROKEN_STORE_DSN)
 
-    async def _update_key(self, name: str, **values: datetime) -> None:
+    async def _update_key(self, name: str, **values: datetime | str) -> None:
         statement = (
             sa.update(AclApiKeyRow)
             .where(AclApiKeyRow.key_id == self._seeded.key_ids[name])

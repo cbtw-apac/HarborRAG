@@ -11,7 +11,7 @@ from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.schemas.chat import ChatCompletionResponse
 
-pytestmark = pytest.mark.usefixtures("open_chat_routes")
+pytestmark = pytest.mark.unit
 
 PATH = "/v1/chat/completions"
 

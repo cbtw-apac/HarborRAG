@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Callable
 
-from harborrag_core.contracts.errors import (
-    HarborConnectionError,
-    HarborNotFoundError,
-    UnknownReferenceError,
-)
+from harborrag_core.contracts.errors import HarborConnectionError
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security.access_rules import scope_for
+from harborrag_core.security.grants import CallerAccess
+from harborrag_runtime.memory.access import MemoryAccess
 
 from ..memory import ConversationSessionService
 from ..schemas import AppResponse
@@ -46,7 +46,18 @@ class ChatClientMixin:
         must pass the same end-user identity it later puts on
         ``ChatExecutionOptions``: the session is keyed by it, so creating as
         the credential and completing as the human would make every turn look
-        like an unknown session.
+        like an unknown session. A caller's grants are not checked here; over HTTP
+        ``start_chat_session`` checks them first.
+
+        Args:
+            tenant_id: The tenant the session belongs to.
+            principal_id: The credential that creates it, kept for audit.
+            user_id: The end user who owns it.
+            title: Its title, if any.
+            project_id: The project every turn reads; ``None`` reads the caller's whole scope.
+
+        Returns:
+            The new session.
 
         Raises:
             HarborNotFoundError: ``project_id`` does not exist in ``tenant_id``.
@@ -61,31 +72,34 @@ class ChatClientMixin:
         )
 
     async def start_chat_session(
-        self,
-        *,
-        tenant_id: str,
-        principal_id: str,
-        user_id: str | None,
-        title: str | None,
-        project_id: str | None,
+        self, owner: MemoryAccess, *, title: str | None, caller: CallerAccess
     ) -> AppResponse:
-        """Create a chat session, a project that does not exist being a reference error.
+        """Create a chat session on a project the caller may read, before anything is stored.
+
+        Args:
+            owner: The session's tenant, principal and end user, and its project; no project
+                reads the caller's whole scope.
+            title: The session's title, if any.
+            caller: The caller and grants the request's key resolved to.
+
+        Returns:
+            The new session.
 
         Raises:
-            UnknownReferenceError: ``project_id`` does not exist in ``tenant_id`` (field
-                ``project_id``).
+            HarborNotFoundError: ``owner.project_id`` is unknown, in another tenant or
+                outside the grants; the error is the same for every cause.
             HarborConnectionError: The chat service did not create the session.
         """
-        try:
-            result = await self.create_chat_session(
-                tenant_id=tenant_id,
-                principal_id=principal_id,
-                user_id=user_id,
-                title=title,
-                project_id=project_id,
-            )
-        except HarborNotFoundError as exc:
-            raise UnknownReferenceError(str(exc), {"field": "project_id"}) from exc
+        await self._chat.check_project(
+            caller, tenant_id=owner.tenant_id, project_id=owner.project_id
+        )
+        result = await self.create_chat_session(
+            tenant_id=owner.tenant_id,
+            principal_id=owner.principal_id,
+            user_id=owner.user_id,
+            title=title,
+            project_id=owner.project_id,
+        )
         if not result.ok:
             raise HarborConnectionError("Chat service is unavailable")
         return result
@@ -101,8 +115,8 @@ class ChatClientMixin:
         """Answer one completion request once, replaying the stored answer for a repeated key.
 
         Every refusal of the request comes before the key is claimed and before any model
-        call. A repeated ``replay.key`` with the same body returns the stored completion
-        without a model call.
+        call. A repeated ``replay.key`` with the same body, from a caller whose scope is still
+        the same, returns the stored completion without a model call.
 
         Args:
             request: The question and its narrowing.
@@ -119,18 +133,19 @@ class ChatClientMixin:
         Raises:
             ModeUnavailableError: ``request.mode`` is ``advanced`` or ``auto``.
             HarborValidationError: ``request.filters`` cannot be applied, or the key was
-                used with another body.
+                used with another body or by the caller with other grants.
             CompletionInProgressError: The first request with the key is still being answered.
             HarborConflictError: The first request with the key failed.
             HarborConnectionError: The turn ended without its answer.
         """
-        options = chat_options(request, user_id=caller.user_id, acl_subject=caller.acl_subject)
+        options = chat_options(request, user_id=caller.user_id, access=caller.access)
+        scope = scope_for(caller.access.grants, TenantId(caller.tenant_id))
         attempt = CompletionAttempt(
             self._sessions,
             caller.tenant_id,
             caller.user_id or caller.principal_id,
             replay.key,
-            replay.request_hash,
+            replay.claim_hash(scope.fingerprint()),
         )
         stored = await attempt.claim()
         if stored is not None:
@@ -173,6 +188,15 @@ class ChatClientMixin:
         options: ChatExecutionOptions,
     ) -> AppResponse:
         """Answer one question as the explorer completion body; see ``ChatApplicationService``.
+
+        Args:
+            query: The question.
+            tenant_id: The tenant whose corpus answers it.
+            principal_id: Who asks.
+            options: Caller, mode, model, scope and session of the turn.
+
+        Returns:
+            The completion body, or the unavailable-service envelope.
 
         Raises:
             HarborError: The turn was refused or failed; see ``ChatApplicationService.answer``.

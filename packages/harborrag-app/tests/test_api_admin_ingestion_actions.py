@@ -115,7 +115,7 @@ def test_retry_failures_answers_202_with_the_new_run_and_its_location(
         "tenant_id": "acme",
         "ingestion_id": "ing_9",
         "actor": access.principal_id("acme.ingestor"),
-        "actor_type": "api_key",
+        "actor_type": "user",
         "document_ids": ["d1"],
     }
 

@@ -15,7 +15,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 
 import pytest
@@ -49,6 +49,7 @@ from harborrag_app.operations.contract import (
 from harborrag_app.operations.errors import INTERNAL_MESSAGE
 from harborrag_app.operations.principal import Principal, principal_for
 from harborrag_app.operations.schemas.common import RouteQuery
+from harborrag_app.operations.scope import Scope
 from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.domain.project import Project
@@ -564,7 +565,7 @@ def test_bypass_closed_route_is_forbidden_for_every_key(  # noqa: PLR0913 - fixt
 
 def test_closed_route_checks_the_key_first(client: TestClient) -> None:
     """Kills the closed check placed before the key check."""
-    response = client.post("/v1/chat/completions", json={"message": "What changed?"})
+    response = client.get("/v1/chat/sessions/ses_1/messages")
 
     assert response.status_code == 401
     assert envelope(response) == UNAUTHENTICATED
@@ -574,10 +575,9 @@ def test_closed_route_with_a_forged_tenant_is_not_found_first(
     client: TestClient, access: AccessFixture
 ) -> None:
     """Kills the closed check placed before the tenant check."""
-    response = client.post(
-        "/v1/chat/completions",
+    response = client.get(
+        "/v1/chat/sessions/ses_1/messages",
         params={"tenant_id": TENANT_B},
-        json={"message": "What changed?"},
         headers=access.headers("hr.user"),
     )
 
@@ -787,6 +787,42 @@ def test_principal_for_service_key_acts_as_its_group() -> None:
     principal = principal_for(_caller_access(caller, ()), TenantId(CBTW))
 
     assert principal.subject == principal.user_id == f"group:{group_id}"
+
+
+def test_principal_for_moved_key_acts_as_its_legacy_owner() -> None:
+    """A key moved by migration 0055 owns sessions as its old owner, and acts as its group.
+
+    Kills the mutant: ``legacy_owner`` ignored by ``principal_for``, which keys the moved
+    key's sessions and replays to its group and loses the old owner's conversations.
+    """
+    group_id = new_group_id()
+    caller = Caller(CallerKind.SERVICE, group_id, TenantId(CBTW))
+    moved = replace(_caller_access(caller, ()), legacy_owner="user-alex")
+
+    principal = principal_for(moved, TenantId(CBTW))
+
+    assert (principal.subject, principal.user_id) == (f"group:{group_id}", "user-alex")
+
+
+@pytest.mark.parametrize(
+    ("kind", "actor_type"),
+    [(CallerKind.USER, "user"), (CallerKind.SERVICE, "api_key")],
+)
+def test_scope_records_a_personal_key_as_a_user_and_a_service_key_as_a_key(
+    kind: CallerKind, actor_type: str
+) -> None:
+    """A run started with a personal key is triggered by a user; with a service key, by a key.
+
+    Kills the mutant: every HTTP caller recorded as ``api_key``, so ``?trigger=user`` misses
+    the runs people start with their own keys.
+    """
+    caller_id = new_user_id() if kind is CallerKind.USER else new_group_id()
+    access = _caller_access(Caller(kind, caller_id, TenantId(CBTW)), ())
+
+    scope = Scope(principal_for(access, TenantId(CBTW)), CBTW, access=access)
+
+    assert scope.actor_type == actor_type
+    assert scope.actor == access.caller.principal_id
 
 
 @pytest.mark.parametrize("name", ["HARBORRAG_AUTH_MODE", "HARBORRAG_AUTH_SECRET"])

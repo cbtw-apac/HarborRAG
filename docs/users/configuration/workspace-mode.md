@@ -168,11 +168,13 @@ roles rank `reader < ingestor < admin`: a `reader` can search, an `ingestor` add
 connections, ingestion runs and source views, and an `admin` adds administrative routes
 such as creating projects and changing settings. The management routes (`/v1/admin/*`)
 need a tenant-wide grant of the route's role; a project-scoped ingestor or admin gets
-`403 forbidden` on them for now. Chat sessions and `Idempotency-Key`
+`403 forbidden` on them for now. `POST /v1/search` and chat read only the projects and
+sources the key's grants cover. Chat sessions and `Idempotency-Key`
 replay belong to the caller, not the key, so a person's other keys reach the same
 sessions. A key moved from an earlier release keeps its old owner, such as `user-alex`,
-so it still reaches the sessions it started. Chat and the connection picker answer
-`403 closed_under_acl` for a valid key in its own tenant until access control covers them.
+so it still reaches the sessions it started. Reading a session's messages and the
+connection picker answer `403 closed_under_acl` for a valid key until access control
+covers them.
 
 Order of failure: a missing, invalid, expired or revoked key returns `401`; a target
 outside the grants returns `404`, hiding whether it exists; a role too low returns `403`;
@@ -204,8 +206,13 @@ and [Validation](../detailed-guides/mcp-server/tool-configuration.md#validation)
 
 ## Read access inside a tenant
 
-Being in a tenant does not let a principal read every document in it. Retrieval, chat and
-the MCP tools use one of two corpus access modes:
+Being in a tenant does not let a principal read every document in it. Over HTTP,
+`POST /v1/search` and chat read what the key's grants cover, in
+either corpus access mode, and `harborrag chat` reads the whole tenant as the local
+operator; see [Configure API authentication](#configure-api-authentication) and
+[Ask from the CLI](../chat/README.md#ask-from-the-cli). Until MCP keys carry grants, MCP
+searches return nothing, and the corpus mode does not change that. The MCP tools and SDK
+callers name one of two corpus access modes:
 
 - `source_acl` (the code default): a principal reads a document only when current, trusted
   permission snapshots allow it for both the document's source and the document. Missing
@@ -228,7 +235,7 @@ for the worker's own tenant, `DEFAULT`. Without those two lines every tenant is 
 | Reader | Reads the two variables from |
 | --- | --- |
 | API and workers | Their own environment |
-| CLI in a checkout | `env/.env.api`; see [Ask a grounded question](../cli-reference/README.md#ask-a-grounded-question) |
+| CLI in a checkout | `env/.env.api`; `harborrag doctor` reports the mode, which `harborrag chat` does not use; see [Check the setup](../cli-reference/README.md#check-the-setup) |
 | MCP server | `env/.env.mcp`; see [Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access) |
 | SDK | The application sets `AccessContext.corpus_mode` per request |
 
@@ -303,7 +310,7 @@ deleting authoritative data does not guarantee every rebuildable projection is g
 
 | Symptom | Check |
 | --- | --- |
-| Retrieval returns no results after a successful ingestion | Compare tenant IDs, then confirm the tenant is the configured shared tenant; `source_acl` without permission snapshots denies every document. See [Read access inside a tenant](#read-access-inside-a-tenant). |
+| Retrieval returns no results after a successful ingestion | Compare tenant IDs. For `POST /v1/search` and chat, check the key's grants with `GET /v1/me`; content indexed before the upgrade to 2.1.0 is found only after `harborrag labels backfill` labels it. Until MCP keys carry grants, MCP searches return nothing, and the corpus mode does not change that. See [Read access inside a tenant](#read-access-inside-a-tenant). |
 | A command reads data under `DEFAULT`, or changing `HARBORRAG_TENANT_ID` hides old data | Pass `--tenant` explicitly; the setting changes the future fallback only. `HARBORRAG_TENANT_ID` changes the default of every CLI command, and of a `*` API credential that sends no `X-Tenant-Id`. |
 | `harborrag ingestions start --tenant` fails with `422 reference_not_found` | The project or connection is not in that tenant. Create it there with `harborrag connections create --tenant` or the API. |
 | The CLI stops with `has no data yet; pass --yes to create it` | Check `--tenant`, `HARBORRAG_TENANT_ID` and the profile for a typo; pass `--yes` only when you mean to create the tenant. |
@@ -311,7 +318,7 @@ deleting authoritative data does not guarantee every rebuildable projection is g
 | API returns `400 tenant_required` | The key's grants span every tenant; send `X-Tenant-Id` or `?tenant_id=`. |
 | API returns `401` | Check that the `Authorization: Bearer <key>` header is present and the key is neither expired nor revoked. `harborrag auth keys list` shows its state. |
 | API returns `403 forbidden` | The key's role is too low for the route; a grant with a higher role is needed. |
-| API returns `403 closed_under_acl` | The route is closed to every valid key in its own tenant until access control covers them; chat and the connection picker are closed. |
+| API returns `403 closed_under_acl` | The route is closed to every valid key until access control covers it. Only reading a session's messages, `GET /v1/chat/sessions/{session_id}/messages`, and the connection picker, `GET /v1/projects/{project_id}/connections`, are closed. |
 | API returns `404` for a known item | The item is outside the key's grants, or in another tenant; check the key's tenant and grants with `GET /v1/me`. |
 | API returns `422` for a tenant | Use an ID matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. |
 | API refuses to start and names `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET` | Both variables were removed; unset them and use a HarborRAG key. Issue the first one with `harborrag auth bootstrap-admin`. |

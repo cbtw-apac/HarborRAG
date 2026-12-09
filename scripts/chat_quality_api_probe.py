@@ -44,7 +44,8 @@ class HarborApi:
     Args:
         endpoint: Base URL of the API.
         tenant: Tenant id sent with every request.
-        token: Bearer token, or None for an unauthenticated API.
+        token: HarborRAG API key sent as a Bearer token; ``None`` sends no key, which
+            every ``/v1`` route refuses.
     """
 
     def __init__(self, endpoint: str, tenant: str, token: str | None) -> None:
@@ -553,7 +554,11 @@ def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", default="http://127.0.0.1:8000")
     parser.add_argument("--tenant", default="DEFAULT")
-    parser.add_argument("--token", help="HarborRAG API key, sent as a Bearer token")
+    parser.add_argument(
+        "--token",
+        help="HarborRAG API key, sent as a Bearer token; every call needs one, and the "
+        "answers come only from what its grants cover",
+    )
     parser.add_argument(
         "--cases",
         type=Path,

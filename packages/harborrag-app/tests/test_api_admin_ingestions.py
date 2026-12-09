@@ -69,14 +69,18 @@ def test_starting_an_ingestion_answers_202_with_its_location(client: TestClient)
     assert response.headers["location"] == f"/v1/admin/ingestions/{body['ingestion_id']}"
 
 
-def test_a_start_by_an_api_key_records_it_as_the_trigger(
+def test_a_start_by_a_personal_key_records_its_person_as_the_trigger(
     client: TestClient, access: AccessFixture
 ) -> None:
-    """A run started with a key records that key's caller as the trigger."""
+    """A run started with a personal key records that key's person as a user trigger.
+
+    Kills the mutant: every HTTP caller recorded as ``api_key``, so ``?trigger=user`` misses
+    the runs people start with their own keys.
+    """
     started = client.post(_START, json=_TARGET)
 
     assert started.json()["triggered_by"] == {
-        "principal_type": "api_key",
+        "principal_type": "user",
         "principal_id": access.principal_id("acme.ingestor"),
     }
     assert (

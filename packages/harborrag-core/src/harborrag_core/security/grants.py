@@ -117,6 +117,8 @@ class CallerAccess:
         group_ids: Groups the caller belongs to.
         grants: Grants held by those groups.
         key_expires_at: When the key stops being valid.
+        legacy_owner: Old owner of a key moved from an earlier release, who owns its
+            conversations; never part of what the caller may read. ``None`` for other keys.
     """
 
     caller: Caller
@@ -124,6 +126,7 @@ class CallerAccess:
     group_ids: frozenset[GroupId]
     grants: tuple[Grant, ...]
     key_expires_at: datetime
+    legacy_owner: str | None = None
 
 
 def covers(target: ResourceRef, resource: ResourceRef) -> bool:

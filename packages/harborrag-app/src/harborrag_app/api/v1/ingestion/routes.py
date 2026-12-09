@@ -15,6 +15,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, Header, Query, Response
 from fastapi.responses import StreamingResponse
 
+from harborrag_app.api.auth.access import StreamRecheckDependency
 from harborrag_app.api.capacity_dependency import require_api_capacity
 from harborrag_app.api.dependencies import (
     OperationsDependency,
@@ -22,7 +23,7 @@ from harborrag_app.api.dependencies import (
     ScopeDependency,
 )
 from harborrag_app.api.errors import documented_error_responses
-from harborrag_app.api.sse import bounded_sse_frames, with_heartbeat
+from harborrag_app.api.sse import bounded_sse_frames, rechecked_frames, with_heartbeat
 from harborrag_app.api.v1.admin.dependencies import error_responses
 from harborrag_app.operations.contract import route_kwargs
 from harborrag_app.operations.schemas.connections import IngestionOut, IngestionStartRequest
@@ -133,6 +134,7 @@ async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and head
     operations: OperationsDependency,
     scope: ScopeDependency,
     context: ResponseContextDependency,
+    recheck: StreamRecheckDependency,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ) -> StreamingResponse | Response:
     """Replay a run's stored events, then tail it live (SSE), until ``run.completed``.
@@ -141,7 +143,8 @@ async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and head
     ``: ping`` frames flow while the run is quiet, and the stream's own deadline
     (``api_stream_timeout_seconds``) ends it with an in-band ``error`` event,
     ``deadline_exceeded``. Nothing here waits on the first event, so the request-level
-    deadline never cuts a quiet stream.
+    deadline never cuts a quiet stream. The key check runs again at least every
+    ``access_cache_ttl_seconds``; once it fails, one ``error`` event ends the stream.
 
     A run that has ended is read first: its events come from the store alone, so that wait is
     bounded, and a reconnect with nothing left after ``Last-Event-ID`` answers ``204``, which
@@ -168,7 +171,7 @@ async def stream_ingestion(  # noqa: PLR0913 - the route's dependencies and head
     return StreamingResponse(
         with_heartbeat(
             bounded_sse_frames(
-                _frames(),
+                rechecked_frames(_frames(), recheck=recheck),
                 timeout_seconds=max(deadline - loop.time(), 0.001),
                 error_message="Ingestion event stream exceeded its server deadline",
             ),

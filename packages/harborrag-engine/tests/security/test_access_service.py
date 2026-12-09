@@ -293,3 +293,33 @@ async def test_forget_key_drops_cached_context(
     await service.context_for_key(raw_keys["hr.user"])
 
     assert store.calls["load_key"] == 2
+
+
+@pytest.mark.asyncio
+async def test_context_for_key_carries_a_moved_keys_legacy_owner(
+    corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
+) -> None:
+    """A key moved by migration 0055 keeps its old owner; every other key has none.
+
+    Mutant killed: ``legacy_owner`` dropped between the loaded key and the caller's access,
+    which makes a moved key act as its group and orphans its conversations.
+    """
+    store, raw_keys = corpus_store
+    store.set_legacy_owner("workflow.service", "user-alex")
+    service = _service(store, clock)
+
+    moved = await service.context_for_key(raw_keys["workflow.service"])
+    other = await service.context_for_key(raw_keys["hr.user"])
+
+    assert (moved.legacy_owner, other.legacy_owner) == ("user-alex", None)
+    assert moved.caller.principal_id == f"group:{store.group_id('Workflow-Service')}"
+
+
+def test_cache_ttl_is_the_configured_reuse_time() -> None:
+    """An open event stream re-runs its key check at least this often."""
+    service = AccessService(
+        InMemoryAccessStore(),
+        AccessServiceOptions(environment="dev", cache_ttl=timedelta(seconds=7)),
+    )
+
+    assert service.cache_ttl == timedelta(seconds=7)

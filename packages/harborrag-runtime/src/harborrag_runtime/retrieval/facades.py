@@ -37,7 +37,10 @@ from harborrag_core.contracts.reader import (
 from harborrag_core.indexing import FilterOperator, VectorFilter, VectorFilterCondition
 
 if TYPE_CHECKING:
+    from harborrag_core.security.context import AccessContext
+    from harborrag_core.security.grants import CallerAccess
     from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
+    from harborrag_engine.security.access_service import AccessRequest
 
 
 class _ReaderOwner(Protocol):
@@ -94,6 +97,29 @@ class RetrievalFacade:
         """Rank source entities for ``request``."""
         service = await self._owner._retrieval_service()
         return await service.find_entities(request)
+
+    async def check_request(self, caller: CallerAccess, request: AccessRequest) -> AccessContext:
+        """Decide what data ``caller`` may search, with the retrieval service's access service.
+
+        That service also runs the final check on every search, so the scope and the
+        check read the same permission store. Lookups of named projects and sources are
+        never cached.
+
+        Args:
+            caller: The caller, fresh from the key check of this request.
+            request: The action, tenant and named projects and sources.
+
+        Returns:
+            The caller, the tenant and the scope every later search must filter on.
+
+        Raises:
+            TenantRequiredError: The caller reaches every tenant and the request names none.
+            HarborNotFoundError: The tenant or a named item lies outside the grants.
+            HarborAuthError: The role is too low for the action (``forbidden`` is set).
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        service = await self._owner._retrieval_service()
+        return await service.access_service.check_request(caller, request)
 
 
 class GraphFacade:

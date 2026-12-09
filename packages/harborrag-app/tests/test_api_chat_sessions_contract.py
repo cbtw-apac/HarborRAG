@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from harborrag_runtime.memory.messages import CitationRecord, ExchangeRecord, record_exchange
 
-pytestmark = [pytest.mark.blackbox, pytest.mark.usefixtures("open_chat_routes")]
+pytestmark = [pytest.mark.blackbox, pytest.mark.usefixtures("open_closed_routes")]
 
 SESSION_FIELDS = {
     "session_id",
@@ -51,7 +51,13 @@ def service() -> MockAppService:
     """A mock app service with a demo project in DEFAULT and a globex-hr project in GLOBEX."""
     double = MockAppService()
     double.tenant_projects = {"DEFAULT": {"demo"}, "GLOBEX": {"globex-hr"}}
-    double.catalog.add("demo", "demo/demo-tickets", ("scope-demo-tickets",), documents=1)
+    double.catalog.add(
+        "demo",
+        "demo/demo-tickets",
+        ("scope-demo-tickets",),
+        source_id="src_demo_tickets",
+        documents=1,
+    )
     return double
 
 
@@ -140,19 +146,24 @@ def test_a_titled_project_session_answers_the_explorer_session(
 
 
 @pytest.mark.parametrize("project_id", ["nope", "globex-hr"], ids=["unknown", "other-tenant"])
-def test_a_project_outside_the_callers_tenant_is_a_reference_not_found(
+def test_a_project_outside_the_callers_tenant_is_not_found(
     client: TestClient, project_id: str, access: AccessFixture
 ) -> None:
-    """A project outside the caller's tenant answers 422 reference_not_found, no session made."""
+    """The project store refuses a project outside the caller's tenant with 404, no session made.
+
+    This double's retrieval skips the grants narrowing, so the 404 comes from the project
+    store; the canary session tests cover the narrowing itself.
+    """
     response = client.post(
         CONVERSATIONS,
         json={"project_id": project_id},
         headers=auth(access),
     )
 
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "reference_not_found"
-    assert response.json()["error"]["details"] == {"field": "project_id"}
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+    assert response.json()["error"]["message"] == "Project was not found"
+    assert response.json()["error"]["details"] is None
     assert client.get(CONVERSATIONS, headers=auth(access)).json()["items"] == []
 
 

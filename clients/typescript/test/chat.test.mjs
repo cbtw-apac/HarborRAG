@@ -152,6 +152,25 @@ test("a completion without its answer is invalid and a truncated stream never re
     error instanceof HarborChatStreamError && error.code === "stream_incomplete");
 });
 
+// Kills the mutant: `error` dropped from TERMINAL_EVENTS, so a revoked key reads as stream_incomplete.
+test("a server error event ends the stream with its code, not as an incomplete stream", async () => {
+  const revoked = createHarborClient({ baseUrl: "https://example.test", fetchImpl: async () =>
+    sseResponse(byteStream(
+      frame("error", { code: "unauthenticated", message: "missing or invalid credentials" }) +
+      frame("response.completed", completion),
+    )) });
+  await assert.rejects(collect(revoked.streamChat({ message: "hello" })), (error) =>
+    error instanceof HarborChatStreamError && error.code === "unauthenticated" &&
+    error.message === "unauthenticated: missing or invalid credentials");
+  const unnamed = createHarborClient({ baseUrl: "https://example.test", fetchImpl: async () =>
+    sseResponse(byteStream(
+      frame("response.started", { session_id: null, mode: "instant", replayed: false }) +
+      frame("error", {}),
+    )) });
+  await assert.rejects(collect(unnamed.streamChat({ message: "hello" })), (error) =>
+    error instanceof HarborChatStreamError && error.code === "stream_error");
+});
+
 test("two interleaved requests keep independent buffers and cancellation", async () => {
   function controlled() {
     let writer;

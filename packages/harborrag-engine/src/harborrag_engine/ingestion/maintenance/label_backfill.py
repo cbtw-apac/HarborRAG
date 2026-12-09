@@ -290,8 +290,10 @@ class SourceLabelBackfill:
     Sources are walked in source ID order and their documents in pages. A page's points
     or records are written only after a count finds one of them mislabelled, so a rerun
     writes nothing and an interrupted run resumes safely. Every store failure propagates.
-    A tenant without an evidence collection fails with ``StorageNotFoundError`` in every
-    mode.
+    A read of a missing evidence collection, or of a graph that was never written, raises
+    ``StorageNotFoundError`` in every mode. This class creates neither store, because
+    every write follows a count on the same store. A caller that wants a missing
+    evidence collection created provisions it before an APPLY run.
 
     A run without a source filter also counts, and in APPLY labels, the tenant's
     TENANT-owned and placeholder graph records, once per pass. They get the tenant label

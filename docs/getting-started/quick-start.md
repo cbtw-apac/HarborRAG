@@ -233,20 +233,16 @@ titles below it.
 <details markdown="1">
 <summary>If the answer has no citations</summary>
 
-Run `uv run harborrag doctor` and check that `corpus mode` says `tenant_shared`.
-The tutorial uses shared access so callers in `DEFAULT` can search all of its published
-documents. For a local stack created from an older template, set these lines in
-`env/.env.api` and run `scripts/deployment/dev.sh api` to apply them to the API. The CLI
-reads the same file on its next run.
+`harborrag chat` reads every published document of the tenant it acts in, `DEFAULT`
+here, whatever the corpus access mode. Check that the ingestion in step 5 succeeded in
+the same tenant. A local stack whose documents were indexed before 2.1.0 finds them only
+once they are labelled:
 
-```dotenv
-HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared
-HARBORRAG_CORPUS_SHARED_TENANT_ID=*
+```bash
+uv run harborrag labels backfill --tenant DEFAULT
 ```
 
-`*` shares every tenant; name one tenant, such as `DEFAULT`, to share only that one.
-For deployments where readers need individual source permissions, see
-[Read access inside a tenant](../users/configuration/workspace-mode.md#read-access-inside-a-tenant).
+Over HTTP, chat reads only what the key's grants cover; see [Chat](../users/chat/README.md).
 
 </details>
 
