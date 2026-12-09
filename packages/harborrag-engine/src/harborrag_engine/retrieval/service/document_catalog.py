@@ -1,21 +1,21 @@
-"""Bounded document discovery with current publication and permission checks."""
+"""Metadata of one published document, read behind the access final check.
+
+No transport serves it yet: the document listing that used it is closed under ACL.
+"""
 
 from __future__ import annotations
 
 from harborrag_core.contracts.errors import HarborCapabilityError
-from harborrag_core.contracts.reader import (
-    DocumentListRequest,
-    DocumentListResponse,
-    DocumentMetadata,
-)
-from harborrag_core.security import AccessContext
+from harborrag_core.contracts.reader import DocumentMetadata
 from harborrag_core.storage import StorageOperationContext
+from harborrag_engine.retrieval.access_guards import readable_scope
+from harborrag_engine.retrieval.candidate_refs import readable_snapshot
 
 from .reader_resources import ReaderResources
 
 
 class DocumentCatalogReader:
-    """List and describe published documents the caller may read.
+    """Describe a published document the caller may read.
 
     Args:
         resources: Readers shared by the bounded reader use cases.
@@ -25,19 +25,40 @@ class DocumentCatalogReader:
         self._resources = resources
 
     async def metadata(
-        self, document_id: str, access: AccessContext, context: StorageOperationContext
+        self, document_id: str, context: StorageOperationContext
     ) -> DocumentMetadata | None:
         """Return the active metadata of a readable document, or None when it is hidden.
 
+        A caller whose scope is missing or reaches nothing gets ``None`` before any store
+        is read. A hidden document answers exactly like a missing one: both make the same
+        one permission-store lookup and fail the same way when the store is down.
+
+        Args:
+            document_id: The document to describe.
+            context: Storage context of the caller. Its access gives the scope the final
+                check applies before and after the artifact read, and the reads run in it.
+
+        Returns:
+            The document's active metadata, or ``None`` when it is missing, outside the
+            caller's scope, unpublished or changed during the read.
+
         Raises:
             HarborCapabilityError: The document catalog is not configured.
+            HarborAuthorizationUnavailableError: The permission store could not be read
+                for the final check.
         """
         resources = self._resources
-        if resources.topology is None or resources.snapshots is None:
+        if resources.snapshots is None:
             raise HarborCapabilityError("document catalog is not configured")
-        if not await self._allowed(document_id, access):
+        scope = readable_scope(context.access)
+        if scope is None:
             return None
-        snapshot = await resources.snapshots.active_snapshot(document_id)
+        snapshot = await readable_snapshot(
+            resources.access,
+            scope,
+            document_id,
+            await resources.snapshots.active_snapshot(document_id),
+        )
         if (
             snapshot is None
             or snapshot.chunk_artifact is None
@@ -54,16 +75,10 @@ class DocumentCatalogReader:
         )
         version_id = str(snapshot.document_version_id)
         if (
-            str(chunk.tenant_id) != str(access.tenant_id)
+            str(chunk.tenant_id) != str(context.tenant_id)
             or str(chunk.document_id) != document_id
             or str(chunk.document_version_id) != version_id
-        ):
-            return None
-        current = await resources.snapshots.active_snapshot(document_id)
-        if (
-            current is None
-            or str(current.document_version_id) != version_id
-            or not await self._allowed(document_id, access)
+            or await readable_snapshot(resources.access, scope, document_id, snapshot) is None
         ):
             return None
         return DocumentMetadata(
@@ -74,54 +89,3 @@ class DocumentCatalogReader:
             connector_type=chunk.connector_type.value,
             chunk_count=len(artifacts.entries),
         )
-
-    async def list_documents(
-        self,
-        request: DocumentListRequest,
-        request_id: str,
-        context: StorageOperationContext,
-    ) -> DocumentListResponse:
-        """List one page of readable documents ordered by document id.
-
-        The permission port enumerates at most 10,000 documents and fails
-        explicitly beyond that; only the requested page reads artifacts.
-
-        Raises:
-            HarborCapabilityError: The document catalog is not configured.
-        """
-        topology = self._resources.topology
-        if topology is None:
-            raise HarborCapabilityError("document catalog is not configured")
-        if request.access.corpus_mode == "tenant_shared":
-            candidates = list(
-                await topology.published_document_page(
-                    str(request.access.tenant_id),
-                    access=request.access,
-                    after=request.after_document_id or "",
-                    limit=request.limit + 1,
-                )
-            )
-        else:
-            document_ids = await topology.allowed_document_ids(
-                str(request.access.tenant_id), access=request.access, limit=10_000
-            )
-            candidates = sorted(
-                item for item in document_ids if item > (request.after_document_id or "")
-            )
-        page = candidates[: request.limit]
-        documents: list[DocumentMetadata] = []
-        for document_id in page:
-            item = await self.metadata(document_id, request.access, context)
-            if item is not None:
-                documents.append(item)
-        next_id = page[-1] if len(candidates) > request.limit else None
-        return DocumentListResponse(request_id, tuple(documents), next_id)
-
-    async def _allowed(self, document_id: str, access: AccessContext) -> bool:
-        topology = self._resources.topology
-        if topology is None:
-            return False
-        allowed = await topology.authorized_document_ids(
-            str(access.tenant_id), (document_id,), access=access
-        )
-        return document_id in allowed

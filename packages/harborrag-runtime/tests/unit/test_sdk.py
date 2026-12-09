@@ -1,3 +1,5 @@
+"""The SDK runtime: start-up, shutdown, facades and their delegation."""
+
 from __future__ import annotations
 
 import asyncio
@@ -28,6 +30,7 @@ from harborrag_core.retrieval import GraphTriplet, GraphTripletQuery
 from harborrag_core.security import AccessContext
 from harborrag_core.topology.search import EvidenceBundle
 from harborrag_engine.retrieval import RetrievalLane
+from harborrag_engine.testing.retrieval_fakes import GRAPH_SEARCH_CLOSED_REASON
 from harborrag_runtime.chat import ChatPrompt, RuntimeChatService
 from harborrag_runtime.sdk import (
     ExecutionMode,
@@ -43,8 +46,11 @@ from harborrag_runtime.sdk.facades import (
     KnowledgeFacade,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def test_sdk_config_file_is_strict_and_defaults_to_direct(tmp_path) -> None:
+    """A config file is parsed strictly and selects direct execution by default."""
     path = tmp_path / "harborrag.yaml"
     path.write_text(
         'discover_plugins: "false"\nruntime:\n  env: dev\n',
@@ -61,6 +67,7 @@ def test_sdk_config_file_is_strict_and_defaults_to_direct(tmp_path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure_type", [OSError, asyncio.CancelledError])
 async def test_sdk_rebuilds_executor_after_failed_startup(monkeypatch, failure_type) -> None:
+    """A failed or cancelled start closes its executor, and the next start builds another."""
     from harborrag_runtime import plugins
 
     discover = Mock()
@@ -86,6 +93,7 @@ async def test_sdk_rebuilds_executor_after_failed_startup(monkeypatch, failure_t
 
 @pytest.mark.asyncio
 async def test_sdk_concurrent_startup_waits_for_executor_readiness() -> None:
+    """A second start waits until the first start's executor is ready."""
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -113,6 +121,7 @@ async def test_sdk_concurrent_startup_waits_for_executor_readiness() -> None:
 
 @pytest.mark.asyncio
 async def test_sdk_retains_executor_when_startup_cleanup_fails() -> None:
+    """When start and its cleanup both fail, both errors surface and the next start retries."""
     failed = SimpleNamespace(
         start=AsyncMock(side_effect=OSError("startup failed")),
         aclose=AsyncMock(side_effect=[OSError("close failed"), None]),
@@ -137,6 +146,7 @@ async def test_sdk_retains_executor_when_startup_cleanup_fails() -> None:
 
 @pytest.mark.asyncio
 async def test_sdk_shutdown_waits_for_startup_and_retries_failed_resources() -> None:
+    """Shutdown waits for a running start, and a later close retries what failed to close."""
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -177,6 +187,7 @@ async def test_sdk_shutdown_waits_for_startup_and_retries_failed_resources() -> 
 
 @pytest.mark.asyncio
 async def test_sdk_shutdown_closes_retrieval_that_is_still_connecting() -> None:
+    """Shutdown waits for retrieval to connect, then closes it exactly once."""
     entered = asyncio.Event()
     release = asyncio.Event()
     retrieval = SimpleNamespace(aclose=AsyncMock())
@@ -206,6 +217,7 @@ async def test_sdk_shutdown_closes_retrieval_that_is_still_connecting() -> None:
 async def test_sdk_discovers_plugins_before_retrieval_without_starting_ingestion(
     monkeypatch,
 ) -> None:
+    """Plugins are discovered before retrieval connects, and ingestion is not started."""
     from harborrag_runtime import plugins
 
     calls = []
@@ -235,6 +247,7 @@ async def test_sdk_discovers_plugins_before_retrieval_without_starting_ingestion
 
 @pytest.mark.asyncio
 async def test_direct_sdk_rejects_durable_controls() -> None:
+    """Direct execution refuses ``submit``, which needs durable execution."""
     executor = SimpleNamespace(start=AsyncMock())
     harbor = HarborRAG(HarborRAGConfig(), executor_factory=Mock(return_value=executor))
 
@@ -350,6 +363,7 @@ class _ChatClient:
 
 @pytest.mark.asyncio
 async def test_sdk_chat_facade_uses_and_closes_the_configured_client() -> None:
+    """Chat runs through the configured client with the prompt, and close closes the client."""
     harbor = HarborRAG(HarborRAGConfig())
     client = _ChatClient()
     harbor._chat_runtime = RuntimeChatService(
@@ -370,9 +384,11 @@ async def test_sdk_chat_facade_uses_and_closes_the_configured_client() -> None:
 
 @pytest.mark.asyncio
 async def test_sdk_aclose_still_closes_other_resources_when_one_raises() -> None:
-    # A single failing resource must not prevent aclose() from attempting to
-    # close the others, and the failure must still surface to the caller
-    # rather than being silently swallowed.
+    """One failing resource neither stops the others closing nor hides its failure.
+
+    The chat runtime builds its client first, so ``aclose`` has a client to fail on.
+    """
+
     class _RaisingChatClient:
         async def achat(self, **kwargs):
             raise AssertionError("not used in this test")
@@ -385,8 +401,6 @@ async def test_sdk_aclose_still_closes_other_resources_when_one_raises() -> None
         harbor.config.runtime,
         client_builder=lambda _settings: _RaisingChatClient(),
     )
-    # Force the chat runtime to actually build its client so aclose() has
-    # something to fail on.
     await harbor._chat_runtime._configured_client()
     retrieval_service = _RetrievalService()
     harbor._retrieval = retrieval_service
@@ -399,6 +413,7 @@ async def test_sdk_aclose_still_closes_other_resources_when_one_raises() -> None
 
 @pytest.mark.asyncio
 async def test_sdk_retrieval_preserves_access_and_builds_filters() -> None:
+    """Search passes the caller's access through and maps filters onto payload conditions."""
     harbor = HarborRAG(HarborRAGConfig())
     service = _RetrievalService()
     harbor._retrieval = service
@@ -432,8 +447,10 @@ async def test_sdk_retrieval_preserves_access_and_builds_filters() -> None:
     assert service.closed is True
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_sdk_graph_facade_preserves_access_context() -> None:
+    """A triplet search passes the caller's access to the retrieval service."""
     harbor = HarborRAG(HarborRAGConfig())
     service = _RetrievalService()
     harbor._retrieval = service
@@ -452,6 +469,7 @@ async def test_sdk_graph_facade_preserves_access_context() -> None:
 
 @pytest.mark.asyncio
 async def test_ingestion_facade_delegates_every_lifecycle_operation() -> None:
+    """Every ingestion lifecycle call reaches its owner method."""
     result = object()
     reference = object()
     status = object()
@@ -478,8 +496,10 @@ async def test_ingestion_facade_delegates_every_lifecycle_operation() -> None:
     ]
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_graph_facade_delegates_paths_and_subgraphs() -> None:
+    """Path and subgraph searches reach the retrieval service with the caller's access."""
     access = AccessContext(principal_id="reader", tenant_id="tenant")
     diagnostics = _Diagnostics()
     service = SimpleNamespace(
@@ -507,6 +527,7 @@ async def test_graph_facade_delegates_paths_and_subgraphs() -> None:
 
 @pytest.mark.asyncio
 async def test_knowledge_facade_delegates_canonical_reads() -> None:
+    """Evidence, context, source and node reads reach the retrieval service."""
     response = object()
     service = SimpleNamespace(
         read_evidence=AsyncMock(return_value=response),
@@ -527,6 +548,7 @@ async def test_knowledge_facade_delegates_canonical_reads() -> None:
 
 @pytest.mark.asyncio
 async def test_sdk_starts_once_runs_ingestion_and_closes_the_executor(monkeypatch) -> None:
+    """Ingestion starts the SDK once, runs on the direct executor, and close closes it."""
     from harborrag_runtime import plugins
 
     executor = SimpleNamespace(
@@ -553,6 +575,7 @@ async def test_sdk_starts_once_runs_ingestion_and_closes_the_executor(monkeypatc
 
 @pytest.mark.asyncio
 async def test_sdk_from_config_supports_async_context_management(monkeypatch, tmp_path) -> None:
+    """An SDK loaded from a config file starts and closes as an async context manager."""
     config = HarborRAGConfig()
     loaded = Mock(return_value=config)
     monkeypatch.setattr(HarborRAGConfig, "from_file", loaded)
@@ -572,6 +595,7 @@ async def test_sdk_from_config_supports_async_context_management(monkeypatch, tm
 
 @pytest.mark.asyncio
 async def test_temporal_sdk_delegates_durable_lifecycle_operations() -> None:
+    """Under Temporal execution every durable lifecycle call reaches the executor."""
     executor = SimpleNamespace(
         start=AsyncMock(),
         submit=AsyncMock(return_value="reference"),
@@ -601,6 +625,7 @@ async def test_temporal_sdk_delegates_durable_lifecycle_operations() -> None:
 
 @pytest.mark.asyncio
 async def test_sdk_connects_retrieval_once_and_exposes_chat_stream() -> None:
+    """Retrieval connects once across reads, and chat streams through the chat runtime."""
     response = object()
     service = SimpleNamespace(read_evidence=AsyncMock(return_value=response), aclose=AsyncMock())
     connect = AsyncMock(return_value=service)
@@ -626,6 +651,8 @@ async def test_sdk_connects_retrieval_once_and_exposes_chat_stream() -> None:
 
 @pytest.mark.asyncio
 async def test_sdk_close_surfaces_fatal_resource_failures() -> None:
+    """A fatal ``BaseException`` from a resource close surfaces from ``aclose``."""
+
     class FatalResourceError(BaseException):
         pass
 

@@ -2,7 +2,8 @@
 
 Test support only: nothing in production imports this module. Every vector read, access check
 and final check runs production code. Only the embedding model, the permission store and the
-readers a search never touches are doubles. People and documents are synthetic.
+document version artifacts are doubles, and the artifacts serve every version to any caller.
+People and documents are synthetic.
 
 Typical usage example:
 
@@ -14,7 +15,8 @@ from __future__ import annotations
 
 import secrets
 import time
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -25,12 +27,33 @@ from harborrag_adapters.repositories.vector.qdrant import (
     QdrantVectorConfig,
     QdrantVectorRepository,
 )
-from harborrag_core.chunking import ChunkKind, ConnectorType, RecordKind
+from harborrag_core.chunking import (
+    ChunkHierarchy,
+    ChunkKind,
+    ChunkRecord,
+    ChunkSecurity,
+    CitationLocator,
+    ConnectorType,
+    DocumentKind,
+    RecordKind,
+)
+from harborrag_core.contracts.errors import StorageNotFoundError
 from harborrag_core.indexing import VectorFilter, VectorIndexRecord
-from harborrag_core.ingestion import DocumentIdentityBuilder, SparseEncoderProfile
+from harborrag_core.ingestion import (
+    ActiveDocumentVersion,
+    ArtifactReference,
+    ChangeFingerprints,
+    ChunkIndexEntry,
+    ChunkSetArtifacts,
+    ContentReference,
+    DocumentIdentityBuilder,
+    DocumentVersionSnapshot,
+    DocumentVersionState,
+    SparseEncoderProfile,
+)
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.models.embed import EmbeddingPurpose, HarborEmbedRequest
-from harborrag_core.schemas.ids import TenantId
+from harborrag_core.schemas.ids import ChunkId, DocumentId, TenantId
 from harborrag_core.security.access_rules import Action, Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
@@ -57,6 +80,8 @@ from harborrag_engine.retrieval.service.contracts import (
     RetrievalStep,
     RuntimeRetrievalReport,
 )
+from harborrag_engine.retrieval.service.document_catalog import DocumentCatalogReader
+from harborrag_engine.retrieval.service.reader_resources import ReaderResources
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
 from harborrag_engine.security import (
     AccessRequest,
@@ -65,7 +90,7 @@ from harborrag_engine.security import (
     DropReason,
 )
 from harborrag_engine.testing.retrieval_fakes import resources
-from harborrag_runtime.retrieval.facades import RetrievalFacade
+from harborrag_runtime.retrieval.facades import KnowledgeFacade, RetrievalFacade
 from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
 from harborrag_runtime.testing.chat_service_double import FakeConnectionCatalog
 from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
@@ -100,6 +125,9 @@ _RECORDED_CALLS = frozenset(
 
 Recording every one keeps a new read path from bypassing ``raw_calls``.
 """
+_ARTIFACT_BUCKET = "canary-artifacts"
+_JSONL_MEDIA_TYPE = "application/x-ndjson"
+_INDEX_MEDIA_TYPE = "application/json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +224,155 @@ class _RetrievalOwner:
         return self._service
 
 
+@dataclass(frozen=True, slots=True)
+class _CanaryVersion:
+    """One stored document version: its snapshot, its chunk artifacts and its one chunk."""
+
+    snapshot: DocumentVersionSnapshot
+    artifacts: ChunkSetArtifacts
+    chunk: ChunkRecord
+
+
+class CanaryArtifacts:
+    """Active versions, snapshots and chunk artifacts of every version of the corpus documents.
+
+    Each version holds one chunk, built from the same text as its point, and the last version
+    of a document is its active one. Every version is served to any caller: nothing here
+    hides a document from a caller who may not read it, so the access final check must.
+
+    Args:
+        corpus: Documents whose versions to hold.
+
+    Attributes:
+        calls: Number of calls of each method, by method name.
+    """
+
+    calls: Counter[str]
+
+    def __init__(self, corpus: CanaryCorpus) -> None:
+        self.calls = Counter()
+        versions = [
+            _canary_version(corpus, document, number, text)
+            for document, number, text in _corpus_versions(corpus)
+        ]
+        self._by_key = {version.artifacts.chunks.key: version for version in versions}
+        self._active = {
+            version.snapshot.document_id: version
+            for version in versions
+            if version.snapshot.state is DocumentVersionState.ACTIVE
+        }
+
+    async def active_versions(
+        self, document_ids: Sequence[str]
+    ) -> dict[str, ActiveDocumentVersion]:
+        """Return the active version of each named document the corpus holds."""
+        self.calls["active_versions"] += 1
+        return {
+            document_id: ActiveDocumentVersion(
+                document_id=version.snapshot.document_id,
+                document_version_id=version.snapshot.document_version_id,
+            )
+            for document_id in document_ids
+            if (version := self._active.get(DocumentId(document_id))) is not None
+        }
+
+    async def active_snapshot(self, document_id: str) -> DocumentVersionSnapshot | None:
+        """Return the snapshot of a document's active version, or ``None`` for an unknown one."""
+        self.calls["active_snapshot"] += 1
+        version = self._active.get(DocumentId(document_id))
+        return None if version is None else version.snapshot
+
+    async def get_artifacts(
+        self,
+        chunks: ArtifactReference,
+        index: ArtifactReference,
+        *,
+        context: StorageOperationContext,
+    ) -> ChunkSetArtifacts:
+        """Return the chunk artifacts stored under ``chunks`` and ``index``.
+
+        Args:
+            chunks: Reference of a version's chunk JSONL artifact.
+            index: Reference of the same version's chunk index.
+            context: Storage context of the read; any caller is served.
+
+        Returns:
+            The version's chunk artifacts and their one index entry.
+
+        Raises:
+            StorageNotFoundError: No version stores its chunks under both references.
+        """
+        del context
+        self.calls["get_artifacts"] += 1
+        version = self._version(chunks.key)
+        if version.artifacts.index != index:
+            raise StorageNotFoundError(f"no canary chunk index {index.key}")
+        return version.artifacts
+
+    async def get_chunk(
+        self, artifacts: ChunkSetArtifacts, chunk_id: str, *, context: StorageOperationContext
+    ) -> ChunkRecord:
+        """Return the chunk ``chunk_id`` of ``artifacts``.
+
+        Args:
+            artifacts: Chunk artifacts of one version, as ``get_artifacts`` returns them.
+            chunk_id: The chunk to read.
+            context: Storage context of the read; any caller is served.
+
+        Returns:
+            The chunk.
+
+        Raises:
+            KeyError: The artifacts' index has no such chunk, as the object store adapter
+                raises.
+        """
+        del context
+        self.calls["get_chunk"] += 1
+        artifacts.content_reference(chunk_id)
+        return self._version(artifacts.chunks.key).chunk
+
+    async def get_reference(
+        self, reference: ContentReference, *, context: StorageOperationContext
+    ) -> ChunkRecord:
+        """Return the chunk stored at ``reference``.
+
+        Args:
+            reference: Byte range of one chunk in a version's chunk JSONL artifact.
+            context: Storage context of the read; any caller is served.
+
+        Returns:
+            The chunk.
+
+        Raises:
+            StorageNotFoundError: No chunk is stored at that byte range.
+        """
+        del context
+        self.calls["get_reference"] += 1
+        version = self._version(reference.object_key)
+        if version.artifacts.content_reference(str(version.chunk.chunk_id)) != reference:
+            raise StorageNotFoundError(f"no canary chunk at {reference.object_key}")
+        return version.chunk
+
+    async def get_all(
+        self,
+        reference: ArtifactReference,
+        *,
+        context: StorageOperationContext,
+        verify_integrity: bool = False,
+    ) -> tuple[ChunkRecord, ...]:
+        """Return every chunk stored under ``reference``: the version's one chunk."""
+        del context, verify_integrity
+        self.calls["get_all"] += 1
+        return (self._version(reference.key).chunk,)
+
+    def _version(self, key: str) -> _CanaryVersion:
+        """Return the version whose chunks are stored under ``key``, or raise not found."""
+        version = self._by_key.get(key)
+        if version is None:
+            raise StorageNotFoundError(f"no canary chunk artifact {key}")
+        return version
+
+
 @dataclass(frozen=True)
 class CanarySearchWorld:
     """The canary corpus loaded into Qdrant, its permission store and a real retrieval engine.
@@ -204,7 +381,12 @@ class CanarySearchWorld:
         store: Permission store seeded from the corpus.
         keys: Raw API key of each corpus key, by key name.
         access: Access service over ``store``; the retrieval engine's final check uses it too.
-        retrieval: Real retrieval engine over the world's Qdrant and ``store``.
+        retrieval: Real retrieval engine over the world's Qdrant, ``store`` and ``artifacts``.
+        knowledge: Real knowledge facade over ``retrieval``, for evidence and document context
+            reads by ID.
+        catalog: Real document metadata reader over the same Qdrant, ``access`` and
+            ``artifacts``. No transport serves document metadata yet.
+        artifacts: Snapshots and chunk artifacts of every corpus document version.
         raw_calls: Keyword arguments of every Qdrant call that reads points made since the
             world opened: ``query_points``, ``query_batch_points``, ``facet``, ``retrieve``,
             ``scroll`` and ``count``.
@@ -217,6 +399,9 @@ class CanarySearchWorld:
     keys: Mapping[str, str]
     access: AccessService
     retrieval: RuntimeRetrievalService
+    knowledge: KnowledgeFacade
+    catalog: DocumentCatalogReader
+    artifacts: CanaryArtifacts
     raw_calls: list[dict[str, object]]
     drops: list[Mapping[DropReason, int]]
     embed_requests: list[HarborEmbedRequest]
@@ -318,13 +503,21 @@ async def canary_search_world(
     repository = QdrantVectorRepository(config, client=_RecordingClient(config, raw_calls))
     encoder = BM25SparseEncoder(SPARSE_PROFILE)
     embed = DeterministicEmbedClient()
+    artifacts = CanaryArtifacts(corpus)
     await repository.connect()
     try:
         await _load(repository, corpus, encoder, drift=drift)
         retrieval = RuntimeRetrievalService(
             resources=replace(
-                resources(embed=embed, vectors=repository, access=access),
+                resources(
+                    embed=embed,
+                    vectors=repository,
+                    chunks=artifacts,
+                    active_versions=artifacts,
+                    access=access,
+                ),
                 sparse_encoder=encoder,
+                document_snapshots=artifacts,
             ),
             policy=RetrievalPolicy(
                 embedding_model="canary-embed",
@@ -339,6 +532,9 @@ async def canary_search_world(
             keys=keys,
             access=access,
             retrieval=retrieval,
+            knowledge=KnowledgeFacade(_RetrievalOwner(retrieval)),
+            catalog=_document_catalog(repository, access, artifacts),
+            artifacts=artifacts,
             raw_calls=raw_calls,
             drops=drops,
             embed_requests=embed.requests,
@@ -354,6 +550,19 @@ async def canary_search_world(
 def canary_source_scope_id(source_key: str) -> str:
     """Return the source scope every point of the canary source ``source_key`` carries."""
     return f"canary-{source_key}"
+
+
+def canary_chunk_id(document: CanaryDocument, number: int) -> str:
+    """Return the ID of the one chunk, and so of the one point, of version ``number``.
+
+    Args:
+        document: A corpus document.
+        number: The version, counting from 1; the last one is the active version.
+
+    Returns:
+        The chunk ID the world's point and chunk artifact of that version carry.
+    """
+    return f"chk_canary_{document.source_key}_{document.name}_{number}"
 
 
 def canary_connection_catalog(corpus: CanaryCorpus = CANARY_CORPUS) -> FakeConnectionCatalog:
@@ -443,17 +652,26 @@ async def _records(
     ]
 
 
+def _corpus_versions(corpus: CanaryCorpus) -> Iterator[tuple[CanaryDocument, int, str]]:
+    """Yield every version of every corpus document, oldest first, with its number and text."""
+    for document in corpus.documents:
+        active = _active_version_number(document)
+        for number in range(1, active):
+            yield document, number, _superseded_text(document, number)
+        yield document, active, document.text
+
+
+def _active_version_number(document: CanaryDocument) -> int:
+    """Return the number of a document's active version: the one after its superseded ones."""
+    return document.superseded_versions + 1
+
+
 def _corpus_points(corpus: CanaryCorpus) -> list[_CanaryPoint]:
     """Return one point per version of every corpus document."""
-    points: list[_CanaryPoint] = []
-    for document in corpus.documents:
-        active = document.superseded_versions + 1
-        points.extend(
-            _point(corpus, document, number, _superseded_text(document, number))
-            for number in range(1, active)
-        )
-        points.append(_point(corpus, document, active, document.text))
-    return points
+    return [
+        _point(corpus, document, number, text)
+        for document, number, text in _corpus_versions(corpus)
+    ]
 
 
 def _superseded_text(document: CanaryDocument, number: int) -> str:
@@ -497,7 +715,7 @@ def _point(
         str(canary_source_id(source.key)),
     )
     payload: dict[str, object] = {
-        "chunk_id": f"chk_canary_{document.source_key}_{document.name}_{number}",
+        "chunk_id": canary_chunk_id(document, number),
         "document_id": str(canary_document_id(document)),
         "document_version_id": str(canary_version_id(document, number)),
         "record_kind": RecordKind.EVIDENCE.value,
@@ -509,12 +727,113 @@ def _point(
         "section_path": [document.name],
         "source_scope_id": canary_source_scope_id(document.source_key),
         "source_item_id": document.name,
-        "citation_locator": {
-            "uri": f"https://docs.example.test/{document.source_key}/{document.name}"
-        },
+        "citation_locator": {"uri": _citation_uri(document)},
         **labels.payload(),
     }
     return _CanaryPoint(TenantId(project.tenant_id), text, payload)
+
+
+def _citation_uri(document: CanaryDocument) -> str:
+    """Return the synthetic source page every version of a document cites."""
+    return f"https://docs.example.test/{document.source_key}/{document.name}"
+
+
+def _canary_version(
+    corpus: CanaryCorpus, document: CanaryDocument, number: int, text: str
+) -> _CanaryVersion:
+    """Return version ``number`` of a document as stored artifacts holding one chunk of ``text``."""
+    chunk = _chunk_record(corpus, document, number, text)
+    encoded = chunk.model_dump_json().encode()
+    version_id = chunk.document_version_id
+    chunks = _artifact_reference(f"chunks/{version_id}.jsonl", encoded, _JSONL_MEDIA_TYPE)
+    index = _artifact_reference(
+        f"chunks/{version_id}.index.json", str(chunk.chunk_id).encode(), _INDEX_MEDIA_TYPE
+    )
+    entry = ChunkIndexEntry(chunk_id=str(chunk.chunk_id), byte_offset=0, byte_length=len(encoded))
+    state = (
+        DocumentVersionState.ACTIVE
+        if number == _active_version_number(document)
+        else DocumentVersionState.RETIRED
+    )
+    return _CanaryVersion(
+        snapshot=DocumentVersionSnapshot(
+            document_id=chunk.document_id,
+            document_version_id=version_id,
+            fingerprints=ChangeFingerprints(
+                admission_change_key=chunk.content_hash,
+                canonical_content_hash=chunk.content_hash,
+                retrieval_metadata_hash=chunk.content_hash,
+                processing_fingerprint=chunk.content_hash,
+            ),
+            state=state,
+            chunk_artifact=chunks,
+            chunk_index_artifact=index,
+        ),
+        artifacts=ChunkSetArtifacts(chunks=chunks, index=index, entries=(entry,)),
+        chunk=chunk,
+    )
+
+
+def _chunk_record(
+    corpus: CanaryCorpus, document: CanaryDocument, number: int, text: str
+) -> ChunkRecord:
+    """Return the one chunk of version ``number`` of a document, matching its point."""
+    source = corpus.source(document.source_key)
+    chunk_id = ChunkId(canary_chunk_id(document, number))
+    version_id = canary_version_id(document, number)
+    return ChunkRecord(
+        strategy_version="canary-1",
+        logical_chunk_id=ChunkId(f"logical:{chunk_id}"),
+        chunk_id=chunk_id,
+        connector_type=ConnectorType.LOCAL,
+        document_kind=DocumentKind.LOCAL_FILE,
+        record_kind=RecordKind.EVIDENCE,
+        chunk_kind=ChunkKind.TEXT,
+        tenant_id=TenantId(corpus.project(source.project_key).tenant_id),
+        connection_id=f"{source.project_key}/{source.key}",
+        source_scope_id=canary_source_scope_id(source.key),
+        source_item_id=document.name,
+        source_version=str(version_id),
+        document_id=canary_document_id(document),
+        document_version_id=version_id,
+        ordinal=0,
+        content=text,
+        embedding_text=text,
+        search_text=text,
+        token_count=len(text.split()),
+        content_hash=sha256(text.encode()).hexdigest(),
+        citation_locator=CitationLocator(uri=_citation_uri(document)),
+        hierarchy=ChunkHierarchy(document_title=document.name, section_path=(document.name,)),
+        security=ChunkSecurity(permission_set_id="permission-set:canary"),
+    )
+
+
+def _artifact_reference(key: str, content: bytes, media_type: str) -> ArtifactReference:
+    """Return the reference of an artifact holding ``content`` under ``key``."""
+    return ArtifactReference(
+        bucket=_ARTIFACT_BUCKET,
+        key=key,
+        sha256=sha256(content).hexdigest(),
+        byte_size=len(content),
+        media_type=media_type,
+    )
+
+
+def _document_catalog(
+    repository: QdrantVectorRepository, access: AccessService, artifacts: CanaryArtifacts
+) -> DocumentCatalogReader:
+    """Return the document metadata reader over the world's Qdrant, access and artifacts."""
+    return DocumentCatalogReader(
+        ReaderResources(
+            vectors=repository,
+            access=access,
+            topology=None,
+            snapshots=artifacts,
+            chunks=artifacts,
+            sources=None,
+            graph=None,
+        )
+    )
 
 
 async def _delete_collections(repository: QdrantVectorRepository, corpus: CanaryCorpus) -> None:

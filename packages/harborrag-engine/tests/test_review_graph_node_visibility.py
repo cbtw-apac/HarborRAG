@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 from harborrag_core.contracts.reader import GraphNodeResolveRequest
@@ -21,8 +19,9 @@ from harborrag_core.retrieval import (
 from harborrag_core.security import AccessContext
 from harborrag_engine.retrieval.service.reader_resources import ReaderResources
 from harborrag_engine.retrieval.service.readers import ReaderRetrieval
+from harborrag_engine.testing.retrieval_fakes import GRAPH_SEARCH_CLOSED_REASON
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)]
 
 TENANT = "tenant-1"
 
@@ -33,24 +32,26 @@ class _Topology:
     def __init__(self, sources: tuple[str, ...]) -> None:
         self.sources = sources
 
-    async def allowed_document_ids(self, tenant_id: str, *, access: Any, limit: int = 0) -> tuple:
+    async def allowed_document_ids(
+        self, tenant_id: str, *, access: object, limit: int = 0
+    ) -> tuple[str, ...]:
         del tenant_id, access, limit
         return ()
 
     async def allowed_source_scope_ids(
-        self, tenant_id: str, *, access: Any, limit: int = 0
+        self, tenant_id: str, *, access: object, limit: int = 0
     ) -> tuple[str, ...]:
         del tenant_id, access, limit
         return self.sources
 
     async def authorized_document_ids(
-        self, tenant_id: str, document_ids: tuple[str, ...], *, access: Any
+        self, tenant_id: str, document_ids: tuple[str, ...], *, access: object
     ) -> set[str]:
         del tenant_id, document_ids, access
         return set()
 
     async def authorized_source_scope_ids(
-        self, tenant_id: str, source_scope_ids: tuple[str, ...], *, access: Any
+        self, tenant_id: str, source_scope_ids: tuple[str, ...], *, access: object
     ) -> set[str]:
         del tenant_id, access
         return set(source_scope_ids) & set(self.sources)
@@ -61,7 +62,7 @@ class _Graph:
         self.candidates = candidates
 
     async def resolve_nodes(
-        self, query: GraphNodeResolutionQuery, *, context: Any
+        self, query: GraphNodeResolutionQuery, *, context: object
     ) -> GraphNodeResolutionResult:
         del query, context
         return GraphNodeResolutionResult(candidates=self.candidates, truncated=False)
@@ -84,8 +85,7 @@ def _reader(graph: _Graph, *, sources: tuple[str, ...]) -> ReaderRetrieval:
     return ReaderRetrieval(
         ReaderResources(
             vectors=None,  # type: ignore[arg-type]
-            validator=None,  # type: ignore[arg-type]
-            permissions=None,  # type: ignore[arg-type]
+            access=None,  # type: ignore[arg-type]
             topology=topology,  # type: ignore[arg-type]
             snapshots=None,
             chunks=None,  # type: ignore[arg-type]
@@ -104,6 +104,7 @@ def _reader(graph: _Graph, *, sources: tuple[str, ...]) -> ReaderRetrieval:
 async def test_resolve_graph_nodes_of_only_tenant_nodes_follows_tenant_readability(
     sources: tuple[str, ...], expected: list[str]
 ) -> None:
+    """A batch of tenant-owned nodes is shown exactly when the reader can read the tenant."""
     graph = _Graph((_tenant_node("tenant-node"),))
 
     response = await _reader(graph, sources=sources).resolve_graph_nodes(

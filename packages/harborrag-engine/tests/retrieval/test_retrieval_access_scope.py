@@ -28,6 +28,7 @@ from harborrag_engine.retrieval.service.contracts import RetrievalOptions
 from harborrag_engine.retrieval.service.entity_summary import EntitySummarySearch
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
 from harborrag_engine.testing.retrieval_fakes import (
+    GRAPH_SEARCH_CLOSED_REASON,
     FakeEmbedClient,
     FakeGraphRepository,
     FakeVectorRepository,
@@ -339,6 +340,7 @@ def _entity_service(embed: FakeEmbedClient, index: EntityIndexVectors) -> Runtim
     )
 
 
+@pytest.mark.xfail(raises=GraphSearchClosedError, strict=True, reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "scope",
@@ -368,6 +370,7 @@ async def test_find_entities_without_a_readable_scope_makes_no_embedding_and_no_
     assert index.calls == []
 
 
+@pytest.mark.xfail(raises=GraphSearchClosedError, strict=True, reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_find_entities_with_a_reader_scope_reads_the_entity_index() -> None:
     """A reader's scope embeds the query and reads the entity index.

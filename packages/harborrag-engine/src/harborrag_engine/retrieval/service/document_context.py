@@ -2,7 +2,11 @@
 
 A window returns evidence records only, because route records number their ordinals
 apart from evidence and would repeat them. Every chunk must belong to the caller's
-tenant and the document's active version, or the window is unavailable.
+tenant and the document's active version, or the window is unavailable. The access
+final check passes the document's active version before anything else about the
+document is reported or read, and again after the window is read. The first check reads
+the permission store even for a document with no active version, so a hidden document
+and a missing one cost and fail alike.
 """
 
 from __future__ import annotations
@@ -18,7 +22,10 @@ from harborrag_core.contracts.reader import (
     DocumentContextResponse,
 )
 from harborrag_core.ingestion import ChunkSetArtifacts
+from harborrag_core.security.citation_links import safe_citation_locator
 from harborrag_core.storage import StorageOperationContext
+from harborrag_engine.retrieval.access_guards import readable_scope
+from harborrag_engine.retrieval.candidate_refs import readable_snapshot
 
 from .reader_resources import ReaderResources
 
@@ -58,7 +65,7 @@ class DocumentContextReader:
     """
 
     def __init__(self, resources: ReaderResources) -> None:
-        self._topology = resources.topology
+        self._access = resources.access
         self._snapshots = resources.snapshots
         self._chunks = resources.chunks
 
@@ -70,28 +77,42 @@ class DocumentContextReader:
     ) -> DocumentContextResponse:
         """Return the requested chunk window, or an unavailable response when it is hidden.
 
+        A caller whose scope is missing or reaches nothing gets ``unavailable`` before any
+        store is read. A document outside the scope, unknown to the permission store or
+        without an ACTIVE version is ``unavailable`` exactly like a missing one, and is
+        never reported as ``version_changed``.
+
         Args:
             request: Document, anchor and window to read.
             request_id: Identifies this read in the response and in logs.
-            context: Storage context of the caller.
+            context: Storage context of the caller; its access is the request's.
 
         Returns:
             The chunk window and its outcome.
 
         Raises:
             HarborCapabilityError: The document context reader is not configured.
+            HarborAuthorizationUnavailableError: The permission store could not be read
+                for the final check; nothing is returned.
         """
         if self._snapshots is None:
             raise HarborCapabilityError("document context reader is not configured")
-        if not await self._document_allowed(request):
-            return DocumentContextResponse(request_id, "unavailable", request.document_id)
-        snapshot = await self._snapshots.active_snapshot(request.document_id)
+        unavailable = DocumentContextResponse(request_id, "unavailable", request.document_id)
+        scope = readable_scope(context.access)
+        if scope is None:
+            return unavailable
+        snapshot = await readable_snapshot(
+            self._access,
+            scope,
+            request.document_id,
+            await self._snapshots.active_snapshot(request.document_id),
+        )
         if (
             snapshot is None
             or snapshot.chunk_artifact is None
             or snapshot.chunk_index_artifact is None
         ):
-            return DocumentContextResponse(request_id, "unavailable", request.document_id)
+            return unavailable
         version_id = str(snapshot.document_version_id)
         if (
             request.expected_document_version_id is not None
@@ -109,9 +130,9 @@ class DocumentContextReader:
             start = await self._start(request, artifacts, version_id, context)
             window = await self._window(request, artifacts, version_id, start, context)
         except _ContextUnavailableError:
-            return DocumentContextResponse(request_id, "unavailable", request.document_id)
-        if not await self._version_allowed(request, version_id):
-            return DocumentContextResponse(request_id, "unavailable", request.document_id)
+            return unavailable
+        if await readable_snapshot(self._access, scope, request.document_id, snapshot) is None:
+            return unavailable
         outline = (
             tuple(dict.fromkeys(path for path in window.section_paths if path))
             if request.include_outline
@@ -199,19 +220,6 @@ class DocumentContextReader:
             raise _ContextUnavailableError
         return 0
 
-    async def _document_allowed(self, request: DocumentContextRequest) -> bool:
-        if self._topology is None:
-            return False
-        return request.document_id in await self._topology.authorized_document_ids(
-            str(request.access.tenant_id), (request.document_id,), access=request.access
-        )
-
-    async def _version_allowed(self, request: DocumentContextRequest, version_id: str) -> bool:
-        if not await self._document_allowed(request) or self._snapshots is None:
-            return False
-        current = await self._snapshots.active_snapshot(request.document_id)
-        return current is not None and str(current.document_version_id) == version_id
-
     @staticmethod
     def _validate_chunk(
         chunk: ChunkRecord,
@@ -236,5 +244,7 @@ def _context_chunk(chunk: ChunkRecord) -> DocumentContextChunk:
         text=chunk.content,
         chunk_kind=tuple(kind.value for kind in chunk.chunk_kinds),
         section_path=chunk.hierarchy.section_path,
-        citation_locator=chunk.citation_locator.model_dump(exclude_none=True),
+        citation_locator=safe_citation_locator(
+            chunk.citation_locator.model_dump(exclude_none=True)
+        ),
     )

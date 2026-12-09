@@ -46,6 +46,7 @@ from harborrag_engine.retrieval import AuthoritativeGraphSearch
 from harborrag_engine.retrieval.graph_visibility import apply_graph_permissions
 from harborrag_engine.retrieval.service.reader_resources import ReaderResources
 from harborrag_engine.retrieval.service.readers import ReaderRetrieval
+from harborrag_engine.testing.retrieval_fakes import GRAPH_SEARCH_CLOSED_REASON
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -73,18 +74,22 @@ class Authorizer:
         self.sources = frozenset({READABLE_SOURCE})
 
     async def allowed_document_ids(self, tenant_id, *, access, limit=BUDGET):
+        """Return the readable documents, or refuse past the budget."""
         del tenant_id, access
         return _within_budget(self.documents, limit)
 
     async def allowed_source_scope_ids(self, tenant_id, *, access, limit=BUDGET):
+        """Return the readable source scopes, or refuse past the budget."""
         del tenant_id, access
         return _within_budget(self.sources, limit)
 
     async def authorized_document_ids(self, tenant_id, document_ids, *, access):
+        """Return the requested documents that are readable."""
         del tenant_id, access
         return set(document_ids) & self.documents
 
     async def authorized_source_scope_ids(self, tenant_id, source_scope_ids, *, access):
+        """Return the requested source scopes that are readable."""
         del tenant_id, access
         return set(source_scope_ids) & self.sources
 
@@ -196,7 +201,6 @@ RELATIONS = (
 
 def _admitted(record: GraphNodeRecord | GraphEdgeRecord, scope: GraphAccessScope | None) -> bool:
     """The FalkorDB ``access_predicate``, for the records this corpus holds."""
-
     if scope is None or scope.tenant_shared:
         return True
     if record.document_id is not None:
@@ -221,6 +225,7 @@ class Store:
         self.scopes: list[GraphAccessScope | None] = []
 
     async def search_triplets(self, query, *, context):
+        """Record the access scope and return the admitted triplets."""
         del context
         self.scopes.append(query.access_scope)
         triplets = tuple(
@@ -231,6 +236,7 @@ class Store:
         return GraphTripletResult(triplets=triplets, truncated=self.truncated)
 
     async def find_paths(self, query, *, context):
+        """Record the access scope and return the one path when it is admitted."""
         del context
         self.scopes.append(query.access_scope)
         path = GraphPath(
@@ -241,6 +247,7 @@ class Store:
         return GraphPathResult(paths=(path,) if admitted else (), truncated=self.truncated)
 
     async def expand_subgraph(self, query, *, context):
+        """Record the access scope and return the admitted nodes and relations."""
         del context
         self.scopes.append(query.access_scope)
         return KnowledgeGraphTraversal(
@@ -252,6 +259,7 @@ class Store:
         )
 
     async def resolve_nodes(self, query, *, context):
+        """Record the access scope and return the admitted document-version nodes."""
         del context
         self.scopes.append(query.access_scope)
         return GraphNodeResolutionResult(
@@ -266,7 +274,10 @@ class Store:
 
 
 class ActiveVersions:
+    """Resolver whose every document is active at ``version-1``."""
+
     async def active_versions(self, document_ids):
+        """Return ``version-1`` as the active version of every requested document."""
         return {
             document_id: ActiveDocumentVersion(
                 document_id=document_id, document_version_id="version-1"
@@ -284,6 +295,7 @@ def _documents(records: Iterable[GraphNodeRecord | GraphEdgeRecord]) -> set[str]
 
 
 async def test_triplets_of_a_large_reader_never_include_a_denied_document() -> None:
+    """Past the budget, triplets are filtered by source and the denied document is dropped."""
     store = Store()
 
     result = await _search(store, _large_reader()).triplets(
@@ -300,6 +312,7 @@ async def test_triplets_of_a_large_reader_never_include_a_denied_document() -> N
 
 
 async def test_paths_of_a_large_reader_never_cross_a_denied_document() -> None:
+    """Past the budget, a path through a denied document is not returned."""
     result = await _search(Store(), _large_reader()).paths(
         GraphPathQuery(start_node=_version_key(OPEN), end_node=_version_key(DENIED)),
         context=CONTEXT,
@@ -310,6 +323,7 @@ async def test_paths_of_a_large_reader_never_cross_a_denied_document() -> None:
 
 
 async def test_subgraph_of_a_large_reader_never_includes_a_denied_document() -> None:
+    """Past the budget, a subgraph keeps only the readable document."""
     result = await _search(Store(), _large_reader()).subgraph(
         GraphSubgraphQuery(start_node=_version_key(OPEN), max_nodes=20), context=CONTEXT
     )
@@ -325,8 +339,7 @@ def _reader(store: Store, authorizer: Authorizer) -> ReaderRetrieval:
     return ReaderRetrieval(
         ReaderResources(
             vectors=None,  # type: ignore[arg-type]
-            validator=None,  # type: ignore[arg-type]
-            permissions=None,  # type: ignore[arg-type]
+            access=None,  # type: ignore[arg-type]
             topology=authorizer,  # type: ignore[arg-type]
             snapshots=None,
             chunks=None,  # type: ignore[arg-type]
@@ -342,7 +355,9 @@ def _resolution(kind: GraphNodeSelectorKind, value: str) -> GraphNodeResolveRequ
     )
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 async def test_node_resolution_of_a_large_reader_never_returns_a_denied_document() -> None:
+    """Past the budget, node resolution returns only the readable document."""
     response = await _reader(Store(), _large_reader()).resolve_graph_nodes(
         _resolution(GraphNodeSelectorKind.NODE_KEY, _version_key(OPEN))
     )
@@ -352,6 +367,7 @@ async def test_node_resolution_of_a_large_reader_never_returns_a_denied_document
 
 
 async def test_store_truncation_from_hidden_rows_is_not_reported_past_the_budget() -> None:
+    """Past the budget, a truncation caused by hidden rows is not reported."""
     result = await _search(Store(truncated=True), _large_reader()).triplets(
         GraphTripletQuery(predicate=RelationType.CONTAINS), context=CONTEXT
     )
@@ -360,6 +376,7 @@ async def test_store_truncation_from_hidden_rows_is_not_reported_past_the_budget
 
 
 async def test_a_small_reader_keeps_the_listed_scope_and_its_results() -> None:
+    """Within the budget, the scope lists the readable documents and keeps truncation."""
     store = Store(truncated=True)
 
     result = await _search(store, _small_reader()).triplets(
@@ -377,6 +394,7 @@ async def test_a_small_reader_keeps_the_listed_scope_and_its_results() -> None:
 
 
 async def test_tenant_nodes_stay_readable_for_a_large_reader() -> None:
+    """Past the budget, a tenant-owned node stays readable."""
     tenant_node = GraphNodeRecord(
         node_key="tenant-node",
         node_kind=KnowledgeNodeKind.TENANT,
@@ -406,6 +424,7 @@ async def test_tenant_nodes_stay_readable_for_a_large_reader() -> None:
 async def test_a_large_reader_cannot_select_by_title_or_logical_id(
     query: GraphTripletQuery | GraphPathQuery | GraphSubgraphQuery,
 ) -> None:
+    """Past the budget, a title or logical-id selector is refused before the store."""
     store = Store()
     search = _search(store, _large_reader())
     read = {
@@ -420,12 +439,14 @@ async def test_a_large_reader_cannot_select_by_title_or_logical_id(
     assert store.scopes == []
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.parametrize(
     "kind", [GraphNodeSelectorKind.EXACT_TITLE, GraphNodeSelectorKind.PROVIDER_ID]
 )
 async def test_a_large_reader_cannot_resolve_nodes_by_title_or_provider_id(
     kind: GraphNodeSelectorKind,
 ) -> None:
+    """Past the budget, node resolution by title or provider ID is refused before the store."""
     store = Store()
 
     with pytest.raises(HarborAuthorizationUnavailableError, match="^AUTHORIZATION_UNAVAILABLE$"):
@@ -435,6 +456,7 @@ async def test_a_large_reader_cannot_resolve_nodes_by_title_or_provider_id(
 
 
 async def test_a_large_reader_still_selects_by_node_key() -> None:
+    """Past the budget, a node-key selector still reaches the store once."""
     store = Store()
 
     result = await _search(store, _large_reader()).triplets(
@@ -447,20 +469,29 @@ async def test_a_large_reader_still_selects_by_node_key() -> None:
 
 
 async def test_a_small_reader_still_selects_by_title_and_logical_id() -> None:
+    """Within the budget, title and logical-id selectors still reach the store."""
     store = Store()
     search = _search(store, _small_reader())
 
     triplets = await search.triplets(GraphTripletQuery(subject="Release guide"), context=CONTEXT)
     subgraph = await search.subgraph(GraphSubgraphQuery(start_node=OPEN), context=CONTEXT)
-    nodes = await _reader(store, _small_reader()).resolve_graph_nodes(
-        _resolution(GraphNodeSelectorKind.EXACT_TITLE, "Release guide")
-    )
 
     assert [scope.document_access for scope in store.scopes if scope is not None] == [
-        "listed",
         "listed",
         "listed",
     ]
     assert _documents(item.subject for item in triplets.triplets) == {OPEN}
     assert _documents(subgraph.graph.nodes) == {OPEN}
+
+
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
+async def test_a_small_reader_still_resolves_nodes_by_title() -> None:
+    """Within the budget, node resolution by title still reaches the store."""
+    store = Store()
+
+    nodes = await _reader(store, _small_reader()).resolve_graph_nodes(
+        _resolution(GraphNodeSelectorKind.EXACT_TITLE, "Release guide")
+    )
+
+    assert [scope.document_access for scope in store.scopes if scope is not None] == ["listed"]
     assert _documents(nodes.candidates) == {OPEN}

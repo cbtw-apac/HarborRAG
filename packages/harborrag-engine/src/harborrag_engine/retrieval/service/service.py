@@ -2,6 +2,7 @@
 
 Every search candidate passes the access final check twice: in the widening loop, and
 again after its evidence is loaded and before any rerank, evidence selection or result.
+Reads by ID pass the same check, through the readers' shared ``access``.
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ from harborrag_engine.retrieval.service.contracts import (
     RetrievalTelemetry,
     RuntimeRetrievalReport,
 )
-from harborrag_engine.retrieval.service.errors import no_entity_index, no_indexed_content
+from harborrag_engine.retrieval.service.errors import no_indexed_content
 from harborrag_engine.retrieval.service.evidence import (
     budget_diagnostics,
     build_evidence_bundle,
@@ -60,7 +61,6 @@ from harborrag_engine.retrieval.service.evidence import (
 )
 from harborrag_engine.retrieval.service.graph_observation import GraphObservation, GraphObserver
 from harborrag_engine.retrieval.service.graph_service import RuntimeGraphRetrievalMixin
-from harborrag_engine.retrieval.service.permissions import RetrievalPermissions
 from harborrag_engine.retrieval.service.reader_service import RuntimeReaderRetrievalMixin
 from harborrag_engine.retrieval.service.readers import ReaderResources, ReaderRetrieval
 from harborrag_engine.retrieval.service.reranking import PassageReranker
@@ -125,8 +125,6 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
     ) -> None:
         self._sparse = resources.sparse_encoder
         self._graph = resources.graph_repository
-        self._summaries = resources.summary_repository
-        self._entities = resources.entity_summary_search
         self._policy = policy
         self._result_loader = EvidenceResultLoader(resources.embed_client, policy)
         self._reranker = (
@@ -134,14 +132,12 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             if resources.rerank_client is not None
             else None
         )
-        self._permissions = RetrievalPermissions(resources.topology_repository)
         self._candidate_validator = ActiveVersionCandidateValidator(resources.active_versions)
         self._vector_repository = resources.vector_repository
         self._reader = ReaderRetrieval(
             ReaderResources(
                 vectors=resources.vector_repository,
-                validator=self._candidate_validator,
-                permissions=self._permissions,
+                access=resources.access,
                 topology=resources.topology_repository,
                 snapshots=resources.document_snapshots,
                 chunks=resources.chunk_reader,
@@ -183,34 +179,21 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         self._closed = False
 
     async def find_entities(self, request: EntityFindRequest) -> EntityFindResponse:
-        """Rank source entities for a question, within the facet values a caller names.
+        """Refuse an entity search before any embedding or store call.
 
-        The entity index answers "which entities, in what order"; the summary
-        authority answers "which of those may this principal see, and with what
-        evidence". Nothing from the index is returned unless the authority
-        released it, so an entity whose binding is stale or private is simply
-        absent, not shown without its evidence. A missing index, and (on a shared
-        corpus) hits nothing was released for, come back as reason codes rather
-        than as an empty answer that looks complete -- see ``EntitySummarySearch.find``.
-        A caller whose scope is missing or reaches nothing gets the empty answer
-        before any embedding or store call, so it cannot learn whether an index exists.
+        The entity index is a graph surface, and graph reads do not carry the
+        caller's scope yet.
+
+        Args:
+            request: The entity search; never read.
+
+        Returns:
+            Never returns.
+
+        Raises:
+            GraphSearchClosedError: Always, while graph search is closed.
         """
-        request_id = f"entities-{uuid4().hex}"
-        if self._entities is None or self._summaries is None:
-            raise no_entity_index()
-        context = self._retrieval_context(
-            request_id=request_id,
-            tenant_id=str(request.access.tenant_id),
-            access=request.access,
-        )
-        if readable_scope(request.access) is None:
-            logger.info(
-                "Entity search skipped: the caller's scope reaches nothing",
-                extra={"request_id": request_id},
-            )
-            return EntityFindResponse(request_id, ())
-        dense_vector = await self._result_loader.dense_vector(request.query)
-        return await self._entities.find(request, request_id, dense_vector, context)
+        refuse_graph_search()
 
     @property
     def vector_repository(self) -> VectorRepositoryPort:

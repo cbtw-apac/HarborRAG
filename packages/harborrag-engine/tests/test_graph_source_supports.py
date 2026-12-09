@@ -1,4 +1,9 @@
-"""Source assertions have document lifetimes even when their endpoints do not."""
+"""Source assertions have document lifetimes even when their endpoints do not.
+
+The search tests are skipped while graph search is closed under ACL. Their graph double
+answers a missing access scope that the graph store refuses, so they cannot show what an
+accepted scope returns until the graph filter lands.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +12,9 @@ import pytest
 from harborrag_core.chunking import ConnectorType, DocumentKind, RelationType
 from harborrag_core.ingestion import (
     ActiveDocumentVersion,
+    GraphEdgeRecord,
     GraphEntityType,
+    GraphNodeRecord,
     GraphOwnershipScope,
     KnowledgeGraphTraversal,
 )
@@ -30,14 +37,20 @@ from harborrag_engine.ingestion.projections.graph.graph_state import (
     GraphRelationSpec,
 )
 from harborrag_engine.retrieval import AuthoritativeGraphSearch
+from harborrag_engine.testing.retrieval_fakes import GRAPH_SEARCH_CLOSED_REASON
 
 pytestmark = pytest.mark.unit
 
 CONTEXT = StorageOperationContext.system("tenant")
 LABELS = GraphWriteLabels(SourceLabels("tenant", "prj_pages", "src_pages"), "scope")
 
+type Projected = tuple[GraphNodeRecord, GraphNodeRecord, GraphEdgeRecord]
+"""Page ``a``, page ``b`` and the parent link between them."""
 
-def projection(document: str, version: str, *, title: str = "Published", explicit: bool = True):
+
+def projection(
+    document: str, version: str, *, title: str = "Published", explicit: bool = True
+) -> Projected:
     """Return page ``a``, page ``b`` and the parent link one version of ``document`` sees."""
     state = GraphProjectionState(
         GraphProjectionContext(
@@ -123,31 +136,46 @@ class ActiveVersions:
         }
 
 
-@pytest.mark.asyncio
-async def test_shared_hierarchy_projects_one_source_scoped_logical_edge() -> None:
-    """Two documents seeing the same hierarchy share one scope-owned edge."""
+async def _shared_hierarchy_after_one_retires() -> tuple[ServingGraph, Projected, Projected]:
+    """Write one hierarchy two documents see, then delete the first document's version."""
     graph = ServingGraph()
     first = projection("document-a", "a-v1", explicit=False)
     second = projection("document-b", "b-v1", explicit=False)
+    for source, target, edge in (first, second):
+        await graph.write_projection((source, target), (edge,), labels=LABELS, context=CONTEXT)
+    await graph.delete_version("a-v1", context=CONTEXT)
+    return graph, first, second
+
+
+@pytest.mark.asyncio
+async def test_shared_hierarchy_projects_one_source_scoped_logical_edge() -> None:
+    """Two documents seeing the same hierarchy share one scope-owned edge."""
+    graph, first, second = await _shared_hierarchy_after_one_retires()
+
     assert first[0].node_key == second[0].node_key
     assert first[2].relation_id == second[2].relation_id
     assert first[2].ownership_scope == GraphOwnershipScope.SOURCE_SCOPE
     assert first[2].attributes["logical_view"] is True
-    for source, target, edge in (first, second):
-        await graph.write_projection((source, target), (edge,), labels=LABELS, context=CONTEXT)
-
-    await graph.delete_version("a-v1", context=CONTEXT)
-
     assert tuple(graph.relations) == (second[2].relation_id,)
     assert first[0].node_key in graph.nodes
+
+
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
+@pytest.mark.asyncio
+async def test_shared_edge_is_searchable_without_asking_for_a_version() -> None:
+    """The scope-owned edge left after one version retires answers without a version lookup."""
+    graph, _, _ = await _shared_hierarchy_after_one_retires()
     versions = ActiveVersions({"document-b": "b-v1"})
+
     result = await AuthoritativeGraphSearch(graph, versions).triplets(
         GraphTripletQuery(subject="a"), context=CONTEXT
     )
+
     assert len(result.triplets) == 1
     assert not versions.requested
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["triplets", "paths", "subgraph"])
 async def test_unpublished_support_cannot_replace_visible_source_metadata(mode: str) -> None:
@@ -177,6 +205,7 @@ async def test_unpublished_support_cannot_replace_visible_source_metadata(mode: 
     assert {node.title for node in nodes} == {"Published", "Target"}
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_title_selection_cannot_use_unpublished_observation() -> None:
     """A title seen only by a failed version selects nothing."""
@@ -192,6 +221,7 @@ async def test_title_selection_cannot_use_unpublished_observation() -> None:
     assert not result.triplets
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_legacy_source_owned_assertion_fails_closed_until_rebuild() -> None:
     """A legacy assertion without a document version is hidden and counted as stale."""
@@ -212,6 +242,7 @@ async def test_legacy_source_owned_assertion_fails_closed_until_rebuild() -> Non
     assert result.diagnostics.stale_count == 1
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_retired_support_is_hidden_before_physical_cleanup() -> None:
     """A retired version's support is hidden while it still exists in the graph."""

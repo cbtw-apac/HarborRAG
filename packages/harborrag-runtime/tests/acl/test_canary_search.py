@@ -176,9 +176,10 @@ async def test_every_key_finds_exactly_its_canaries(
     The dense lane returns every point in scope, so a hybrid search finds more canaries than
     the one searched for; only the searched token is compared with ``must_find``.
 
-    Mutant killed: the project arm left out of the access filter, so eng.user loses the
-    internal engineering canary. The positive half also kills a final check that drops
-    every candidate.
+    Mutants killed: the project arm left out of the access filter, so eng.user loses the
+    internal engineering canary; ``scope_for`` widening a source-only grant to its whole
+    project, so hr.user finds the TECH canary. The positive half also kills a final check
+    that drops every candidate.
     """
     for token in sorted(ALL_CANARIES):
         report = await world.search(expected.key_name, token, lane=lane)

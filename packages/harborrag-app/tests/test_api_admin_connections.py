@@ -253,13 +253,8 @@ def test_a_connection_without_schedules_has_no_next_run(client: TestClient) -> N
 
 
 @pytest.mark.usefixtures("open_closed_routes")
-def test_projects_and_reader_chips(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-    app_service: _ConnectionApp,
-    access: AccessFixture,
-) -> None:
-    """Projects can be created, renamed and deleted, and readers see only readable connections."""
+def test_projects_and_reader_chips(client: TestClient, access: AccessFixture) -> None:
+    """Projects can be created, renamed and deleted, and a tenant reader sees the connections."""
     created = client.put("/v1/admin/projects/hr", json={"project_name": "HR"})
     updated = client.put(
         "/v1/admin/projects/hr", json={"project_name": "HR team"}, headers={"If-Match": 'W/"rev-1"'}
@@ -269,8 +264,6 @@ def test_projects_and_reader_chips(
     in_use = client.delete("/v1/admin/projects/demo")
     empty = client.delete("/v1/admin/projects/hr")
     reader = access.headers("acme.reader")
-    app_service.world.runs.scopes["demo/demo-tickets"] = ["scope-1"]
-    app_service.world.runs.readable[access.store.user_id("acme.reader")] = ("scope-1",)
     chips = client.get("/v1/projects/demo/connections", headers=reader)
     forbidden = client.get("/v1/admin/projects", headers=reader)
 

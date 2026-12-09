@@ -1,9 +1,13 @@
-"""Static gates over shipped source: no testing imports, and no system context on a read path."""
+"""Static gates over shipped source.
+
+No testing imports, read-path system contexts, presigns or permission-snapshot reads.
+"""
 
 from __future__ import annotations
 
 import ast
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -37,6 +41,87 @@ SYSTEM_CONTEXT_CLASSES = frozenset({"AccessContext", "StorageOperationContext"})
 MIN_SCANNED_READ_FILES = 210
 """Fewer read-path files than this means files moved out from under a listed directory."""
 RETRIEVAL_SERVICE = "packages/harborrag-engine/src/harborrag_engine/retrieval/service/service.py"
+PRESIGN = "presign_download"
+OBJECT_STORE_ADAPTER = (
+    "packages/harborrag-adapters/src/harborrag_adapters/repositories/object_store"
+)
+"""The only source that may reach ``presign_download``."""
+OBJECT_STORE_PORT = "packages/harborrag-core/src/harborrag_core/ports/storage.py"
+ADAPTERS_SOURCE = "packages/harborrag-adapters/src"
+"""Adapters implement the snapshot reads, so the snapshot gate leaves them out."""
+DOCUMENT_SNAPSHOT_READS = frozenset(
+    {
+        "allowed_document_ids",
+        "authorized_document_ids",
+        "allowed_source_scope_ids",
+        "authorized_source_scope_ids",
+    }
+)
+"""Topology store methods that list the documents or source scopes a caller may read."""
+SERVING_BUILD_READS = frozenset(
+    {"active_mentions", "active_assertions", "eligible_build_ids", "eligible_artifact_ids"}
+)
+"""Topology store methods that keep only builds whose permission snapshot the caller may read."""
+SNAPSHOT_READS = DOCUMENT_SNAPSHOT_READS | SERVING_BUILD_READS | {"published_document_page"}
+"""Topology store methods that read the permission snapshots.
+
+``list_readable_sources`` is left out, because the retrieval service and the knowledge
+facade have a method of that name too.
+"""
+TOPOLOGY_SEARCH_PORT = "packages/harborrag-core/src/harborrag_core/topology/search.py"
+"""The port that declares every snapshot read."""
+TOPOLOGY_LANE_REASON = "the topology lane, closed under ACL; the graph-filter epic replaces it"
+
+
+@dataclass(frozen=True)
+class _SnapshotReadAllowance:
+    """Snapshot reads one source path may still make, and why.
+
+    Attributes:
+        names: The snapshot reads allowed there.
+        reason: Why they are allowed, and what removes them.
+    """
+
+    names: frozenset[str]
+    reason: str
+
+
+SNAPSHOT_READ_ALLOWANCES = {
+    "packages/harborrag-engine/src/harborrag_engine/retrieval/graph_visibility.py": (
+        _SnapshotReadAllowance(
+            DOCUMENT_SNAPSHOT_READS, "closed under ACL; the graph-filter epic replaces it"
+        )
+    ),
+    "packages/harborrag-engine/src/harborrag_engine/topology/retrieval.py": (
+        _SnapshotReadAllowance(
+            frozenset({"active_mentions", "active_assertions"}), TOPOLOGY_LANE_REASON
+        )
+    ),
+    "packages/harborrag-engine/src/harborrag_engine/retrieval/service/topology_validation.py": (
+        _SnapshotReadAllowance(
+            frozenset({"eligible_build_ids", "eligible_artifact_ids"}), TOPOLOGY_LANE_REASON
+        )
+    ),
+    "packages/harborrag-runtime/src/harborrag_runtime/topology/operations.py": (
+        _SnapshotReadAllowance(
+            frozenset({"active_mentions", "eligible_build_ids"}),
+            "topology operations with no production caller, which PR 15 removes",
+        )
+    ),
+    "packages/harborrag-runtime/src/harborrag_runtime/topology/summary_factory.py": (
+        _SnapshotReadAllowance(
+            frozenset({"allowed_source_scope_ids"}),
+            "the tenant_shared summary configuration, which PR 15 removes",
+        )
+    ),
+    "packages/harborrag-engine/src/harborrag_engine/testing": _SnapshotReadAllowance(
+        SNAPSHOT_READS, "fakes"
+    ),
+    "packages/harborrag-runtime/src/harborrag_runtime/testing": _SnapshotReadAllowance(
+        SNAPSHOT_READS, "fakes"
+    ),
+}
+"""Every source path that may still read the permission snapshots, by path."""
 
 
 def _src_modules() -> Iterator[Path]:
@@ -192,3 +277,217 @@ def test_the_checker_flags_system_contexts_and_only_those(source: str, *, flagge
     through its module goes unseen.
     """
     assert bool(list(_system_context_calls(source))) is flagged
+
+
+def _presign_references(source: str) -> Iterator[int]:
+    """Yield the line of each ``.presign_download`` attribute, and each string naming it.
+
+    The attribute is flagged whether called or only referenced. The string catches
+    ``getattr`` and ``operator.methodcaller``.
+    """
+    for node in ast.walk(ast.parse(source)):
+        if (isinstance(node, ast.Attribute) and node.attr == PRESIGN) or (
+            isinstance(node, ast.Constant) and node.value == PRESIGN
+        ):
+            yield node.lineno
+
+
+def _defines_presign(source: str) -> bool:
+    """Return whether ``source`` defines a ``presign_download`` method."""
+    return any(
+        isinstance(node, ast.AsyncFunctionDef | ast.FunctionDef) and node.name == PRESIGN
+        for node in ast.walk(ast.parse(source))
+    )
+
+
+def test_presign_has_no_callers() -> None:
+    """Only the object store adapter reaches ``presign_download``, so no caller gets a signed link.
+
+    The scan covers every package's source, ``testing`` modules included. It also checks that
+    the port still names the method, so a rename cannot leave the gate scanning for nothing.
+
+    Mutants killed: a reader that returns a presigned URL, such as
+    ``await objects.presign_download(key, expires_in=60)`` added to ``immutable_evidence.py``;
+    the same reader reaching it by name, ``getattr(objects, "presign_download")``.
+    """
+    adapter = ROOT / OBJECT_STORE_ADAPTER
+    sources = sorted(ROOT.glob("packages/*/src/**/*.py"))
+    offences = [
+        f"{path.relative_to(ROOT)}:{line}"
+        for path in sources
+        if not path.is_relative_to(adapter)
+        for line in _presign_references(path.read_text(encoding="utf-8"))
+    ]
+
+    assert len(sources) > MIN_SCANNED_SOURCE_FILES
+    assert adapter.is_dir()
+    assert _defines_presign((ROOT / OBJECT_STORE_PORT).read_text(encoding="utf-8"))
+    assert offences == []
+
+
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        ("await store.presign_download(key, expires_in=60)\n", True),
+        ("link = self._objects.presign_download\n", True),
+        ("await getattr(store, 'presign_download')(key)\n", True),
+        ("sign = operator.methodcaller('presign_download', key)\n", True),
+        ("async def presign_download(self, key):\n    pass\n", False),
+        ('"""Never call presign_download from a reader."""\n', False),
+        ("await client.generate_presigned_url('get_object')\n", False),
+    ],
+)
+def test_the_checker_flags_presign_references_and_only_those(source: str, *, flagged: bool) -> None:
+    """The checker flags a ``presign_download`` call, bound reference or name string only.
+
+    Mutants killed: only calls checked, so a bound method handed to a caller goes unseen;
+    only attributes checked, so ``getattr`` or ``operator.methodcaller`` on the name goes
+    unseen.
+    """
+    assert bool(list(_presign_references(source))) is flagged
+
+
+def _snapshot_reads(source: str) -> Iterator[tuple[int, str]]:
+    """Yield the line and name of each snapshot read in ``source``.
+
+    A read is the method's attribute, called or only referenced, or a string naming it, which
+    catches ``getattr`` and ``operator.methodcaller``.
+    """
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute) and node.attr in SNAPSHOT_READS:
+            yield node.lineno, node.attr
+        elif isinstance(node, ast.Constant) and node.value in SNAPSHOT_READS:
+            yield node.lineno, str(node.value)
+
+
+def _allowed_snapshot_reads(path: Path) -> frozenset[str]:
+    """Return the snapshot reads ``path`` may make: those of the allowance that holds it."""
+    for allowed, allowance in SNAPSHOT_READ_ALLOWANCES.items():
+        if path.is_relative_to(ROOT / allowed):
+            return allowance.names
+    return frozenset()
+
+
+def _declares(source: str, names: frozenset[str]) -> bool:
+    """Return whether ``source`` defines a method of every name in ``names``."""
+    defined = {
+        node.name
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.AsyncFunctionDef | ast.FunctionDef)
+    }
+    return names <= defined
+
+
+def test_no_reachable_code_reads_permission_snapshots() -> None:
+    """No shipped source outside the adapters reads a permission snapshot, bar the allowances.
+
+    Reads by ID and searches pass the access final check instead, so a later release can
+    drop the snapshot tables. The scan covers every package's source but the adapters,
+    ``testing`` modules included. Every allowed path must exist, and the topology port must
+    still declare every read, so a move or rename cannot leave the gate scanning for nothing.
+
+    Mutant killed: a reader that still reads snapshots, such as
+    ``await self._topology.authorized_document_ids(...)`` restored in
+    ``document_context.py``, which would stop the snapshot tables from being dropped.
+    """
+    adapters = ROOT / ADAPTERS_SOURCE
+    sources = [
+        path
+        for path in sorted(ROOT.glob("packages/*/src/**/*.py"))
+        if not path.is_relative_to(adapters)
+    ]
+    offences = [
+        f"{path.relative_to(ROOT)}:{line} {name}"
+        for path in sources
+        for line, name in _snapshot_reads(path.read_text(encoding="utf-8"))
+        if name not in _allowed_snapshot_reads(path)
+    ]
+
+    assert len(sources) > MIN_SCANNED_SOURCE_FILES
+    assert [path for path in SNAPSHOT_READ_ALLOWANCES if not (ROOT / path).exists()] == []
+    assert _declares((ROOT / TOPOLOGY_SEARCH_PORT).read_text(encoding="utf-8"), SNAPSHOT_READS)
+    assert offences == []
+
+
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        ("await topology.authorized_document_ids(tenant, ids, access=access)\n", True),
+        ("await self._repository.allowed_document_ids(tenant, access=access)\n", True),
+        ("read = repository.allowed_source_scope_ids\n", True),
+        ("await getattr(store, 'published_document_page')(tenant)\n", True),
+        ("read = operator.methodcaller('authorized_source_scope_ids', tenant)\n", True),
+        ("await self._repository.active_mentions(tenant, terms, access=access)\n", True),
+        ("await repository.eligible_build_ids(tenant, builds, access=access)\n", True),
+        ("async def authorized_document_ids(self, tenant_id):\n    pass\n", False),
+        ("await service.list_readable_sources(request)\n", False),
+        ('"""Never call authorized_document_ids from a reader."""\n', False),
+    ],
+)
+def test_the_checker_flags_snapshot_reads_and_only_those(source: str, *, flagged: bool) -> None:
+    """The checker flags a snapshot read called, referenced or named, and nothing else.
+
+    Mutants killed: only calls checked, so a bound method handed to a caller goes unseen;
+    only attributes checked, so ``getattr`` or ``operator.methodcaller`` on the name goes
+    unseen; a method definition or a docstring mistaken for a read; the serving-build
+    reads left out of ``SNAPSHOT_READS``, so the topology lane's reads go unseen.
+    """
+    assert bool(list(_snapshot_reads(source))) is flagged
+
+
+@pytest.mark.parametrize(
+    ("relative", "name", "allowed"),
+    [
+        (
+            "packages/harborrag-runtime/src/harborrag_runtime/topology/summary_factory.py",
+            "allowed_source_scope_ids",
+            True,
+        ),
+        (
+            "packages/harborrag-runtime/src/harborrag_runtime/topology/summary_factory.py",
+            "authorized_document_ids",
+            False,
+        ),
+        (
+            "packages/harborrag-engine/src/harborrag_engine/retrieval/graph_visibility.py",
+            "published_document_page",
+            False,
+        ),
+        (
+            "packages/harborrag-engine/src/harborrag_engine/testing/retrieval_fakes.py",
+            "published_document_page",
+            True,
+        ),
+        (
+            "packages/harborrag-engine/src/harborrag_engine/retrieval/service/document_context.py",
+            "authorized_document_ids",
+            False,
+        ),
+        (
+            "packages/harborrag-engine/src/harborrag_engine/retrieval/graph_visibility.py",
+            "active_mentions",
+            False,
+        ),
+        (
+            "packages/harborrag-engine/src/harborrag_engine/retrieval/service/topology_validation.py",
+            "eligible_build_ids",
+            True,
+        ),
+        (
+            "packages/harborrag-engine/src/harborrag_engine/retrieval/service/topology_validation.py",
+            "authorized_document_ids",
+            False,
+        ),
+    ],
+)
+def test_each_allowance_covers_only_its_own_reads(
+    relative: str, name: str, *, allowed: bool
+) -> None:
+    """An allowed path may make only the snapshot reads its allowance names.
+
+    Mutants killed: allowances matched by path alone, so an allowed file such as
+    ``summary_factory.py`` could start any other snapshot read unseen; the graph
+    visibility allowance written as every snapshot read but one, which widens it to the
+    serving-build reads.
+    """
+    assert (name in _allowed_snapshot_reads(ROOT / relative)) is allowed

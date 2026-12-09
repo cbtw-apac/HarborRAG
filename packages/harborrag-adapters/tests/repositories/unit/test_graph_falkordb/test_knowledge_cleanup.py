@@ -1,3 +1,5 @@
+"""Tenant-, version- and scope-bounded cleanup, provisioning and subgraph reads."""
+
 from __future__ import annotations
 
 import pytest
@@ -14,13 +16,16 @@ from harborrag_core.ingestion import (
     GraphOwnershipScope,
     KnowledgeNodeKind,
 )
-from harborrag_core.retrieval import GraphSubgraphQuery
+from harborrag_core.retrieval import GraphAccessScope, GraphSubgraphQuery
 from harborrag_core.schemas.storage import StorageOperationContext
 
 from .fakes import FakeFalkorDBClient, FakeQueryResult, HeaderItem
 
+pytestmark = pytest.mark.unit
+
 
 def repository(client: FakeFalkorDBClient) -> FalkorKnowledgeGraphRepository:
+    """Return a repository that sends every statement to ``client``."""
     return FalkorKnowledgeGraphRepository(
         FalkorDBGraphConfig(),
         client=client,  # type: ignore[arg-type]
@@ -28,6 +33,7 @@ def repository(client: FakeFalkorDBClient) -> FalkorKnowledgeGraphRepository:
 
 
 def nodes() -> tuple[GraphNodeRecord, GraphNodeRecord]:
+    """Return a document version of ``document-1`` and one of its sections."""
     return (
         GraphNodeRecord(
             node_key="node-document",
@@ -57,6 +63,7 @@ def nodes() -> tuple[GraphNodeRecord, GraphNodeRecord]:
 
 
 def relation() -> GraphEdgeRecord:
+    """Return the CONTAINS relation from the document version to its section."""
     return GraphEdgeRecord(
         relation_id="relation-1",
         relation_type=RelationType.CONTAINS,
@@ -74,6 +81,7 @@ def relation() -> GraphEdgeRecord:
 
 @pytest.mark.asyncio
 async def test_subgraph_search_applies_bounded_filtered_traversal() -> None:
+    """Resolve the start selector, then read one level filtered by relationship type."""
     client = FakeFalkorDBClient()
     document, section = nodes()
     client.read_results = [
@@ -90,6 +98,7 @@ async def test_subgraph_search_applies_bounded_filtered_traversal() -> None:
             relationship_types=(RelationType.CONTAINS,),
             max_depth=1,
             max_nodes=10,
+            access_scope=GraphAccessScope(document_ids=("document-1",)),
         ),
         context=StorageOperationContext.system("tenant-1"),
     )
@@ -104,6 +113,7 @@ async def test_subgraph_search_applies_bounded_filtered_traversal() -> None:
 
 @pytest.mark.asyncio
 async def test_tenant_projection_inventory_and_delete_are_tenant_scoped() -> None:
+    """Count and delete only the context tenant's records."""
     client = FakeFalkorDBClient()
     client.read_results = [
         FakeQueryResult([HeaderItem("item_count")], [[12]]),
@@ -125,6 +135,10 @@ async def test_tenant_projection_inventory_and_delete_are_tenant_scoped() -> Non
 
 @pytest.mark.asyncio
 async def test_version_cleanup_deletes_only_version_owned_v2_records() -> None:
+    """Delete the version's relations per type, then its nodes.
+
+    Each relationship type is read through its own ``document_version_id`` index.
+    """
     client = FakeFalkorDBClient()
     client.read_results = [
         FakeQueryResult(
@@ -138,8 +152,6 @@ async def test_version_cleanup_deletes_only_version_owned_v2_records() -> None:
         context=StorageOperationContext.system("tenant-1"),
     )
 
-    # Relations are found and deleted per type, through that type's
-    # document_version_id index, then the version's nodes.
     assert len(client.write_calls) == 2
     assert client.write_calls[0][0].startswith("MATCH ()-[relation:HAS_CHUNK]->()")
     assert "(node:KnowledgeNode)" in client.write_calls[1][0]
@@ -155,6 +167,7 @@ async def test_version_cleanup_deletes_only_version_owned_v2_records() -> None:
 
 @pytest.mark.asyncio
 async def test_source_scope_cleanup_is_connection_scoped() -> None:
+    """Delete only records of the named source scope."""
     client = FakeFalkorDBClient()
 
     await repository(client).delete_source_scope(
@@ -169,6 +182,7 @@ async def test_source_scope_cleanup_is_connection_scoped() -> None:
 
 @pytest.mark.asyncio
 async def test_source_item_cleanup_removes_owned_supports_between_shared_endpoints() -> None:
+    """Delete the item's version-owned supports before the item and what it owns."""
     client = FakeFalkorDBClient()
     await repository(client).delete_source_item(
         "source-item-1", context=StorageOperationContext.system("tenant-1")
@@ -185,6 +199,7 @@ async def test_source_item_cleanup_removes_owned_supports_between_shared_endpoin
 
 @pytest.mark.asyncio
 async def test_schema_v2_migration_gate_and_legacy_cleanup_are_isolated() -> None:
+    """Verify the v2 records, then delete only records of an older schema version."""
     client = FakeFalkorDBClient()
     client.read_results = [
         FakeQueryResult([HeaderItem("chunk_id")], []),
@@ -222,8 +237,11 @@ async def test_schema_v2_migration_gate_and_legacy_cleanup_are_isolated() -> Non
 @pytest.mark.asyncio
 async def test_provisioning_swallows_idempotent_ddl_but_reraises_real_failures(
     message: str,
+    *,
     swallowed: bool,
 ) -> None:
+    """Ignore an index or constraint that already exists and re-raise any other failure."""
+
     class FailingClient(FakeFalkorDBClient):
         async def write(self, statement: str, parameters: dict[str, object]) -> None:
             if statement.lstrip().startswith("CREATE INDEX"):
@@ -260,7 +278,6 @@ async def test_relation_cleanup_deletes_relations_and_never_a_node() -> None:
     the node the other writer is staging. A deletion that does not exist cannot race, so
     the identity-only stub is left for quiesced maintenance, never online cleanup.
     """
-
     client = FakeFalkorDBClient()
     links_to = relation().model_copy(
         update={"relation_id": "relation-2", "relation_type": RelationType.LINKS_TO}
@@ -288,6 +305,7 @@ async def test_relation_cleanup_deletes_relations_and_never_a_node() -> None:
 
 @pytest.mark.asyncio
 async def test_relation_cleanup_rejects_another_tenants_relation() -> None:
+    """Refuse a relation owned by another tenant before any write."""
     client = FakeFalkorDBClient()
 
     with pytest.raises(ValueError, match="owner does not match"):
@@ -302,7 +320,6 @@ async def test_relation_cleanup_rejects_another_tenants_relation() -> None:
 @pytest.mark.asyncio
 async def test_relation_cleanup_with_nothing_to_retract_does_not_touch_the_graph() -> None:
     """Repair calls this on every document it repairs, most of which supersede nothing."""
-
     client = FakeFalkorDBClient()
 
     await repository(client).delete_relations(
