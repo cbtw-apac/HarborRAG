@@ -7,8 +7,12 @@ key and a named one must exist in the same tenant, a source under the named proj
 ``projects`` and ``sources`` gain the unique keys those foreign keys reference. A
 source must sit in a project of its own tenant. ``documents`` gains nullable
 ``project_id`` and ``source_id`` labels whose key names a source of the document's
-project and tenant, so a labelled document also blocks deleting its source. Checks fix
-the grant roles and shapes and the API key formats. Triggers that exist only here, not
+project and tenant, so a labelled document also blocks deleting its source; a check
+refuses a source label without a project label, which MATCH SIMPLE would let skip the
+key. Checks fix the grant roles and shapes and the API key formats; on SQLite the key
+format checks also compare the text and byte lengths, because ``length`` and GLOB stop
+at an embedded NUL. A group holds one grant per tenant, project or source whatever its
+role, and an ALL grant counts as a grant on the group's own tenant. Triggers that exist only here, not
 in the models, refuse UPDATE and DELETE on ``acl_audit_log``. On PostgreSQL they also
 refuse TRUNCATE. On SQLite they also refuse an insert that reuses an existing
 ``audit_id``, because ``INSERT OR REPLACE`` deletes the old row without firing delete
@@ -17,7 +21,9 @@ failure leaves nothing half-applied.
 
 On PostgreSQL the two keys on existing rows are added NOT VALID: they check every new
 or changed row and every delete of a referenced row, but skip the existing rows.
-Migration 0057, held for the release after 2.1.0, validates them.
+Migration 0057, held for the release after 2.1.0, validates them. The label check on
+documents is added NOT VALID too, so it scans no rows under the lock; its columns are
+new and NULL in every existing row, which it accepts.
 
 Revision ID: 0052
 Revises: 0051
@@ -30,11 +36,13 @@ Reversible: yes; the downgrade drops the seven tables and every row in them, the
             and projects
 Touches: tenants, acl_users, acl_groups, acl_group_memberships, acl_grants, acl_api_keys,
          acl_audit_log (new, empty); one unique key each on projects and sources, one
-         foreign key on sources; two nullable columns and one foreign key on documents
+         foreign key on sources; two nullable columns, one foreign key and one check on
+         documents
 Locks: lock_timeout 5s first on PostgreSQL; ACCESS EXCLUSIVE on projects and sources
        while their unique indexes build, and briefly on documents for the metadata-only
        column adds, held until the revision commits; the NOT VALID foreign keys take
-       SHARE ROW EXCLUSIVE on documents, sources and projects without scanning rows;
+       SHARE ROW EXCLUSIVE on documents, sources and projects without scanning rows,
+       and the NOT VALID check scans no rows either;
        SQLite copies projects, sources and documents in batch mode. The downgrade's
        DELETE of the deleted connections takes row locks on those sources rows, under
        the same lock_timeout
@@ -98,6 +106,8 @@ _DOCUMENT_LABELS_KEY = _ForeignKey(
     ("id", "project_id", "tenant_id"),
 )
 _LABEL_COLUMNS = ("project_id", "source_id")
+_LABEL_CHECK_NAME = "ck_documents_source_names_project"
+_LABEL_CHECK = "source_id IS NULL OR project_id IS NOT NULL"
 
 _TABLES_DROP_ORDER = (
     "acl_audit_log",
@@ -147,8 +157,14 @@ def _key_format_checks() -> tuple[sa.CheckConstraint, ...]:
         key_id_check = "key_id ~ '^[0-9a-f]{24}$'"
         hash_check = "secret_hash ~ '^[0-9a-f]{64}$'"
     else:
-        key_id_check = "length(key_id) = 24 AND key_id NOT GLOB '*[^0-9a-f]*'"
-        hash_check = "length(secret_hash) = 64 AND secret_hash NOT GLOB '*[^0-9a-f]*'"
+        key_id_check = (
+            "length(key_id) = 24 AND length(CAST(key_id AS BLOB)) = 24 "
+            "AND key_id NOT GLOB '*[^0-9a-f]*'"
+        )
+        hash_check = (
+            "length(secret_hash) = 64 AND length(CAST(secret_hash AS BLOB)) = 64 "
+            "AND secret_hash NOT GLOB '*[^0-9a-f]*'"
+        )
     return (
         sa.CheckConstraint(key_id_check, name="ck_acl_api_keys_key_id"),
         sa.CheckConstraint(hash_check, name="ck_acl_api_keys_hash"),
@@ -195,6 +211,10 @@ def _add_label_keys() -> None:
             op.add_column("documents", _label_column(name))
         for key in (_SOURCE_PROJECT_KEY, _DOCUMENT_LABELS_KEY):
             op.execute(_not_valid_ddl(key))
+        op.execute(
+            f"ALTER TABLE documents ADD CONSTRAINT {_LABEL_CHECK_NAME} "
+            f"CHECK ({_LABEL_CHECK}) NOT VALID"
+        )
         return
     with op.batch_alter_table("sources") as batch:
         _create_in_batch(batch, _SOURCE_PROJECT_KEY)
@@ -202,11 +222,13 @@ def _add_label_keys() -> None:
         for name in _LABEL_COLUMNS:
             batch.add_column(_label_column(name))
         _create_in_batch(batch, _DOCUMENT_LABELS_KEY)
+        batch.create_check_constraint(_LABEL_CHECK_NAME, _LABEL_CHECK)
 
 
 def _drop_label_keys() -> None:
     """Drop the document labels with their values, then the source-to-project key."""
     with op.batch_alter_table("documents") as batch:
+        batch.drop_constraint(_LABEL_CHECK_NAME, type_="check")
         batch.drop_constraint(_DOCUMENT_LABELS_KEY.name, type_="foreignkey")
         for name in _LABEL_COLUMNS:
             batch.drop_column(name)

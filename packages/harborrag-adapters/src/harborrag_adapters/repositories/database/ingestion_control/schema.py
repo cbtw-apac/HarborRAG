@@ -114,6 +114,9 @@ DOCUMENTS = Table(
     Column("updated_at", UTCDateTime(), nullable=False),
     Column("project_id", Text, nullable=True),
     Column("source_id", Text, nullable=True),
+    CheckConstraint(
+        "source_id IS NULL OR project_id IS NOT NULL", name="ck_documents_source_names_project"
+    ),
     UniqueConstraint(
         "tenant_id",
         "connector_type",
