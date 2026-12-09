@@ -23,19 +23,19 @@ export type IngestionDetail = { status: string; workflow_id: string; run_id: str
 
 export type IngestionObservation = { api: string; temporal: string | null };
 
-/** An admin call scoped to one tenant (X-Tenant-Id header). */
+/** An admin call scoped to one tenant (X-Tenant-Id header). Without a tenant no header is sent (the caller's default tenant). */
 export function tenantAdminCall(
   request: APIRequestContext,
-  tenant: string,
+  tenant: string | undefined,
   method: CallMethod,
   urlPath: string,
   options: Omit<CallOptions, 'caller' | 'headers'> = {}
 ) {
-  return call(request, method, urlPath, { ...options, caller: 'admin', headers: { 'X-Tenant-Id': tenant } });
+  return call(request, method, urlPath, { ...options, caller: 'admin', headers: tenant === undefined ? {} : { 'X-Tenant-Id': tenant } });
 }
 
 /** Creates or updates a project. Throws on any status other than 200 or 201. */
-export async function ensureProject(request: APIRequestContext, tenant: string, projectId: string, projectName: string): Promise<void> {
+export async function ensureProject(request: APIRequestContext, tenant: string | undefined, projectId: string, projectName: string): Promise<void> {
   const response = await tenantAdminCall(request, tenant, 'PUT', `${PROJECTS}/${projectId}`, { data: { project_name: projectName } });
   if (![200, 201].includes(response.status())) {
     throw new Error(`project upsert HTTP ${response.status()}: ${await response.text()}`);
@@ -45,7 +45,7 @@ export async function ensureProject(request: APIRequestContext, tenant: string, 
 /** Creates or updates a connection of a project. Throws on any status other than 200 or 201. */
 export async function ensureConnection(
   request: APIRequestContext,
-  tenant: string,
+  tenant: string | undefined,
   projectId: string,
   connectionId: string,
   body: unknown
@@ -62,7 +62,7 @@ export async function ensureConnection(
  */
 export async function startIngestion(
   request: APIRequestContext,
-  tenant: string,
+  tenant: string | undefined,
   projectId: string,
   connectionId: string,
   mode: 'incremental' | 'force' = 'incremental'
@@ -79,7 +79,7 @@ export async function startIngestion(
 }
 
 /** The ingestion detail. Throws on any status other than 200. */
-export async function getIngestion(request: APIRequestContext, tenant: string, ingestionId: string): Promise<IngestionDetail> {
+export async function getIngestion(request: APIRequestContext, tenant: string | undefined, ingestionId: string): Promise<IngestionDetail> {
   const response = await tenantAdminCall(request, tenant, 'GET', `${INGESTIONS}/${ingestionId}`);
   if (response.status() !== 200) throw new Error(`get ingestion HTTP ${response.status()}: ${await response.text()}`);
   return (await response.json()) as IngestionDetail;

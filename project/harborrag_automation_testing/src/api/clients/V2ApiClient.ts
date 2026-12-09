@@ -12,6 +12,14 @@ import { applyAuth, roleToken, withRateLimitRetry, type AuthRole } from './BaseA
 
 export type Caller = AuthRole | 'none';
 
+/** Shared error-envelope assertion (status, error.code, trace id); returns the parsed body. */
+export { expectError } from '../../e2e/assertions';
+
+/** A unique, DNS-safe id for test-owned resources, e.g. `chat-empty-lq3k9x2a`. */
+export function uniqueId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
 /** Fixture names that the test data must provide (see the Jira stories' fixtures). */
 export const fixtures = config.v2;
 

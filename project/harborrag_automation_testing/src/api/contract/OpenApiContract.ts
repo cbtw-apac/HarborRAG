@@ -80,9 +80,22 @@ export function expectValidationDetails(details: unknown, expectedFields: string
 }
 
 /**
+ * A single named field in details, as the 422 reference_not_found and mode_unavailable errors return it:
+ * `{ "field": "project_ids" }`. The field must be one of `expectedFields`.
+ */
+export function expectNamedField(details: unknown, expectedFields: string[]): void {
+  expect(details, `details must be an object naming one of ${expectedFields.join(', ')}`).toMatchObject({
+    field: expect.any(String)
+  });
+  expect(expectedFields, 'details must name the failing field').toContain((details as { field: string }).field);
+}
+
+/**
  * Error response check: status, error code and trace id (expectError), then the Error envelope
- * schema, a readable message, the message wording (messagePattern, when given), and for 422 the
- * validation details shape.
+ * schema, a readable message, the message wording (messagePattern, when given), and the details
+ * shape for the code: a list of `{field, issue}` for validation_error, `{field}` for any other code
+ * that names a field (reference_not_found, mode_unavailable). Codes like not_found have null details,
+ * which the schema already allows, so nothing more is checked for them.
  *
  * messagePattern holds the words the message must say (for example /not found/i for a 404). It
  * matches the observed wording, not the full sentence, so a small rewording does not break it.
@@ -100,6 +113,10 @@ export async function expectApiError(
   if (messagePattern) {
     expect(body.error.message, `message must say what went wrong (${status})`).toMatch(messagePattern);
   }
-  if (status === 422) expectValidationDetails(body.error.details, validationFields);
+  if (code === 'validation_error') {
+    expectValidationDetails(body.error.details, validationFields);
+  } else if (validationFields.length > 0) {
+    expectNamedField(body.error.details, validationFields);
+  }
   return body;
 }
