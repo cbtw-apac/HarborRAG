@@ -1,4 +1,10 @@
-"""Command-line entry point for the local HarborRAG MCP server."""
+"""Command-line entry point for the HarborRAG MCP server and the Explorer UI server.
+
+Every tool call runs for the caller of a HarborRAG key: the bearer on HTTP, and
+``HARBORRAG_MCP_API_KEY`` on stdio. The key check and the tool registry share one access
+service, so every key lookup goes through one permission cache. The stdio key is held as
+a secret and never printed.
+"""
 
 from __future__ import annotations
 
@@ -14,8 +20,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
+from pydantic import SecretStr
+
+from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.observability.process_logging import configure_logging
+from harborrag_core.security.api_keys import generate_key, parse_key
 from harborrag_mcp_server.audit import DEFAULT_AUDIT_PATH, McpAuditLog, prepare_audit_directory
 from harborrag_mcp_server.configuration import McpConfigurationStore
 from harborrag_mcp_server.configuration.launch import load_launch_environment
@@ -27,11 +37,11 @@ from harborrag_mcp_server.server import (
     require_explorer_extra,
 )
 from harborrag_mcp_server.server.api_keys import (
-    create_api_key_verifier,
+    create_access_key_verifier,
     create_composite_verifier,
     create_counting_verifier,
-    create_postgres_api_key_verifier,
 )
+from harborrag_mcp_server.server.callers import CallerSource, key_caller
 from harborrag_mcp_server.server.http import (
     RouteAccess,
     create_api_key_owner_verifier,
@@ -57,6 +67,7 @@ if TYPE_CHECKING:
     from fastmcp import FastMCP
     from fastmcp.server.auth import TokenVerifier
 
+    from harborrag_engine.security import AccessService
     from harborrag_runtime.config.settings import RuntimeSettings
 
 
@@ -67,6 +78,11 @@ class _TerminalStream(Protocol):
 logger = logging.getLogger("harborrag.mcp.server.preflight")
 
 _PACKAGED_CONFIG_PATH = Path(__file__).parent / "defaults" / "mcp.yaml"
+API_KEY_VARIABLE = "HARBORRAG_MCP_API_KEY"
+"""The HarborRAG key a stdio server acts with; an MCP client sets it in the server's env."""
+_KEY_STORE_VARIABLE = "HARBORRAG_MCP_KEY_STORE"
+_READER_TENANT_VARIABLE = "HARBORRAG_MCP_READER_TENANT_ID"
+_KEY_STORE = "postgres"
 
 
 def _default_config_path() -> str:
@@ -119,14 +135,86 @@ def _reject_interactive_stdio(parser: argparse.ArgumentParser, stdin: _TerminalS
     )
 
 
+def _refuse_removed_settings(parser: argparse.ArgumentParser) -> None:
+    """Refuse to start while a setting of the removed key file or tenant binding is set.
+
+    Both would otherwise be ignored without a word, while an operator believes they apply.
+    ``HARBORRAG_MCP_KEY_STORE`` may still say ``postgres``.
+
+    Args:
+        parser: Reports the refusal and exits with status 2.
+    """
+    store = os.environ.get(_KEY_STORE_VARIABLE, "").strip()
+    if store and store != _KEY_STORE:
+        parser.error(
+            f"{_KEY_STORE_VARIABLE} accepts only {_KEY_STORE}: the key file was removed, and "
+            "every caller presents a HarborRAG key; remove the setting"
+        )
+    if os.environ.get(_READER_TENANT_VARIABLE, "").strip():
+        parser.error(
+            f"{_READER_TENANT_VARIABLE} was removed: the owner token reads no data, and a "
+            "HarborRAG key's grants decide which tenants it reads; remove the setting"
+        )
+
+
+def _stdio_caller(
+    parser: argparse.ArgumentParser, access: AccessService, environment: str
+) -> CallerSource:
+    """Return the caller source of the stdio key, refusing to start without a usable one.
+
+    The key comes from ``HARBORRAG_MCP_API_KEY`` and is held as a secret. Only its form
+    and its environment are checked here, and an error never quotes it. It is resolved on
+    every call, so a revocation applies within the permission cache time.
+
+    Args:
+        parser: Reports a missing or malformed key, or a key issued for another
+            environment, and exits with status 2.
+        access: Resolves the key on each call.
+        environment: The server's ``HARBORRAG_ENV``, the environment the key must have
+            been issued in.
+
+    Returns:
+        The caller source of every stdio tool call.
+    """
+    key = SecretStr(os.environ.get(API_KEY_VARIABLE, "").strip())
+    if not key.get_secret_value():
+        parser.error(
+            f"the stdio server acts for a HarborRAG key; set {API_KEY_VARIABLE} in the "
+            "environment the MCP client starts it with"
+        )
+    parsed = parse_key(key.get_secret_value())
+    if parsed is None:
+        parser.error(f"{API_KEY_VARIABLE} is not a HarborRAG key")
+    if parsed.environment != environment:
+        parser.error(
+            f"{API_KEY_VARIABLE} holds a key issued for {parsed.environment}, but this server "
+            f"runs with HARBORRAG_ENV={environment}; use a key issued for {environment}"
+        )
+    return key_caller(access, key)
+
+
 def _http_auth(
-    parser: argparse.ArgumentParser, arguments: argparse.Namespace, settings: RuntimeSettings
+    parser: argparse.ArgumentParser,
+    arguments: argparse.Namespace,
+    settings: RuntimeSettings,
+    access: AccessService,
 ) -> TokenVerifier:
     """Build the token verifier for the configured HTTP authentication mode.
 
-    With reader keys in Postgres, the owner token stays valid beside the keys only
-    when it is bound to one explicit tenant, so the status UI can still edit
-    configuration. Unset or ``*``, it is refused with a WARNING.
+    Both modes accept HarborRAG keys, resolved through ``access``. ``local`` also needs
+    the static owner token and stays on loopback. ``api_key`` accepts the owner token
+    beside the keys when it is set, so the status UI can still edit configuration. The
+    owner token reads no data in either mode.
+
+    Args:
+        parser: Reports a refused setting and exits with status 2.
+        arguments: The HTTP bind host, port, path and allowed host names.
+        settings: The runtime settings; ``env`` decides whether a wider bind may be
+            acknowledged.
+        access: Resolves each presented key to its caller.
+
+    Returns:
+        The verifier of every bearer the server accepts.
     """
     auth_mode = os.environ.get("HARBORRAG_MCP_AUTH_MODE", "local")
     try:
@@ -135,6 +223,7 @@ def _http_auth(
             environment=settings.env,
             acknowledgement=os.environ.get("HARBORRAG_MCP_ALLOW_INSECURE_BIND"),
         )
+        keys = create_access_key_verifier(access)
         if auth_mode == "api_key":
             validate_http_bind(
                 host=arguments.host,
@@ -142,24 +231,13 @@ def _http_auth(
                 path=arguments.path,
                 allowed_hosts=arguments.allowed_hosts,
             )
-            store = os.environ.get("HARBORRAG_MCP_KEY_STORE", "postgres")
-            if store == "file":
-                return create_api_key_verifier(
-                    os.environ.get("HARBORRAG_MCP_KEYS_PATH", "config/mcp/keys.yaml")
-                )
-            if store == "postgres":
-                from harborrag_runtime.composition.mcp_auth import build_api_key_verification
-
-                keys = create_postgres_api_key_verifier(build_api_key_verification(settings))
-                owner = create_api_key_owner_verifier(
-                    bearer_token=os.environ.get("HARBORRAG_MCP_BEARER_TOKEN"),
-                    tenant_id=os.environ.get("HARBORRAG_MCP_READER_TENANT_ID"),
-                )
-                if owner is None:
-                    return keys
-                print("MCP owner token enabled alongside reader keys.", file=sys.stderr)
-                return create_composite_verifier([owner, keys])
-            raise ValueError("HARBORRAG_MCP_KEY_STORE must be postgres or file")
+            owner = create_api_key_owner_verifier(
+                bearer_token=os.environ.get("HARBORRAG_MCP_BEARER_TOKEN"),
+            )
+            if owner is None:
+                return keys
+            print("MCP owner token enabled beside HarborRAG keys.", file=sys.stderr)
+            return create_composite_verifier([owner, keys])
         if auth_mode == "local":
             bearer_token = validate_local_http_settings(
                 host=arguments.host,
@@ -169,9 +247,7 @@ def _http_auth(
                 allowed_hosts=arguments.allowed_hosts,
             )
             require_loopback_host_names(arguments.allowed_hosts)
-            return create_local_token_verifier(
-                bearer_token, tenant_id=os.environ.get("HARBORRAG_MCP_READER_TENANT_ID", "*")
-            )
+            return create_composite_verifier([create_local_token_verifier(bearer_token), keys])
         raise ValueError("HARBORRAG_MCP_AUTH_MODE must be local or api_key")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -291,6 +367,7 @@ class _ComposedServer:
         configuration: Tool configuration the registry enforces.
         auth: Token verifier for the HTTP transport, or ``None`` on stdio.
         settings: Runtime settings the server was composed from.
+        access: The one access service the verifier, the stdio key and the registry share.
     """
 
     transport: FastMCP[Any]
@@ -298,6 +375,7 @@ class _ComposedServer:
     configuration: McpConfigurationStore
     auth: TokenVerifier | None
     settings: RuntimeSettings
+    access: AccessService
 
 
 def _compose_server(
@@ -305,26 +383,42 @@ def _compose_server(
     arguments: argparse.Namespace,
     factory: Callable[..., object],
 ) -> _ComposedServer:
-    """Build the runtime, registry and transport that serving and the preflight share."""
+    """Build the runtime, registry and transport that serving and the preflight share.
+
+    The runtime comes first, so its access service is the one the HTTP verifier, the
+    stdio key and the registry use, and every key lookup goes through one cache.
+
+    Args:
+        parser: Reports a refused setting or stdio key and exits with status 2.
+        arguments: The parsed and prepared command-line arguments.
+        factory: Builds the reader or the Explorer transport.
+
+    Returns:
+        The server, not yet started.
+    """
     from harborrag_runtime.composition.readers import open_reader_application
     from harborrag_runtime.config.settings import RuntimeSettings
 
     settings = RuntimeSettings()
+    runtime = open_reader_application(settings)
+    access = runtime.access
+    http = arguments.transport == "http"
     auth = (
-        create_counting_verifier(_http_auth(parser, arguments, settings), shared_mcp_telemetry())
-        if arguments.transport == "http"
+        create_counting_verifier(
+            _http_auth(parser, arguments, settings, access), shared_mcp_telemetry()
+        )
+        if http
         else None
     )
-    runtime = open_reader_application(settings)
+    callers = None if http else _stdio_caller(parser, access, settings.env)
     registry = McpServer(
         invoker=runtime.invoker,
         references=runtime.references,
-        corpus_mode=settings.corpus_access_mode,
-        shared_tenant_id=settings.corpus_shared_tenant_id,
         config_provider=runtime.config_provider,
         known_tenants=(settings.tenant_id,),
         tenant_directory=runtime.tenant_directory,
         audit=McpAuditLog(path=arguments.audit_path),
+        access=access,
     )
     configuration = _configure_registry(registry, arguments.config)
     transport = cast(
@@ -333,32 +427,39 @@ def _compose_server(
             registry=registry,
             runtime=runtime,
             auth=auth,
-            allow_unauthenticated_local=arguments.transport == "stdio",
+            callers=callers,
+            allow_unauthenticated_local=not http,
             manage_runtime_lifecycle=True,
         ),
     )
-    return _ComposedServer(transport, registry, configuration, auth, settings)
+    return _ComposedServer(transport, registry, configuration, auth, settings, access)
 
 
 def _key_store_probe(
-    arguments: argparse.Namespace, settings: RuntimeSettings
-) -> Callable[[], Awaitable[object]] | None:
-    """Return one lookup of a key nobody holds, or ``None`` when keys are not in Postgres.
+    access: AccessService, settings: RuntimeSettings
+) -> Callable[[], Awaitable[None]]:
+    """Return one permission lookup of a key nobody holds.
 
-    The lookup raises ``AuthStoreUnavailable`` when the key table cannot be read,
-    which the running server would only log while it denies every key.
+    The answer expected is the refusal of an unknown key, which shows the access login
+    can read the key table. An unreadable store raises
+    ``HarborAuthorizationUnavailableError``, so a wrong password or a missing grant
+    fails the preflight instead of the first call.
+
+    Args:
+        access: The access service the server resolves keys with.
+        settings: The runtime settings; ``env`` is the environment of the probe key.
+
+    Returns:
+        The probe, which raises only when the permission store cannot be read.
     """
-    if arguments.transport != "http":
-        return None
-    if os.environ.get("HARBORRAG_MCP_AUTH_MODE", "local") != "api_key":
-        return None
-    if os.environ.get("HARBORRAG_MCP_KEY_STORE", "postgres") != "postgres":
-        return None
-    from harborrag_core.security.api_keys import generate_key
-    from harborrag_runtime.composition.mcp_auth import build_api_key_verification
 
-    service = build_api_key_verification(settings)
-    return lambda: service.verify_key(generate_key(settings.env).raw_key)
+    async def probe() -> None:
+        try:
+            await access.context_for_key(generate_key(settings.env).raw_key)
+        except HarborAuthError:
+            return
+
+    return probe
 
 
 def _preflight(
@@ -372,7 +473,7 @@ def _preflight(
         asyncio.run(
             start_and_stop(
                 server.transport,
-                key_store_probe=_key_store_probe(arguments, server.settings),
+                key_store_probe=_key_store_probe(server.access, server.settings),
             )
         )
     except Exception as exc:  # noqa: BLE001 - the preflight's contract is one line and a status
@@ -456,6 +557,7 @@ def main(argv: Sequence[str] | None = None, *, ui: bool = False) -> int:
         except RuntimeError as exc:
             parser.error(str(exc))
     _prepare_arguments(parser, arguments, ui=ui)
+    _refuse_removed_settings(parser)
     if not (arguments.check or arguments.preflight) and arguments.transport == "stdio":
         _reject_interactive_stdio(parser, sys.stdin)
     if arguments.check:

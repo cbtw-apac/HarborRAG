@@ -1,81 +1,78 @@
-"""In api_key mode the static owner token needs an explicitly bound tenant.
+"""In api_key mode the static owner token is accepted beside the keys, to administer only.
 
-The owner token is a static, never-expiring credential with admin scope. Beside
-reader keys, which exist for remote access through a TLS proxy, it must not
-also read every tenant: it is accepted only when HARBORRAG_MCP_READER_TENANT_ID
-names one concrete tenant.
+The owner token never expires and cannot be revoked. It reads no data, so no tenant binds
+it: it carries the admin scope and no tenant claim, and every tool call it makes is
+refused.
 """
 
 from __future__ import annotations
 
 import argparse
-import logging
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
+from acl_support import canary_access
 
 from harborrag_mcp_server.__main__ import _http_auth
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import McpConfiguration, McpConfigurationStore
 from harborrag_mcp_server.server import McpServer, create_mcp_server
-from harborrag_mcp_server.server.http import ADMIN_SCOPE, RouteAccess, register_http_routes
+from harborrag_mcp_server.server.http import RouteAccess, register_http_routes
+from harborrag_mcp_server.server.http_auth import ADMIN_SCOPE
 from harborrag_runtime.config.settings import RuntimeSettings
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from fastmcp.server.auth import TokenVerifier
+
+pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 TOKEN = "local-test-token-that-is-at-least-32-bytes"
 
 
-class _NoKeys:
-    async def verify_key(self, token: str):
-        return None
-
-
 @pytest.fixture
-def api_key_mode(monkeypatch):
-    import harborrag_runtime.composition.mcp_auth as mcp_auth
-
-    monkeypatch.setattr(mcp_auth, "build_api_key_verification", lambda settings: _NoKeys())
+def api_key_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve HarborRAG keys in ``api_key`` mode, with the owner token set."""
     monkeypatch.setenv("HARBORRAG_MCP_AUTH_MODE", "api_key")
-    monkeypatch.setenv("HARBORRAG_MCP_KEY_STORE", "postgres")
     monkeypatch.setenv("HARBORRAG_MCP_BEARER_TOKEN", TOKEN)
-    monkeypatch.delenv("HARBORRAG_MCP_READER_TENANT_ID", raising=False)
 
 
-def _auth():
+def _auth() -> TokenVerifier:
+    """Build the verifier the launched server builds, over the canary permission store."""
     arguments = argparse.Namespace(host="127.0.0.1", port=8010, path="/mcp", allowed_hosts=())
-    return _http_auth(argparse.ArgumentParser(), arguments, RuntimeSettings())
+    return _http_auth(
+        argparse.ArgumentParser(), arguments, RuntimeSettings(), canary_access().service
+    )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tenant", [None, "*", " * ", "  "])
-async def test_owner_token_is_refused_without_a_concrete_tenant(
-    api_key_mode, monkeypatch, caplog, tenant
-) -> None:
-    if tenant is not None:
-        monkeypatch.setenv("HARBORRAG_MCP_READER_TENANT_ID", tenant)
+@pytest.mark.usefixtures("api_key_mode")
+async def test_owner_token_is_accepted_beside_keys_without_a_tenant() -> None:
+    """Beside the keys, the owner token is accepted as the owner, bound to no tenant.
 
-    with caplog.at_level(logging.WARNING):
-        verifier = _auth()
+    Kills: the owner token refused unless a tenant binds it, and a tenant claim minted
+    for it.
+    """
+    access = await _auth().verify_token(TOKEN)
 
-    assert await verifier.verify_token(TOKEN) is None
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert any("HARBORRAG_MCP_READER_TENANT_ID" in message for message in warnings)
-
-
-@pytest.mark.asyncio
-async def test_owner_token_bound_to_a_tenant_keeps_the_status_ui(
-    api_key_mode, monkeypatch, tmp_path
-) -> None:
-    monkeypatch.setenv("HARBORRAG_MCP_READER_TENANT_ID", "demo")
-    verifier = _auth()
-
-    access = await verifier.verify_token(TOKEN)
     assert access is not None
     assert access.claims["role"] == "owner"
-    assert access.claims["tenants"] == ["demo"]
+    assert "tenants" not in access.claims
     assert ADMIN_SCOPE in access.scopes
 
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("api_key_mode")
+async def test_owner_token_administers_and_reads_no_data_in_api_key_mode(tmp_path: Path) -> None:
+    """The owner keeps the status UI's configuration and catalog, and runs no tool.
+
+    Kills: the owner token reading data beside the keys, and its catalog bound to a tenant.
+    """
+    verifier = _auth()
     audit = McpAuditLog(path=tmp_path / "audit.jsonl")
-    registry = McpServer(audit=audit)
+    registry = McpServer(audit=audit, known_tenants=("demo",))
     configuration = McpConfigurationStore(
         path=tmp_path / "mcp.yaml",
         configuration=McpConfiguration(),
@@ -100,9 +97,16 @@ async def test_owner_token_bound_to_a_tenant_keeps_the_status_ui(
         ) as client:
             config_response = await client.get("/api/config", headers=headers)
             catalog = await client.get("/api/tools", headers=headers)
-            cross_tenant = await client.get("/api/tools?tenant_id=other", headers=headers)
+            call = await client.post(
+                "/api/tools/call",
+                headers=headers,
+                json={"name": "vector_search", "arguments": {"query": "harbor"}},
+            )
 
     assert config_response.status_code == 200
     assert catalog.status_code == 200
-    assert catalog.json()["tenant_id"] == "demo"
-    assert cross_tenant.status_code == 403
+    assert catalog.json()["tenant_id"] is None
+    assert catalog.json()["any_tenant"] is True
+    assert catalog.json()["tenants"] == ["demo"]
+    assert call.status_code == 403
+    assert call.json() == {"error": "tool calls need a HarborRAG key"}

@@ -1,3 +1,5 @@
+"""Per-credential request limits on the MCP endpoint and the tool routes."""
+
 from __future__ import annotations
 
 import argparse
@@ -9,12 +11,18 @@ from pathlib import Path
 
 import httpx
 import pytest
+from acl_support import READER_KEY, CanaryAccess, tenant_reader
+from fastmcp.server.auth import TokenVerifier
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 
 from harborrag_engine.tools.base import BaseTool, ToolSpec
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import McpConfiguration, McpConfigurationStore
 from harborrag_mcp_server.server import McpServer, create_mcp_server
+from harborrag_mcp_server.server.api_keys import (
+    create_access_key_verifier,
+    create_composite_verifier,
+)
 from harborrag_mcp_server.server.http import (
     RouteAccess,
     register_health_route,
@@ -100,16 +108,24 @@ def _registry(tmp_path: Path, tools: list[BaseTool] | None = None) -> McpServer:
 
 @asynccontextmanager
 async def _client(
-    tmp_path: Path, limiter: CredentialLimiter, tools: list[BaseTool] | None = None
+    tmp_path: Path,
+    limiter: CredentialLimiter,
+    tools: list[BaseTool] | None = None,
+    keys: CanaryAccess | None = None,
 ) -> AsyncIterator[httpx.AsyncClient]:
+    """Serve the routes; with ``keys``, HarborRAG keys are accepted and run tools too."""
     registry = _registry(tmp_path, tools)
-    server = create_mcp_server(registry=registry, auth=_VERIFIER)
+    verifier: TokenVerifier = _VERIFIER
+    if keys is not None:
+        registry.access = keys.service
+        verifier = create_composite_verifier([_VERIFIER, create_access_key_verifier(keys.service)])
+    server = create_mcp_server(registry=registry, auth=verifier)
     register_http_routes(
         server,
         mcp_path="/mcp",
         registry=registry,
         configuration=registry.configuration,
-        access=RouteAccess(_VERIFIER, limiter),
+        access=RouteAccess(verifier, limiter),
     )
     app = server.http_app(path="/mcp")
     async with app.router.lifespan_context(app):
@@ -163,6 +179,7 @@ async def _list_tools_over_mcp(client: httpx.AsyncClient, headers: dict[str, str
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_limiter_refuses_past_the_burst_and_admits_again_once_tokens_refill() -> None:
+    """A credential past its burst is refused until tokens refill; others are not."""
     clock = _FrozenClock()
     limiter = CredentialLimiter(RequestLimits(requests_per_second=2, max_in_flight=0), clock=clock)
 
@@ -184,6 +201,7 @@ async def test_limiter_refuses_past_the_burst_and_admits_again_once_tokens_refil
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_limiter_refuses_a_request_over_the_in_flight_cap_without_waiting() -> None:
+    """A request over the in-flight cap is refused at once, for that credential only."""
     limiter = CredentialLimiter(RequestLimits(requests_per_second=0, max_in_flight=1))
 
     async with limiter.admit("mcp-key:a"):
@@ -201,6 +219,7 @@ async def test_limiter_refuses_a_request_over_the_in_flight_cap_without_waiting(
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_limiter_with_both_limits_at_zero_admits_everything() -> None:
+    """With both limits at zero, the limiter admits every request."""
     limiter = CredentialLimiter(
         RequestLimits(requests_per_second=0, max_in_flight=0), clock=_FrozenClock()
     )
@@ -229,6 +248,7 @@ async def test_limiter_with_both_limits_at_zero_admits_everything() -> None:
 def test_request_limits_come_from_the_environment_with_the_http_api_defaults(
     environment: dict[str, str], expected: RequestLimits
 ) -> None:
+    """The limits come from the environment, defaulting to the HTTP API's."""
     assert request_limits_from_environment(environment) == expected
 
 
@@ -238,6 +258,7 @@ def test_request_limits_come_from_the_environment_with_the_http_api_defaults(
     [("HARBORRAG_MCP_RATE_LIMIT", "-1"), ("HARBORRAG_MCP_MAX_INFLIGHT", "four")],
 )
 def test_request_limits_refuse_a_value_that_is_not_a_count(variable: str, value: str) -> None:
+    """A negative or non-numeric limit is refused, naming its variable."""
     with pytest.raises(ValueError, match=variable):
         request_limits_from_environment({variable: value})
 
@@ -247,11 +268,17 @@ def test_request_limits_refuse_a_value_that_is_not_a_count(variable: str, value:
 async def test_api_tools_answers_429_with_retry_after_and_leaves_status_and_health_open(
     tmp_path: Path,
 ) -> None:
+    """Over budget, the tool routes answer 429; the status page and health stay open.
+
+    The owner token runs no tool, but its call still spends its budget. A key is
+    another credential, with a budget of its own.
+    """
     limiter = CredentialLimiter(
         RequestLimits(requests_per_second=2, max_in_flight=0), clock=_FrozenClock()
     )
+    reader = tenant_reader("demo")
 
-    async with _client(tmp_path, limiter) as client:
+    async with _client(tmp_path, limiter, keys=reader) as client:
         listed = await client.get("/api/tools", headers=_bearer(OWNER_TOKEN))
         called = await client.post(
             "/api/tools/call",
@@ -259,12 +286,12 @@ async def test_api_tools_answers_429_with_retry_after_and_leaves_status_and_heal
             json={"name": "list_sources", "arguments": {"tenant_id": "demo"}},
         )
         refused = await client.get("/api/tools", headers=_bearer(OWNER_TOKEN))
-        other_credential = await client.get("/api/tools", headers=_bearer(READER_TOKEN))
+        other_credential = await client.get("/api/tools", headers=_bearer(reader.keys[READER_KEY]))
         status_page = await client.get("/")
         health = await client.get("/healthz")
 
     assert listed.status_code == 200
-    assert called.status_code == 200
+    assert called.status_code == 403
     assert refused.status_code == 429
     assert refused.headers["retry-after"] == "1"
     assert "retry after 1 s" in refused.json()["error"]
@@ -278,16 +305,19 @@ async def test_api_tools_answers_429_with_retry_after_and_leaves_status_and_heal
 async def test_mcp_and_api_tools_share_one_budget_and_mcp_gets_the_rate_limit_error(
     tmp_path: Path,
 ) -> None:
+    """MCP and the tool routes share one budget, and MCP answers the rate limit error."""
     limiter = CredentialLimiter(
         RequestLimits(requests_per_second=3, max_in_flight=0), clock=_FrozenClock()
     )
+    reader = tenant_reader("demo")
+    key = reader.keys[READER_KEY]
 
-    async with _client(tmp_path, limiter) as client:
-        session = await _mcp_session(client, READER_TOKEN)
+    async with _client(tmp_path, limiter, keys=reader) as client:
+        session = await _mcp_session(client, key)
         listed = await _list_tools_over_mcp(client, session)
-        playground = await client.get("/api/tools", headers=_bearer(READER_TOKEN))
+        playground = await client.get("/api/tools", headers=_bearer(key))
         refused = await _list_tools_over_mcp(client, session)
-        refused_playground = await client.get("/api/tools", headers=_bearer(READER_TOKEN))
+        refused_playground = await client.get("/api/tools", headers=_bearer(key))
 
     assert "result" in listed
     assert playground.status_code == 200
@@ -302,19 +332,20 @@ async def test_mcp_and_api_tools_share_one_budget_and_mcp_gets_the_rate_limit_er
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_api_tools_refuses_a_call_over_the_in_flight_cap(tmp_path: Path) -> None:
+    """A key's second call while its first runs is refused with 429, then admitted."""
     tool = _GatedTool()
     limiter = CredentialLimiter(RequestLimits(requests_per_second=0, max_in_flight=1))
     call = {"name": "gated_probe", "arguments": {"tenant_id": "demo"}}
+    reader = tenant_reader("demo")
+    key = _bearer(reader.keys[READER_KEY])
 
-    async with _client(tmp_path, limiter, tools=[tool]) as client:
-        held = asyncio.create_task(
-            client.post("/api/tools/call", headers=_bearer(OWNER_TOKEN), json=call)
-        )
+    async with _client(tmp_path, limiter, tools=[tool], keys=reader) as client:
+        held = asyncio.create_task(client.post("/api/tools/call", headers=key, json=call))
         await asyncio.wait_for(tool.entered.wait(), timeout=5)
-        refused = await client.post("/api/tools/call", headers=_bearer(OWNER_TOKEN), json=call)
+        refused = await client.post("/api/tools/call", headers=key, json=call)
         tool.release.set()
         finished = await held
-        after = await client.post("/api/tools/call", headers=_bearer(OWNER_TOKEN), json=call)
+        after = await client.post("/api/tools/call", headers=key, json=call)
 
     assert refused.status_code == 429
     assert refused.headers["retry-after"] == "1"
@@ -325,6 +356,7 @@ async def test_api_tools_refuses_a_call_over_the_in_flight_cap(tmp_path: Path) -
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_the_explorer_server_limits_its_mcp_endpoint(tmp_path: Path) -> None:
+    """The Explorer server's MCP endpoint is rate limited too."""
     registry = _registry(tmp_path)
     server = create_mcp_server(registry=registry, auth=_VERIFIER)
     register_health_route(
@@ -354,6 +386,7 @@ async def test_the_explorer_server_limits_its_mcp_endpoint(tmp_path: Path) -> No
 def test_the_launcher_refuses_a_rate_limit_that_is_not_a_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The launcher refuses a rate limit that is not a count, naming the variable."""
     import harborrag_mcp_server.__main__ as cli
 
     monkeypatch.chdir(tmp_path)
@@ -370,6 +403,7 @@ def test_the_launcher_refuses_a_rate_limit_that_is_not_a_count(
 async def test_the_launcher_applies_the_configured_limits_to_the_tool_routes(
     tmp_path: Path,
 ) -> None:
+    """The launcher applies the configured limits to the tool routes."""
     import harborrag_mcp_server.__main__ as cli
 
     registry = _registry(tmp_path)

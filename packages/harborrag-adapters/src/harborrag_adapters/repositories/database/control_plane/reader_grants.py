@@ -1,8 +1,8 @@
 """Tables the MCP server's Postgres login may read, and the query that checks its grants.
 
-``MCP_READER_TABLES`` is the exact set of tables the eleven reader tools, API key
-verification, the settings provider and the tenant directory query. Migrations never
-import it: migration 0051 granted the first list, 0055 swapped ``mcp_api_keys`` for
+``MCP_READER_TABLES`` is the exact set of tables the reader tools, the settings
+provider and the tenant directory query; ``acl_api_keys`` remains only until the
+cleanup revision revokes it. Migrations never import it: migration 0051 granted the first list, 0055 swapped ``mcp_api_keys`` for
 ``acl_api_keys``, and a test keeps 0051's list, changed by each later revision's
 frozen lists, equal to this one. A table joins the set only with a revision that grants
 it. The check also counts a login that may write to any table, the allow-listed ones

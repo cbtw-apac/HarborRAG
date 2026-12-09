@@ -650,7 +650,9 @@ Boot-only keys are reported and skipped. `--prune` also removes stored overrides
 file lacks, at any level. An invalid file exits 2, naming the file and the key, and
 applies nothing.
 
-## Manage MCP reader keys
+<a name="manage-mcp-reader-keys" id="manage-mcp-reader-keys"></a>
+
+## Manage HarborRAG keys
 
 ```bash
 uv run harborrag auth bootstrap-admin --tenant DEFAULT --email admin.user@example.com --name "Admin User" --expires-in 7d
@@ -702,4 +704,4 @@ warning that the control database is the local SQLite default, which prints at o
 failure on the wrong database carries its hint.
 
 Lifetime limits, the key format and how the MCP server checks keys are in
-[Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access).
+[How HarborRAG keys work](../detailed-guides/mcp-server/server-operations.md#how-harborrag-keys-work).

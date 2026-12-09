@@ -9,15 +9,18 @@ import sys
 from pathlib import Path
 
 import pytest
+from catalog_support import EXPECTED_READER_TOOLS
 
 from harborrag_mcp_server.configuration.launch import load_launch_environment
+
+pytestmark = pytest.mark.unit
 
 
 def _checkout(root: Path) -> None:
     (root / "env").mkdir()
     (root / "env/.env.database").write_text(
         "POSTGRES_USER=owner\nPOSTGRES_PASSWORD=owner-secret\nPOSTGRES_DB=harbor\n"
-        "POSTGRES_MCP_PASSWORD=p@ss:/word\n"
+        "POSTGRES_MCP_PASSWORD=p@ss:/word\nPOSTGRES_SEARCH_PASSWORD=search@pass\n"
         "MINIO_ROOT_USER=object-root\nMINIO_ROOT_PASSWORD=object-root-secret\n"
         "MINIO_MCP_PASSWORD=object-secret\n"
         "QDRANT_HTTP_PORT=7333\n",
@@ -29,9 +32,18 @@ def _checkout(root: Path) -> None:
     )
 
 
+@pytest.mark.acl
 def test_checkout_environment_maps_local_backends_and_respects_process_overrides(
     tmp_path: Path,
 ) -> None:
+    """A checkout's env files become backend settings; process values win.
+
+    Permissions are read with the ``harborrag_search`` login, which can read the access
+    tables, never with the MCP login.
+
+    Kills: a checkout server without ``HARBORRAG_ACCESS_DB_URL``, whose every call would
+    answer unavailable, and one that still points at the removed key file.
+    """
     _checkout(tmp_path)
     environment = {"HARBORRAG_QDRANT_URL": "https://remote.example/qdrant"}
 
@@ -40,6 +52,10 @@ def test_checkout_environment_maps_local_backends_and_respects_process_overrides
     assert environment["HARBORRAG_CONTROL_DB_URL"] == (
         "postgresql+asyncpg://harborrag_mcp:p%40ss%3A%2Fword@localhost:5432/harbor"
     )
+    assert environment["HARBORRAG_ACCESS_DB_URL"] == (
+        "postgresql+asyncpg://harborrag_search:search%40pass@localhost:5432/harbor"
+    )
+    assert "HARBORRAG_MCP_KEYS_PATH" not in environment
     assert environment["HARBORRAG_QDRANT_URL"] == "https://remote.example/qdrant"
     assert environment["HARBORRAG_OBJECT_STORE_ACCESS_KEY_ID"] == "harborrag-mcp"
     assert environment["HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY"] == "object-secret"
@@ -50,6 +66,7 @@ def test_checkout_environment_maps_local_backends_and_respects_process_overrides
 def test_explicit_environment_file_overrides_checkout_file_but_not_process_env(
     tmp_path: Path,
 ) -> None:
+    """An ``--env-file`` overrides the checkout files but not the process environment."""
     _checkout(tmp_path)
     extra = tmp_path / "extra.env"
     extra.write_text("POSTGRES_DB=other\nHARBORRAG_EMBED_API_KEY=other-key\n", encoding="utf-8")
@@ -62,6 +79,7 @@ def test_explicit_environment_file_overrides_checkout_file_but_not_process_env(
 
 
 def test_control_db_line_in_the_mcp_file_is_interpolated(tmp_path: Path) -> None:
+    """A control database URL in the MCP file is interpolated from the other values."""
     _checkout(tmp_path)
     mcp = tmp_path / "env/.env.mcp"
     mcp.write_text(
@@ -80,6 +98,7 @@ def test_control_db_line_in_the_mcp_file_is_interpolated(tmp_path: Path) -> None
 
 
 def test_unresolved_control_db_line_names_the_variable_not_secrets(tmp_path: Path) -> None:
+    """An unresolved reference names its variable and quotes no secret."""
     _checkout(tmp_path)
     mcp = tmp_path / "env/.env.mcp"
     mcp.write_text(
@@ -94,6 +113,7 @@ def test_unresolved_control_db_line_names_the_variable_not_secrets(tmp_path: Pat
 
 
 def test_invalid_env_line_reports_location_without_secret(tmp_path: Path) -> None:
+    """A malformed line is reported by number, without its content, and loads nothing."""
     invalid = tmp_path / "invalid.env"
     invalid.write_text("SECRET=hidden\ninvalid statement hidden-secret\n", encoding="utf-8")
     environment: dict[str, str] = {}
@@ -108,6 +128,7 @@ def test_invalid_env_line_reports_location_without_secret(tmp_path: Path) -> Non
 def test_checkout_requires_database_settings_for_serving_but_not_catalog_check(
     tmp_path: Path,
 ) -> None:
+    """Serving needs the database settings; ``--check`` does not."""
     (tmp_path / "env").mkdir()
     (tmp_path / "env/.env.database").write_text("POSTGRES_USER=reader\n", encoding="utf-8")
     (tmp_path / "env/.env.models").write_text("", encoding="utf-8")
@@ -119,6 +140,7 @@ def test_checkout_requires_database_settings_for_serving_but_not_catalog_check(
 
 
 def test_installed_command_accepts_env_file_without_checkout(tmp_path: Path) -> None:
+    """The installed command lists the catalog from an env file outside a checkout."""
     defaults = Path(__file__).resolve().parents[1] / "src/harborrag_mcp_server/defaults/mcp.yaml"
     env_file = tmp_path / "reader.env"
     env_file.write_text(f"HARBORRAG_MCP_CONFIG_PATH={defaults}\n", encoding="utf-8")
@@ -133,12 +155,13 @@ def test_installed_command_accepts_env_file_without_checkout(tmp_path: Path) -> 
     )
 
     assert result.returncode == 0, result.stderr
-    assert len(json.loads(result.stdout)) == 11
+    assert json.loads(result.stdout) == EXPECTED_READER_TOOLS
 
 
 def test_audit_path_from_env_file_reaches_the_launched_registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """An audit path set in an env file reaches the registry the CLI configures."""
     import harborrag_mcp_server.__main__ as cli
 
     audit_path = tmp_path / "from-env-file" / "audit.jsonl"

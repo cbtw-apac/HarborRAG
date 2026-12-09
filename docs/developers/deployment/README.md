@@ -38,7 +38,9 @@ it to copying templates by hand. Each service reads these files:
   database and secrets encryption key.
 - **MCP:** The launcher takes the database name and its own read-only Postgres and MinIO
   passwords from `.env.database`. It uses `HARBORRAG_ENV` from `.env.api` so it accepts
-  reader keys issued in the same environment.
+  HarborRAG keys issued in the same environment. A stdio server takes its key,
+  `HARBORRAG_MCP_API_KEY`, from the environment of the client that runs the launcher,
+  and no other MCP container receives it.
 - **CLI:** From `.env.database` it takes MinIO credentials, the local source root, and an
   uncommented control database URL with its encryption key. From `.env.api` it takes the
   two corpus-access settings and the default tenant. See

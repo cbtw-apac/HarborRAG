@@ -19,10 +19,12 @@ from harborrag_adapters.repositories.database.control_plane.migrations import (
     head_revision,
     run_migrations,
 )
+from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.access_admin import IssuedKey
+from harborrag_core.security.grants import CallerAccess
 from harborrag_engine.security import BootstrapRequest, BootstrapResult
-from harborrag_runtime.composition.mcp_auth import build_api_key_verification
+from harborrag_runtime.composition.access import open_access_resources
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.security import access_operations, api_key_operations
 
@@ -62,28 +64,41 @@ async def _bootstrap(settings: RuntimeSettings) -> BootstrapResult:
     return await access_operations.bootstrap_admin(settings, request, deliver=_deliver_nowhere)
 
 
+async def _resolve(settings: RuntimeSettings, raw_key: str) -> CallerAccess:
+    """Resolve ``raw_key`` in a new access service, as a process that just started would."""
+    resources = open_access_resources(settings)
+    try:
+        return await resources.service.context_for_key(raw_key)
+    finally:
+        await resources.aclose()
+
+
+@pytest.mark.acl
 @pytest.mark.asyncio
 async def test_key_lifecycle(settings: RuntimeSettings) -> None:
-    """A bootstrap key verifies, is listed, and is refused on the next request once revoked."""
+    """A bootstrap key resolves, is listed, and is refused by a new process once revoked.
+
+    Kills: a revoked key still resolving in a new process, either because the revocation
+    reports success without writing it or because the key check ignores it.
+    """
     created = await _bootstrap(settings)
     key_id = str(created.key.key_id)
     owner = f"user:{created.user_id}"
 
-    verifier = build_api_key_verification(settings)
-    verified = await verifier.verify_key(created.key.raw_key)
+    verified = await _resolve(settings, created.key.raw_key)
     listed = await api_key_operations.list_keys(settings, TENANT)
     outcome = await api_key_operations.revoke_key(
         settings, operator=OPERATOR, key_id=key_id, reason="lost"
     )
 
-    assert verified is not None
-    assert (verified.tenant_id, verified.owner) == (TENANT, owner)
+    assert (verified.caller.tenant_id, verified.caller.principal_id) == (TENANT, owner)
     assert [(key["key_id"], key["owner"], key["state"]) for key in listed] == [
         (key_id, owner, "active")
     ]
     assert all("secret" not in field for field in listed[0])
     assert outcome == "revoked"
-    assert await verifier.verify_key(created.key.raw_key) is None
+    with pytest.raises(HarborAuthError):
+        await _resolve(settings, created.key.raw_key)
     assert (await api_key_operations.list_keys(settings, TENANT))[0]["state"] == "revoked"
 
 

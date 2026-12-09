@@ -4,7 +4,7 @@ Start and diagnose the HTTP server, manage tenant access, and provision the
 read-only accounts. For a first connection, use the [MCP quick start](setup-and-integration.md).
 
 - [Start the HTTP server and check its endpoints](#local-http-and-status-ui)
-- [Issue keys and set corpus access](#tenant-bound-reader-keys-and-shared-corpus-access)
+- [Issue HarborRAG keys for MCP clients](#give-mcp-clients-a-harborrag-key)
 - [Find wrapper commands and environment variables](#run-the-wrapper-and-forward-server-options)
 - [Build the image](#container-image) or [refresh read-only accounts](#read-only-database-and-object-store-accounts)
 
@@ -22,7 +22,8 @@ When the server is healthy, the wrapper prints
 
 The container joins `harborrag-data-network` and reaches Postgres, the object
 store, Qdrant and the graph store by their service names there. It signs in to
-Postgres as the read-only `harborrag_mcp` role and to MinIO as the
+Postgres as the read-only `harborrag_mcp` role, reads permissions as the
+read-only `harborrag_search` login, and signs in to MinIO as the
 `harborrag-mcp` user. Those addresses are fixed in
 `deploy/compose/docker-compose.mcp.yml` and use no TLS, which the server
 accepts only when `HARBORRAG_ENV=dev`. Docker publishes the server on
@@ -39,9 +40,12 @@ status `2`. `--check` skips this check, because it runs with no network.
 
 Then it runs `harborrag-mcp --http --preflight` once in the foreground. The
 preflight loads the settings and connects Postgres, the object store, Qdrant
-and the graph store the way the server does at start-up. In `api_key` mode it
-also reads the reader-key table. Then it stops. When a step fails, nothing is
-started and the wrapper exits with status `2`. The cause is one line:
+and the graph store the way the server does at start-up. It also looks up a
+key nobody holds through `HARBORRAG_ACCESS_DB_URL`, so a wrong
+`harborrag_search` password or a missing grant fails here with
+`HarborAuthorizationUnavailableError`, not at the first tool call. Then it
+stops. When a step fails, nothing is started and the wrapper exits with status
+`2`. The cause is one line:
 
 ```text
 HarborRAG MCP preflight failed: ValueError: environment variable HARBORRAG_EMBED_API_KEY is not set
@@ -115,22 +119,25 @@ harborrag-mcp --http --preflight
 | --- | --- | --- |
 | `http://127.0.0.1:8010/` | **None** | Status page, Tool Playground, configuration editor |
 | `http://127.0.0.1:8010/healthz` | **None** | Health check: `status`, `service`, `transport`, `mcp_path`, `authentication` and `tool_count` |
-| `http://127.0.0.1:8010/mcp` | Bearer token, scope `mcp:read` | The MCP transport itself |
+| `http://127.0.0.1:8010/mcp` | A HarborRAG key, or the owner token, as the bearer | The MCP transport itself; only a key runs a tool |
 
 The first two are deliberately open so a loopback health check needs no
 credential. The page never shows the token, and every tool call and
-configuration change behind it needs one.
+configuration change behind it needs one. A missing bearer and a rejected one
+get the same `401`, with the body
+`{"error":"invalid_token","error_description":"invalid API key"}` and the header
+`WWW-Authenticate: Bearer error="invalid_token", scope="mcp:read"`.
 
 The server answers only requests addressed to `127.0.0.1`, `localhost` or
 `::1`. A request with another `Host` header gets `421 Misdirected Request`, and
 one with an `Origin` header from another site gets `403 Forbidden Origin`.
 To serve another name, such as a reverse proxy's, list it in
 `HARBORRAG_MCP_ALLOWED_HOSTS`, separated by commas. A name that is not
-loopback is accepted only with reader keys (`HARBORRAG_MCP_AUTH_MODE=api_key`).
+loopback is accepted only in `api_key` mode (`HARBORRAG_MCP_AUTH_MODE=api_key`).
 
 ### Request limits
 
-Each credential, the owner token or a reader key, may send at most
+Each credential, the owner token or a HarborRAG key, may send at most
 `HARBORRAG_MCP_RATE_LIMIT` requests per second (default `10`, also the burst)
 and have at most `HARBORRAG_MCP_MAX_INFLIGHT` running at once (default `4`).
 Both limits count `/mcp` and `/api/tools` together. A request over a limit is
@@ -149,28 +156,28 @@ The Tool Playground on the status page runs any tool by hand. Each step
 unlocks the next:
 
 1. Open `http://127.0.0.1:8010/`.
-2. Under **Connect**, enter the owner token from `env/.env.mcp`, or your own
-   API key (server in `api_key` mode), and select **Connect**. In `api_key`
-   mode the owner token is accepted only when `HARBORRAG_MCP_READER_TENANT_ID`
-   names one tenant.
-3. Under **Choose a tenant**, pick one. A token bound to one tenant gets only
-   that tenant: `HARBORRAG_MCP_READER_TENANT_ID` for the owner token, or the
-   key's own tenant for a reader key. An unbound owner token gets every tenant
-   that holds content, and **Other tenant...** to type another. A single tenant
-   is chosen for you.
+2. Under **Connect**, enter your HarborRAG key and select **Connect**. The
+   owner token from `env/.env.mcp` connects too, but it only administers the
+   server: every tool it runs answers `403` with
+   `{"error": "tool calls need a HarborRAG key"}`.
+3. Under **Choose a tenant**, pick one. A key gets its own tenant. A key whose
+   grants reach every tenant, and the owner token, get every tenant that holds
+   content, and **Other tenant...** to type another. A single tenant is chosen
+   for you.
 4. Pick a tool from the list. Its required arguments are shown, and the others
    are under **More options**.
 5. Fill in the arguments and select **Run tool**. The tenant from step 3 is
    sent as `tenant_id`, so the form does not ask for it. The result appears in
    the panel on the right.
 
-For an unbound owner token, the list holds every tenant that has a source
-scope in the database. It also holds the tenants from the server settings:
-`HARBORRAG_TENANT_ID` (`DEFAULT` when unset),
-`HARBORRAG_CORPUS_SHARED_TENANT_ID` (unless it is `*`) and the tenants that
-`config/mcp/server.yaml` overrides. If the database does not answer within two
-seconds, the list holds the settings tenants only and the server logs a
-warning.
+For the owner token and a key that reaches every tenant, the list holds every
+tenant that has a source scope in the database. It also holds the tenants from
+the server settings: `HARBORRAG_TENANT_ID` (`DEFAULT` when unset) and the
+tenants that `config/mcp/server.yaml` overrides. If the database does not
+answer within two seconds, the list holds the settings tenants only and the
+server logs a warning. A tenant outside a key's grants answers `404`, like one
+that does not exist, and a `tenant_id` of `*` or longer than 128 characters
+answers `422`.
 
 The page loads that tenant's effective catalog and builds argument controls
 from each tool's JSON schema. A tool run goes through the same configuration,
@@ -197,45 +204,52 @@ disables **Save** and says so, and `PUT /api/config` answers `409`. Edit
 works where the server can write its configuration file, such as
 `harborrag-mcp --http` from an installed package.
 
-## Tenant-bound reader keys and shared corpus access
+<a name="tenant-bound-reader-keys-and-shared-corpus-access" id="tenant-bound-reader-keys-and-shared-corpus-access"></a>
 
-For anything beyond one developer's loopback session, do not share the owner
-token. Callers use a **reader key** instead: a secret bound to one tenant, with
-an expiry, that can list and run tools but cannot change the server. Keys
-moved from an earlier release keep working. An admin issues keys for further
-people and workloads through the admin API, as
+## Give MCP clients a HarborRAG key
+
+Every tool call runs for a **HarborRAG key**: a secret with an expiry that acts
+for a person or a service group, and reads only what that group's grants cover.
+The same key works on the HTTP API and on the MCP server, in both auth modes. An
+MCP client sends it as its bearer token over HTTP, or sets it in
+`HARBORRAG_MCP_API_KEY` for a stdio server; see
+[Connect an MCP client](clients.md). Keys moved from an earlier release keep
+working. An admin issues keys for further people and workloads through the
+admin API, as [Administer Access](../../access-administration.md) describes.
+
+The owner token, `HARBORRAG_MCP_BEARER_TOKEN`, only administers this server's
+configuration. It reads no data, so do not hand it to readers.
+
+<a name="issue-list-and-revoke-reader-keys" id="issue-list-and-revoke-reader-keys"></a>
+
+### Issue, list and revoke HarborRAG keys
+
+Inside your repository checkout, create the tenant's first admin, who gets
+the first key. `auth bootstrap-admin` requires `--tenant`, `--email`,
+`--name` (the admin's display name) and `--expires-in`. `--tenant` names the
+tenant the key may read and never defaults. A tenant ID that is blank, holds
+a space, is longer than 128 characters or is `*` is refused with exit code 2
+before anything is written. A well-formed but mistyped tenant ID creates a
+new tenant with a live admin key, so check the ID before you run the command:
+
+```bash
+uv run harborrag auth bootstrap-admin \
+  --tenant engineering --email admin.user@example.com --name "Admin User" --expires-in 7d
+```
+
+It creates the admin user, an admin group named `tenant-admins` with an
+admin grant on the whole tenant, and the user's key, and prints their IDs.
+The secret is written to `~/.harborrag/keys/admin.key`; the directory is
+created with mode `0700` when it is missing. `--key-name` names the key and
+its file, `--group-name` the group, and `--secret-output` picks another new
+file. `--migrate` applies pending control-plane migrations on a stack whose
+API has not started yet.
+
+A second `bootstrap-admin` for the same tenant is refused with exit code 4
+while any group holds an admin grant on the whole tenant. Keep the bootstrap
+key with the admin and do not hand it to other people or workloads; the
+admin issues their keys through the admin API, as
 [Administer Access](../../access-administration.md) describes.
-
-### Issue, list and revoke reader keys
-
-1. Set `HARBORRAG_MCP_AUTH_MODE=api_key` in `env/.env.mcp` and restart the
-   server.
-2. Inside your repository checkout, create the tenant's first admin, who gets
-   the first key. `auth bootstrap-admin` requires `--tenant`, `--email`,
-   `--name` (the admin's display name) and `--expires-in`. `--tenant` names the
-   tenant the key may read and never defaults. A tenant ID that is blank, holds
-   a space, is longer than 128 characters or is `*` is refused with exit code 2
-   before anything is written. A well-formed but mistyped tenant ID creates a
-   new tenant with a live admin key, so check the ID before you run the command:
-
-   ```bash
-   uv run harborrag auth bootstrap-admin \
-     --tenant engineering --email admin.user@example.com --name "Admin User" --expires-in 7d
-   ```
-
-   It creates the admin user, an admin group named `tenant-admins` with an
-   admin grant on the whole tenant, and the user's key, and prints their IDs.
-   The secret is written to `~/.harborrag/keys/admin.key`; the directory is
-   created with mode `0700` when it is missing. `--key-name` names the key and
-   its file, `--group-name` the group, and `--secret-output` picks another new
-   file. `--migrate` applies pending control-plane migrations on a stack whose
-   API has not started yet.
-
-   A second `bootstrap-admin` for the same tenant is refused with exit code 4
-   while any group holds an admin grant on the whole tenant. Keep the bootstrap
-   key with the admin and do not hand it to other people or workloads; the
-   admin issues their keys through the admin API, as
-   [Administer Access](../../access-administration.md) describes.
 
 List a tenant's keys, revoke one key by its ID, or revoke every active key of
 one owner in a tenant:
@@ -275,39 +289,48 @@ uv run harborrag auth bootstrap-admin --reissue \
 - The audit log records the new key as `key.issued` by
   `system:bootstrap:<operator>`.
 
-### How reader keys work
+<a name="how-reader-keys-work" id="how-reader-keys-work"></a>
+
+### How HarborRAG keys work
 
 - A key looks like `hrk_<env>_v1_<key_id>.<secret>`. Only its SHA-256 hash is
   stored, in the control database table `acl_api_keys`, with the tenant, the
   owner, an expiry and who issued it. The secret is written once to the
   output file (created exclusively, mode `0600`) and never printed; deliver it
   through your secret-sharing tool and delete the file.
-- A key acts for its owner, which the MCP server reports as the caller. A key
-  moved from an earlier release keeps its old owner, such as `user-alex`, so
-  its conversations stay its own.
+- A key acts for its owner, which the MCP server reports as the caller, and
+  `whoami` returns. A key moved from an earlier release keeps its old owner,
+  such as `user-alex`, so its conversations stay its own; `whoami` shows it as
+  `legacy_owner`.
 - Every lifetime is bounded: at least 1 hour, and at most 7 days when
   `HARBORRAG_ENV=dev`, 30 days in `staging` and 90 days in `prod`. On a dev
   stack, `--expires-in 30d` is refused and the CLI prints the rule.
 - A key is bound to the environment it was issued in and refused elsewhere.
   `mcp.sh` starts the server with the API's `HARBORRAG_ENV` from `env/.env.api`
-  for that reason.
-- The server looks the key up on **every** request and caches only a key ID
-  it found missing, for 5 seconds, so a key issued or revoked by the CLI takes
-  effect on the next call, on every replica, without a restart. If the
-  database cannot be reached, the request is refused.
-- The tenant comes from the stored key, never from the client: a call naming
-  another `tenant_id` is refused. In the status UI a reader key can load and
-  run its own tenant's tools; the configuration editor and API stay
-  owner-only.
-- In `api_key` mode the owner token from `env/.env.mcp` keeps working beside
-  the keys for that owner-only part, but only when
-  `HARBORRAG_MCP_READER_TENANT_ID` names one tenant. The token never expires
-  and cannot be revoked, and a TLS proxy forwards remote callers to the
-  loopback listener, so it is not allowed to read every tenant. If the
-  variable is unset or `*`, the server starts with reader keys only and logs a
-  `WARNING`; set `HARBORRAG_MCP_READER_TENANT_ID=<tenant>` and restart to get
-  the configuration editor back. Leave `HARBORRAG_MCP_BEARER_TOKEN` empty on a
-  deployment that must have no owner over HTTP.
+  for that reason, and a stdio server whose key was issued for another
+  environment [refuses to start](#start-up-refusals).
+- Each server process resolves a key through `HARBORRAG_ACCESS_DB_URL` and
+  keeps its groups and grants for at most 60 seconds, so a revocation or a
+  changed grant takes effect within a minute, on every replica, without a
+  restart. The HTTP API and the MCP server are separate processes, so for up to
+  that minute they can disagree.
+- If the permission store cannot be read, a well-formed key still opens its
+  MCP session, and every call answers
+  `unavailable: permissions could not be read; retry later` until the store
+  answers again.
+- The tenant comes from the key's grants, never from the client. A call that
+  names no `tenant_id` runs in the key's own tenant, and one that names a tenant
+  outside the grants answers `not_found: not found`. In the status UI a key can
+  load and run tools in the tenants its grants reach; the configuration editor
+  and API stay owner-only.
+- The owner token from `env/.env.mcp` is accepted beside the keys for that
+  owner-only part. In `local` mode it is required, and the server answers
+  loopback host names only. In `api_key` mode it is accepted whenever it is
+  set, from any client that reaches the server, including the remote callers a
+  TLS proxy forwards, and it sees every tenant's tool catalog. It never
+  expires, cannot be revoked and reads no data. Leave
+  `HARBORRAG_MCP_BEARER_TOKEN` empty on a deployment that must have no owner
+  over HTTP.
 - Issuing and revoking keys is recorded in the access audit log, the
   `acl_audit_log` table. A revocation by `auth keys revoke` is recorded as
   `key.revoked` by `system:cli`, with the operator who ran the command; the
@@ -322,41 +345,41 @@ from `env/.env.database` and take `HARBORRAG_ENV` from `env/.env.api`, unless
 `HARBORRAG_CONTROL_DB_URL` or `HARBORRAG_ENV` is exported. They warn when they
 would fall back to the local SQLite default, which no MCP server reads.
 
-The older file-backed key list, `config/mcp/keys.yaml` with hashes in
-environment variables, still works with `HARBORRAG_MCP_KEY_STORE=file`, but new
-deployments should not use it. The repository ignores that file; copy
-`config/mcp/keys.example.yaml` to start one. The server validates the file
-strictly at startup and reads it again whenever it changes:
+The key file of earlier releases, `config/mcp/keys.yaml` with hashes in
+environment variables, is gone, and the server
+[refuses to start](#start-up-refusals) while its settings are set. Give each
+caller of the old file a HarborRAG key.
 
-- On a re-read, an entry it cannot use (for example, a new key whose hash
-  variable this process was not started with) is skipped with a `WARNING`;
-  the other keys keep working.
-- If the file is missing, empty or cannot be parsed, every key is denied and an
-  `ERROR` is logged until it parses again, so a revocation saved with a typo
-  never leaves the revoked key working.
+### Start-up refusals
+
+`harborrag-mcp` checks these settings before it serves, on both transports and
+with `--preflight`. A refused setting prints one line that names the variable,
+never its value, and exits with status `2`:
+
+- `HARBORRAG_MCP_KEY_STORE` is set to anything but `postgres`.
+- `HARBORRAG_MCP_READER_TENANT_ID` has a value.
+- A stdio server's `HARBORRAG_MCP_API_KEY` is missing, is not a HarborRAG key,
+  or holds a key issued for another environment than the server's
+  `HARBORRAG_ENV`. The line names both environments.
+- An HTTP bind, host name list or owner token that the auth mode does not
+  allow, as [Checks before the HTTP server starts](#checks-before-the-http-server-starts)
+  and [Security boundaries](#security-boundaries) describe.
+
+A preflight that loads its settings but cannot reach a backend or read the
+permission store prints its one line and exits with status `1`. `mcp.sh`
+exits with status `2` in both cases.
 
 ### Shared corpus access
 
-Until MCP keys carry grants, MCP searches return nothing, and the corpus mode
-does not change that. The shipped `env-example/.env.mcp.example` still sets
-`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-`HARBORRAG_CORPUS_SHARED_TENANT_ID=*`, and the server still reads both lines,
-but neither opens MCP searches. To read the corpus now, search over HTTP:
-`POST /v1/search` and chat read what the key's grants cover.
+An MCP call reads only the projects and sources its key's grants cover, in the
+tenant the call resolves to. The corpus mode settings,
+`HARBORRAG_CORPUS_ACCESS_MODE` and `HARBORRAG_CORPUS_SHARED_TENANT_ID`, do not
+change what the MCP server reads. Run `whoami` to see a key's grants, and
+search over MCP or `POST /v1/search` for the passages they cover.
 
-A reader key's tenant must match each tool call's `tenant_id`; a caller cannot
-select another tenant. Both HTTP modes bind to loopback; put TLS and any remote
-access at a reverse proxy on the same host, and list the proxy's host name in
+Both HTTP modes bind to loopback; put TLS and any remote access at a reverse
+proxy on the same host, and list the proxy's host name in
 `HARBORRAG_MCP_ALLOWED_HOSTS`.
-
-The owner token (`HARBORRAG_MCP_BEARER_TOKEN`) authenticates a connection but
-grants no corpus access, so its searches return nothing too.
-
-`HARBORRAG_MCP_READER_TENANT_ID` limits what the owner token reads, not what it
-may administer: the owner keeps the configuration API and the browser editor,
-and a request that names no tenant (a catalog load or a tool call) is bound to
-that tenant instead of being refused. A tool call naming another tenant is
-still rejected with `403`.
 
 ## Run the wrapper and forward server options
 
@@ -367,7 +390,7 @@ first. Only `--check` runs without them.
 
 | Command | Behavior |
 | --- | --- |
-| `mcp.sh [OPTION...]` | Stdio server (`docker compose run -T`); options are forwarded to `harborrag-mcp` |
+| `mcp.sh [OPTION...]` | Stdio server (`docker compose run -T -e HARBORRAG_MCP_API_KEY`) for the key in the caller's `HARBORRAG_MCP_API_KEY`, which no other container receives; options are forwarded to `harborrag-mcp` |
 | `mcp.sh --check [OPTION...]` | One-off handshake that prints the advertised tools |
 | `mcp.sh --http` | Checks the configuration, then starts the HTTP server in the background and waits for its health check |
 | `mcp.sh down` / `mcp.sh logs` | Stops, or shows the logs of, the background HTTP server |
@@ -419,10 +442,12 @@ non-root `harborrag` user, keeps the audit log under that user's home
 directory, and uses stdio by default.
 
 An MCP client that starts the container must keep stdin open with `-i` and
-provide the protected model environment, a `HARBORRAG_CONTROL_DB_URL` for a
-read-only role, read-only object-store keys, and reachable data service
-addresses; see
+provide its HarborRAG key in `HARBORRAG_MCP_API_KEY`, the protected model
+environment, a `HARBORRAG_CONTROL_DB_URL` for a read-only role, a
+`HARBORRAG_ACCESS_DB_URL` for `harborrag_search`, read-only object-store keys,
+and reachable data service addresses; see
 [Read-only database and object-store accounts](#read-only-database-and-object-store-accounts).
+`docker run --rm harborrag-mcp --check` needs none of them.
 
 The checked-in HTTP launcher publishes its port on `127.0.0.1` only, on
 purpose. Run `scripts/deployment/mcp.sh --http` for the status page and
@@ -531,8 +556,8 @@ clause to run as a superuser.
 
 ## Security boundaries
 
-- **Read-only accounts.** The server reads Postgres as `harborrag_mcp` and
-  MinIO as `harborrag-mcp`; see
+- **Read-only accounts.** The server reads Postgres as `harborrag_mcp`,
+  permissions as `harborrag_search` and MinIO as `harborrag-mcp`; see
   [Read-only database and object-store accounts](#read-only-database-and-object-store-accounts).
 - **No secrets key.** The server is not given
   `HARBORRAG_SECRETS_ENCRYPTION_KEY`, so it cannot decrypt stored connector
@@ -544,20 +569,22 @@ clause to run as a superuser.
   `HARBORRAG_MCP_ALLOWED_HOSTS`, the server listens on every interface of the
   container's own network. The launcher's Compose file sets these, and Docker
   publishes the port on `127.0.0.1` only. Do not set them for a server you
-  start outside a container, and do not widen the published port. The owner
-  token is for local development only: while it is the only credential, the
-  host list may hold only loopback names.
+  start outside a container, and do not widen the published port. `local`
+  mode always accepts the owner token, so its host list may hold only
+  loopback names.
 - **Host and Origin are checked.** The HTTP server refuses a request addressed
   to another host name (`421`) or sent from another origin (`403`), which
   stops a web page from reaching it through DNS rebinding. A reverse proxy
   that forwards its own host name must be listed in
-  `HARBORRAG_MCP_ALLOWED_HOSTS`, which needs reader keys.
-- **Local stdio is the one unauthenticated path.** It opens no listener and
-  must be selected explicitly. Every other transport fails closed without an
-  authentication provider.
-- **Remote or production HTTP requires** TLS, a production JWT/JWKS token
-  verifier, and tenant and capability authorization for every service-backed
-  tool.
+  `HARBORRAG_MCP_ALLOWED_HOSTS`, which needs `api_key` mode.
+- **Every tool call has a key.** Over HTTP the bearer is checked as a HarborRAG
+  key on every request. Local stdio opens no listener, must be selected
+  explicitly, and acts for the key in `HARBORRAG_MCP_API_KEY`; without a
+  well-formed key of its own environment it
+  [refuses to start](#start-up-refusals). Every transport fails closed without
+  an authentication provider.
+- **Remote HTTP requires** TLS at a reverse proxy and `api_key` mode. Each
+  call reads only what its key's grants cover.
 - **Retrieved source text and chat input are untrusted data.** Tool
   descriptions and stored prompt templates contain only developer-written
   instructions.

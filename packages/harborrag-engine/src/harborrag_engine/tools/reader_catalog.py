@@ -120,7 +120,7 @@ FETCH_EVIDENCE_SPEC = ToolSpec(
     "reauthorized and never silently replaced by a newer version.",
     {
         "type": "object",
-        "required": ["tenant_id", "items"],
+        "required": ["items"],
         "properties": {
             "tenant_id": TENANT_PROPERTY,
             "items": {
@@ -168,7 +168,7 @@ GET_DOCUMENT_CONTEXT_SPEC = ToolSpec(
     "explicitly; historical versions are not substituted.",
     {
         "type": "object",
-        "required": ["tenant_id", "document_id"],
+        "required": ["document_id"],
         "properties": {
             "tenant_id": TENANT_PROPERTY,
             "document_id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -276,7 +276,6 @@ LIST_SOURCES_SPEC = ToolSpec(
     "configuration and storage addresses are excluded.",
     {
         "type": "object",
-        "required": ["tenant_id"],
         "properties": {
             "tenant_id": TENANT_PROPERTY,
             "source_ids": {
@@ -346,7 +345,7 @@ RESOLVE_GRAPH_NODES_SPEC = ToolSpec(
     "ambiguity; fuzzy and partial-title matching are not performed.",
     {
         "type": "object",
-        "required": ["tenant_id", "selector"],
+        "required": ["selector"],
         "properties": {
             "tenant_id": TENANT_PROPERTY,
             "selector": {

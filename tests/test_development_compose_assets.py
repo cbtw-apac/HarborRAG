@@ -407,6 +407,28 @@ def test_mcp_service_has_the_access_db_url_and_the_api_names_no_other_login() ->
     assert str(api.get("HARBORRAG_ACCESS_DB_URL", SEARCH_LOGIN_URL)).startswith(SEARCH_LOGIN_URL)
 
 
+@pytest.mark.acl
+def test_mcp_compose_reads_permissions_with_the_search_login() -> None:
+    """The MCP image reads permissions as ``harborrag_search`` and ships no key file path.
+
+    Every caller presents a HarborRAG key, so the image keeps no setting of the removed key
+    file. The service never carries the stdio key: the launcher passes it to the stdio run
+    alone, which ``test_mcp_launcher_passes_the_client_key_to_the_stdio_run_alone`` pins.
+
+    Kills: the MCP reading permissions as ``harborrag_mcp``, which cannot read the ACL
+    tables and would answer ``unavailable`` everywhere, an image that still points at
+    the removed key file, and the client's key written into the service's environment,
+    where the detached HTTP server would keep it.
+    """
+    compose = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
+    image = (ROOT / "deploy/docker/Dockerfile.mcp").read_text(encoding="utf-8")
+    mcp = _service("deploy/compose/docker-compose.mcp.yml", "mcp")["environment"]
+
+    assert "HARBORRAG_ACCESS_DB_URL: postgresql+asyncpg://harborrag_search:" in compose
+    assert "HARBORRAG_MCP_KEYS_PATH" not in image
+    assert "HARBORRAG_MCP_API_KEY" not in mcp
+
+
 def _service(path: str, name: str) -> dict[str, Any]:
     """Return one service of a Compose file, parsed."""
     document: dict[str, Any] = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))

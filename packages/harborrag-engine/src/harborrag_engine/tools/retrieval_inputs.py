@@ -8,12 +8,14 @@ from collections.abc import Mapping
 from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext
+from harborrag_engine.security.access_admin_inputs import MAX_TENANT_ID_LENGTH
 
 from .context import current_invocation
 from .failures import ToolErrorCode
 
 
 def text(arguments: Mapping[str, object], name: str) -> str:
+    """Return the required argument ``name`` stripped, refusing a missing or blank one."""
     value = arguments.get(name)
     if not isinstance(value, str) or not value.strip():
         raise HarborValidationError(f"{name} must be a non-empty string")
@@ -21,6 +23,7 @@ def text(arguments: Mapping[str, object], name: str) -> str:
 
 
 def optional_text(arguments: Mapping[str, object], name: str) -> str | None:
+    """Return the optional argument ``name`` stripped; refuse a blank one."""
     value = arguments.get(name)
     if value is None:
         return None
@@ -37,6 +40,7 @@ def integer(
     minimum: int,
     maximum: int,
 ) -> int:
+    """Return the integer argument ``name`` or ``default``; refuse it out of bounds."""
     value = arguments.get(name, default)
     if isinstance(value, bool) or not isinstance(value, int):
         raise HarborValidationError(f"{name} must be an integer")
@@ -53,6 +57,7 @@ def number(
     minimum: float,
     maximum: float,
 ) -> float:
+    """Return the finite number ``name`` or ``default``; refuse it out of bounds."""
     value = arguments.get(name, default)
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise HarborValidationError(f"{name} must be a number")
@@ -62,7 +67,8 @@ def number(
     return selected
 
 
-def boolean(arguments: Mapping[str, object], name: str, default: bool) -> bool:
+def boolean(arguments: Mapping[str, object], name: str, *, default: bool) -> bool:
+    """Return the boolean argument ``name``, or ``default`` when absent."""
     value = arguments.get(name, default)
     if not isinstance(value, bool):
         raise HarborValidationError(f"{name} must be a boolean")
@@ -70,6 +76,7 @@ def boolean(arguments: Mapping[str, object], name: str, default: bool) -> bool:
 
 
 def mapping(arguments: Mapping[str, object], name: str) -> dict[str, object]:
+    """Return a copy of the object argument ``name``; it may not carry a ``tenant_id``."""
     value = arguments.get(name, {})
     if not isinstance(value, Mapping):
         raise HarborValidationError(f"{name} must be an object")
@@ -80,6 +87,7 @@ def mapping(arguments: Mapping[str, object], name: str) -> dict[str, object]:
 
 
 def string_list(arguments: Mapping[str, object], name: str) -> tuple[str, ...]:
+    """Return the strings of array argument ``name`` stripped; refuse duplicates."""
     value = arguments.get(name, [])
     if not isinstance(value, list) or any(
         not isinstance(item, str) or not item.strip() for item in value
@@ -92,13 +100,17 @@ def string_list(arguments: Mapping[str, object], name: str) -> tuple[str, ...]:
 
 
 def access(arguments: Mapping[str, object], principal_id: str) -> AccessContext:
+    """Return the access context a tool call runs under.
+
+    Inside an invocation, it is the invocation's access, and its principal must be
+    ``principal_id``, or ``PermissionError`` is raised. The tenant argument is not compared:
+    the MCP registry has already set it to the context's tenant. Outside an invocation, a
+    context is built from ``tenant_id`` and ``principal_id``.
+    """
     context = current_invocation.get()
     if context is not None:
-        if (
-            str(context.access.tenant_id) != text(arguments, "tenant_id")
-            or context.access.principal_id != principal_id
-        ):
-            raise PermissionError("reader tool identity does not match authenticated context")
+        if context.access.principal_id != principal_id:
+            raise PermissionError("reader tool principal does not match authenticated context")
         return context.access
     return AccessContext(
         principal_id=principal_id,
@@ -109,7 +121,8 @@ def access(arguments: Mapping[str, object], principal_id: str) -> AccessContext:
 TENANT_PROPERTY: dict[str, object] = {
     "type": "string",
     "minLength": 1,
-    "description": "Required tenant scope for retrieval.",
+    "maxLength": MAX_TENANT_ID_LENGTH,
+    "description": "Optional. Narrows the call to one tenant your grants reach; defaults to your own.",
 }
 
 FAILURE_RESULT_SCHEMA: dict[str, object] = {

@@ -63,7 +63,7 @@ fill model request metadata, or override the tenant at an application boundary.
 | CLI | `--tenant` | `HARBORRAG_TENANT_ID`, else the profile's `tenant`, else the `HARBORRAG_TENANT_ID` line of the checkout's `env/.env.api`, else `DEFAULT` | Acts as `cli:<os-user>` with the `owner` role in every tenant; checks no bearer-token grant, and asks before a write into a tenant with no data. |
 | Python SDK ingestion and retrieval | `AccessContext.tenant_id` | None; required | The embedding application must authenticate and authorize the principal before it builds the context. |
 | `/v1` HTTP API | `X-Tenant-Id` header or `?tenant_id=` | The key's own tenant; a key whose grants span every tenant must name one | The API checks the key's role and grants; another tenant is `404 not_found`. |
-| MCP tools | Top-level `tenant_id` argument | The tenant a single-tenant key or token is bound to | Authenticated transports check the token's tenant grant; a call naming another tenant is refused. |
+| MCP tools | Optional top-level `tenant_id` argument | The key's own tenant; a key whose grants span every tenant must name one | The server checks the key's grants; a tenant outside them answers `not_found: not found`. |
 | Runtime fallback | `HARBORRAG_TENANT_ID` or `runtime.tenant_id` | `DEFAULT` | Used only where a runtime path does not already receive a tenant. |
 | Engine diagnostics | `EngineConfig.tenant` | `default` | A diagnostic label only. |
 
@@ -182,19 +182,22 @@ before work starts.
 
 ### MCP tools
 
-MCP tools take the tenant in a top-level `tenant_id` argument; it cannot appear inside
-`filters`:
+MCP tools take the tenant in an optional top-level `tenant_id` argument; it cannot appear
+inside `filters`:
 
 ```python
 args = {"query": "deployment requirements", "tenant_id": "tenant-1", "top_k": 5}
-result = await server.call_tool("vector_search", args, principal_id="user-1")
+result = await server.call_tool("vector_search", args, caller=caller)
 ```
 
-Authenticated transports accept a `reader` or `owner` token and check the tenant against
-its grant; a key bound to one tenant acts only there. Local stdio without a token needs an
-explicit `tenant_id`. A direct `McpServer.call_tool(...)` is a trusted in-process call:
-`principal_id` labels audit records but does not authenticate, so an embedding
-application must authorize callers itself.
+Every call runs for a HarborRAG key: the bearer token over HTTP, `HARBORRAG_MCP_API_KEY`
+on stdio, or the `caller` an embedding application resolves with
+`application.access.context_for_key`, as
+[Use from Python](../detailed-guides/mcp-server/tool-configuration.md#use-from-python)
+shows. Without `tenant_id` a call runs in the key's own tenant; a tenant outside the
+key's grants answers `not_found: not found`. The owner token reads no data. A direct
+`McpServer.call_tool(..., context=...)` is a trusted in-process call that skips the key
+check, so an embedding application must authorize callers itself.
 
 Tenant entries in `config/mcp/server.yaml` merge over the global tool policy. They can
 lower limits or disable a tool, but cannot raise a compiled safety ceiling, default
@@ -210,9 +213,10 @@ Being in a tenant does not let a principal read every document in it. Over HTTP,
 what the key's grants cover, in
 either corpus access mode, and `harborrag chat` reads the whole tenant as the local
 operator; see [Configure API authentication](#configure-api-authentication) and
-[Ask from the CLI](../chat/README.md#ask-from-the-cli). Until MCP keys carry grants, MCP
-searches return nothing, and the corpus mode does not change that. The MCP tools and SDK
-callers name one of two corpus access modes:
+[Ask from the CLI](../chat/README.md#ask-from-the-cli). An MCP tool call reads what its
+key's grants cover, and the MCP server ignores the corpus mode; see
+[Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#give-mcp-clients-a-harborrag-key).
+SDK callers name one of two corpus access modes:
 
 - `source_acl` (the code default): a principal reads a document only when current, trusted
   permission snapshots allow it for both the document's source and the document. Missing
@@ -224,8 +228,7 @@ callers name one of two corpus access modes:
   `source_acl`, even in the same process. Set `HARBORRAG_CORPUS_SHARED_TENANT_ID=*`
   instead to share every tenant: a request then reads the whole corpus of the tenant it
   names. `*` widens what a caller reads inside a tenant, not which tenants it may name;
-  that is still decided by its credential, so a reader key bound to one tenant reads
-  only that tenant.
+  that is still decided by its credential's grants.
 
 The shipped `env-example/.env.api.example` and `env-example/.env.mcp.example` set
 `tenant_shared` for every tenant (`*`), and `env-example/.env.temporal.example` sets it
@@ -236,7 +239,7 @@ for the worker's own tenant, `DEFAULT`. Without those two lines every tenant is 
 | --- | --- |
 | API and workers | Their own environment |
 | CLI in a checkout | `env/.env.api`; `harborrag doctor` reports the mode, which `harborrag chat` does not use; see [Check the setup](../cli-reference/README.md#check-the-setup) |
-| MCP server | `env/.env.mcp`; see [Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access) |
+| MCP server | Ignores both: a call reads what its key's grants cover; see [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#give-mcp-clients-a-harborrag-key) |
 | SDK | The application sets `AccessContext.corpus_mode` per request |
 
 ## One tenant namespace in every store
@@ -310,7 +313,7 @@ deleting authoritative data does not guarantee every rebuildable projection is g
 
 | Symptom | Check |
 | --- | --- |
-| Retrieval returns no results after a successful ingestion | Compare tenant IDs. For `POST /v1/search` and chat, check the key's grants with `GET /v1/me`; content indexed before the upgrade to 2.1.0 is found only after `harborrag labels backfill` labels it. Until MCP keys carry grants, MCP searches return nothing, and the corpus mode does not change that. See [Read access inside a tenant](#read-access-inside-a-tenant). |
+| Retrieval returns no results after a successful ingestion | Compare tenant IDs. For `POST /v1/search` and chat, check the key's grants with `GET /v1/me`; content indexed before the upgrade to 2.1.0 is found only after `harborrag labels backfill` labels it. Over MCP, run `whoami` to see the key's grants. See [Read access inside a tenant](#read-access-inside-a-tenant). |
 | A command reads data under `DEFAULT`, or changing `HARBORRAG_TENANT_ID` hides old data | Pass `--tenant` explicitly; the setting changes the future fallback only. `HARBORRAG_TENANT_ID` changes the default of every CLI command, and of a `*` API credential that sends no `X-Tenant-Id`. |
 | `harborrag ingestions start --tenant` fails with `422 reference_not_found` | The project or connection is not in that tenant. Create it there with `harborrag connections create --tenant` or the API. |
 | The CLI stops with `has no data yet; pass --yes to create it` | Check `--tenant`, `HARBORRAG_TENANT_ID` and the profile for a typo; pass `--yes` only when you mean to create the tenant. |
@@ -323,7 +326,9 @@ deleting authoritative data does not guarantee every rebuildable projection is g
 | API returns `422` for a tenant | Use an ID matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. |
 | API refuses to start and names `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET` | Both variables were removed; unset them and use a HarborRAG key. Issue the first one with `harborrag auth bootstrap-admin`. |
 | MCP returns `owner role required` | A `reader` key can run tools but not change server configuration; use the owner token. |
-| MCP denies the requested tenant, or rejects a tenant default | The key or token must be granted that exact tenant. `tenant_id` and other required arguments cannot have defaults. |
+| An MCP tool answers `not_found: not found` | The `tenant_id` names a tenant outside the key's grants. Leave it out to use the key's own tenant, or run `whoami` to see the grants; see [Access refusals](../detailed-guides/mcp-server/README.md#access-refusals). |
+| An MCP tool answers `tenant_required: tenant_id is required` | The key's grants span every tenant, so the call must name one in `tenant_id`. |
+| MCP configuration with a `tenant_id` default is refused | `tenant_id` and other required arguments cannot have defaults. |
 | Chat session lookup returns `404` | The tenant, user and session ID must all match the session's owner. The user is the person behind the key, or an old key's owner. |
 | A `.harbor` directory or a workspace name has no effect | Workspace profiles do not exist. The CLI reads its checkout's configuration; the SDK and services read the paths and environment they are given. |
 

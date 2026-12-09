@@ -72,5 +72,7 @@ tools:
       limit: 10
     limits:
       limit: 20
+  whoami:
+    enabled: true
 
 tenants: {}
