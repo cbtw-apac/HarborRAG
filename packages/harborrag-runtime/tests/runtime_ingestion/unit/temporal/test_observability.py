@@ -18,6 +18,7 @@ from harborrag_engine.ingestion.chunking.schemas import ChunkingStatistics
 from harborrag_engine.ingestion.release.models import DocumentReleaseOutcome
 from harborrag_engine.ingestion.release.stage_models import RawCaptureStageResult
 from harborrag_engine.ingestion.source.models import PlannedDocumentRelease
+from harborrag_engine.security import DropReason
 from harborrag_runtime.ingestion.observability import (
     ArtifactMetricKind,
     ChunkMetricKind,
@@ -255,7 +256,10 @@ def test_stage_observation_isolates_span_and_metric_failures() -> None:
 
 
 def test_domain_counters_use_bounded_labels_and_never_record_zeroes() -> None:
-    """Unknown connector types collapse to ``other`` and zero amounts record nothing."""
+    """Unknown connector types collapse to ``other`` and zero amounts record nothing.
+
+    Only a final-check drop for a stale version counts as a stale rejection.
+    """
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
 
     telemetry.record_documents(DocumentMetricOutcome.DISCOVERED, "local", 2)
@@ -286,7 +290,7 @@ def test_domain_counters_use_bounded_labels_and_never_record_zeroes() -> None:
         depth=12,
     )
     telemetry.record_cleanup_backlog(3)
-    telemetry.record_stale_candidate_rejections(2)
+    telemetry.record_final_check_drops({DropReason.NOT_ACTIVE: 2, DropReason.OUT_OF_SCOPE: 3})
 
     output = generate_latest(telemetry.registry).decode()
     assert 'connector_type="local",outcome="discovered"' in output

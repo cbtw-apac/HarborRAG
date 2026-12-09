@@ -1,39 +1,44 @@
+"""The authoritative search widens past stale hits and reads each lane within the scope."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
 import pytest
 
-from harborrag_core.ingestion import ActiveDocumentVersion
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import SparseVector, VectorSearchResult
+from harborrag_core.security import AccessScope
+from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.retrieval import (
-    ActiveVersionCandidateValidator,
     AuthoritativeProjectionSearch,
     AuthoritativeSearchRequest,
     RetrievalLane,
 )
+from harborrag_engine.security import AccessService, AccessServiceOptions, DropReason
+from harborrag_engine.testing.retrieval_fakes import fake_document, reader_access
+
+pytestmark = pytest.mark.unit
+
+READER = reader_access()
+SCOPE = READER.scope
+CONTEXT = StorageOperationContext.for_access(READER)
 
 
-class ActiveVersions:
-    def __init__(self, versions: Mapping[str, str]) -> None:
-        self._versions = versions
-
-    async def active_versions(
-        self,
-        document_ids: Sequence[str],
-    ) -> Mapping[str, ActiveDocumentVersion]:
-        return {
-            document_id: ActiveDocumentVersion(
-                document_id=document_id,
-                document_version_id=version,
-            )
-            for document_id in document_ids
-            if (version := self._versions.get(document_id)) is not None
-        }
+def access_with(versions: Mapping[str, str]) -> AccessService:
+    """Return an access service whose store holds each document at its ACTIVE version."""
+    store = InMemoryAccessStore()
+    for document_id, version in versions.items():
+        store.put_document(fake_document(document_id, version))
+    return AccessService(store, AccessServiceOptions(environment="dev"))
 
 
 class SearchRepository:
+    """A vector store that answers every lane with the first ``top_k`` of a fixed ranking.
+
+    Each query is recorded with its context, and each access in ``accesses``.
+    """
+
     def __init__(
         self,
         evidence: Sequence[VectorSearchResult],
@@ -42,17 +47,24 @@ class SearchRepository:
         self.dense_queries = []
         self.sparse_queries = []
         self.hybrid_queries = []
+        self.accesses: list[AccessScope] = []
 
-    async def search(self, query, *, context):
+    async def search(self, query, *, access, context):
+        """Record the dense query and return the top of the ranking."""
         self.dense_queries.append((query, context))
+        self.accesses.append(access)
         return self._select(query.index_name, query.top_k)
 
-    async def sparse_search(self, query, *, context):
+    async def sparse_search(self, query, *, access, context):
+        """Record the sparse query and return the top of the ranking."""
         self.sparse_queries.append((query, context))
+        self.accesses.append(access)
         return self._select(query.index_name, query.top_k)
 
-    async def hybrid_search(self, query, *, context):
+    async def hybrid_search(self, query, *, access, context):
+        """Record the hybrid query and return the top of the ranking."""
         self.hybrid_queries.append((query, context))
+        self.accesses.append(access)
         return self._select(query.index_name, query.top_k)
 
     def _select(self, collection: str, limit: int) -> list[VectorSearchResult]:
@@ -75,6 +87,7 @@ def _candidate(index: int, *, version: str) -> VectorSearchResult:
 
 @pytest.mark.asyncio
 async def test_search_expands_past_stale_top_k_candidates() -> None:
+    """A window of stale hits widens until an active one is found, each pass in scope."""
     evidence = [
         *(_candidate(index, version="stale") for index in range(25)),
         _candidate(25, version="active-25"),
@@ -82,14 +95,8 @@ async def test_search_expands_past_stale_top_k_candidates() -> None:
     repository = SearchRepository(evidence)
     search = AuthoritativeProjectionSearch(
         repository,
-        ActiveVersionCandidateValidator(
-            ActiveVersions(
-                {
-                    **{f"document-{index}": f"active-{index}" for index in range(25)},
-                    "document-25": "active-25",
-                }
-            )
-        ),
+        access_with({f"document-{index}": f"active-{index}" for index in range(26)}),
+        over_fetch_factor=3,
     )
 
     result = await search.search(
@@ -98,25 +105,28 @@ async def test_search_expands_past_stale_top_k_candidates() -> None:
             top_k=1,
             dense_vector=(1.0, 0.0, 0.0),
         ),
-        context=StorageOperationContext.system(tenant_id="tenant-1"),
+        access=SCOPE,
+        context=CONTEXT,
     )
 
     assert [candidate.id for candidate in result.candidates] == ["point-25"]
     assert result.diagnostics.search_window == 40
     assert result.diagnostics.stale_count == 25
+    assert result.drops == {DropReason.NOT_ACTIVE: 25}
     assert [query.top_k for query, _ in repository.dense_queries] == [
         20,
         40,
     ]
+    assert repository.accesses == [SCOPE, SCOPE]
 
 
 @pytest.mark.asyncio
 async def test_sparse_lane_uses_sparse_profile_without_payload_only_filters() -> None:
+    """The sparse lane sends one sparse query with no filter, and no other lane runs."""
     candidate = _candidate(1, version="active-1")
     repository = SearchRepository([candidate])
     search = AuthoritativeProjectionSearch(
-        repository,
-        ActiveVersionCandidateValidator(ActiveVersions({"document-1": "active-1"})),
+        repository, access_with({"document-1": "active-1"}), over_fetch_factor=3
     )
 
     result = await search.search(
@@ -125,7 +135,8 @@ async def test_sparse_lane_uses_sparse_profile_without_payload_only_filters() ->
             top_k=1,
             sparse_vector=SparseVector(indices=[7], values=[1.0]),
         ),
-        context=StorageOperationContext.system(tenant_id="tenant-1"),
+        access=SCOPE,
+        context=CONTEXT,
     )
 
     assert [item.id for item in result.candidates] == ["point-1"]

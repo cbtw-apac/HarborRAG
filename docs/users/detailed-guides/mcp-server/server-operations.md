@@ -61,7 +61,8 @@ mean the same step: run `scripts/deployment/dev.sh mcp-access`, then start the
 server again. `scripts/deployment/dev.sh up` and `dev.sh api` run it on every
 start, so this usually means the stack was started another way, or the step
 printed a warning at the end of the start. Compose stops earlier, with
-`run scripts/deployment/dev.sh mcp-access to set POSTGRES_MCP_PASSWORD`, when
+`run scripts/deployment/dev.sh mcp-access to set POSTGRES_MCP_PASSWORD` or
+`run scripts/deployment/dev.sh mcp-access to set POSTGRES_SEARCH_PASSWORD`, when
 `env/.env.database` has no such value.
 
 When the role can read a table in schema `public` that the server does not
@@ -438,23 +439,26 @@ development MCP endpoint from a container.
 ## Read-only database and object-store accounts
 
 The MCP server is the most exposed HarborRAG process: it takes remote reader
-keys and tool arguments that a model wrote. So it reads with two accounts of
-its own and never gets the Postgres owner or the MinIO root credentials.
+keys and tool arguments that a model wrote. So it reads with read-only accounts
+and never gets the Postgres owner or the MinIO root credentials.
 
 | Account | Store | What it may do | Password in `env/.env.database` |
 | --- | --- | --- | --- |
 | `harborrag_mcp` role | Postgres control database | `SELECT` on the 20 tables the server reads, through the `harborrag_mcp_read` role: the published documents and their versions, source scopes and scans, the topology and summary tables behind the reader tools, the API keys in `acl_api_keys`, `setting_overrides` and `setting_revisions`. Sessions start read-only by default, but a session may turn that off, so the grants are what keep the role from writing: the server refuses to start while the role, or any role it may switch to, can read another table in schema `public`, write to any table in schema `public` (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, or `UPDATE` on a sequence that fills a table), owns a table there, or can create objects in the database or in a schema | `POSTGRES_MCP_PASSWORD` |
+| `harborrag_search` login | Postgres control database | Permission lookups, through the `harborrag_access_read` role: `SELECT` on the access tables, never on the user table or the audit log. The API uses the same login outside `dev`. The server reaches it through `HARBORRAG_ACCESS_DB_URL`; see [Set the access database login](../../upgrading/2.1.0.md#4-set-the-access-database-login) | `POSTGRES_SEARCH_PASSWORD` |
 | `harborrag-mcp` user | MinIO | Read objects in `harborrag-artifacts` (`s3:GetObject`, `s3:ListBucket`); nothing in `harborrag-raw`, no writes or deletes | `MINIO_MCP_PASSWORD` |
 
-The role cannot read any other table: not the control-plane tables that hold
+The `harborrag_mcp` role cannot read any other table: not the control-plane tables that hold
 secrets, connections, people, conversations or jobs, and not the ingestion
 task records, which hold source paths and document titles. The server never
-reads them. The control-plane migrations create both roles without a password
-and grant `harborrag_mcp_read` exactly the tables in `MCP_READER_TABLES`, in
+reads them. The control-plane migrations create `harborrag_mcp` and
+`harborrag_mcp_read` without a password and grant `harborrag_mcp_read` exactly
+the tables in `MCP_READER_TABLES`, in
 `packages/harborrag-adapters/src/harborrag_adapters/repositories/database/control_plane/reader_grants.py`.
 A table that a later migration adds stays closed to the role until a migration
 grants it. The migrations also remove any `SUPERUSER`, `CREATEDB`, `CREATEROLE`,
-`REPLICATION` or `BYPASSRLS` attribute from both roles, and revoke `CREATE` on
+`REPLICATION` or `BYPASSRLS` attribute from `harborrag_mcp` and
+`harborrag_mcp_read`, and revoke `CREATE` on
 schema `public` from `PUBLIC`. At start-up the server lists the tables in schema
 `public` that its login can read and refuses to start when one is outside that
 list; tables in other schemas are not checked. Tables and views that an
@@ -474,8 +478,8 @@ scripts/deployment/dev.sh mcp-access
 It prints:
 
 ```text
-Setting the MCP server's PostgreSQL password and MinIO user...
-The MCP server reads as harborrag_mcp in PostgreSQL and harborrag-mcp in MinIO.
+Setting the MCP server's PostgreSQL passwords and MinIO user...
+The MCP server reads as harborrag_mcp and harborrag_search in PostgreSQL and harborrag-mcp in MinIO.
 Start or restart the MCP server to use them: scripts/deployment/mcp.sh --http
 ```
 
@@ -486,16 +490,19 @@ with a warning that tells you to run `scripts/deployment/dev.sh mcp-access` your
 A password that is still blank, as in an `env/.env.database` older than these
 accounts, is generated first, with a line such as
 `Generated POSTGRES_MCP_PASSWORD in env/.env.database.` The command runs
-`ALTER ROLE harborrag_mcp LOGIN PASSWORD` with `psql` as the Postgres owner
-inside the `postgres` container, with that statement kept out of the server
-log, and `mc` inside the `minio` container. The passwords pass through the
+`ALTER ROLE ... LOGIN PASSWORD` for `harborrag_mcp` and `harborrag_search` in
+one transaction, with `psql` as the Postgres owner inside the `postgres`
+container and those statements kept out of the server log, and `mc` inside
+the `minio` container. The passwords pass through the
 environment and pipes, never on a command line. Every step is safe to repeat.
 
 - **Before the migrations.** On a new database volume the role exists only
   once the API has started, and `mcp-access` stops with
   `ERROR:  harborrag_mcp does not exist yet: start the API once so the migrations create it, then run mcp-access again`.
   `dev.sh up` runs the step after the API is healthy, so this happens only when
-  you run `mcp-access` on its own.
+  you run `mcp-access` on its own. On a database that `0053` has not migrated
+  yet, it stops with the same message for `harborrag_search`, and neither
+  password changes.
 - **After an upgrade** the migrations keep the role's grants in step with the
   release; the step only sets the passwords again.
 - **To change a password,** edit its value in `env/.env.database`, run
@@ -504,12 +511,15 @@ environment and pipes, never on a command line. Every step is safe to repeat.
 
 Outside a checkout, apply the control-plane migrations first, then:
 
-1. As a role that may alter `harborrag_mcp`, run
-   `ALTER ROLE harborrag_mcp LOGIN PASSWORD '<password>'`, with logging of the
-   statement turned off.
+1. As a role that may alter `harborrag_mcp` and `harborrag_search`, run
+   `ALTER ROLE harborrag_mcp LOGIN PASSWORD '<password>'` and
+   `ALTER ROLE harborrag_search LOGIN PASSWORD '<password>'`, each with its own
+   password and with logging of the statements turned off.
 2. Create a MinIO user and attach a policy made from the policy file.
-3. Give the server a `HARBORRAG_CONTROL_DB_URL` for `harborrag_mcp` and that
-   user's object-store keys.
+3. Give the server a `HARBORRAG_CONTROL_DB_URL` for `harborrag_mcp`, a
+   `HARBORRAG_ACCESS_DB_URL` for `harborrag_search`, as
+   [Set the access database login](../../upgrading/2.1.0.md#4-set-the-access-database-login)
+   describes, and that user's object-store keys.
 
 The role that runs the migrations needs these privileges on the first upgrade:
 

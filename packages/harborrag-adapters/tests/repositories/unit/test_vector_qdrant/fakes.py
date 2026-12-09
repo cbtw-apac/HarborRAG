@@ -18,6 +18,70 @@ class ModelValue:
     def __init__(self, **values: object) -> None:
         self.__dict__.update(values)
 
+    def __eq__(self, other: object) -> bool:
+        """Compare two models by type and keyword values."""
+        if not isinstance(other, ModelValue):
+            return NotImplemented
+        return type(self) is type(other) and self.__dict__ == other.__dict__
+
+    __hash__ = None  # type: ignore[assignment]  # equal-by-value models are unhashable
+
+
+class Filter(ModelValue):
+    """A fake ``Filter``."""
+
+
+class FilterSelector(ModelValue):
+    """A fake ``FilterSelector``."""
+
+
+class FieldCondition(ModelValue):
+    """A fake ``FieldCondition``."""
+
+
+class MatchValue(ModelValue):
+    """A fake ``MatchValue``."""
+
+
+class MatchAny(ModelValue):
+    """A fake ``MatchAny``."""
+
+
+class HasIdCondition(ModelValue):
+    """A fake ``HasIdCondition``."""
+
+
+class SparseVector(ModelValue):
+    """A fake ``SparseVector``."""
+
+
+class KeywordIndexParams(ModelValue):
+    """A fake ``KeywordIndexParams``."""
+
+
+class IsNullCondition(ModelValue):
+    """A fake ``IsNullCondition``."""
+
+
+class PayloadField(ModelValue):
+    """A fake ``PayloadField``."""
+
+
+class Range(ModelValue):
+    """A fake ``Range``."""
+
+
+class VectorParams(ModelValue):
+    """A fake ``VectorParams``."""
+
+
+class SparseVectorParams(ModelValue):
+    """A fake ``SparseVectorParams``."""
+
+
+class PointStruct(ModelValue):
+    """A fake ``PointStruct``."""
+
 
 class Distance(StrEnum):
     """Distance metrics of the fake models."""
@@ -39,35 +103,50 @@ class FakeModels:
 
     Distance = Distance
     Modifier = Modifier
-    Filter = ModelValue
-    FilterSelector = ModelValue
-    FieldCondition = ModelValue
-    MatchValue = ModelValue
-    SparseVector = ModelValue
+    Filter = Filter
+    FilterSelector = FilterSelector
+    FieldCondition = FieldCondition
+    MatchValue = MatchValue
+    MatchAny = MatchAny
+    HasIdCondition = HasIdCondition
+    SparseVector = SparseVector
 
 
 class FakeRawQdrant:
-    """Raw async Qdrant client that records calls and serves canned points."""
+    """Raw async Qdrant client that records calls and serves canned points.
+
+    ``schema_reads`` names each ``collection_exists`` and ``get_collection`` call, the reads
+    a search makes before its query when the collection's spec is not cached.
+    """
 
     def __init__(self) -> None:
         self.delete_calls: list[CallArguments] = []
         self.delete_collection_calls: list[str] = []
         self.query_calls: list[CallArguments] = []
+        self.facet_calls: list[CallArguments] = []
+        self.schema_reads: list[str] = []
         self.points: list[Any] = []
         self.dense_points: list[Any] | None = None
         self.sparse_points: list[Any] | None = None
         self.exists = True
 
     async def collection_exists(self, name: str) -> bool:
-        """Report whether the collection exists, whatever its name."""
+        """Record the read and report whether the collection exists, whatever its name."""
         del name
+        self.schema_reads.append("collection_exists")
         return self.exists
 
     async def get_collection(self, name: str) -> SimpleNamespace:
-        """Return an unnamed 3-dimensional cosine collection."""
+        """Record the read and return an unnamed 3-dimensional cosine collection."""
         del name
+        self.schema_reads.append("get_collection")
         vectors = SimpleNamespace(size=3, distance=Distance.COSINE)
         return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(vectors=vectors)))
+
+    async def facet(self, **kwargs: object) -> SimpleNamespace:
+        """Record the facet request and return no values."""
+        self.facet_calls.append(kwargs)
+        return SimpleNamespace(hits=[])
 
     async def delete(self, **kwargs: object) -> None:
         """Record a point deletion."""
@@ -112,17 +191,15 @@ class KeywordIndexType(StrEnum):
 class ExtendedModels(FakeModels):
     """Fake models that also cover collections, payload indexes and points."""
 
-    KeywordIndexParams = ModelValue
+    KeywordIndexParams = KeywordIndexParams
     KeywordIndexType = KeywordIndexType
-    MatchAny = ModelValue
-    IsNullCondition = ModelValue
-    PayloadField = ModelValue
-    Range = ModelValue
-    VectorParams = ModelValue
-    SparseVectorParams = ModelValue
+    IsNullCondition = IsNullCondition
+    PayloadField = PayloadField
+    Range = Range
+    VectorParams = VectorParams
+    SparseVectorParams = SparseVectorParams
     Modifier = Modifier
-    PointStruct = ModelValue
-    HasIdCondition = ModelValue
+    PointStruct = PointStruct
 
     class PayloadSchemaType(StrEnum):
         """Payload index kinds of the fake models."""
@@ -152,8 +229,9 @@ class ExtendedRawQdrant(FakeRawQdrant):
         self.scroll_next_offset: object = None
 
     async def get_collection(self, name: str) -> SimpleNamespace:
-        """Describe the collection as the test configured it."""
+        """Record the read and describe the collection as the test configured it."""
         del name
+        self.schema_reads.append("get_collection")
         vectors: SimpleNamespace | dict[str, SimpleNamespace]
         if self.named_vectors:
             vectors = {

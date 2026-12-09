@@ -22,6 +22,7 @@ from harborrag_engine.retrieval.service.contracts import RetrievalPolicy, Retrie
 from harborrag_engine.retrieval.service.entity_summary import EntitySummarySearch
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
 
+from ..composition.access import open_access_resources
 from ..composition.resources import (
     build_ingestion_control,
     build_knowledge_graph,
@@ -48,6 +49,8 @@ async def connect_retrieval_service(
 
     Summary views are joined onto nodes only when summarization is enabled. A
     metrics port that cannot be bound leaves the service without its exporter.
+    The access store the final check reads is opened here too, and closed with
+    the rest when any of them fails to connect.
     """
     settings = GraphBuildConfig.from_settings(settings).effective_settings(settings)
     embed_config = HarborEmbedClientConfig.from_file(settings.model_config_path)
@@ -83,6 +86,9 @@ async def connect_retrieval_service(
     try:
         await _start_metrics_exporter(telemetry, settings.metrics_port)
         connected.append(telemetry.close)
+        access = open_access_resources(settings)
+        connected.append(access.aclose)
+        await access.start()
         for resource in (
             control,
             object_store,
@@ -114,6 +120,7 @@ async def connect_retrieval_service(
                     fixed_avg_len=settings.sparse_fixed_avg_len,
                 )
             ),
+            access=access.service,
             graph_repository=graph_repository,
             topology_repository=control.topology,
             summary_repository=(control.summaries if settings.topology_parent_enabled else None),
@@ -143,6 +150,7 @@ async def connect_retrieval_service(
             graph_repository.close,
             embed_client.aclose,
             *((rerank_client.aclose,) if rerank_client is not None else ()),
+            access.aclose,
             telemetry.close,
         ),
         telemetry=telemetry,

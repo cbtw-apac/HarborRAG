@@ -1,3 +1,5 @@
+"""Qdrant query executor: collection names, spec loading, searches, scans and facets."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -11,13 +13,20 @@ from harborrag_adapters.repositories.errors import (
 )
 from harborrag_adapters.repositories.vector.qdrant import query as query_module
 from harborrag_adapters.repositories.vector.qdrant.query import QdrantQueryExecutor
+from harborrag_core.schemas.ids import TenantId
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import VectorDistance, VectorIndexSpec, VectorSearchQuery
+from harborrag_core.security import AccessScope
 
 from .fakes import ExtendedRawQdrant, FakeQdrantClient, FakeRawQdrant, make_config
 
+pytestmark = pytest.mark.unit
+
+SCOPE = AccessScope.whole_tenant(TenantId("tenant-a"))
+
 
 def test_collection_name_is_readable_and_tenant_scoped() -> None:
+    """A physical collection name joins the tenant and the logical index."""
     executor = QdrantQueryExecutor(
         client=FakeQdrantClient(FakeRawQdrant()),  # type: ignore[arg-type]
         config=make_config(),
@@ -41,6 +50,7 @@ def test_collection_name_is_readable_and_tenant_scoped() -> None:
 
 
 def test_collection_name_rejects_unsafe_tenant_identifiers() -> None:
+    """A tenant ID with characters unsafe in a collection name is refused."""
     executor = QdrantQueryExecutor(
         client=FakeQdrantClient(FakeRawQdrant()),  # type: ignore[arg-type]
         config=make_config(),
@@ -56,6 +66,7 @@ def test_collection_name_rejects_unsafe_tenant_identifiers() -> None:
 
 @pytest.mark.asyncio
 async def test_collection_spec_is_loaded_from_qdrant_on_cache_miss() -> None:
+    """An uncached spec is read from Qdrant and then cached."""
     raw = FakeRawQdrant()
     specs: dict[tuple[str, str], VectorIndexSpec] = {}
     executor = QdrantQueryExecutor(
@@ -74,6 +85,7 @@ async def test_collection_spec_is_loaded_from_qdrant_on_cache_miss() -> None:
 
 @pytest.mark.asyncio
 async def test_threshold_search_pages_past_previous_heuristic_cap() -> None:
+    """A thresholded search pages as deep as the requested offset needs."""
     raw = FakeRawQdrant()
     raw.points = [
         SimpleNamespace(
@@ -101,7 +113,7 @@ async def test_threshold_search_pages_past_previous_heuristic_cap() -> None:
         score_threshold=0.9,
     )
 
-    results = await executor.search(query, context=context)
+    results = await executor.search(query, access=SCOPE, context=context)
 
     assert [result.id for result in results] == [
         "point-150",
@@ -114,6 +126,7 @@ async def test_threshold_search_pages_past_previous_heuristic_cap() -> None:
 
 
 def test_query_executor_requires_qm_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the Qdrant client installed the executor cannot be built."""
     raw = FakeRawQdrant()
     monkeypatch.setattr(query_module, "qm", None)
     with pytest.raises(ImportError):
@@ -126,6 +139,7 @@ def test_query_executor_requires_qm_installed(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.asyncio
 async def test_get_uses_provider_ids_inside_the_tenant_collection() -> None:
+    """A read by ID returns the stored points of the tenant's collection."""
     raw = ExtendedRawQdrant()
     context = StorageOperationContext.system(tenant_id="tenant-a")
     raw.retrieve_records = [
@@ -155,6 +169,7 @@ async def test_get_uses_provider_ids_inside_the_tenant_collection() -> None:
 
 @pytest.mark.asyncio
 async def test_scan_returns_page_with_stringified_next_cursor() -> None:
+    """A scan page carries the provider's next offset as a string cursor."""
     raw = ExtendedRawQdrant()
     context = StorageOperationContext.system(tenant_id="tenant-a")
     raw.scroll_records = [
@@ -179,6 +194,7 @@ async def test_scan_returns_page_with_stringified_next_cursor() -> None:
 
 @pytest.mark.asyncio
 async def test_scan_returns_none_cursor_when_provider_is_exhausted() -> None:
+    """An exhausted scan returns no cursor."""
     raw = ExtendedRawQdrant()
     context = StorageOperationContext.system(tenant_id="tenant-a")
     executor = QdrantQueryExecutor(
@@ -195,6 +211,7 @@ async def test_scan_returns_none_cursor_when_provider_is_exhausted() -> None:
 
 @pytest.mark.asyncio
 async def test_search_without_threshold_uses_a_single_query_points_call() -> None:
+    """Without a threshold a search is one query of exactly ``top_k`` points."""
     raw = FakeRawQdrant()
     raw.points = [
         SimpleNamespace(
@@ -216,7 +233,7 @@ async def test_search_without_threshold_uses_a_single_query_points_call() -> Non
     )
     query = VectorSearchQuery(index_name="docs", vector=[1.0, 0.0, 0.0], top_k=3)
 
-    results = await executor.search(query, context=context)
+    results = await executor.search(query, access=SCOPE, context=context)
 
     assert [result.id for result in results] == ["point-0", "point-1", "point-2"]
     assert len(raw.query_calls) == 1
@@ -226,6 +243,7 @@ async def test_search_without_threshold_uses_a_single_query_points_call() -> Non
 
 @pytest.mark.asyncio
 async def test_threshold_search_stops_when_provider_returns_no_points() -> None:
+    """A thresholded search stops at the first empty page."""
     raw = FakeRawQdrant()
     raw.points = []
     context = StorageOperationContext.system(tenant_id="tenant-a")
@@ -241,7 +259,7 @@ async def test_threshold_search_stops_when_provider_returns_no_points() -> None:
         index_name="docs", vector=[1.0, 0.0, 0.0], top_k=5, score_threshold=0.5
     )
 
-    results = await executor.search(query, context=context)
+    results = await executor.search(query, access=SCOPE, context=context)
 
     assert results == []
     assert len(raw.query_calls) == 1
@@ -249,6 +267,7 @@ async def test_threshold_search_stops_when_provider_returns_no_points() -> None:
 
 @pytest.mark.asyncio
 async def test_threshold_search_skips_results_below_threshold() -> None:
+    """Hits below the normalized threshold are left out."""
     raw = FakeRawQdrant()
     raw.points = [
         SimpleNamespace(id="high", score=1.0, payload={}, vector=None),
@@ -267,13 +286,14 @@ async def test_threshold_search_skips_results_below_threshold() -> None:
         index_name="docs", vector=[1.0, 0.0, 0.0], top_k=5, score_threshold=0.9
     )
 
-    results = await executor.search(query, context=context)
+    results = await executor.search(query, access=SCOPE, context=context)
 
     assert [result.id for result in results] == ["high"]
 
 
 @pytest.mark.asyncio
 async def test_require_spec_raises_not_found_when_collection_missing() -> None:
+    """A missing collection raises not-found, never an empty spec."""
     raw = FakeRawQdrant()
     raw.exists = False
     context = StorageOperationContext.system(tenant_id="tenant-a")
@@ -289,6 +309,7 @@ async def test_require_spec_raises_not_found_when_collection_missing() -> None:
 
 @pytest.mark.asyncio
 async def test_require_spec_loads_named_dense_and_sparse_collection() -> None:
+    """A collection with named dense and sparse lanes loads both names."""
     raw = ExtendedRawQdrant()
     raw.named_vectors = True
     raw.sparse_vectors = True
@@ -307,6 +328,7 @@ async def test_require_spec_loads_named_dense_and_sparse_collection() -> None:
 
 
 def test_assert_dimension_rejects_mismatched_vector_length() -> None:
+    """A vector of the wrong width is refused."""
     raw = FakeRawQdrant()
     executor = QdrantQueryExecutor(
         client=FakeQdrantClient(raw),  # type: ignore[arg-type]
@@ -348,6 +370,7 @@ async def test_distinct_values_is_an_exact_facet_on_the_tenant_collection() -> N
         "docs",
         "source_item_id",
         limit=11,
+        access=SCOPE,
         context=StorageOperationContext.system(tenant_id="tenant-a"),
     )
 

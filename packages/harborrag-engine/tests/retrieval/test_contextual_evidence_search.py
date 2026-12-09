@@ -22,10 +22,13 @@ from harborrag_engine.retrieval.service.contextual import ContextualEvidenceSear
 from harborrag_engine.testing.retrieval_fakes import TopologyVectors
 
 PROFILE = ContextualIndexProfile(model="existing", dimension=3, deployment_revision="pinned")
+pytestmark = pytest.mark.unit
+
 CONTEXT = StorageOperationContext.system("tenant-1")
 
 
 def manifest(*, parent=False):
+    """Return the registry record of one generated artifact, a parent description when asked."""
     return DerivedArtifactRecord(
         artifact=ArtifactReference(
             bucket="artifacts",
@@ -59,16 +62,21 @@ def manifest(*, parent=False):
 
 
 class Authority:
+    """A derived-artifact authority with one active manifest, recording its calls."""
+
     def __init__(self, *, parent=False):
         self.records = (manifest(parent=parent),)
         self.calls = []
 
     async def active_derivations(self, tenant_id, *, access=None, artifact_kind=None, limit=100):
+        """Record the call and return the manifest."""
         self.calls.append((tenant_id, access, artifact_kind))
         return self.records
 
 
 class Vectors(TopologyVectors):
+    """Topology vectors whose generated index answers with one hit, recording each search."""
+
     def __init__(self, *, parent=False):
         super().__init__()
         self.search_calls = []
@@ -95,17 +103,21 @@ class Vectors(TopologyVectors):
             id="generated-point", score=0.8, raw_score=0.8, payload=payload
         )
 
-    async def search(self, query, *, context):
+    async def search(self, query, *, access, context):
+        """Record the search and its access, then return the generated hit."""
         self.search_calls.append((query, context))
+        self.accesses.append(access)
         return [self.hit]
 
 
 def query(**kwargs):
+    """Return a dense query of the evidence index."""
     return VectorSearchQuery(index_name="evidence", vector=[1, 0, 0], **kwargs)
 
 
 @pytest.mark.asyncio
 async def test_exact_manifest_points_are_filtered_before_search_and_mapped_back_to_raw():
+    """The generated search is limited to manifest points, within the caller's scope."""
     authority, vectors = Authority(), Vectors()
     result = await ContextualEvidenceSearch(authority, vectors, PROFILE).search(
         query(), context=CONTEXT
@@ -117,6 +129,7 @@ async def test_exact_manifest_points_are_filtered_before_search_and_mapped_back_
     scoped, context = vectors.search_calls[0]
     assert scoped.index_name == PROFILE.index_name
     assert context == CONTEXT
+    assert vectors.accesses == [CONTEXT.access.scope]
     assert scoped.filters.must[0].field == "projection_point_id"
     assert scoped.filters.must[0].value == ["generated-point"]
     assert result[0][0].payload["content"] == "Beta controls retries."
@@ -127,6 +140,7 @@ async def test_exact_manifest_points_are_filtered_before_search_and_mapped_back_
 
 @pytest.mark.asyncio
 async def test_disabled_or_unknown_lineage_does_not_search_generated_vectors():
+    """Without an active manifest nothing generated is searched or read."""
     authority, vectors = Authority(), Vectors()
     authority.records = ()
     assert (
@@ -138,6 +152,7 @@ async def test_disabled_or_unknown_lineage_does_not_search_generated_vectors():
 
 @pytest.mark.asyncio
 async def test_changed_embedding_profile_does_not_query_an_incompatible_index():
+    """A manifest of another embedding profile is not searched."""
     vectors = Vectors()
     changed = PROFILE.model_copy(update={"deployment_revision": "new"})
     assert (
@@ -162,6 +177,7 @@ async def test_changed_embedding_profile_does_not_query_an_incompatible_index():
     ],
 )
 async def test_projection_payload_cannot_escape_its_exact_authorized_manifest(field, value):
+    """A hit whose payload disagrees with its manifest is dropped before any raw read."""
     vectors = Vectors()
     vectors.hit = vectors.hit.model_copy(update={"payload": {**vectors.hit.payload, field: value}})
     assert (
@@ -175,6 +191,7 @@ async def test_projection_payload_cannot_escape_its_exact_authorized_manifest(fi
 
 @pytest.mark.asyncio
 async def test_parent_description_is_navigation_only_and_original_evidence_is_preserved():
+    """A parent description only navigates; the raw passage is what returns."""
     result = await ContextualEvidenceSearch(
         Authority(parent=True), Vectors(parent=True), PROFILE
     ).search(query(), context=CONTEXT)
@@ -187,6 +204,7 @@ async def test_parent_description_is_navigation_only_and_original_evidence_is_pr
 
 @pytest.mark.asyncio
 async def test_filtered_requests_do_not_fall_back_to_unfiltered_generated_search():
+    """A filtered query searches nothing generated, so no filter is dropped."""
     authority, vectors = Authority(), Vectors()
     filters = VectorFilter(
         must=[VectorFilterCondition(field="private_metadata", value="restricted")]
@@ -203,6 +221,7 @@ async def test_filtered_requests_do_not_fall_back_to_unfiltered_generated_search
 
 @pytest.mark.asyncio
 async def test_raw_payload_with_wrong_source_revision_is_rejected():
+    """A raw point of another document version is not returned."""
     vectors = Vectors()
     vectors.records[1] = vectors.records[1].model_copy(
         update={

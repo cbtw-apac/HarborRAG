@@ -18,11 +18,14 @@ from harborrag_engine.testing.retrieval_fakes import (
     FakeChunkReader,
     FakeEmbedClient,
     FakeVectorRepository,
+    reader_access,
 )
 from harborrag_engine.testing.retrieval_fakes import policy as _policy
 from harborrag_engine.testing.retrieval_fakes import resources as _resources
 from harborrag_runtime.config.graph_build import GraphBuildConfig
 from harborrag_runtime.ingestion.field_indexes import declared_field_indexes
+
+pytestmark = pytest.mark.unit
 
 ISSUE = "jira://DEMO/DEMO-116680"
 
@@ -38,6 +41,7 @@ class IndexedVectors(FakeVectorRepository):
         self.facets: list[str] = []
 
     async def indexed_payload_fields(self, index_name, *, refresh=False, context):
+        """Return the indexed keys, switching to ``later`` on a refresh."""
         del index_name, context
         if refresh:
             self.refreshes += 1
@@ -45,13 +49,17 @@ class IndexedVectors(FakeVectorRepository):
                 self.indexed = self.later
         return self.indexed
 
-    async def distinct_values(self, index_name, field, *, filters=None, limit, context):
-        del index_name, filters, limit, context
+    async def distinct_values(  # noqa: PLR0913 - mirrors the vector port
+        self, index_name, field, *, filters=None, limit, access, context
+    ):
+        """Record the facet field and return the one issue."""
+        del index_name, filters, limit, access, context
         self.facets.append(field)
         return (ISSUE,)
 
     @property
     def queries(self):
+        """Every recorded search, dense, sparse and hybrid."""
         return [*self.dense_queries, *self.sparse_queries, *self.hybrid_queries]
 
 
@@ -101,11 +109,16 @@ def _skill_set() -> RetrievalOptions:
 
 @pytest.mark.asyncio
 async def test_an_unindexed_source_field_fails_before_any_scan():
+    """A ``fields.*`` key with no payload index is refused before any facet or search."""
     vectors = IndexedVectors(frozenset({"source_item_id", "fields.position_level"}))
 
     with pytest.raises(HarborValidationError, match="no payload index") as caught:
         await _service(vectors).retrieve(
-            "node developer", tenant_id="tenant-1", top_k=5, options=_skill_set()
+            "node developer",
+            tenant_id="tenant-1",
+            top_k=5,
+            options=_skill_set(),
+            access=reader_access(),
         )
 
     assert caught.value.details == {
@@ -120,12 +133,17 @@ async def test_an_unindexed_source_field_fails_before_any_scan():
 
 @pytest.mark.asyncio
 async def test_an_index_added_since_the_cache_was_filled_is_honoured():
+    """An index added after the cache was filled is found on the refresh and used."""
     vectors = IndexedVectors(
         frozenset({"source_item_id"}), later=frozenset({"source_item_id", "fields.skill_set"})
     )
 
     await _service(vectors).retrieve(
-        "node developer", tenant_id="tenant-1", top_k=5, options=_skill_set()
+        "node developer",
+        tenant_id="tenant-1",
+        top_k=5,
+        options=_skill_set(),
+        access=reader_access(),
     )
 
     assert vectors.facets == ["source_item_id"]
@@ -134,6 +152,7 @@ async def test_an_index_added_since_the_cache_was_filled_is_honoured():
 
 @pytest.mark.asyncio
 async def test_an_unknown_filter_key_is_refused_before_searching():
+    """A filter key that is not indexed is refused before any search."""
     vectors = FakeVectorRepository()
 
     with pytest.raises(HarborValidationError, match="unsupported evidence filter"):
@@ -143,9 +162,10 @@ async def test_an_unknown_filter_key_is_refused_before_searching():
             top_k=5,
             options=RetrievalOptions(
                 filters=VectorFilter(
-                    must=[VectorFilterCondition(field="document_title", value="Hung Tran")]
+                    must=[VectorFilterCondition(field="document_title", value="Alex Example")]
                 )
             ),
+            access=reader_access(),
         )
 
     assert vectors.dense_queries == vectors.hybrid_queries == []
@@ -153,8 +173,9 @@ async def test_an_unknown_filter_key_is_refused_before_searching():
 
 @pytest.mark.asyncio
 async def test_identical_texts_are_collapsed_and_counted():
+    """Copies of one text are collapsed into the best-ranked one and counted."""
     report = await _service(RepeatingVectors()).retrieve(
-        "java developer spring boot", tenant_id="tenant-1", top_k=5
+        "java developer spring boot", tenant_id="tenant-1", top_k=5, access=reader_access()
     )
 
     assert [result.text for result in report.results] == [
@@ -167,6 +188,7 @@ async def test_identical_texts_are_collapsed_and_counted():
 
 
 def test_declared_facets_become_typed_source_field_indexes():
+    """Declared source-field facets become typed payload indexes; standard attributes do not."""
     config = GraphBuildConfig.model_validate(
         {
             "tenants": [

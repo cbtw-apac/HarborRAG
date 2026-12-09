@@ -34,7 +34,7 @@ Commands:
                      Start only the ingestion worker; reuse its image by default
   api [--build]      Start only the API, then refresh the MCP server's read-only
                      accounts; reuse its image and never start a worker
-  mcp-access         Set the password of the MCP server's read-only PostgreSQL role
+  mcp-access         Set the passwords of the MCP server's read-only PostgreSQL logins
                      and create or refresh its MinIO user; 'up' and 'api' already run it
   sharepoint-login [--logout] [--device cpu|gpu]
                      Sign the worker in to SharePoint (auth_mode: device_code);
@@ -103,29 +103,33 @@ ensure_metrics_scrape_token() {
     ensure_generated_value "${API_ENV_FILE}" HARBORRAG_METRICS_SCRAPE_TOKEN
 }
 
-# The MCP server's Compose file needs both passwords for every command, even one that
+# The MCP server's Compose file needs every password for every command, even one that
 # opens no database, so bootstrap writes them before any account exists.
 ensure_mcp_store_passwords() {
     ensure_generated_value "${DATABASE_ENV_FILE}" POSTGRES_MCP_PASSWORD
+    ensure_generated_value "${DATABASE_ENV_FILE}" POSTGRES_SEARCH_PASSWORD
     ensure_generated_value "${DATABASE_ENV_FILE}" MINIO_MCP_PASSWORD
 }
 
-# Give the MCP server's read-only PostgreSQL role its login password and create or refresh
-# its MinIO user, with the passwords in the database env file, generating blank ones first.
-# The control-plane migrations create the role and its table grants, so this runs after
-# the API has started once. The password reaches psql through the environment and the
-# statement is kept out of the server log.
+# Give the MCP server's read-only PostgreSQL role and the harborrag_search login that
+# permission lookups use their login passwords, and create or refresh its MinIO user, with
+# the passwords in the database env file, generating blank ones first. The control-plane
+# migrations create both roles and their table grants, so this runs after the API has
+# started once, and changes neither password while either role is missing. The passwords
+# reach psql through the environment and the statements are kept out of the server log.
 grant_mcp_store_access() {
     require_file "${DATABASE_ENV_FILE}" "database environment"
     ensure_mcp_store_passwords
     require_data_network
 
-    echo "Setting the MCP server's PostgreSQL password and MinIO user..."
+    echo "Setting the MCP server's PostgreSQL passwords and MinIO user..."
     # shellcheck disable=SC2016  # expanded by the shell inside the container
     POSTGRES_MCP_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" POSTGRES_MCP_PASSWORD)" \
-        data_compose exec -T -e POSTGRES_MCP_PASSWORD postgres \
+    POSTGRES_SEARCH_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" POSTGRES_SEARCH_PASSWORD)" \
+        data_compose exec -T -e POSTGRES_MCP_PASSWORD -e POSTGRES_SEARCH_PASSWORD postgres \
         sh -c 'psql -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}"' <<'SQL'
 \getenv mcp_password POSTGRES_MCP_PASSWORD
+\getenv search_password POSTGRES_SEARCH_PASSWORD
 BEGIN;
 SET LOCAL log_statement = 'none';
 SET LOCAL log_min_error_statement = panic;
@@ -134,16 +138,20 @@ BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'harborrag_mcp') THEN
         RAISE EXCEPTION 'harborrag_mcp does not exist yet: start the API once so the migrations create it, then run mcp-access again';
     END IF;
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'harborrag_search') THEN
+        RAISE EXCEPTION 'harborrag_search does not exist yet: start the API once so the migrations create it, then run mcp-access again';
+    END IF;
 END
 $$;
 ALTER ROLE harborrag_mcp LOGIN PASSWORD :'mcp_password';
+ALTER ROLE harborrag_search LOGIN PASSWORD :'search_password';
 COMMIT;
 SQL
     MINIO_MCP_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" MINIO_MCP_PASSWORD)" \
         data_compose exec -T -e MINIO_MCP_PASSWORD minio \
         bash -c "$(<"${ROOT_DIR}/scripts/deployment/common/mcp-minio-user.sh")" \
         <"${ROOT_DIR}/deploy/compose/minio/mcp-reader-policy.json"
-    echo "The MCP server reads as harborrag_mcp in PostgreSQL and harborrag-mcp in MinIO."
+    echo "The MCP server reads as harborrag_mcp and harborrag_search in PostgreSQL and harborrag-mcp in MinIO."
 }
 
 # Best effort after the API is healthy: a failure here must not fail a start whose API is

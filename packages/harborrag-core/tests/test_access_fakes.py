@@ -32,9 +32,13 @@ from harborrag_core.security.access_admin import (
     NewUser,
     TenantBootstrap,
 )
-from harborrag_core.security.access_rules import Narrowing
+from harborrag_core.security.access_rules import DocumentFacts, Narrowing
 from harborrag_core.security.api_keys import parse_key
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT
+from harborrag_core.security.canary_corpus import (
+    CANARY_CORPUS,
+    CANARY_DOCUMENT_NAME,
+    CANARY_ISSUED_AT,
+)
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 
@@ -261,3 +265,15 @@ def test_remove_member_of_a_non_member_is_a_key_error() -> None:
 
     with pytest.raises(KeyError):
         store.remove_member("eng.user", "Recruitment")
+
+
+@pytest.mark.asyncio
+async def test_put_document_is_visible_to_document_facts() -> None:
+    """Kills a ``put_document`` that stores nothing, so a final check cannot see the document."""
+    store, _ = build()
+    existing = store.document("cpm", CANARY_DOCUMENT_NAME)
+    added = DocumentFacts(DocumentId("doc-added"), existing.labels, existing.active_version_id)
+
+    store.put_document(added)
+
+    assert (await store.document_facts([added.document_id]))[added.document_id] == added

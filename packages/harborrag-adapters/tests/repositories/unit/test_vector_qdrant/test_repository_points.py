@@ -1,3 +1,5 @@
+"""Qdrant repository writes, reads, deletes and searches through its query executor."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -16,6 +18,7 @@ from harborrag_adapters.repositories.vector.qdrant import (
     repository as repository_module,
 )
 from harborrag_adapters.repositories.vector.qdrant.repository import QdrantVectorRepository
+from harborrag_core.schemas.ids import TenantId
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import (
     HybridSearchQuery,
@@ -25,12 +28,18 @@ from harborrag_core.schemas.vector import (
     VectorIndexSpec,
     VectorSearchQuery,
 )
+from harborrag_core.security import AccessScope
 
 from .fakes import ExtendedModels, ExtendedRawQdrant, FakeQdrantClient, FakeRawQdrant, make_config
+
+pytestmark = pytest.mark.unit
+
+SCOPE = AccessScope.whole_tenant(TenantId("tenant-a"))
 
 
 @pytest.mark.asyncio
 async def test_qdrant_upsert_rejects_cross_tenant_point_with_storage_error() -> None:
+    """A point of another tenant is refused with a storage authorization error."""
     raw = FakeRawQdrant()
     repository = QdrantVectorRepository(
         make_config(),
@@ -52,6 +61,7 @@ async def test_qdrant_upsert_rejects_cross_tenant_point_with_storage_error() -> 
 async def test_upsert_keeps_the_approved_payload_unchanged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An upsert stores the payload exactly as approved."""
     monkeypatch.setattr(repository_module, "qm", ExtendedModels)
     monkeypatch.setattr(collections_module, "qm", ExtendedModels)
     raw = ExtendedRawQdrant()
@@ -86,6 +96,7 @@ async def test_upsert_keeps_the_approved_payload_unchanged(
 async def test_upsert_sends_named_dense_and_sparse_vectors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An upsert sends the named dense and sparse vectors of each point."""
     monkeypatch.setattr(repository_module, "qm", ExtendedModels)
     monkeypatch.setattr(collections_module, "qm", ExtendedModels)
     raw = ExtendedRawQdrant()
@@ -122,6 +133,7 @@ async def test_upsert_sends_named_dense_and_sparse_vectors(
 
 @pytest.mark.asyncio
 async def test_repository_get_delegates_to_query_executor() -> None:
+    """A read by ID returns the points the query executor reads."""
     raw = ExtendedRawQdrant()
     raw.retrieve_records = [
         SimpleNamespace(
@@ -142,6 +154,7 @@ async def test_repository_get_delegates_to_query_executor() -> None:
 async def test_delete_sends_tenant_scoped_filter_selector(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A delete waits and targets the tenant's own collection."""
     monkeypatch.setattr(repository_module, "qm", ExtendedModels)
     monkeypatch.setattr(collections_module, "qm", ExtendedModels)
     raw = ExtendedRawQdrant()
@@ -158,6 +171,7 @@ async def test_delete_sends_tenant_scoped_filter_selector(
 
 @pytest.mark.asyncio
 async def test_repository_scan_delegates_to_query_executor() -> None:
+    """A scan returns the page the query executor reads."""
     raw = ExtendedRawQdrant()
     repository = QdrantVectorRepository(make_config(), client=FakeQdrantClient(raw))  # type: ignore[arg-type]
     context = StorageOperationContext.system(tenant_id="tenant-a")
@@ -170,6 +184,7 @@ async def test_repository_scan_delegates_to_query_executor() -> None:
 
 @pytest.mark.asyncio
 async def test_repository_search_delegates_to_query_executor() -> None:
+    """A dense search returns the hits the query executor reads."""
     raw = FakeRawQdrant()
     raw.points = [SimpleNamespace(id="point-0", score=0.9, payload={}, vector=None)]
     repository = QdrantVectorRepository(make_config(), client=FakeQdrantClient(raw))  # type: ignore[arg-type]
@@ -179,7 +194,7 @@ async def test_repository_search_delegates_to_query_executor() -> None:
     )
     query = VectorSearchQuery(index_name="docs", vector=[1.0, 0.0, 0.0], top_k=1)
 
-    results = await repository.search(query, context=context)
+    results = await repository.search(query, access=SCOPE, context=context)
 
     assert [result.id for result in results] == ["point-0"]
 
@@ -188,6 +203,7 @@ async def test_repository_search_delegates_to_query_executor() -> None:
 async def test_sparse_search_uses_named_sparse_lane_and_normalizes_score(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A sparse search queries the named sparse lane and normalizes its score."""
     monkeypatch.setattr(query_module, "qm", ExtendedModels)
     raw = FakeRawQdrant()
     raw.sparse_points = [
@@ -216,6 +232,7 @@ async def test_sparse_search_uses_named_sparse_lane_and_normalizes_score(
             sparse_vector=SparseVector(indices=[2], values=[1.0]),
             top_k=1,
         ),
+        access=SCOPE,
         context=context,
     )
 
@@ -226,6 +243,7 @@ async def test_sparse_search_uses_named_sparse_lane_and_normalizes_score(
 
 @pytest.mark.asyncio
 async def test_hybrid_search_raises_capability_error() -> None:
+    """A hybrid search of a collection without a sparse lane is refused."""
     raw = FakeRawQdrant()
     repository = QdrantVectorRepository(make_config(), client=FakeQdrantClient(raw))  # type: ignore[arg-type]
     context = StorageOperationContext.system(tenant_id="tenant-a")
@@ -236,13 +254,17 @@ async def test_hybrid_search_raises_capability_error() -> None:
     )
 
     with pytest.raises(HarborStorageCapabilityError):
-        await repository.hybrid_search(query, context=context)
+        await repository.hybrid_search(query, access=SCOPE, context=context)
 
 
 @pytest.mark.asyncio
 async def test_hybrid_search_fuses_dense_and_sparse_rankings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A hybrid search fuses both lanes and measures the sparse-only hit.
+
+    The third Qdrant call measures the dense similarity of the hit only sparse found.
+    """
     monkeypatch.setattr(repository_module, "qm", ExtendedModels)
     monkeypatch.setattr(collections_module, "qm", ExtendedModels)
     monkeypatch.setattr(query_module, "qm", ExtendedModels)
@@ -295,6 +317,7 @@ async def test_hybrid_search_fuses_dense_and_sparse_rankings(
             dense_weight=0.5,
             top_k=3,
         ),
+        access=SCOPE,
         context=context,
     )
 
@@ -303,5 +326,4 @@ async def test_hybrid_search_fuses_dense_and_sparse_rankings(
         "dense-only",
         "sparse-only",
     ]
-    # The third call measures the dense similarity of the hit only sparse found.
     assert [call["using"] for call in raw.query_calls] == ["dense", "sparse", "dense"]
