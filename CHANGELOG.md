@@ -48,6 +48,10 @@ server, and give each deployment its own Temporal namespace.
 - The engine turns an API key into the caller's access, checks each request against it, and re-checks search results before they are returned. Nothing uses it yet. [#177](https://github.com/cbtw-apac/HarborRAG/pull/177)
 - The engine can add users and groups, change memberships, grant and revoke access, issue, rotate and revoke keys, and explain why a person can or cannot read a document. Each change is checked against the caller's admin grants and recorded in the audit log. Nothing calls it over HTTP yet. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
+#### harborrag-mcp-server
+
+- Ask the `whoami` tool which key, groups and grants your MCP calls run with. [#196](https://github.com/cbtw-apac/HarborRAG/pull/196)
+
 ### Changed
 
 #### harborrag-app
@@ -100,6 +104,11 @@ server, and give each deployment its own Temporal namespace.
 #### Deployment
 
 - The development setup now gives the local MCP server a read-only database login for permission checks. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+
+#### harborrag-mcp-server
+
+- **Breaking.** Every MCP tool call runs for a HarborRAG key and reads only what its grants cover: stdio needs a key, the owner token reads nothing, the key file is gone, and refusals read as one short outcome. [#196](https://github.com/cbtw-apac/HarborRAG/pull/196)
+- A stdio MCP server refuses to start with a key issued for another environment, instead of failing every call. [#196](https://github.com/cbtw-apac/HarborRAG/pull/196)
 
 ### Removed
 
