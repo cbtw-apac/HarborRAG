@@ -172,9 +172,8 @@ need a tenant-wide grant of the route's role; a project-scoped ingestor or admin
 sources the key's grants cover. Chat sessions and `Idempotency-Key`
 replay belong to the caller, not the key, so a person's other keys reach the same
 sessions. A key moved from an earlier release keeps its old owner, such as `user-alex`,
-so it still reaches the sessions it started. Reading a session's messages and the
-connection picker answer `403 closed_under_acl` for a valid key until access control
-covers them.
+so it still reaches the sessions it started. Reading a session's messages redacts each
+answer made under other access than the key has in the tenant now.
 
 Order of failure: a missing, invalid, expired or revoked key returns `401`; a target
 outside the grants returns `404`, hiding whether it exists; a role too low returns `403`;
@@ -207,7 +206,8 @@ and [Validation](../detailed-guides/mcp-server/tool-configuration.md#validation)
 ## Read access inside a tenant
 
 Being in a tenant does not let a principal read every document in it. Over HTTP,
-`POST /v1/search` and chat read what the key's grants cover, in
+`POST /v1/search`, `GET /v1/evidence/{evidence_id}`, chat and the connection picker read
+what the key's grants cover, in
 either corpus access mode, and `harborrag chat` reads the whole tenant as the local
 operator; see [Configure API authentication](#configure-api-authentication) and
 [Ask from the CLI](../chat/README.md#ask-from-the-cli). Until MCP keys carry grants, MCP
@@ -318,7 +318,7 @@ deleting authoritative data does not guarantee every rebuildable projection is g
 | API returns `400 tenant_required` | The key's grants span every tenant; send `X-Tenant-Id` or `?tenant_id=`. |
 | API returns `401` | Check that the `Authorization: Bearer <key>` header is present and the key is neither expired nor revoked. `harborrag auth keys list` shows its state. |
 | API returns `403 forbidden` | The key's role is too low for the route; a grant with a higher role is needed. |
-| API returns `403 closed_under_acl` | The route is closed to every valid key until access control covers it. Only reading a session's messages, `GET /v1/chat/sessions/{session_id}/messages`, and the connection picker, `GET /v1/projects/{project_id}/connections`, are closed. |
+| A session's history returns answers with `content: ""` and `redacted: true` | The key's access in the tenant changed after those answers were made, a widened grant included, or they were stored before 2.1.0. Ask again to get an answer under the key's current access; see [Redacted answers](../chat/memory.md#redacted-answers). |
 | API returns `404` for a known item | The item is outside the key's grants, or in another tenant; check the key's tenant and grants with `GET /v1/me`. |
 | API returns `422` for a tenant | Use an ID matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. |
 | API refuses to start and names `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET` | Both variables were removed; unset them and use a HarborRAG key. Issue the first one with `harborrag auth bootstrap-admin`. |

@@ -16,7 +16,7 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 
-pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("open_closed_routes")]
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture

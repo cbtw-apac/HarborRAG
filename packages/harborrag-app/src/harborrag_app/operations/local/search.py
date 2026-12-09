@@ -1,8 +1,8 @@
-"""In-process passage search as the scope's caller.
+"""In-process passage search, and evidence reads by ID, as the scope's caller.
 
 The caller comes only from the scope's access, never from the body. Over HTTP that is the
 verified key, and in the CLI ``local_operator_access``. The access check, the filtered
-search and the final check all run in the application service.
+search or read, and the final check all run in the application service.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from harborrag_app.operations.contract import OPERATIONS
 from harborrag_app.operations.local.chat import filter_group
+from harborrag_app.operations.schemas.evidence import EvidenceOut
 from harborrag_app.operations.schemas.search import SearchHit, SearchRequest, SearchResponse
 from harborrag_app.operations.scope import UNAUTHENTICATED, Scope
 from harborrag_core.contracts.errors import HarborAuthError, HarborValidationError
@@ -28,9 +29,9 @@ CONNECTION_FILTER_REFUSED = "search narrows by project_ids and source_ids, not b
 
 
 class SearchOps:
-    """The search operation of ``LocalOperations``.
+    """The search and evidence read operations of ``LocalOperations``.
 
-    ``LocalOperations`` sets ``_app_service``, whose search runs it.
+    ``LocalOperations`` sets ``_app_service``, which runs both.
     """
 
     _app_service: AppService
@@ -63,6 +64,31 @@ class SearchOps:
             scope.access, tenant_id=scope.tenant_id, query=_search_query(body)
         )
         return SearchResponse(items=[SearchHit.from_result(result) for result in response.results])
+
+    async def read_evidence(self, scope: Scope, evidence_id: str) -> EvidenceOut:
+        """Return the passage ``evidence_id`` when the scope's caller may read it.
+
+        Args:
+            scope: Caller, grants and tenant, with the access of the verified key.
+            evidence_id: A search hit's ``evidence_id``; must not be blank.
+
+        Returns:
+            The passage, its document version and a safe citation locator.
+
+        Raises:
+            HarborAuthError: The scope has no caller access, from a verified key or the
+                CLI's local operator.
+            HarborNotFoundError: The passage is unknown or outside the grants, with one
+                message for both.
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        if scope.access is None:
+            raise HarborAuthError(UNAUTHENTICATED)
+        scope.require(OPERATIONS["read_evidence"].role)
+        item = await self._app_service.read_evidence(
+            scope.access, tenant_id=scope.tenant_id, evidence_id=evidence_id
+        )
+        return EvidenceOut.from_item(item)
 
 
 def _search_query(body: SearchRequest) -> SearchQuery:

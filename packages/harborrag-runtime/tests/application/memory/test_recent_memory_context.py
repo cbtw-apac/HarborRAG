@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 import pytest
 
 from harborrag_core.domain.identity import MemoryIdentity
+from harborrag_core.ports.conversation import ConversationMessage
 from harborrag_runtime.application.memory.context import recent_memory_context
 from harborrag_runtime.memory.messages import answer_message, question_message
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
@@ -14,19 +16,32 @@ from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 pytestmark = pytest.mark.unit
 
 IDENTITY = MemoryIdentity("ACME", "reader", "alice", "session")
+FINGERPRINT = "a1" * 32
+"""The reader's scope fingerprint now; an answer stored under it is replayed."""
+OTHER_FINGERPRINT = "b2" * 32
+
+
+def _answer(
+    content: str, *, partial: bool = False, fingerprint: str | None = FINGERPRINT
+) -> ConversationMessage:
+    """Return an assistant answer stored under ``fingerprint``."""
+    return replace(answer_message(content, partial=partial), access_fingerprint=fingerprint)
 
 
 @pytest.mark.asyncio
 async def test_only_latest_three_complete_exchanges_enter_context() -> None:
+    """Only the newest three exchanges are replayed; every message stays stored."""
     memory = InMemoryConversationMemory()
     await memory.create(IDENTITY.conversation())
     for index in range(5):
         await memory.append_messages(
             IDENTITY.conversation(),
-            (question_message(f"question-{index}"), answer_message(f"answer-{index}")),
+            (question_message(f"question-{index}"), _answer(f"answer-{index}")),
         )
 
-    context = await recent_memory_context(memory, IDENTITY, "and next?")
+    context = await recent_memory_context(
+        memory, IDENTITY, "and next?", reader_fingerprint=FINGERPRINT
+    )
 
     assert [message.content for message in context.messages] == [
         "question-2",
@@ -42,27 +57,64 @@ async def test_only_latest_three_complete_exchanges_enter_context() -> None:
 
 @pytest.mark.asyncio
 async def test_partial_and_unmatched_messages_do_not_displace_completed_exchanges() -> None:
+    """Partial answers and an unanswered question leave the completed exchange in the window."""
     memory = InMemoryConversationMemory(max_messages=100)
     await memory.create(IDENTITY.conversation())
-    complete = (question_message("complete question"), answer_message("complete answer"))
+    complete = (question_message("complete question"), _answer("complete answer"))
     await memory.append_messages(IDENTITY.conversation(), complete)
     for index in range(20):
         await memory.append_messages(
             IDENTITY.conversation(),
-            (question_message(f"interrupted-{index}"), answer_message("partial", partial=True)),
+            (question_message(f"interrupted-{index}"), _answer("partial", partial=True)),
         )
     await memory.append_messages(IDENTITY.conversation(), (question_message("unanswered"),))
 
-    context = await recent_memory_context(memory, IDENTITY, "now")
+    context = await recent_memory_context(memory, IDENTITY, "now", reader_fingerprint=FINGERPRINT)
 
     assert context.messages == complete
 
 
 @pytest.mark.asyncio
-async def test_empty_history_needs_no_memory_model() -> None:
+async def test_answers_made_under_other_access_are_left_out_and_questions_stay() -> None:
+    """An answer stored under another fingerprint, or under none, never enters the context.
+
+    The questions of those exchanges stay, and so does the answer stored under the reader's
+    fingerprint.
+
+    Mutants killed: the window read without the fingerprint check; a missing fingerprint
+    treated as a match.
+    """
     memory = InMemoryConversationMemory()
     await memory.create(IDENTITY.conversation())
-    context = await recent_memory_context(memory, IDENTITY, "first question")
+    exchanges = (
+        (question_message("before access control"), _answer("legacy answer", fingerprint=None)),
+        (
+            question_message("before the change"),
+            _answer("old answer", fingerprint=OTHER_FINGERPRINT),
+        ),
+        (question_message("after the change"), _answer("current answer")),
+    )
+    for exchange in exchanges:
+        await memory.append_messages(IDENTITY.conversation(), exchange)
+
+    context = await recent_memory_context(memory, IDENTITY, "now", reader_fingerprint=FINGERPRINT)
+
+    assert [message.content for message in context.messages] == [
+        "before access control",
+        "before the change",
+        "after the change",
+        "current answer",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_empty_history_needs_no_memory_model() -> None:
+    """A session with no history replays nothing and searches the question as asked."""
+    memory = InMemoryConversationMemory()
+    await memory.create(IDENTITY.conversation())
+    context = await recent_memory_context(
+        memory, IDENTITY, "first question", reader_fingerprint=FINGERPRINT
+    )
     assert context.messages == ()
     assert context.standalone_query == "first question"
 
@@ -71,11 +123,15 @@ async def test_empty_history_needs_no_memory_model() -> None:
 async def test_history_failure_returns_empty_context_without_logging_content(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """A history store failure gives an empty window and a log without message text."""
+
     class BrokenMemory(InMemoryConversationMemory):
         async def recent_complete_messages(self, identity, *, limit=3):
             raise RuntimeError("private message content")
 
-    context = await recent_memory_context(BrokenMemory(), IDENTITY, "secret question")
+    context = await recent_memory_context(
+        BrokenMemory(), IDENTITY, "secret question", reader_fingerprint=FINGERPRINT
+    )
     assert context.messages == ()
     assert context.standalone_query == "secret question"
     (record,) = caplog.records

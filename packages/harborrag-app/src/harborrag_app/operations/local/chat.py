@@ -159,8 +159,11 @@ class ChatOps:
     ) -> MessageList:
         """List one of the caller's sessions' messages with their citations, newest first.
 
+        An answer made under other access than the scope's grants give in the tenant now
+        comes back redacted: no text, no citations and ``redacted`` true.
+
         Args:
-            scope: Caller and tenant.
+            scope: Caller, grants and tenant.
             session_id: The session to read.
             cursor: ``next_cursor`` of the previous page.
             limit: Page size.
@@ -169,12 +172,15 @@ class ChatOps:
             One page of the session's messages and the cursor of the next one.
 
         Raises:
+            HarborAuthError: The scope has no caller access, from a verified key or the
+                CLI's local operator.
             HarborNotFoundError: The session does not exist or is not the caller's.
             HarborValidationError: ``cursor`` is malformed or not from this session.
         """
+        access = _verified_caller(scope)
         scope.require(OPERATIONS["list_conversation_messages"].role)
         result = await self._app_service.conversation_messages(
-            _access(scope, session_id), cursor=cursor, limit=limit
+            _access(scope, session_id), cursor=cursor, limit=limit, caller=access
         )
         return MessageList.model_validate(result.data)
 

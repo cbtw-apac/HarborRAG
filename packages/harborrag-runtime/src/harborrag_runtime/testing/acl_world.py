@@ -59,6 +59,7 @@ from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CanaryCorpus,
     CanaryDocument,
+    CanarySource,
     canary_document_id,
     canary_project_id,
     canary_source_id,
@@ -456,16 +457,18 @@ class CanarySearchWorld:
         )
 
     def runtime(self, chat: FakeChatFacade) -> FakeRuntime:
-        """Return a runtime handle whose retrieval facade searches this world.
+        """Return a runtime handle whose retrieval and knowledge facades read this world.
 
         Args:
             chat: Chat model double of the runtime.
 
         Returns:
             A ``FakeRuntime`` whose ``retrieval`` is a real ``RetrievalFacade`` over
-            ``retrieval``.
+            ``retrieval``, and whose ``knowledge`` is ``knowledge``.
         """
-        return FakeRuntime(chat, RetrievalFacade(_RetrievalOwner(self.retrieval)))
+        return FakeRuntime(
+            chat, RetrievalFacade(_RetrievalOwner(self.retrieval)), knowledge=self.knowledge
+        )
 
 
 @asynccontextmanager
@@ -727,14 +730,16 @@ def _point(
         "section_path": [document.name],
         "source_scope_id": canary_source_scope_id(document.source_key),
         "source_item_id": document.name,
-        "citation_locator": {"uri": _citation_uri(document)},
+        "citation_locator": {"uri": _citation_uri(source, document)},
         **labels.payload(),
     }
     return _CanaryPoint(TenantId(project.tenant_id), text, payload)
 
 
-def _citation_uri(document: CanaryDocument) -> str:
-    """Return the synthetic source page every version of a document cites."""
+def _citation_uri(source: CanarySource, document: CanaryDocument) -> str:
+    """Return the link every version of a document cites: the source's own, or a synthetic page."""
+    if source.citation_uri is not None:
+        return source.citation_uri
     return f"https://docs.example.test/{document.source_key}/{document.name}"
 
 
@@ -802,7 +807,7 @@ def _chunk_record(
         search_text=text,
         token_count=len(text.split()),
         content_hash=sha256(text.encode()).hexdigest(),
-        citation_locator=CitationLocator(uri=_citation_uri(document)),
+        citation_locator=CitationLocator(uri=_citation_uri(source, document)),
         hierarchy=ChunkHierarchy(document_title=document.name, section_path=(document.name,)),
         security=ChunkSecurity(permission_set_id="permission-set:canary"),
     )

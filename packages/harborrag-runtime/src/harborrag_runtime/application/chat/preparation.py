@@ -69,35 +69,64 @@ class PreparedTurn:
     context: MemoryContext
 
 
+@dataclass(frozen=True, slots=True)
+class TurnScope:
+    """What one turn may read, fixed when the turn is admitted.
+
+    Attributes:
+        retrieval: The caller's scope narrowed to the turn's projects and connections,
+            which retrieval searches.
+        fingerprint: ``caller_scope_fingerprint`` of the caller. The turn's answer is
+            stored under it, and only stored answers made under it reach the prompt.
+    """
+
+    retrieval: RetrievalScope
+    fingerprint: str
+
+
 async def prepare_turn(
     resources: ChatTurnResources,
     query: str,
     identity: MemoryIdentity,
     options: ChatExecutionOptions,
     *,
-    scope: RetrievalScope,
+    scope: TurnScope,
 ) -> PreparedTurn:
     """Load the last three exchanges, search the raw query, and build the request.
 
     Context is loaded before the current question is persisted, so the prompt
-    contains that question once; a one-off question has none. Retrieval reads only
-    ``scope.access``, within ``scope.filters``, at the ``retrieval.top_k`` and
+    contains that question once; a one-off question has none. An answer in those
+    exchanges made under another fingerprint than ``scope.fingerprint`` stays out of the
+    prompt, while its question goes in. Retrieval reads only ``scope.retrieval.access``,
+    within ``scope.retrieval.filters``, at the ``retrieval.top_k`` and
     ``retrieval.rerank`` of the identity's project. It searches passages flat: chat never
     observes the graph or adds graph guidance, whatever ``chat_retrieval_graph_search``
     says. Older conversation history does not enter the prompt. Results are gated once by
     the minimum relevance, before they become both the model's evidence and the caller's
     citations, so an answer is never reported as grounded in a document too weak a match
     to be shown to the model.
+
+    Args:
+        resources: The turn's ports.
+        query: The question.
+        identity: The turn's owner, session and project.
+        options: Mode, model and trace of the turn.
+        scope: What the turn may read.
+
+    Returns:
+        The model request, the passages it holds, and the replayed history.
     """
     context = (
-        await recent_memory_context(resources.memory, identity, query)
+        await recent_memory_context(
+            resources.memory, identity, query, reader_fingerprint=scope.fingerprint
+        )
         if identity.session_id is not None
         else empty_memory_context(query)
     )
     response = await search_documents(
         resources.runtime(),
         context,
-        scope=scope,
+        scope=scope.retrieval,
         top_k=await chat_top_k(resources.config, identity, resources.settings),
         rerank=await chat_rerank(resources.config, identity),
     )

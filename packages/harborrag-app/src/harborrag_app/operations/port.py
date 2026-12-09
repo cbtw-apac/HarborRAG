@@ -38,6 +38,7 @@ from harborrag_app.operations.schemas.connections import (
     ProjectWriteRequest,
     SourceTypePage,
 )
+from harborrag_app.operations.schemas.evidence import EvidenceOut
 from harborrag_app.operations.schemas.ingestions import (
     FailurePage,
     FailureQuery,
@@ -313,4 +314,8 @@ class Operations(Protocol):
 
     async def search(self, scope: Scope, body: SearchRequest) -> SearchResponse:
         """Return the passages the scope's key may read that answer the query."""
+        ...
+
+    async def read_evidence(self, scope: Scope, evidence_id: str) -> EvidenceOut:
+        """Return one passage the scope's key may read, by its ID."""
         ...

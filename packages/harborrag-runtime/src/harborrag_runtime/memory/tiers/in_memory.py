@@ -409,6 +409,14 @@ class InMemoryConversationMemory:
     ) -> tuple[ConversationMessage, ...]:
         """Return messages after ``after_message_id`` (from the start when None), oldest first.
 
+        Args:
+            identity: The session's owner and ID.
+            after_message_id: The cursor message, or ``None`` for the start.
+            limit: Most messages to return; at least 1.
+
+        Returns:
+            Up to ``limit`` messages after the cursor, oldest first.
+
         Raises:
             ValueError: ``after_message_id`` is not in the session.
         """
@@ -430,6 +438,14 @@ class InMemoryConversationMemory:
         limit: int,
     ) -> tuple[ConversationMessage, ...]:
         """Return messages older than ``before_message_id`` (the newest when None), newest first.
+
+        Args:
+            identity: The session's owner and ID.
+            before_message_id: The cursor message, or ``None`` for the newest.
+            limit: Most messages to return; at least 1.
+
+        Returns:
+            Up to ``limit`` history messages before the cursor, newest first.
 
         Raises:
             ValueError: ``before_message_id`` is not in the history.
@@ -476,13 +492,22 @@ class InMemoryConversationMemory:
         identity: ConversationIdentity,
         turn: ConversationTurn,
     ) -> None:
-        """Append one completed turn as a user and assistant message pair."""
+        """Append one completed turn as a user and assistant message pair.
+
+        The answer keeps the turn's access fingerprint.
+        """
         now = utc_now()
         await self.append_messages(
             identity,
             (
                 ConversationMessage(new_message_id(), "user", turn.user_content, now),
-                ConversationMessage(new_message_id(), "assistant", turn.assistant_content, now),
+                ConversationMessage(
+                    new_message_id(),
+                    "assistant",
+                    turn.assistant_content,
+                    now,
+                    access_fingerprint=turn.access_fingerprint,
+                ),
             ),
         )
 

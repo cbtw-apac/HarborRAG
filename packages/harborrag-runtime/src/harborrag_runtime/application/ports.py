@@ -9,6 +9,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 
+from harborrag_core.security.grants import CallerAccess
 from harborrag_runtime.memory.access import MemoryAccess
 
 from .chat.options import ChatExecutionOptions
@@ -74,8 +75,9 @@ class BaseAppService(ABC):
         *,
         cursor: str | None = None,
         limit: int = 20,
+        caller: CallerAccess,
     ) -> AppResponse:
-        """One page of one session's history, newest first."""
+        """One page of one session's history, newest first, redacted for ``caller``."""
         raise NotImplementedError
 
     async def rename_conversation(self, access: MemoryAccess, *, title: str) -> AppResponse:

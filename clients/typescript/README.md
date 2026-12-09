@@ -161,9 +161,10 @@ const history = await api.getSessionHistory(session.session_id, { limit: 50 }, {
   the life of the session, and retrieval reads only its connections. A project that does
   not exist, or that the key's grants do not reach, throws `HarborApiRequestError` with
   status `404`.
-- **History is closed:** the server answers `getSessionHistory` with
-  `403 closed_under_acl` until access control covers it, so the call throws
-  `HarborApiRequestError`.
+- **Redacted answers:** each message has `redacted`. An answer made under other access
+  than the key has in the tenant now, or stored before 2.1.0, comes back with
+  `redacted: true`, an empty `content` and no `citations`. The user's own questions are
+  never redacted.
 - **Pages:** `listSessions` returns the caller's sessions, newest activity first;
   `getSessionHistory` returns a session's messages, newest first. Both answer
   `{"items", "next_cursor"}`; pass `next_cursor` as `cursor` for the next page, and stop

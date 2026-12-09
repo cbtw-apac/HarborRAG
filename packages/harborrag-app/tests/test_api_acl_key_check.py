@@ -63,7 +63,7 @@ from harborrag_core.schemas.ids import (
 )
 from harborrag_core.security.access_rules import Action
 from harborrag_core.security.api_keys import generate_key
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CBTW, PROJECT_A, TENANT_B
+from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, TENANT_B
 from harborrag_core.security.grants import (
     Caller,
     CallerAccess,
@@ -84,12 +84,6 @@ UNAUTHENTICATED = {
     "message": "missing or invalid credentials",
     "details": None,
 }
-CLOSED = {"code": "closed_under_acl", "message": "closed under ACL", "details": None}
-CANARY_KEYS = tuple(key.name for key in CANARY_CORPUS.keys)
-CANARY_TOKENS = tuple(source.canary for source in CANARY_CORPUS.sources)
-CLOSED_ROUTES = sorted(
-    name for name, spec in OPERATIONS.items() if spec.access.route_class is RouteClass.CLOSED
-)
 ADMIN_ROUTES = sorted(
     name
     for name, spec in OPERATIONS.items()
@@ -537,52 +531,6 @@ def test_bypass_identity_in_request_fields_is_ignored(
     assert response.status_code == 200
     assert body["principal_id"] == f"user:{access.store.user_id('hr.user')}"
     assert (body["tenant_id"], body["role"]) == (CBTW, "reader")
-
-
-@pytest.mark.parametrize("key_name", CANARY_KEYS)
-@pytest.mark.parametrize("route", CLOSED_ROUTES)
-def test_bypass_closed_route_is_forbidden_for_every_key(  # noqa: PLR0913 - fixtures plus the grid
-    app: FastAPI,
-    client: TestClient,
-    app_service: _AccessApp,
-    access: AccessFixture,
-    route: str,
-    key_name: str,
-) -> None:
-    """Kills the closed-route check removed: chat and the picker would answer and record."""
-    method, path = _route(app, route)
-
-    response = client.request(method, path, headers=access.headers(key_name))
-
-    assert response.status_code == 403
-    assert envelope(response) == CLOSED
-    assert app_service.retrieval_calls == []
-    assert app_service.conversation_sessions == set()
-    assert app_service.chat.requests == []
-    assert app_service.retrieval.requests == []
-    assert not [token for token in CANARY_TOKENS if token in response.text]
-
-
-def test_closed_route_checks_the_key_first(client: TestClient) -> None:
-    """Kills the closed check placed before the key check."""
-    response = client.get("/v1/chat/sessions/ses_1/messages")
-
-    assert response.status_code == 401
-    assert envelope(response) == UNAUTHENTICATED
-
-
-def test_closed_route_with_a_forged_tenant_is_not_found_first(
-    client: TestClient, access: AccessFixture
-) -> None:
-    """Kills the closed check placed before the tenant check."""
-    response = client.get(
-        "/v1/chat/sessions/ses_1/messages",
-        params={"tenant_id": TENANT_B},
-        headers=access.headers("hr.user"),
-    )
-
-    assert response.status_code == 404
-    assert envelope(response) == NOT_FOUND
 
 
 def _state(world: ConnectionWorld) -> tuple[object, ...]:

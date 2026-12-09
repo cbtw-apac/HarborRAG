@@ -86,7 +86,7 @@ _OLDEST_FIRST = (
 def _row_to_message(row: ConversationMessageRow) -> ConversationMessage:
     return ConversationMessage(
         message_id=row.message_id,
-        role=row.role,  # type: ignore[arg-type]
+        role=row.role,  # type: ignore[arg-type]  # the column holds only ConversationRole values
         content=row.content,
         created_at=row.created_at,
         token_count=row.token_count,
@@ -95,6 +95,7 @@ def _row_to_message(row: ConversationMessageRow) -> ConversationMessage:
         mode=row.mode,
         trace_id=row.trace_id,
         feedback=row.feedback,
+        access_fingerprint=row.access_fingerprint,
     )
 
 
@@ -115,6 +116,7 @@ def _message_row(
         mode=message.mode,
         trace_id=message.trace_id,
         feedback=message.feedback,
+        access_fingerprint=message.access_fingerprint,
         created_at=message.created_at,
         seq=seq,
     )
@@ -137,6 +139,7 @@ class SqlConversationMemoryRepository:
     async def claim_completion(
         self, *, tenant_id: str, user_id: str, key: str, request_hash: str
     ) -> CompletionClaim:
+        """Claim a completion key through ``SqlCompletionRequestStore``."""
         return await SqlCompletionRequestStore(self.sessions).claim_completion(
             tenant_id=tenant_id, user_id=user_id, key=key, request_hash=request_hash
         )
@@ -151,6 +154,7 @@ class SqlConversationMemoryRepository:
         response_json: str | None,
         session_id: str | None = None,
     ) -> None:
+        """Record a claimed key's result through ``SqlCompletionRequestStore``."""
         await SqlCompletionRequestStore(self.sessions).finish_completion(
             tenant_id=tenant_id,
             user_id=user_id,
@@ -163,11 +167,13 @@ class SqlConversationMemoryRepository:
     async def release_completion(
         self, *, tenant_id: str, user_id: str, key: str, request_hash: str
     ) -> None:
+        """Free a claimed key through ``SqlCompletionRequestStore``."""
         await SqlCompletionRequestStore(self.sessions).release_completion(
             tenant_id=tenant_id, user_id=user_id, key=key, request_hash=request_hash
         )
 
     async def erase_completions(self, *, tenant_id: str, user_id: str) -> int:
+        """Delete a user's stored completion requests through ``SqlCompletionRequestStore``."""
         return await SqlCompletionRequestStore(self.sessions).erase_completions(
             tenant_id=tenant_id, user_id=user_id
         )
@@ -179,6 +185,7 @@ class SqlConversationMemoryRepository:
         title: str | None = None,
         project_id: str | None = None,
     ) -> None:
+        """Insert the session row; a title given here counts as a manual title."""
         now = utc_now()
         async with self.sessions.begin() as session:
             session.add(
@@ -196,20 +203,22 @@ class SqlConversationMemoryRepository:
             )
 
     async def exists(self, identity: ConversationIdentity) -> bool:
+        """Report whether the caller's session row exists."""
         statement = sa.select(sa.exists().where(*_session_filter(identity)))
         async with self.sessions() as session:
             return bool(await session.scalar(statement))
 
     async def delete(self, identity: ConversationIdentity) -> bool:
-        """Delete the owned session and dependent history in one transaction."""
+        """Delete the owned session and dependent history in one transaction.
 
+        Messages and legacy turns are deleted explicitly, because not every SQLite
+        connection enforces foreign keys; erasure then works the same on every backend.
+        """
         async with self.sessions.begin() as session:
             if not await conversation_leases.lock_for_write(
                 session, identity, self._lease_context.token(identity)
             ):
                 return False
-            # SQLite connections do not universally enable FK enforcement.
-            # Explicit deletes give erasure the same semantics on every backend.
             await session.execute(
                 sa.delete(ConversationMessageRow).where(
                     ConversationMessageRow.session_id == identity.session_id
@@ -237,8 +246,6 @@ class SqlConversationMemoryRepository:
             )
             return result.rowcount > 0
 
-    # -- conversation directory ----------------------------------------------
-
     async def list_conversations(  # noqa: PLR0913 - mirrors the directory port
         self,
         *,
@@ -248,6 +255,7 @@ class SqlConversationMemoryRepository:
         limit: int = 20,
         title_query: str | None = None,
     ) -> ConversationPage:
+        """Page the user's sessions through ``conversation_directory``."""
         request = ConversationListRequest(
             tenant_id=tenant_id,
             user_id=user_id,
@@ -261,6 +269,7 @@ class SqlConversationMemoryRepository:
     async def get_conversation(
         self, identity: ConversationIdentity
     ) -> ConversationSummaryRow | None:
+        """Read one of the caller's sessions through ``conversation_directory``."""
         async with self.sessions() as session:
             return await conversation_directory.get_conversation(session, identity)
 
@@ -270,12 +279,12 @@ class SqlConversationMemoryRepository:
         *,
         title: str,
     ) -> bool:
+        """Retitle the caller's session through ``conversation_directory``."""
         async with self.sessions.begin() as session:
             return await conversation_directory.rename_conversation(session, identity, title)
 
-    # -- per-message history -------------------------------------------------
-
     async def set_generated_title(self, identity: ConversationIdentity, *, title: str) -> bool:
+        """Set the generated title unless another turn holds the session's lease."""
         async with self.sessions.begin() as session:
             if not await conversation_leases.lock_for_write(
                 session, identity, self._lease_context.token(identity)
@@ -284,6 +293,7 @@ class SqlConversationMemoryRepository:
             return await conversation_directory.set_generated_title(session, identity, title)
 
     async def get_title(self, identity: ConversationIdentity) -> str | None:
+        """Read the caller's session title."""
         async with self.sessions() as session:
             return await session.scalar(
                 sa.select(ConversationSessionRow.title).where(*_session_filter(identity))
@@ -292,6 +302,7 @@ class SqlConversationMemoryRepository:
     async def acquire_turn_lease(
         self, identity: ConversationIdentity, *, token: str, lease_seconds: float
     ) -> bool:
+        """Claim the session's turn lease and bind it to this repository's writes."""
         async with self.sessions.begin() as session:
             acquired = await conversation_leases.claim_lease(
                 session, identity, token=token, lease_seconds=lease_seconds, renew=False
@@ -303,12 +314,14 @@ class SqlConversationMemoryRepository:
     async def renew_turn_lease(
         self, identity: ConversationIdentity, *, token: str, lease_seconds: float
     ) -> bool:
+        """Extend the turn lease that ``token`` still holds."""
         async with self.sessions.begin() as session:
             return await conversation_leases.claim_lease(
                 session, identity, token=token, lease_seconds=lease_seconds, renew=True
             )
 
     async def release_turn_lease(self, identity: ConversationIdentity, *, token: str) -> None:
+        """Release the turn lease that ``token`` holds, and unbind it."""
         async with self.sessions.begin() as session:
             await conversation_leases.release_lease(session, identity, token=token)
         self._lease_context.release(identity, token)
@@ -318,6 +331,7 @@ class SqlConversationMemoryRepository:
         identity: ConversationIdentity,
         messages: Sequence[ConversationMessage],
     ) -> None:
+        """Append the messages under sequence numbers reserved in the same transaction."""
         if not messages:
             return
         async with self.sessions.begin() as session:
@@ -333,6 +347,7 @@ class SqlConversationMemoryRepository:
         *,
         limit: int,
     ) -> tuple[ConversationMessage, ...]:
+        """Return the last ``limit`` messages, oldest first."""
         _require_positive(limit)
         statement = (
             sa.select(ConversationMessageRow)
@@ -352,6 +367,7 @@ class SqlConversationMemoryRepository:
         after_message_id: str | None,
         limit: int,
     ) -> tuple[ConversationMessage, ...]:
+        """Page the messages after a cursor message, in sequence order."""
         _require_positive(limit)
         statement = sa.select(ConversationMessageRow).where(*_identity_filter(identity))
         async with self.sessions() as session:
@@ -375,6 +391,7 @@ class SqlConversationMemoryRepository:
         before_message_id: str | None,
         limit: int,
     ) -> tuple[ConversationMessage, ...]:
+        """Page the history messages before a cursor message, newest first."""
         _require_positive(limit)
         history = (*_identity_filter(identity), *conversation_directory.HISTORY_MESSAGE)
         statement = sa.select(ConversationMessageRow).where(*history)
@@ -394,6 +411,7 @@ class SqlConversationMemoryRepository:
     async def recent_complete_messages(
         self, identity: ConversationIdentity, *, limit: int = 3
     ) -> tuple[ConversationMessage, ...]:
+        """Stream messages newest first until ``limit`` complete pairs are found."""
         _require_positive(limit)
         statement = (
             sa.select(ConversationMessageRow)
@@ -424,6 +442,7 @@ class SqlConversationMemoryRepository:
         return tuple(message for pair in reversed(pairs) for message in pair)
 
     async def clear_messages(self, identity: ConversationIdentity) -> None:
+        """Delete the session's messages unless another turn holds its lease."""
         async with self.sessions.begin() as session:
             if not await conversation_leases.lock_for_write(
                 session, identity, self._lease_context.token(identity)
@@ -433,14 +452,13 @@ class SqlConversationMemoryRepository:
                 sa.delete(ConversationMessageRow).where(*_identity_filter(identity))
             )
 
-    # -- derived completed-turn view -----------------------------------------
-
     async def recent(
         self,
         identity: ConversationIdentity,
         *,
         limit: int = 2,
     ) -> tuple[ConversationTurn, ...]:
+        """Derive completed turns from the newest complete pairs."""
         messages = await self.recent_complete_messages(identity, limit=limit)
         return turns_from_messages(messages)
 
@@ -449,14 +467,22 @@ class SqlConversationMemoryRepository:
         identity: ConversationIdentity,
         turn: ConversationTurn,
     ) -> None:
+        """Store one turn as a question and an answer, which keeps the turn's fingerprint."""
         now = utc_now()
         await self.append_messages(
             identity,
             (
                 ConversationMessage(new_message_id(), "user", turn.user_content, now),
-                ConversationMessage(new_message_id(), "assistant", turn.assistant_content, now),
+                ConversationMessage(
+                    new_message_id(),
+                    "assistant",
+                    turn.assistant_content,
+                    now,
+                    access_fingerprint=turn.access_fingerprint,
+                ),
             ),
         )
 
     async def clear(self, identity: ConversationIdentity) -> None:
+        """Delete the session's messages, as ``clear_messages`` does."""
         await self.clear_messages(identity)

@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.pagination import DEFAULT_LIMIT, Page, PageDependency
 from harborrag_app.operations.contract import route_kwargs
+from harborrag_app.operations.schemas.chat import ProjectRef
 from harborrag_app.operations.schemas.connections import (
     ID_PATTERN,
     ConnectionChipPage,
@@ -38,6 +39,13 @@ from .dependencies import error_responses
 
 ProjectId = Annotated[
     str,
+    Path(
+        description="Project id, such as default; not its display name",
+        openapi_examples={"default": {"summary": "The default project", "value": "default"}},
+    ),
+]
+SearchableProjectId = Annotated[
+    ProjectRef,
     Path(
         description="Project id, such as default; not its display name",
         openapi_examples={"default": {"summary": "The default project", "value": "default"}},
@@ -308,7 +316,7 @@ async def delete_project(
     **route_kwargs("list_searchable_connections"),
 )
 async def list_searchable_connections(
-    operations: OperationsDependency, scope: ScopeDependency, project_id: ProjectId
+    operations: OperationsDependency, scope: ScopeDependency, project_id: SearchableProjectId
 ) -> ConnectionChipPage:
     """Connections the caller can search in a project, for filter chips."""
     return await operations.list_searchable_connections(scope, project_id)
