@@ -2,7 +2,7 @@
 
 The checks run in a fixed order and the first failure decides: a route missing from the
 registry fails closed, a bad key is 401, a tenant or item outside the grants is 404, a role
-too low is 403, a closed route is 403, and then the call is charged to the caller's rate.
+too low is 403, and then the call is charged to the caller's rate.
 The raw key never reaches a log line or an error message. ``route_access_violations`` is
 the CI gate: every route the app serves must be classified, and every operation must run
 this check.
@@ -32,16 +32,11 @@ from harborrag_app.operations.contract import (
     PUBLIC_ROUTE_PATHS,
     PUBLIC_ROUTES,
     RouteAccess,
-    RouteClass,
     TargetCheck,
     route_access,
 )
 from harborrag_app.operations.principal import Principal, principal_for
-from harborrag_core.contracts.errors import (
-    ClosedUnderAclError,
-    HarborAuthError,
-    HarborConfigurationError,
-)
+from harborrag_core.contracts.errors import HarborAuthError, HarborConfigurationError
 from harborrag_core.observability.log_events import log_event
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.access_rules import Action
@@ -98,7 +93,6 @@ async def authorize_request(
         HarborAuthError: The key is missing or invalid (401), or the role is too low (403).
         TenantRequiredError: A caller who reaches every tenant named none.
         HarborNotFoundError: The tenant lies outside the caller's grants.
-        ClosedUnderAclError: The route is closed to every caller for now.
         HarborAuthorizationUnavailableError: The permission store could not be read.
         HarborRateLimitError: The caller's rate window is full.
     """
@@ -108,8 +102,6 @@ async def authorize_request(
     context = await service.check_request(
         access, AccessRequest(_checked_action(route), tenant_id=tenant)
     )
-    if route.route_class is RouteClass.CLOSED:
-        raise ClosedUnderAclError()
     principal = principal_for(access, context.tenant_id)
     await charge(request, principal, route.bucket)
     return AuthorizedRequest(access, context, principal)

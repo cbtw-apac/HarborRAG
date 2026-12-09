@@ -1,4 +1,4 @@
-"""``AppService.search`` checks the caller's request, then searches only what it may read.
+"""``AppService`` searches, and reads evidence by ID, only within what the caller may read.
 
 The service runs over the canary search world: the real retrieval engine on an embedded
 Qdrant loaded from the canary corpus. Each test names the mutant it kills.
@@ -17,6 +17,7 @@ from harborrag_core.schemas.ids import ProjectId
 from harborrag_core.security.access_rules import Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
+    CANARY_DOCUMENT_NAME,
     CBTW,
     PROJECT_INTERNAL,
     canary_document_id,
@@ -24,7 +25,11 @@ from harborrag_core.security.canary_corpus import (
 from harborrag_runtime.application.composition.factories import AppServiceFactories
 from harborrag_runtime.application.composition.service import AppService
 from harborrag_runtime.application.search import SearchQuery
-from harborrag_runtime.testing.acl_world import CanarySearchWorld, canary_search_world
+from harborrag_runtime.testing.acl_world import (
+    CanarySearchWorld,
+    canary_chunk_id,
+    canary_search_world,
+)
 from harborrag_runtime.testing.chat_fakes import FakeChatFacade
 
 from ..application_fixtures import FakeComposition
@@ -100,3 +105,46 @@ async def test_app_service_search_refuses_a_project_outside_the_grants(
 
     assert str(refused.value) == "not found"
     assert world.raw_calls == []
+
+
+def _cpm_canary_chunk() -> str:
+    """Return the chunk ID of the active version of the CPM source's canary document."""
+    document = next(
+        document
+        for document in CANARY_CORPUS.documents
+        if document.source_key == "cpm" and document.name == CANARY_DOCUMENT_NAME
+    )
+    return canary_chunk_id(document, document.superseded_versions + 1)
+
+
+async def test_app_service_reads_evidence_the_caller_may_read(world: CanarySearchWorld) -> None:
+    """hr.user reads the CPM canary chunk by ID through the application service.
+
+    Mutant killed: the availability check inverted, which refuses every chunk.
+    """
+    caller = await world.caller("hr.user")
+
+    item = await _service(world).read_evidence(
+        caller, tenant_id=CBTW, evidence_id=_cpm_canary_chunk()
+    )
+
+    assert item.availability == "available"
+    assert item.chunk_id == _cpm_canary_chunk()
+    assert "CANARY-CPM" in (item.text or "")
+
+
+@pytest.mark.parametrize("evidence_id", [_cpm_canary_chunk(), "chk_random"], ids=["cpm", "random"])
+async def test_app_service_evidence_outside_the_grants_is_not_found(
+    world: CanarySearchWorld, evidence_id: str
+) -> None:
+    """eng.user reading the CPM chunk, or any unknown ID, gets the one not-found error.
+
+    Mutant killed: an unavailable item returned instead of refused, which a transport
+    would show as an empty passage.
+    """
+    caller = await world.caller("eng.user")
+
+    with pytest.raises(HarborNotFoundError) as refused:
+        await _service(world).read_evidence(caller, tenant_id=CBTW, evidence_id=evidence_id)
+
+    assert str(refused.value) == "not found"

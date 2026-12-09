@@ -96,6 +96,11 @@ class Message(ApiModel):
     trace_id: str | None
     feedback: Literal["up", "down"] | None
     created_at: datetime
+    redacted: bool = Field(
+        default=False,
+        description="true for an answer made under other access than the key has in the "
+        "tenant now, or before access control; its content is empty and it has no citations",
+    )
 
 
 ProjectRef = Annotated[

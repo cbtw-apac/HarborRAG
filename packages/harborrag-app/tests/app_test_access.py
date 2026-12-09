@@ -12,7 +12,7 @@ Typical usage example:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
@@ -24,7 +24,6 @@ from httpx import ASGITransport, AsyncClient, Response
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
-from harborrag_app.operations.contract import OPERATIONS, RouteClass
 from harborrag_core.schemas.ids import ApiKeyId
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
@@ -277,23 +276,3 @@ def tenant_roles_corpus(tenants: Sequence[str] = ("DEFAULT", "acme", "globex")) 
         documents=(),
         expected=(),
     )
-
-
-@pytest.fixture
-def open_closed_routes() -> Iterator[None]:
-    """Serve the routes still closed under ACL as protected ones, so their behaviour stays tested.
-
-    The closed routes are a session's message history and the connection picker. Each
-    ``CLOSED`` entry of ``OPERATIONS`` keeps its action, target and rate bucket. The patch
-    has its own ``MonkeyPatch``, so a test's ``monkeypatch.undo()`` leaves the routes open.
-    The closure itself is tested in ``test_api_acl_key_check``. PR 10 opens these routes
-    and deletes this fixture.
-    """
-    with pytest.MonkeyPatch.context() as patch:
-        for name, spec in list(OPERATIONS.items()):
-            if spec.access.route_class is RouteClass.CLOSED:
-                opened = replace(
-                    spec, access=replace(spec.access, route_class=RouteClass.PROTECTED)
-                )
-                patch.setitem(OPERATIONS, name, opened)  # type: ignore[arg-type]  # the registry is a dict behind a Mapping type
-        yield

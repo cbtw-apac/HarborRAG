@@ -80,11 +80,9 @@ missing Temporal SDK stops the loop with
 ## Routes
 
 The live schema at `/openapi.json` is authoritative. Each `/v1` operation carries
-`x-access` (its class: `protected`, `admin` or `closed`), `x-action` and `x-min-role`
+`x-access` (its class: `protected` or `admin`), `x-action` and `x-min-role`
 (the lowest key role: `reader`, `ingestor` or `admin`), taken from the route registry the
-key check also reads. A `closed` route answers `403 closed_under_acl` to a valid key until
-access control covers it; two are left, a session's message history and the connection
-picker.
+key check also reads.
 
 | Method | Path | Class and lowest role | Behavior |
 | --- | --- | --- | --- |
@@ -92,6 +90,7 @@ picker.
 | `GET` | `/readyz` | none | `200` when Postgres, Redis, Temporal, Qdrant and the graph store answer, else `503`; same body both ways |
 | `GET` | `/v1/me` | `protected`, `reader` | The key's caller, groups, grants and highest role; see [`GET /v1/me`](#get-v1me) |
 | `POST` | `/v1/search` | `protected`, `reader` | The passages the key may read, best first, as `items` with `Cache-Control: no-store`; `project_ids` and `source_ids` narrow the search and answer `404 not_found` for anything outside the grants, `filters` only narrow, and a `facet.*` filter answers `403 graph_search_closed` |
+| `GET` | `/v1/evidence/{evidence_id}` | `protected`, `reader` | One passage by the `evidence_id` of a search hit, with its text, document version, title, section path and `citation_locator`, and `Cache-Control: no-store`; a passage outside the key's grants answers `404 not_found`, the same as an unknown ID, after the same single permission lookup, and `503 dependency_unavailable` while the permission store cannot be read |
 | `GET` | `/v1/admin/source-types` | `admin`, `ingestor` | Source types with their credential and config schemas |
 | `GET` | `/v1/admin/connections` | `admin`, `ingestor` | Connections in the tenant, cursor-paged (`project_id`, `source_type`, `status` including `deleting`, `scheduled`); each carries its `next_run_at` |
 | `GET` `PUT` `DELETE` | `/v1/admin/projects/{project_id}/connections/{connection_id}` | `admin`, `ingestor` | Read, create or update, delete a connection |
@@ -123,9 +122,9 @@ picker.
 | `POST` `GET` | `/v1/admin/keys` | `admin`, `admin` | Issue a key to a user or a service group (`201`, `Cache-Control: no-store`, secret shown once); list keys without secrets |
 | `DELETE` | `/v1/admin/keys/{key_id}` | `admin`, `admin` | Revoke a key (`204`), always allowed, with the fixed reason "revoked through the admin API" |
 | `GET` | `/v1/admin/access/explain` | `admin`, `admin` | Whether `user_id` may read `document_id` now, and by which grant |
-| `GET` | `/v1/projects/{project_id}/connections` | `closed`, `reader` | Connections a reader can search in a project |
+| `GET` | `/v1/projects/{project_id}/connections` | `protected`, `reader` | The project's connections whose source the key's grants cover; `404 not_found` for a project outside the grants, and `422 validation_error` for a `project_id` that a search's `project_ids` would refuse |
 | `POST` `GET` | `/v1/chat/sessions` | `protected`, `reader` | Create a session scoped to one project for its life (`404 not_found` for a project that does not exist or lies outside the key's grants, and no session is created); list the caller's own, newest first, `q` searches titles |
-| `GET` | `/v1/chat/sessions/{session_id}/messages` | `closed`, `reader` | A session's messages, newest first, with citations and `trace_id`; `404` for another reader's session. Answers `403 closed_under_acl` to every valid key for now |
+| `GET` | `/v1/chat/sessions/{session_id}/messages` | `protected`, `reader` | A session's messages, newest first, with citations, `trace_id` and `redacted`; an answer made under other access than the key has in the tenant now comes back with empty `content`, no citations and `redacted: true`. `404 not_found` for another reader's session |
 | `POST` | `/v1/chat/completions` | `protected`, `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off, reading only what the key's grants cover and never the knowledge graph; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE. A project or connection outside the grants is `404 not_found`, and a `facet.*` filter `403 graph_search_closed` |
 
 The calls of the users, groups, grants and keys routes are in
@@ -219,10 +218,6 @@ reaches the handler:
   `reader < ingestor < admin`, and a grant covers a tenant, a project or one source. The
   management routes (`/v1/admin/*`) need a tenant-wide grant of the route's role, so a
   project-scoped ingestor or admin gets `403 forbidden` on them for now.
-- A `closed` route (a session's message history, and the connection picker
-  `GET /v1/projects/{project_id}/connections`) is `403 closed_under_acl` for a valid
-  key until access control covers it. The key and tenant checks run first, so a bad key is
-  still `401`.
 - Permissions that cannot be read are `503 dependency_unavailable`; there is no
   unrestricted fallback.
 
@@ -357,7 +352,9 @@ api/
 └── v1/                   # the public /v1 routes
     ├── admin/            # source types, connections, projects, schedules and settings
     ├── chat/             # chat sessions and completions
+    ├── evidence/         # one passage by its evidence ID
     ├── ingestion/        # ingestion runs and the failure inbox
+    ├── search/           # passage search
     └── me.py
 ```
 

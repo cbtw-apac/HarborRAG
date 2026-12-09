@@ -10,6 +10,7 @@ from app_test_conversations import (
     ALICE,
     BOB,
     CONVERSATIONS,
+    DEFAULT_READER_FINGERPRINT,
     auth,
     chat_app,
     message,
@@ -20,7 +21,7 @@ from fastapi.testclient import TestClient
 
 from harborrag_core.ports.conversation import encode_conversation_cursor
 
-pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("open_closed_routes")]
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
@@ -59,7 +60,13 @@ async def test_messages_come_back_newest_first(
         "session-1",
         messages=(
             message("msg-1", "user", "where is the runbook?"),
-            message("msg-2", "assistant", "in the wiki", token_count=3),
+            message(
+                "msg-2",
+                "assistant",
+                "in the wiki",
+                token_count=3,
+                access_fingerprint=DEFAULT_READER_FINGERPRINT,
+            ),
         ),
     )
 
@@ -78,6 +85,7 @@ async def test_messages_come_back_newest_first(
         "trace_id": None,
         "feedback": None,
         "created_at": payload["items"][0]["created_at"],
+        "redacted": False,
     }
     assert payload["next_cursor"] is None
 
@@ -122,13 +130,22 @@ async def test_unparseable_stored_citations_read_back_as_none(
         access,
         service,
         "session-1",
-        messages=(message("msg-1", "assistant", "answer", citations_json="not json"),),
+        messages=(
+            message(
+                "msg-1",
+                "assistant",
+                "answer",
+                citations_json="not json",
+                access_fingerprint=DEFAULT_READER_FINGERPRINT,
+            ),
+        ),
     )
 
     response = client.get(_path(), headers=auth(access))
 
     assert response.status_code == 200
-    assert response.json()["items"][0]["citations"] == []
+    answer = response.json()["items"][0]
+    assert (answer["content"], answer["citations"], answer["redacted"]) == ("answer", [], False)
 
 
 @pytest.mark.asyncio

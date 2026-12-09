@@ -14,7 +14,6 @@ from app_test_access import (
     access_fixture,
     tenant_roles_corpus,
 )
-from app_test_access import open_closed_routes as open_closed_routes
 from typer import rich_utils
 
 from harborrag_app.api import app as api_app

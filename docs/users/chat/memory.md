@@ -9,11 +9,6 @@ leaving them out of a prompt does not erase them.
 
 For the request and response contract, see [Chat](README.md).
 
-> **History is closed over HTTP.** `GET /v1/chat/sessions/{session_id}/messages`
-> answers `403 closed_under_acl` to every valid key until access control covers it.
-> Creating and listing sessions and asking in them work; the history stays stored, and a
-> turn still reads its session's latest exchanges.
-
 ## Identity and scope
 
 Sessions are stored and looked up by `(tenant, user_id, session_id)`:
@@ -43,6 +38,10 @@ It leaves out:
 
 - Unanswered user messages and assistant messages without a question.
 - Partial or empty answers.
+- Answers the history would show redacted to the asking key: those made under other
+  access than the key has in the tenant now, and every answer stored before 2.1.0. Their
+  questions stay. The classic-mode scope check reads the same three exchanges and sends
+  each such answer empty. See [Redacted answers](#redacted-answers).
 
 The model's context budget may keep fewer exchanges. If history cannot be read,
 the turn continues with an empty window and the log records identifiers, never
@@ -95,9 +94,7 @@ curl "http://127.0.0.1:8000/v1/chat/sessions/<session-id>/messages?limit=20" \
 ```
 
 Replace `<session-id>` with a `session_id` from the first call. A key whose
-grants span every tenant also sends `--header "X-Tenant-Id: <tenant>"`. The second call
-answers `403 closed_under_acl` until access control covers it; the message fields below
-are what it returns then.
+grants span every tenant also sends `--header "X-Tenant-Id: <tenant>"`.
 
 Both lists answer `{"items": [...], "next_cursor": null}`:
 
@@ -106,10 +103,27 @@ Both lists answer `{"items": [...], "next_cursor": null}`:
 - Sessions come newest activity first; `q` keeps the sessions whose title
   contains it, ignoring case.
 - Messages come newest first. Each carries `message_id`, `session_id`, `role`,
-  `content`, `mode`, `citations`, `trace_id`, `feedback` and `created_at`. A
-  user message has `mode: null`, `citations: []` and `trace_id: null`.
+  `content`, `mode`, `citations`, `trace_id`, `feedback`, `created_at` and
+  `redacted`. A user message has `mode: null`, `citations: []` and `trace_id: null`.
 - An answer cut short by a dropped stream is left out, and `message_count`
   counts the messages the history returns.
+
+### Redacted answers
+
+Each answer is stored with a fingerprint of the part of the tenant the asking key could
+read. The history shows an answer whole only to a key whose access in the tenant has
+the same fingerprint now. Any other answer comes back with `content: ""`,
+`citations: []` and `redacted: true`:
+
+- An answer stored before 2.1.0 has no fingerprint, so it always comes back redacted.
+- Any change to what the key may read in the tenant redacts the answers made before it,
+  a widened grant included. Answers made after the change show whole.
+- A grant change reaches the history within the access cache time,
+  `HARBORRAG_ACCESS_CACHE_TTL_SECONDS`, at most 60 seconds.
+- A redacted answer keeps its `message_id`, `mode` and `trace_id`. Your own questions
+  are never redacted.
+- A new turn in the session does not send a redacted answer to the model either; see
+  [Which history is used](#which-history-is-used).
 
 Renaming and deleting a session over HTTP, and the `/v1/memory/*` routes, are
 removed in 2.0.0 and answer `404`; they return with the v2.1 session and memory

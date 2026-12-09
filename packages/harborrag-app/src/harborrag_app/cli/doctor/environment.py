@@ -30,11 +30,11 @@ logger = logging.getLogger("harborrag.app.cli.doctor.environment")
 
 
 def env_hint(kind: Literal["models", "connector", "database", "services", "settings"]) -> str:
-    """The file (or command) that supplies ``kind`` in the current mode.
+    """Return the file or command that supplies ``kind`` in the current mode.
 
     A project directory from an earlier release keeps everything in its ``.env`` and its
     compose file. A repository checkout, the supported setup, splits the same values across
-    ``env/.env.*`` and starts services with dev.sh; outside both, the hint names the
+    ``env/.env.*`` and starts services with dev.sh. Outside both, the hint names the
     checkout's files too.
     """
     if active_project() is not None:
@@ -164,18 +164,19 @@ def models_check(path: Path) -> Check:
     """Check that the model catalog loads.
 
     The loader expands ``${VAR}`` eagerly but accepts an empty value, which would only surface as an
-    authentication failure mid-ingestion. Name the blank variable now. Scan the parsed values, not
-    the raw text: a `${VAR}` in a commented-out example section is never expanded, so it must not
-    fail the check. safe_load is laxer than the model loader, which refuses duplicate keys and
-    unknown sections, but it reads the same values once that loader has accepted the catalog.
-    A named reranker whose key variable is empty fails too, as the MCP server and the API refuse
-    it; a ``${VAR:-}`` default hides that reference from the blank-variable scan.
+    authentication failure mid-ingestion. Name the blank variable now. The scan reads the parsed
+    values, not the raw text, because a ``${VAR}`` in a commented-out example section is never
+    expanded and must not fail the check. safe_load is laxer than the model loader, which refuses
+    duplicate keys and unknown sections, but it reads the same values once that loader has
+    accepted the catalog. A named reranker whose key variable is empty fails too, as the MCP
+    server and the API refuse it. A ``${VAR:-}`` default hides that reference from the
+    blank-variable scan.
 
     The file can change or vanish between the reads.
     """
     try:
         summary = describe_model_catalog(path)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - a check reports, it never raises
         logger.debug("Model catalog %s could not be described", path, exc_info=True)
         detail = f"{path}: {check_error_detail(exc)}"
         return Check("models catalog", "config", "fail", detail, hint=_models_hint())
@@ -201,10 +202,10 @@ def models_check(path: Path) -> Check:
 def source_root_check() -> Check:
     """Report the folder ``local_file`` connections must stay inside.
 
-    Reads ``HARBORRAG_LOCAL_SOURCE_ROOT`` as the operations do. Unset is a warning: the CLI
-    and ``connectors.yaml`` then accept any path, but the API refuses every ``local_file``
-    connection. The value is never echoed. A root absent on this host is also a warning,
-    since the API and workers resolve it in their own filesystem.
+    Reads ``HARBORRAG_LOCAL_SOURCE_ROOT`` as the operations do. Unset is a warning, because
+    the CLI and ``connectors.yaml`` then accept any path while the API refuses every
+    ``local_file`` connection. The value is never echoed. A root absent on this host is also
+    a warning, since the API and workers resolve it in their own filesystem.
     """
     root = local_source_root()
     if root is None:
@@ -226,17 +227,19 @@ def source_root_check() -> Check:
 
 
 def corpus_mode_check(settings: RuntimeSettings, tenant_id: str) -> Check:
-    """Report the corpus mode chat uses for ``tenant_id``; ``source_acl`` is a warning.
+    """Report the corpus access mode of ``tenant_id``, warning on ``source_acl``.
 
-    Never a failure: ``source_acl`` is a valid, stricter mode, but a caller with no source
-    permissions then gets no sources.
+    The check never fails, because ``source_acl`` is a valid mode. Search, chat and the
+    connection picker follow the key's grants in either mode, and ``harborrag chat`` reads
+    the whole tenant, so the mode changes none of them.
     """
     mode = corpus_mode_for(settings, tenant_id)
     detail = f"{mode} for tenant {tenant_id}"
     if mode == "tenant_shared":
         return Check("corpus mode", "config", "ok", detail)
     hint = (
-        "Chat reads only sources the caller has permissions for; see workspace mode "
+        "Search, chat and the connection picker follow the key's grants in either mode, and "
+        "harborrag chat reads the whole tenant; see workspace mode "
         "(docs/users/configuration/workspace-mode.md)."
     )
     shared = settings.corpus_shared_tenant_id

@@ -337,9 +337,10 @@ status back, to keep the stored value.
 
 ## Read, change and delete connections
 
-These routes need the `ingestor` role, except the picker, which is closed. Like every
-management route, they need a tenant-wide grant of that role; a project-scoped ingestor
-or admin gets `403 forbidden` for now.
+These routes need the `ingestor` role, except the picker, which a `reader` may call for a
+project its grants reach: the whole tenant, the project or one of its sources.
+Like every management route, the others need a tenant-wide grant of that role; a
+project-scoped ingestor or admin gets `403 forbidden` for now.
 
 | Call | What it does |
 | --- | --- |
@@ -347,7 +348,7 @@ or admin gets `403 forbidden` for now.
 | `GET /v1/admin/projects/{project_id}/connections/{connection_id}` | One connection. Secrets come back as their status, never the value. The `ETag` header is the version. |
 | `PUT /v1/admin/projects/{project_id}/connections/{connection_id}` | Creates or overwrites the connection. `config` is replaced whole, and so is `advanced` unless it is left out. Send `If-Match` with the `ETag` you read to fail with `412` if someone changed it since, `If-Match: *` to update only, or `If-None-Match: *` to create only. `source_type` cannot change (`409 immutable_field`, `details` `{"field": "source_type"}`). A `PUT` that changes nothing stores nothing: the `ETag` and `updated_at` stay the same. Saving never starts an ingestion. |
 | `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets are deleted. Without `purge=true` the connection is then hidden, with its Postgres history kept: no read or list shows it, and a `PUT` of the same `connection_id` creates it again as the same source. `purge=true` also drops its Postgres history and then the connection itself. |
-| `GET /v1/projects/{project_id}/connections` | The connection picker for the search filter. It is closed: a valid key in its own tenant gets `403 closed_under_acl` until access control covers it. |
+| `GET /v1/projects/{project_id}/connections` | The connection picker for the search filter: the project's connections whose source the key's grants cover, each with its document count. A project outside the grants answers `404 not_found`, the same as one that does not exist. A `project_id` that a search's `project_ids` would refuse, such as one over 128 characters, answers `422 validation_error`. |
 
 A connection deleted without `purge=true` keeps its source row with the status
 `deleted`, because its documents in Postgres still name that source. The row is hidden
