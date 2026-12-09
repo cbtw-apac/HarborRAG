@@ -3,8 +3,9 @@
 The model cites passage ``k`` of its prompt as ``[k]``, or several as ``[k, m]`` or
 ``[k-m]``. The caller sees ``[n]``, where ``n`` counts the passages in the order the
 answer first cites them, one number per bracket, so every citation is cited. A marker
-whose every number names a passage is rewritten; one that looks like a citation but
-names no retrieved passage -- an invented ``[7]`` when only 3 were retrieved -- is
+whose every number names a passage in scope is rewritten; one that looks like a
+citation but names no retrieved passage -- an invented ``[7]`` when only 3 were
+retrieved -- or names a passage retrieval should never have handed to this turn, is
 dropped from the answer and counted in ``dropped``. Every other bracket is left as
 written: a year such as ``[2024]``, a list or range glued to a word such as
 ``m[1, 2]``, and anything inside inline code or a fenced code block.
@@ -42,10 +43,20 @@ class CitationNumbering:
 
     Args:
         passages: The passages of the prompt, in the order the model saw them.
+        allowed_source_scopes: The source scopes this turn may cite, as a defense in
+            depth against a passage retrieval should already have excluded. ``None``
+            trusts every passage handed in (the turn reads the whole tenant, or the
+            caller does not track source scopes).
     """
 
-    def __init__(self, passages: Sequence[RetrievalResult]) -> None:
+    def __init__(
+        self,
+        passages: Sequence[RetrievalResult],
+        *,
+        allowed_source_scopes: frozenset[str] | None = None,
+    ) -> None:
         self._passages = tuple(passages)
+        self._allowed_source_scopes = allowed_source_scopes
         self._numbers: dict[int, int] = {}
         self._pending = ""
         self._code_delimiter = ""
@@ -139,8 +150,18 @@ class CitationNumbering:
             high = int(last) if last.strip() else low
             if not (1 <= low <= high <= len(self._passages) and high - low < _MAX_RANGE):
                 return None
-            indexes.extend(range(low, high + 1))
+            for index in range(low, high + 1):
+                if self._out_of_scope(index):
+                    return None
+                indexes.append(index)
         return indexes
+
+    def _out_of_scope(self, index: int) -> bool:
+        """Whether passage ``index`` sits outside the source scopes this turn may cite."""
+        if self._allowed_source_scopes is None:
+            return False
+        scope_id = self._passages[index - 1].metadata.get("source_scope_id")
+        return scope_id is not None and scope_id not in self._allowed_source_scopes
 
 
 def _looks_cited(items: str) -> bool:

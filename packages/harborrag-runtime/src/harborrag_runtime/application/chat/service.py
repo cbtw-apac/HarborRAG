@@ -31,7 +31,12 @@ from harborrag_core.ports.conversation import (
     new_message_id,
 )
 from harborrag_core.ports.usage import ModelUsageRepository
-from harborrag_engine.chat.scope import ConnectionCatalog, RetrievalScope, resolve_scope
+from harborrag_engine.chat.scope import (
+    SOURCE_SCOPE_FILTER,
+    ConnectionCatalog,
+    RetrievalScope,
+    resolve_scope,
+)
 from harborrag_runtime.application.errors import failure_response
 from harborrag_runtime.application.schemas import AppResponse
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -264,7 +269,11 @@ class ChatApplicationService:
             yield RetrievalFound(prepared.results)
             check = await self._check_scope(query, identity, options, history)
             refusal = check.refusal if check is not None else None
-            numbering = CitationNumbering(() if refusal is not None else prepared.results)
+            allowed = scope.filters.get(SOURCE_SCOPE_FILTER)
+            numbering = CitationNumbering(
+                () if refusal is not None else prepared.results,
+                allowed_source_scopes=frozenset(allowed) if isinstance(allowed, list) else None,
+            )
             pieces: list[str] = []
             call: ModelCall | None = None
             if refusal is not None:

@@ -59,6 +59,36 @@ def test_invented_markers_are_removed_from_the_text_and_counted() -> None:
     assert numbering.dropped == 3
 
 
+def test_a_citation_to_a_passage_outside_the_allowed_source_scopes_is_dropped() -> None:
+    passages = (
+        RetrievalResult(
+            id="chk_own",
+            text="own-project passage",
+            score=0.5,
+            metadata={"document_id": "doc_own", "document_title": "Own", "source_scope_id": "a"},
+        ),
+        RetrievalResult(
+            id="chk_foreign",
+            text="foreign-project passage",
+            score=0.5,
+            metadata={
+                "document_id": "doc_foreign",
+                "document_title": "Foreign",
+                "source_scope_id": "b",
+            },
+        ),
+    )
+    numbering = CitationNumbering(passages, allowed_source_scopes=frozenset({"a"}))
+
+    text = numbering.feed("Ours [1]. Not ours [2].") + numbering.finish()
+
+    assert text == "Ours [1]. Not ours ."
+    assert "foreign-project passage" not in text
+    assert "Foreign" not in text
+    assert [c.chunk_id for c in numbering.citations()] == ["chk_own"]
+    assert numbering.dropped == 1
+
+
 def test_a_marker_split_across_pieces_is_held_back_until_it_closes() -> None:
     numbering = CitationNumbering(PASSAGES)
 
