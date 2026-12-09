@@ -145,7 +145,8 @@ What a turn may read:
   word (`m[1, 2]`), and anything inside inline code or a code block.
 - Each citation names its `chunk_id` (the passage), `document_id` and
   `title`, a `snippet` of the passage of up to about 300 characters, and `url`
-  or `page` when the source has one.
+  or `page` when the source has one. `url` is set only when the source's link is an
+  `http` or `https` page, and never carries its query or fragment.
 - `usage` adds up every model call of the turn: the `classic` scope check and
   the answer. `steps` counts the retrieval steps, and `cost_usd` is `null` when
   any of those calls has no known price. See
