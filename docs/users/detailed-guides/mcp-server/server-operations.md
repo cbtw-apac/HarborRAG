@@ -337,15 +337,12 @@ strictly at startup and reads it again whenever it changes:
 
 ### Shared corpus access
 
-`HARBORRAG_CORPUS_ACCESS_MODE=source_acl` is the code default: a caller reads
-only the documents whose current source and document permission snapshots allow
-it. The shipped `env-example/.env.mcp.example` sets `tenant_shared` with
-`HARBORRAG_CORPUS_SHARED_TENANT_ID=*`, so a tool call reads the whole published
-corpus of whichever tenant it names. To share only one tenant, name it instead
-of `*`; other tenants then keep `source_acl`, even in the same process. Use
-`tenant_shared` only for tenants whose published corpus is intentionally shared
-among all their readers. Remove the two lines to return every tenant to
-`source_acl`.
+Until MCP keys carry grants, MCP searches return nothing, and the corpus mode
+does not change that. The shipped `env-example/.env.mcp.example` still sets
+`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
+`HARBORRAG_CORPUS_SHARED_TENANT_ID=*`, and the server still reads both lines,
+but neither opens MCP searches. To read the corpus now, search over HTTP:
+`POST /v1/search` and chat read what the key's grants cover.
 
 A reader key's tenant must match each tool call's `tenant_id`; a caller cannot
 select another tenant. Both HTTP modes bind to loopback; put TLS and any remote
@@ -353,11 +350,7 @@ access at a reverse proxy on the same host, and list the proxy's host name in
 `HARBORRAG_MCP_ALLOWED_HOSTS`.
 
 The owner token (`HARBORRAG_MCP_BEARER_TOKEN`) authenticates a connection but
-does not grant corpus access by itself. On a shared tenant (any tenant under
-`*`) it reads the whole corpus when a tool call names that tenant. On any other
-tenant it reads only what its principal holds permissions for, which is nothing
-until permissions are imported. Restart the MCP server after you change the corpus lines; a
-running server keeps its previous access policy.
+grants no corpus access, so its searches return nothing too.
 
 `HARBORRAG_MCP_READER_TENANT_ID` limits what the owner token reads, not what it
 may administer: the owner keeps the configuration API and the browser editor,

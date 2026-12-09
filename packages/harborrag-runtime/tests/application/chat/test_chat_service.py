@@ -14,11 +14,15 @@ from harborrag_runtime.testing.chat_fakes import (
     FakeRetrievalFacade,
     FakeRuntime,
     replayed,
+    tenant_reader,
 )
 
 from ..application_fixtures import FakeComposition
 
 pytestmark = pytest.mark.unit
+
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
 
 
 async def _options(
@@ -31,14 +35,16 @@ async def _options(
         tenant_id=tenant_id,
         principal_id=principal_id,
     )
-    return ChatExecutionOptions(session_id=str(created.data["session_id"]))
+    return ChatExecutionOptions(access=READER_ACCESS, session_id=str(created.data["session_id"]))
 
 
 @pytest.mark.asyncio
 async def test_chat_completion_attaches_access_metadata_and_projects_response() -> None:
-    """Cites the one retrieved source, so the projected citations are non-empty: only sources an answer
-    actually cites are reported. The scope check's call and the answer's call, two tokens in and one
-    out each.
+    """Project the response with access metadata, citations and usage for the cited source.
+
+    The answer cites the one retrieved source, so the projected citations are non-empty: only
+    sources an answer actually cites are reported. Usage covers the scope check's call and the
+    answer's call, two tokens in and one out each.
     """
     results = (
         RetrievalResult(
@@ -104,6 +110,7 @@ async def test_chat_completion_attaches_access_metadata_and_projects_response() 
 
 @pytest.mark.asyncio
 async def test_chat_completion_hides_provider_failure_details() -> None:
+    """A provider failure reaches the caller without the provider's error text."""
     runtime = FakeRuntime(FakeChatFacade(RuntimeError("secret provider response")))
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
@@ -127,6 +134,7 @@ async def test_chat_completion_hides_provider_failure_details() -> None:
 
 @pytest.mark.asyncio
 async def test_chat_completion_defaults_to_vector_only_retrieval() -> None:
+    """Chat completion requests vector-only retrieval by default."""
     retrieval = FakeRetrievalFacade()
     runtime = FakeRuntime(FakeChatFacade(), retrieval)
     service = AppService(
@@ -149,31 +157,8 @@ async def test_chat_completion_defaults_to_vector_only_retrieval() -> None:
 
 
 @pytest.mark.asyncio
-async def test_chat_completion_allows_per_request_graph_search_override() -> None:
-    retrieval = FakeRetrievalFacade()
-    runtime = FakeRuntime(FakeChatFacade(), retrieval)
-    service = AppService(
-        FakeComposition({"runtime": {"ready": True}}),
-        factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]
-        ),
-    )
-    options = await _options(service)
-
-    await service.chat_completion(
-        "Hello",
-        tenant_id="ACME",
-        principal_id="reader-1",
-        options=ChatExecutionOptions(session_id=options.session_id, graph_search=True),
-    )
-
-    assert retrieval.request.observe_graph is True
-
-
-@pytest.mark.asyncio
 async def test_chat_completion_recalls_at_most_three_exchanges() -> None:
     """The public contract always retains at most three complete exchanges."""
-
     chat = FakeChatFacade()
     runtime = FakeRuntime(chat)
     service = AppService(

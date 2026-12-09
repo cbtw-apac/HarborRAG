@@ -19,22 +19,20 @@ MIN_SCANNED_SOURCE_FILES = 100
 """Fewer shipped source files than this means the scan lost its glob."""
 CHECKED_PACKAGE = "harborrag_core.security"
 
-FUTURE_READ_PATH = "packages/harborrag-runtime/src/harborrag_runtime/application/search.py"
-"""The search use case Task 9.7 adds; the gate scans it once it exists."""
 READ_PATHS = (
     "packages/harborrag-engine/src/harborrag_engine/retrieval",
     "packages/harborrag-engine/src/harborrag_engine/tools",
     "packages/harborrag-engine/src/harborrag_engine/chat",
     "packages/harborrag-runtime/src/harborrag_runtime/retrieval",
     "packages/harborrag-runtime/src/harborrag_runtime/application/chat",
-    FUTURE_READ_PATH,
+    "packages/harborrag-runtime/src/harborrag_runtime/application/search.py",
     "packages/harborrag-runtime/src/harborrag_runtime/sdk",
     "packages/harborrag-runtime/src/harborrag_runtime/composition/readers.py",
     "packages/harborrag-runtime/src/harborrag_runtime/chat",
     "packages/harborrag-app/src/harborrag_app",
     "packages/harborrag-mcp-server/src/harborrag_mcp_server",
 )
-"""Source that serves a caller's reads. Every path must exist, except ``FUTURE_READ_PATH``."""
+"""Source that serves a caller's reads. Every path must exist."""
 SYSTEM_CONTEXT_CLASSES = frozenset({"AccessContext", "StorageOperationContext"})
 MIN_SCANNED_READ_FILES = 210
 """Fewer read-path files than this means files moved out from under a listed directory."""
@@ -121,7 +119,7 @@ def test_the_checker_flags_testing_imports_and_only_those(source: str, *, flagge
 
 
 def _read_path_modules() -> list[Path]:
-    """Return the Python files under ``READ_PATHS``, skipping ``FUTURE_READ_PATH`` until it exists."""
+    """Return the Python files under ``READ_PATHS``."""
     modules: list[Path] = []
     for relative in READ_PATHS:
         path = ROOT / relative
@@ -135,14 +133,11 @@ def _read_path_modules() -> list[Path]:
 def test_every_read_path_exists() -> None:
     """Each listed read path exists, so a renamed or moved one cannot drop out of the gate.
 
-    Mutant killed: a listed directory renamed, such as ``harborrag_mcp_server``, which the
-    scanned-file floor alone would not notice.
+    Mutants killed: a listed directory renamed, such as ``harborrag_mcp_server``, which the
+    scanned-file floor alone would not notice; ``application/search.py`` moved, which drops
+    the search use case out of the system-context scan.
     """
-    missing = [
-        relative
-        for relative in READ_PATHS
-        if relative != FUTURE_READ_PATH and not (ROOT / relative).exists()
-    ]
+    missing = [relative for relative in READ_PATHS if not (ROOT / relative).exists()]
 
     assert missing == []
 

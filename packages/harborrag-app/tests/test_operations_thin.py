@@ -33,8 +33,13 @@ from harborrag_app.operations.schemas.ingestions import (
     IngestionListQuery,
 )
 from harborrag_app.operations.schemas.schedules import ScheduleListQuery, ScheduleWriteRequest
+from harborrag_app.operations.schemas.search import SearchRequest
+from harborrag_core.contracts.errors import HarborAuthError
+from harborrag_core.contracts.reader import RetrievalLane, RetrievalResponse
 from harborrag_core.domain.member import Role
 from harborrag_core.domain.schedule import Schedule
+from harborrag_core.schemas.ids import ApiKeyId, TenantId, UserId
+from harborrag_core.security.grants import Caller, CallerAccess, CallerKind
 from harborrag_runtime.application.chat.completion_request import CompletionOutcome
 from harborrag_runtime.application.control_plane.schedule_views import schedule_view
 from harborrag_runtime.application.control_plane.settings_service import (
@@ -48,6 +53,18 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 _SCOPE = Scope(Principal("u_demo", "owner", frozenset({"*"})), "acme")
 _REF = ConnectionRef("engineering", "jira-main")
 _NOW = datetime(2026, 11, 10, tzinfo=UTC)
+_KEYED_SCOPE = Scope(
+    Principal("user:usr_demo", "reader", frozenset({"acme"}), user_id="usr_demo"),
+    "acme",
+    access=CallerAccess(
+        caller=Caller(CallerKind.USER, UserId("usr_demo"), TenantId("acme")),
+        key_id=ApiKeyId("0" * 24),
+        group_ids=frozenset(),
+        grants=(),
+        key_expires_at=_NOW,
+    ),
+)
+"""A reader whose key the transport verified, as an operation that searches as the key needs."""
 
 NO_SERVICE_CALL = {
     "list_source_types": "reads the static source-type registry, which is not an application service",
@@ -71,6 +88,8 @@ class _Recorder:
 
 
 class _Node:
+    """One attribute path on the recorder, which records and answers each call to it."""
+
     def __init__(self, recorder: _Recorder, path: str) -> None:
         self._recorder = recorder
         self._path = path
@@ -89,6 +108,7 @@ class _Node:
 
 
 _SYNC_CALLS = frozenset({"settings_service.schema"})
+"""Application-service calls that answer without being awaited."""
 
 
 async def _answered(answer: object) -> object:
@@ -318,7 +338,7 @@ _CASES: dict[str, _Case] = {
     ),
     "create_chat_completion": _Case(
         lambda ops: ops.create_chat_completion(
-            _SCOPE,
+            _KEYED_SCOPE,
             ChatCompletionRequest.model_validate({"message": "Explain the release"}),
             idempotency_key="request-1",
             trace_id="trace-1",
@@ -327,7 +347,7 @@ _CASES: dict[str, _Case] = {
         CompletionOutcome(_COMPLETION.model_dump_json(), replayed=False),
     ),
     "create_chat_session": _Case(
-        lambda ops: ops.create_chat_session(_SCOPE, ChatSessionCreateRequest()),
+        lambda ops: ops.create_chat_session(_KEYED_SCOPE, ChatSessionCreateRequest()),
         "start_chat_session",
         AppResponse(ok=True, data=_SESSION),
     ),
@@ -340,6 +360,11 @@ _CASES: dict[str, _Case] = {
         lambda ops: ops.list_conversation_messages(_SCOPE, "ses_1", cursor=None, limit=20),
         "conversation_messages",
         AppResponse(ok=True, data={"items": [], "next_cursor": None}),
+    ),
+    "search": _Case(
+        lambda ops: ops.search(_KEYED_SCOPE, SearchRequest(query="Explain the release")),
+        "search",
+        RetrievalResponse("retrieval-1", RetrievalLane.HYBRID, results=(), diagnostics={}),
     ),
 }
 
@@ -376,3 +401,23 @@ async def test_the_cli_new_tenant_guard_is_one_application_service_call() -> Non
 
     assert await LocalOperations(cast(Any, recorder)).tenant_has_data("acme") is True
     assert recorder.calls == ["tenant_has_data"]
+
+
+async def test_search_without_a_verified_key_is_refused_before_any_service_call() -> None:
+    """A scope without caller access is refused before any search service call.
+
+    The verified key sets the access over HTTP, and ``local_operator_access`` in the CLI,
+    so a scope without it was built by neither.
+
+    Kills: a search run for a scope that carries no caller access.
+    """
+    recorder = _Recorder({"search": _CASES["search"].answer})
+
+    with pytest.raises(HarborAuthError) as refused:
+        await LocalOperations(cast(Any, recorder)).search(
+            _SCOPE, SearchRequest(query="Explain the release")
+        )
+
+    assert refused.value.forbidden is False
+    assert str(refused.value) == "missing or invalid credentials"
+    assert recorder.calls == []

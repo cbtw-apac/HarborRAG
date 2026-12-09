@@ -56,6 +56,7 @@ from harborrag_app.operations.schemas.schedules import (
     SchedulePauseRequest,
     ScheduleWriteRequest,
 )
+from harborrag_app.operations.schemas.search import SearchRequest, SearchResponse
 from harborrag_app.operations.schemas.settings import SettingsOut, SettingsPatchOut
 from harborrag_app.operations.scope import ConnectionRef, Scope
 from harborrag_core.contracts.events import HarborEvent
@@ -308,4 +309,8 @@ class Operations(Protocol):
         self, scope: Scope, session_id: str, *, cursor: str | None, limit: int
     ) -> MessageList:
         """List the messages of one of the caller's sessions."""
+        ...
+
+    async def search(self, scope: Scope, body: SearchRequest) -> SearchResponse:
+        """Return the passages the scope's key may read that answer the query."""
         ...

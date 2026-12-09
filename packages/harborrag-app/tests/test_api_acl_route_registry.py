@@ -36,11 +36,13 @@ from harborrag_core.security.grants import GrantRole
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 CLOSED_ROUTES = {
+    "list_conversation_messages",
+    "list_searchable_connections",
+}
+CHAT_ROUTES = {
     "create_chat_completion",
     "create_chat_session",
     "list_chat_sessions",
-    "list_conversation_messages",
-    "list_searchable_connections",
 }
 VIEW_SOURCES_ROUTES = {
     "list_source_types",
@@ -74,13 +76,14 @@ MANAGE_ACCESS_ROUTES = {
     "explain_access",
 }
 USE_CASE_TARGET_ROUTES = {"create_grant", "list_grants", "revoke_grant", "explain_access"}
+PROTECTED_ROUTES = {"me", "search", *CHAT_ROUTES}
 RUN_INGESTION_ROUTES = (
     set(OPERATIONS)
     - CLOSED_ROUTES
     - VIEW_SOURCES_ROUTES
     - MANAGE_SETTINGS_ROUTES
     - MANAGE_ACCESS_ROUTES
-    - {"me"}
+    - PROTECTED_ROUTES
 )
 ERROR_REF = {"$ref": "#/components/schemas/Error"}
 KEY_CHECK_ERRORS = ("401", "403", "404")
@@ -97,7 +100,13 @@ def test_every_operation_has_a_class_and_an_action() -> None:
     } == (
         VIEW_SOURCES_ROUTES | MANAGE_SETTINGS_ROUTES | MANAGE_ACCESS_ROUTES | RUN_INGESTION_ROUTES
     )
-    assert OPERATIONS["me"].access == RouteAccess(RouteClass.PROTECTED, Action.SEARCH)
+    assert {
+        name for name, spec in OPERATIONS.items() if spec.access.route_class is RouteClass.PROTECTED
+    } == PROTECTED_ROUTES
+    for name in PROTECTED_ROUTES:
+        bucket = "chat" if name == "create_chat_completion" else "default"
+        expected = RouteAccess(RouteClass.PROTECTED, Action.SEARCH, bucket=bucket)
+        assert OPERATIONS[name].access == expected, name
 
 
 def test_registry_classes_admin_access_routes() -> None:
@@ -131,6 +140,7 @@ def test_access_routes_are_http_only_in_the_cli() -> None:
         (MANAGE_ACCESS_ROUTES, Action.MANAGE_ACCESS),
         (RUN_INGESTION_ROUTES, Action.RUN_INGESTION),
         (CLOSED_ROUTES, Action.SEARCH),
+        (CHAT_ROUTES, Action.SEARCH),
     ],
 )
 def test_route_actions_follow_the_class_table(names: set[str], action: Action) -> None:
@@ -167,6 +177,7 @@ def test_route_access_rejects_an_admin_action_on_a_protected_route(action: Actio
         ("delete_project", "admin"),
         ("patch_settings", "admin"),
         ("create_chat_completion", "reader"),
+        ("search", "reader"),
     ],
 )
 def test_operation_role_is_the_legacy_level_of_its_action(name: str, role: str) -> None:
@@ -183,12 +194,20 @@ def test_legacy_role_maps_each_grant_role() -> None:
     }
 
 
-def test_closed_routes_are_chat_and_the_connection_picker() -> None:
-    """Mutant killed: chat left PROTECTED, which would serve it unfiltered."""
+def test_closed_routes_are_message_history_and_the_connection_picker() -> None:
+    """Mutant killed: message history or the picker left PROTECTED, served unfiltered."""
     closed = {
         name for name, spec in OPERATIONS.items() if spec.access.route_class is RouteClass.CLOSED
     }
     assert closed == CLOSED_ROUTES
+
+
+def test_chat_completions_and_sessions_are_protected_search_routes() -> None:
+    """Chat answers through the key's grants, so any reader may call it (PR 9).
+
+    Mutant killed: a chat route left CLOSED, which refuses every key.
+    """
+    assert {OPERATIONS[name].access.route_class for name in CHAT_ROUTES} == {RouteClass.PROTECTED}
 
 
 def test_chat_completions_charge_the_chat_bucket() -> None:
@@ -424,7 +443,8 @@ def test_openapi_marks_every_operation_with_its_access(app: FastAPI) -> None:
         "admin",
     )
     assert (connections["x-action"], connections["x-min-role"]) == ("view_sources", "ingestor")
-    assert paths["/v1/chat/completions"]["post"]["x-access"] == "closed"
+    assert paths["/v1/chat/completions"]["post"]["x-access"] == "protected"
+    assert paths["/v1/chat/sessions/{session_id}/messages"]["get"]["x-access"] == "closed"
     assert "x-access" not in paths["/healthz"]["get"]
     assert len(operations) == len(OPERATIONS)
     for operation in operations:

@@ -65,6 +65,7 @@ ACCESS_ADMIN_OPERATIONS = (
 
 HTTP_ONLY: Mapping[str, str] = {
     "me": "Describes the presented API key; the CLI acts as the local operator",
+    "search": "Searches as the presented key; the CLI chats instead",
     "create_chat_session": "Chat sessions belong to the web chat; `chat --session-id` continues one",
     "list_chat_sessions": "Browsing chat history is a web console view",
     "list_conversation_messages": "Reading back a session's messages is a web console view",

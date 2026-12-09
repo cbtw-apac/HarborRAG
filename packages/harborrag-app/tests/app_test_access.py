@@ -1,7 +1,8 @@
 """API keys and access administration over the in-memory access store, for the app tests.
 
 Every fixture builds its own store and keys, so a revoked key or a failing store never
-reaches another test. People are synthetic and use ``example.com``.
+reaches another test. ``canary_client`` serves the app over the canary search world
+instead. People are synthetic and use ``example.com``.
 
 Typical usage example:
 
@@ -11,12 +12,18 @@ Typical usage example:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 import pytest
-from httpx import Response
+from app_test_fixtures import MockAppService
+from httpx import ASGITransport, AsyncClient, Response
 
+from harborrag_app.api import app as api_app
+from harborrag_app.api.app import create_fastapi_app
+from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.contract import OPERATIONS, RouteClass
 from harborrag_core.schemas.ids import ApiKeyId
 from harborrag_core.security.canary_corpus import (
@@ -31,9 +38,15 @@ from harborrag_core.security.grants import CallerKind, GrantRole
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security.access_admin_service import AccessAdminOptions, AccessAdminService
 from harborrag_engine.security.access_service import AccessService, AccessServiceOptions
+from harborrag_runtime.config.settings import RuntimeSettings
+
+if TYPE_CHECKING:
+    from harborrag_runtime.testing.acl_world import CanarySearchWorld
 
 KEY_ENVIRONMENT = "dev"
 """Environment of every key; the app tests run with ``HARBORRAG_ENV=dev``."""
+CANARY_CHAT_SETTINGS = RuntimeSettings(chat_retrieval_top_k=50, chat_retrieval_min_relevance=0)
+"""Chat over the canary world keeps every passage, so an absence check never sees an empty prompt."""
 FORBIDDEN = {"code": "forbidden", "message": "forbidden", "details": None}
 """The error envelope of a role too low, without its trace ID."""
 NOT_FOUND = {"code": "not_found", "message": "not found", "details": None}
@@ -180,6 +193,51 @@ def bearer(raw_key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {raw_key}"}
 
 
+@asynccontextmanager
+async def canary_client(
+    world: CanarySearchWorld, service: MockAppService | None = None
+) -> AsyncIterator[AsyncClient]:
+    """Serve the app over the canary search world, started in the caller's event loop.
+
+    ``TestClient`` runs the app on a loop of its own, while the world's embedded Qdrant
+    client belongs to the loop that opened it, so the lifespan and the client run here.
+    The key check uses ``world.access``, the access service the world's final check reads,
+    and the app service searches and chats through the world's real retrieval facade. Chat
+    keeps every passage retrieval returns, over one connection per corpus source. The
+    patches are undone when the block exits.
+
+    Args:
+        world: An opened canary search world.
+        service: The app service to serve; a new one when ``None``.
+
+    Yields:
+        AsyncClient: A client of the started app; a request sends a key only in its headers.
+    """
+    from harborrag_runtime.testing.acl_world import canary_connection_catalog
+
+    service = service or MockAppService()
+    service.use_runtime(world.runtime(service.chat))
+    service.catalog = canary_connection_catalog()
+    service.tenant_projects = {
+        tenant.tenant_id: {
+            project.key
+            for project in CANARY_CORPUS.projects
+            if project.tenant_id == tenant.tenant_id
+        }
+        for tenant in CANARY_CORPUS.tenants
+    }
+    service.use_chat_settings(CANARY_CHAT_SETTINGS)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(api_app, "select_app_service", lambda: (service, "test"))
+        patch.setattr(api_app, "select_access_resources", lambda: StubAccessResources(world.access))
+        app = create_fastapi_app(ApiSettings())
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                yield client
+
+
 def tenant_roles_corpus(tenants: Sequence[str] = ("DEFAULT", "acme", "globex")) -> CanaryCorpus:
     """Return one group and one personal key per role in each tenant.
 
@@ -222,13 +280,14 @@ def tenant_roles_corpus(tenants: Sequence[str] = ("DEFAULT", "acme", "globex")) 
 
 
 @pytest.fixture
-def open_chat_routes() -> Iterator[None]:
-    """Serve the routes closed under ACL as protected ones, so chat behaviour stays tested.
+def open_closed_routes() -> Iterator[None]:
+    """Serve the routes still closed under ACL as protected ones, so their behaviour stays tested.
 
-    Each ``CLOSED`` entry of ``OPERATIONS`` keeps its action, target and rate bucket. The
-    patch has its own ``MonkeyPatch``, so a test's ``monkeypatch.undo()`` leaves the routes
-    open. The closure itself is tested in ``test_api_acl_key_check``. PR 9 opens these
-    routes and deletes this fixture.
+    The closed routes are a session's message history and the connection picker. Each
+    ``CLOSED`` entry of ``OPERATIONS`` keeps its action, target and rate bucket. The patch
+    has its own ``MonkeyPatch``, so a test's ``monkeypatch.undo()`` leaves the routes open.
+    The closure itself is tested in ``test_api_acl_key_check``. PR 10 opens these routes
+    and deletes this fixture.
     """
     with pytest.MonkeyPatch.context() as patch:
         for name, spec in list(OPERATIONS.items()):

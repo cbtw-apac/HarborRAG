@@ -20,7 +20,7 @@ from harborrag_core.models.errors import HarborChatConnectionError
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.testing.chat_service_double import ANSWER
 
-pytestmark = [pytest.mark.blackbox, pytest.mark.usefixtures("open_chat_routes")]
+pytestmark = [pytest.mark.blackbox, pytest.mark.usefixtures("open_closed_routes")]
 
 COMPLETIONS = "/v1/chat/completions"
 COMPLETION_FIELDS = {
@@ -53,10 +53,18 @@ def service() -> MockAppService:
     """The app service double with three projects of DEFAULT, one of them empty."""
     double = MockAppService()
     double.tenant_projects = {"DEFAULT": {"demo", "empty", "other"}}
-    double.catalog.add("demo", "demo/demo-tickets", ("scope-demo-tickets",), documents=4)
-    double.catalog.add("demo", "demo/demo-wiki", ("scope-demo-wiki",), documents=3)
-    double.catalog.add("other", "other/conn", ("scope-other",), documents=2)
-    double.catalog.add("empty", "empty/new-board", (), documents=0)
+    double.catalog.add(
+        "demo",
+        "demo/demo-tickets",
+        ("scope-demo-tickets",),
+        source_id="src_demo_tickets",
+        documents=4,
+    )
+    double.catalog.add(
+        "demo", "demo/demo-wiki", ("scope-demo-wiki",), source_id="src_demo_wiki", documents=3
+    )
+    double.catalog.add("other", "other/conn", ("scope-other",), source_id="src_conn", documents=2)
+    double.catalog.add("empty", "empty/new-board", (), source_id="src_new_board", documents=0)
     return double
 
 
@@ -214,10 +222,10 @@ def test_the_model_calls_carry_the_completions_trace_id(
     assert service.chat.gate_requests[0].metadata.trace_id == TRACE
 
 
-def test_instant_skips_the_scope_check_call_and_graph_observation(
+def test_instant_skips_the_scope_check_call_and_neither_mode_observes_the_graph(
     client: TestClient, service: MockAppService, access: AccessFixture
 ) -> None:
-    """Instant mode skips the scope-check call and graph observation, and keeps the rest."""
+    """Instant mode skips the scope-check call; both modes search flat, whatever the setting."""
     service.use_chat_settings(RuntimeSettings(chat_retrieval_graph_search=True))
     session_id = _session(client, access)
 
@@ -233,7 +241,7 @@ def test_instant_skips_the_scope_check_call_and_graph_observation(
     assert instant["usage"]["mode"] == "instant"  # type: ignore[index]
     assert len(service.chat.gate_requests) == 1
     assert len(service.chat.requests) == 2
-    assert classic_retrieval.observe_graph is True  # type: ignore[union-attr]
+    assert classic_retrieval.observe_graph is False  # type: ignore[union-attr]
     assert instant_retrieval.observe_graph is False  # type: ignore[union-attr]
     assert instant_retrieval.top_k == classic_retrieval.top_k  # type: ignore[union-attr]
     assert instant_retrieval.filters == classic_retrieval.filters  # type: ignore[union-attr]
@@ -252,18 +260,6 @@ def test_a_one_off_question_answers_without_creating_a_session(
     request = service.retrieval.request
     assert request is not None
     assert request.filters == {"source_scope_id": ["scope-demo-tickets", "scope-demo-wiki"]}
-
-
-def test_a_one_off_question_in_an_unknown_project_is_a_reference_not_found(
-    client: TestClient, service: MockAppService, access: AccessFixture
-) -> None:
-    """A one-off question naming an unknown project fails on ``project_ids``, before any call."""
-    status, body = _ask(client, access, {"message": QUESTION, "project_ids": ["nope"]})
-
-    assert status == 422
-    assert _code(body) == "reference_not_found"
-    assert _field(body) == "project_ids"
-    assert not service.chat.requests and not service.chat.gate_requests
 
 
 def test_project_ids_inside_a_session_are_refused(

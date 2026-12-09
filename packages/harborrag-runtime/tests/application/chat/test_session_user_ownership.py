@@ -26,11 +26,15 @@ from harborrag_runtime.testing.chat_fakes import (
     FakeChatFacade,
     FakeRetrievalFacade,
     FakeRuntime,
+    tenant_reader,
 )
 
 from ..application_fixtures import FakeComposition
 
 pytestmark = pytest.mark.unit
+
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
 
 TENANT = "ACME"
 PRINCIPAL = "svc-1"
@@ -48,6 +52,7 @@ def _service(runtime: object) -> AppService:
 
 @pytest.mark.asyncio
 async def test_a_chat_session_created_for_a_user_is_found_on_that_user_s_turn() -> None:
+    """A session created for a user is found when that user takes a turn."""
     service = _service(FakeRuntime(FakeChatFacade(), FakeRetrievalFacade()))
 
     created = await service.create_chat_session(
@@ -64,13 +69,14 @@ async def test_a_chat_session_created_for_a_user_is_found_on_that_user_s_turn() 
         "Hello",
         tenant_id=TENANT,
         principal_id=PRINCIPAL,
-        options=ChatExecutionOptions(session_id=session_id, user_id=USER),
+        options=ChatExecutionOptions(access=READER_ACCESS, session_id=session_id, user_id=USER),
     )
     assert result.ok is True
 
 
 @pytest.mark.asyncio
 async def test_another_user_on_the_same_credential_does_not_see_that_session() -> None:
+    """A different user on the same credential cannot use the session."""
     service = _service(FakeRuntime(FakeChatFacade(), FakeRetrievalFacade()))
 
     created = await service.create_chat_session(
@@ -88,7 +94,6 @@ async def test_another_user_on_the_same_credential_does_not_see_that_session() -
 @pytest.mark.asyncio
 async def test_an_omitted_user_id_still_falls_back_to_the_principal() -> None:
     """The CLI and ``auth_mode=none`` pass no claim; both halves must agree."""
-
     service = _service(FakeRuntime(FakeChatFacade(), FakeRetrievalFacade()))
 
     created = await service.create_chat_session(tenant_id=TENANT, principal_id=PRINCIPAL)
@@ -98,7 +103,7 @@ async def test_an_omitted_user_id_still_falls_back_to_the_principal() -> None:
         "Hello",
         tenant_id=TENANT,
         principal_id=PRINCIPAL,
-        options=ChatExecutionOptions(session_id=session_id),
+        options=ChatExecutionOptions(access=READER_ACCESS, session_id=session_id),
     )
     assert result.ok is True
 
@@ -118,7 +123,6 @@ async def test_a_named_session_is_listed_for_its_owner_only() -> None:
 
     Another person on the same credential has no conversations at all.
     """
-
     service = _service(FakeRuntime(FakeChatFacade(), FakeRetrievalFacade()))
 
     created = await service.create_chat_session(
@@ -141,6 +145,7 @@ async def test_a_named_session_is_listed_for_its_owner_only() -> None:
 
 @pytest.mark.asyncio
 async def test_renaming_and_reading_a_session_go_through_the_owner_identity() -> None:
+    """Renaming and reading a session act on the owning user's identity."""
     service = _service(FakeRuntime(FakeChatFacade(), FakeRetrievalFacade()))
 
     created = await service.create_chat_session(
@@ -153,7 +158,7 @@ async def test_renaming_and_reading_a_session_go_through_the_owner_identity() ->
         "Hello",
         tenant_id=TENANT,
         principal_id=PRINCIPAL,
-        options=ChatExecutionOptions(session_id=session_id, user_id=USER),
+        options=ChatExecutionOptions(access=READER_ACCESS, session_id=session_id, user_id=USER),
     )
 
     renamed = await service.rename_conversation(_access(session_id=session_id), title="Greetings")
@@ -167,6 +172,7 @@ async def test_renaming_and_reading_a_session_go_through_the_owner_identity() ->
 
 @pytest.mark.asyncio
 async def test_a_session_is_scoped_only_to_a_project_of_its_tenant() -> None:
+    """A session can be scoped only to a project of its own tenant."""
     composition = FakeComposition({"runtime": {"ready": True}})
     composition.control_plane = SimpleNamespace(  # type: ignore[assignment]
         projects=FakeProjectRepository(

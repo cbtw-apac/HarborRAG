@@ -84,7 +84,6 @@ def test_out_of_range_paging_names_its_field(
     assert [item["field"] for item in response.json()["error"]["details"]] == [field]
 
 
-@pytest.mark.usefixtures("open_chat_routes")
 def test_a_garbage_chat_session_cursor_names_its_field(client: TestClient) -> None:
     """A garbage chat-session cursor answers 422 naming the cursor field."""
     response = client.get("/v1/chat/sessions", params={"cursor": "garbage"})
@@ -116,7 +115,6 @@ def test_an_etag_cycle_refuses_a_stale_write(client: TestClient) -> None:
     assert client.get("/v1/admin/projects/p01").json()["project_description"] == "v2"
 
 
-@pytest.mark.usefixtures("open_chat_routes")
 def test_an_idempotency_key_reused_with_another_body_is_a_validation_error(
     client: TestClient,
 ) -> None:

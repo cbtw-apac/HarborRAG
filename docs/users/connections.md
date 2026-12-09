@@ -412,7 +412,7 @@ Runs in the tenant, newest first. Page with `limit` (default 20, 1 to 100) and
 | `project_id` | The runs of the project's connections. |
 | `connection_ref` | The runs of one connection, as `project_id/connection_id`. |
 | `status` | `queued`, `running`, `paused`, `succeeded`, `failed` or `cancelled`. |
-| `trigger` | The runs a `user`, an `api_key` or a `schedule` started, as `triggered_by.principal_type` shows. A run started over HTTP records `api_key` for every key, a personal one included, for now. A run that records no starter, such as one from `config/sources/schedules.yaml`, counts as `user`. |
+| `trigger` | The runs a `user`, an `api_key` or a `schedule` started, as `triggered_by.principal_type` shows. A run started over HTTP with a personal key records `user`, and with a service key `api_key`. A run that records no starter, such as one from `config/sources/schedules.yaml`, counts as `user`. |
 | `schedule_id` | The runs that schedule of `/v1/admin/schedules` started, its triggered runs included. With `trigger=user` or `trigger=api_key`, the page is empty. |
 | `created_after` | Runs created at or after a date-time with a UTC offset, such as `2026-11-01T00:00:00Z`; without the offset it is `422`. |
 
@@ -518,6 +518,11 @@ after `run.completed`.
   nothing else does, even before the first event.
 - A stream still open after `api_stream_timeout_seconds` (600 s by default) ends with an
   `error` event whose `code` is `deadline_exceeded`.
+- While the stream is open, the API runs the request's key check again at least every
+  `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default). When the key is revoked or
+  expires, its grants no longer allow ingestions in the tenant, or permissions cannot be
+  read, one `error` event `{"code", "message"}` ends the stream, with the code the same
+  call would get now, such as `unauthenticated`.
 - A run that ended gets its `run.completed` when a watcher reads it, once, even if no
   event was sent live. Reconnecting to an ended run with nothing stored after
   `Last-Event-ID` answers `204`, so a browser `EventSource` stops reconnecting.

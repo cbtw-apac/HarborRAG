@@ -47,6 +47,8 @@ class LoadedKey:
         revoked_at: When the key was revoked, timezone-aware UTC, or ``None`` while it is not.
         group_ids: Groups the caller belongs to.
         grants: Grants held by those groups, ordered by grant ID.
+        legacy_owner: Old owner, such as ``user-alex``, of a key migration 0055 moved; its
+            conversations stay keyed by it. ``None`` for every other key.
     """
 
     key_id: ApiKeyId
@@ -57,6 +59,7 @@ class LoadedKey:
     revoked_at: datetime | None
     group_ids: frozenset[GroupId]
     grants: tuple[Grant, ...]
+    legacy_owner: str | None = None
 
 
 @runtime_checkable

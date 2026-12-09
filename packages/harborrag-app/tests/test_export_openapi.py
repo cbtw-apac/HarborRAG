@@ -74,8 +74,10 @@ def test_export_produces_stable_schema_with_the_v2_surface() -> None:
         "/v1/chat/sessions/{session_id}/messages",
         "/v1/me",
         "/v1/projects/{project_id}/connections",
+        "/v1/search",
     }
     assert set(paths["/v1/chat/completions"]) == {"post"}
+    assert set(paths["/v1/search"]) == {"post"}
     assert set(paths["/v1/chat/sessions"]) == {"get", "post"}
     assert set(paths["/v1/chat/sessions/{session_id}/messages"]) == {"get"}
     for path, item in paths.items():
@@ -146,6 +148,7 @@ def test_chat_request_examples_are_sendable_as_written() -> None:
 
 _OPERATION_IDS = {
     ("get", "/v1/me"): "me",
+    ("post", "/v1/search"): "search",
     ("post", "/v1/admin/users"): "create_user",
     ("get", "/v1/admin/users"): "list_users",
     ("post", "/v1/admin/groups"): "create_group",

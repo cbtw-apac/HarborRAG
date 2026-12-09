@@ -19,6 +19,7 @@ from harborrag_app.api.v1.chat.routes import router as chat_router
 from harborrag_app.api.v1.ingestion.failure_routes import router as failures_router
 from harborrag_app.api.v1.ingestion.routes import router as ingestion_router
 from harborrag_app.api.v1.me import router as me_router
+from harborrag_app.api.v1.search.routes import router as search_router
 
 PUBLIC_PREFIX = "/v1"
 
@@ -32,6 +33,7 @@ def register_routes(app: FastAPI) -> None:
     )
     for router in (
         me_router,
+        search_router,
         chat_router,
         *access_admin_routers,
         *connection_admin_routers,

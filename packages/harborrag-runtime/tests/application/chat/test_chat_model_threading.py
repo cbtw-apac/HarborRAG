@@ -13,11 +13,19 @@ from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_runtime.application.chat import ChatExecutionOptions
 from harborrag_runtime.application.composition.factories import AppServiceFactories
 from harborrag_runtime.application.composition.service import AppService
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRetrievalFacade, FakeRuntime
+from harborrag_runtime.testing.chat_fakes import (
+    FakeChatFacade,
+    FakeRetrievalFacade,
+    FakeRuntime,
+    tenant_reader,
+)
 
 from ..application_fixtures import FakeComposition
 
 pytestmark = pytest.mark.unit
+
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
 
 
 async def _service_and_options(
@@ -33,6 +41,7 @@ async def _service_and_options(
     )
     created = await service.create_chat_session(tenant_id="ACME", principal_id="reader-1")
     return service, ChatExecutionOptions(
+        access=READER_ACCESS,
         session_id=str(created.data["session_id"]),
         model=model,
     )
@@ -40,6 +49,7 @@ async def _service_and_options(
 
 @pytest.mark.asyncio
 async def test_the_chosen_model_lands_on_the_chat_request() -> None:
+    """The model chosen for the turn is sent on the chat request."""
     chat = FakeChatFacade()
     chat.allowed_models.add("tenant-fast")
     service, options = await _service_and_options(chat, model="tenant-fast")
@@ -69,6 +79,7 @@ async def test_omitting_the_model_leaves_the_request_unchanged() -> None:
 
 @pytest.mark.asyncio
 async def test_a_model_the_tenant_may_not_use_is_refused_before_any_call() -> None:
+    """A model the tenant may not use is refused with a validation error before any chat call."""
     chat = FakeChatFacade()
     service, options = await _service_and_options(chat, model="tenant-fast")
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -25,6 +26,7 @@ from harborrag_runtime.application.control_plane.settings_service import (
     SettingsPatched,
     SettingsRead,
 )
+from harborrag_runtime.testing.chat_fakes import tenant_reader
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -68,7 +70,13 @@ class _App(MockAppService):
         super().__init__()
         self.settings_service = _Settings()
         self.known_projects = {"engineering"}
-        self.catalog.add("engineering", "engineering/jira-main", ("scope-jira",), documents=3)
+        self.catalog.add(
+            "engineering",
+            "engineering/jira-main",
+            ("scope-jira",),
+            source_id="src_jira_main",
+            documents=3,
+        )
 
 
 class _Untouchable:
@@ -79,7 +87,8 @@ class _Untouchable:
 
 
 def _scope(role: Role = "reader", user_id: str = "alex@example.com") -> Scope:
-    return Scope(Principal("u_demo", role, frozenset({"acme"}), user_id=user_id), "acme")
+    principal = Principal("u_demo", role, frozenset({"acme"}), user_id=user_id)
+    return Scope(principal, "acme", access=tenant_reader("acme"))
 
 
 @pytest.fixture
@@ -189,6 +198,24 @@ async def test_chat_sessions_are_listed_for_their_own_user_only(
     assert [session.session_id for session in own.items] == [created.session_id]
     assert other.items == []
     assert messages.items == []
+
+
+@pytest.mark.parametrize("name", ["create_chat_completion", "create_chat_session"])
+async def test_chat_operations_refuse_a_scope_no_key_check_built(name: str) -> None:
+    """A chat turn or a new session needs the caller a key check verified, before any read.
+
+    Kills the mutant: a scope without a verified caller let through to the chat service.
+    """
+    scope = replace(_scope(), access=None)
+    body = _QUESTION if name == "create_chat_completion" else ChatSessionCreateRequest()
+    extra = (
+        {"idempotency_key": None, "trace_id": "trace-1"} if name == "create_chat_completion" else {}
+    )
+
+    with pytest.raises(HarborAuthError) as refused:
+        await getattr(LocalOperations(_Untouchable()), name)(scope, body, **extra)
+
+    assert str(refused.value) == "missing or invalid credentials"
 
 
 async def test_the_operations_table_names_every_port_method() -> None:

@@ -8,8 +8,10 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from types import SimpleNamespace
 
+from harborrag_core.base import utc_now
 from harborrag_core.config_store import SettingsLevel
 from harborrag_core.config_store.resolution import EffectiveSettings, EffectiveValue
 from harborrag_core.contracts.errors import HarborUnavailableError, HarborValidationError
@@ -23,6 +25,18 @@ from harborrag_core.models.chat import (
 )
 from harborrag_core.models.chat.enums import FinishReason, StreamEventType
 from harborrag_core.ports.usage import ModelUsageRecord, ModelUsageTotals
+from harborrag_core.schemas.ids import ApiKeyId, GrantId, GroupId, TenantId, UserId
+from harborrag_core.security.access_rules import scope_for
+from harborrag_core.security.context import AccessContext
+from harborrag_core.security.grants import (
+    Caller,
+    CallerAccess,
+    CallerKind,
+    Grant,
+    GrantRole,
+    ResourceRef,
+)
+from harborrag_engine.security.access_service import AccessRequest
 from harborrag_runtime.chat import ChatPrompt
 from harborrag_runtime.contracts import RetrievalResponse
 from harborrag_runtime.retrieval.facades import RetrievalFacade
@@ -194,7 +208,13 @@ def replayed(request: HarborChatRequest) -> list[str]:
 
 
 class FakeRetrievalFacade:
-    """A retrieval facade that returns fixed ``results`` and records each request."""
+    """A retrieval facade that returns fixed ``results`` and records each request.
+
+    ``check_request`` gives the caller its grants' scope in the request's tenant and skips
+    the lookups that narrow to named projects and sources, so a named item outside the
+    grants is never refused here. ACL tests use the real facade of
+    ``CanarySearchWorld.runtime`` instead.
+    """
 
     def __init__(
         self,
@@ -207,6 +227,15 @@ class FakeRetrievalFacade:
         self.requests: list[object] = []
         self.diagnostics = diagnostics if diagnostics is not None else {}
 
+    async def check_request(self, caller: CallerAccess, request: AccessRequest) -> AccessContext:
+        """Return the caller's grants' scope in the request's tenant, without narrowing it."""
+        tenant = request.tenant_id or caller.caller.tenant_id
+        return AccessContext(
+            principal_id=caller.caller.principal_id,
+            tenant_id=tenant,
+            scope=scope_for(caller.grants, tenant),
+        )
+
     async def search(self, request: object) -> RetrievalResponse:
         """Remember the request and return the scripted retrieval response."""
         self.request = request
@@ -217,6 +246,29 @@ class FakeRetrievalFacade:
             results=self.results,
             diagnostics=dict(self.diagnostics),
         )
+
+
+def tenant_reader(tenant_id: str, *, user_id: str = "usr_reader") -> CallerAccess:
+    """Return a person who may read the whole of ``tenant_id``, for tests that check no grants.
+
+    Args:
+        tenant_id: Tenant the person belongs to and reads.
+        user_id: The person's user ID.
+
+    Returns:
+        A caller with one reader grant on the tenant, its key valid for a day.
+    """
+    tenant = TenantId(tenant_id)
+    group_id = GroupId("grp_test_readers")
+    return CallerAccess(
+        caller=Caller(CallerKind.USER, UserId(user_id), tenant),
+        key_id=ApiKeyId("key_test_reader"),
+        group_ids=frozenset({group_id}),
+        grants=(
+            Grant(GrantId("gnt_test_reader"), group_id, ResourceRef(tenant), GrantRole.READER),
+        ),
+        key_expires_at=utc_now() + timedelta(days=1),
+    )
 
 
 def graph_diagnostics(*node_keys: str) -> dict[str, object]:

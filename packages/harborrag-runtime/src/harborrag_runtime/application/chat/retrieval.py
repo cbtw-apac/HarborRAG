@@ -1,21 +1,18 @@
-"""Tenant-scoped document retrieval and evidence relevance filtering."""
+"""Chat retrieval within the caller's checked scope, and evidence relevance filtering."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from harborrag_core.config_store import SettingsLevel
 from harborrag_core.domain.retrieval import RetrievalResult
-from harborrag_core.schemas.ids import TenantId
-from harborrag_core.security import AccessContext
 from harborrag_runtime.sdk import RetrievalLane, RetrievalMode, RetrievalRequest
-
-from ..retrieval.access import corpus_mode_for
 
 if TYPE_CHECKING:
     from harborrag_core.domain.identity import MemoryIdentity
     from harborrag_core.ports.config_store import ConfigProvider
+    from harborrag_engine.chat.scope import RetrievalScope
     from harborrag_runtime.config.settings import RuntimeSettings
     from harborrag_runtime.contracts import RetrievalResponse
     from harborrag_runtime.memory import MemoryContext
@@ -92,36 +89,36 @@ def _settings_level(identity: MemoryIdentity) -> SettingsLevel:
     return SettingsLevel("tenant")
 
 
-async def search_documents(  # noqa: PLR0913 - one keyword-only input per retrieval parameter
+async def search_documents(
     runtime: HarborRAG,
     context: MemoryContext,
     *,
-    identity: MemoryIdentity,
-    acl_subject: str,
-    settings: RuntimeSettings,
-    observe_graph: bool,
+    scope: RetrievalScope,
     top_k: int,
-    filters: Mapping[str, object],
     rerank: bool,
 ) -> RetrievalResponse:
-    """Search the current question within ``filters``, observing the graph or reranking as asked.
+    """Search the current question flat, within the turn's scope, reranking as asked.
 
-    The document ACL checks ``acl_subject``, which can differ from the session owner
-    ``identity.principal_id``.
+    Args:
+        runtime: The runtime whose retrieval facade searches.
+        context: The turn's memory context; its standalone query is searched.
+        scope: The caller's access, already narrowed to the turn's projects and
+            connections, and the evidence filters with the source scopes.
+        top_k: Passages to return, from 1 to 100.
+        rerank: Whether the passages are reordered by the rerank model.
+
+    Returns:
+        The passages the caller may read.
     """
     return await runtime.retrieval.search(
         RetrievalRequest(
-            access=AccessContext(
-                principal_id=acl_subject,
-                tenant_id=TenantId(identity.tenant_id),
-                corpus_mode=corpus_mode_for(settings, identity.tenant_id),
-            ),
+            access=scope.access,
             query=context.standalone_query,
             top_k=top_k,
-            filters=dict(filters),
+            filters=dict(scope.filters),
             lane=RetrievalLane.HYBRID,
-            observe_graph=observe_graph,
-            mode=RetrievalMode.LOCAL_SEMANTIC if observe_graph else RetrievalMode.FLAT,
+            observe_graph=False,
+            mode=RetrievalMode.FLAT,
             rerank=rerank,
         )
     )

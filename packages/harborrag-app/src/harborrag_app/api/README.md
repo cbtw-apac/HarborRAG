@@ -82,14 +82,16 @@ missing Temporal SDK stops the loop with
 The live schema at `/openapi.json` is authoritative. Each `/v1` operation carries
 `x-access` (its class: `protected`, `admin` or `closed`), `x-action` and `x-min-role`
 (the lowest key role: `reader`, `ingestor` or `admin`), taken from the route registry the
-key check also reads. A `closed` route answers `403 closed_under_acl` to a valid key in its own tenant until
-access control covers it.
+key check also reads. A `closed` route answers `403 closed_under_acl` to a valid key until
+access control covers it; two are left, a session's message history and the connection
+picker.
 
 | Method | Path | Class and lowest role | Behavior |
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | none | Liveness; calls no dependency |
 | `GET` | `/readyz` | none | `200` when Postgres, Redis, Temporal, Qdrant and the graph store answer, else `503`; same body both ways |
 | `GET` | `/v1/me` | `protected`, `reader` | The key's caller, groups, grants and highest role; see [`GET /v1/me`](#get-v1me) |
+| `POST` | `/v1/search` | `protected`, `reader` | The passages the key may read, best first, as `items` with `Cache-Control: no-store`; `project_ids` and `source_ids` narrow the search and answer `404 not_found` for anything outside the grants, `filters` only narrow, and a `facet.*` filter answers `403 graph_search_closed` |
 | `GET` | `/v1/admin/source-types` | `admin`, `ingestor` | Source types with their credential and config schemas |
 | `GET` | `/v1/admin/connections` | `admin`, `ingestor` | Connections in the tenant, cursor-paged (`project_id`, `source_type`, `status` including `deleting`, `scheduled`); each carries its `next_run_at` |
 | `GET` `PUT` `DELETE` | `/v1/admin/projects/{project_id}/connections/{connection_id}` | `admin`, `ingestor` | Read, create or update, delete a connection |
@@ -122,9 +124,9 @@ access control covers it.
 | `DELETE` | `/v1/admin/keys/{key_id}` | `admin`, `admin` | Revoke a key (`204`), always allowed, with the fixed reason "revoked through the admin API" |
 | `GET` | `/v1/admin/access/explain` | `admin`, `admin` | Whether `user_id` may read `document_id` now, and by which grant |
 | `GET` | `/v1/projects/{project_id}/connections` | `closed`, `reader` | Connections a reader can search in a project |
-| `POST` `GET` | `/v1/chat/sessions` | `closed`, `reader` | Create a session scoped to one project for its life (`422 reference_not_found` for a project the tenant lacks); list the caller's own, newest first, `q` searches titles |
-| `GET` | `/v1/chat/sessions/{session_id}/messages` | `closed`, `reader` | A session's messages, newest first, with citations and `trace_id`; `404` for another reader's session |
-| `POST` | `/v1/chat/completions` | `closed`, `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE |
+| `POST` `GET` | `/v1/chat/sessions` | `protected`, `reader` | Create a session scoped to one project for its life (`404 not_found` for a project that does not exist or lies outside the key's grants, and no session is created); list the caller's own, newest first, `q` searches titles |
+| `GET` | `/v1/chat/sessions/{session_id}/messages` | `closed`, `reader` | A session's messages, newest first, with citations and `trace_id`; `404` for another reader's session. Answers `403 closed_under_acl` to every valid key for now |
+| `POST` | `/v1/chat/completions` | `protected`, `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off, reading only what the key's grants cover and never the knowledge graph; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE. A project or connection outside the grants is `404 not_found`, and a `facet.*` filter `403 graph_search_closed` |
 
 The calls of the users, groups, grants and keys routes are in
 [Administer access](../../../../../docs/users/access-administration.md).
@@ -159,8 +161,8 @@ are unset. `links.langfuse` and `trace_id` are empty, and `run_id` is the run's
 
 Every route that predates v2.0.0, including `/api/v1/*`, `/v1/connections`,
 `/v1/ingestions*`, `/v1/agent/*`, `/v1/retrieval/*`, `/v1/graph/*`, `/v1/memory/*` and
-`/v1/schedules/*`, answers `404 not_found` with no deprecated alias. Retrieval has no
-HTTP route: it is served by the CLI, the MCP tools and chat. The replacements are listed
+`/v1/schedules/*`, answers `404 not_found` with no deprecated alias. Passage search is
+`POST /v1/search`, which searches as the presented key. The replacements are listed
 in [Removed routes](../../../../../docs/users/connections.md#removed-routes).
 
 ## Errors and request tracing
@@ -217,9 +219,10 @@ reaches the handler:
   `reader < ingestor < admin`, and a grant covers a tenant, a project or one source. The
   management routes (`/v1/admin/*`) need a tenant-wide grant of the route's role, so a
   project-scoped ingestor or admin gets `403 forbidden` on them for now.
-- A `closed` route (chat, and the connection picker `GET /v1/projects/{project_id}/connections`)
-  is `403 closed_under_acl` for a valid key in its own tenant until access control covers
-  it. The key and tenant checks run first, so a bad key is still `401`.
+- A `closed` route (a session's message history, and the connection picker
+  `GET /v1/projects/{project_id}/connections`) is `403 closed_under_acl` for a valid
+  key until access control covers it. The key and tenant checks run first, so a bad key is
+  still `401`.
 - Permissions that cannot be read are `503 dependency_unavailable`; there is no
   unrestricted fallback.
 
@@ -227,10 +230,12 @@ reaches the handler:
 
 `GET /v1/me` describes the key that made the request and reads nothing else. The body
 holds `principal_id` (`user:<id>` or `group:<id>`), `caller_kind` (`user` or `service`),
-`user_id` (`null` for a service key), `key_id`, `tenant_id`, `group_ids`, `grants` and
-`role`. Each grant has `grant_id`, `group_id`, `tenant_id`, `project_id`, `source_id`,
-`all_tenants` and `role`; `role` is the highest role among them, or `null` without
-grants. The body carries no name, email or key secret.
+`user_id` (`null` for a service key), `key_id`, `tenant_id`, `group_ids`, `grants`,
+`role` and `legacy_owner`. Each grant has `grant_id`, `group_id`, `tenant_id`,
+`project_id`, `source_id`, `all_tenants` and `role`; `role` is the highest role among
+them, or `null` without grants. `legacy_owner` is the old owner, such as `user-alex`,
+that a key moved from an earlier release acts for in conversations, else `null`. The
+body carries no name, email or key secret.
 
 ## Rate limits and deadlines
 
@@ -250,6 +255,14 @@ A handler that runs past `HARBORRAG_API_REQUEST_TIMEOUT_SECONDS` (120) is
 `504 deadline_exceeded`; a chat completion with `stream: true` is answered within it too,
 before its stream opens. A streamed ingestion event body has its own
 `HARBORRAG_API_STREAM_TIMEOUT_SECONDS` (600) and ends with an `error` frame.
+
+Both event streams, an ingestion's events and a streamed chat completion, run the
+request's key check again at least every `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60) while
+they are open, with the route's action on the request's tenant. A failed check ends the
+stream with one `error` frame `{"code", "message"}` in the error envelope's terms, such as
+`unauthenticated` for a revoked key. The chat check is a reader check, so it does not end
+when the key loses grants in its own tenant; the ingestion check ends once the key's
+grants no longer allow ingestions in the tenant.
 
 ## Writes and paging
 
@@ -291,6 +304,7 @@ API process settings use the `HARBORRAG_` prefix. The model is `ApiSettings` in
 | `HARBORRAG_METRICS_SCRAPE_TOKEN` | unset | Bearer token Prometheus sends to `/metrics`; unset refuses every scrape |
 | `HARBORRAG_ENV` | `dev` | `dev`, `staging` or `prod` process policy |
 | `HARBORRAG_ACCESS_DB_URL` | control database in `dev` | Read-only `harborrag_search` login for permission lookups; required outside `dev` |
+| `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` | `60` | Seconds a resolved key is reused, 1 to 60; also the longest time between an open event stream's key checks |
 | `HARBORRAG_CORS_ORIGINS` | `[]` | JSON list of allowed browser origins |
 | `HARBORRAG_DOCS_ENABLED` | `true` in `dev` | Enables Swagger at `/docs` and `/openapi.json` |
 | `HARBORRAG_MAX_REQUEST_BODY_BYTES` | `1048576` | Largest body accepted before parsing |

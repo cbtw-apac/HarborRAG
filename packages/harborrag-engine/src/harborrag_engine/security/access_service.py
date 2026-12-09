@@ -167,6 +167,11 @@ class AccessService:
         self._contexts = _TtlCache[CallerAccess](options.cache_size, monotonic)
         self._unknown_key_ids = _TtlCache[str](options.cache_size, monotonic)
 
+    @property
+    def cache_ttl(self) -> timedelta:
+        """The longest a loaded context is reused, and so how long a revocation may go unseen."""
+        return self._options.cache_ttl
+
     async def context_for_key(self, raw_key: str) -> CallerAccess:
         """Return who the key acts for and what its groups may do.
 
@@ -208,6 +213,7 @@ class AccessService:
             group_ids=loaded.group_ids,
             grants=loaded.grants,
             key_expires_at=loaded.expires_at,
+            legacy_owner=loaded.legacy_owner,
         )
         lifetime = min(self._options.cache_ttl, loaded.expires_at - now)
         self._contexts.put(cache_key, access, lifetime=lifetime)
