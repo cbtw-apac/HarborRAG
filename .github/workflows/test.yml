@@ -1,53 +1,33 @@
 name: Test and Coverage
 
+# Pull requests run on every base branch, stacked feature branches included. Pushes
+# run only where work lands; a branch without a pull request can start a run by hand.
 on:
   push:
-    branches: [ main, dev/*, develop, feature/*, feat/*, bugfix/*, fix/*, hotfix/*, release/*, chore/*, patch/* ]
+    branches: [ main, dev/**, release/** ]
   pull_request:
-    branches: [ main, dev/*, develop, feature/*, feat/*, bugfix/*, release/*, fix/* ]
+  workflow_dispatch:
 
 permissions:
   contents: read
   actions: read
 
+# A new commit on a pull request cancels the older run; pushes to main and dev
+# branches each finish, so every landed commit is tested.
 concurrency:
-  group: "test-${{ github.ref }}"
-  cancel-in-progress: true
+  group: test-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # docling is the only path to torch, and on Linux torch brings ~2.6 GB of CUDA
+  # wheels. Only the harborrag-adapters job, which holds the docling tests, installs it.
+  WITHOUT_DOCLING: --no-extra pdf --no-extra pdf-docling --no-extra parsers-all --no-extra all
 
 jobs:
   build-wheels:
-    name: Build distribution wheels
+    name: Build and bare-install distribution wheels
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
-        with:
-          python-version: '3.12'
-      - run: uv build --all-packages --wheel --out-dir dist
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: package-wheels
-          path: dist/*.whl
-
-  test-installed-wheels:
-    name: Bare wheel ${{ matrix.package }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: build-wheels
-    strategy:
-      fail-fast: false
-      matrix:
-        package:
-          - harborrag-core
-          - harborrag-adapters
-          - harborrag-engine
-          - harborrag-runtime
-          - harborrag-app
-          - harborrag-mcp-server
-          - harborrag
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -56,11 +36,26 @@ jobs:
         with:
           python-version: '3.12'
           enable-cache: true
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - run: uv build --all-packages --wheel --out-dir dist
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: package-wheels
-          path: dist
-      - run: python scripts/check_package_install.py ${{ matrix.package }} --wheel-dir dist
+          path: dist/*.whl
+      # Each check installs one wheel into its own fresh environment, so one job
+      # covers every package; every package is checked even after a failure.
+      - name: Install each wheel bare
+        run: |
+          failed=()
+          for package in harborrag-core harborrag-adapters harborrag-engine harborrag-runtime \
+              harborrag-app harborrag-mcp-server harborrag; do
+            echo "::group::$package"
+            python scripts/check_package_install.py "$package" --wheel-dir dist || failed+=("$package")
+            echo "::endgroup::"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "::error::Bare wheel install failed: ${failed[*]}"
+            exit 1
+          fi
 
   test-packages:
     name: Test ${{ matrix.package }}
@@ -90,7 +85,14 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Install dependencies
-        run: uv sync --all-packages --all-extras
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          if [ "$PACKAGE" = harborrag-adapters ]; then
+            uv sync --all-packages --all-extras
+          else
+            uv sync --all-packages --all-extras $WITHOUT_DOCLING
+          fi
 
       # Run from the repository root so the root coverage config applies: branch
       # coverage, with every package as source, so code one package's tests
@@ -101,7 +103,7 @@ jobs:
           COVERAGE_FILE: covdata/coverage.${{ matrix.package }}
         run: |
           mkdir -p covdata
-          uv run python -m pytest packages/${{ matrix.package }}/tests --cov --cov-report= --cov-fail-under=0 -v
+          uv run python -m pytest packages/${{ matrix.package }}/tests -q --durations=25 --cov --cov-report= --cov-fail-under=0
           uv run coverage report --include='packages/${{ matrix.package }}/src/*' --fail-under=0
 
       - name: Upload coverage data
@@ -135,11 +137,29 @@ jobs:
             coverage-${{ matrix.package }}.xml
           retention-days: 30
 
-  coverage-gate:
-    name: Coverage gate (90%)
+  # The integration tests use migrated SQLite files and need no service; the default
+  # marker filter in pyproject.toml leaves them out of the package jobs.
+  test-integration:
+    name: Integration tests (SQLite and PostgreSQL)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: test-packages
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:15.19-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # A disposable server: migration 0051 creates cluster-wide roles, and the tests
+      # need CREATEDB and CREATEROLE, so this must never point at a stack's database.
+      HARBORRAG_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
+      COVERAGE_FILE: covdata/coverage.integration
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -152,10 +172,40 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      # Same environment as the test jobs, so coverage reads their data files
-      # with the version that wrote them.
       - name: Install dependencies
-        run: uv sync --all-packages --all-extras
+        run: uv sync --all-packages --all-extras $WITHOUT_DOCLING
+
+      # The MCP key repository tests are unmarked, so the package jobs run them on
+      # SQLite only; the second run adds their PostgreSQL variants.
+      - name: Run integration tests with coverage
+        run: |
+          mkdir -p covdata
+          uv run python -m pytest packages -m integration -q --durations=25 --cov --cov-report= --cov-fail-under=0
+          uv run python -m pytest packages/harborrag-adapters/tests/repositories/integration/test_mcp_api_keys_repository.py \
+            -k postgresql -q --cov --cov-append --cov-report= --cov-fail-under=0
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: covdata-integration-${{ github.run_id }}
+          path: covdata/coverage.integration
+          if-no-files-found: error
+          retention-days: 5
+
+  coverage-gate:
+    name: Coverage gate (90%)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [test-packages, test-integration]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
+        with:
+          python-version: '3.12'
 
       - name: Download coverage data
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -164,12 +214,14 @@ jobs:
           path: covdata
           merge-multiple: true
 
-      # fail_under = 90 comes from [tool.coverage.report] in pyproject.toml, the
-      # same threshold `make coverage` applies locally.
+      # The data files are read by the coverage version that wrote them, taken from
+      # uv.lock, so the workspace does not need installing. fail_under = 90 comes from
+      # [tool.coverage.report] in pyproject.toml, the threshold `make coverage` applies.
       - name: Combine and enforce coverage
         run: |
-          uv run coverage combine covdata/coverage.*
-          uv run coverage report
+          COVERAGE_VERSION=$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'coverage'))")
+          uvx --from "coverage==${COVERAGE_VERSION}" coverage combine covdata/coverage.*
+          uvx --from "coverage==${COVERAGE_VERSION}" coverage report
 
   test-website:
     name: Test Website Build System
@@ -187,20 +239,14 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Install system dependencies for website testing
-        run: |
-          # Install system dependencies that might be needed for favicon generation
-          sudo apt-get update
-          sudo apt-get install -y libcairo2-dev libgirepository1.0-dev
-
       - name: Install dependencies
-        run: uv sync --all-packages --all-extras
+        run: uv sync --all-packages --all-extras $WITHOUT_DOCLING
 
       - name: Run website and release tooling tests with coverage
         run: |
           # Add website directory to Python path and run tests
           export PYTHONPATH="${PYTHONPATH}:$(pwd)/website"
-          uv run python -m pytest tests/ --cov=website --cov=release_support --cov-report= --cov-fail-under=0 -v
+          uv run python -m pytest tests/ --cov=website --cov=release_support --cov-report= --cov-fail-under=0 -q --durations=25
 
       # Reports first, so the artifact below exists even when a gate fails.
       # Every command passes its own floor: pyproject's 90% default is the
@@ -227,18 +273,19 @@ jobs:
     name: Test Summary
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [test-packages, coverage-gate, test-website, test-installed-wheels]
+    needs: [test-packages, test-integration, coverage-gate, test-website, build-wheels]
     if: always()
     steps:
       - name: Check test results
         run: |
           echo "=== Test Results Summary ==="
           echo "Package Tests: ${{ needs.test-packages.result }}"
+          echo "Integration Tests: ${{ needs.test-integration.result }}"
           echo "Coverage Gate: ${{ needs.coverage-gate.result }}"
           echo "Website Build Tests: ${{ needs.test-website.result }}"
-          echo "Installed Wheel Tests: ${{ needs.test-installed-wheels.result }}"
+          echo "Installed Wheel Tests: ${{ needs.build-wheels.result }}"
 
-          if [ "${{ needs.test-packages.result }}" != "success" ] || [ "${{ needs.coverage-gate.result }}" != "success" ] || [ "${{ needs.test-website.result }}" != "success" ] || [ "${{ needs.test-installed-wheels.result }}" != "success" ]; then
+          if [ "${{ needs.test-packages.result }}" != "success" ] || [ "${{ needs.test-integration.result }}" != "success" ] || [ "${{ needs.coverage-gate.result }}" != "success" ] || [ "${{ needs.test-website.result }}" != "success" ] || [ "${{ needs.build-wheels.result }}" != "success" ]; then
             echo "❌ Some tests failed"
             exit 1
           else
@@ -252,10 +299,11 @@ jobs:
           cat > test-results/status.json <<EOF
           {
             "packages_status": "${{ needs.test-packages.result }}",
+            "integration_status": "${{ needs.test-integration.result }}",
             "coverage_status": "${{ needs.coverage-gate.result }}",
             "website_status": "${{ needs.test-website.result }}",
-            "installed_wheels_status": "${{ needs.test-installed-wheels.result }}",
-            "overall_status": "${{ (needs.test-packages.result == 'success' && needs.coverage-gate.result == 'success' && needs.test-website.result == 'success' && needs.test-installed-wheels.result == 'success') && 'success' || 'failure' }}",
+            "installed_wheels_status": "${{ needs.build-wheels.result }}",
+            "overall_status": "${{ (needs.test-packages.result == 'success' && needs.test-integration.result == 'success' && needs.coverage-gate.result == 'success' && needs.test-website.result == 'success' && needs.build-wheels.result == 'success') && 'success' || 'failure' }}",
             "run_id": "${{ github.run_id }}",
             "commit_sha": "${{ github.sha }}",
             "branch": "${{ github.ref_name }}",
