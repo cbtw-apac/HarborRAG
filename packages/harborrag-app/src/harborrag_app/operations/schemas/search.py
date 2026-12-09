@@ -13,6 +13,7 @@ from pydantic import ConfigDict, Field, StringConstraints, field_validator
 from harborrag_app.operations.schemas.chat import Filter, ProjectRef
 from harborrag_app.operations.schemas.common import ApiModel, VerbatimText
 from harborrag_core.domain.retrieval import RetrievalResult
+from harborrag_core.security.citation_links import safe_citation_locator
 
 MAX_NARROWING_IDS = 20
 """The most projects, and the most sources, one search may name."""
@@ -83,7 +84,8 @@ class SearchCitation(ApiModel):
 
     title: str | None = Field(description="Title of the passage's document, when it has one")
     locator: dict[str, object] = Field(
-        description="Where in the document the passage sits; empty for now"
+        description="Where in the document the passage sits, such as its page or line range. "
+        "Its uri, when present, is the http or https source page without query or fragment"
     )
 
 
@@ -108,7 +110,7 @@ class SearchHit(ApiModel):
             result: A passage of a search's response.
 
         Returns:
-            The hit, with an empty locator.
+            The hit, whose locator keeps only a safe source page.
         """
         metadata = result.metadata
         title = metadata.get("document_title")
@@ -121,7 +123,7 @@ class SearchHit(ApiModel):
             text=result.text,
             citation=SearchCitation(
                 title=title if isinstance(title, str) else None,
-                locator={},
+                locator=safe_citation_locator(metadata.get("citation_locator")),
             ),
         )
 

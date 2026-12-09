@@ -127,6 +127,11 @@ key check also reads.
 | `GET` | `/v1/chat/sessions/{session_id}/messages` | `protected`, `reader` | A session's messages, newest first, with citations, `trace_id` and `redacted`; an answer made under other access than the key has in the tenant now comes back with empty `content`, no citations and `redacted: true`. `404 not_found` for another reader's session |
 | `POST` | `/v1/chat/completions` | `protected`, `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off, reading only what the key's grants cover and never the knowledge graph; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE. A project or connection outside the grants is `404 not_found`, and a `facet.*` filter `403 graph_search_closed` |
 
+A search hit's `citation.locator`, a passage's `citation_locator` and a chat citation's
+`url` keep a source link only when it is a plain `http` or `https` page, without its query
+or fragment; any other link is left out. A locator holds only that `uri`, the
+`source_element_ids` and the line, offset or page ranges.
+
 The calls of the users, groups, grants and keys routes are in
 [Administer access](../../../../../docs/users/access-administration.md).
 The request and response details of the ingestion and failure routes, including the

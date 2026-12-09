@@ -69,6 +69,7 @@ server, and give each deployment its own Temporal namespace.
 - Runs started with a personal key record its user; with a service key they record the key's group. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - **Breaking.** A session's history leaves out the text and citations of any answer given before your key's access changed, and of every answer stored before this release, and later turns no longer send those answers to the model. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
 - **Breaking.** The connection picker lists only the connections your key may read, and a project outside its grants answers not found. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
+- Search hits say where each passage sits in its document, such as its page or line range. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
 
 #### harborrag-core
 
@@ -129,6 +130,10 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-engine
 
 - Citation locators that retrieval returns keep only the web page they link to, never its query, signature or credentials, nor an object-store address. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
+
+#### harborrag-app
+
+- Citation links in search results, passages read by ID and chat answers keep only the web page they point to, never its query, signature or credentials. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
 
 ### Known limitations
 

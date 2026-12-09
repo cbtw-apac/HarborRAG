@@ -185,7 +185,10 @@ async def test_search_hr_user_finds_only_cpm_and_rhr(
     assert {item["document_id"] for item in items} == _documents_of("cpm", "rhr")
     assert _found_canaries(response) == _expected("hr.user").must_find
     cpm_canary = next(item for item in items if "CANARY-CPM" in item["text"])
-    assert cpm_canary["citation"] == {"title": CANARY_DOCUMENT_NAME, "locator": {}}
+    assert cpm_canary["citation"] == {
+        "title": CANARY_DOCUMENT_NAME,
+        "locator": {"uri": f"https://docs.example.test/cpm/{CANARY_DOCUMENT_NAME}"},
+    }
     assert cpm_canary["document_version_id"] == str(canary_version_id(_canary_document("cpm"), 2))
     _assert_no_leak(response, "hr.user")
 
@@ -352,7 +355,8 @@ async def test_search_eng_user_filtered_to_cpm_source_is_empty_200(
     The same filter on the TECH source scope finds the TECH documents, so the filter reaches
     the search rather than every filtered search coming back empty.
 
-    Mutant killed: the request's filters dropped, which returns eng.user's whole scope.
+    Mutants killed: the request's filters dropped, which returns eng.user's whole scope; the
+    request's filters combined with the access scope by OR, which reads the CPM source.
     """
     cpm = await _search(
         client,
@@ -386,7 +390,8 @@ async def test_search_nogroup_user_is_empty_without_a_vector_call(
 ) -> None:
     """A key without groups gets no hit, and its search never reaches Qdrant or the embedder.
 
-    Mutant killed: the empty-scope short-circuit moved after the query embedding.
+    Mutants killed: the empty-scope short-circuit moved after the query embedding, or
+    removed, so the HTTP search reaches the embedder and Qdrant.
     """
     response = await _search(client, world, "nogroup.user", {"query": "CANARY-TECH"})
 
@@ -402,8 +407,9 @@ async def test_search_final_check_drop_is_silent_and_counted(
 ) -> None:
     """The superseded CPM version is left out without a trace in the body, and counted once.
 
-    Mutant killed: the final check without its version comparison, which returns the
-    superseded version's stale text.
+    Mutants killed: the final check without its version comparison, or keeping every hit,
+    either of which returns the superseded version's stale text. Removing only one of the
+    two final checks is caught by the engine tests, not here.
     """
     cpm_canary = _canary_document("cpm")
 
