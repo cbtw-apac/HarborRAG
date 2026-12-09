@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+from harborrag_core.contracts.errors import LabelGap, SourceLabelsInvalidError
 from harborrag_core.ingestion import (
     DocumentVersionState,
     ProjectionVerificationError,
@@ -21,6 +22,7 @@ from harborrag_engine.ingestion.release.models import (
     DocumentReleaseOutcome,
     DocumentReleaseRequest,
     require_labels,
+    stored_document_labels,
 )
 from harborrag_engine.ingestion.release.projection_coordinator import (
     DocumentProjectionCoordinator,
@@ -262,11 +264,17 @@ class DocumentProjectionStages:
 
     async def publish_version(
         self,
+        request: DocumentReleaseRequest,
         prepared: PreparedDocumentStage,
     ) -> DocumentReleaseOutcome:
         """Publish the candidate version when its decision requires publication.
 
+        The version goes ACTIVE only when the run, the document's row and every stored
+        point of the version carry the run's labels. A retried publish, or a force repair
+        of the version that is already active, skips that check.
+
         Args:
+            request: The document's release request, whose labels the version must carry.
             prepared: The staged candidate version.
 
         Returns:
@@ -274,6 +282,8 @@ class DocumentProjectionStages:
 
         Raises:
             RuntimeError: The candidate version no longer exists.
+            SourceLabelsInvalidError: The run, the document's row or a point of the
+                version lacks the run's labels. Nothing is published.
         """
         if not self._publication.requires_publication(prepared.decision):
             return DocumentReleaseOutcome(
@@ -300,6 +310,8 @@ class DocumentProjectionStages:
             requires_processing=prepared.requires_processing,
             is_current_active=is_current_active,
         )
+        if not (snapshot.state == DocumentVersionState.ACTIVE and is_current_active):
+            await self._check_labels(request, prepared)
         publication = await self._dependencies.control.publisher.publish(
             document_id=prepared.document_id,
             candidate_document_version_id=prepared.document_version_id,
@@ -321,3 +333,32 @@ class DocumentProjectionStages:
             graph_relations=len(manifest.graph_relation_ids),
             publication=publication,
         )
+
+    async def _check_labels(
+        self,
+        request: DocumentReleaseRequest,
+        prepared: PreparedDocumentStage,
+    ) -> None:
+        """Refuse publication unless the run, the document row and every point are labelled.
+
+        Args:
+            request: The document's release request, whose labels are the expected ones.
+            prepared: The candidate version about to be published.
+
+        Raises:
+            SourceLabelsInvalidError: The run has no labels, the document's row has none
+                or other ones, or a stored point of the version lacks the run's labels.
+        """
+        labels = require_labels(request)
+        stored = await stored_document_labels(
+            self._dependencies.control.document_versions, prepared.document_id
+        )
+        if stored != labels:
+            raise SourceLabelsInvalidError(LabelGap.DOCUMENT_MISMATCH)
+        unlabelled = await self._dependencies.vector_store.unlabelled_point_count(
+            prepared.document_version_id,
+            labels,
+            context=self._material.context(request),
+        )
+        if unlabelled > 0:
+            raise SourceLabelsInvalidError(LabelGap.CHUNK_UNLABELLED)
