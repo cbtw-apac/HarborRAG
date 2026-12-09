@@ -11,9 +11,10 @@ project and tenant, so a labelled document also blocks deleting its source; a ch
 refuses a source label without a project label, which MATCH SIMPLE would let skip the
 key. Checks fix the grant roles and shapes and the API key formats; on SQLite the key
 format checks also compare the text and byte lengths, because ``length`` and GLOB stop
-at an embedded NUL. A group holds one grant per tenant, project or source whatever its
-role, and an ALL grant counts as a grant on the group's own tenant. Triggers that exist only here, not
-in the models, refuse UPDATE and DELETE on ``acl_audit_log``. On PostgreSQL they also
+at an embedded NUL. No two API keys share a secret hash. A group holds one grant per
+tenant, project or source whatever its role, and an ALL grant counts as a grant on the
+group's own tenant. Triggers that exist only here, not in the models, refuse UPDATE and
+DELETE on ``acl_audit_log``. On PostgreSQL they also
 refuse TRUNCATE. On SQLite they also refuse an insert that reuses an existing
 ``audit_id``, because ``INSERT OR REPLACE`` deletes the old row without firing delete
 triggers. The revision runs in one transaction, with no concurrent index build, so a
@@ -405,6 +406,7 @@ def _create_api_keys() -> None:
     )
     op.create_index("ix_acl_api_keys_user", "acl_api_keys", ["user_id"])
     op.create_index("ix_acl_api_keys_group", "acl_api_keys", ["group_id"])
+    op.create_index("uq_acl_api_keys_secret_hash", "acl_api_keys", ["secret_hash"], unique=True)
 
 
 def _create_audit_log() -> None:

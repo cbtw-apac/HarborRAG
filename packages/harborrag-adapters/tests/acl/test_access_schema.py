@@ -427,6 +427,32 @@ def test_key_names_exactly_one_owner(
     assert database.count("acl_api_keys") == 0
 
 
+def test_two_keys_cannot_share_a_secret_hash(database: _AccessDatabase) -> None:
+    """A secret hash names one key, so a lookup by hash finds at most one.
+
+    Kills the mutant ``uq_acl_api_keys_secret_hash`` dropped. SQLite names the column
+    of a violated unique index, PostgreSQL the index.
+    """
+    group_id = _add_group(database, CBTW)
+    key = generate_key("dev")
+    stored = {
+        "tenant_id": CBTW,
+        "group_id": group_id,
+        "secret_hash": key.secret_hash,
+        "environment": "dev",
+        "created_at": NOW,
+        "expires_at": NOW + timedelta(days=7),
+    }
+    database.insert("acl_api_keys", key_id=key.key_id, **stored)
+
+    with pytest.raises(
+        IntegrityError, match=r"uq_acl_api_keys_secret_hash|acl_api_keys\.secret_hash"
+    ):
+        database.insert("acl_api_keys", key_id=generate_key("dev").key_id, **stored)
+
+    assert database.count("acl_api_keys") == 1
+
+
 _OWNERS: Mapping[str, tuple[str, str, str, Callable[[_AccessDatabase, str], str]]] = {
     "user": ("acl_users", "user_id", "fk_acl_api_keys_user", _add_user),
     "group": ("acl_groups", "group_id", "fk_acl_api_keys_group", _add_group),
