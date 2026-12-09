@@ -10,9 +10,9 @@ name: API Contract
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
-    branches: [dev/v2.0.0, main]
+    branches: [main, dev/**]
   push:
-    branches: [dev/v2.0.0, main]
+    branches: [main, dev/**]
 
 permissions:
   contents: read
@@ -34,10 +34,15 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Versions come from uv.lock, so a new FastAPI or pydantic release cannot change
+      # the generated schema and show up in the breaking-change diff below.
       - name: Install packages
         run: |
+          uv export --frozen --all-packages --all-extras --no-dev --no-emit-workspace \
+            --no-hashes --quiet --output-file /tmp/head-constraints.txt
           uv venv --clear
-          uv pip install -e packages/harborrag-core \
+          uv pip install --constraint /tmp/head-constraints.txt \
+            -e packages/harborrag-core \
             -e "packages/harborrag-adapters[control-plane]" \
             -e packages/harborrag-engine \
             -e packages/harborrag-runtime \
@@ -58,13 +63,21 @@ jobs:
           git worktree add /tmp/base "origin/${{ github.base_ref }}"
           if [ -f /tmp/base/packages/harborrag-app/src/harborrag_app/api/export_openapi.py ]; then
             uv venv /tmp/base-venv
+            # The base schema is generated with the base branch's locked versions; a
+            # base whose lock this uv cannot export installs unconstrained, as before.
+            base_constraints=()
+            if [ -f /tmp/base/uv.lock ] && uv export --directory /tmp/base --frozen --all-packages \
+                --all-extras --no-dev --no-emit-workspace --no-hashes --quiet \
+                --output-file /tmp/base-constraints.txt; then
+              base_constraints=(--constraint /tmp/base-constraints.txt)
+            fi
             if [ -f /tmp/base/packages/harborrag-core/pyproject.toml ]; then
               base_memory=()
               if [ -f /tmp/base/packages/harborrag-memory/pyproject.toml ]; then
                 # A base branch from before harborrag-memory moved into harborrag-runtime.
                 base_memory=(-e /tmp/base/packages/harborrag-memory)
               fi
-              VIRTUAL_ENV=/tmp/base-venv uv pip install \
+              VIRTUAL_ENV=/tmp/base-venv uv pip install "${base_constraints[@]}" \
                 -e /tmp/base/packages/harborrag-core \
                 -e "/tmp/base/packages/harborrag-adapters[control-plane]" \
                 "${base_memory[@]}" \
@@ -73,7 +86,7 @@ jobs:
                 -e "/tmp/base/packages/harborrag-app[api]"
             else
               # A base branch that publishes the layers as one harborrag distribution.
-              VIRTUAL_ENV=/tmp/base-venv uv pip install -e "/tmp/base[api,control-plane]"
+              VIRTUAL_ENV=/tmp/base-venv uv pip install "${base_constraints[@]}" -e "/tmp/base[api,control-plane]"
             fi
             /tmp/base-venv/bin/python -m harborrag_app.api.export_openapi > /tmp/openapi-base.json
           else
