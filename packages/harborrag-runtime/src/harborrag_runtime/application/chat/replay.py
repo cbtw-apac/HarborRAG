@@ -116,7 +116,9 @@ class CompletionAttempt:
         await self.finish()
         raise HarborConnectionError("The chat turn ended without its answer")
 
-    async def relay(self, events: AsyncGenerator[TurnEvent, None]) -> AsyncGenerator[TurnEvent, None]:
+    async def relay(
+        self, events: AsyncGenerator[TurnEvent, None]
+    ) -> AsyncGenerator[TurnEvent, None]:
         """Forward the turn's events live, spending or releasing the key the same way ``settle`` does.
 
         Unlike ``settle``, which drains every event internally and returns only the

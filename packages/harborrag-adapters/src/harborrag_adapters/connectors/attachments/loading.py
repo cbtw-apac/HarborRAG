@@ -38,7 +38,7 @@ class AttachmentDocumentLoader:
                 "attachment_id": descriptor.attachment_id,
                 "title": descriptor.title,
                 "filename": descriptor.title,
-                "url": source,      # Opens the parent item, not the binary itself
+                "url": source,  # Opens the parent item, not the binary itself
                 "media_type": descriptor.media_type,
                 "size_bytes": descriptor.size_bytes,
                 "source_version": descriptor.source_version,

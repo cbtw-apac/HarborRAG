@@ -77,7 +77,9 @@ def _citation(position: int, item: dict[str, object]) -> dict[str, object]:
         "snippet": str(item.get("snippet") or ""),
         "url": url if isinstance(url, str) else None,
         "page": page if isinstance(page, int) and not isinstance(page, bool) else None,
-        "document_version_id": document_version_id if isinstance(document_version_id, str) else None,
+        "document_version_id": document_version_id
+        if isinstance(document_version_id, str)
+        else None,
         "document_kind": document_kind if isinstance(document_kind, str) else None,
         "section_path": [heading for heading in section_path if isinstance(heading, str)]
         if isinstance(section_path, list)

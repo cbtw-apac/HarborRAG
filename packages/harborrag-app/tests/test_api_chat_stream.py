@@ -45,7 +45,9 @@ def _sse_ids(body: str) -> list[int]:
     ids = []
     for block in body.strip().split("\n\n"):
         lines = block.splitlines()
-        ids.append(int(next(line.removeprefix("id: ") for line in lines if line.startswith("id: "))))
+        ids.append(
+            int(next(line.removeprefix("id: ") for line in lines if line.startswith("id: ")))
+        )
     return ids
 
 
@@ -84,9 +86,7 @@ def test_a_stream_sends_the_answer_then_the_completion_stored_in_history(
     assert frames[-2] == ("usage", completion["usage"])
     ids = _sse_ids(response.text)
     assert ids == list(range(1, len(frames) + 1))
-    joined = "".join(
-        frame[1]["content"] for frame in frames if frame[0] == "message.delta"
-    )
+    joined = "".join(frame[1]["content"] for frame in frames if frame[0] == "message.delta")
     newest = client.get(f"/v1/chat/sessions/{session_id}/messages").json()["items"][0]
     assert newest["message_id"] == completion["completion_id"]
     assert joined == newest["content"] == completion["answer"]

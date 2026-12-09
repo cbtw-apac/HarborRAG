@@ -269,10 +269,9 @@ class ChatApplicationService:
             yield RetrievalFound(prepared.results)
             check = await self._check_scope(query, identity, options, history)
             refusal = check.refusal if check is not None else None
-            allowed = scope.filters.get(SOURCE_SCOPE_FILTER)
             numbering = CitationNumbering(
                 () if refusal is not None else prepared.results,
-                allowed_source_scopes=frozenset(allowed) if isinstance(allowed, list) else None,
+                allowed_source_scopes=_allowed_source_scopes(scope),
             )
             pieces: list[str] = []
             call: ModelCall | None = None
@@ -307,11 +306,7 @@ class ChatApplicationService:
             citation_check = numbering.check()
             if citation_check is not None:
                 self._telemetry.record_citation_check(citation_check)
-            calls: list[HarborChatResponse | ModelCall] = (
-                [check.response] if check is not None else []
-            )
-            if call is not None:
-                calls.append(call)
+            calls = _calls(check, call)
             completion = Completion(
                 completion_id=new_message_id(),
                 session_id=identity.session_id,
@@ -482,6 +477,22 @@ def _access(identity: MemoryIdentity) -> MemoryAccess:
         project_id=identity.project_id,
         session_id=identity.session_id,
     )
+
+
+def _calls(
+    check: ScopeCheck | None, call: ModelCall | None
+) -> list[HarborChatResponse | ModelCall]:
+    """The turn's model calls: the scope check, then the answer call, each when made."""
+    calls: list[HarborChatResponse | ModelCall] = [check.response] if check is not None else []
+    if call is not None:
+        calls.append(call)
+    return calls
+
+
+def _allowed_source_scopes(scope: RetrievalScope) -> frozenset[str] | None:
+    """The source scopes a turn may cite, or None when its scope reads the whole tenant."""
+    allowed = scope.filters.get(SOURCE_SCOPE_FILTER)
+    return frozenset(allowed) if isinstance(allowed, list) else None
 
 
 def _usage(
