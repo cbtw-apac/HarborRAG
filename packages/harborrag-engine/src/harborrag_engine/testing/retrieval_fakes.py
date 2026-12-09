@@ -10,7 +10,7 @@ Typical usage example:
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -40,6 +40,8 @@ from harborrag_core.ingestion import (
     SparseEncoderProfile,
 )
 from harborrag_core.ingestion.labels import SourceLabels
+from harborrag_core.ports.indexing import require_graph_access
+from harborrag_core.retrieval import GraphAccessScope
 from harborrag_core.schemas.ids import ChunkId, DocumentId, DocumentVersionId, TenantId
 from harborrag_core.security import AccessContext, AccessScope
 from harborrag_core.security.access_rules import DocumentFacts
@@ -56,6 +58,49 @@ _EVIDENCE_CONTENT = "The activity timeout is 30 seconds."
 
 GRAPH_LANES_CLOSED_REASON = "graph lanes closed under ACL until the graph filter lands"
 """Skip reason of every test that drives a graph lane through ``retrieve``."""
+
+GRAPH_SEARCH_CLOSED_REASON = "graph search is refused under ACL until the graph filter lands"
+"""Skip reason of every test whose subject is a graph search, node resolution or entity search."""
+
+LISTING_CLOSED_REASON = "document and source listing is closed under ACL until it filters on labels"
+"""Skip reason of every test whose subject is ``list_documents`` or ``list_sources``."""
+
+
+class RecordingStore:
+    """Store double that records every method called on it and answers ``None``.
+
+    It stands in for any graph, topology, summary, entity or catalog port, so a test can
+    show that a refused read reached no store at all.
+
+    Attributes:
+        calls: Name of every method called, in call order.
+    """
+
+    calls: list[str]
+
+    def __init__(self) -> None:
+        self.calls = []
+
+    def __getattr__(self, name: str) -> Callable[..., Awaitable[None]]:
+        """Return a coroutine function that records ``name`` when it is called.
+
+        Args:
+            name: The method asked for.
+
+        Returns:
+            A coroutine function that records ``name`` and returns ``None``.
+
+        Raises:
+            AttributeError: ``name`` is a dunder, which no port method is.
+        """
+        if name.startswith("__"):
+            raise AttributeError(name)
+
+        async def record(*args: object, **kwargs: object) -> None:
+            del args, kwargs
+            self.calls.append(name)
+
+        return record
 
 
 class FakeEmbedClient:
@@ -255,8 +300,11 @@ class FakeChunkReader:
 class FakeGraphRepository:
     """Graph repository that finds nothing and records its traversals.
 
+    A traversal is recorded first, then refused when FalkorDB would refuse its scope.
+
     Attributes:
-        queries: ``(start_node_key, options)`` of every traversal.
+        queries: ``(start_node_key, options)`` of every traversal, ``access_scope``
+            included.
     """
 
     queries: list[tuple[str, dict[str, object]]]
@@ -264,18 +312,23 @@ class FakeGraphRepository:
     def __init__(self) -> None:
         self.queries = []
 
-    async def traverse(self, start_node_key: str, **kwargs: object) -> KnowledgeGraphTraversal:
-        """Record the traversal and return an empty graph."""
-        self.queries.append((start_node_key, kwargs))
+    async def traverse(
+        self, start_node_key: str, *, access_scope: GraphAccessScope, **kwargs: object
+    ) -> KnowledgeGraphTraversal:
+        """Record the traversal, then refuse a scope FalkorDB refuses or return nothing."""
+        self.queries.append((start_node_key, {"access_scope": access_scope, **kwargs}))
+        require_graph_access(access_scope)
         return KnowledgeGraphTraversal(nodes=(), relations=())
 
 
 class FailingGraphRepository(FakeGraphRepository):
     """Graph repository whose traversals raise ``ConnectionError``."""
 
-    async def traverse(self, start_node_key: str, **kwargs: object) -> KnowledgeGraphTraversal:
-        """Raise ``ConnectionError``."""
-        del start_node_key, kwargs
+    async def traverse(
+        self, start_node_key: str, *, access_scope: GraphAccessScope, **kwargs: object
+    ) -> KnowledgeGraphTraversal:
+        """Record and check the traversal as the parent does, then raise ``ConnectionError``."""
+        await super().traverse(start_node_key, access_scope=access_scope, **kwargs)
         raise ConnectionError("graph unavailable")
 
 

@@ -63,9 +63,9 @@ def _document_relation(
 class DocumentGraphRepository(FakeGraphRepository):
     """Returns a real 2-hop neighborhood: chunk-1 -SUPPORTS-> structure-1 <-CONTAINS- docversion-1."""
 
-    async def traverse(self, start_node_key, **kwargs):
+    async def traverse(self, start_node_key, *, access_scope, **kwargs):
         """Record the traversal and return the one document's neighborhood."""
-        self.queries.append((start_node_key, kwargs))
+        self.queries.append((start_node_key, {"access_scope": access_scope, **kwargs}))
         chunk = _document_node("chunk-1", KnowledgeNodeKind.CHUNK)
         structure = _document_node(
             "structure-1",
@@ -129,9 +129,9 @@ async def test_graph_documents_reports_the_related_result_and_its_neighborhood()
 class CrossDocumentGraphRepository(FakeGraphRepository):
     """Two documents joined by one cross-document LINKS_TO relation from doc-1's structure."""
 
-    async def traverse(self, start_node_key, **kwargs):
+    async def traverse(self, start_node_key, *, access_scope, **kwargs):
         """Record the traversal and return both documents and their link."""
-        self.queries.append((start_node_key, kwargs))
+        self.queries.append((start_node_key, {"access_scope": access_scope, **kwargs}))
         chunk = _document_node("chunk-1", KnowledgeNodeKind.CHUNK)
         structure = _document_node(
             "structure-1",

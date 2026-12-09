@@ -29,6 +29,7 @@ from harborrag_core.ports.model_clients import (
 from harborrag_core.ports.storage import VectorRepositoryPort
 from harborrag_core.ports.summary_projection import SummaryReaderPort
 from harborrag_core.retrieval import (
+    GraphAccessScope,
     GraphNodeResolutionQuery,
     GraphNodeResolutionResult,
     GraphPathQuery,
@@ -120,16 +121,21 @@ class RetrievalTelemetry(Protocol):
 class KnowledgeGraphReader(Protocol):
     """Read-only knowledge graph, scoped by each call's storage context."""
 
-    async def traverse(
+    async def traverse(  # noqa: PLR0913 - mirrors KnowledgeGraphRepositoryPort
         self,
         start_node_key: str,
         *,
         max_depth: int,
         max_nodes: int,
         direction: str,
+        access_scope: GraphAccessScope,
         context: StorageOperationContext,
     ) -> KnowledgeGraphTraversal:
-        """Return the nodes and relations reachable from one node, within the bounds."""
+        """Return the nodes and relations reachable from one node, within the bounds.
+
+        Every node and relation of a walked path is inside ``access_scope``. A missing or
+        tenant-shared scope raises ``HarborAccessFilterRequiredError`` before any read.
+        """
         ...
 
     async def search_triplets(
@@ -261,15 +267,15 @@ class RetrievalResources:
     Attributes:
         embed_client: Embeds the query for the dense lane.
         vector_repository: Vector store every lane searches.
-        active_versions: Resolves each document's active version for the reader
-            tools and the topology lane.
+        active_versions: Resolves each document's active version for the topology
+            and graph lanes.
         chunk_reader: Reads chunk artifacts for the reader tools.
         sparse_encoder: Encodes the query for the sparse lane.
         access: Final check every search candidate passes, in the widening loop and
-            again after loading, before any rerank or result.
+            again after loading, before any rerank or result. Every result the reader
+            tools read by ID passes it too.
         graph_repository: Knowledge graph for graph search and observation.
-        topology_repository: Topology store behind permission checks, topology
-            retrieval and the reader tools.
+        topology_repository: Topology store behind topology and graph retrieval.
         contextual_search: Contextual evidence search used by topology retrieval.
         document_snapshots: Document snapshots for the reader tools.
         source_catalog: Source catalog for the reader tools.

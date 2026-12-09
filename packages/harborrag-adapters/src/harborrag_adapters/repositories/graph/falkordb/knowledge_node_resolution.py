@@ -17,29 +17,33 @@ from .client import FalkorDBClient
 from .knowledge_mapping import KnowledgeGraphMapper
 from .knowledge_support import access_parameters, access_predicate, read_retrieval_rows
 
-# The indexed identity properties a portable selector is tried against, most specific
-# first, each paired with the expression its value is compared to. node_key is unique per
-# tenant. logical_id names one entity but repeats across the versions of one document (a
-# DocumentVersion's logical_id is its document_id, a comment's is its provider id).
-# title_key repeats freely; comparing it to toLower($selector) reuses the exact Cypher
-# normalization the write path stores it with ("node.title_key = toLower(node.title)"),
-# so the two can never disagree on a non-ASCII title.
 _SELECTOR_TIERS = (
     ("node_key", "$selector"),
     ("logical_id", "$selector"),
     ("title_key", "toLower($selector)"),
 )
+"""Indexed identity properties a selector is tried against, most specific first.
 
-# A selector matching more nodes than this is not a usable single seed: a section title
-# such as "Overview" exists once per document, and ordering every match to pick the
-# "first" key would read hundreds of thousands of nodes on a large tenant just to return
-# an arbitrary one. Above the cap the tier yields nothing and resolution moves on, so the
-# result is either a deterministic first key over every match or no seed at all.
+Each is paired with the expression its value is compared to. node_key is unique per
+tenant. logical_id names one entity but repeats across the versions of one document (a
+DocumentVersion's logical_id is its document_id, a comment's is its provider id).
+title_key repeats freely. Comparing it to ``toLower($selector)`` reuses the exact Cypher
+normalisation the write path stores it with (``node.title_key = toLower(node.title)``),
+so the two never disagree on a non-ASCII title.
+"""
+
 MAX_SELECTOR_CANDIDATES = 32
+"""Most nodes one selector may match and still be a usable single seed.
+
+A section title such as "Overview" exists once per document, and ordering every match
+to pick the "first" key would read hundreds of thousands of nodes on a large tenant just
+to return an arbitrary one. Above the cap the tier yields nothing and resolution moves
+on, so the result is either a deterministic first key over every match or no seed.
+"""
 
 
 def _selector_statement(property_name: str, value_expression: str) -> str:
-    """One index-anchored resolution tier, bounded before it is ordered.
+    """Return one index-anchored resolution tier, bounded before it is ordered.
 
     The equality on an indexed property is what lets FalkorDB start from a
     ``Node By Index Scan`` of the matching nodes instead of every node in the tenant.
@@ -48,7 +52,6 @@ def _selector_statement(property_name: str, value_expression: str) -> str:
     attachment id can also be the logical_id of an unrelated comment structure, and the
     shared source entity is the one the provider id actually names.
     """
-
     return f"""
         MATCH (node:KnowledgeNode)
         WHERE node.{property_name} = {value_expression}
@@ -71,7 +74,7 @@ async def resolve_knowledge_node(
     database: FalkorDBClient,
     selector: str,
     *,
-    access_scope: GraphAccessScope | None = None,
+    access_scope: GraphAccessScope | None,
     context: StorageOperationContext,
 ) -> GraphNodeRecord | None:
     """Resolve one portable selector without allowing an ambiguous multi-node seed.
@@ -90,9 +93,9 @@ async def resolve_knowledge_node(
     no index can anchor it. Display titles of shared source entities are therefore not
     selectors; their logical_id is (a shared entity's stored title is its logical_id).
     A title shared by more than ``MAX_SELECTOR_CANDIDATES`` visible nodes resolves to
-    nothing rather than to an arbitrary one of them.
+    nothing rather than to an arbitrary one of them. ``access_scope`` is required, and a
+    missing or tenant-shared one is refused before the first tier is read.
     """
-
     parameters: dict[str, Any] = {
         "tenant_id": str(context.tenant_id),
         "graph_schema_version": GRAPH_SCHEMA_VERSION,
@@ -121,7 +124,6 @@ async def resolve_knowledge_nodes(
     context: StorageOperationContext,
 ) -> GraphNodeResolutionResult:
     """Return every bounded exact match so ambiguity remains visible to callers."""
-
     selector_clause = {
         GraphNodeSelectorKind.NODE_KEY: "node.node_key = $value",
         GraphNodeSelectorKind.PROVIDER_ID: "node.logical_id = $value",

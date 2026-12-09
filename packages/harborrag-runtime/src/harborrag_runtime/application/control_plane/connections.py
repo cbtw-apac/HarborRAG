@@ -33,9 +33,11 @@ from harborrag_core.domain.activity import ActivityEntry
 from harborrag_core.domain.connection import Connection, ConnectionStatus, require_connection_id
 from harborrag_core.domain.job import Job, JobStatus
 from harborrag_core.ingestion import IngestionTask
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
-from harborrag_core.security import AccessContext
+from harborrag_core.security import AccessScope, ScopeCoverage
+from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE, in_scope
 from harborrag_core.security.secret_refs import stored_refs
 from harborrag_engine.control_plane.connection_views import (
     ingestion_view,
@@ -59,7 +61,6 @@ from harborrag_runtime.connections import (
 from harborrag_runtime.ingestion.connection_checks import ConnectionTestReport
 from harborrag_runtime.ingestion.connections import ConnectionUnavailableError
 
-from ..retrieval.access import corpus_mode_for
 from .active_runs import active_run
 from .connection_models import (
     ConnectionKey,
@@ -104,12 +105,12 @@ class ConnectionService:
 
     Args:
         control_plane: Returns the control-plane repositories.
-        runs: Returns the run registry of connections, which also answers source ACLs.
+        runs: Returns the run registry of connections.
         ingestions: Starts ingestions and settles runs that ended unrecorded.
         removal: Returns the stores a connection removal clears.
         destination_policy: Hosts a connection test may reach beyond public addresses.
         instance_id: ID of this process, which names the holder of a connection sync lease.
-        settings: Settings that choose each tenant's corpus mode.
+        settings: Runtime settings of this process; no use case reads them any more.
         schedule_removal: Removes a connection's schedules before its data; ``None``
             when nothing schedules connections.
         grants_naming: Names the access grants on a source, so a purge they would block is
@@ -197,37 +198,42 @@ class ConnectionService:
         return views, next_cursor
 
     async def searchable(
-        self, *, tenant_id: str, project_id: str, principal_id: str
+        self, *, tenant_id: str, project_id: str, scope: AccessScope
     ) -> list[dict[str, Any]]:
-        """List the connections of one project the reader can search, as filter chips.
+        """List the connections of one project that ``scope`` covers, as filter chips.
 
-        Under ``source_acl`` a connection is listed only when the reader may read one of
-        its source scopes, so one never ingested is not listed. ``tenant_shared`` lists
-        every connection.
+        A connection is listed when ``scope`` covers its source, whether it was ingested
+        or not. The project must exist and ``scope`` must cover all of it or some of its
+        sources. Every refusal reads the same, so it never tells whether the project exists.
 
         Args:
             tenant_id: Tenant of the project.
             project_id: Project whose connections to list.
-            principal_id: Subject the source ACL checks, such as an API key's owner.
+            scope: The part of the tenant the caller may read, narrowed to the project by
+                the access check.
 
         Returns:
-            One filter chip per readable connection, with its document count.
+            One filter chip per covered connection not being deleted, with its document count.
 
         Raises:
-            HarborNotFoundError: The project does not exist in the tenant.
-            HarborConflictError: The reader may read more source scopes than the
-                permission store enumerates.
+            HarborNotFoundError: The project does not exist in the tenant, or ``scope``
+                covers none of it.
         """
         control_plane = self._control_plane()
         tenants = frozenset({tenant_id})
         if await control_plane.projects.get(project_id, tenant_ids=tenants) is None:
-            raise HarborNotFoundError(f"project {project_id!r} not found")
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         connections, _ = await control_plane.connections.list(
             tenant_ids=tenants, project_id=project_id
         )
+        covered = [
+            connection
+            for connection in connections
+            if connection.status != "deleting" and in_scope(scope, _labels(connection))
+        ]
+        if not covered and not _covers_project(scope, tenant_id, project_id):
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         runs = await self._runs()
-        live = [connection for connection in connections if connection.status != "deleting"]
-        readable = await self._readable(runs, tenant_id, principal_id, live)
         return [
             {
                 "connection_ref": connection.ref,
@@ -238,33 +244,7 @@ class ConnectionService:
                     tenant_id=tenant_id, connection_id=connection.source_key
                 ),
             }
-            for connection in readable
-        ]
-
-    async def _readable(
-        self,
-        runs: ConnectionRuns,
-        tenant_id: str,
-        principal_id: str,
-        connections: list[Connection],
-    ) -> list[Connection]:
-        """Keep the connections with a source scope the reader may read; all under ``tenant_shared``."""
-        access = AccessContext(
-            principal_id=principal_id,
-            tenant_id=TenantId(tenant_id),
-            corpus_mode=corpus_mode_for(self._settings, tenant_id),
-        )
-        if access.corpus_mode == "tenant_shared" or not connections:
-            return connections
-        allowed = set(await runs.allowed_source_scope_ids(tenant_id, access=access))
-        scopes = await runs.source_scope_ids_by_connection(
-            tenant_id=tenant_id,
-            connection_ids=[connection.source_key for connection in connections],
-        )
-        return [
-            connection
-            for connection in connections
-            if allowed.intersection(scopes.get(connection.source_key, ()))
+            for connection in covered
         ]
 
     async def put(  # noqa: PLR0913 - one body plus its preconditions
@@ -949,3 +929,15 @@ def _require_connection_id(key: ConnectionKey) -> None:
 def _finished(job: Job, status: JobStatus, error: str | None = None) -> Job:
     """Return ``job`` marked finished with ``status``."""
     return replace(job, status=status, finished_at=utc_now(), last_error=error)
+
+
+def _labels(connection: Connection) -> SourceLabels:
+    """Return the tenant, project and source a connection's documents are labelled with."""
+    return SourceLabels(connection.tenant_id, connection.project_id, connection.id)
+
+
+def _covers_project(scope: AccessScope, tenant_id: str, project_id: str) -> bool:
+    """Tell whether ``scope`` covers the whole project, each source it has or will have."""
+    return scope.tenant_id == tenant_id and (
+        scope.coverage is ScopeCoverage.TENANT or ProjectId(project_id) in scope.project_ids
+    )

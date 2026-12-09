@@ -24,6 +24,14 @@ from harborrag_core.security.context import AccessScope, ScopeCoverage
 from harborrag_core.security.grants import ROLE_RANK, Grant, GrantRole, ResourceRef, covers, reaches
 
 NOT_FOUND_MESSAGE = "not found"
+ABSENT_DOCUMENT_ID = DocumentId(f"document:{'z' * 64}")
+"""A document ID that no document can have, checked when a read by ID finds no document.
+
+Real document IDs end in a lowercase SHA-256 hex digest, which never holds ``z``. Checking
+this ID gives a read of a missing item the same single permission-store lookup as a read
+of an item outside the caller's grants. Neither the latency nor a store outage then tells
+the caller whether the hidden item exists.
+"""
 
 
 class Action(StrEnum):

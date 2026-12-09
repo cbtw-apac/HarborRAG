@@ -20,7 +20,8 @@ from harborrag_core.ingestion import (
     KnowledgeGraphTraversal,
 )
 from harborrag_core.ingestion.label_rules import GraphWriteLabels, require_tenant_labels
-from harborrag_core.ports.indexing import KnowledgeGraphRepositoryPort
+from harborrag_core.ports.indexing import KnowledgeGraphRepositoryPort, require_graph_access
+from harborrag_core.retrieval import GraphAccessScope
 from harborrag_core.schemas.storage import StorageOperationContext
 
 
@@ -98,19 +99,25 @@ class FakeKnowledgeGraphRepository:
             missing_relation_ids=missing_relations,
         )
 
-    async def traverse(
+    async def traverse(  # noqa: PLR0913 - mirrors KnowledgeGraphRepositoryPort
         self,
         start_node_key: str,
         *,
         max_depth: int,
         max_nodes: int,
         direction: str,
+        access_scope: GraphAccessScope,
         context: StorageOperationContext,
     ) -> KnowledgeGraphTraversal:
-        """Return the node's direct neighbours, in either direction."""
+        """Return the node's direct neighbours, in either direction.
+
+        One undirected hop is all a fake needs to show that an edgeless node reaches
+        nothing, which the retraction contract depends on. A missing or tenant-shared
+        scope is refused, as FalkorDB refuses it. An accepted scope does not filter the
+        neighbours.
+        """
+        require_graph_access(access_scope)
         del max_depth, direction, context
-        # One hop, undirected, which is all a fake needs to show that an edgeless node
-        # reaches nothing -- the property the retraction contract below depends on.
         reached = tuple(
             relation
             for relation in self.relations.values()
@@ -262,11 +269,13 @@ class FakeKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> None:
-        """Delete the scope's relations and nodes, keeping shared external stubs."""
+        """Delete the scope's relations and nodes, keeping shared external stubs.
+
+        As in the FalkorDB store, an external stub is shared by every scope linking its
+        item. Only this scope's relations to it go, and an orphan is left for
+        ``prune_external_stubs``.
+        """
         del context
-        # Like the FalkorDB store: an external stub is shared by every scope linking its
-        # item, so only this scope's relations to it go, and an orphan is left for
-        # ``prune_external_stubs``.
         self.relations = {
             key: relation
             for key, relation in self.relations.items()
@@ -424,6 +433,5 @@ def _is_placeholder(node: GraphNodeRecord) -> bool:
     return node.attributes.get("placeholder") is True
 
 
-# Checked by mypy on every run: a port method nobody implemented fails here, which is the
-# point of keeping the fake in core rather than only in the adapter and runtime suites.
 _CONFORMS: KnowledgeGraphRepositoryPort = FakeKnowledgeGraphRepository()
+"""Fails mypy when a port method has no implementation here, on every run."""

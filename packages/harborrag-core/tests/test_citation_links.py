@@ -1,0 +1,169 @@
+"""A citation shows a caller only a plain http or https source page, never a storage link."""
+
+from __future__ import annotations
+
+import pytest
+
+from harborrag_core.chunking import CitationLocator
+from harborrag_core.security.citation_links import (
+    CITATION_LOCATOR_KEYS,
+    safe_citation_locator,
+    safe_citation_uri,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.acl]
+
+SOURCE_PAGE = "https://docs.example.test/"
+SIGNED_URI = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
+UNSIGNED_URI = "https://minio.example.test/artifacts/k"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("s3://artifacts/k", None),
+        ("file:///srv/x", None),
+        (SIGNED_URI, UNSIGNED_URI),
+        ("https://u:p@docs.example.test/x", None),
+        ("javascript:alert(1)", None),
+        ("https://docs.example.test/x\x07y", None),
+        ("https://docs.example.test/x\u202ey", None),
+        ("https://docs.example.test/x\u2028y", None),
+        ("https://docs.example.test/x\u2029y", None),
+        ("https://docs.example.test/x\u3000y", None),
+        ("https://docs.example.test:99999/x", None),
+        ("https://docs.example.test:abc/x", None),
+        (f"{SOURCE_PAGE}p?{'q' * 2100}", None),
+        (SOURCE_PAGE + "a" * (1025 - len(SOURCE_PAGE)), None),
+        (None, None),
+    ],
+    ids=[
+        "object_storage",
+        "local_file",
+        "signed_url",
+        "userinfo",
+        "javascript",
+        "control_character",
+        "format_character",
+        "line_separator",
+        "paragraph_separator",
+        "ideographic_space",
+        "port_out_of_range",
+        "port_not_numeric",
+        "over_2048",
+        "1025_characters",
+        "not_text",
+    ],
+)
+def test_safe_citation_uri_drops_object_storage_and_signed_urls(
+    value: object, expected: str | None
+) -> None:
+    """Only an http or https page with a host, a valid port and no userinfo survives.
+
+    It comes back without its query or fragment.
+
+    Mutants killed: the query string kept, which lets a presigned signature through; the
+    raw 2048-character bound removed, so an oversized query is only stripped; the
+    1024-character bound on the rebuilt URI removed; control characters checked as ``Cc``
+    only, which lets a bidi override through; separators and spaces other than the ASCII
+    space let through (category ``Z`` unchecked); the port never read, so an out-of-range
+    or non-numeric port passes.
+    """
+    assert safe_citation_uri(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://confluence.example.test/display/DOC/Page",
+        SOURCE_PAGE + "a" * (1024 - len(SOURCE_PAGE)),
+    ],
+    ids=["source_page", "1024_characters"],
+)
+def test_safe_citation_uri_keeps_a_plain_source_page(value: str) -> None:
+    """A plain source page, up to 1024 characters, comes back unchanged.
+
+    Mutant killed: ``<`` for ``<=`` on the 1024-character limit.
+    """
+    assert safe_citation_uri(value) == value
+
+
+@pytest.mark.parametrize(
+    ("locator", "expected"),
+    [
+        (
+            {"uri": "s3://artifacts/k", "page_start": 2, "page_end": 3},
+            {"page_start": 2, "page_end": 3},
+        ),
+        (
+            {"uri": SIGNED_URI, "start_line": 4, "end_line": 9, "source_element_ids": ["p1"]},
+            {"uri": UNSIGNED_URI, "start_line": 4, "end_line": 9, "source_element_ids": ["p1"]},
+        ),
+        ({"start_offset": 0, "end_offset": 12}, {"start_offset": 0, "end_offset": 12}),
+        ("https://docs.example.test/x", {}),
+        (None, {}),
+    ],
+    ids=["object_storage_uri", "signed_uri", "no_uri", "not_a_mapping", "missing"],
+)
+def test_safe_citation_locator_keeps_ranges_and_drops_an_unsafe_uri(
+    locator: object, expected: dict[str, object]
+) -> None:
+    """The locator keeps its ranges and element IDs, and its ``uri`` only when it is safe.
+
+    Mutant killed: an unsafe ``uri`` left in the locator.
+    """
+    before = repr(locator)
+
+    assert safe_citation_locator(locator) == expected
+    assert repr(locator) == before
+
+
+@pytest.mark.parametrize(
+    ("locator", "expected"),
+    [
+        (
+            {
+                "url": SIGNED_URI,
+                "href": SIGNED_URI,
+                "links": {"uri": SIGNED_URI},
+                "page_start": 2,
+                "page_end": 3,
+            },
+            {"page_start": 2, "page_end": 3},
+        ),
+        (
+            {
+                "page_start": {"uri": SIGNED_URI},
+                "page_end": [SIGNED_URI],
+                "start_line": True,
+                "end_line": "9",
+                "source_element_ids": [{"href": SIGNED_URI}],
+                "start_offset": 0,
+                "end_offset": 12,
+            },
+            {"start_offset": 0, "end_offset": 12},
+        ),
+    ],
+    ids=["unknown_keys", "ill_typed_values"],
+)
+def test_safe_citation_locator_drops_unknown_keys_and_ill_typed_values(
+    locator: dict[str, object], expected: dict[str, object]
+) -> None:
+    """Only locator fields holding their own type survive, so no other link can ride along.
+
+    Mutants killed: an unknown locator key passes through, such as ``url``, ``href`` or a
+    nested mapping; a known key keeps a value of the wrong type, such as a nested mapping
+    under ``page_start``.
+    """
+    assert safe_citation_locator(locator) == expected
+
+
+def test_the_locator_allow_list_names_every_citation_locator_field() -> None:
+    """The allow-list is exactly the fields of ``CitationLocator``.
+
+    A field added to the model must be judged for links before it can reach a caller.
+
+    Mutant killed: the allow-list drifts from the model, so a real field is dropped or a
+    field the model no longer has is kept.
+    """
+    assert frozenset(CitationLocator.model_fields) == CITATION_LOCATOR_KEYS

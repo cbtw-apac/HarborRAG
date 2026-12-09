@@ -9,12 +9,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
-from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError, HarborConflictError
+from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.domain.project import Project
 from harborrag_core.domain.settings import WorkspaceSettings
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState, TaskDocumentPage, TaskPage
 from harborrag_core.schemas.ids import GrantId, ProjectId, SourceId, TenantId
-from harborrag_core.security import AccessContext
 from harborrag_core.testing.control_plane_fakes import (
     FakeActivityRepository,
     FakeConnectionRepository,
@@ -57,7 +56,7 @@ JIRA_WRITE = ConnectionWrite(
 
 @dataclass
 class Runs:
-    """In-memory ingestion runs keyed by connection, with scripted source grants.
+    """In-memory ingestion runs keyed by connection.
 
     Attributes:
         active: The run reported as active for any connection.
@@ -67,9 +66,6 @@ class Runs:
         progress_calls: Task IDs whose progress was read one by one.
         batch_calls: Task ID batches whose progress was read together.
         scopes: Scripted source scopes by connection.
-        readable: Source scopes each principal may read.
-        over_budget: Refuse every grant read as the store does past its enumeration budget.
-        grant_requests: Every access context a grant read asked about.
     """
 
     active: IngestionTask | None = None
@@ -79,18 +75,6 @@ class Runs:
     progress_calls: list[str] = field(default_factory=list)
     batch_calls: list[tuple[str, ...]] = field(default_factory=list)
     scopes: dict[str, list[str]] = field(default_factory=dict)
-    readable: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    over_budget: bool = False
-    grant_requests: list[AccessContext] = field(default_factory=list)
-
-    async def allowed_source_scope_ids(
-        self, tenant_id: str, *, access: AccessContext, limit: int = 10000
-    ) -> tuple[str, ...]:
-        """Return the principal's scripted scopes, or refuse past the budget."""
-        self.grant_requests.append(access)
-        if self.over_budget:
-            raise HarborConflictError("authorized source enumeration exceeds the configured budget")
-        return self.readable.get(access.principal_id, ())
 
     async def latest_for_connection(
         self, *, tenant_id: str, connection_id: str
@@ -303,7 +287,7 @@ def connection_world(
 
     Args:
         projects: Projects the control plane holds.
-        settings: Settings that choose each tenant's corpus mode; the defaults when ``None``.
+        settings: Runtime settings of the service; the defaults when ``None``.
         grants_naming: Names the grants on a source; ``None`` skips the check.
 
     Returns:

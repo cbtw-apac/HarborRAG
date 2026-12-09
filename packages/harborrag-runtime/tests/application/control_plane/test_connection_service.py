@@ -20,6 +20,8 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.domain.connection import Connection, ConnectionPutOutcome, ConnectionStatus
 from harborrag_core.domain.project import Project
 from harborrag_core.ingestion import IngestionTaskState
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security import AccessScope
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
 from harborrag_engine.control_plane.connection_views import ANY_VERSION, ingestion_view
 from harborrag_runtime.application.control_plane.active_runs import SETTLE_ROUNDS
@@ -444,11 +446,11 @@ async def test_testing_form_values_saves_nothing(
 async def test_list_and_searchable_hide_nothing_but_secrets(world: ConnectionWorld) -> None:
     """The admin list and the reader's chips show the tenant's connections only."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
-    world.runs.scopes["demo/demo-tickets"] = ["scope-1"]
-    world.runs.readable["u"] = ("scope-1",)
 
     items, cursor = await world.service.list_page(tenant_id="acme")
-    chips = await world.service.searchable(tenant_id="acme", project_id="demo", principal_id="u")
+    chips = await world.service.searchable(
+        tenant_id="acme", project_id="demo", scope=AccessScope.whole_tenant(TenantId("acme"))
+    )
 
     assert [item["connection_ref"] for item in items] == ["demo/demo-tickets"] and cursor is None
     assert chips == [

@@ -8,29 +8,28 @@ from harborrag_core.ports.artifacts import ChunkArtifactReaderPort
 from harborrag_core.ports.storage import VectorRepositoryPort
 from harborrag_core.ports.summary_projection import SummaryReaderPort
 from harborrag_core.topology.search import TopologySearchPort
-from harborrag_engine.retrieval import ActiveVersionCandidateValidator
+from harborrag_engine.security import AccessService
 
 from .contracts import DocumentSnapshotReader, KnowledgeGraphReader, SourceCatalogReader
-from .permissions import RetrievalPermissions
 
 
 @dataclass(frozen=True, slots=True)
 class ReaderResources:
     """Dependencies shared by the bounded reader use cases.
 
-    Args:
+    Attributes:
         vectors: Vector repository holding evidence points.
-        validator: Active-version check applied to evidence candidates.
-        permissions: Document ACL joins and final read validation.
+        access: Final check every result read by ID passes before it is returned.
         topology: Canonical topology authority, when configured.
         snapshots: Active document snapshot reader, when configured.
         chunks: Immutable chunk artifact reader.
         sources: Readable source catalog, when configured.
+        graph: Knowledge graph, when configured.
+        summaries: Summary views, when configured.
     """
 
     vectors: VectorRepositoryPort
-    validator: ActiveVersionCandidateValidator
-    permissions: RetrievalPermissions
+    access: AccessService
     topology: TopologySearchPort | None
     snapshots: DocumentSnapshotReader | None
     chunks: ChunkArtifactReaderPort

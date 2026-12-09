@@ -24,7 +24,7 @@ class RuntimeReaderRetrievalMixin:
     _reader: ReaderRetrieval
 
     async def list_documents(self, request: DocumentListRequest) -> DocumentListResponse:
-        """List readable documents."""
+        """Refuse a document listing with ``ClosedUnderAclError``."""
         return await self._reader.list_documents(request)
 
     async def read_evidence(self, request: EvidenceReadRequest) -> EvidenceReadResponse:
@@ -38,11 +38,11 @@ class RuntimeReaderRetrievalMixin:
         return await self._reader.document_context(request)
 
     async def list_readable_sources(self, request: SourceListRequest) -> SourceListResponse:
-        """List the sources the caller may read."""
+        """Refuse a source listing with ``ClosedUnderAclError``."""
         return await self._reader.list_sources(request)
 
     async def resolve_graph_nodes(
         self, request: GraphNodeResolveRequest
     ) -> GraphNodeResolveResponse:
-        """Resolve graph nodes the caller may see."""
+        """Refuse a graph node resolution with ``GraphSearchClosedError``."""
         return await self._reader.resolve_graph_nodes(request)

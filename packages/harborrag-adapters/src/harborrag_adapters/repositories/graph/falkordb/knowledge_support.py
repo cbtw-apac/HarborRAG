@@ -10,6 +10,7 @@ from harborrag_adapters.repositories.graph.falkordb.mapping import FalkorDBMappe
 from harborrag_core.chunking import RelationType
 from harborrag_core.contracts.errors import HarborDeadlineExceeded
 from harborrag_core.ingestion import KnowledgeNodeKind
+from harborrag_core.ports.indexing import require_graph_access
 from harborrag_core.retrieval import GraphAccessScope
 from harborrag_core.retrieval.graph import GraphDocumentAccess
 
@@ -53,11 +54,11 @@ def access_predicate(variable: str) -> str:
 
     When the readable documents are too many to list, ``$documents_by_source_scope``
     admits every document of the readable source scopes instead. That superset only
-    bounds the read: the caller still checks each returned document's permissions.
+    bounds the read: the caller still checks each returned document's permissions. No
+    parameter admits a record outside the allowlists.
     """
     return f"""(
-        $access_unrestricted
-        OR ({variable}.document_id IS NOT NULL
+        ({variable}.document_id IS NOT NULL
             AND {variable}.document_id IN $authorized_document_ids)
         OR ($documents_by_source_scope
             AND {variable}.document_id IS NOT NULL
@@ -77,15 +78,28 @@ def access_predicate(variable: str) -> str:
 
 
 def access_parameters(scope: GraphAccessScope | None) -> dict[str, Any]:
-    """Encode an absent legacy scope distinctly from an explicit deny-all scope."""
+    """Return the parameters ``access_predicate`` reads, or refuse an unfiltered read.
+
+    Every graph read builds these before its first statement, so a refused scope never
+    reaches FalkorDB. An empty scope reads nothing.
+
+    Args:
+        scope: The documents and source scopes the caller may read.
+
+    Returns:
+        The allowlists as Cypher parameters, never inlined into a statement.
+
+    Raises:
+        HarborAccessFilterRequiredError: ``scope`` is missing or tenant-shared.
+    """
+    granted = require_graph_access(scope)
     return {
-        "access_unrestricted": scope is None or scope.tenant_shared,
-        "authorized_document_ids": list(scope.document_ids) if scope is not None else [],
+        "authorized_document_ids": list(granted.document_ids),
         "documents_by_source_scope": (
-            scope is not None and scope.document_access == GraphDocumentAccess.BY_SOURCE_SCOPE
+            granted.document_access == GraphDocumentAccess.BY_SOURCE_SCOPE
         ),
-        "authorized_source_scope_ids": (list(scope.source_scope_ids) if scope is not None else []),
-        "tenant_visible": scope.tenant_visible if scope is not None else True,
+        "authorized_source_scope_ids": list(granted.source_scope_ids),
+        "tenant_visible": granted.tenant_visible,
     }
 
 
