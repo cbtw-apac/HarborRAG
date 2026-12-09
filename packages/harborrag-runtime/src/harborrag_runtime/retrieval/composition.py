@@ -142,6 +142,7 @@ async def connect_retrieval_service(
             dense_weight=settings.retrieval_dense_weight,
             semantic_weight=settings.topology_retrieval_policy.semantic_weight,
             topology=settings.topology_retrieval_policy,
+            over_fetch_factor=settings.retrieval_over_fetch_factor,
         ),
         close_resources=(
             control.close,
