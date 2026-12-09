@@ -212,6 +212,15 @@ class RuntimeSettings(BaseSettings):
     falkordb_max_cached_tenants: int = Field(default=64, ge=1, le=10000)
     falkordb_ssl: bool = False
     falkordb_max_connections: int = Field(default=32, ge=1, le=1000)
+    falkordb_operation_timeout_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        description=(
+            "Time allowed for one FalkorDB command on an open connection, and the time "
+            "limit of each graph label read. A large tenant raises it; FalkorDB's "
+            "TIMEOUT_MAX, when set, must be 0 or at least this value in milliseconds."
+        ),
+    )
     graph_relation_repair_concurrency: int = Field(default=8, ge=1, le=1000)
     retired_version_retention_days: int | None = Field(
         default=30,

@@ -1,6 +1,12 @@
+"""Qdrant implementation of the tenant-scoped vector repository.
+
+Each tenant has its own collection. Nothing outside the Qdrant adapter package imports
+``qdrant_client``.
+"""
+
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from harborrag_adapters.repositories.errors import (
@@ -88,6 +94,7 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
 
     @property
     def capabilities(self) -> VectorStoreCapabilities:
+        """What Qdrant supports: dense, sparse and named vectors, filters and pagination."""
         return VectorStoreCapabilities(
             supports_dense_vectors=True,
             supports_sparse_vectors=True,
@@ -101,12 +108,15 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         )
 
     async def connect(self) -> None:
+        """Open the Qdrant client."""
         await self._database.connect()
 
     async def close(self) -> None:
+        """Close the Qdrant client."""
         await self._database.close()
 
     async def health(self) -> RepositoryHealth:
+        """Report whether Qdrant answers."""
         return await qdrant_health(self._database, self._config)
 
     @traced_repository_operation("upsert_records")
@@ -193,6 +203,7 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         *,
         context: StorageOperationContext,
     ) -> list[VectorIndexRecord]:
+        """Read points by ID with their payloads and vectors."""
         return await self._queries.get(index_name, ids, context=context)
 
     @traced_repository_operation("delete_records")
@@ -204,6 +215,7 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         *,
         context: StorageOperationContext,
     ) -> None:
+        """Delete points by ID; an unknown index raises ``HarborStorageNotFoundError``."""
         # Every other operation resolves the spec first, which is what turns an
         # unknown index into HarborStorageNotFoundError instead of a raw
         # provider 404 crossing the port.
@@ -231,6 +243,7 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         filters: VectorFilter | None = None,
         context: StorageOperationContext,
     ) -> VectorIndexScanPage:
+        """Read one page of points that match the optional filter."""
         return await self._queries.scan(
             index_name,
             limit=limit,
@@ -250,9 +263,59 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         limit: int,
         context: StorageOperationContext,
     ) -> tuple[str, ...]:
+        """List the distinct values of one keyword-indexed payload field."""
         return await self._queries.distinct_values(
             index_name, field, filters=filters, limit=limit, context=context
         )
+
+    @traced_repository_operation("count_records")
+    @translate_qdrant_errors
+    async def count_records(
+        self,
+        index_name: str,
+        filters: VectorFilter,
+        *,
+        context: StorageOperationContext,
+    ) -> int:
+        """Count the points that match the filter, exactly.
+
+        Args:
+            index_name: Logical vector index.
+            filters: Payload conditions the points must match.
+            context: Storage context that scopes the call to its tenant.
+
+        Returns:
+            The number of matching points.
+
+        Raises:
+            HarborStorageNotFoundError: The tenant has no such collection.
+        """
+        return await self._queries.count(index_name, filters, context=context)
+
+    @traced_repository_operation("set_payload")
+    @translate_qdrant_errors
+    async def set_payload(
+        self,
+        index_name: str,
+        filters: VectorFilter,
+        payload: Mapping[str, str],
+        *,
+        context: StorageOperationContext,
+    ) -> None:
+        """Merge payload keys into every matching point and leave the other keys alone.
+
+        Vectors and point IDs are untouched. Safe to repeat.
+
+        Args:
+            index_name: Logical vector index.
+            filters: Payload conditions the points must match.
+            payload: Keys and values to set.
+            context: Storage context that scopes the call to its tenant.
+
+        Raises:
+            HarborStorageNotFoundError: The tenant has no such collection.
+        """
+        await self._queries.set_payload(index_name, filters, payload, context=context)
 
     @traced_repository_operation("indexed_payload_fields")
     @translate_qdrant_errors
@@ -264,7 +327,6 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         context: StorageOperationContext,
     ) -> frozenset[str]:
         """Payload keys with an index, so a caller can refuse an unindexed filter."""
-
         return await self._queries.indexed_payload_fields(
             index_name, refresh=refresh, context=context
         )
@@ -277,6 +339,7 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         *,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
+        """Run a dense similarity search."""
         return await self._queries.search(query, context=context)
 
     @traced_repository_operation("sparse_search")
@@ -287,6 +350,7 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         *,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
+        """Run a sparse-vector search."""
         return await self._queries.sparse_search(query, context=context)
 
     @traced_repository_operation("hybrid_search")
@@ -297,4 +361,5 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         *,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
+        """Run dense and sparse searches and fuse their results."""
         return await self._queries.hybrid_search(query, context=context)

@@ -25,6 +25,7 @@ from harborrag_app.cli.commands import (
     doctor,
     failures,
     ingestions,
+    labels,
     legacy,
     me,
     projects,
@@ -196,6 +197,12 @@ app.add_typer(
     auth.app,
     name="auth",
     help="Create a tenant's first admin and manage API keys (auth bootstrap-admin, auth keys list|revoke).",
+    rich_help_panel=ACCESS_PANEL,
+)
+app.add_typer(
+    labels.app,
+    name="labels",
+    help="Label existing points and graph records with their source (labels backfill|verify).",
     rich_help_panel=ACCESS_PANEL,
 )
 app.command(

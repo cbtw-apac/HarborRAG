@@ -19,11 +19,11 @@ import typer
 
 from harborrag_app.cli.commands.auth_keys import (
     _guarded,
-    _settings,
     check_secret_output,
     default_secret_output,
     operator_identity,
     parse_duration,
+    runtime_settings,
     write_secret_file,
 )
 from harborrag_app.cli.globals import (
@@ -293,7 +293,7 @@ def bootstrap_admin(  # noqa: PLR0913 - one parameter per documented option, plu
             lifetime=lifetime,
             group_name=DEFAULT_ADMIN_GROUP if group_name is None else group_name,
         )
-        settings = _settings()
+        settings = runtime_settings()
         if await _guarded(api_key_operations.ensure_key_schema(settings, migrate=migrate)):
             logger.warning("applied the pending control-plane migrations")
         if reissue:

@@ -46,6 +46,8 @@ These commands call no HTTP operation; where an HTTP route does the same job, th
 | [`harborrag auth keys list`](#harborrag-auth-keys-list) | The CLI lists keys from the local control database; over HTTP use GET /v1/admin/keys |
 | [`harborrag auth keys revoke`](#harborrag-auth-keys-revoke) | The CLI revokes keys in the local control database; over HTTP use DELETE /v1/admin/keys/{key_id} |
 | [`harborrag doctor`](#harborrag-doctor) | Checks the local project, configuration and services |
+| [`harborrag labels backfill`](#harborrag-labels-backfill) | Labels stored points and graph records in place; an operator command |
+| [`harborrag labels verify`](#harborrag-labels-verify) | Checks stored points and graph records carry their labels; writes no label and creates no collection |
 | [`harborrag me`](#harborrag-me) | Shows the local operator the CLI acts as |
 | [`harborrag settings export`](#harborrag-settings-export) | Prints the stored overrides as a settings file; no HTTP route in v2.0.0 |
 | [`harborrag settings import`](#harborrag-settings-import) | Writes a settings file as one revision; no HTTP route in v2.0.0 |
@@ -478,6 +480,48 @@ harborrag ingestions start [OPTIONS] REF
 | `--item-refs A,B` | text |  | Only these items, e.g. DEMO-1 (not in v2.0.0). |
 | `--wait` | boolean | `false` | Follow the run; exit 8 when it fails or is cancelled. |
 | `--inline` | boolean | `false` | Run the pipeline in this process without Temporal (development); 409 already_running when the connection has an active run. |
+| `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
+
+## harborrag labels backfill
+
+Fill missing labels in PostgreSQL, label points and graph records, then verify.
+
+Safe to rerun and to resume. Never embeds and never changes a point ID or a vector. Creates the evidence collection when it is missing. Exits 3 for an unknown tenant.
+
+```text
+harborrag labels backfill [OPTIONS]
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--source SOURCE_ID` | text |  | Limit the run to this source (sources.id); repeat for several. A run with --source cannot verify the tenant: the tenant-wide counts of unlabelled points and graph records and the unmapped documents are not gaps. Run without --source to verify the tenant. A source with no documents is a gap. |
+| `--dry-run` | boolean | `false` | Count what would change and write nothing. Exits 0 even when it finds gaps, and 4 when the tenant has no evidence collection or graph. |
+| `--batch-size` | integer range | `500` | Documents per page; a backfill also fills PostgreSQL labels in batches this size. |
+| `--after-document DOCUMENT_ID` | text |  | Resume after this document; needs exactly one --source. |
+| `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
+
+## harborrag labels verify
+
+Check every point and graph record carries its source's labels; write no label.
+
+Adds the label indexes an existing evidence collection lacks, but never creates a collection. Exits 4 when a gap is found or the tenant has no evidence collection or graph, and 3 for an unknown tenant.
+
+```text
+harborrag labels verify [OPTIONS]
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--source SOURCE_ID` | text |  | Limit the run to this source (sources.id); repeat for several. A run with --source cannot verify the tenant: the tenant-wide counts of unlabelled points and graph records and the unmapped documents are not gaps. Run without --source to verify the tenant. A source with no documents is a gap. |
+| `--batch-size` | integer range | `500` | Documents per page; a backfill also fills PostgreSQL labels in batches this size. |
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |

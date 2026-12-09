@@ -590,7 +590,7 @@ def test_cancellation_during_the_commit_keeps_the_file_and_is_re_raised(
         lifetime=timedelta(days=1),
     )
 
-    settings = auth_keys._settings()
+    settings = auth_keys.runtime_settings()
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(

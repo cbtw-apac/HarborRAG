@@ -201,8 +201,8 @@ def settings_overrides(root: Path | None) -> dict[str, Any]:
     return overrides
 
 
-def _settings() -> RuntimeSettings:
-    """Runtime settings for the control database.
+def runtime_settings() -> RuntimeSettings:
+    """Runtime settings for the control database, shared by the operator commands.
 
     Returns:
         Settings read from the environment and, in a checkout, its ``env`` files.
@@ -244,7 +244,7 @@ def list_keys(
     async def call() -> object:
         from harborrag_runtime.security import api_key_operations  # noqa: PLC0415
 
-        settings = _settings()
+        settings = runtime_settings()
         await _guarded(
             api_key_operations.ensure_key_schema(
                 settings, migrate=False, need=api_key_operations.KeySchemaNeed.KEYS_MOVED
@@ -308,7 +308,7 @@ def revoke(  # noqa: PLR0913 - the selectors plus the global options
     async def call() -> object:
         from harborrag_runtime.security import api_key_operations  # noqa: PLC0415
 
-        settings = _settings()
+        settings = runtime_settings()
         await _guarded(
             api_key_operations.ensure_key_schema(
                 settings, migrate=False, need=api_key_operations.KeySchemaNeed.KEYS_MOVED

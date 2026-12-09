@@ -97,5 +97,10 @@ CLI_ONLY: Mapping[str, str] = {
         "DELETE /v1/admin/keys/{key_id}"
     ),
     "auth bootstrap-admin": "A tenant's first admin comes only from an operator command",
+    "labels backfill": "Labels stored points and graph records in place; an operator command",
+    "labels verify": (
+        "Checks stored points and graph records carry their labels; writes no label and "
+        "creates no collection"
+    ),
 }
 """Commands with no operation, by path after ``harborrag``, with the reason."""

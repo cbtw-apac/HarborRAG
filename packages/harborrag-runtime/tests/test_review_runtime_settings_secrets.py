@@ -1,3 +1,5 @@
+"""Runtime settings keep secrets out of errors and pass store limits and guards through."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -16,6 +18,7 @@ _SECRET = "Tail-7f3a"
 _SECRET_TAIL = _SECRET[-4:]
 _PRODUCTION_DB = "postgresql+asyncpg://harbor@db.example.internal/harbor"
 _REMOTE_TEMPORAL = "temporal.example.internal:7233"
+_OPERATION_TIMEOUT_VARIABLE = "HARBORRAG_FALKORDB_OPERATION_TIMEOUT_SECONDS"
 
 
 def _production(**overrides: object) -> RuntimeSettings:
@@ -26,6 +29,7 @@ def _production(**overrides: object) -> RuntimeSettings:
 def test_failed_model_validator_keeps_secret_values_out_of_the_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A model validator's error names the variable but not the secret beside it."""
     monkeypatch.setenv("HARBORRAG_INGESTION_TENANT_ID", "ACME")
     monkeypatch.setenv("HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY", _SECRET)
 
@@ -41,6 +45,7 @@ def test_failed_model_validator_keeps_secret_values_out_of_the_error(
 def test_failed_after_validator_keeps_secret_values_out_of_the_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An after validator's error explains the refusal but not the secret beside it."""
     monkeypatch.setenv("HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY", _SECRET)
 
     with pytest.raises(ValidationError) as caught:
@@ -53,6 +58,7 @@ def test_failed_after_validator_keeps_secret_values_out_of_the_error(
 
 
 def test_qdrant_insecure_remote_switch_is_ignored_outside_dev() -> None:
+    """Production refuses plain-HTTP remote Qdrant even with the acknowledgement set."""
     settings = _production(
         qdrant_url="http://qdrant.example.internal:6333", qdrant_allow_insecure_remote=True
     )
@@ -62,7 +68,8 @@ def test_qdrant_insecure_remote_switch_is_ignored_outside_dev() -> None:
 
 
 @pytest.mark.parametrize(("env", "allowed"), [("dev", True), ("staging", False), ("prod", False)])
-def test_falkordb_insecure_remote_switch_applies_only_in_dev(env: str, allowed: bool) -> None:
+def test_falkordb_insecure_remote_switch_applies_only_in_dev(env: str, *, allowed: bool) -> None:
+    """The acknowledgement for remote FalkorDB without SSL counts only in dev."""
     settings = _production(
         env=env, falkordb_host="falkordb.example.internal", falkordb_allow_insecure_remote=True
     )
@@ -72,6 +79,30 @@ def test_falkordb_insecure_remote_switch_applies_only_in_dev(env: str, allowed: 
     else:
         with pytest.raises(ValidationError, match="remote FalkorDB requires SSL"):
             build_graph_config(settings)
+
+
+def test_falkordb_operation_timeout_reaches_the_graph_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``HARBORRAG_FALKORDB_OPERATION_TIMEOUT_SECONDS`` sets every FalkorDB client's limit.
+
+    The value is each command's socket timeout and the time limit of each graph label
+    read, so a large tenant raises it. Unset, it keeps the 30 s default.
+
+    Kills the mutant that leaves the setting out of ``build_graph_config``, so every
+    client keeps 30 s whatever the operator sets; and the mutant that drops its positive
+    bound, so a 0 passes the settings check and fails only later, when a graph client is
+    configured.
+    """
+    monkeypatch.delenv(_OPERATION_TIMEOUT_VARIABLE, raising=False)
+    assert build_graph_config(RuntimeSettings()).operation_timeout_seconds == 30.0
+
+    monkeypatch.setenv(_OPERATION_TIMEOUT_VARIABLE, "120")
+    assert build_graph_config(RuntimeSettings()).operation_timeout_seconds == 120.0
+
+    monkeypatch.setenv(_OPERATION_TIMEOUT_VARIABLE, "0")
+    with pytest.raises(ValidationError, match="greater than 0"):
+        RuntimeSettings()
 
 
 def _temporal_file(
@@ -91,6 +122,7 @@ def _temporal_file(
 def test_temporal_insecure_remote_switch_from_the_environment_is_ignored_outside_dev(
     tmp_path: Path,
 ) -> None:
+    """Production refuses remote Temporal without TLS when the variable acknowledges it."""
     settings = _production(
         temporal_config_path=_temporal_file(
             tmp_path, allow_insecure_remote=False, target="localhost:7233"
@@ -106,6 +138,7 @@ def test_temporal_insecure_remote_switch_from_the_environment_is_ignored_outside
 def test_temporal_insecure_remote_switch_from_the_file_is_ignored_outside_dev(
     tmp_path: Path,
 ) -> None:
+    """Production refuses remote Temporal without TLS when the file acknowledges it."""
     settings = _production(
         temporal_config_path=_temporal_file(tmp_path, allow_insecure_remote=True)
     )
@@ -115,6 +148,7 @@ def test_temporal_insecure_remote_switch_from_the_file_is_ignored_outside_dev(
 
 
 def test_temporal_insecure_remote_switch_still_applies_in_dev(tmp_path: Path) -> None:
+    """In dev the file's acknowledgement reaches the Temporal connection config."""
     settings = RuntimeSettings(
         env="dev",
         temporal_config_path=_temporal_file(tmp_path, allow_insecure_remote=True),
