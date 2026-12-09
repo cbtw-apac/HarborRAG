@@ -92,6 +92,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger("harborrag.runtime.application.control_plane.connections")
 
 _DELETE_CONNECTION_JOB: Final = "delete_connection"
+_CLAIMABLE_STATUSES: frozenset[ConnectionStatus] = frozenset(
+    {"active", "needs_reauth", "error", "deleted"}
+)
+"""Every status but ``deleting``, which means another removal already holds the row."""
 _GUARDED_SAVE_ATTEMPTS = 2
 """Saves an unconditioned ``put`` tries before reporting a concurrent write."""
 SYNC_LEASE_TTL_SECONDS = 5.0
@@ -650,15 +654,39 @@ class ConnectionService:
         self.spawn(self.finish_deletion(connection, job_id=job.id, purge=purge))
         return job.id
 
+    async def claim_removal(self, connection: Connection, *, job_id: str, purge: bool) -> bool:
+        """Mark the connection ``deleting`` for ``job_id``, unless a removal already holds it.
+
+        A ``put`` cannot write over a ``deleting`` row, so a claimed connection, a deleted
+        one included, can no longer be revived before its removal finishes.
+
+        Args:
+            connection: The connection to claim, live or deleted.
+            job_id: Job that records the removal.
+            purge: The removal also drops the Postgres history and the row.
+
+        Returns:
+            True when this call claimed it; False when it is gone or already ``deleting``.
+        """
+        return await self._control_plane().connections.set_status(
+            tenant_id=connection.tenant_id,
+            source_key=connection.source_key,
+            status="deleting",
+            detail={"job_id": job_id, "purge": purge},
+            only_from=_CLAIMABLE_STATUSES,
+        )
+
     async def finish_deletion(self, connection: Connection, *, job_id: str, purge: bool) -> None:
         """Remove the schedules, documents and secrets, then retire the row.
 
         Without ``purge`` the row stays with status ``deleted``, because the documents
         kept in Postgres still name it as their source. With ``purge`` the row goes too.
-        Idempotent and resumable.
+        The pass runs only while the row is ``deleting``: a connection already removed,
+        or revived after its removal finished, is left alone. Idempotent and resumable.
 
         Args:
-            connection: The connection to remove, ``deleting`` or ``deleted``.
+            connection: The connection to remove; the pass re-reads its row by
+                ``source_key`` and works from that.
             job_id: Job that records the outcome; an unknown ID records nothing.
             purge: Also drop the connection's Postgres history and its row.
         """
@@ -678,6 +706,19 @@ class ConnectionService:
         job running; only the project removal finishes it.
         """
         control_plane = self._control_plane()
+        current = await control_plane.connections.get_by_source_key(
+            tenant_id=connection.tenant_id, source_key=connection.source_key
+        )
+        if current is None or current.status != "deleting":
+            log_event(
+                logger,
+                "control_plane.connection_removal_skipped",
+                job_id=job_id,
+                tenant_id=connection.tenant_id,
+                connection_id=connection.connection_id,
+            )
+            return
+        connection = current
         job = await control_plane.jobs.get(job_id, tenant_ids=frozenset({connection.tenant_id}))
         try:
             await self._remove_schedules(connection)
@@ -715,8 +756,8 @@ class ConnectionService:
     async def _retire_row(self, connection: Connection, *, job_id: str, purge: bool) -> None:
         """Delete the row after a purge; otherwise keep it, hidden, with status ``deleted``.
 
-        Without purge only a row still ``deleting`` is hidden, so a connection revived
-        before a late or second finisher gets here stays visible.
+        Either way only a row still ``deleting`` changes, so a connection revived before
+        a late or second finisher gets here stays as it is.
         """
         control_plane = self._control_plane()
         if purge:
@@ -724,6 +765,7 @@ class ConnectionService:
                 tenant_id=connection.tenant_id,
                 project_id=connection.project_id,
                 connection_id=connection.connection_id,
+                only_from=frozenset({"deleting"}),
             )
             return
         await control_plane.connections.set_status(

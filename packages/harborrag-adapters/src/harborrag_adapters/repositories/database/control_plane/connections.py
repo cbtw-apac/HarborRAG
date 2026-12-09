@@ -1,9 +1,12 @@
 """SQLAlchemy ``ConnectionRepositoryPort`` over the ``sources`` table.
 
-Writes are compare-and-swap, advancing ``version`` exactly once per overwrite. The
-attention-first listing is shared with the in-memory fake. A listing skips a row that
-fails connection validation and logs its ID, so one bad row cannot hide the others.
-A row with status ``deleted`` is hidden from every read except a list of that status.
+Writes are compare-and-swap, advancing ``version`` exactly once per overwrite. A swap
+also checks the status it may write over, because ``set_status`` leaves ``version``
+alone: a revival needs the row still ``deleted`` and an overwrite needs it live, so a
+removal that claims the row first wins. The attention-first listing is shared with the
+in-memory fake. A listing skips a row that fails connection validation and logs its
+ID, so one bad row cannot hide the others. A row with status ``deleted`` is hidden from
+every read except a list of that status.
 """
 
 from __future__ import annotations
@@ -44,6 +47,8 @@ logger = logging.getLogger("harborrag.adapters.control_plane.connections")
 
 _ATTENTION_RANK = sa.case((SourceRow.status.in_(sorted(ATTENTION_STATUSES)), 0), else_=1)
 _LIVE = SourceRow.status != "deleted"
+_REVIVABLE: frozenset[ConnectionStatus] = frozenset({"deleted"})
+_OVERWRITABLE: frozenset[ConnectionStatus] = frozenset({"active", "needs_reauth", "error"})
 _ACTIVE_SCHEDULE = sa.exists().where(
     ScheduleRow.tenant_id == SourceRow.tenant_id,
     ScheduleRow.project_id == SourceRow.project_id,
@@ -149,7 +154,8 @@ class SqlConnectionRepository:
                         raise HarborPreconditionFailedError("connection does not exist")
                     if row is not None:
                         _refuse_source_type_change(row, connection)
-                        return await _swap(session, row, connection), "created"
+                        revived = await _swap(session, row, connection, from_statuses=_REVIVABLE)
+                        return revived, "created"
                     row = _new_row(connection)
                     session.add(row)
                     await session.flush()
@@ -158,7 +164,7 @@ class SqlConnectionRepository:
                     raise HarborPreconditionFailedError("connection already exists")
                 if expected_version is not None and expected_version != row.version:
                     raise HarborPreconditionFailedError("connection version does not match")
-                updated = await _swap(session, row, connection)
+                updated = await _swap(session, row, connection, from_statuses=_OVERWRITABLE)
                 return updated, "overwritten"
         except IntegrityError as error:
             raise _integrity_conflict(create_only=create_only) from error
@@ -185,13 +191,22 @@ class SqlConnectionRepository:
             )
         return bool(result.rowcount)
 
-    async def delete(self, *, tenant_id: str, project_id: str, connection_id: str) -> None:
-        """Remove the row; a missing row is a no-op."""
+    async def delete(
+        self,
+        *,
+        tenant_id: str,
+        project_id: str,
+        connection_id: str,
+        only_from: frozenset[ConnectionStatus] | None = None,
+    ) -> None:
+        """Remove the row, only while its status is in ``only_from`` when that is set."""
         statement = sa.delete(SourceRow).where(
             SourceRow.tenant_id == tenant_id,
             SourceRow.project_id == project_id,
             SourceRow.connection_id == connection_id,
         )
+        if only_from is not None:
+            statement = statement.where(SourceRow.status.in_(sorted(only_from)))
         async with self.sessions.begin() as session:
             await session.execute(statement)
 
@@ -333,14 +348,37 @@ def _refuse_source_type_change(row: SourceRow, connection: Connection) -> None:
         )
 
 
-async def _swap(session: AsyncSession, row: SourceRow, connection: Connection) -> Connection:
-    """Overwrite mutable columns only if ``row.version`` is still current."""
+async def _swap(
+    session: AsyncSession,
+    row: SourceRow,
+    connection: Connection,
+    *,
+    from_statuses: frozenset[ConnectionStatus],
+) -> Connection:
+    """Overwrite mutable columns only while the version and a status in ``from_statuses`` hold.
+
+    Args:
+        session: Transaction the write joins.
+        row: The row as read in that transaction.
+        connection: The values to write.
+        from_statuses: Statuses the row may have; a removal's ``deleting`` is never one.
+
+    Returns:
+        The stored connection.
+
+    Raises:
+        HarborPreconditionFailedError: Another write or a removal changed the row first.
+    """
     read_version = row.version
     result = cast(
         CursorResult[Any],
         await session.execute(
             sa.update(SourceRow)
-            .where(SourceRow.id == row.id, SourceRow.version == read_version)
+            .where(
+                SourceRow.id == row.id,
+                SourceRow.version == read_version,
+                SourceRow.status.in_(sorted(from_statuses)),
+            )
             .values(
                 source_type=connection.source_type,
                 name=connection.name,

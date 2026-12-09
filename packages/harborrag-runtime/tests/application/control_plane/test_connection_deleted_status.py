@@ -161,22 +161,27 @@ async def test_a_deleted_connection_does_not_block_the_same_id_in_another_projec
     ]
 
 
-async def test_a_late_finisher_leaves_a_revived_connection_visible(
+async def test_a_late_finisher_leaves_a_revived_connection_alone(
     world: ConnectionWorld,
 ) -> None:
-    """A removal that finishes after the connection was revived does not hide it again.
+    """A removal pass that starts after the connection was revived changes nothing.
 
-    A second finisher, such as one resumed after a restart, retires the row only while
-    it is still ``deleting``. Kills the mutant that drops ``only_from={"deleting"}``
-    from ``_retire_row``, which marks the revived row ``deleted`` again.
+    A second finisher, such as one resumed on another process, re-reads the row and
+    runs only while it is still ``deleting``. Kills the mutant that drops that re-read:
+    the late pass would remove the revived connection's data, retire its secrets and,
+    with purge, drop its row.
     """
     await world.service.put(KEY, JIRA_WRITE, actor="u")
     before_delete = await world.service.stored(KEY)
     job_id = await world.service.delete(KEY, actor="u")
     await world.service.aclose()
     await world.service.put(KEY, JIRA_WRITE, actor="u_ops")
+    removals_after_revival = list(world.removal.calls)
+    secrets_after_revival = dict(world.secrets.values)
 
-    await world.service.finish_deletion(before_delete, job_id=job_id, purge=False)
+    await world.service.finish_deletion(before_delete, job_id=job_id, purge=True)
 
     revived = await world.service.stored(KEY)
     assert (revived.id, revived.status) == (before_delete.id, "active")
+    assert world.removal.calls == removals_after_revival
+    assert world.secrets.values == secrets_after_revival
