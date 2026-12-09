@@ -3,7 +3,7 @@
 import pytest
 from cli_fakes import raised_in_temporal_client
 
-from harborrag_app.operations import ConnectionRef, Scope, TenantForbiddenError, error_body
+from harborrag_app.operations import ConnectionRef, Scope, error_body
 from harborrag_app.operations.principal import Principal
 from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,
@@ -24,7 +24,6 @@ CASES = [
     (HarborPreconditionFailedError("stale"), 412, "precondition_failed"),
     (HarborCapabilityError("nope"), 501, "not_supported"),
     (HarborConfigurationError("dsn=secret"), 500, "internal_error"),
-    (TenantForbiddenError(), 403, "tenant_forbidden"),
     (ValueError("boom"), 500, "internal_error"),
 ]
 
@@ -98,9 +97,12 @@ def test_scope_require_refuses_a_low_role() -> None:
         _scope("reader", frozenset({"DEMO"})).require("admin")
 
 
-def test_scope_require_refuses_a_foreign_tenant() -> None:
-    """A tenant the principal does not hold is refused."""
-    with pytest.raises(TenantForbiddenError):
+def test_scope_require_hides_a_foreign_tenant_as_missing() -> None:
+    """A tenant the principal does not hold looks like one that does not exist.
+
+    Mutant killed: the old 403 ``tenant_forbidden``, which confirmed the tenant exists.
+    """
+    with pytest.raises(HarborNotFoundError, match="^not found$"):
         _scope("owner", frozenset({"OTHER"})).require("reader")
 
 
@@ -111,3 +113,12 @@ def test_scope_require_accepts_a_wildcard_owner() -> None:
     scope.require("admin")
 
     assert (scope.actor, scope.actor_type) == ("cli:alex", "user")
+
+
+def test_scope_require_checks_the_tenant_before_the_role() -> None:
+    """A low role on a foreign tenant gets 404, not 403.
+
+    Mutant killed: the role check first, which tells a reader the tenant exists.
+    """
+    with pytest.raises(HarborNotFoundError):
+        _scope("reader", frozenset({"OTHER"})).require("admin")

@@ -17,6 +17,7 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.auth.access import authorize_request, route_access_violations
 from harborrag_app.api.settings import ApiSettings
+from harborrag_app.cli.registry import ACCESS_ADMIN_REASON, HTTP_ONLY
 from harborrag_app.operations.contract import (
     LEGACY_ROLE,
     OPERATIONS,
@@ -25,6 +26,7 @@ from harborrag_app.operations.contract import (
     OperationSpec,
     RouteAccess,
     RouteClass,
+    TargetCheck,
     protected,
     route_access,
 )
@@ -54,8 +56,31 @@ MANAGE_SETTINGS_ROUTES = {
     "delete_project",
     "patch_settings",
 }
+MANAGE_ACCESS_ROUTES = {
+    "create_user",
+    "list_users",
+    "create_group",
+    "list_groups",
+    "delete_group",
+    "add_member",
+    "list_members",
+    "remove_member",
+    "create_grant",
+    "list_grants",
+    "revoke_grant",
+    "issue_key",
+    "list_keys",
+    "revoke_key",
+    "explain_access",
+}
+USE_CASE_TARGET_ROUTES = {"create_grant", "list_grants", "revoke_grant", "explain_access"}
 RUN_INGESTION_ROUTES = (
-    set(OPERATIONS) - CLOSED_ROUTES - VIEW_SOURCES_ROUTES - MANAGE_SETTINGS_ROUTES - {"me"}
+    set(OPERATIONS)
+    - CLOSED_ROUTES
+    - VIEW_SOURCES_ROUTES
+    - MANAGE_SETTINGS_ROUTES
+    - MANAGE_ACCESS_ROUTES
+    - {"me"}
 )
 ERROR_REF = {"$ref": "#/components/schemas/Error"}
 KEY_CHECK_ERRORS = ("401", "403", "404")
@@ -69,8 +94,33 @@ def test_every_operation_has_a_class_and_an_action() -> None:
         assert isinstance(spec.access.action, Action), name
     assert {
         name for name, spec in OPERATIONS.items() if spec.access.route_class is RouteClass.ADMIN
-    } == (VIEW_SOURCES_ROUTES | MANAGE_SETTINGS_ROUTES | RUN_INGESTION_ROUTES)
+    } == (
+        VIEW_SOURCES_ROUTES | MANAGE_SETTINGS_ROUTES | MANAGE_ACCESS_ROUTES | RUN_INGESTION_ROUTES
+    )
     assert OPERATIONS["me"].access == RouteAccess(RouteClass.PROTECTED, Action.SEARCH)
+
+
+def test_registry_classes_admin_access_routes() -> None:
+    """The 15 access routes are ADMIN with MANAGE_ACCESS, outside the port, targets per H7.
+
+    Mutant killed: a grant route that checks the whole tenant (a project admin could not
+    grant), a user route left to the use case, or an access route served through the port.
+    """
+    assert len(MANAGE_ACCESS_ROUTES) == 15
+    for name in MANAGE_ACCESS_ROUTES:
+        spec = OPERATIONS[name]
+        assert spec.access.route_class is RouteClass.ADMIN, name
+        assert spec.access.action is Action.MANAGE_ACCESS, name
+        assert spec.port is False, name
+        expected = TargetCheck.USE_CASE if name in USE_CASE_TARGET_ROUTES else TargetCheck.TENANT
+        assert spec.access.target is expected, name
+        assert spec.role == "admin", name
+
+
+def test_access_routes_are_http_only_in_the_cli() -> None:
+    """Mutant killed: an access route missing from ``HTTP_ONLY``, which the parity check needs."""
+    assert MANAGE_ACCESS_ROUTES <= set(HTTP_ONLY)
+    assert {HTTP_ONLY[name] for name in MANAGE_ACCESS_ROUTES} == {ACCESS_ADMIN_REASON}
 
 
 @pytest.mark.parametrize(
@@ -78,6 +128,7 @@ def test_every_operation_has_a_class_and_an_action() -> None:
     [
         (VIEW_SOURCES_ROUTES, Action.VIEW_SOURCES),
         (MANAGE_SETTINGS_ROUTES, Action.MANAGE_SETTINGS),
+        (MANAGE_ACCESS_ROUTES, Action.MANAGE_ACCESS),
         (RUN_INGESTION_ROUTES, Action.RUN_INGESTION),
         (CLOSED_ROUTES, Action.SEARCH),
     ],

@@ -201,8 +201,9 @@ works where the server can write its configuration file, such as
 For anything beyond one developer's loopback session, do not share the owner
 token. Callers use a **reader key** instead: a secret bound to one tenant, with
 an expiry, that can list and run tools but cannot change the server. Keys
-moved from an earlier release keep working. Keys for further people and
-workloads come with the admin API, in a later release.
+moved from an earlier release keep working. An admin issues keys for further
+people and workloads through the admin API, as
+[Administer Access](../../access-administration.md) describes.
 
 ### Issue, list and revoke reader keys
 
@@ -231,8 +232,9 @@ workloads come with the admin API, in a later release.
 
    A second `bootstrap-admin` for the same tenant is refused with exit code 4
    while any group holds an admin grant on the whole tenant. Keep the bootstrap
-   key with the admin and do not hand it to other people or workloads; their
-   keys come with the admin API, in a later release.
+   key with the admin and do not hand it to other people or workloads; the
+   admin issues their keys through the admin API, as
+   [Administer Access](../../access-administration.md) describes.
 
 List a tenant's keys, revoke one key by its ID, or revoke every active key of
 one owner in a tenant:

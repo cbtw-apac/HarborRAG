@@ -1,4 +1,4 @@
-"""Request-scoped access to the application service and the operations port (ML1/M1).
+"""Request-scoped access to the app service, the operations port and the admin service (ML1/M1).
 
 The lifespan composes one AppService and its ``LocalOperations`` at startup
 (api/app.py:_lifespan) and hangs them off ``app.state``; routes should depend on
@@ -18,6 +18,7 @@ from harborrag_app.api.auth.access import AuthorizedDependency
 from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.port import Operations
 from harborrag_app.operations.scope import Scope
+from harborrag_engine.security.access_admin_service import AccessAdminService
 from harborrag_runtime.application import BaseAppService
 
 
@@ -58,5 +59,12 @@ def operation_scope(authorized: AuthorizedDependency) -> Scope:
     return Scope(authorized.principal, authorized.context.tenant_id)
 
 
+def get_access_admin_service(request: Request) -> AccessAdminService:
+    """Return the access admin service the lifespan composed once at startup."""
+    service: AccessAdminService = request.app.state.access_admin_service
+    return service
+
+
 OperationsDependency = Annotated[Operations, Depends(get_operations)]
 ScopeDependency = Annotated[Scope, Depends(operation_scope)]
+AccessAdminDependency = Annotated[AccessAdminService, Depends(get_access_admin_service)]

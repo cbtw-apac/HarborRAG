@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import traceback
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,10 +16,19 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
 from harborrag_core.ports.access import PermissionReader
+from harborrag_core.schemas.ids import ApiKeyId
+from harborrag_engine.security.access_admin_service import AccessAdminService
 from harborrag_engine.security.access_service import AccessService
-from harborrag_runtime.application.composition.selection import select_access_resources
+from harborrag_runtime.application.composition.selection import (
+    select_access_admin_service,
+    select_access_resources,
+)
 from harborrag_runtime.composition import access as access_composition
-from harborrag_runtime.composition.access import AccessResources, open_access_resources
+from harborrag_runtime.composition.access import (
+    AccessAdminResources,
+    AccessResources,
+    open_access_resources,
+)
 from harborrag_runtime.config.settings import RuntimeSettings
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
@@ -240,6 +249,39 @@ def test_select_access_resources_reads_the_environment(
 
     assert isinstance(resources.service, AccessService)
     assert resources.engine.url.render_as_string(hide_password=False) == sqlite_dsn
+
+
+@pytest.mark.asyncio
+async def test_select_access_admin_service_uses_the_owner_login_and_the_given_forget_key(
+    monkeypatch: pytest.MonkeyPatch, sqlite_dsn: str, tmp_path: Path
+) -> None:
+    """The API's admin service writes through the control login and drops keys from its cache.
+
+    Mutants killed: the admin service built on the read-only access login, which cannot
+    write, and the ``forget_key`` lost on the way, which keeps a revoked key cached.
+    """
+    monkeypatch.setenv("HARBORRAG_ENV", "dev")
+    monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", sqlite_dsn)
+    monkeypatch.setenv("HARBORRAG_ACCESS_DB_URL", f"sqlite+aiosqlite:///{tmp_path}/access.db")
+    received: list[Callable[[ApiKeyId], None]] = []
+    build = access_composition.open_access_admin
+
+    def recording_build(
+        settings: RuntimeSettings, *, forget_key: Callable[[ApiKeyId], None]
+    ) -> AccessAdminResources:
+        received.append(forget_key)
+        return build(settings, forget_key=forget_key)
+
+    monkeypatch.setattr(access_composition, "open_access_admin", recording_build)
+    forgotten: list[ApiKeyId] = []
+
+    resources = select_access_admin_service(forget_key=forgotten.append)
+    try:
+        assert isinstance(resources.service, AccessAdminService)
+        assert resources.engine.url.render_as_string(hide_password=False) == sqlite_dsn
+        assert received == [forgotten.append]
+    finally:
+        await resources.aclose()
 
 
 @pytest.mark.asyncio

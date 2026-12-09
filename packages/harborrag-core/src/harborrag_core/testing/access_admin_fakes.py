@@ -31,6 +31,7 @@ from harborrag_core.schemas.ids import (
     UserId,
 )
 from harborrag_core.security.access_admin import (
+    LAST_ADMIN_MESSAGE,
     AccessChange,
     AdminPage,
     AuditAction,
@@ -52,6 +53,9 @@ from harborrag_core.security.access_admin import (
     tenant_of,
 )
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
+
+_AdminMembership = tuple[GroupId, UserId]
+"""A tenant admin group and one of its members."""
 
 
 @dataclass(frozen=True)
@@ -152,6 +156,28 @@ def _same_target(left: ResourceRef, right: ResourceRef) -> bool:
     )
 
 
+def _is_tenant_admin_grant(grant: Grant, tenant_id: TenantId) -> bool:
+    """Tell whether a grant is ADMIN on the whole tenant, with no project and no source."""
+    target = grant.target
+    return (
+        grant.role is GrantRole.ADMIN
+        and target.tenant_id == tenant_id
+        and target.project_id is None
+        and target.source_id is None
+    )
+
+
+def _last_admin(admins: set[_AdminMembership]) -> HarborInUseError:
+    """Return the refusal naming the tenant's admin groups and admins by ID."""
+    return HarborInUseError(
+        LAST_ADMIN_MESSAGE,
+        details={
+            "admin_group_ids": sorted({group_id for group_id, _ in admins}),
+            "admin_user_ids": sorted({user_id for _, user_id in admins}),
+        },
+    )
+
+
 class InMemoryAccessAdmin(AccessAdminStore):
     """Admin store over state that ``InMemoryAccessStore`` creates.
 
@@ -182,7 +208,8 @@ class InMemoryAccessAdmin(AccessAdminStore):
     async def apply(self, change: AccessChange, *, actor: AuditActor, at: datetime) -> bool:
         """Apply one change and append its audit entry, or change nothing and raise.
 
-        Every change but a bootstrap first needs its tenant to have a row.
+        Every change but a bootstrap first needs its tenant to have a row. A member removal
+        or grant revocation that would take the tenant's last admins away is refused.
         """
         self._enter("apply")
         stamp = _Stamp(actor, at)
@@ -336,6 +363,11 @@ class InMemoryAccessAdmin(AccessAdminStore):
                 grant = self._grant_in(change.tenant_id, change.grant_id)
                 if grant is None:
                     raise _not_found()
+                admins = self._tenant_admins(change.tenant_id)
+                if admins and not self._tenant_admins(
+                    change.tenant_id, without_grant=grant.grant_id
+                ):
+                    raise _last_admin(admins)
                 self._grants.remove(grant)
                 self._audit(
                     stamp,
@@ -417,14 +449,23 @@ class InMemoryAccessAdmin(AccessAdminStore):
             {"group_id": change.group_id, "user_id": change.user_id},
         )
 
-    def _drop_membership(self, tenant_id: TenantId, user_id: UserId, group_id: GroupId) -> None:
+    def _check_membership(self, tenant_id: TenantId, user_id: UserId, group_id: GroupId) -> None:
         user = self._user_in(tenant_id, user_id)
         group = self._group_in(tenant_id, group_id)
         if user is None or group is None or group_id not in self._memberships[user.user_id]:
             raise _not_found()
-        self._memberships[user.user_id] -= {group_id}
+
+    def _drop_membership(self, tenant_id: TenantId, user_id: UserId, group_id: GroupId) -> None:
+        self._check_membership(tenant_id, user_id, group_id)
+        self._memberships[user_id] -= {group_id}
 
     def _remove_member(self, change: MembershipRemoval, stamp: _Stamp) -> None:
+        """Remove a membership unless it is the tenant's last admin membership."""
+        self._check_membership(change.tenant_id, change.user_id, change.group_id)
+        admins = self._tenant_admins(change.tenant_id)
+        removed = (change.group_id, change.user_id)
+        if removed in admins and not admins - {removed}:
+            raise _last_admin(admins)
         self._drop_membership(change.tenant_id, change.user_id, change.group_id)
         self._audit(
             stamp,
@@ -616,6 +657,30 @@ class InMemoryAccessAdmin(AccessAdminStore):
                 MappingProxyType(dict(details or {})),
             )
         )
+
+    def _tenant_admins(
+        self, tenant_id: TenantId, *, without_grant: GrantId | None = None
+    ) -> set[_AdminMembership]:
+        """Return each membership that makes a user an admin of the whole tenant.
+
+        Args:
+            tenant_id: Tenant whose admins to find.
+            without_grant: A grant to leave out, as if it were already revoked.
+
+        Returns:
+            The group and user of every membership in a group holding an ADMIN grant on
+            the whole tenant.
+        """
+        admin_groups = {
+            grant.group_id
+            for grant in self._grants
+            if grant.grant_id != without_grant and _is_tenant_admin_grant(grant, tenant_id)
+        }
+        return {
+            (group_id, user_id)
+            for user_id, groups in self._memberships.items()
+            for group_id in groups & admin_groups
+        }
 
     def _user_in(self, tenant_id: TenantId, user_id: UserId) -> UserRecord | None:
         user = self._user_records.get(user_id)

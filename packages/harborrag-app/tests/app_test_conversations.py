@@ -27,7 +27,6 @@ BOB = "DEFAULT.ingestor"
 
 def auth(access: AccessFixture, caller: str = ALICE) -> dict[str, str]:
     """Authorization header for one caller."""
-
     return access.headers(caller)
 
 
@@ -39,7 +38,6 @@ def identity(
     tenant: str = "DEFAULT",
 ) -> ConversationIdentity:
     """The stored isolation key for one caller's conversation."""
-
     return ConversationIdentity(
         tenant, access.principal_id(caller), session_id, access.store.user_id(caller)
     )
@@ -55,7 +53,6 @@ def message(  # noqa: PLR0913 - one stored message field per argument
     partial: bool = False,
 ) -> ConversationMessage:
     """One stored conversation message."""
-
     return ConversationMessage(
         message_id=message_id,
         role=role,  # type: ignore[arg-type]
@@ -78,7 +75,6 @@ async def seed(  # noqa: PLR0913 - one stored conversation attribute per argumen
     tenant: str = "DEFAULT",
 ) -> ConversationIdentity:
     """Create one stored conversation, optionally with messages."""
-
     owner = identity(access, session_id, caller, tenant=tenant)
     await service.conversations.create(owner, title=title)
     if messages:
@@ -88,6 +84,5 @@ async def seed(  # noqa: PLR0913 - one stored conversation attribute per argumen
 
 def chat_app(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> FastAPI:
     """An app over ``service`` whose callers authenticate with the ``access`` fixture's keys."""
-
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     return create_fastapi_app(ApiSettings())

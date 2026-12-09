@@ -177,6 +177,29 @@ async def test_caller_grants_of_unknown_service_group_is_empty(
     assert await permission_world.reader.caller_grants(stranger) == (frozenset(), ())
 
 
+async def test_caller_grants_of_a_group_without_grants_names_the_group(
+    permission_world: PermissionWorld,
+) -> None:
+    """A group whose only grant is revoked still counts, as a service and for its members.
+
+    ``GET /v1/admin/grants?group_id=`` relies on this to tell an existing group, an empty
+    page, from an unknown one, a 404. Kills the mutant that reads the groups through an
+    inner join on their grants, which drops a group that holds none.
+    """
+    recruitment = permission_world.group_id("Recruitment")
+    await permission_world.revoke_grant("Recruitment", "rhr")
+    hr_user = await _load(permission_world, "hr.user")
+
+    as_service = await permission_world.reader.caller_grants(
+        Caller(CallerKind.SERVICE, recruitment, TENANT)
+    )
+    groups, grants = await permission_world.reader.caller_grants(hr_user.caller)
+
+    assert as_service == (frozenset({recruitment}), ())
+    assert groups == {permission_world.group_id("HR"), recruitment}
+    assert {grant.group_id for grant in grants} == {permission_world.group_id("HR")}
+
+
 @pytest.mark.parametrize("key_name", ["hr.user", "workflow.service"])
 async def test_caller_grants_of_a_caller_named_with_another_tenant_is_empty(
     key_name: str, permission_world: PermissionWorld

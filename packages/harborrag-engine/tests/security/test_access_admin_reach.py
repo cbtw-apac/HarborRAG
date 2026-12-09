@@ -1,6 +1,8 @@
+"""Admin reach over an in-memory store: ALL groups, grant paging, rotation and outages."""
+
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -12,17 +14,14 @@ from harborrag_core.contracts.errors import (
     HarborInUseError,
     HarborNotFoundError,
 )
-from harborrag_core.ports.access import LoadedKey
 from harborrag_core.schemas.ids import (
     ApiKeyId,
-    DocumentId,
     GrantId,
     GroupId,
     TenantId,
     new_grant_id,
 )
 from harborrag_core.security.access_admin import MAX_ADMIN_PAGE_LIMIT, AdminPage
-from harborrag_core.security.access_rules import DocumentFacts, LocatedResources, Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
@@ -46,6 +45,7 @@ from harborrag_engine.security import AccessAdminOptions, AccessAdminService
 from .admin_world import (
     TENANT,
     AdminWorld,
+    DelegatingReader,
     assert_identical_not_found,
     bootstrap,
     build_world,
@@ -187,7 +187,6 @@ async def test_rotate_key_forgets_the_old_keys_cached_context() -> None:
     actor = await world.actor("acl.admin")
     old_raw = world.raw_keys["hr.user"]
     await world.access.context_for_key(old_raw)
-    loads = world.store.calls["load_key"]
 
     new = await world.admin.rotate_key(
         actor,
@@ -195,6 +194,7 @@ async def test_rotate_key_forgets_the_old_keys_cached_context() -> None:
         grace=timedelta(0),
         lifetime=timedelta(days=1),
     )
+    loads = world.store.calls["load_key"]
 
     with pytest.raises(HarborAuthError):
         await world.access.context_for_key(old_raw)
@@ -450,6 +450,9 @@ async def test_all_admin_manages_keys_and_grants_of_all_principals(method: str) 
 class _StuckGrantStore:
     """An admin store whose grant pages never advance: each names the same next cursor.
 
+    Args:
+        grant: The one grant every page holds; its ID is every page's next cursor.
+
     Attributes:
         limits: Page size of each ``list_grants`` call.
     """
@@ -496,7 +499,7 @@ async def test_list_grants_fails_fast_on_a_store_page_that_does_not_advance() ->
     assert stuck.limits == [MAX_ADMIN_PAGE_LIMIT, MAX_ADMIN_PAGE_LIMIT]
 
 
-class _OthersUnavailableReader:
+class _OthersUnavailableReader(DelegatingReader):
     """A reader that answers the actor's own grants and fails every other principal's.
 
     Args:
@@ -505,24 +508,14 @@ class _OthersUnavailableReader:
     """
 
     def __init__(self, store: InMemoryAccessStore, actor: Caller) -> None:
-        self._store = store
+        super().__init__(store)
         self._actor = actor
 
-    async def load_key(self, key_id: ApiKeyId) -> LoadedKey | None:
-        return await self._store.load_key(key_id)
-
     async def caller_grants(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:
+        """Answer the actor's grants; fail as unavailable for anyone else."""
         if caller != self._actor:
             raise HarborAuthorizationUnavailableError("permission store unavailable")
-        return await self._store.caller_grants(caller)
-
-    async def locate(self, tenant_id: TenantId, narrowing: Narrowing) -> LocatedResources:
-        return await self._store.locate(tenant_id, narrowing)
-
-    async def document_facts(
-        self, document_ids: Collection[DocumentId]
-    ) -> Mapping[DocumentId, DocumentFacts]:
-        return await self._store.document_facts(document_ids)
+        return await super().caller_grants(caller)
 
 
 @dataclass(frozen=True)

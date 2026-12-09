@@ -182,8 +182,20 @@ class AccessAdminStore(Protocol):
                 value the admin service never sends. The tenant is checked before anything
                 else. A bootstrap creates the ``tenants`` row if it is missing.
             HarborNotFoundError: A grant, membership, group or key is missing from the tenant.
+                It is checked before the last-admin refusal below.
             HarborInUseError: A group still has grants, members or any key row; ``details``
-                holds ``grant_ids``, ``member_user_ids`` and ``key_ids``.
+                holds ``grant_ids``, ``member_user_ids`` and ``key_ids``. Or a member removal
+                or a grant revocation would take the tenant's last tenant admins away. A
+                tenant admin is a user in a group holding an ADMIN grant on the whole
+                tenant, with no project and no source. The change is refused only when the
+                tenant has a tenant admin before it and none after it. A tenant that already
+                has none is not refused, so an orphaned admin grant can still be revoked.
+                The message is ``the change would leave the tenant without an admin``.
+                ``details`` holds ``admin_group_ids`` and ``admin_user_ids``, the tenant
+                admins before the change. The check runs in the change's transaction, and
+                changes that can cut an admin take turns per tenant, so concurrent removals
+                never leave the tenant without one. Key revocation is never refused, so a
+                leaked key always stays revocable.
             HarborAuthorizationUnavailableError: The store could not be read or written.
         """
         ...

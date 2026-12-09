@@ -42,6 +42,7 @@ from harborrag_core.ports.access import AccessAdminStore, PermissionReader
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GroupId, ProjectId, TenantId, UserId
 from harborrag_core.security.access_rules import DocumentFacts
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT
+from harborrag_core.security.grants import Grant
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 
 from .sql_admin_world import SqlAdminWorld
@@ -502,6 +503,10 @@ class AdminWorld(Protocol):
         """Make every later store call fail as an unreachable store."""
         ...
 
+    async def seed_grant(self, grant: Grant) -> None:
+        """Store ``grant`` as it is, without ``apply`` or an audit row, such as an ALL grant."""
+        ...
+
 
 class InMemoryAdminWorld:
     """``AdminWorld`` over ``InMemoryAccessStore``, which is both store and reader.
@@ -566,6 +571,10 @@ class InMemoryAdminWorld:
     async def break_store(self) -> None:
         """Make every later call raise ``HarborAuthorizationUnavailableError``."""
         self._memory.fail = True
+
+    async def seed_grant(self, grant: Grant) -> None:
+        """Store ``grant`` as it is, without ``apply`` or an audit row."""
+        self._memory.seed_grant(grant)
 
 
 @asynccontextmanager

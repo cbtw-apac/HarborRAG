@@ -25,11 +25,13 @@ pytestmark = pytest.mark.usefixtures("open_chat_routes")
 
 @pytest.fixture
 def service() -> MockAppService:
+    """A mock app service with an empty conversation store."""
     return MockAppService()
 
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> Iterator[TestClient]:
+    """A test client of the chat app over the mock service."""
     with TestClient(chat_app(monkeypatch, service)) as test_client:
         yield test_client
 
@@ -50,6 +52,7 @@ async def test_messages_come_back_newest_first(
     service: MockAppService,
     access: AccessFixture,
 ) -> None:
+    """A conversation's messages come back newest first with their roles and token counts."""
     await seed(
         access,
         service,
@@ -86,7 +89,6 @@ async def test_a_partial_answer_is_left_out_of_history(
     access: AccessFixture,
 ) -> None:
     """A stream that died mid-answer must never read as a finished answer."""
-
     await seed(
         access,
         service,
@@ -116,7 +118,6 @@ async def test_unparseable_stored_citations_read_back_as_none(
     access: AccessFixture,
 ) -> None:
     """An older or hand-edited payload must not turn a read into a 500."""
-
     await seed(
         access,
         service,
@@ -136,6 +137,7 @@ async def test_paging_walks_the_history_exactly_once(
     service: MockAppService,
     access: AccessFixture,
 ) -> None:
+    """Following next_cursor returns each message of the history once."""
     await seed(
         access,
         service,
@@ -162,6 +164,7 @@ async def test_a_full_last_page_does_not_advertise_an_empty_next_page(
     service: MockAppService,
     access: AccessFixture,
 ) -> None:
+    """A last page that is exactly full carries no next_cursor."""
     await seed(access, service, "session-1", messages=(message("msg-1"), message("msg-2")))
 
     payload = client.get(_path(), params={"limit": 2}, headers=auth(access)).json()
@@ -178,6 +181,7 @@ async def test_an_unknown_or_malformed_cursor_is_a_client_error(
     cursor: str,
     access: AccessFixture,
 ) -> None:
+    """An unknown or malformed cursor answers 422 validation_error on the cursor field."""
     await seed(access, service, "session-1", messages=(message("msg-1"),))
 
     response = client.get(_path(), params={"cursor": cursor}, headers=auth(access))
@@ -190,6 +194,7 @@ async def test_an_unknown_or_malformed_cursor_is_a_client_error(
 def test_an_unknown_conversation_is_the_not_found_envelope(
     client: TestClient, access: AccessFixture
 ) -> None:
+    """An unknown conversation answers the 404 not_found envelope."""
     response = client.get(_path("session-absent"), headers=auth(access))
 
     assert response.status_code == 404
@@ -202,6 +207,7 @@ async def test_another_user_cannot_read_private_history(
     service: MockAppService,
     access: AccessFixture,
 ) -> None:
+    """Another user reading a private conversation's history gets 404, as for a missing one."""
     await seed(access, service, "session-1", ALICE, messages=(message("msg-1", "user", "private"),))
 
     response = client.get(_path(), headers=auth(access, BOB))
@@ -215,6 +221,7 @@ async def test_reading_messages_requires_a_bearer_token(
     service: MockAppService,
     access: AccessFixture,
 ) -> None:
+    """Reading messages without a bearer token answers 401 unauthenticated."""
     await seed(access, service, "session-1", messages=(message("msg-1"),))
 
     response = client.get(_path())
@@ -229,6 +236,7 @@ async def test_a_foreign_tenant_is_refused(
     service: MockAppService,
     access: AccessFixture,
 ) -> None:
+    """Reading messages under a foreign X-Tenant-Id answers 404 not_found."""
     await seed(access, service, "session-1", messages=(message("msg-1"),))
 
     response = client.get(_path(), headers={**auth(access), "X-Tenant-Id": "OTHER"})
@@ -240,6 +248,7 @@ async def test_a_foreign_tenant_is_refused(
 def test_the_message_page_limit_is_bounded(
     client: TestClient, limit: int, access: AccessFixture
 ) -> None:
+    """A message page limit outside the allowed range answers 422."""
     response = client.get(_path(), params={"limit": limit}, headers=auth(access))
 
     assert response.status_code == 422

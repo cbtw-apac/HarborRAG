@@ -21,11 +21,13 @@ pytestmark = pytest.mark.usefixtures("open_chat_routes")
 
 @pytest.fixture
 def service() -> MockAppService:
+    """A mock app service with no seeded projects."""
     return MockAppService()
 
 
 @pytest.fixture
 def client(monkeypatch, service: MockAppService, access: AccessFixture) -> TestClient:
+    """A test client of the app, signed in as the default tenant's admin."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     app = create_fastapi_app(ApiSettings())
     with TestClient(app, headers=access.headers("DEFAULT.admin")) as test_client:
@@ -51,6 +53,7 @@ def _session(client: TestClient, tenant: str = "DEFAULT") -> str:
 def test_a_stream_sends_the_answer_then_the_completion_stored_in_history(
     client: TestClient,
 ) -> None:
+    """A streamed completion sends started, text delta and completed events as an event stream."""
     session_id = _session(client)
 
     response = client.post(
@@ -77,6 +80,7 @@ def test_a_stream_sends_the_answer_then_the_completion_stored_in_history(
 
 
 def test_a_stream_refuses_an_empty_message_before_it_opens(client: TestClient) -> None:
+    """An empty message with stream on is refused with a JSON 422 before any stream opens."""
     response = client.post("/v1/chat/completions", json={"message": "", "stream": True})
 
     assert response.status_code == 422

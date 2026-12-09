@@ -48,6 +48,7 @@ CITATION = CitationRecord(
 
 @pytest.fixture
 def service() -> MockAppService:
+    """A mock app service with a demo project in DEFAULT and a globex-hr project in GLOBEX."""
     double = MockAppService()
     double.tenant_projects = {"DEFAULT": {"demo"}, "GLOBEX": {"globex-hr"}}
     double.catalog.add("demo", "demo/demo-tickets", ("scope-demo-tickets",), documents=1)
@@ -56,6 +57,7 @@ def service() -> MockAppService:
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> Iterator[TestClient]:
+    """A test client of the chat app over the mock service."""
     with TestClient(chat_app(monkeypatch, service)) as test_client:
         yield test_client
 
@@ -100,6 +102,7 @@ async def _two_turns(
 def test_an_empty_body_creates_an_unscoped_session(
     client: TestClient, access: AccessFixture
 ) -> None:
+    """An empty body creates an unscoped, untitled, empty session that is not cacheable."""
     response = client.post(CONVERSATIONS, json={}, headers=auth(access))
 
     assert response.status_code == 201
@@ -116,6 +119,7 @@ def test_an_empty_body_creates_an_unscoped_session(
 def test_a_titled_project_session_answers_the_explorer_session(
     client: TestClient, access: AccessFixture
 ) -> None:
+    """A session created with a title and a project returns the full session shape with both set."""
     response = client.post(
         CONVERSATIONS,
         json={"title": "Rollback runbooks", "project_id": "demo"},
@@ -139,6 +143,7 @@ def test_a_titled_project_session_answers_the_explorer_session(
 def test_a_project_outside_the_callers_tenant_is_a_reference_not_found(
     client: TestClient, project_id: str, access: AccessFixture
 ) -> None:
+    """A project outside the caller's tenant answers 422 reference_not_found, no session made."""
     response = client.post(
         CONVERSATIONS,
         json={"project_id": project_id},
@@ -152,6 +157,7 @@ def test_a_project_outside_the_callers_tenant_is_a_reference_not_found(
 
 
 def test_a_profile_is_refused_until_v2_1(client: TestClient, access: AccessFixture) -> None:
+    """A profile_id is refused with 422 on profile_id, since profiles are not supported yet."""
     response = client.post(CONVERSATIONS, json={"profile_id": "hr-assistant"}, headers=auth(access))
 
     assert response.status_code == 422
@@ -164,6 +170,7 @@ def test_a_profile_is_refused_until_v2_1(client: TestClient, access: AccessFixtu
 def test_retired_session_fields_are_refused(
     client: TestClient, retired: dict[str, object], access: AccessFixture
 ) -> None:
+    """Session fields from the retired contract are refused with 422 validation_error."""
     response = client.post(CONVERSATIONS, json=retired, headers=auth(access))
 
     assert response.status_code == 422
@@ -174,6 +181,7 @@ def test_retired_session_fields_are_refused(
 async def test_history_after_two_turns_is_newest_first_with_citations(
     client: TestClient, service: MockAppService, access: AccessFixture
 ) -> None:
+    """After two turns the history is four messages, newest first, with citations."""
     session_id = _create(client, access, {"title": "Rollback runbooks", "project_id": "demo"})
     _, newest_answer = await _two_turns(access, service, session_id)
 
@@ -219,6 +227,7 @@ async def test_history_after_two_turns_is_newest_first_with_citations(
 async def test_history_pages_walk_every_message_once_newest_first(
     client: TestClient, service: MockAppService, access: AccessFixture
 ) -> None:
+    """Paging a four-message history by three returns three then one, newest first."""
     session_id = _create(client, access, {})
     await _two_turns(access, service, session_id)
     path = f"{CONVERSATIONS}/{session_id}/messages"
@@ -242,6 +251,7 @@ async def test_history_pages_walk_every_message_once_newest_first(
 def test_the_history_page_limit_is_bounded(
     client: TestClient, limit: int, access: AccessFixture
 ) -> None:
+    """A history page limit outside the allowed range answers 422."""
     session_id = _create(client, access, {})
 
     response = client.get(
@@ -255,6 +265,7 @@ def test_the_history_page_limit_is_bounded(
 async def test_a_stored_session_from_before_the_contract_stays_readable(
     client: TestClient, service: MockAppService, access: AccessFixture
 ) -> None:
+    """A session stored before the current contract can still be read through the API."""
     legacy = identity(access, "session-0b9c1f2e3d4a5b6c7d8e9f0a1b2c3d4e")
     await service.conversations.create(legacy)
     await service.conversations.append_messages(
@@ -299,6 +310,7 @@ async def test_a_stored_session_from_before_the_contract_stays_readable(
 
 
 def test_another_readers_session_is_not_found(client: TestClient, access: AccessFixture) -> None:
+    """Another reader's session history answers 404 not_found."""
     session_id = _create(client, access, {"title": "Alice only"})
 
     response = client.get(f"{CONVERSATIONS}/{session_id}/messages", headers=auth(access, BOB))
@@ -308,6 +320,7 @@ def test_another_readers_session_is_not_found(client: TestClient, access: Access
 
 
 def test_an_unknown_session_is_not_found(client: TestClient, access: AccessFixture) -> None:
+    """An unknown session ID answers 404 not_found."""
     response = client.get(f"{CONVERSATIONS}/ses_nope/messages", headers=auth(access))
 
     assert response.status_code == 404
@@ -317,6 +330,7 @@ def test_an_unknown_session_is_not_found(client: TestClient, access: AccessFixtu
 def test_the_list_answers_items_of_sessions_with_a_null_last_cursor(
     client: TestClient, access: AccessFixture
 ) -> None:
+    """The list answers items and a null next_cursor, each item in the session shape."""
     session_id = _create(client, access, {"title": "Rollback runbooks", "project_id": "demo"})
 
     response = client.get(CONVERSATIONS, headers=auth(access))
@@ -333,6 +347,7 @@ def test_the_list_answers_items_of_sessions_with_a_null_last_cursor(
 def test_the_list_is_newest_first_and_only_the_callers_own(
     client: TestClient, access: AccessFixture
 ) -> None:
+    """The list shows the caller's sessions newest first and none of another user's."""
     older = _create(client, access, {"title": "First"})
     newer = _create(client, access, {"title": "Second"})
     _create(client, access, {"title": "Bob's"}, BOB)
@@ -343,6 +358,7 @@ def test_the_list_is_newest_first_and_only_the_callers_own(
 
 
 def test_the_list_searches_titles(client: TestClient, access: AccessFixture) -> None:
+    """The q filter matches titles case-insensitively and treats % and _ literally."""
     rollback = _create(client, access, {"title": "Rollback runbooks"})
     _create(client, access, {"title": "Deploy checklist"})
     _create(client, access, {"title": "100%_literal"})
@@ -357,6 +373,7 @@ def test_the_list_searches_titles(client: TestClient, access: AccessFixture) -> 
 
 
 def test_the_list_pages_with_a_cursor(client: TestClient, access: AccessFixture) -> None:
+    """Following next_cursor lists three sessions across two pages, newest first."""
     created = [_create(client, access, {"title": f"Session {index}"}) for index in range(3)]
 
     first = client.get(CONVERSATIONS, params={"limit": 2}, headers=auth(access)).json()
@@ -373,6 +390,7 @@ def test_the_list_pages_with_a_cursor(client: TestClient, access: AccessFixture)
 def test_a_session_from_the_new_route_still_answers_completions(
     client: TestClient, access: AccessFixture
 ) -> None:
+    """A session created through the conversations route can be used for a chat completion."""
     session_id = _create(client, access, {"project_id": "demo"})
 
     response = client.post(

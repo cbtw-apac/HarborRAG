@@ -116,6 +116,7 @@ class _App(MockAppService):
 
 @pytest.fixture
 def runs() -> _Runs:
+    """A run store holding five documents of one run, one in each of five states."""
     stored = _Runs()
     stored.add("doc-a", "published", 0, source_item_id="wiki/a.md")
     stored.add("doc-b", "unchanged", 1)
@@ -136,6 +137,7 @@ def runs() -> _Runs:
 def client(
     monkeypatch: pytest.MonkeyPatch, runs: _Runs, access: AccessFixture
 ) -> Iterator[TestClient]:
+    """A test client signed in as the acme ingestor, over the run store."""
     world = connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
     monkeypatch.setattr(api_app, "select_app_service", lambda: (_App(world, runs), "test"))
     app = create_fastapi_app(ApiSettings())
@@ -146,6 +148,7 @@ def client(
 
 
 def test_page_lists_succeeded_skipped_and_failed_in_the_explorer_shape(client: TestClient) -> None:
+    """The documents page lists succeeded, skipped and failed documents in the item shape."""
     response = client.get(_URL)
 
     assert response.status_code == 200
@@ -181,6 +184,7 @@ def test_page_lists_succeeded_skipped_and_failed_in_the_explorer_shape(client: T
 
 
 def test_status_filter_keeps_one_status(client: TestClient) -> None:
+    """The status filter returns only the succeeded, skipped or failed documents asked for."""
     failed = client.get(_URL, params={"status": "failed"}).json()["items"]
     succeeded = client.get(_URL, params={"status": "succeeded"}).json()["items"]
     skipped = client.get(_URL, params={"status": "skipped"}).json()["items"]
@@ -191,6 +195,7 @@ def test_status_filter_keeps_one_status(client: TestClient) -> None:
 
 
 def test_status_outside_the_enum_is_a_422_on_status(client: TestClient) -> None:
+    """A status outside the enum answers 422 on the status field."""
     response = client.get(_URL, params={"status": "removed"})
 
     assert response.status_code == 422
@@ -198,6 +203,7 @@ def test_status_outside_the_enum_is_a_422_on_status(client: TestClient) -> None:
 
 
 def test_cursor_walks_the_pages(client: TestClient) -> None:
+    """Following next_cursor lists the documents across two pages and ends with no cursor."""
     first = client.get(_URL, params={"limit": 2}).json()
     second = client.get(_URL, params={"limit": 2, "cursor": first["next_cursor"]}).json()
 
@@ -207,6 +213,7 @@ def test_cursor_walks_the_pages(client: TestClient) -> None:
 
 
 def test_cursor_without_a_utc_offset_is_a_422_on_cursor(client: TestClient) -> None:
+    """A cursor whose timestamp has no UTC offset answers 422 on the cursor field."""
     cursor = client.get(_URL, params={"limit": 2}).json()["next_cursor"]
 
     response = client.get(_URL, params={"limit": 2, "cursor": without_offset(cursor)})
@@ -216,11 +223,13 @@ def test_cursor_without_a_utc_offset_is_a_422_on_cursor(client: TestClient) -> N
 
 
 def test_limit_is_between_1_and_100(client: TestClient) -> None:
+    """A limit of 100 is accepted and 101 answers 422."""
     assert client.get(_URL, params={"limit": 100}).status_code == 200
     assert client.get(_URL, params={"limit": 101}).status_code == 422
 
 
 def test_a_run_of_another_tenant_or_a_missing_run_is_404(client: TestClient) -> None:
+    """Another tenant's run and a missing run both answer 404 on the documents and events routes."""
     assert client.get("/v1/admin/ingestions/ing_other/documents").status_code == 404
     assert client.get("/v1/admin/ingestions/missing/documents").status_code == 404
     assert client.get("/v1/admin/ingestions/ing_other/events").status_code == 404
@@ -229,6 +238,7 @@ def test_a_run_of_another_tenant_or_a_missing_run_is_404(client: TestClient) -> 
 def test_reader_is_forbidden_on_documents_and_events(
     client: TestClient, access: AccessFixture
 ) -> None:
+    """A reader key gets 403 on the documents and events routes."""
     headers = access.headers("acme.reader")
 
     assert client.get(_URL, headers=headers).status_code == 403

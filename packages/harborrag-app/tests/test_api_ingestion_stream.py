@@ -125,6 +125,7 @@ def test_stream_ignores_a_malformed_last_event_id_header(
     monkeypatch: pytest.MonkeyPatch,
     access: AccessFixture,
 ) -> None:
+    """A Last-Event-ID that is not a number is ignored and the stream starts from the beginning."""
     service = _StreamingAppService(events=[])
     with _client(service, monkeypatch, access) as client:
         response = client.get(
@@ -139,6 +140,7 @@ def test_stream_of_a_task_with_no_backlog_returns_an_empty_stream(
     monkeypatch: pytest.MonkeyPatch,
     access: AccessFixture,
 ) -> None:
+    """A run with no events yet answers 200 with an empty event stream."""
     service = _StreamingAppService(events=[])
     with _client(service, monkeypatch, access) as client:
         response = client.get("/v1/admin/ingestions/t1/events")
@@ -152,6 +154,7 @@ def test_stream_of_another_tenants_run_is_a_plain_enveloped_404(
     monkeypatch: pytest.MonkeyPatch,
     access: AccessFixture,
 ) -> None:
+    """Another tenant's run answers a JSON 404 not_found, not a stream."""
     with _client(MockAppService(), monkeypatch, access) as client:
         response = client.get(
             "/v1/admin/ingestions/t1/events", headers=access.headers("globex.admin")
@@ -210,6 +213,7 @@ async def test_stream_closes_the_app_service_generator_on_early_disconnect() -> 
 async def test_stream_sends_a_ping_comment_while_the_run_is_quiet(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """While a run is quiet the stream sends ping comments between its events."""
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 0.01)
 
     class _QuietAppService(MockAppService):
@@ -240,6 +244,7 @@ async def test_stream_sends_a_ping_comment_while_the_run_is_quiet(
 async def test_disconnect_while_idle_between_pings_closes_cleanly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A client that disconnects while the stream is idle closes the event source cleanly."""
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 0.01)
     closed = {"value": False}
 
@@ -280,6 +285,7 @@ async def test_disconnect_while_idle_between_pings_closes_cleanly(
 async def test_stream_past_its_deadline_ends_with_a_deadline_exceeded_error_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A stream that outlives its deadline ends with a deadline-exceeded error event."""
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 1.0)
 
     class _EndlessAppService(MockAppService):
@@ -310,6 +316,7 @@ def test_route_streams_the_whole_run_sequence_with_increasing_ids(
     monkeypatch: pytest.MonkeyPatch,
     access: AccessFixture,
 ) -> None:
+    """The route streams the whole run's events in order, each with an increasing event ID."""
     sequence = [
         (
             "run.status",
@@ -379,6 +386,7 @@ class _QuietAppService(MockAppService):
 async def test_a_quiet_run_opens_at_once_and_ends_with_a_deadline_error_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A quiet run opens with a ping and ends with an error event at the deadline."""
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 0.01)
     response = await stream_ingestion(
         "t1",
@@ -460,6 +468,7 @@ def test_reconnecting_to_an_ended_run_with_nothing_after_the_id_answers_204(
     monkeypatch: pytest.MonkeyPatch,
     access: AccessFixture,
 ) -> None:
+    """Reconnecting to an ended run with no later events answers 204 with no body."""
     service = _StreamingAppService(events=[])
     service.ingestion_operations = _Operations("succeeded")
     with _client(service, monkeypatch, access) as client:
@@ -473,6 +482,7 @@ def test_an_ended_run_with_events_after_the_id_still_streams(
     monkeypatch: pytest.MonkeyPatch,
     access: AccessFixture,
 ) -> None:
+    """An ended run that still has events after the Last-Event-ID streams them."""
     events = [HarborEvent(name="task.t1.run.completed", trace_id="t1", payload={}, seq=9)]
     service = _StreamingAppService(events=events)
     service.ingestion_operations = _Operations("succeeded")

@@ -1,9 +1,9 @@
 """Admin use cases for the users, groups, members, grants and keys of one tenant.
 
-Every method re-reads the actor's grants from the permission store and authorizes against
-them before it reaches the admin store; the grants cached in ``CallerAccess`` are never
-trusted. A change never leaves the actor's tenant. Nothing here logs, and the only secret
-returned is a new raw key, shown once.
+Every method re-loads the actor's key and re-reads its grants from the permission store,
+and authorizes against them before it reaches the admin store; the key and grants cached
+in ``CallerAccess`` are never trusted. A change never leaves the actor's tenant. Nothing
+here logs, and the only secret returned is a new raw key, shown once.
 
 Typical usage example:
 
@@ -14,20 +14,14 @@ Typical usage example:
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
-from contextlib import aclosing, contextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import assert_never
 
 from harborrag_core.base import utc_now
-from harborrag_core.contracts.errors import (
-    HarborAuthError,
-    HarborAuthorizationUnavailableError,
-    HarborNotFoundError,
-    UnknownReferenceError,
-)
-from harborrag_core.ports.access import AccessAdminStore, PermissionReader
+from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
+from harborrag_core.ports.access import AccessAdminStore, LoadedKey, PermissionReader
 from harborrag_core.schemas.ids import (
     GRANT_ID_PREFIX,
     GROUP_ID_PREFIX,
@@ -61,12 +55,9 @@ from harborrag_core.security.access_admin import (
     UserRecord,
 )
 from harborrag_core.security.access_rules import (
-    NOT_FOUND_MESSAGE,
-    Action,
     ActionOutcome,
     DenyReason,
     DocumentFacts,
-    action_outcome,
     read_decision,
 )
 from harborrag_core.security.api_keys import KEY_ENVIRONMENTS, KEY_ID_LENGTH, generate_key
@@ -77,7 +68,6 @@ from harborrag_core.security.grants import (
     Grant,
     GrantRole,
     ResourceRef,
-    covers,
 )
 
 from .access_admin_inputs import (
@@ -94,10 +84,24 @@ from .access_admin_inputs import (
     new_user,
     page_after,
 )
-from .access_service import FORBIDDEN_MESSAGE
+from .access_admin_reach import (
+    VisibleGrants,
+    any_all_grant,
+    forbidden,
+    group_principal,
+    holds_all_grant,
+    invalid_credentials,
+    is_all_admin,
+    manage_outcome,
+    not_found,
+    path_ids_not_found,
+    raise_unless_allowed,
+)
 from .api_key_service import MAX_LIFETIME, MIN_LIFETIME
 
 DEFAULT_ADMIN_GROUP = "tenant-admins"
+ADMIN_API_REVOCATION_REASON = "revoked through the admin API"
+"""The ``revoke_key`` reason of the HTTP admin API, whose DELETE carries no body."""
 _STUCK_PAGE_MESSAGE = "permission store returned a grant page that does not advance"
 
 _ID_HEX_LENGTH = 32
@@ -185,16 +189,23 @@ class AccessAdminService:
     ``list_grants`` hides its grants, but ``list_groups`` and ``list_keys`` still list the
     group and its keys.
 
-    Every method that takes an actor raises ``HarborNotFoundError`` when the actor's grants
-    never reach what it manages, the same as a missing item, and ``HarborAuthError`` with
-    ``forbidden`` set when they reach it without an admin grant covering it. Every method
-    raises ``HarborAuthorizationUnavailableError`` when a store cannot be read or written.
-    An ID taken from the request path that is unknown or in another tenant gives the same
+    Every method that takes an actor, read or write, first re-loads the actor's key. A key
+    that is revoked, expired, gone or not the actor's gives ``HarborAuthError`` without
+    ``forbidden`` (401), before any other check, so a revoked admin key stops at once in
+    every process. Then ``HarborNotFoundError`` when the actor's grants never reach what it
+    manages, the same as a missing item, and ``HarborAuthError`` with ``forbidden`` set when
+    they reach it without an admin grant covering it. Every method raises
+    ``HarborAuthorizationUnavailableError`` when a store cannot be read or written. An ID
+    taken from the request path that is unknown or in another tenant gives the same
     ``HarborNotFoundError``. A malformed argument gives ``HarborValidationError`` with
     ``details["field"]`` naming it.
 
+    A listing's cursor is only a position. Any well-formed ID of the listed kind is
+    accepted, even one naming no row of the actor's tenant, and the page holds the tenant's
+    own rows after it, so the cursor reveals nothing. A malformed cursor is refused.
+
     Args:
-        reader: Permission store to read the actor's grants and document facts from.
+        reader: Permission store to read the actor's key, grants and document facts from.
         store: Admin store that applies and audits each change.
         options: Environment of the keys this service issues.
         forget_key: Drops a key's cached access contexts in this process, such as
@@ -381,6 +392,8 @@ class AccessAdminService:
         Raises:
             HarborNotFoundError: The group, the user or the membership is missing from the
                 tenant, or the group holds an ALL grant the actor cannot reach.
+            HarborInUseError: The user is the tenant's last admin; ``details`` names the
+                admin group and its members.
         """
         grants = await self._require_tenant_admin(actor)
         await self._require_group_reach(grants, actor.caller.tenant_id, group_id)
@@ -431,9 +444,9 @@ class AccessAdminService:
                 ``existing_id`` names it.
             HarborNotFoundError: The group holds an ALL grant the actor cannot reach.
         """
-        check_grant_target(target, actor.caller.tenant_id)
         grants = await self._fresh_grants(actor)
-        _raise_unless_allowed(_manage_outcome(grants, target))
+        check_grant_target(target, actor.caller.tenant_id)
+        raise_unless_allowed(manage_outcome(grants, target))
         await self._require_group_reach(grants, actor.caller.tenant_id, group_id)
         grant = Grant(new_grant_id(), group_id, target, role)
         await self._apply(NewGrant(grant), actor)
@@ -449,12 +462,14 @@ class AccessAdminService:
         Raises:
             HarborNotFoundError: The grant is unknown, in another tenant, outside the
                 actor's reach, or held by a group holding an ALL grant the actor cannot reach.
+            HarborInUseError: Revoking the grant would take the tenant's last admins away;
+                ``details`` names the admin group and its members.
         """
         grants = await self._fresh_grants(actor)
         found = await self._store.find_grant(actor.caller.tenant_id, grant_id)
         if found is None:
-            raise _not_found()
-        _raise_unless_allowed(_manage_outcome(grants, found.target))
+            raise not_found()
+        raise_unless_allowed(manage_outcome(grants, found.target))
         await self._require_group_reach(grants, actor.caller.tenant_id, found.group_id)
         await self._apply(GrantRevocation(actor.caller.tenant_id, grant_id), actor)
 
@@ -495,13 +510,14 @@ class AccessAdminService:
 
         The cache is dropped even when the key was already revoked, as by the CLI or
         another process. Other processes stop accepting it once their cached context
-        expires, within the access cache TTL.
+        expires, within the access cache TTL. The last admin's key is never protected, so a
+        leaked key stays revocable; ``reissue_admin_key`` gives that admin a new one.
 
         Args:
             actor: The admin.
             key_id: Key to revoke, taken from the path.
             reason: Why, 1 to 256 characters once stripped; stored with the key, never in
-                the audit row.
+                the audit row. The HTTP admin API passes ``ADMIN_API_REVOCATION_REASON``.
 
         Returns:
             ``True`` when revoked now, ``False`` when it was already revoked.
@@ -514,7 +530,7 @@ class AccessAdminService:
         stated = bounded(reason, field="reason", longest=MAX_REASON_LENGTH)
         found = await self._store.find_key(actor.caller.tenant_id, key_id)
         if found is None:
-            raise _not_found()
+            raise not_found()
         await self._require_owner_reach(grants, found.owner)
         revocation = KeyRevocation(actor.caller.tenant_id, key_id, stated)
         applied = await self._apply(revocation, actor)
@@ -549,7 +565,7 @@ class AccessAdminService:
         tenant = actor.caller.tenant_id
         old = await self._store.find_key(tenant, key_id)
         if old is None:
-            raise _not_found()
+            raise not_found()
         await self._require_owner_reach(grants, old.owner)
         now = self._clock()
         issue, issued = self._new_key(
@@ -582,15 +598,15 @@ class AccessAdminService:
         grants = await self._require_tenant_admin(actor)
         tenant = actor.caller.tenant_id
         if not await self._store.has_user(tenant, user_id):
-            raise _not_found()
+            raise not_found()
         _, subject_grants = await self._reader.caller_grants(
             Caller(CallerKind.USER, user_id, tenant)
         )
-        if not _is_all_admin(grants) and _any_all_grant(subject_grants):
-            raise _not_found()
+        if not is_all_admin(grants) and any_all_grant(subject_grants):
+            raise not_found()
         facts = (await self._reader.document_facts([document_id])).get(document_id)
         if facts is None or facts.labels.tenant_id != tenant:
-            raise _not_found()
+            raise not_found()
         return _explanation(subject_grants, facts)
 
     async def list_users(
@@ -602,6 +618,7 @@ class AccessAdminService:
             actor: The admin.
             limit: Page size, from 1 to ``MAX_ADMIN_PAGE_LIMIT``.
             cursor: Last user ID of the previous page, or ``None`` for the first page.
+                Only a position: a well-formed ID naming no row of the tenant is accepted.
 
         Returns:
             One page, with ``next_cursor`` set when more users follow.
@@ -619,6 +636,7 @@ class AccessAdminService:
             actor: The admin.
             limit: Page size, from 1 to ``MAX_ADMIN_PAGE_LIMIT``.
             cursor: Last group ID of the previous page, or ``None`` for the first page.
+                Only a position: a well-formed ID naming no row of the tenant is accepted.
 
         Returns:
             One page, with ``next_cursor`` set when more groups follow.
@@ -637,6 +655,7 @@ class AccessAdminService:
             group_id: Group whose members to list, taken from the path.
             limit: Page size, from 1 to ``MAX_ADMIN_PAGE_LIMIT``.
             cursor: Last user ID of the previous page, or ``None`` for the first page.
+                Only a position: a well-formed ID naming no row of the tenant is accepted.
 
         Returns:
             One page, with ``next_cursor`` set when more members follow.
@@ -648,7 +667,7 @@ class AccessAdminService:
         grants = await self._require_tenant_admin(actor)
         after = page_after(limit, cursor, _USER_CURSOR_RE)
         await self._require_group_reach(grants, actor.caller.tenant_id, group_id)
-        with _path_ids_not_found(_GROUP_PATH_FIELDS):
+        with path_ids_not_found(_GROUP_PATH_FIELDS):
             page = await self._store.list_members(
                 actor.caller.tenant_id, group_id, limit=limit, after=after
             )
@@ -666,22 +685,29 @@ class AccessAdminService:
 
         Args:
             actor: Caller with at least one admin grant in its tenant.
-            group_id: Only the grants of this group, or ``None`` for every group.
+            group_id: Only the grants of this group, taken from the query, or ``None`` for
+                every group.
             limit: Page size, from 1 to ``MAX_ADMIN_PAGE_LIMIT``.
             cursor: Last grant ID of the previous page, or ``None`` for the first page.
+                Only a position: a well-formed ID naming no row of the tenant is accepted.
 
         Returns:
             One page by grant ID, with ``next_cursor`` set when more covered grants may follow.
 
         Raises:
-            HarborAuthError: The actor holds no admin grant in its tenant (``forbidden``).
+            HarborNotFoundError: The actor holds no grant reaching its tenant, or ``group_id``
+                is unknown, in another tenant, or holds an ALL grant the actor cannot reach.
+            HarborAuthError: The actor's grants reach its tenant but none is an admin grant
+                (``forbidden``).
             HarborAuthorizationUnavailableError: A store page's cursor does not move past the
                 previous one.
         """
         admin_targets = await self._admin_targets(actor)
         after = page_after(limit, cursor, _GRANT_CURSOR_RE)
         tenant = actor.caller.tenant_id
-        visible = _VisibleGrants(self._reader, tenant, admin_targets)
+        visible = VisibleGrants(self._reader, tenant, admin_targets)
+        if group_id is not None:
+            await visible.require_group(group_id)
         listed: list[Grant] = []
         async with aclosing(self._store_grants(tenant, group_id, after)) as rows:
             async for grant, rows_follow in rows:
@@ -701,6 +727,7 @@ class AccessAdminService:
             actor: The admin.
             limit: Page size, from 1 to ``MAX_ADMIN_PAGE_LIMIT``.
             cursor: Last key ID of the previous page, or ``None`` for the first page.
+                Only a position: a well-formed ID naming no row of the tenant is accepted.
 
         Returns:
             One page, with ``next_cursor`` set when more keys follow.
@@ -710,21 +737,28 @@ class AccessAdminService:
         return await self._store.list_keys(actor.caller.tenant_id, limit=limit, after=after)
 
     async def _fresh_grants(self, actor: CallerAccess) -> Sequence[Grant]:
-        """Read the actor's grants from the store, never from its cached context."""
+        """Re-load the actor's key, then read its grants, never from its cached context.
+
+        A key revoked or expired since its context was cached stops here at once, in every
+        process, for one more round trip per call.
+        """
+        loaded = await self._reader.load_key(actor.key_id)
+        if not _authenticates(loaded, actor.caller, self._clock()):
+            raise invalid_credentials()
         _, grants = await self._reader.caller_grants(actor.caller)
         return grants
 
     async def _require_tenant_admin(self, actor: CallerAccess) -> Sequence[Grant]:
         """Fail unless the actor's fresh grants cover its whole tenant as admin; return them."""
         grants = await self._fresh_grants(actor)
-        _raise_unless_allowed(_manage_outcome(grants, ResourceRef(actor.caller.tenant_id)))
+        raise_unless_allowed(manage_outcome(grants, ResourceRef(actor.caller.tenant_id)))
         return grants
 
     async def _require_group_reach(
         self, grants: Sequence[Grant], tenant_id: TenantId, group_id: GroupId
     ) -> None:
         """Answer not found for a group holding an ALL grant, unless the actor is an ALL admin."""
-        await self._require_owner_reach(grants, _group_principal(tenant_id, group_id))
+        await self._require_owner_reach(grants, group_principal(tenant_id, group_id))
 
     async def _require_owner_reach(self, grants: Sequence[Grant], owner: Caller) -> None:
         """Answer not found for a principal holding an ALL grant, unless the actor is an ALL admin.
@@ -732,8 +766,8 @@ class AccessAdminService:
         A group holds its own grants, and a user holds those of every group it is in. One
         fresh read of the principal's grants decides.
         """
-        if not _is_all_admin(grants) and await _holds_all_grant(self._reader, owner):
-            raise _not_found()
+        if not is_all_admin(grants) and await holds_all_grant(self._reader, owner):
+            raise not_found()
 
     async def _store_grants(
         self, tenant_id: TenantId, group_id: GroupId | None, after: str | None
@@ -766,15 +800,21 @@ class AccessAdminService:
             after = page.next_cursor
 
     async def _admin_targets(self, actor: CallerAccess) -> tuple[ResourceRef, ...]:
-        """Return what the actor's fresh admin grants in its tenant cover, or fail with 403."""
+        """Return what the actor's fresh admin grants in its tenant cover.
+
+        Without any, an actor whose grants never reach its tenant gets not found, and one
+        whose grants reach it gets forbidden.
+        """
         tenant = actor.caller.tenant_id
+        grants = await self._fresh_grants(actor)
         targets = tuple(
             grant.target
-            for grant in await self._fresh_grants(actor)
+            for grant in grants
             if grant.role is GrantRole.ADMIN and grant.target.tenant_id == tenant
         )
         if not targets:
-            raise _forbidden()
+            outcome = manage_outcome(grants, ResourceRef(tenant))
+            raise not_found() if outcome is ActionOutcome.NOT_FOUND else forbidden()
         return targets
 
     async def _apply(
@@ -791,7 +831,7 @@ class AccessAdminService:
         the one not-found error.
         """
         when = self._clock() if at is None else at
-        with _path_ids_not_found(path_fields):
+        with path_ids_not_found(path_fields):
             applied = await self._store.apply(change, actor=_audit_actor(actor), at=when)
         return applied
 
@@ -809,11 +849,11 @@ class AccessAdminService:
         """
         user = await self._store.find_user_by_email(tenant_id, email)
         if user is None:
-            raise _not_found()
+            raise not_found()
         admin = Caller(CallerKind.USER, user.user_id, tenant_id)
         _, grants = await self._reader.caller_grants(admin)
-        if _manage_outcome(grants, ResourceRef(tenant_id)) is not ActionOutcome.ALLOWED:
-            raise _not_found()
+        if manage_outcome(grants, ResourceRef(tenant_id)) is not ActionOutcome.ALLOWED:
+            raise not_found()
         return admin
 
     def _new_key(
@@ -841,125 +881,19 @@ class AccessAdminService:
         return issue, issued
 
 
-def _not_found() -> HarborNotFoundError:
-    """Build the one not-found error, the same for a missing and an unreachable item."""
-    return HarborNotFoundError(NOT_FOUND_MESSAGE)
-
-
-def _forbidden() -> HarborAuthError:
-    """Build the error for a role that is too low."""
-    return HarborAuthError(FORBIDDEN_MESSAGE, forbidden=True)
-
-
 def _audit_actor(actor: CallerAccess) -> AuditActor:
     """Return who the audit row names: the actor's principal and key."""
     return AuditActor(actor.caller.principal_id, actor.key_id)
 
 
-@contextmanager
-def _path_ids_not_found(path_fields: frozenset[str]) -> Iterator[None]:
-    """Turn a store error about an ID taken from the path into the one not-found error.
-
-    The store's not-found error is replaced, and so is an unknown reference whose field is
-    one of ``path_fields``. Neither is chained, so nothing tells unknown from foreign.
-    """
-    try:
-        yield
-    except HarborNotFoundError:
-        raise _not_found() from None
-    except UnknownReferenceError as error:
-        if error.details.get("field") not in path_fields:
-            raise
-        raise _not_found() from None
-
-
-def _manage_outcome(grants: Sequence[Grant], target: ResourceRef) -> ActionOutcome:
-    """Decide whether the grants let the actor manage access on ``target``.
-
-    An all-tenants target, which only an existing ALL grant has, is managed only by an
-    all-tenants admin. Anyone else gets not found, as ``list_grants`` never shows it to them.
-    """
-    if not target.all_tenants:
-        return action_outcome(grants, Action.MANAGE_ACCESS, target)
-    if _is_all_admin(grants):
-        return ActionOutcome.ALLOWED
-    return ActionOutcome.NOT_FOUND
-
-
-def _is_all_admin(grants: Sequence[Grant]) -> bool:
-    """Tell whether the grants include an admin grant on all tenants."""
-    return any(grant.role is GrantRole.ADMIN and grant.target.all_tenants for grant in grants)
-
-
-def _group_principal(tenant_id: TenantId, group_id: GroupId) -> Caller:
-    """Return a group as a principal: a service caller acting as the group."""
-    return Caller(CallerKind.SERVICE, group_id, tenant_id)
-
-
-async def _holds_all_grant(reader: PermissionReader, principal: Caller) -> bool:
-    """Tell whether a principal holds any ALL grant, read fresh.
-
-    An unknown user or group holds none.
-    """
-    _, held = await reader.caller_grants(principal)
-    return _any_all_grant(held)
-
-
-def _any_all_grant(grants: Sequence[Grant]) -> bool:
-    """Tell whether any of the grants spans all tenants."""
-    return any(grant.target.all_tenants for grant in grants)
-
-
-class _VisibleGrants:
-    """Decides which grants an admin may list, looking up each group's ALL grants once.
-
-    Args:
-        reader: Permission store to read group grants from.
-        tenant_id: The actor's tenant.
-        admin_targets: What the actor's admin grants cover.
-    """
-
-    def __init__(
-        self,
-        reader: PermissionReader,
-        tenant_id: TenantId,
-        admin_targets: Sequence[ResourceRef],
-    ) -> None:
-        self._reader = reader
-        self._tenant_id = tenant_id
-        self._admin_targets = admin_targets
-        self._all_admin = any(target.all_tenants for target in admin_targets)
-        self._beyond_reach: dict[GroupId, bool] = {}
-
-    async def shows(self, grant: Grant) -> bool:
-        """Tell whether the admin may see ``grant``."""
-        if not _is_covered(grant, self._admin_targets):
-            return False
-        if self._all_admin:
-            return True
-        if grant.group_id not in self._beyond_reach:
-            self._beyond_reach[grant.group_id] = await _holds_all_grant(
-                self._reader, _group_principal(self._tenant_id, grant.group_id)
-            )
-        return not self._beyond_reach[grant.group_id]
-
-
-def _raise_unless_allowed(outcome: ActionOutcome) -> None:
-    """Raise the error for an outcome that is not ``ALLOWED``."""
-    match outcome:
-        case ActionOutcome.ALLOWED:
-            return
-        case ActionOutcome.NOT_FOUND:
-            raise _not_found()
-        case ActionOutcome.FORBIDDEN:
-            raise _forbidden()
-        case _:
-            assert_never(outcome)
-
-
-def _is_covered(grant: Grant, admin_targets: Sequence[ResourceRef]) -> bool:
-    """Tell whether one of the admin targets covers the grant's target."""
-    return any(covers(target, grant.target) for target in admin_targets)
+def _authenticates(loaded: LoadedKey | None, caller: Caller, now: datetime) -> bool:
+    """Tell whether the stored key exists, is the caller's, and is unrevoked and unexpired."""
+    return (
+        loaded is not None
+        and loaded.caller == caller
+        and loaded.revoked_at is None
+        and loaded.expires_at > now
+    )
 
 
 def _explanation(grants: Sequence[Grant], facts: DocumentFacts) -> AccessExplanation:

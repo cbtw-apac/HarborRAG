@@ -34,12 +34,7 @@ from harborrag_core.security.access_admin import (
     IssuedKey,
     KeyIssue,
 )
-from harborrag_core.security.access_rules import (
-    DenyReason,
-    DocumentFacts,
-    LocatedResources,
-    Narrowing,
-)
+from harborrag_core.security.access_rules import DenyReason, DocumentFacts
 from harborrag_core.security.api_keys import generate_key
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
@@ -73,6 +68,7 @@ from .admin_world import (
     LISTINGS,
     TENANT,
     AdminWorld,
+    DelegatingReader,
     assert_identical_not_found,
     bootstrap,
     bootstrap_request,
@@ -101,12 +97,22 @@ async def _bootstrapped(group_name: str = DEFAULT_ADMIN_GROUP) -> tuple[AdminWor
 async def test_actor_grants_are_reread_fresh() -> None:
     """A tenant admin whose admin grant was revoked is refused while its context is cached.
 
-    Mutant killed: authorizing on ``actor.grants`` instead of ``reader.caller_grants``.
+    Engineering gets a tenant admin grant first, so the revocation leaves the tenant an
+    admin and the store allows it. Mutant killed: authorizing on ``actor.grants`` instead
+    of ``reader.caller_grants``.
     """
     world = corpus_world()
     actor = await world.actor("acl.admin")
     _, grants = await world.store.caller_grants(actor.caller)
     (admin_grant,) = grants
+    world.store.seed_grant(
+        Grant(
+            new_grant_id(),
+            world.store.group_id("Engineering"),
+            ResourceRef(TENANT),
+            GrantRole.ADMIN,
+        )
+    )
     await world.admin.revoke_grant(actor, grant_id=admin_grant.grant_id)
     stale = await world.actor("acl.admin")
     assert admin_grant in stale.grants
@@ -424,35 +430,14 @@ async def test_revoke_key_twice_returns_false_and_forgets_each_time() -> None:
     assert [e.action for e in store.audit].count(AuditAction.KEY_REVOKED) == 1
 
 
-class _DelegatingReader:
-    """The store seen only as a ``PermissionReader``."""
-
-    def __init__(self, store: InMemoryAccessStore) -> None:
-        self._store = store
-
-    async def load_key(self, key_id: ApiKeyId) -> LoadedKey | None:
-        return await self._store.load_key(key_id)
-
-    async def caller_grants(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:
-        return await self._store.caller_grants(caller)
-
-    async def locate(self, tenant_id: TenantId, narrowing: Narrowing) -> LocatedResources:
-        return await self._store.locate(tenant_id, narrowing)
-
-    async def document_facts(
-        self, document_ids: Collection[DocumentId]
-    ) -> Mapping[DocumentId, DocumentFacts]:
-        return await self._store.document_facts(document_ids)
-
-
-class _UnavailableGrantsReader(_DelegatingReader):
+class _UnavailableGrantsReader(DelegatingReader):
     """A reader that cannot read anyone's grants."""
 
     async def caller_grants(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:
         raise HarborAuthorizationUnavailableError("permission store unavailable")
 
 
-class _GatedReader(_DelegatingReader):
+class _GatedReader(DelegatingReader):
     """A reader whose ``load_key`` reads the key, then waits at a gate before returning it."""
 
     def __init__(self, store: InMemoryAccessStore) -> None:
@@ -484,16 +469,16 @@ async def test_forget_key_during_inflight_load_is_bounded_by_ttl() -> None:
         clock=clock.wall,
     )
     actor = await loaded_access(store, "acl.admin")
-    loads = store.calls["load_key"]
     load = asyncio.create_task(access.context_for_key(raw_keys["hr.user"]))
     await gated.entered.wait()
 
     assert await admin.revoke_key(actor, key_id=store.key_id("hr.user"), reason="laptop lost")
     gated.gate.set()
     stale = await load
+    loads = store.calls["load_key"]
 
     assert await access.context_for_key(raw_keys["hr.user"]) == stale
-    assert store.calls["load_key"] == loads + 1
+    assert store.calls["load_key"] == loads
     clock.advance(61)
     with pytest.raises(HarborAuthError):
         await access.context_for_key(raw_keys["hr.user"])
@@ -840,7 +825,7 @@ async def test_explain_unknown_or_foreign_user_or_document_is_identical_not_foun
     assert str(raised.value) == NOT_FOUND
 
 
-class _NoActiveVersionReader(_DelegatingReader):
+class _NoActiveVersionReader(DelegatingReader):
     """A reader whose documents have no ACTIVE version."""
 
     async def document_facts(

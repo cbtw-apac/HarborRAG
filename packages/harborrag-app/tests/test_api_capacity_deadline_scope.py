@@ -1,3 +1,5 @@
+"""The deadline scope is attached to the API routes that need capacity admission."""
+
 from __future__ import annotations
 
 import pytest
@@ -18,6 +20,7 @@ def _deadline_scopes(dependant: Dependant) -> list[str | None]:
 
 @pytest.mark.unit
 def test_every_capacity_deadline_is_disarmed_when_its_handler_returns() -> None:
+    """Every route that arms a capacity deadline scopes it to the handler function."""
     app = create_fastapi_app(ApiSettings(env="dev", host="127.0.0.1", docs_enabled=False))
 
     scopes = {

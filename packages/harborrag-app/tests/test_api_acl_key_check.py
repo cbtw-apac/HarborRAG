@@ -19,11 +19,17 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import pytest
-from app_test_access import AccessFixture, access_fixture, tenant_roles_corpus
+from app_test_access import (
+    FORBIDDEN,
+    NOT_FOUND,
+    AccessFixture,
+    access_fixture,
+    envelope,
+    tenant_roles_corpus,
+)
 from app_test_fixtures import MockAppService
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.testclient import TestClient
-from httpx import Response
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
@@ -77,8 +83,6 @@ UNAUTHENTICATED = {
     "message": "missing or invalid credentials",
     "details": None,
 }
-NOT_FOUND = {"code": "not_found", "message": "not found", "details": None}
-FORBIDDEN = {"code": "forbidden", "message": "forbidden", "details": None}
 CLOSED = {"code": "closed_under_acl", "message": "closed under ACL", "details": None}
 CANARY_KEYS = tuple(key.name for key in CANARY_CORPUS.keys)
 CANARY_TOKENS = tuple(source.canary for source in CANARY_CORPUS.sources)
@@ -86,8 +90,14 @@ CLOSED_ROUTES = sorted(
     name for name, spec in OPERATIONS.items() if spec.access.route_class is RouteClass.CLOSED
 )
 ADMIN_ROUTES = sorted(
-    name for name, spec in OPERATIONS.items() if spec.access.route_class is RouteClass.ADMIN
+    name
+    for name, spec in OPERATIONS.items()
+    if spec.access.route_class is RouteClass.ADMIN and spec.access.target is TargetCheck.TENANT
 )
+"""Admin routes the key check refuses a reader on; the use case checks the ``USE_CASE`` ones.
+
+``test_api_acl_admin`` sends a reader's key, with a valid body, to every access route.
+"""
 QUERY_MODEL_ROUTES = (
     "list_schedules",
     "list_ingestions",
@@ -216,13 +226,6 @@ def client(app: FastAPI) -> Iterator[TestClient]:
         yield test_client
 
 
-def _envelope(response: Response) -> dict[str, object]:
-    """Return the error body without its trace ID."""
-    error = dict(response.json()["error"])
-    error.pop("trace_id")
-    return error
-
-
 def _route(app: FastAPI, name: str) -> tuple[str, str]:
     """Return the method and a concrete path of the route called ``name``."""
     for route in api_routes(app.routes):
@@ -305,7 +308,7 @@ def test_bypass_bad_expired_revoked_key_is_identical_401(
 
     assert response.status_code == 401
     assert response.headers["WWW-Authenticate"] == 'Bearer realm="harborrag"'
-    assert _envelope(response) == UNAUTHENTICATED
+    assert envelope(response) == UNAUTHENTICATED
 
 
 @pytest.mark.parametrize(
@@ -326,7 +329,7 @@ def test_key_outside_the_bearer_header_is_401(
     response = client.get("/v1/me", **requests[source])
 
     assert response.status_code == 401
-    assert _envelope(response) == UNAUTHENTICATED
+    assert envelope(response) == UNAUTHENTICATED
 
 
 def test_revoked_key_stops_after_the_cache_ttl(client: TestClient, access: AccessFixture) -> None:
@@ -339,7 +342,49 @@ def test_revoked_key_stops_after_the_cache_ttl(client: TestClient, access: Acces
     stopped = client.get("/v1/me", headers=access.headers("hr.user"))
 
     assert (first.status_code, cached.status_code, stopped.status_code) == (200, 200, 401)
-    assert _envelope(stopped) == UNAUTHENTICATED
+    assert envelope(stopped) == UNAUTHENTICATED
+
+
+def test_admin_key_revoked_in_the_store_stops_at_once_on_access_routes_only(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """An access route reloads the key; every other admin route answers from the cache.
+
+    The store revokes ``acl.admin`` with no ``forget_key`` and no clock advance, so its
+    context is still cached. Mutants killed: the access admin service trusting the cached
+    context instead of reloading the key, which would answer ``201`` and write a group.
+    The other route's ``200`` pins the cache window the docs promise for it.
+    """
+    admin = access.headers("acl.admin")
+    warm = client.get("/v1/admin/projects", headers=admin)
+    rows_before = access.store.row_counts()
+    access.store.revoke_key("acl.admin", utc_now())
+
+    access_route = client.post("/v1/admin/groups", json={"name": "New-Group"}, headers=admin)
+    other_route = client.get("/v1/admin/projects", headers=admin)
+
+    assert (warm.status_code, other_route.status_code) == (200, 200)
+    assert access_route.status_code == 401
+    assert envelope(access_route) == UNAUTHENTICATED
+    assert access.store.row_counts() == rows_before
+
+
+def test_key_name_the_engine_refuses_is_422_without_the_submitted_value(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """A bad key name is a 422 that names the field, not the value.
+
+    Mutant killed: a 422 body that repeats the submitted name.
+    """
+    owner = access.store.user_id("hr.user")
+    body = {"user_id": owner, "name": "Sentinel-7f3a_Name", "expires_in_days": 1}
+
+    response = client.post("/v1/admin/keys", json=body, headers=access.headers("acl.admin"))
+
+    assert response.status_code == 422, response.text
+    details = response.json()["error"]["details"]
+    assert [issue["field"] for issue in details] == ["name"]
+    assert "sentinel-7f3a" not in response.text.lower()
 
 
 def test_bypass_forged_tenant_query_is_not_found(client: TestClient, access: AccessFixture) -> None:
@@ -353,7 +398,7 @@ def test_bypass_forged_tenant_query_is_not_found(client: TestClient, access: Acc
     )
 
     assert response.status_code == 404
-    assert _envelope(response) == NOT_FOUND
+    assert envelope(response) == NOT_FOUND
     assert "TENANT-B" not in response.text
     assert access.store.calls == Counter({"load_key": 1})
 
@@ -372,7 +417,7 @@ def test_bypass_forged_tenant_header_is_not_found(
     )
 
     assert (by_header.status_code, by_query.status_code) == (404, 404)
-    assert _envelope(by_header) == _envelope(by_query) == NOT_FOUND
+    assert envelope(by_header) == envelope(by_query) == NOT_FOUND
     assert "TENANT-B" not in by_header.text
     assert access.store.calls == Counter({"load_key": 1})
 
@@ -509,7 +554,7 @@ def test_bypass_closed_route_is_forbidden_for_every_key(  # noqa: PLR0913 - fixt
     response = client.request(method, path, headers=access.headers(key_name))
 
     assert response.status_code == 403
-    assert _envelope(response) == CLOSED
+    assert envelope(response) == CLOSED
     assert app_service.retrieval_calls == []
     assert app_service.conversation_sessions == set()
     assert app_service.chat.requests == []
@@ -522,7 +567,7 @@ def test_closed_route_checks_the_key_first(client: TestClient) -> None:
     response = client.post("/v1/chat/completions", json={"message": "What changed?"})
 
     assert response.status_code == 401
-    assert _envelope(response) == UNAUTHENTICATED
+    assert envelope(response) == UNAUTHENTICATED
 
 
 def test_closed_route_with_a_forged_tenant_is_not_found_first(
@@ -537,7 +582,7 @@ def test_closed_route_with_a_forged_tenant_is_not_found_first(
     )
 
     assert response.status_code == 404
-    assert _envelope(response) == NOT_FOUND
+    assert envelope(response) == NOT_FOUND
 
 
 def _state(world: ConnectionWorld) -> tuple[object, ...]:
@@ -572,7 +617,7 @@ def test_bypass_reader_key_on_admin_route_is_forbidden_nothing_written(
     response = client.request(method, path, headers=access.headers("eng.user"))
 
     assert response.status_code == 403
-    assert _envelope(response) == FORBIDDEN
+    assert envelope(response) == FORBIDDEN
     assert _state(world) == before
 
 
@@ -583,7 +628,7 @@ def test_no_group_key_on_admin_route_is_not_found(
     response = client.get("/v1/admin/connections", headers=access.headers("nogroup.user"))
 
     assert response.status_code == 404
-    assert _envelope(response) == NOT_FOUND
+    assert envelope(response) == NOT_FOUND
 
 
 class TestTenantRoleKeys:
@@ -608,7 +653,7 @@ class TestTenantRoleKeys:
         assert [item["project_id"] for item in projects.json()["items"]] == ["demo"]
         assert connections.status_code == 200
         assert settings.status_code == 403
-        assert _envelope(settings) == FORBIDDEN
+        assert envelope(settings) == FORBIDDEN
 
 
 def test_bypass_permission_store_down_is_503_no_results(
@@ -642,7 +687,7 @@ def test_unclassified_v1_route_fails_closed(app: FastAPI, access: AccessFixture)
         response = test_client.get("/v1/unlisted", headers=access.headers("acl.admin"))
 
     assert response.status_code == 500
-    assert _envelope(response) == {
+    assert envelope(response) == {
         "code": "internal_error",
         "message": INTERNAL_MESSAGE,
         "details": None,

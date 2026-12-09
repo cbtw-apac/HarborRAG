@@ -1,3 +1,5 @@
+"""Runtime access settings: defaults, bounds and the hidden database URL."""
+
 from __future__ import annotations
 
 import os
@@ -21,6 +23,7 @@ def _no_ambient_harborrag_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_access_settings_defaults() -> None:
+    """Access settings default to no database, a 2 second timeout and a 60 second cache."""
     settings = RuntimeSettings()
 
     assert settings.access_db_url is None
