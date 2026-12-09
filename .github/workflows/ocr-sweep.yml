@@ -12,8 +12,7 @@ on:
         default: ""
 
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 concurrency: { group: ocr-sweep, cancel-in-progress: false }
 
@@ -59,6 +58,10 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    # Opens the alert issue and moves the ocr-sweep/* marker tag; plan only reads.
+    permissions:
+      contents: write
+      issues: write
     strategy:
       fail-fast: false
       matrix:
