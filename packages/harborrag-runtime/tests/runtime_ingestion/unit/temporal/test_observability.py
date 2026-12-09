@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import logging
-from types import SimpleNamespace
+from types import SimpleNamespace, TracebackType
 from typing import Any, Literal, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from prometheus_client import CollectorRegistry, generate_latest
 from temporalio.exceptions import ApplicationError
 
+from harborrag_core.contracts.errors import LabelGap, SourceLabelsInvalidError
 from harborrag_core.ingestion import SourceAdmissionDecision
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_engine.ingestion.chunking.schemas import ChunkingStatistics
 from harborrag_engine.ingestion.release.models import DocumentReleaseOutcome
 from harborrag_engine.ingestion.release.stage_models import RawCaptureStageResult
+from harborrag_engine.ingestion.source.models import PlannedDocumentRelease
 from harborrag_runtime.ingestion.observability import (
     ArtifactMetricKind,
     ChunkMetricKind,
@@ -23,53 +25,81 @@ from harborrag_runtime.ingestion.observability import (
     IngestionStage,
     IngestionTelemetry,
 )
+from harborrag_runtime.ingestion.source.documents import SourceDocumentService
 from harborrag_runtime.observability.stage_observation import StageObservation
 from harborrag_runtime.temporal.activity_observability import (
     ActivityObservability,
 )
+from harborrag_runtime.temporal.failure_handling import durable_failure
+from harborrag_runtime.temporal.ingestion_activities import IngestionActivities
+from harborrag_runtime.temporal.schemas import (
+    DocumentFailureInput,
+    DocumentIngestionInput,
+    PreparedDocument,
+    WorkflowArtifactReference,
+)
+from runtime_ingestion.fixtures.release import release_request
+
+pytestmark = pytest.mark.unit
 
 
 class RecordingSpan:
+    """Span double that keeps its attributes, events and status."""
+
     def __init__(self) -> None:
         self.attributes: dict[str, object] = {}
         self.events: list[tuple[str, dict[str, object]]] = []
         self.status: object | None = None
 
     def set_attribute(self, key: str, value: object) -> None:
+        """Keep the attribute."""
         self.attributes[key] = value
 
     def add_event(self, name: str, attributes: dict[str, object]) -> None:
+        """Keep the event."""
         self.events.append((name, attributes))
 
     def set_status(self, status: object) -> None:
+        """Keep the status."""
         self.status = status
 
 
 class RecordingSpanContext:
+    """Span context manager double that records the exception type it exits with.
+
+    Args:
+        span: The span it enters.
+    """
+
     def __init__(self, span: RecordingSpan) -> None:
         self.span = span
         self.exception_type: type[BaseException] | None = None
 
     def __enter__(self) -> RecordingSpan:
+        """Return the span."""
         return self.span
 
     def __exit__(
         self,
         exception_type: type[BaseException] | None,
         _exception: BaseException | None,
-        _traceback: Any,
+        _traceback: TracebackType | None,
     ) -> Literal[False]:
+        """Record the exception type and let any exception through."""
         self.exception_type = exception_type
         return False
 
 
 class RecordingTracer:
+    """Tracer double that records every span name and option it is asked for."""
+
     def __init__(self) -> None:
         self.names: list[str] = []
         self.options: list[dict[str, object]] = []
         self.contexts: list[RecordingSpanContext] = []
 
     def start_as_current_span(self, name: str, **options: object) -> RecordingSpanContext:
+        """Record the span request and return a fresh recording span context."""
         self.names.append(name)
         self.options.append(options)
         context = RecordingSpanContext(RecordingSpan())
@@ -78,6 +108,7 @@ class RecordingTracer:
 
 
 def test_stage_observation_records_span_duration_outcome_and_retry() -> None:
+    """A stage records its span, outcome, attempt and a retry counter."""
     tracer = RecordingTracer()
     telemetry = IngestionTelemetry(
         registry=CollectorRegistry(),
@@ -103,6 +134,7 @@ def test_stage_observation_records_span_duration_outcome_and_retry() -> None:
 
 
 def test_schedule_metrics_record_runs_latency_and_pause_state() -> None:
+    """Scheduled runs, their start latency and the pause state are exported per schedule."""
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
     telemetry.record_scheduled_run("daily-sync", "started", schedule_to_start_seconds=2.5)
     telemetry.record_scheduled_run("daily-sync", "failed")
@@ -130,6 +162,7 @@ def test_schedule_metrics_record_runs_latency_and_pause_state() -> None:
 
 
 def test_stage_observation_preserves_failures_and_marks_span() -> None:
+    """A failing stage re-raises, marks its span failed and keeps the message off the span."""
     tracer = RecordingTracer()
     telemetry = IngestionTelemetry(
         registry=CollectorRegistry(),
@@ -164,7 +197,7 @@ class _FailingSpanContext:
         self,
         _exception_type: type[BaseException] | None,
         _exception: BaseException | None,
-        _traceback: Any,
+        _traceback: TracebackType | None,
     ) -> Literal[False]:
         raise RuntimeError("end_span boom")
 
@@ -186,13 +219,14 @@ class _FailingTelemetry:
     def record_stage(self, stage: IngestionStage, outcome: str, duration: float) -> None:
         raise RuntimeError("record_metrics boom")
 
-    def stage_tracer(self) -> Any:
+    def stage_tracer(self) -> _FailingTracer:
         if self._fail_start_span:
             raise RuntimeError("start_span boom")
         return _FailingTracer()
 
 
 def test_stage_observation_isolates_start_span_and_retry_failures() -> None:
+    """A tracer or retry counter that raises on start never fails the stage."""
     observation = StageObservation(
         telemetry=cast(Any, _FailingTelemetry(fail_start_span=True)),
         stage=IngestionStage.CHUNK,
@@ -207,6 +241,7 @@ def test_stage_observation_isolates_start_span_and_retry_failures() -> None:
 
 
 def test_stage_observation_isolates_span_and_metric_failures() -> None:
+    """A span or metric hook that raises on exit never fails the stage."""
     observation = StageObservation(
         telemetry=cast(Any, _FailingTelemetry(fail_start_span=False)),
         stage=IngestionStage.CHUNK,
@@ -220,6 +255,7 @@ def test_stage_observation_isolates_span_and_metric_failures() -> None:
 
 
 def test_domain_counters_use_bounded_labels_and_never_record_zeroes() -> None:
+    """Unknown connector types collapse to ``other`` and zero amounts record nothing."""
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
 
     telemetry.record_documents(DocumentMetricOutcome.DISCOVERED, "local", 2)
@@ -273,6 +309,7 @@ def test_domain_counters_use_bounded_labels_and_never_record_zeroes() -> None:
 
 
 def test_unchanged_document_records_one_terminal_skip_outcome() -> None:
+    """An unchanged document is counted once, as skipped."""
     telemetry = Mock(spec=IngestionTelemetry)
     observability = ActivityObservability(telemetry)
     capture = RawCaptureStageResult(
@@ -298,6 +335,7 @@ def test_unchanged_document_records_one_terminal_skip_outcome() -> None:
 
 
 def test_activity_observability_translates_successful_stage_results() -> None:
+    """Each stage result becomes its document, artifact and token metrics."""
     telemetry = Mock(spec=IngestionTelemetry)
     observability = ActivityObservability(telemetry)
     raw_reference = SimpleNamespace(source_artifact=SimpleNamespace(byte_size=512))
@@ -338,6 +376,7 @@ def test_activity_observability_translates_successful_stage_results() -> None:
 
 
 def test_capture_without_a_raw_reference_fails_the_stage_invariant() -> None:
+    """A changed capture without a raw reference breaks the stage invariant."""
     observability = ActivityObservability(Mock(spec=IngestionTelemetry))
     capture = SimpleNamespace(unchanged=False, raw_reference=None)
 
@@ -346,6 +385,7 @@ def test_capture_without_a_raw_reference_fails_the_stage_invariant() -> None:
 
 
 def test_application_error_is_preserved_and_verification_failure_is_counted() -> None:
+    """An ApplicationError passes the boundary unchanged and counts a verification failure."""
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
     observability = ActivityObservability(telemetry)
     error = ApplicationError("safe failure", type="verification_failed", non_retryable=True)
@@ -379,7 +419,76 @@ def test_an_activity_failure_line_keeps_every_field_and_no_error_text(
     assert "db.internal.example" not in record.getMessage()
 
 
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_label_errors_leave_activities_non_retryable_with_their_code() -> None:
+    """A label error fails the publish activity for good, and the inbox shows its code.
+
+    The publication gate's error crosses the real activity boundary, then the workflow's
+    failure recording runs with the type it reads from the activity error.
+
+    Mutants killed: ``SourceLabelsInvalidError`` left out of the failure table, so the
+    activity is retried with a generic code; the inbox code recorded without the
+    ``document_release_`` prefix the failure inbox reads.
+    """
+    recorded = AsyncMock()
+    planned = PlannedDocumentRelease(
+        request=release_request(source_version="1"), document_id="document-1"
+    )
+    runtime = SimpleNamespace(
+        stages=SimpleNamespace(
+            projections=SimpleNamespace(
+                publish_version=AsyncMock(
+                    side_effect=SourceLabelsInvalidError(LabelGap.CHUNK_UNLABELLED)
+                )
+            ),
+            preparation=SimpleNamespace(record_failure=AsyncMock()),
+        ),
+        sources=SourceDocumentService(
+            control=cast(
+                Any, SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))
+            ),
+            documents=cast(Any, object()),
+        ),
+        source_plans=None,
+    )
+    activities = IngestionActivities(
+        cast(Any, runtime), telemetry=IngestionTelemetry(registry=CollectorRegistry())
+    )
+    activities._documents = cast(Any, SimpleNamespace(get=AsyncMock(return_value=planned)))
+    document = DocumentIngestionInput(
+        "task-1",
+        "default",
+        "local-docs",
+        WorkflowArtifactReference(
+            bucket="artifacts",
+            key="plans/task.json",
+            sha256="a" * 64,
+            byte_size=10,
+            media_type="application/json",
+        ),
+        0,
+    )
+    prepared = PreparedDocument(
+        document, "document-1", "version-1", SourceAdmissionDecision.NEW.value
+    )
+
+    with pytest.raises(ApplicationError) as raised:
+        await activities.publish_version(prepared)
+    error_type, _ = durable_failure(raised.value)
+    await activities.record_document_failure(
+        DocumentFailureInput(document, prepared, "PublishVersion", error_type)
+    )
+
+    result = recorded.await_args.args[0].result
+    assert raised.value.type == "source_labels_invalid"
+    assert raised.value.non_retryable is True
+    assert result["safe_error_code"] == "document_release_source_labels_invalid"
+    assert result["failure_stage"] == "PublishVersion"
+
+
 def test_schedule_states_seed_outcome_series_so_the_first_failure_alerts() -> None:
+    """A known schedule exports a zero failed series before its first run."""
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
     telemetry.record_schedule_states({"daily-sync": (False, False, 0)})
 
@@ -392,6 +501,7 @@ def test_schedule_states_seed_outcome_series_so_the_first_failure_alerts() -> No
 
 
 def test_first_recorded_run_seeds_every_outcome_series() -> None:
+    """The first recorded run also exports zero series for the other outcomes."""
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
     telemetry.record_scheduled_run("daily-sync", "started")
 

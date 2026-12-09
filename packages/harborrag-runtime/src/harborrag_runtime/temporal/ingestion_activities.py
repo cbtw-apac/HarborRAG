@@ -402,11 +402,16 @@ class IngestionActivities(RetryActivitiesMixin, SourceActivitiesMixin):
         self,
         request: PreparedDocument,
     ) -> DocumentIngestionOutcome:
-        """Publish the document version."""
+        """Publish the document version once its labels pass the publication gate.
+
+        The gate checks the labels of the request the run's plan holds for the document.
+        A label failure is not retried.
+        """
         with self._observability.boundary("PublishVersion"):
             planned = await self._documents.get(request.document)
             outcome = await self._runtime.stages.projections.publish_version(
-                to_prepared_stage(request)
+                planned.request,
+                to_prepared_stage(request),
             )
             self._observability.record_publication(
                 outcome,
