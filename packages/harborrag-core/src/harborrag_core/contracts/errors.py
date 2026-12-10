@@ -21,6 +21,24 @@ class HarborSecurityError(HarborError):
     """Security policy rejected an operation."""
 
 
+class HarborAccessFilterRequiredError(HarborSecurityError):
+    """A vector or graph read arrived without an access filter, so it was refused."""
+
+    error_code = "access_filter_required"
+
+
+class GraphSearchClosedError(HarborSecurityError):
+    """Graph search is closed until graph reads carry an access filter."""
+
+    error_code = "graph_search_closed"
+
+
+class TenantRequiredError(HarborError):
+    """The credential holds several tenants and the request names none."""
+
+    error_code = "tenant_required"
+
+
 class HarborDeadlineExceeded(HarborError):
     """Operation exceeded its deadline."""
 
@@ -95,6 +113,16 @@ class HarborImmutableFieldError(HarborConflictError):
         self.details: dict[str, object] = {"field": field} if field else {}
 
 
+class HarborAlreadyExistsError(HarborConflictError):
+    """The resource already exists; ``details`` names the existing one."""
+
+    error_code = "already_exists"
+
+    def __init__(self, message: str, *, existing_id: str) -> None:
+        super().__init__(message)
+        self.details: dict[str, object] = {"existing_id": existing_id}
+
+
 class HarborAlreadyRunningError(HarborConflictError):
     """A run, sync or job is already active for the resource; ``details`` points to it."""
 
@@ -122,7 +150,7 @@ class HarborAuthError(HarborError):
     but not allowed (403)
     """
 
-    def __init__(self, message: str, forbidden: bool = False) -> None:
+    def __init__(self, message: str, *, forbidden: bool = False) -> None:
         super().__init__(message)
         self.forbidden = forbidden
 

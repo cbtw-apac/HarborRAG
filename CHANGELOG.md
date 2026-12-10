@@ -28,6 +28,14 @@ server, and give each deployment its own Temporal namespace.
 - The API runs the schedule worker on the `harborrag-schedules` task queue, and each schedule fires through a Temporal Schedule. Turn scheduling on and set its limits with the `schedules.*` runtime settings. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - The Temporal UI's Current Details say when HarborRAG paused a source run, or is cancelling it, and how to resume a paused run. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
+#### harborrag-core
+
+- The core package holds the access rules: what a caller's grants let it read or do, and which projects and sources they reach. [#177](https://github.com/cbtw-apac/HarborRAG/pull/177)
+
+#### harborrag-engine
+
+- The engine turns an API key into the caller's access, checks each request against it, and re-checks search results before they are returned. Nothing uses it yet. [#177](https://github.com/cbtw-apac/HarborRAG/pull/177)
+
 ### Changed
 
 #### harborrag-app
@@ -40,7 +48,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-core
 
 - **Breaking.** `ConnectionRepositoryPort.list` takes `scheduled`, and `LeaseRepositoryPort` gains `release`. Custom implementations must add them. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
-- **Breaking.** Every `ApiKeyReader` and `ApiKeyManager` method takes a `StorageOperationContext`: platform-scoped for `get_by_key_id` and `revoke`, scoped to the key's tenant for the rest. `ApiKeyManager` gains `get_by_key_id`, and the new `harborrag_core.ports.known_tenants.KnownTenants` port reports whether a tenant is known. `AccessContext` gains a `platform` scope with the reserved tenant `PLATFORM_TENANT_ID`. Custom implementations must accept and check the context. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
+- **Breaking.** Every `ApiKeyReader` and `ApiKeyManager` method takes a `StorageOperationContext`: platform-scoped for `get_by_key_id` and `revoke`, scoped to the key's tenant for the rest. `ApiKeyManager` gains `get_by_key_id`, and the new `harborrag_core.ports.known_tenants.KnownTenants` port reports whether a tenant is known. `AccessContext` gains a `boundary` whose `platform` value goes with the reserved tenant `PLATFORM_TENANT_ID`. Custom implementations must accept and check the context. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174) [#177](https://github.com/cbtw-apac/HarborRAG/pull/177)
 
 #### harborrag-engine
 

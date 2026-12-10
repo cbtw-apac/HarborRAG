@@ -1,0 +1,111 @@
+"""Grants, callers and the access scope."""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from harborrag_core.schemas.ids import GroupId, ProjectId, SourceId, TenantId, UserId
+from harborrag_core.security import (
+    AccessContext,
+    AccessScope,
+    Caller,
+    CallerKind,
+    GrantRole,
+    ResourceRef,
+    ScopeCoverage,
+    covers,
+    reaches,
+)
+from harborrag_core.security.grants import ROLE_RANK
+
+pytestmark = [pytest.mark.unit, pytest.mark.acl]
+
+T = TenantId("tenant-a")
+T2 = TenantId("tenant-b")
+P = ProjectId("proj-1")
+P2 = ProjectId("proj-2")
+S = SourceId("src-1")
+S2 = SourceId("src-2")
+
+
+def test_role_rank_orders_reader_below_ingestor_below_admin() -> None:
+    assert ROLE_RANK[GrantRole.READER] < ROLE_RANK[GrantRole.INGESTOR] < ROLE_RANK[GrantRole.ADMIN]
+
+
+def test_resource_ref_source_without_project_rejected() -> None:
+    with pytest.raises(ValueError):
+        ResourceRef(T, source_id=S)
+
+
+def test_resource_ref_all_tenants_with_project_rejected() -> None:
+    with pytest.raises(ValueError):
+        ResourceRef(T, project_id=P, all_tenants=True)
+
+
+def test_caller_principal_id() -> None:
+    user = Caller(CallerKind.USER, UserId("usr_1"), T)
+    service = Caller(CallerKind.SERVICE, GroupId("grp_1"), T)
+
+    assert user.principal_id == "user:usr_1"
+    assert service.principal_id == "group:grp_1"
+
+
+@pytest.mark.parametrize(
+    ("target", "resource", "expected"),
+    [
+        (ResourceRef(T), ResourceRef(T, P, S), True),
+        (ResourceRef(T, P), ResourceRef(T, P, S), True),
+        (ResourceRef(T, P), ResourceRef(T, P2, S2), False),
+        (ResourceRef(T, P, S), ResourceRef(T, P, S), True),
+        (ResourceRef(T, P, S), ResourceRef(T, P), False),
+        (ResourceRef(T, P, S), ResourceRef(T, P, S2), False),
+        (ResourceRef(T), ResourceRef(T2, P, S), False),
+        (ResourceRef(T, all_tenants=True), ResourceRef(T2, P, S), True),
+    ],
+)
+def test_covers(target: ResourceRef, resource: ResourceRef, expected: bool) -> None:
+    assert covers(target, resource) is expected
+
+
+def test_reaches_finds_grant_beneath_target() -> None:
+    assert reaches(ResourceRef(T, P, S), ResourceRef(T, P))
+
+
+def test_partial_scope_without_ids_rejected() -> None:
+    with pytest.raises(ValidationError):
+        AccessScope(tenant_id=T, coverage=ScopeCoverage.PARTIAL)
+
+
+@pytest.mark.parametrize("coverage", [ScopeCoverage.TENANT, ScopeCoverage.NOTHING])
+def test_tenant_scope_with_ids_rejected(coverage: ScopeCoverage) -> None:
+    with pytest.raises(ValidationError):
+        AccessScope(tenant_id=T, coverage=coverage, project_ids=frozenset({P}))
+
+
+def test_scope_fingerprint_ignores_order_and_separates_tenants() -> None:
+    first = AccessScope(
+        tenant_id=T,
+        coverage=ScopeCoverage.PARTIAL,
+        project_ids=frozenset({P, P2}),
+        source_ids=frozenset({S, S2}),
+    )
+    second = AccessScope(
+        tenant_id=T,
+        coverage=ScopeCoverage.PARTIAL,
+        project_ids=frozenset({P2, P}),
+        source_ids=frozenset({S2, S}),
+    )
+    other_tenant = first.model_copy(update={"tenant_id": T2})
+
+    assert first.fingerprint() == second.fingerprint()
+    assert first.fingerprint() != other_tenant.fingerprint()
+    assert AccessScope.nothing(T).fingerprint() != AccessScope.whole_tenant(T).fingerprint()
+
+
+def test_system_context_has_whole_tenant_scope() -> None:
+    assert AccessContext.system(T).scope == AccessScope.whole_tenant(T)
+
+
+def test_access_context_scope_defaults_to_none() -> None:
+    assert AccessContext(principal_id="user:usr_1", tenant_id=T).scope is None
