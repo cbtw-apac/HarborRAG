@@ -9,9 +9,17 @@ import { loadJsonState, saveJsonState } from '../utils/json-state';
  * file under test-results/. Later steps then still see what step 2 created.
  */
 
+/** Local time of `date` as `yyyymmdd_hhmmss`, e.g. `20261210_100608` (underscore: safe in tenant and file names). */
+export function formatRunId(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const day = String(date.getFullYear()) + pad(date.getMonth() + 1) + pad(date.getDate());
+  const time = pad(date.getHours()) + pad(date.getMinutes()) + pad(date.getSeconds());
+  return `${day}_${time}`;
+}
+
 /** The id of this run. Set once; every worker and every spec of the process sees the same value. */
 export function runIdOfProcess(): string {
-  process.env.HARBORRAG_E2E_RUN_ID ??= String(Math.floor(Date.now() / 1000));
+  process.env.HARBORRAG_E2E_RUN_ID ??= formatRunId(new Date());
   return process.env.HARBORRAG_E2E_RUN_ID;
 }
 
