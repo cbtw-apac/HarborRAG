@@ -99,6 +99,20 @@ def test_a_marker_split_across_pieces_is_held_back_until_it_closes() -> None:
     assert rest == " ["
 
 
+def test_a_marker_longer_than_the_old_40_char_hold_window_is_still_caught() -> None:
+    """An invented marker with many items must not leak just because it is long."""
+    passages = PASSAGES[:2]
+    answer = "Refs [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]."
+    whole = CitationNumbering(passages)
+    whole_text = whole.feed(answer) + whole.finish()
+
+    streamed = CitationNumbering(passages)
+    streamed_text = "".join(streamed.feed(char) for char in answer) + streamed.finish()
+
+    assert streamed_text == whole_text == "Refs ."
+    assert streamed.dropped == whole.dropped == 1
+
+
 def test_every_split_into_up_to_three_pieces_gives_the_same_text() -> None:
     whole = _numbered([ANSWER])[0]
     cuts = range(len(ANSWER) + 1)

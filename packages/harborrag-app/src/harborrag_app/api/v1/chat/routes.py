@@ -117,14 +117,20 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
         source = completion.events
 
         async def _frames() -> AsyncGenerator[bytes, None]:
-            async for frame in source:
-                yield frame
+            try:
+                async for frame in source:
+                    yield frame
+            finally:
+                aclose = getattr(source, "aclose", None)
+                if aclose is not None:
+                    await aclose()
 
         events = with_heartbeat(
             bounded_sse_frames(
                 _frames(),
                 timeout_seconds=settings.api_stream_timeout_seconds,
                 error_message="The answer took too long to finish.",
+                terminal_events=("run.completed", "error"),
             ),
             interval_seconds=settings.chat_stream_heartbeat_seconds,
         )

@@ -152,6 +152,19 @@ test("a completion without its answer is invalid and a truncated stream never re
     error instanceof HarborChatStreamError && error.code === "stream_incomplete");
 });
 
+test("a terminal error event surfaces its own code and message, not stream_incomplete", async () => {
+  const api = createHarborClient({ baseUrl: "https://example.test", fetchImpl: async () =>
+    sseResponse(byteStream(
+      frame("run.started", { session_id: "session-1", mode: "classic", replayed: false }) +
+      frame("message.delta", { content: "partial" }) +
+      frame("error", { code: "dependency_unavailable", message: "the store is down" }),
+    )) });
+  await assert.rejects(collect(api.streamChat({ message: "hello" })), (error) =>
+    error instanceof HarborChatStreamError &&
+    error.code === "dependency_unavailable" &&
+    error.message.includes("the store is down"));
+});
+
 test("two interleaved requests keep independent buffers and cancellation", async () => {
   function controlled() {
     let writer;

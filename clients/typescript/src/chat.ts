@@ -80,7 +80,9 @@ export function createChatMethods(options: HarborClientOptions) {
       throw new HarborChatStreamError("missing_body", "The response has no event stream");
     }
     for await (const frame of parseSse(response.body, requestOptions.signal)) {
-      if (!PROGRESS_EVENTS.has(frame.event) && frame.event !== "run.completed") continue;
+      if (!PROGRESS_EVENTS.has(frame.event) && frame.event !== "run.completed" && frame.event !== "error") {
+        continue;
+      }
       let data: Record<string, unknown>;
       try {
         const parsed: unknown = JSON.parse(frame.data);
@@ -88,6 +90,14 @@ export function createChatMethods(options: HarborClientOptions) {
         data = parsed as Record<string, unknown>;
       } catch {
         throw new HarborChatStreamError("invalid_event", "The server returned an invalid JSON event");
+      }
+      if (frame.event === "error") {
+        if (typeof data.code !== "string" || typeof data.message !== "string") {
+          throw new HarborChatStreamError(
+            "invalid_event", "The server's error event is missing its code or message",
+          );
+        }
+        throw new HarborChatStreamError(data.code, data.message);
       }
       if (frame.event === "run.completed") {
         if (typeof data.completion_id !== "string" || typeof data.answer !== "string") {

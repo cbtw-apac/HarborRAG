@@ -282,8 +282,9 @@ class ChatApplicationService:
                     yield AnswerDelta(piece)
             else:
                 last_chunk: HarborChatStreamChunk | None = None
+                stream = self._generate_stream(prepared, options)
                 try:
-                    async for chunk in self._generate_stream(prepared, options):
+                    async for chunk in stream:
                         last_chunk = chunk
                         if not chunk.text_delta:
                             continue
@@ -292,6 +293,7 @@ class ChatApplicationService:
                             pieces.append(piece)
                             yield AnswerDelta(piece)
                 finally:
+                    await _aclose(stream)
                     # A stream that reported usage and then failed is still accounted for,
                     # same as one that finished: the provider was already paid either way.
                     call = ModelCall.from_stream(
@@ -422,13 +424,14 @@ class ChatApplicationService:
         self, prepared: PreparedTurn, options: ChatExecutionOptions
     ) -> AsyncIterator[HarborChatStreamChunk]:
         """Stream the answer model's chunks, mapping every provider failure the same way."""
+        stream = self._resources.runtime().chat.stream(prepared.request, prompt=options.system)
         try:
-            async for chunk in self._resources.runtime().chat.stream(
-                prepared.request, prompt=options.system
-            ):
+            async for chunk in stream:
                 yield chunk
         except _MODEL_FAILURES as exc:
             raise ChatModelUnavailableError("The chat model is unavailable") from exc
+        finally:
+            await _aclose(stream)
 
     async def _remember(
         self,
@@ -483,6 +486,13 @@ def _access(identity: MemoryIdentity) -> MemoryAccess:
         project_id=identity.project_id,
         session_id=identity.session_id,
     )
+
+
+async def _aclose(stream: object) -> None:
+    """Close ``stream`` when it is an async generator, a no-op otherwise."""
+    aclose = getattr(stream, "aclose", None)
+    if aclose is not None:
+        await aclose()
 
 
 def _calls(

@@ -171,10 +171,14 @@ class _LeasedClient:
         but never iterated holds nothing open.
         """
         async with self._counted():
-            async for chunk in self.wrapped.astream(
-                messages, request=request, model=model, **kwargs
-            ):
-                yield chunk
+            stream = self.wrapped.astream(messages, request=request, model=model, **kwargs)
+            try:
+                async for chunk in stream:
+                    yield chunk
+            finally:
+                aclose = getattr(stream, "aclose", None)
+                if aclose is not None:
+                    await aclose()
 
     async def aclose(self) -> None:
         """Close now, in use or not; only shutdown calls this directly."""
