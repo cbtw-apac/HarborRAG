@@ -111,6 +111,10 @@ async def test_chat_completion_writes_user_and_assistant_messages_with_citations
                 "snippet": "HarborRAG grounds answers.",
                 "url": None,
                 "page": None,
+                "document_version_id": None,
+                "document_kind": None,
+                "section_path": [],
+                "source_item_id": None,
             }
         ]
     )
