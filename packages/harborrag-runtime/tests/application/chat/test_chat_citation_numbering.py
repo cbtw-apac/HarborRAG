@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from itertools import combinations
 
 import pytest
@@ -111,6 +112,26 @@ def test_a_marker_longer_than_the_old_40_char_hold_window_is_still_caught() -> N
 
     assert streamed_text == whole_text == "Refs ."
     assert streamed.dropped == whole.dropped == 1
+
+
+def test_an_open_marker_fed_one_piece_at_a_time_stays_linear() -> None:
+    """A still-open ``[`` must not make each delta rescan everything held so far.
+
+    Regression guard for quadratic blowup: feeding ``"1, "`` repeatedly after an
+    unclosed ``[`` used to make every call rescan the whole growing hold, which this
+    asserts against directly by bounding wall-clock time rather than instruction count.
+    """
+    numbering = CitationNumbering(PASSAGES)
+    start = time.perf_counter()
+    numbering.feed("[")
+    for _ in range(40_000):
+        numbering.feed("1, ")
+    numbering.finish()
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 2.0, (
+        f"an open marker held for 120 KB took {elapsed:.2f}s; check for quadratic rescans"
+    )
 
 
 def test_every_split_into_up_to_three_pieces_gives_the_same_text() -> None:

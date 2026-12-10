@@ -28,6 +28,7 @@ _MAX_CITED_NUMBER = 100
 _ITEM = r"\d{1,4}(?:\s*[-–]\s*\d{1,4})?"
 _MARKER = re.compile(rf"\[\s*({_ITEM}(?:\s*,\s*{_ITEM})*)\s*\]")
 _HELD = re.compile(r"(?:\s*\[[\d\s,\-–]*|\s+|`+)$")
+_BRACKET_BREAK = re.compile(r"[^\d\s,\-–]")
 _CODE_DELIMITER = re.compile(r"`+")
 _LIST_OR_RANGE = re.compile(r"[,\-–]")
 _ELLIPSIS = "…"
@@ -59,16 +60,35 @@ class CitationNumbering:
         self._allowed_source_scopes = allowed_source_scopes
         self._numbers: dict[int, int] = {}
         self._pending = ""
+        self._open_bracket = False
         self._code_delimiter = ""
         self._previous = ""
         self._dangling = 0
 
     def feed(self, text: str) -> str:
-        """Return the renumbered text that no later piece can change."""
+        """Return the renumbered text that no later piece can change.
+
+        An unclosed ``[...`` of any length is held across calls; once open, a later
+        call only scans its own new piece for what closes or disqualifies it, not
+        the whole held marker again, so a long one costs no more than a short one.
+        """
+        if self._open_bracket:
+            end = _BRACKET_BREAK.search(text)
+            if end is None:
+                self._pending += text
+                return ""
+            # The breaking character -- a closing "]" or anything else that cannot
+            # continue a held marker -- belongs with what it closes, not the remainder.
+            split = end.start() + 1
+            resolved = self._rewrite(self._pending + text[:split])
+            self._pending = ""
+            self._open_bracket = False
+            return resolved + self.feed(text[split:])
         buffered = self._pending + text
         held = _HELD.search(buffered)
         cut = held.start() if held else len(buffered)
         self._pending = buffered[cut:]
+        self._open_bracket = "[" in self._pending
         return self._rewrite(buffered[:cut])
 
     def finish(self) -> str:

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after, before } from "node:test";
 
 import { createHarborClient, HarborApiRequestError, HarborChatStreamError } from "../src/index.ts";
 import { parseSse } from "../src/sse.ts";
@@ -40,6 +40,27 @@ async function collect(events) {
   return result;
 }
 
+// TODO(a future release, documented as Breaking): drop once the deprecated response.*
+// aliases (see chat.ts) are removed.
+const LEGACY_EVENT_NAMES = new Set([
+  "response.started", "response.output_text.delta", "response.completed",
+]);
+function primary(events) {
+  return events.filter((event) => !LEGACY_EVENT_NAMES.has(event.event));
+}
+
+// The deprecation warning fires once per process (module-level flag), so every console.warn
+// across this whole file is captured here and checked once, in the last test below.
+const consoleWarnings = [];
+let originalConsoleWarn;
+before(() => {
+  originalConsoleWarn = console.warn;
+  console.warn = (...args) => consoleWarnings.push(args.join(" "));
+});
+after(() => {
+  console.warn = originalConsoleWarn;
+});
+
 test("SSE parser handles split UTF-8, CRLF, comments and multiline data", async () => {
   const text = ': heartbeat\r\nevent: custom\r\ndata: {"text":\r\ndata: "🌊"}\r\n\r\n' +
     'event: second\rdata: {}\r\r';
@@ -71,9 +92,9 @@ test("streamChat posts auth, tenant, idempotency and custom headers and exposes 
       ));
     },
   });
-  const events = await collect(api.streamChat({ message: "hello", session_id: "session-1" }, {
+  const events = primary(await collect(api.streamChat({ message: "hello", session_id: "session-1" }, {
     signal: controller.signal, headers: { "X-Trace-Id": "trace-1" }, tenant: "ACME", idempotencyKey: "turn-1",
-  }));
+  })));
   assert.equal(events[1].data.content, "Hello 🌊");
   assert.deepEqual(events.at(-1), { event: "run.completed", data: completion });
 });
@@ -93,17 +114,25 @@ test("completeChat posts to the chat endpoint with stream false", async () => {
   assert.deepEqual(await api.completeChat({ message: "hello", mode: "instant" }), completion);
 });
 
-test("citations survive split-byte SSE, unknown events are skipped and the stream ends at completion", async () => {
+test("retrieval.results and citation survive split-byte SSE, unrecognized events are skipped, the stream ends at completion", async () => {
   const citations = [{ n: 1, chunk_id: "chunk-1", document_id: "doc-1", title: "Release policy",
     snippet: "Original passage\nwith Unicode 🌊", url: null, page: null }];
   const result = { ...completion, citations };
   const api = createHarborClient({ baseUrl: "https://example.test", fetchImpl: async () =>
-    sseResponse(byteStream(frame("retrieval.results", { citations }) +
+    sseResponse(byteStream(
+      frame("retrieval.results", { citations }) +
+      frame("not.a.real.event", { ignored: true }) +
+      frame("citation", citations[0]) +
+      frame("usage", result.usage) +
       frame("run.completed", result) + frame("message.delta", { content: "late" }))),
   });
-  const events = await collect(api.streamChat({ message: "Question" }));
-  assert.equal(events.length, 1);
-  assert.deepEqual(events[0], { event: "run.completed", data: result });
+  const events = primary(await collect(api.streamChat({ message: "Question" })));
+  assert.deepEqual(events, [
+    { event: "retrieval.results", data: { citations } },
+    { event: "citation", data: citations[0] },
+    { event: "usage", data: result.usage },
+    { event: "run.completed", data: result },
+  ]);
 });
 
 test("a one-off question has a null session_id in JSON and SSE", async () => {
@@ -116,7 +145,7 @@ test("a one-off question has a null session_id in JSON and SSE", async () => {
       : Response.json(oneOff),
   });
   const json = await api.completeChat({ message: "One question" });
-  const events = await collect(api.streamChat({ message: "One question" }));
+  const events = primary(await collect(api.streamChat({ message: "One question" })));
   assert.deepEqual(json, oneOff);
   assert.equal(events[0].data.session_id, null);
   assert.deepEqual(events.at(-1), { event: "run.completed", data: oneOff });
@@ -165,6 +194,24 @@ test("a terminal error event surfaces its own code and message, not stream_incom
     error.message.includes("the store is down"));
 });
 
+test("the 2.0.0 event names still arrive, once each, right after their 2.0.1 replacement", async () => {
+  const api = createHarborClient({ baseUrl: "https://example.test", fetchImpl: async () =>
+    sseResponse(byteStream(
+      frame("run.started", { session_id: "session-1", mode: "classic", replayed: false }) +
+      frame("message.delta", { content: "Hello 🌊" }) +
+      frame("run.completed", completion),
+    )) });
+  const events = await collect(api.streamChat({ message: "hello" }));
+  assert.deepEqual(events.map((event) => event.event), [
+    "run.started", "response.started",
+    "message.delta", "response.output_text.delta",
+    "run.completed", "response.completed",
+  ]);
+  assert.deepEqual(events[1].data, events[0].data);
+  assert.deepEqual(events[3].data, events[2].data);
+  assert.deepEqual(events[5].data, events[4].data);
+});
+
 test("two interleaved requests keep independent buffers and cancellation", async () => {
   function controlled() {
     let writer;
@@ -189,6 +236,8 @@ test("two interleaved requests keep independent buffers and cancellation", async
   const [one, two] = await Promise.all([a.next(), b.next()]);
   assert.equal(one.value.data.content, "one");
   assert.equal(two.value.data.content, "two");
+  // Each message.delta also yields its deprecated response.output_text.delta alias.
+  await Promise.all([a.next(), b.next()]);
   const pending = a.next();
   firstAbort.abort();
   await assert.rejects(pending, { name: "AbortError" });
@@ -196,6 +245,7 @@ test("two interleaved requests keep independent buffers and cancellation", async
   assert.equal(second.cancelled, 0);
   second.push("run.completed", { ...completion, session_id: "session-2" });
   assert.equal((await b.next()).value.data.session_id, "session-2");
+  await b.next(); // the deprecated response.completed alias
   assert.equal((await b.next()).done, true);
   assert.equal(secondAbort.signal.aborted, false);
 });
@@ -217,4 +267,9 @@ test("generic helpers send the full route path", async () => {
     return Response.json({ status: "ok" });
   } });
   assert.deepEqual(await api.get("/healthz"), { status: "ok" });
+});
+
+test("the deprecated event-name warning logs exactly once for the whole process", () => {
+  assert.equal(consoleWarnings.length, 1);
+  assert.match(consoleWarnings[0], /response\.completed are deprecated since 2\.0\.1/);
 });

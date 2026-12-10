@@ -123,8 +123,18 @@ create one first and pass its `session_id` from [Chat sessions](#chat-sessions).
 | Event | Data |
 | --- | --- |
 | `run.started` | `session_id`, `mode`, and `replayed`, which is `true` for an idempotent retry |
+| `retrieval.results` | `citations`, the found passages numbered by retrieval rank — a preview, not the final citation order |
 | `message.delta` | `content`, one piece of the answer as the model generates it |
+| `citation` | one `ChatCitation`, numbered by the order the answer actually cites it (the authoritative order) |
+| `usage` | the same `ChatUsage` the completion body carries |
 | `run.completed` | the same body `completeChat` returns |
+
+**Deprecated, 2.0.1 only:** right after each event above, `streamChat` also yields
+its 2.0.0 name with the same data — `response.started`, `response.output_text.delta`,
+`response.completed` — so code still comparing `event.event` against those keeps
+working for this release. The first one logs a single `console.warn` naming the
+replacement. A future release removes these three and the warning, documented as
+Breaking when it does; move to the names in the table above.
 
 The server side of the stream is in
 [Stream the answer](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/README.md#stream-the-answer).

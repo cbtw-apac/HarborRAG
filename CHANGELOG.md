@@ -41,7 +41,7 @@ server, and give each deployment its own Temporal namespace.
 
 #### clients/typescript
 
-- **Breaking.** `ChatStreamEvent` follows the new names above: `run.started`, `message.delta` and `run.completed` replace `response.started`, `response.output_text.delta` and `response.completed`. Code comparing `event.event` against the old names no longer type-checks and would never see its completion event against this release's server. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
+- `ChatStreamEvent` adds every event the server now sends: `run.started`, `retrieval.results`, `message.delta`, `citation`, `usage` and `run.completed`; `retrieval.results` and `citation` carry `ChatCitation`, `usage` carries `ChatUsage`. Previously only `run.started`, `message.delta` and `run.completed` reached the caller, the rest silently skipped. For this release only, `streamChat` also still emits each renamed event's 2.0.0 name (`response.started`, `response.output_text.delta`, `response.completed`) right after it, with the same data, so existing code keeps working; each deprecated name logs one console warning per process. A future release removes the deprecated names, documented there as **Breaking.**. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
 
 ### Fixed
 
