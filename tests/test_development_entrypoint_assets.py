@@ -802,8 +802,12 @@ def _copy_dev_checks(script: Path) -> None:
         target.write_bytes((ROOT / relative).read_bytes())
 
 
-@pytest.mark.parametrize("folder_exists", [True, False])
-def test_dev_api_mounts_the_folder_the_workers_read(tmp_path: Path, folder_exists: bool) -> None:
+@pytest.mark.parametrize(
+    ("folder_exists", "windows_path"), [(True, False), (False, False), (True, True)]
+)
+def test_dev_api_mounts_the_folder_the_workers_read(
+    tmp_path: Path, folder_exists: bool, windows_path: bool
+) -> None:
     project = tmp_path / "project"
     script = project / "scripts/deployment/dev.sh"
     script.parent.mkdir(parents=True)
@@ -816,11 +820,25 @@ def test_dev_api_mounts_the_folder_the_workers_read(tmp_path: Path, folder_exist
     (environment / ".env.database").write_text(
         "HARBORRAG_SECRETS_ENCRYPTION_KEY=test-encryption-key\n", encoding="utf-8"
     )
-    (environment / ".env.connector").write_text("LOCAL_SOURCE_PATH=./notes\n", encoding="utf-8")
+    source_path = "C:\\Users\\me\\notes" if windows_path else "./notes"
+    (environment / ".env.connector").write_text(
+        f"LOCAL_SOURCE_PATH={source_path}\n", encoding="utf-8"
+    )
     if folder_exists:
         (project / "notes").mkdir()
     fake_bin = project / "fake-bin"
     fake_bin.mkdir()
+    if windows_path:
+        # WSL's bash cannot test a drive path; wslpath maps it to the folder it names.
+        fake_wslpath = fake_bin / "wslpath"
+        fake_wslpath.write_text(
+            f"""#!/usr/bin/env sh
+[ "$1" = "-u" ] && [ "$2" = 'C:\\Users\\me\\notes' ] || exit 1
+printf '%s\\n' '{project / "notes"}'
+""",
+            encoding="utf-8",
+        )
+        fake_wslpath.chmod(0o755)
     docker_log = project / "docker.log"
     fake_docker = fake_bin / "docker"
     fake_docker.write_text(

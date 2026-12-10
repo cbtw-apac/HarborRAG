@@ -264,7 +264,15 @@ resolve_local_source_dir() {
         return 0
     fi
     local source_dir
-    if [[ "${local_source_path}" == /* || "${local_source_path}" =~ ^[A-Za-z]:[\\/] ]]; then
+    if [[ "${local_source_path}" =~ ^[A-Za-z]:[\\/] ]]; then
+        # A Windows drive path is not a directory to WSL's bash; wslpath maps it to /mnt/<drive>/.
+        # Git Bash has no wslpath and reads the drive path as it is.
+        if command -v wslpath >/dev/null 2>&1; then
+            source_dir="$(wslpath -u "${local_source_path}")"
+        else
+            source_dir="${local_source_path}"
+        fi
+    elif [[ "${local_source_path}" == /* ]]; then
         source_dir="${local_source_path}"
     else
         source_dir="${ROOT_DIR}/${local_source_path#./}"
