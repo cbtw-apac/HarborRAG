@@ -150,6 +150,17 @@ def test_read_decision_reports_deny_reasons() -> None:
     assert read_decision([], make_facts(), ACTIVE_VERSION).reason is DenyReason.NO_COVERING_GRANT
 
 
+@pytest.mark.parametrize("asked", [ACTIVE_VERSION, OLD_VERSION])
+def test_read_decision_hides_version_state_without_a_covering_grant(
+    asked: DocumentVersionId,
+) -> None:
+    grants = [make_grant(ResourceRef(TENANT, PRJ_A, SRC_OTHER))]
+
+    decision = read_decision(grants, make_facts(), asked)
+
+    assert decision.reason is DenyReason.NO_COVERING_GRANT
+
+
 def test_read_decision_source_grant_does_not_cover_sibling_source() -> None:
     grants = [make_grant(ResourceRef(TENANT, PRJ_A, SRC_CPM))]
     facts = make_facts(project=PRJ_A, source=SRC_OTHER)
