@@ -105,7 +105,7 @@ async def test_put_creates_an_interval_timer_carrying_only_the_schedule_identity
     assert [spec.every.total_seconds() for spec in desired.spec.intervals] == [3600]
     assert desired.spec.cron_expressions == [] and desired.spec.time_zone_name is None
     assert desired.spec.jitter.total_seconds() == 60
-    assert desired.policy.overlap is ScheduleOverlapPolicy.ALLOW_ALL
+    assert desired.policy.overlap is ScheduleOverlapPolicy.SKIP
     assert desired.policy.catchup_window.total_seconds() == 90
     assert desired.state.paused is False and desired.state.note is None
     client.get_schedule_handle.assert_called_with(TEMPORAL_ID)
@@ -144,8 +144,18 @@ async def test_put_replaces_an_existing_timer_in_place() -> None:
     assert update.schedule.action.workflow == "harborrag.schedule_slot"
     assert update.schedule.spec.cron_expressions == []
     assert update.schedule.spec.intervals[0].every.total_seconds() == 7200
-    assert update.schedule.policy.overlap is ScheduleOverlapPolicy.ALLOW_ALL
+    assert update.schedule.policy.overlap is ScheduleOverlapPolicy.SKIP
     assert (update.schedule.state.paused, update.schedule.state.note) == (False, None)
+
+
+async def test_queue_uses_temporal_buffer_one() -> None:
+    client = _Client()
+
+    await _timers(client).put(_schedule(if_running="queue"), catch_up_window_seconds=60)
+
+    assert (
+        client.create_schedule.await_args.args[1].policy.overlap is ScheduleOverlapPolicy.BUFFER_ONE
+    )
 
 
 async def test_missing_timers_are_no_ops() -> None:

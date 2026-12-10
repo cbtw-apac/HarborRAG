@@ -368,6 +368,25 @@ class _SlotWorker:
             raise outcome
 
 
+def test_schedule_reconciliation_retries_unavailable_timer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api_app, "_SCHEDULE_SYNC_RETRY_INTERVAL_SECONDS", 0)
+    calls = 0
+
+    async def reconcile() -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("timer unavailable")
+        return 2
+
+    app = SimpleNamespace(
+        state=SimpleNamespace(app_service=SimpleNamespace(reconcile_schedule_timers=reconcile))
+    )
+    asyncio.run(api_app._reconcile_schedule_timers(app))  # type: ignore[arg-type]
+
+    assert calls == 2
+
+
 @pytest.mark.parametrize(
     ("outcomes", "starts"),
     [

@@ -173,6 +173,49 @@ async def test_put_creates_a_schedule_and_sets_its_timer() -> None:
     }
 
 
+async def test_reconcile_restores_timers_for_all_tenants_and_propagates_failures() -> None:
+    world = _world()
+    await _put(world)
+    other = replace(world.schedules.rows[(TENANT, "nightly")], tenant_id="other")
+    world.schedules.rows[("other", "nightly")] = other
+    world.timers.calls.clear()
+
+    assert await world.service.reconcile_timers() == 2
+    assert [call[0] for call in world.timers.calls] == ["put", "put"]
+    world.timers.unreachable = True
+    with pytest.raises(HarborUnavailableError):
+        await world.service.reconcile_timers()
+
+
+async def test_buffered_slot_checks_worker_delay_not_temporal_buffer_delay() -> None:
+    world = _world()
+    await _put(world, replace(WRITE, if_running="queue"))
+    started_at = DUE + timedelta(hours=2)
+
+    result = await world.service.run_slot(
+        KEY, due_at=DUE, workflow_started_at=started_at, fired_at=started_at + timedelta(seconds=5)
+    )
+    assert result.outcome == "started"
+    late = await world.service.run_slot(
+        KEY, due_at=DUE, workflow_started_at=started_at, fired_at=started_at + timedelta(minutes=5)
+    )
+    assert late.outcome == "ignored"
+
+
+async def test_successful_run_records_completion_time() -> None:
+    world = _world()
+    await _put(world)
+    await world.service.run_slot(KEY, due_at=DUE)
+    world.runs.add("ing_1", IngestionTaskState.COMPLETED)
+    world.runs.tasks["ing_1"] = world.runs.tasks["ing_1"].model_copy(update={"completed_at": DUE})
+
+    await world.service.finish_run(KEY, "ing_1")
+
+    view, _ = await world.service.get(KEY)
+    assert view["last_run_at"] is not None
+    assert view["last_success_at"] == DUE
+
+
 async def test_put_overwrite_keeps_the_pause_and_widens_the_catch_up_window() -> None:
     world = _world()
     await _put(world)

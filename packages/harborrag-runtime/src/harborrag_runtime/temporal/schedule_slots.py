@@ -44,6 +44,7 @@ _ACTIVITY_TIMEOUT: Final = timedelta(seconds=60)
 _START_ONCE: Final = RetryPolicy(maximum_attempts=1)
 _RETRY_BRIEFLY: Final = RetryPolicy(maximum_attempts=3)
 _SCHEDULED_START: Final = SearchAttributeKey.for_datetime("TemporalScheduledStartTime")
+_BUFFERED_START_PATCH: Final = "harborrag-schedule-buffered-start"
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +75,7 @@ class SlotRunInput:
         due_at: When the slot came due.
         attempt: ``due`` when it came due, ``after_wait`` once the run it waited for ended.
         fired_at: When the workflow ran the attempt; ``None`` skips the lateness check.
+        workflow_started_at: When Temporal started the slot workflow, before worker delay.
     """
 
     tenant_id: str
@@ -81,6 +83,7 @@ class SlotRunInput:
     due_at: datetime
     attempt: str = SlotAttempt.DUE.value
     fired_at: datetime | None = None
+    workflow_started_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +216,9 @@ async def _run_slot(
     request: ScheduleSlotInput, due_at: datetime, attempt: SlotAttempt
 ) -> SlotRunResult:
     """Start the slot's run once: a retried start would find its own run and record a skip."""
+    workflow_started_at = (
+        workflow.info().workflow_start_time if workflow.patched(_BUFFERED_START_PATCH) else None
+    )
     result: SlotRunResult = await workflow.execute_activity(
         "harborrag.run_schedule_slot",
         SlotRunInput(
@@ -221,6 +227,7 @@ async def _run_slot(
             due_at=due_at,
             attempt=attempt.value,
             fired_at=workflow.now(),
+            workflow_started_at=workflow_started_at,
         ),
         result_type=SlotRunResult,
         start_to_close_timeout=_ACTIVITY_TIMEOUT,
@@ -298,6 +305,7 @@ class ScheduleSlotActivities:
             due_at=request.due_at,
             attempt=SlotAttempt(request.attempt),
             fired_at=request.fired_at,
+            workflow_started_at=request.workflow_started_at,
         )
         return SlotRunResult(outcome=start.outcome, ingestion_id=start.ingestion_id)
 
