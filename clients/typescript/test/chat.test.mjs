@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import test, { after, before } from "node:test";
+import { execFileSync } from "node:child_process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { createHarborClient, HarborApiRequestError, HarborChatStreamError } from "../src/index.ts";
 import { parseSse } from "../src/sse.ts";
@@ -48,18 +50,6 @@ const LEGACY_EVENT_NAMES = new Set([
 function primary(events) {
   return events.filter((event) => !LEGACY_EVENT_NAMES.has(event.event));
 }
-
-// The deprecation warning fires once per process (module-level flag), so every console.warn
-// across this whole file is captured here and checked once, in the last test below.
-const consoleWarnings = [];
-let originalConsoleWarn;
-before(() => {
-  originalConsoleWarn = console.warn;
-  console.warn = (...args) => consoleWarnings.push(args.join(" "));
-});
-after(() => {
-  console.warn = originalConsoleWarn;
-});
 
 test("SSE parser handles split UTF-8, CRLF, comments and multiline data", async () => {
   const text = ': heartbeat\r\nevent: custom\r\ndata: {"text":\r\ndata: "🌊"}\r\n\r\n' +
@@ -270,6 +260,14 @@ test("generic helpers send the full route path", async () => {
 });
 
 test("the deprecated event-name warning logs exactly once for the whole process", () => {
-  assert.equal(consoleWarnings.length, 1);
-  assert.match(consoleWarnings[0], /response\.completed are deprecated since 2\.0\.1/);
+  // The "warned once" flag lives at module scope in chat.ts, so this needs a process
+  // of its own: run with just this test selected, nothing else would have streamed
+  // yet to trip it, and a shared process would see it already tripped by an earlier
+  // test in this file instead.
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  execFileSync(process.execPath, [
+    "--experimental-strip-types",
+    "--import", "./test/register.mjs",
+    "./test/fixtures/warn_once.mjs",
+  ], { cwd: root, stdio: "pipe" });
 });

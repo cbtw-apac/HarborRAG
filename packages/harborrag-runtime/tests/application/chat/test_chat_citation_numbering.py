@@ -134,6 +134,33 @@ def test_an_open_marker_fed_one_piece_at_a_time_stays_linear() -> None:
     )
 
 
+def test_a_nested_open_bracket_does_not_get_swallowed_by_the_held_one() -> None:
+    """A "[" that arrives while another is already held must start its own marker."""
+    whole = CitationNumbering(PASSAGES)
+    whole_text = whole.feed("[[7]]") + whole.finish()
+
+    streamed = CitationNumbering(PASSAGES)
+    streamed_text = streamed.feed("[") + streamed.feed("[7]]") + streamed.finish()
+
+    assert streamed_text == whole_text == "[]"
+    assert streamed.dropped == whole.dropped == 1
+
+
+def test_a_backtick_run_split_by_the_held_bracket_boundary_still_toggles_once() -> None:
+    """The code-fence delimiter that resolves a held bracket must not be cut in half."""
+    passages = PASSAGES[:1]
+    answer = "[9``[1]``"  # an invented [9] releases right where a ``-code span opens
+
+    whole = CitationNumbering(passages)
+    whole_text = whole.feed(answer) + whole.finish()
+
+    streamed = CitationNumbering(passages)
+    streamed_text = streamed.feed("[") + streamed.feed("9``[1]``") + streamed.finish()
+
+    assert streamed_text == whole_text
+    assert streamed.dropped == whole.dropped
+
+
 def test_every_split_into_up_to_three_pieces_gives_the_same_text() -> None:
     whole = _numbered([ANSWER])[0]
     cuts = range(len(ANSWER) + 1)

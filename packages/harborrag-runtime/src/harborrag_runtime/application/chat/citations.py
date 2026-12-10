@@ -77,9 +77,10 @@ class CitationNumbering:
             if end is None:
                 self._pending += text
                 return ""
-            # The breaking character -- a closing "]" or anything else that cannot
-            # continue a held marker -- belongs with what it closes, not the remainder.
-            split = end.start() + 1
+            # A closing "]" belongs with what it closes. Anything else -- another
+            # "[" starting a marker of its own, a backtick run, plain text -- was
+            # never part of this one and must be fed again, whole, on its own.
+            split = end.start() + 1 if text[end.start()] == "]" else end.start()
             resolved = self._rewrite(self._pending + text[:split])
             self._pending = ""
             self._open_bracket = False
