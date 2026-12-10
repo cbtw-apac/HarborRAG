@@ -202,12 +202,14 @@ async def test_removal_keeps_labelled_documents_without_purge_and_drops_them_wit
     kept_job = await sql_world.jobs.get(job_id, tenant_ids=None)
     kept_labels = await _document_labels(sql_world.engine)
     kept_status = await _source_status(sql_world.engine, stored.id)
+    claimed = await service.claim_removal(stored, job_id=job_id, purge=True)
     await service.finish_deletion(stored, job_id=job_id, purge=True)
     purged_job = await sql_world.jobs.get(job_id, tenant_ids=None)
 
     assert kept_job is not None and kept_job.status == "succeeded"
     assert kept_labels == [(DOCUMENT_ID, stored.project_id, stored.id)]
     assert kept_status == "deleted"
+    assert claimed
     assert purged_job is not None and purged_job.status == "succeeded"
     assert await _document_labels(sql_world.engine) == []
     assert await _source_status(sql_world.engine, stored.id) is None

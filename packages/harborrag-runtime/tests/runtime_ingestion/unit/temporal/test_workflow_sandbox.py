@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
+import sys
 import uuid
 from collections.abc import AsyncIterator
 from types import ModuleType
@@ -10,6 +12,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
+from temporalio import workflow
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowHandle
 from temporalio.testing import WorkflowEnvironment
@@ -17,6 +20,7 @@ from temporalio.worker import Worker
 
 from harborrag_runtime.temporal.document_workflow import DocumentIngestionWorkflow
 from harborrag_runtime.temporal.sandbox import workflow_sandbox_runner
+from harborrag_runtime.temporal.schedule_slots import ScheduleSlotWorkflow
 from harborrag_runtime.temporal.schemas import DocumentIngestionInput
 from harborrag_runtime.temporal.source_workflow import SourceIngestionWorkflow
 
@@ -55,6 +59,25 @@ def test_runner_keeps_workflow_modules_and_their_parents_sandboxed() -> None:
         "harborrag_runtime.temporal.document_workflow",
     ):
         assert sandboxed not in runner.restrictions.passthrough_modules
+
+
+@pytest.mark.asyncio
+async def test_runner_validates_workflows_after_beartype_installs_its_import_hook(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another suite's import hook in the same process must not fail sandbox validation.
+
+    ``key_value.aio``, which fastmcp imports for the MCP server's suite, installs
+    ``beartype.claw``'s path hook. Run in one process with that suite, the slot
+    workflow failed validation and the tests awaiting it hung. The hook is installed
+    into copies of the import state so it cannot reach the rest of the worker.
+    """
+    monkeypatch.setattr(sys, "path_hooks", list(sys.path_hooks))
+    monkeypatch.setattr(sys, "path_importer_cache", dict(sys.path_importer_cache))
+    importlib.import_module("key_value.aio")
+    definition = workflow._Definition.must_from_class(ScheduleSlotWorkflow)
+
+    workflow_sandbox_runner([ScheduleSlotWorkflow]).prepare_workflow(definition)
 
 
 @pytest_asyncio.fixture

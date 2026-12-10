@@ -207,3 +207,55 @@ async def test_source_key_of_deleted_connection_stays_taken(
 
     listed, _ = await connections.list(tenant_ids=SCOPE)
     assert listed == []
+
+
+async def test_put_never_writes_over_a_connection_being_deleted(
+    connections: ConnectionRepositoryPort,
+) -> None:
+    """A removal's ``deleting`` claim wins over a put that read the version before it.
+
+    ``set_status`` does not advance the version, so only the status guard stops the
+    put. Kills the mutant that drops the status condition from the swap: the put
+    would bring the claimed row back to ``active`` while its removal runs.
+    """
+    stored, _ = await connections.put(_connection("cpm"))
+    claimed = await connections.set_status(
+        tenant_id=CBTW,
+        source_key=stored.source_key,
+        status="deleting",
+        detail=DELETE_DETAIL,
+        only_from=frozenset({"active"}),
+    )
+
+    with pytest.raises(HarborPreconditionFailedError):
+        await connections.put(_connection("cpm"), expected_version=stored.version)
+
+    kept = await connections.get_by_source_key(tenant_id=CBTW, source_key=stored.source_key)
+    assert claimed
+    assert kept is not None and (kept.status, kept.version) == ("deleting", stored.version)
+
+
+async def test_delete_only_from_keeps_a_row_in_another_status(
+    connections: ConnectionRepositoryPort,
+) -> None:
+    """A removal's row delete applies only to a row still ``deleting``.
+
+    Kills the mutant that ignores ``only_from`` in ``delete``: a purge that ends after
+    the connection came back would drop the live row.
+    """
+    stored, _ = await connections.put(_connection("cpm"))
+    identity = {
+        "tenant_id": CBTW,
+        "project_id": stored.project_id,
+        "connection_id": stored.connection_id,
+    }
+
+    await connections.delete(**identity, only_from=frozenset({"deleting"}))
+    kept = await connections.get(**identity)
+    await connections.set_status(
+        tenant_id=CBTW, source_key=stored.source_key, status="deleting", detail=DELETE_DETAIL
+    )
+    await connections.delete(**identity, only_from=frozenset({"deleting"}))
+
+    assert kept is not None and kept.status == "active"
+    assert await connections.get(**identity) is None

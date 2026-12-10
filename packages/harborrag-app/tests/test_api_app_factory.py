@@ -35,6 +35,17 @@ def test_root_redirects_to_the_docs() -> None:
         assert "/" not in client.get("/openapi.json").json()["paths"]
 
 
+@pytest.mark.graybox
+@pytest.mark.parametrize("docs_enabled", [True, False])
+def test_metric_route_templates_are_the_documented_paths_in_order(docs_enabled: bool) -> None:
+    """Metrics label requests with exactly the paths the schema documents, first match first."""
+    app = create_fastapi_app(ApiSettings(docs_enabled=docs_enabled))
+
+    templates = [template for template, _pattern in app.state.api_metric_routes]
+
+    assert templates == list(app.openapi()["paths"])
+
+
 @pytest.mark.blackbox
 def test_docs_disabled_by_settings() -> None:
     """docs_enabled=False closes docs while root remains a useful health link."""

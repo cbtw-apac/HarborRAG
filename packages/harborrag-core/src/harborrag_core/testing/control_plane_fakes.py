@@ -107,7 +107,8 @@ class FakeConnectionRepository:
     """Dict-backed ConnectionRepositoryPort mirroring the SQL adapter's rules.
 
     A connection with status ``deleted`` stays stored but is hidden from every read
-    except a list of that status, and ``put`` revives it.
+    except a list of that status, and ``put`` revives it. ``put`` never writes over a
+    ``deleting`` connection, as SQL's status-guarded swap refuses to.
 
     Attributes:
         connections: Stored connections by internal id, deleted ones included.
@@ -220,6 +221,8 @@ class FakeConnectionRepository:
             raise HarborPreconditionFailedError("connection already exists")
         if expected_version is not None and expected_version != stored.version:
             raise HarborPreconditionFailedError("connection version does not match")
+        if stored.status == "deleting":
+            raise HarborPreconditionFailedError("connection changed during the write")
         return self._overwrite(stored, connection), "overwritten"
 
     def _overwrite(self, stored: Connection, connection: Connection) -> Connection:
@@ -256,10 +259,17 @@ class FakeConnectionRepository:
                 return True
         return False
 
-    async def delete(self, *, tenant_id: str, project_id: str, connection_id: str) -> None:
-        """Drop the connection if present."""
+    async def delete(
+        self,
+        *,
+        tenant_id: str,
+        project_id: str,
+        connection_id: str,
+        only_from: frozenset[ConnectionStatus] | None = None,
+    ) -> None:
+        """Drop the connection if present and, with ``only_from``, in one of those statuses."""
         found = self._find(tenant_id, project_id, connection_id)
-        if found is not None:
+        if found is not None and (only_from is None or found.status in only_from):
             del self.connections[found.id]
 
 

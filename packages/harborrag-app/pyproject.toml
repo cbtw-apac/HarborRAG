@@ -34,8 +34,6 @@ api = [
     "pydantic-settings>=2.2",
     "pyjwt[crypto]>=2.8",
     "redis>=5,<6",
-    "sse-starlette>=2.1",
-    "websockets>=12",
 ]
 durable = ["harborrag-runtime[temporal]==2.0.0"]
 production = [

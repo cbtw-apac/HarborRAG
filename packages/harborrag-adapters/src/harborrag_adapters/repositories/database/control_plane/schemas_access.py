@@ -136,7 +136,9 @@ class AclGrantRow(Base):
     The foreign keys are RESTRICT and MATCH SIMPLE: a NULL ``project_id`` or
     ``source_id`` skips its key, and a named one must exist in the grant's tenant, a
     source under the named project. A group holds at most one grant per target,
-    whatever its role. ``all_tenants`` marks ALL mode, which names no project or source.
+    whatever its role. ``all_tenants`` marks ALL mode, which names no project or source;
+    ``uq_acl_grants_target`` leaves it out, so a group's ALL grant and a grant on its
+    own tenant cannot both exist, and the admin store matches targets the same way.
     """
 
     __tablename__ = "acl_grants"
@@ -199,9 +201,11 @@ class AclApiKeyRow(Base):
     """acl_api_keys: hashed API keys, each owned by exactly one user or one group.
 
     The columns follow ``mcp_api_keys``, with ``user_id`` and ``group_id`` in place of
-    ``owner``. Only the SHA-256 of a key is stored. ``key_id`` and ``secret_hash`` must
+    ``owner``. Only the SHA-256 of a key is stored, and no two keys share it, so a lookup
+    by hash finds at most one key. ``key_id`` and ``secret_hash`` must
     be lowercase hex on every dialect: PostgreSQL checks a regex, SQLite checks length
-    plus GLOB. The owner foreign keys are RESTRICT, so an owner with a key, revoked or
+    plus GLOB. SQLite's ``length`` and GLOB stop at an embedded NUL, so its check also
+    needs the byte length to match. The owner foreign keys are RESTRICT, so an owner with a key, revoked or
     not, cannot be deleted.
     """
 
@@ -211,14 +215,16 @@ class AclApiKeyRow(Base):
             dialect="postgresql"
         ),
         sa.CheckConstraint(
-            "length(key_id) = 24 AND key_id NOT GLOB '*[^0-9a-f]*'",
+            "length(key_id) = 24 AND length(CAST(key_id AS BLOB)) = 24 "
+            "AND key_id NOT GLOB '*[^0-9a-f]*'",
             name=conv("ck_acl_api_keys_key_id"),
         ).ddl_if(dialect="sqlite"),
         sa.CheckConstraint(
             "secret_hash ~ '^[0-9a-f]{64}$'", name=conv("ck_acl_api_keys_hash")
         ).ddl_if(dialect="postgresql"),
         sa.CheckConstraint(
-            "length(secret_hash) = 64 AND secret_hash NOT GLOB '*[^0-9a-f]*'",
+            "length(secret_hash) = 64 AND length(CAST(secret_hash AS BLOB)) = 64 "
+            "AND secret_hash NOT GLOB '*[^0-9a-f]*'",
             name=conv("ck_acl_api_keys_hash"),
         ).ddl_if(dialect="sqlite"),
         sa.CheckConstraint(
@@ -243,6 +249,7 @@ class AclApiKeyRow(Base):
         ),
         sa.Index("ix_acl_api_keys_user", "user_id"),
         sa.Index("ix_acl_api_keys_group", "group_id"),
+        sa.Index("uq_acl_api_keys_secret_hash", "secret_hash", unique=True),
     )
 
     key_id: Mapped[str] = mapped_column(sa.String(24), primary_key=True)

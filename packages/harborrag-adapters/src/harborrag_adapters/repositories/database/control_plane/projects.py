@@ -5,11 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 
 from harborrag_adapters.repositories.database.control_plane.schemas import (
     ProjectRow,
 )
-from harborrag_core.contracts.errors import HarborConflictError, HarborPreconditionFailedError
+from harborrag_core.contracts.errors import (
+    HarborConflictError,
+    HarborInUseError,
+    HarborPreconditionFailedError,
+)
 from harborrag_core.domain.project import Project
 
 from .mapping import project_to_domain, utc_now
@@ -90,9 +95,17 @@ class SqlProjectRepository:
         return stored
 
     async def delete(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> None:
-        """Delete the project row within ``tenant_ids`` (index tombstones are the engine's job)."""
+        """Delete the project row within ``tenant_ids`` (index tombstones are the engine's job).
+
+        Raises:
+            HarborInUseError: A connection still references the project, for example one
+                created after the caller checked.
+        """
         statement = sa.delete(ProjectRow).where(ProjectRow.id == project_id)
         if tenant_ids is not None:
             statement = statement.where(ProjectRow.tenant_id.in_(tenant_ids))
-        async with self.sessions.begin() as session:
-            await session.execute(statement)
+        try:
+            async with self.sessions.begin() as session:
+                await session.execute(statement)
+        except IntegrityError as error:
+            raise HarborInUseError("the project still has connections") from error

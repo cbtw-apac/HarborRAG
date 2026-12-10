@@ -40,6 +40,11 @@ pytestmark = [
     pytest.mark.filterwarnings(
         "ignore:Skipped unsupported reflection of expression-based index:sqlalchemy.exc.SAWarning"
     ),
+    # PostgreSQL reflects the NOT VALID label check with a ``not_valid`` option that
+    # SQLAlchemy's CheckConstraint cannot take back; the check itself is unaffected.
+    pytest.mark.filterwarnings(
+        "ignore:Can't validate argument 'dialect_options':sqlalchemy.exc.SAWarning"
+    ),
 ]
 
 NOW = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
@@ -389,6 +394,23 @@ def test_duplicate_grant_same_target_any_role_rejected(database: _AccessDatabase
     assert database.count("acl_grants") == 3
 
 
+def test_all_tenants_grant_and_home_tenant_grant_cannot_coexist(
+    database: _AccessDatabase,
+) -> None:
+    """A group's ALL grant takes the target slot of a grant on its own tenant.
+
+    ``uq_acl_grants_target`` leaves ``all_tenants`` out on purpose, and the admin store
+    matches targets the same way. Kills the mutant ``all_tenants`` added to the index.
+    """
+    admins = _add_group(database, CBTW, name="ACL-Admins")
+    _grant(database, admins, CBTW, all_tenants=True)
+
+    with pytest.raises(IntegrityError, match="uq_acl_grants_target"):
+        _grant(database, admins, CBTW, role=GrantRole.ADMIN.value)
+
+    assert database.count("acl_grants") == 1
+
+
 @pytest.mark.parametrize(
     "owner_columns",
     [pytest.param(("user_id", "group_id"), id="both"), pytest.param((), id="neither")],
@@ -403,6 +425,32 @@ def test_key_names_exactly_one_owner(
         _add_key(database, CBTW, **{column: owners[column] for column in owner_columns})
 
     assert database.count("acl_api_keys") == 0
+
+
+def test_two_keys_cannot_share_a_secret_hash(database: _AccessDatabase) -> None:
+    """A secret hash names one key, so a lookup by hash finds at most one.
+
+    Kills the mutant ``uq_acl_api_keys_secret_hash`` dropped. SQLite names the column
+    of a violated unique index, PostgreSQL the index.
+    """
+    group_id = _add_group(database, CBTW)
+    key = generate_key("dev")
+    stored = {
+        "tenant_id": CBTW,
+        "group_id": group_id,
+        "secret_hash": key.secret_hash,
+        "environment": "dev",
+        "created_at": NOW,
+        "expires_at": NOW + timedelta(days=7),
+    }
+    database.insert("acl_api_keys", key_id=key.key_id, **stored)
+
+    with pytest.raises(
+        IntegrityError, match=r"uq_acl_api_keys_secret_hash|acl_api_keys\.secret_hash"
+    ):
+        database.insert("acl_api_keys", key_id=generate_key("dev").key_id, **stored)
+
+    assert database.count("acl_api_keys") == 1
 
 
 _OWNERS: Mapping[str, tuple[str, str, str, Callable[[_AccessDatabase, str], str]]] = {
@@ -512,6 +560,19 @@ def test_document_source_from_other_project_rejected(database: _AccessDatabase) 
         _add_document(database, CBTW, **_labels(PROJECT_INTERNAL, "cpm"))
     with _foreign_key_refusal(database, "fk_documents_source_labels"):
         _add_document(database, TENANT_B, **_labels(PROJECT_A, "cpm"))
+
+    assert database.count("documents") == 0
+
+
+def test_document_source_without_project_rejected(database: _AccessDatabase) -> None:
+    """A document that names a source names its project too.
+
+    MATCH SIMPLE skips the label key when ``project_id`` is NULL, so only the check
+    stops a source label that could name any source of any tenant. Kills the mutant
+    ``ck_documents_source_names_project`` dropped.
+    """
+    with pytest.raises(IntegrityError, match="ck_documents_source_names_project"):
+        _add_document(database, CBTW, project_id=None, source_id=canary_source_id("cpm"))
 
     assert database.count("documents") == 0
 
@@ -760,3 +821,52 @@ def test_documents_rebuild_keeps_versions_and_indexes(tmp_path: Path) -> None:
         assert state.broken_references == []
         assert state.version_references == before.version_references
         assert ("documents", "document_id", "document_id", "CASCADE") in state.version_references
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("column", "value", "check"),
+    [
+        pytest.param("key_id", "a" * 23 + "\x00", "ck_acl_api_keys_key_id", id="key-nul-padded"),
+        pytest.param("key_id", "a" * 24 + "\x00zz", "ck_acl_api_keys_key_id", id="key-nul-tail"),
+        pytest.param(
+            "secret_hash", "b" * 63 + "\x00", "ck_acl_api_keys_hash", id="hash-nul-padded"
+        ),
+        pytest.param(
+            "secret_hash", "b" * 64 + "\x00zz", "ck_acl_api_keys_hash", id="hash-nul-tail"
+        ),
+    ],
+)
+def test_sqlite_key_checks_refuse_an_embedded_nul(
+    migrated_sqlite: sa.Engine, column: str, value: str, check: str
+) -> None:
+    """SQLite's key format checks count bytes as well as characters.
+
+    ``length`` and GLOB stop at the first NUL, so a value padded or extended after one
+    would pass them. PostgreSQL text cannot hold a NUL at all. Kills the mutants
+    without the byte-length comparison in either check.
+    """
+    sync = SyncDatabase(
+        migrated_sqlite.url.set(drivername="sqlite+aiosqlite"), enforce_foreign_keys=True
+    )
+    try:
+        database = _AccessDatabase(sync)
+        database.insert("tenants", tenant_id=CBTW)
+        owner = _add_group(database, CBTW)
+        valid = generate_key("dev")
+        row = {"key_id": valid.key_id, "secret_hash": valid.secret_hash, column: value}
+
+        with pytest.raises(IntegrityError, match=check):
+            database.insert(
+                "acl_api_keys",
+                tenant_id=CBTW,
+                group_id=owner,
+                environment="dev",
+                created_at=NOW,
+                expires_at=NOW + timedelta(days=7),
+                **row,
+            )
+
+        assert database.count("acl_api_keys") == 0
+    finally:
+        sync.close()

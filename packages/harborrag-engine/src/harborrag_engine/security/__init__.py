@@ -17,7 +17,10 @@ from .api_key_service import (
     ApiKeyPolicyError,
     ApiKeyVerificationService,
     CreatedKey,
+    KeyNotFound,
+    TenantNotFound,
     VerifiedKey,
+    check_key_name,
 )
 
 __all__ = [
@@ -30,7 +33,8 @@ __all__ = [
     "ApiKeyPolicyError",
     "ApiKeyVerificationService",
     "CreatedKey",
-    "DropReason",
-    "FinalCheck",
+    "KeyNotFound",
+    "TenantNotFound",
     "VerifiedKey",
+    "check_key_name",
 ]

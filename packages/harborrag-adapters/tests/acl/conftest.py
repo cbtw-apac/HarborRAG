@@ -111,11 +111,14 @@ async def acl_postgres_url(
     """Yield the owner's URL on a fresh copy of the template, dropped after the test.
 
     A copy per test replaces row cleanup, because the triggers refuse DELETE and
-    TRUNCATE on the audit log.
+    TRUNCATE on the audit log. A copy does not keep the template's database grants, so
+    the revoke of PUBLIC's TEMPORARY that migration 0053 made is applied again.
     """
     name = f"harborrag_acl_{uuid4().hex}"
     await _run_outside_transaction(
-        acl_postgres_admin_url, f'CREATE DATABASE "{name}" TEMPLATE "{acl_postgres_template}"'
+        acl_postgres_admin_url,
+        f'CREATE DATABASE "{name}" TEMPLATE "{acl_postgres_template}"',
+        f'REVOKE TEMPORARY ON DATABASE "{name}" FROM PUBLIC',
     )
     try:
         yield acl_postgres_admin_url.set(database=name)

@@ -1,4 +1,4 @@
-"""The migration runner commits an ``autocommit_block`` on PostgreSQL, which has transactional DDL."""
+"""The migration runner commits an ``autocommit_block`` on PostgreSQL, whose DDL is transactional."""
 
 from __future__ import annotations
 
@@ -68,9 +68,11 @@ async def test_a_committed_revision_survives_a_later_failing_one_on_postgresql(
 ) -> None:
     """Kills the mutant that drops ``transaction_per_migration``; only PostgreSQL shows it.
 
-    SQLite has no transactional DDL, so its unit variant cannot tell. Without one
-    transaction per revision, PostgreSQL rolls r1's version stamp back with r2's
-    failure, although the autocommit block already committed r1's batch.
+    The SQLite unit variant cannot tell: the sqlite3 driver's legacy transaction
+    control commits DDL issued before the first write, although SQLite itself could
+    roll it back. Without one transaction per revision, PostgreSQL rolls r1's version
+    stamp back with r2's failure, although the autocommit block already committed r1's
+    batch.
     """
     config = _build_config(empty_database_url.render_as_string(hide_password=False))
     config.set_main_option("script_location", str(_script_directory(tmp_path)))
