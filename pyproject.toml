@@ -212,6 +212,7 @@ markers = [
     "chaos: deterministic fault-injection and recovery tests",
     "performance: bounded local performance and concurrency tests",
     "load: correctness-oriented local micro-load tests",
+    "acl: ACL release-gate group",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",

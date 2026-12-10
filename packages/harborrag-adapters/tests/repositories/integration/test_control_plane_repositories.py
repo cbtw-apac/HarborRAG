@@ -19,6 +19,9 @@ from harborrag_adapters.repositories.database.control_plane.migrations import (
     run_migrations,
 )
 from harborrag_adapters.repositories.database.control_plane.schemas import Base
+from harborrag_adapters.repositories.database.control_plane.schemas_access import (
+    include_in_comparison,
+)
 from harborrag_adapters.repositories.database.ingestion_control.schema import (
     METADATA as INGESTION_METADATA,
 )
@@ -61,6 +64,7 @@ EXPECTED_TABLES = {
 
 @pytest.mark.whitebox
 def test_migration_config_preserves_percent_encoded_credentials() -> None:
+    """The Alembic config hands env.py the DSN with its percent-encoded password intact."""
     dsn = "postgresql+asyncpg://harbor:p%40ss%25word@db:5432/harbor"
 
     config = _build_config(dsn)
@@ -71,9 +75,12 @@ def test_migration_config_preserves_percent_encoded_credentials() -> None:
 @pytest.mark.asyncio
 @pytest.mark.whitebox
 async def test_in_memory_engine_keeps_data_alive_across_connections() -> None:
-    """In-memory SQLite must use a shared pool: each new connection off a
-    NullPool engine opens its own private, empty `:memory:` database, so a
-    session after the first would silently see no data at all."""
+    """In-memory SQLite must use a shared pool.
+
+    Each new connection off a NullPool engine opens its own private, empty
+    `:memory:` database, so a session after the first would silently see no
+    data at all.
+    """
     engine = create_control_plane_engine("sqlite+aiosqlite:///:memory:")
     try:
         async with engine.begin() as connection:
@@ -92,7 +99,7 @@ def test_migrations_create_all_tables_and_are_idempotent(tmp_path: Path) -> None
     """Migrations create both control planes; a second run is a no-op."""
     dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
     run_migrations(dsn)
-    run_migrations(dsn)  # idempotent: upgrade head twice must not fail
+    run_migrations(dsn)
     sync_engine = sa.create_engine(f"sqlite:///{tmp_path}/control.db")
     tables = set(sa.inspect(sync_engine).get_table_names())
     sync_engine.dispose()
@@ -112,7 +119,6 @@ def test_legacy_0009_conversation_schema_is_repaired_without_data_loss(
     carry the repaired rows into ``conversation_messages`` before renaming
     the table to ``conversation_memory_legacy``.
     """
-
     dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
     config = _build_config(dsn)
     command.upgrade(config, "0008")
@@ -221,13 +227,14 @@ def test_legacy_0009_conversation_schema_is_repaired_without_data_loss(
 @pytest.mark.whitebox
 def test_migration_baseline_matches_current_metadata(tmp_path: Path) -> None:
     """The squashed baseline must not drift from either database metadata tree."""
-
     dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
     run_migrations(dsn)
     sync_engine = sa.create_engine(f"sqlite:///{tmp_path}/control.db")
     try:
         with sync_engine.connect() as connection:
-            context = MigrationContext.configure(connection)
+            context = MigrationContext.configure(
+                connection, opts={"include_object": include_in_comparison}
+            )
             differences = compare_metadata(
                 context,
                 [Base.metadata, INGESTION_METADATA],
@@ -251,7 +258,6 @@ def test_legacy_0007_database_upgrades_to_authoritative_tenancy(
     database (see 0008's downgrade() docstring). The column must survive a
     downgrade-then-upgrade round trip intact.
     """
-
     dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
     run_migrations(dsn)
     config = _build_config(dsn)
@@ -283,6 +289,7 @@ def test_legacy_0007_database_upgrades_to_authoritative_tenancy(
 
 @pytest.mark.whitebox
 def test_consolidated_baseline_downgrades_cleanly(tmp_path: Path) -> None:
+    """Downgrading from head to base leaves only the alembic_version table."""
     dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
     run_migrations(dsn)
 
