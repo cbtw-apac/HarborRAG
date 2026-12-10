@@ -23,6 +23,7 @@ from harborrag_adapters.connectors.exceptions import (
     AuthenticationError,
     AuthorizationError,
     FetchError,
+    RefusedResponseError,
 )
 from harborrag_adapters.connectors.limits import DEFAULT_ALLOWED_EXTENSIONS
 from harborrag_adapters.connectors.sharepoint.permissions import reject_broad_permissions
@@ -211,17 +212,67 @@ def _site_id_client(graph_site_url: str | None) -> FakeGraphClient:
     return client
 
 
-def test_site_id_is_not_approved_by_a_configured_site_url_for_another_site():
+def test_site_id_for_another_site_than_site_url_is_refused_before_traversal():
     # site_url names the allowlisted Engineering site, but site_id resolves to Finance.
     client = _site_id_client("https://contoso.sharepoint.com/sites/Finance")
     connector = SharePointConnector(
         config(site_url=SITE_URL, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
         client=client,
     )
+    with pytest.raises(RefusedResponseError, match="site_id"):
+        list(connector.discover())
+    assert all(endpoint != "drives/drive1/root/children" for endpoint, _ in client.calls)
+
+
+def test_site_id_of_another_site_is_not_approved_by_a_url_allowlist():
+    client = _site_id_client("https://contoso.sharepoint.com/sites/Finance")
+    connector = SharePointConnector(
+        config(site_url=None, site_id="site1", drive_id="drive1", allowed_sites=[SITE_URL]),
+        client=client,
+    )
     assert list(connector.discover()) == []
     (skip,) = connector.skipped
     assert skip.reason == "NOT_IN_ALLOWLIST"
     assert all(endpoint != "drives/drive1/root/children" for endpoint, _ in client.calls)
+
+
+@pytest.mark.parametrize(
+    ("location", "graph_site_url"),
+    [
+        ({"site_url": SITE_URL}, "https://contoso.sharepoint.com/sites/Finance"),
+        ({"site_url": None, "hostname": "fabrikam.sharepoint.com"}, SITE_URL),
+    ],
+)
+def test_connect_refuses_site_id_that_graph_places_at_another_site(
+    location: dict[str, Any], graph_site_url: str
+):
+    connector = SharePointConnector(
+        config(**location, site_id="site1", drive_id="drive1"),
+        client=_site_id_client(graph_site_url),
+    )
+    with pytest.raises(RefusedResponseError, match="site_id"):
+        connector.connect()
+
+
+@pytest.mark.parametrize(
+    ("location", "graph_site_url"),
+    [
+        ({"site_url": SITE_URL}, "https://CONTOSO.sharepoint.com/sites/engineering/"),
+        (
+            {"site_url": "https://contoso.sharepoint.com/sites/Team%20Site"},
+            "https://contoso.sharepoint.com/sites/Team%20Site",
+        ),
+        ({"site_url": None, "hostname": "contoso.sharepoint.com"}, SITE_URL),
+    ],
+)
+def test_site_id_at_the_configured_site_written_differently_is_discovered(
+    location: dict[str, Any], graph_site_url: str
+):
+    connector = SharePointConnector(
+        config(**location, site_id="site1", drive_id="drive1"),
+        client=_site_id_client(graph_site_url),
+    )
+    assert [record.locator for record in connector.discover()] == ["file1"]
 
 
 def test_site_id_is_approved_by_the_url_graph_reports_for_it():
@@ -253,7 +304,7 @@ def test_load_on_a_fresh_connector_refuses_site_id_of_another_site():
         client=client,
     )
 
-    with pytest.raises(SharePointItemSkippedError, match="NOT_IN_ALLOWLIST"):
+    with pytest.raises(RefusedResponseError, match="site_id"):
         connector.load(_file_record())
     assert client.byte_calls == []
 
