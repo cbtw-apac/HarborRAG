@@ -183,8 +183,9 @@ check fails; `-o json` prints the same report as JSON. In a fresh checkout,
 `connector credentials` warns until `env/.env.connector` holds the credentials of the
 enabled remote connections, and `source path` warns when `HARBORRAG_LOCAL_SOURCE_ROOT`
 names a container path such as `/data/sources`. Warnings do not change the exit code, and
-the stack does not need those values for `harborrag-workspace`: `dev.sh` mounts `docs/`
-into the worker when `LOCAL_SOURCE_PATH` is unset.
+the stack does not need those values for `harborrag-workspace`: when `LOCAL_SOURCE_PATH` is
+unset or names a missing folder, `dev.sh` warns and mounts nothing, so that connector fails
+to build and the others still start.
 
 The Temporal UI is at <http://localhost:8080>, and `dev.sh api` prints the API health URL,
 `http://127.0.0.1:8000/healthz` by default.

@@ -19,7 +19,10 @@ def test_worker_source_mount_comes_from_the_connector_environment() -> None:
     assert "HARBORRAG_LOCAL_SOURCE_MOUNT" not in temporal
     assert "HARBORRAG_LOCAL_SOURCE_MOUNT" not in temporal_env_example
     assert "HARBORRAG_TEMPORAL_API_KEY=" in temporal_env_example
-    assert "${HARBORRAG_LOCAL_SOURCE_DIR:-" in temporal
+    assert "/data/sources:ro" not in temporal
+    assert "${HARBORRAG_LOCAL_SOURCE_DIR:?" in (
+        ROOT / "deploy/compose/docker-compose.temporal.local-source.yml"
+    ).read_text(encoding="utf-8")
     assert "LOCAL_SOURCE_PATH: /data/sources" in temporal
     assert "s/^LOCAL_SOURCE_PATH=//p" in script
     assert "export HARBORRAG_LOCAL_SOURCE_DIR" in script

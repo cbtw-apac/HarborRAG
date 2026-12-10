@@ -210,6 +210,9 @@ temporal_compose() {
     if [[ "${WORKER_DEVICE}" == "gpu" ]]; then
         compose_files+=(--file "${ROOT_DIR}/deploy/compose/docker-compose.temporal.gpu.yml")
     fi
+    if [[ -n "${HARBORRAG_LOCAL_SOURCE_DIR:-}" ]]; then
+        compose_files+=(--file "${ROOT_DIR}/deploy/compose/docker-compose.temporal.local-source.yml")
+    fi
     docker compose \
         --env-file "${ROOT_DIR}/${DATABASE_ENV_FILE}" \
         --env-file "${ROOT_DIR}/${TEMPORAL_ENV_FILE}" \
@@ -225,6 +228,10 @@ api_compose() {
     require_file "${API_ENV_FILE}" "API environment"
     export HARBORRAG_API_ENV_FILE="${ROOT_DIR}/${API_ENV_FILE}"
     export HARBORRAG_MODEL_ENV_FILE="${ROOT_DIR}/${MODEL_ENV_FILE}"
+    local -a compose_files=(--file "${ROOT_DIR}/deploy/compose/docker-compose.yml")
+    if [[ -n "${HARBORRAG_LOCAL_SOURCE_DIR:-}" ]]; then
+        compose_files+=(--file "${ROOT_DIR}/deploy/compose/docker-compose.local-source.yml")
+    fi
     docker compose \
         --project-name harborrag-api \
         --env-file "${ROOT_DIR}/${DATABASE_ENV_FILE}" \
@@ -232,26 +239,42 @@ api_compose() {
         --env-file "${ROOT_DIR}/${CONNECTOR_ENV_FILE}" \
         --env-file "${ROOT_DIR}/${MODEL_ENV_FILE}" \
         --env-file "${ROOT_DIR}/${API_ENV_FILE}" \
-        --file "${ROOT_DIR}/deploy/compose/docker-compose.yml" \
+        "${compose_files[@]}" \
         "$@"
 }
 
 # The API and the workers mount the same folder, so connection tests see what runs read.
+#
+# A missing or wrong LOCAL_SOURCE_PATH only warns and leaves HARBORRAG_LOCAL_SOURCE_DIR
+# unset, so nothing is mounted: /data/sources does not exist, the local-file connector fails
+# to build, and connectors that need no local files still start. An empty placeholder would
+# let a scan complete with zero files and retire documents ingested earlier.
 resolve_local_source_dir() {
+    unset HARBORRAG_LOCAL_SOURCE_DIR
     require_file "${CONNECTOR_ENV_FILE}" "connector environment"
     local local_source_path
     local_source_path="$(
         sed -n 's/^LOCAL_SOURCE_PATH=//p' \
             "${ROOT_DIR}/${CONNECTOR_ENV_FILE}" | tail -n 1
     )"
-    local_source_path="${local_source_path:-docs}"
-    if [[ "${local_source_path}" == /* ]]; then
-        HARBORRAG_LOCAL_SOURCE_DIR="${local_source_path}"
-    else
-        HARBORRAG_LOCAL_SOURCE_DIR="${ROOT_DIR}/${local_source_path#./}"
+
+    if [[ -z "${local_source_path}" ]]; then
+        echo "WARNING: LOCAL_SOURCE_PATH is not set in ${CONNECTOR_ENV_FILE}." \
+            "Nothing is mounted; the local-file connector fails until it is set." >&2
+        return 0
     fi
-    [[ -d "${HARBORRAG_LOCAL_SOURCE_DIR}" ]] ||
-        fail "Local connector source directory does not exist: ${HARBORRAG_LOCAL_SOURCE_DIR}"
+    local source_dir
+    if [[ "${local_source_path}" == /* ]]; then
+        source_dir="${local_source_path}"
+    else
+        source_dir="${ROOT_DIR}/${local_source_path#./}"
+    fi
+    if [[ ! -d "${source_dir}" ]]; then
+        echo "WARNING: Local connector source directory does not exist: ${source_dir}." \
+            "Nothing is mounted; the local-file connector fails until it is fixed." >&2
+        return 0
+    fi
+    HARBORRAG_LOCAL_SOURCE_DIR="${source_dir}"
     export HARBORRAG_LOCAL_SOURCE_DIR
 }
 

@@ -142,7 +142,7 @@ esac
     assert expected_docker_call in docker_calls
     if arguments == ("--build", "up"):
         assert "Building HarborRAG API image" in result.stdout
-        assert "docker-compose.yml up --build" in docker_calls
+        assert " up --build" in docker_calls
 
 
 def test_api_and_worker_reuse_local_images_unless_rebuild_is_requested() -> None:
@@ -848,14 +848,21 @@ esac
     )
 
     calls = docker_log.read_text(encoding="utf-8") if docker_log.exists() else ""
-    api_up = [line for line in calls.splitlines() if "docker-compose.yml up" in line]
+    api_up = [
+        line
+        for line in calls.splitlines()
+        if "--project-name harborrag-api" in line and " up " in line
+    ]
     if folder_exists:
         assert result.returncode == 0, result.stderr
         assert api_up and api_up[0].endswith(f"source_dir={project / 'notes'}")
+        assert "docker-compose.local-source.yml" in api_up[0]
     else:
-        assert result.returncode == 2
+        assert result.returncode == 0, result.stderr
         assert "Local connector source directory does not exist" in result.stderr
-        assert api_up == []
+        assert "Nothing is mounted" in result.stderr
+        assert api_up and api_up[0].endswith("source_dir=")
+        assert "docker-compose.local-source.yml" not in api_up[0]
 
 
 @pytest.mark.parametrize("grant_fails", [False, True])
@@ -911,7 +918,9 @@ esac
     calls = docker_log.read_text(encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert "HarborRAG API is healthy" in result.stdout
-    assert calls.index("docker-compose.yml up") < calls.index("exec -T -e POSTGRES_MCP_PASSWORD")
+    assert calls.index("docker-compose.local-source.yml up") < calls.index(
+        "exec -T -e POSTGRES_MCP_PASSWORD"
+    )
     # The MCP restart hint belongs to an explicit mcp-access, not to every API start.
     assert "mcp.sh --http" not in result.stdout
     if grant_fails:

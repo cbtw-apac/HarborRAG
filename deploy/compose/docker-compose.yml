@@ -64,7 +64,8 @@ services:
       - "127.0.0.1:${HARBORRAG_API_OPS_PORT:-9465}:9465"
     volumes:
       - ../../config:/app/config:ro
-      - ${HARBORRAG_LOCAL_SOURCE_DIR:-../../docs}:/data/sources:ro
+      # /data/sources comes from docker-compose.local-source.yml, which dev.sh adds only
+      # when the LOCAL_SOURCE_PATH folder exists.
     init: true
     stop_grace_period: 30s
     networks:
