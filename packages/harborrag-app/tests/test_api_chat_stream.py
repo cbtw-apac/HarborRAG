@@ -8,7 +8,9 @@ it and ``run.completed`` close the sequence.
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
 
 import pytest
 from app_test_fixtures import MockAppService
@@ -17,6 +19,8 @@ from fastapi.testclient import TestClient
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
+from harborrag_core.models.chat import HarborChatRequest, HarborChatStreamChunk
+from harborrag_core.models.chat.enums import StreamEventType
 
 
 @pytest.fixture
@@ -99,3 +103,66 @@ def test_a_stream_refuses_an_empty_message_before_it_opens(client: TestClient) -
 
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("application/json")
+
+
+def test_a_history_write_failure_after_the_answer_ends_with_one_error_frame(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient
+) -> None:
+    """A failure once frames are already on the wire ends the stream, not the connection."""
+    session_id = _session(client)
+
+    async def _fails_to_store(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("the store is down")
+
+    monkeypatch.setattr(
+        "harborrag_runtime.application.chat.service.record_exchange", _fails_to_store
+    )
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"session_id": session_id, "message": "Explain HarborRAG", "stream": True},
+    )
+
+    assert response.status_code == 200
+    frames = _sse_frames(response.text)
+    names = [name for name, _ in frames]
+    assert "message.delta" in names
+    assert "run.completed" not in names
+    assert names[-1] == "error"
+    assert frames[-1][1]["code"] == "dependency_unavailable"
+
+
+def test_a_stalled_answer_ends_the_stream_at_its_deadline(
+    monkeypatch: pytest.MonkeyPatch, service: MockAppService
+) -> None:
+    """A model that never finishes must not ping forever or hold its capacity slot."""
+    monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
+
+    async def _stalls_after_the_first_piece(
+        request: HarborChatRequest, *, prompt: object | None = None
+    ) -> AsyncIterator[HarborChatStreamChunk]:
+        del request, prompt
+        yield HarborChatStreamChunk(
+            event=StreamEventType.TEXT_DELTA,
+            logical_model="primary",
+            provider="mock",
+            provider_model="mock-chat",
+            deployment="internal-deployment",
+            text_delta=service.chat.answer,
+        )
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(service.chat, "stream", _stalls_after_the_first_piece)
+    settings = ApiSettings.model_construct(
+        api_stream_timeout_seconds=0.05, chat_stream_heartbeat_seconds=1.0
+    )
+
+    with TestClient(create_fastapi_app(settings)) as test_client:
+        response = test_client.post(
+            "/v1/chat/completions", json={"message": "Explain HarborRAG", "stream": True}
+        )
+
+    assert response.status_code == 200
+    frames = _sse_frames(response.text)
+    assert frames[-1][0] == "error"
+    assert frames[-1][1]["code"] == "deadline_exceeded"

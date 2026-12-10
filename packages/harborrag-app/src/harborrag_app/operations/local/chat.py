@@ -8,6 +8,7 @@ headers and event framing belong to the transport.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import asdict
 from typing import TYPE_CHECKING
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from harborrag_app.operations.contract import OPERATIONS
+from harborrag_app.operations.errors import error_body
 from harborrag_app.operations.port import ChatCompletion
 from harborrag_app.operations.principal import Principal
 from harborrag_app.operations.schemas.chat import (
@@ -48,6 +50,8 @@ from harborrag_runtime.memory.access import MemoryAccess
 
 if TYPE_CHECKING:
     from harborrag_runtime.application.composition.service import AppService
+
+logger = logging.getLogger("harborrag.app.operations.local.chat")
 
 
 class ChatOps:
@@ -290,6 +294,10 @@ async def _live_frames(
     numbered (see ``CitationNumbering``). ``citation`` waits for ``TurnCompleted``: each
     one is numbered by the order the answer actually cites it, which only settles once
     the whole answer exists -- that is the authoritative numbering, not the preview's.
+
+    A turn that fails once frames are already on the wire -- HTTP status is fixed by
+    then -- ends with one in-band ``error`` frame, sanitized the same way an ordinary
+    HTTP error response would be, instead of a truncated body with no explanation.
     """
     event_id = 0
 
@@ -299,18 +307,27 @@ async def _live_frames(
         return sse_frame(name, payload, event_id=event_id)
 
     yield _frame("run.started", {"session_id": session_id, "mode": mode, "replayed": False})
-    async for event in events:
-        if isinstance(event, RetrievalFound):
-            citations = [
-                asdict(citation_record(rank, result))
-                for rank, result in enumerate(event.results, start=1)
-            ]
-            yield _frame("retrieval.results", {"citations": citations})
-        elif isinstance(event, AnswerDelta):
-            yield _frame("message.delta", {"content": event.text})
-        elif isinstance(event, TurnCompleted):
-            completion = json.loads(event.completion.body())
-            for citation in completion["citations"]:
-                yield _frame("citation", citation)
-            yield _frame("usage", completion["usage"])
-            yield _frame("run.completed", completion)
+    try:
+        async for event in events:
+            if isinstance(event, RetrievalFound):
+                citations = [
+                    asdict(citation_record(rank, result))
+                    for rank, result in enumerate(event.results, start=1)
+                ]
+                yield _frame("retrieval.results", {"citations": citations})
+            elif isinstance(event, AnswerDelta):
+                yield _frame("message.delta", {"content": event.text})
+            elif isinstance(event, TurnCompleted):
+                completion = json.loads(event.completion.body())
+                for citation in completion["citations"]:
+                    yield _frame("citation", citation)
+                yield _frame("usage", completion["usage"])
+                yield _frame("run.completed", completion)
+    except Exception as exc:  # noqa: BLE001 - every turn failure becomes one sanitized frame
+        logger.exception("Chat turn failed after streaming had already started")
+        body = error_body(exc)
+        yield _frame("error", {"code": body.code, "message": body.message, "details": body.details})
+    finally:
+        aclose = getattr(events, "aclose", None)
+        if aclose is not None:
+            await aclose()

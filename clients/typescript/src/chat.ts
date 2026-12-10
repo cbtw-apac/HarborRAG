@@ -20,11 +20,11 @@ export interface ChatRequestOptions extends HarborRequestOptions {
 }
 
 export type ChatStreamEvent =
-  | { event: "response.started"; data: { session_id: string | null; mode: string; replayed: boolean } }
-  | { event: "response.output_text.delta"; data: { content: string } }
-  | { event: "response.completed"; data: ChatCompletionResponse };
+  | { event: "run.started"; data: { session_id: string | null; mode: string; replayed: boolean } }
+  | { event: "message.delta"; data: { content: string } }
+  | { event: "run.completed"; data: ChatCompletionResponse };
 
-const PROGRESS_EVENTS = new Set(["response.started", "response.output_text.delta"]);
+const PROGRESS_EVENTS = new Set(["run.started", "message.delta"]);
 
 /** Per-request chat methods; readers, buffers and cancellation are never shared between calls. */
 export function createChatMethods(options: HarborClientOptions) {
@@ -80,7 +80,7 @@ export function createChatMethods(options: HarborClientOptions) {
       throw new HarborChatStreamError("missing_body", "The response has no event stream");
     }
     for await (const frame of parseSse(response.body, requestOptions.signal)) {
-      if (!PROGRESS_EVENTS.has(frame.event) && frame.event !== "response.completed") continue;
+      if (!PROGRESS_EVENTS.has(frame.event) && frame.event !== "run.completed") continue;
       let data: Record<string, unknown>;
       try {
         const parsed: unknown = JSON.parse(frame.data);
@@ -89,7 +89,7 @@ export function createChatMethods(options: HarborClientOptions) {
       } catch {
         throw new HarborChatStreamError("invalid_event", "The server returned an invalid JSON event");
       }
-      if (frame.event === "response.completed") {
+      if (frame.event === "run.completed") {
         if (typeof data.completion_id !== "string" || typeof data.answer !== "string") {
           throw new HarborChatStreamError("invalid_event", "The completion event is missing its answer");
         }
@@ -100,7 +100,7 @@ export function createChatMethods(options: HarborClientOptions) {
         yield { event: frame.event, data } as ChatStreamEvent;
       }
     }
-    throw new HarborChatStreamError("stream_incomplete", "The stream ended before response.completed");
+    throw new HarborChatStreamError("stream_incomplete", "The stream ended before run.completed");
   }
 
   function streamChat(request: ChatCompletionRequest, requestOptions: ChatRequestOptions = {}) {

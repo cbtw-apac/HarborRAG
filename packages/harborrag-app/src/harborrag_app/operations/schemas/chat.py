@@ -243,7 +243,8 @@ class Usage(ApiModel):
     citations_dropped: int = Field(
         default=0,
         ge=0,
-        description="Invented markers (naming no retrieved passage) removed from the answer",
+        description="Markers removed from the answer: invented (naming no retrieved passage) "
+        "or naming a passage outside the turn's allowed source scopes",
     )
 
 

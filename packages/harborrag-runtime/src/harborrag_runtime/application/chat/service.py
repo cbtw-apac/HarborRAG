@@ -282,20 +282,26 @@ class ChatApplicationService:
                     yield AnswerDelta(piece)
             else:
                 last_chunk: HarborChatStreamChunk | None = None
-                async for chunk in self._generate_stream(prepared, options):
-                    last_chunk = chunk
-                    if not chunk.text_delta:
-                        continue
-                    piece = numbering.feed(chunk.text_delta)
-                    if piece:
-                        pieces.append(piece)
-                        yield AnswerDelta(piece)
-                call = ModelCall.from_stream(
-                    last_chunk,
-                    usage=last_chunk.usage if last_chunk is not None else None,
-                    finish_reason=last_chunk.finish_reason if last_chunk is not None else None,
-                )
-                await record_model_usage(self._resources.usage, identity, call)
+                try:
+                    async for chunk in self._generate_stream(prepared, options):
+                        last_chunk = chunk
+                        if not chunk.text_delta:
+                            continue
+                        piece = numbering.feed(chunk.text_delta)
+                        if piece:
+                            pieces.append(piece)
+                            yield AnswerDelta(piece)
+                finally:
+                    # A stream that reported usage and then failed is still accounted for,
+                    # same as one that finished: the provider was already paid either way.
+                    call = ModelCall.from_stream(
+                        last_chunk,
+                        usage=last_chunk.usage if last_chunk is not None else None,
+                        finish_reason=(
+                            last_chunk.finish_reason if last_chunk is not None else None
+                        ),
+                    )
+                    await record_model_usage(self._resources.usage, identity, call)
             tail = numbering.finish()
             if tail:
                 pieces.append(tail)

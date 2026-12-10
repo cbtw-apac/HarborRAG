@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
 from harborrag_core.contracts.errors import (
@@ -216,10 +217,11 @@ class ChatClientMixin:
                 break
 
         async def _rest() -> AsyncIterator[TurnEvent]:
-            for event in buffered:
-                yield event
-            async for event in events:
-                yield event
+            async with contextlib.aclosing(events):
+                for event in buffered:
+                    yield event
+                async for event in events:
+                    yield event
 
         return _rest()
 

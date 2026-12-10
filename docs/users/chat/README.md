@@ -201,14 +201,15 @@ naming are listed in
 
 ## Stream the answer
 
-`"stream": true` answers with `text/event-stream`. The stream is sent once the
-answer is complete: `response.started` (`session_id`, `mode`, `replayed`), one
-`response.output_text.delta` with the whole answer in `content`, then
-`response.completed` with the same body as JSON. A request that cannot be
-answered fails with an ordinary HTTP error before the stream opens.
-
-The `response.*` event names are the 2.0 names and will change when streaming
-moves to its new event contract; do not build on them beyond this release.
+`"stream": true` answers with `text/event-stream`: `run.started`
+(`session_id`, `mode`, `replayed`), `retrieval.results` with the passages
+found, numbered by retrieval rank (a preview, not the final citation list),
+one `message.delta` per piece of the answer as the model generates it, one
+`citation` per source in its final citation order, `usage`, then
+`run.completed` with the same body as JSON. A request that cannot be
+answered fails with an ordinary HTTP error before the stream opens. A
+request already in flight for the same session, or that hits its own stream
+deadline, ends with an in-band `error` event instead of a truncated body.
 
 ## Retrieval and models
 

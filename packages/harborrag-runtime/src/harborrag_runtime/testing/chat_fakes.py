@@ -168,6 +168,13 @@ class FakeChatFacade:
             provider_model="mock-chat",
             deployment="internal-deployment",
             text_delta=self.answer,
+            # A provider that reports usage before it disconnects still gets accounted
+            # for; carry it here so a ``stream_failure`` test can assert that.
+            usage=(
+                HarborChatUsage(prompt_tokens=2, completion_tokens=1, total_tokens=3)
+                if self.stream_failure is not None
+                else None
+            ),
         )
         if self.stream_failure is not None:
             raise self.stream_failure

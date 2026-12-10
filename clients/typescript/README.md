@@ -102,9 +102,9 @@ try {
     { message: "Explain our release policy" },
     { signal: controller.signal, tenant: "ACME", idempotencyKey: crypto.randomUUID() },
   )) {
-    if (event.event === "response.output_text.delta") {
+    if (event.event === "message.delta") {
       answer += event.data.content;
-    } else if (event.event === "response.completed") {
+    } else if (event.event === "run.completed") {
       answer = event.data.answer;
       console.log(event.data.citations, event.data.usage);
     }
@@ -122,20 +122,20 @@ create one first and pass its `session_id` from [Chat sessions](#chat-sessions).
 
 | Event | Data |
 | --- | --- |
-| `response.started` | `session_id`, `mode`, and `replayed`, which is `true` for an idempotent retry |
-| `response.output_text.delta` | `content`; the server currently sends the whole answer in one delta |
-| `response.completed` | the same body `completeChat` returns |
+| `run.started` | `session_id`, `mode`, and `replayed`, which is `true` for an idempotent retry |
+| `message.delta` | `content`, one piece of the answer as the model generates it |
+| `run.completed` | the same body `completeChat` returns |
 
 The server side of the stream is in
 [Stream the answer](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/README.md#stream-the-answer).
 
-- **Unknown events** are skipped, and the generator ends at `response.completed`.
+- **Unknown events** are skipped, and the generator ends at `run.completed`.
 - **Errors before the stream starts** throw `HarborApiRequestError`.
 - **A broken stream** throws `HarborChatStreamError` with one of these codes:
   - `invalid_content_type`: the response is not `text/event-stream`;
   - `missing_body`: the response has no body;
   - `invalid_event`: an event is not a JSON object, or the completion has no answer;
-  - `stream_incomplete`: the stream closed before `response.completed`;
+  - `stream_incomplete`: the stream closed before `run.completed`;
   - `event_too_large`: one event exceeded the client's size limit (2 Mi characters).
 - **Breaking out of the loop** cancels that response body.
 

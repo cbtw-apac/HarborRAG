@@ -25,7 +25,13 @@ RESULTS = (
         id="chunk-1",
         text="HarborRAG grounds answers.",
         score=0.9,
-        metadata={"document_id": "doc-1"},
+        metadata={
+            "document_id": "doc-1",
+            "document_version_id": "doc-1-v2",
+            "document_kind": "local_file",
+            "section_path": ["Overview"],
+            "source_item_id": "readme.md",
+        },
     ),
 )
 
@@ -111,10 +117,10 @@ async def test_chat_completion_writes_user_and_assistant_messages_with_citations
                 "snippet": "HarborRAG grounds answers.",
                 "url": None,
                 "page": None,
-                "document_version_id": None,
-                "document_kind": None,
-                "section_path": [],
-                "source_item_id": None,
+                "document_version_id": "doc-1-v2",
+                "document_kind": "local_file",
+                "section_path": ["Overview"],
+                "source_item_id": "readme.md",
             }
         ]
     )
