@@ -54,7 +54,7 @@ async def bounded_sse_frames(
             except StopAsyncIteration:
                 return
             yield frame
-            if frame.startswith(terminal_prefixes):
+            if _names_a_terminal_event(frame, terminal_prefixes):
                 return
     except TimeoutError:
         logger.warning("SSE stream exceeded its %.0fs server deadline", timeout_seconds)
@@ -64,6 +64,16 @@ async def bounded_sse_frames(
         )
     finally:
         await frames.aclose()
+
+
+def _names_a_terminal_event(frame: bytes, terminal_prefixes: tuple[bytes, ...]) -> bool:
+    """Whether ``frame``'s event name is one of ``terminal_prefixes``, past an ``id:`` line."""
+    body = frame
+    if body.startswith(b"id: "):
+        newline = body.find(b"\n")
+        if newline != -1:
+            body = body[newline + 1 :]
+    return body.startswith(terminal_prefixes)
 
 
 async def with_heartbeat(

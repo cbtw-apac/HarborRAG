@@ -137,10 +137,10 @@ def test_stream_parity_requires_exact_json_replay_and_cited_final_answer() -> No
         ],
     }
     frames = [
-        ("response.started", {"session_id": "session-1"}),
-        ("response.output_text.delta", {"content": "Discovery loads metadata. "}),
-        ("response.output_text.delta", {"content": marker}),
-        ("response.completed", final),
+        ("run.started", {"session_id": "session-1"}),
+        ("message.delta", {"content": "Discovery loads metadata. "}),
+        ("message.delta", {"content": marker}),
+        ("run.completed", final),
     ]
 
     assert chat_quality_api_probe._stream_parity(frames, final)[0]
@@ -148,7 +148,7 @@ def test_stream_parity_requires_exact_json_replay_and_cited_final_answer() -> No
         0
     ]
     assert not chat_quality_api_probe._stream_parity(
-        frames[:-2] + [("response.completed", final)], final
+        frames[:-2] + [("run.completed", final)], final
     )[0]
 
 

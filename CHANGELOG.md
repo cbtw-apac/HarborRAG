@@ -33,10 +33,15 @@ server, and give each deployment its own Temporal namespace.
 
 - Ingestions started by a schedule report `triggered_by.principal_type` `schedule`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** A `GET /v1/admin/ingestions` cursor issued before the upgrade is refused once with `422 validation_error`. Request the first page again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- **Breaking.** `POST /v1/chat/completions` with `stream: true` sends `run.started`, `message.delta`, `retrieval.results`, `citation`, `usage` and `run.completed`, replacing the 2.0.0 `response.started`, `response.output_text.delta` and `response.completed` names that release documented as provisional. A turn that fails, or outlives the server's stream deadline, once frames are already on the wire ends with one in-band `error` event instead of a truncated body. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
 
 #### harborrag-core
 
 - **Breaking.** `ConnectionRepositoryPort.list` takes `scheduled`, and `LeaseRepositoryPort` gains `release`. Custom implementations must add them. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+
+#### clients/typescript
+
+- `ChatStreamEvent` adds every event the server now sends: `run.started`, `retrieval.results`, `message.delta`, `citation`, `usage` and `run.completed`; `retrieval.results` and `citation` carry `ChatCitation`, `usage` carries `ChatUsage`. Previously only `run.started`, `message.delta` and `run.completed` reached the caller, the rest silently skipped. For this release only, `streamChat` also still emits each renamed event's 2.0.0 name (`response.started`, `response.output_text.delta`, `response.completed`) right after it, with the same data, so existing code keeps working; each deprecated name logs one console warning per process. A future release removes the deprecated names, documented there as **Breaking.**. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
 
 ### Fixed
 

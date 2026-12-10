@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import re
+import time
 from itertools import combinations
 
 import pytest
@@ -38,12 +38,11 @@ def _numbered(pieces: list[str]) -> tuple[str, CitationNumbering]:
     return text, numbering
 
 
-def test_markers_are_numbered_by_first_appearance_and_unknown_ones_kept() -> None:
+def test_markers_are_numbered_by_first_appearance_and_invented_ones_dropped() -> None:
     text, numbering = _numbered([ANSWER])
 
     assert text == (
-        "B [1], A [2], B again [1], none [7] or [0], code a[12345], both [2][3] and [1][3] "
-        "and [5, 6]."
+        "B [1], A [2], B again [1], none  or , code a[12345], both [2][3] and [1][3] and ."
     )
     assert [(c.n, c.chunk_id) for c in numbering.citations()] == [
         (1, "chk_2"),
@@ -52,13 +51,43 @@ def test_markers_are_numbered_by_first_appearance_and_unknown_ones_kept() -> Non
     ]
 
 
-def test_every_citation_has_a_marker_and_every_other_marker_is_kept_as_written() -> None:
+def test_invented_markers_are_removed_from_the_text_and_counted() -> None:
     text, numbering = _numbered([ANSWER])
 
-    markers = {int(found) for found in re.findall(r"\[(\d{1,4})\]", text)}
-    cited = {citation.n for citation in numbering.citations()}
-    assert cited <= markers
-    assert markers - cited == {7, 0}
+    assert "[7]" not in text
+    assert "[0]" not in text
+    assert "[5, 6]" not in text
+    assert numbering.dropped == 3
+
+
+def test_a_citation_to_a_passage_outside_the_allowed_source_scopes_is_dropped() -> None:
+    passages = (
+        RetrievalResult(
+            id="chk_own",
+            text="own-project passage",
+            score=0.5,
+            metadata={"document_id": "doc_own", "document_title": "Own", "source_scope_id": "a"},
+        ),
+        RetrievalResult(
+            id="chk_foreign",
+            text="foreign-project passage",
+            score=0.5,
+            metadata={
+                "document_id": "doc_foreign",
+                "document_title": "Foreign",
+                "source_scope_id": "b",
+            },
+        ),
+    )
+    numbering = CitationNumbering(passages, allowed_source_scopes=frozenset({"a"}))
+
+    text = numbering.feed("Ours [1]. Not ours [2].") + numbering.finish()
+
+    assert text == "Ours [1]. Not ours ."
+    assert "foreign-project passage" not in text
+    assert "Foreign" not in text
+    assert [c.chunk_id for c in numbering.citations()] == ["chk_own"]
+    assert numbering.dropped == 1
 
 
 def test_a_marker_split_across_pieces_is_held_back_until_it_closes() -> None:
@@ -69,6 +98,67 @@ def test_a_marker_split_across_pieces_is_held_back_until_it_closes() -> None:
 
     assert shown == ["see", "", " [1] and"]
     assert rest == " ["
+
+
+def test_a_marker_longer_than_the_old_40_char_hold_window_is_still_caught() -> None:
+    """An invented marker with many items must not leak just because it is long."""
+    passages = PASSAGES[:2]
+    answer = "Refs [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]."
+    whole = CitationNumbering(passages)
+    whole_text = whole.feed(answer) + whole.finish()
+
+    streamed = CitationNumbering(passages)
+    streamed_text = "".join(streamed.feed(char) for char in answer) + streamed.finish()
+
+    assert streamed_text == whole_text == "Refs ."
+    assert streamed.dropped == whole.dropped == 1
+
+
+def test_an_open_marker_fed_one_piece_at_a_time_stays_linear() -> None:
+    """A still-open ``[`` must not make each delta rescan everything held so far.
+
+    Regression guard for quadratic blowup: feeding ``"1, "`` repeatedly after an
+    unclosed ``[`` used to make every call rescan the whole growing hold, which this
+    asserts against directly by bounding wall-clock time rather than instruction count.
+    """
+    numbering = CitationNumbering(PASSAGES)
+    start = time.perf_counter()
+    numbering.feed("[")
+    for _ in range(40_000):
+        numbering.feed("1, ")
+    numbering.finish()
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 2.0, (
+        f"an open marker held for 120 KB took {elapsed:.2f}s; check for quadratic rescans"
+    )
+
+
+def test_a_nested_open_bracket_does_not_get_swallowed_by_the_held_one() -> None:
+    """A "[" that arrives while another is already held must start its own marker."""
+    whole = CitationNumbering(PASSAGES)
+    whole_text = whole.feed("[[7]]") + whole.finish()
+
+    streamed = CitationNumbering(PASSAGES)
+    streamed_text = streamed.feed("[") + streamed.feed("[7]]") + streamed.finish()
+
+    assert streamed_text == whole_text == "[]"
+    assert streamed.dropped == whole.dropped == 1
+
+
+def test_a_backtick_run_split_by_the_held_bracket_boundary_still_toggles_once() -> None:
+    """The code-fence delimiter that resolves a held bracket must not be cut in half."""
+    passages = PASSAGES[:1]
+    answer = "[9``[1]``"  # an invented [9] releases right where a ``-code span opens
+
+    whole = CitationNumbering(passages)
+    whole_text = whole.feed(answer) + whole.finish()
+
+    streamed = CitationNumbering(passages)
+    streamed_text = streamed.feed("[") + streamed.feed("9``[1]``") + streamed.finish()
+
+    assert streamed_text == whole_text
+    assert streamed.dropped == whole.dropped
 
 
 def test_every_split_into_up_to_three_pieces_gives_the_same_text() -> None:
@@ -83,8 +173,8 @@ def test_every_split_into_up_to_three_pieces_gives_the_same_text() -> None:
 @pytest.mark.parametrize(
     ("answer", "expected"),
     [
-        ("See also [9].", "See also [9]."),
-        ("Both [1, 9] and [9, 8] apply.", "Both [1, 9] and [9, 8] apply."),
+        ("See also [9].", "See also ."),
+        ("Both [1, 9] and [9, 8] apply.", "Both  and  apply."),
         ("Range [1-3] here.", "Range [1][2][3] here."),
         ("Too wide [1-300].", "Too wide [1-300]."),
     ],
@@ -100,8 +190,9 @@ def test_lists_and_ranges_are_split_only_when_every_number_names_a_passage(
 def test_an_answer_without_passages_cites_nothing() -> None:
     numbering = CitationNumbering(())
 
-    assert numbering.feed("Your name is A [1].") + numbering.finish() == "Your name is A [1]."
+    assert numbering.feed("Your name is A [1].") + numbering.finish() == "Your name is A ."
     assert numbering.citations() == ()
+    assert numbering.dropped == 1
 
 
 def test_a_snippet_is_collapsed_and_bounded() -> None:

@@ -116,6 +116,45 @@ class CompletionAttempt:
         await self.finish()
         raise HarborConnectionError("The chat turn ended without its answer")
 
+    async def relay(
+        self, events: AsyncGenerator[TurnEvent, None]
+    ) -> AsyncGenerator[TurnEvent, None]:
+        """Forward the turn's events live, spending or releasing the key the same way ``settle`` does.
+
+        Unlike ``settle``, which drains every event internally and returns only the
+        finished ``Completion``, this yields each event as it happens, so a caller framing
+        them as server-sent events can relay ``AnswerDelta`` as the model answers instead
+        of only once it is done. The completion is stored before its ``TurnCompleted``
+        event is yielded, so storage still happens even when the caller stops reading
+        right after it.
+
+        Args:
+            events: The turn's events, closed when this returns.
+
+        Raises:
+            HarborConnectionError: The turn ended without its answer.
+        """
+        spent = False
+        done = False
+        try:
+            async with contextlib.aclosing(events):
+                async for event in events:
+                    if isinstance(event, RetrievalFound):
+                        spent = True
+                    elif isinstance(event, TurnCompleted):
+                        await self.finish(
+                            event.completion.body(), session_id=event.completion.session_id
+                        )
+                        done = True
+                    yield event
+        except BaseException:
+            if not done:
+                await (self.finish() if spent else self.release())
+            raise
+        if not done:
+            await self.finish()
+            raise HarborConnectionError("The chat turn ended without its answer")
+
     async def release(self) -> None:
         """Give the key back after a refusal that came before any model call.
 

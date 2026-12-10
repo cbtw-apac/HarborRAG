@@ -20,11 +20,58 @@ export interface ChatRequestOptions extends HarborRequestOptions {
 }
 
 export type ChatStreamEvent =
+  | { event: "run.started"; data: { session_id: string | null; mode: string; replayed: boolean } }
+  | { event: "retrieval.results"; data: { citations: ChatCitation[] } }
+  | { event: "message.delta"; data: { content: string } }
+  | { event: "citation"; data: ChatCitation }
+  | { event: "usage"; data: ChatUsage }
+  | { event: "run.completed"; data: ChatCompletionResponse }
+  // TODO(a future release, documented as Breaking): drop these three — 2.0.1 renamed
+  // the wire events (run.started, message.delta, run.completed) and this client emits
+  // both names for one transition release so 2.0.0 code keeps working. Remove alongside
+  // LEGACY_EVENT_NAMES and the aliasing in streamCompletion below.
+  /** @deprecated Since 2.0.1. Use `"run.started"`; removed in a future release (documented as Breaking). */
   | { event: "response.started"; data: { session_id: string | null; mode: string; replayed: boolean } }
+  /** @deprecated Since 2.0.1. Use `"message.delta"`; removed in a future release (documented as Breaking). */
   | { event: "response.output_text.delta"; data: { content: string } }
+  /** @deprecated Since 2.0.1. Use `"run.completed"`; removed in a future release (documented as Breaking). */
   | { event: "response.completed"; data: ChatCompletionResponse };
 
-const PROGRESS_EVENTS = new Set(["response.started", "response.output_text.delta"]);
+const PROGRESS_EVENTS = new Set(["run.started", "message.delta"]);
+/** Events 2.0.0 had no equivalent for; passed straight through, no deprecated alias. */
+const PASSTHROUGH_EVENTS = new Set(["retrieval.results", "citation", "usage"]);
+
+/**
+ * 2.0.1 renamed these; each still goes out once more under its 2.0.0 name.
+ * TODO(a future release, documented as Breaking): remove.
+ */
+const LEGACY_EVENT_NAMES: Record<string, string> = {
+  "run.started": "response.started",
+  "message.delta": "response.output_text.delta",
+  "run.completed": "response.completed",
+};
+let warnedAboutLegacyNames = false;
+
+/**
+ * One more copy of ``event``, under its 2.0.0 name, for a caller still on that contract.
+ * TODO(a future release, documented as Breaking): delete this generator,
+ * ``LEGACY_EVENT_NAMES`` and the deprecated members of ``ChatStreamEvent`` once 2.0.0
+ * clients are gone.
+ */
+function* legacyAlias(
+  event: "run.started" | "message.delta" | "run.completed",
+  data: Record<string, unknown>,
+): Generator<ChatStreamEvent, void, undefined> {
+  if (!warnedAboutLegacyNames) {
+    warnedAboutLegacyNames = true;
+    console.warn(
+      "@harborrag/api-client: chat stream events response.started/response.output_text.delta/" +
+      "response.completed are deprecated since 2.0.1; use run.started/message.delta/run.completed. " +
+      "The old names are removed in a future release (documented as Breaking).",
+    );
+  }
+  yield { event: LEGACY_EVENT_NAMES[event], data } as ChatStreamEvent;
+}
 
 /** Per-request chat methods; readers, buffers and cancellation are never shared between calls. */
 export function createChatMethods(options: HarborClientOptions) {
@@ -80,7 +127,14 @@ export function createChatMethods(options: HarborClientOptions) {
       throw new HarborChatStreamError("missing_body", "The response has no event stream");
     }
     for await (const frame of parseSse(response.body, requestOptions.signal)) {
-      if (!PROGRESS_EVENTS.has(frame.event) && frame.event !== "response.completed") continue;
+      if (
+        !PROGRESS_EVENTS.has(frame.event) &&
+        !PASSTHROUGH_EVENTS.has(frame.event) &&
+        frame.event !== "run.completed" &&
+        frame.event !== "error"
+      ) {
+        continue;
+      }
       let data: Record<string, unknown>;
       try {
         const parsed: unknown = JSON.parse(frame.data);
@@ -89,18 +143,30 @@ export function createChatMethods(options: HarborClientOptions) {
       } catch {
         throw new HarborChatStreamError("invalid_event", "The server returned an invalid JSON event");
       }
-      if (frame.event === "response.completed") {
+      if (frame.event === "error") {
+        if (typeof data.code !== "string" || typeof data.message !== "string") {
+          throw new HarborChatStreamError(
+            "invalid_event", "The server's error event is missing its code or message",
+          );
+        }
+        throw new HarborChatStreamError(data.code, data.message);
+      }
+      if (frame.event === "run.completed") {
         if (typeof data.completion_id !== "string" || typeof data.answer !== "string") {
           throw new HarborChatStreamError("invalid_event", "The completion event is missing its answer");
         }
         yield { event: frame.event, data: data as unknown as ChatCompletionResponse };
+        yield* legacyAlias(frame.event, data);
         return;
       }
       if (PROGRESS_EVENTS.has(frame.event)) {
         yield { event: frame.event, data } as ChatStreamEvent;
+        yield* legacyAlias(frame.event as "run.started" | "message.delta", data);
+      } else if (PASSTHROUGH_EVENTS.has(frame.event)) {
+        yield { event: frame.event, data } as ChatStreamEvent;
       }
     }
-    throw new HarborChatStreamError("stream_incomplete", "The stream ended before response.completed");
+    throw new HarborChatStreamError("stream_incomplete", "The stream ended before run.completed");
   }
 
   function streamChat(request: ChatCompletionRequest, requestOptions: ChatRequestOptions = {}) {

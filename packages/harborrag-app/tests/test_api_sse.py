@@ -44,6 +44,37 @@ async def test_terminal_frame_does_not_gain_a_timeout_error_during_slow_delivery
 
 
 @pytest.mark.asyncio
+async def test_a_numbered_terminal_frame_does_not_gain_a_timeout_error_either(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``id:``-prefixed frames (chat) name their event after that line, not at byte 0."""
+    closed = False
+
+    async def source() -> AsyncGenerator[bytes, None]:
+        nonlocal closed
+        try:
+            yield sse_frame("run.completed", {"id": "answer-1"}, event_id=7)
+            pytest.fail("a terminal frame must close its source without requesting another frame")
+        finally:
+            closed = True
+
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    stream = bounded_sse_frames(
+        source(),
+        timeout_seconds=1,
+        error_message="deadline exceeded",
+        terminal_events=("run.completed",),
+    )
+    assert await anext(stream) == sse_frame("run.completed", {"id": "answer-1"}, event_id=7)
+    now += 2
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+    assert closed
+
+
+@pytest.mark.asyncio
 async def test_frame_production_keeps_the_consumers_task_identity() -> None:
     """A lease heartbeat must cancel this same live task on every provider read."""
     owner = asyncio.current_task()

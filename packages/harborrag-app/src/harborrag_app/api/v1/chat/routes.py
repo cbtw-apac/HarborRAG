@@ -7,6 +7,7 @@ stored answer byte for byte.
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Header, Request, Response
@@ -17,6 +18,8 @@ from harborrag_app.api.capacity_dependency import ApiCapacityDependency
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.errors import documented_error_responses
 from harborrag_app.api.middleware import current_trace_id
+from harborrag_app.api.settings import ApiSettings
+from harborrag_app.api.sse import bounded_sse_frames, with_heartbeat
 from harborrag_app.operations.contract import OPERATIONS, route_kwargs
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest
 
@@ -42,8 +45,13 @@ COMPLETION_RESPONSES: dict[int | str, dict[str, object]] = {
             "text/event-stream": {
                 "schema": {
                     "type": "string",
-                    "description": "response.started, one response.output_text.delta with the "
-                    "answer, then response.completed with the JSON completion body",
+                    "description": "run.started, retrieval.results with the found passages "
+                    "numbered by retrieval rank (a preview, not the final citation list), "
+                    "message.delta for each piece of the answer, one citation per numbered "
+                    "source in its final citation order, usage, then run.completed with the "
+                    "JSON completion body. A turn that fails, or outlives the server's "
+                    "stream deadline, once frames are already on the wire ends with one "
+                    "in-band error event (code, message) instead of run.completed",
                 }
             }
         }
@@ -105,8 +113,29 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
     )
     replayed = str(completion.replayed).lower()
     if completion.events is not None:
+        settings: ApiSettings = http.app.state.settings
+        source = completion.events
+
+        async def _frames() -> AsyncGenerator[bytes, None]:
+            try:
+                async for frame in source:
+                    yield frame
+            finally:
+                aclose = getattr(source, "aclose", None)
+                if aclose is not None:
+                    await aclose()
+
+        events = with_heartbeat(
+            bounded_sse_frames(
+                _frames(),
+                timeout_seconds=settings.api_stream_timeout_seconds,
+                error_message="The answer took too long to finish.",
+                terminal_events=("run.completed", "error"),
+            ),
+            interval_seconds=settings.chat_stream_heartbeat_seconds,
+        )
         return StreamingResponse(
-            completion.events,
+            events,
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-store",

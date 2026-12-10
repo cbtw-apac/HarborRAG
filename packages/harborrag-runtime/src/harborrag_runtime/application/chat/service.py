@@ -31,7 +31,12 @@ from harborrag_core.ports.conversation import (
     new_message_id,
 )
 from harborrag_core.ports.usage import ModelUsageRepository
-from harborrag_engine.chat.scope import ConnectionCatalog, RetrievalScope, resolve_scope
+from harborrag_engine.chat.scope import (
+    SOURCE_SCOPE_FILTER,
+    ConnectionCatalog,
+    RetrievalScope,
+    resolve_scope,
+)
 from harborrag_runtime.application.errors import failure_response
 from harborrag_runtime.application.schemas import AppResponse
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -61,7 +66,7 @@ from .preparation import ChatTurnResources, PreparedTurn, RuntimeProvider, prepa
 from .query_scope import ScopeCheck, ScopeHistory, check_query_scope, scope_history
 
 if TYPE_CHECKING:
-    from harborrag_core.models.chat import HarborChatResponse
+    from harborrag_core.models.chat import HarborChatResponse, HarborChatStreamChunk
     from harborrag_core.ports.config_store import ConfigProvider
 
 logger = logging.getLogger("harborrag.runtime.application.chat.service")
@@ -264,21 +269,52 @@ class ChatApplicationService:
             yield RetrievalFound(prepared.results)
             check = await self._check_scope(query, identity, options, history)
             refusal = check.refusal if check is not None else None
-            response = (
-                await self._generate(prepared, identity, options) if refusal is None else None
+            numbering = CitationNumbering(
+                () if refusal is not None else prepared.results,
+                allowed_source_scopes=_allowed_source_scopes(scope),
             )
-            numbering = CitationNumbering(() if response is None else prepared.results)
-            text = numbering.feed(response.text if response is not None else refusal or "")
-            text += numbering.finish()
+            pieces: list[str] = []
+            call: ModelCall | None = None
+            if refusal is not None:
+                piece = numbering.feed(refusal)
+                if piece:
+                    pieces.append(piece)
+                    yield AnswerDelta(piece)
+            else:
+                last_chunk: HarborChatStreamChunk | None = None
+                stream = self._generate_stream(prepared, options)
+                try:
+                    async for chunk in stream:
+                        last_chunk = chunk
+                        if not chunk.text_delta:
+                            continue
+                        piece = numbering.feed(chunk.text_delta)
+                        if piece:
+                            pieces.append(piece)
+                            yield AnswerDelta(piece)
+                finally:
+                    await _aclose(stream)
+                    # A stream that reported usage and then failed is still accounted for,
+                    # same as one that finished: the provider was already paid either way.
+                    call = ModelCall.from_stream(
+                        last_chunk,
+                        usage=last_chunk.usage if last_chunk is not None else None,
+                        finish_reason=(
+                            last_chunk.finish_reason if last_chunk is not None else None
+                        ),
+                    )
+                    await record_model_usage(self._resources.usage, identity, call)
+            tail = numbering.finish()
+            if tail:
+                pieces.append(tail)
+                yield AnswerDelta(tail)
+            text = "".join(pieces)
             if not text.strip():
                 raise ChatModelUnavailableError("The chat model returned no answer")
             citation_check = numbering.check()
             if citation_check is not None:
                 self._telemetry.record_citation_check(citation_check)
-            yield AnswerDelta(text)
-            calls = [check.response] if check is not None else []
-            if response is not None:
-                calls.append(response)
+            calls = _calls(check, call)
             completion = Completion(
                 completion_id=new_message_id(),
                 session_id=identity.session_id,
@@ -286,11 +322,11 @@ class ChatApplicationService:
                 mode=options.mode,
                 answer=text,
                 citations=numbering.citations(),
-                usage=_usage(options, calls),
+                usage=_usage(options, calls, citations_dropped=numbering.dropped),
             )
             if validate is not None:
                 validate(completion)
-            answer_tokens = response.usage.completion_tokens if response is not None else None
+            answer_tokens = call.usage.completion_tokens if call is not None else None
             await self._remember(query, identity, completion, answer_tokens)
             yield TurnCompleted(completion)
 
@@ -384,18 +420,18 @@ class ChatApplicationService:
         except _MODEL_FAILURES as exc:
             raise ChatModelUnavailableError("The chat model is unavailable") from exc
 
-    async def _generate(
-        self, prepared: PreparedTurn, identity: MemoryIdentity, options: ChatExecutionOptions
-    ) -> HarborChatResponse:
-        """Call the answer model and account for the call, whatever it answered."""
+    async def _generate_stream(
+        self, prepared: PreparedTurn, options: ChatExecutionOptions
+    ) -> AsyncIterator[HarborChatStreamChunk]:
+        """Stream the answer model's chunks, mapping every provider failure the same way."""
+        stream = self._resources.runtime().chat.stream(prepared.request, prompt=options.system)
         try:
-            response = await self._resources.runtime().chat.complete(
-                prepared.request, prompt=options.system
-            )
+            async for chunk in stream:
+                yield chunk
         except _MODEL_FAILURES as exc:
             raise ChatModelUnavailableError("The chat model is unavailable") from exc
-        await record_model_usage(self._resources.usage, identity, ModelCall.from_response(response))
-        return response
+        finally:
+            await _aclose(stream)
 
     async def _remember(
         self,
@@ -452,7 +488,35 @@ def _access(identity: MemoryIdentity) -> MemoryAccess:
     )
 
 
-def _usage(options: ChatExecutionOptions, calls: Sequence[HarborChatResponse]) -> CompletionUsage:
+async def _aclose(stream: object) -> None:
+    """Close ``stream`` when it is an async generator, a no-op otherwise."""
+    aclose = getattr(stream, "aclose", None)
+    if aclose is not None:
+        await aclose()
+
+
+def _calls(
+    check: ScopeCheck | None, call: ModelCall | None
+) -> list[HarborChatResponse | ModelCall]:
+    """The turn's model calls: the scope check, then the answer call, each when made."""
+    calls: list[HarborChatResponse | ModelCall] = [check.response] if check is not None else []
+    if call is not None:
+        calls.append(call)
+    return calls
+
+
+def _allowed_source_scopes(scope: RetrievalScope) -> frozenset[str] | None:
+    """The source scopes a turn may cite, or None when its scope reads the whole tenant."""
+    allowed = scope.filters.get(SOURCE_SCOPE_FILTER)
+    return frozenset(allowed) if isinstance(allowed, list) else None
+
+
+def _usage(
+    options: ChatExecutionOptions,
+    calls: Sequence[HarborChatResponse | ModelCall],
+    *,
+    citations_dropped: int,
+) -> CompletionUsage:
     """Total the tokens and cost of the turn's model calls; ``cost_usd`` is ``None`` when one is unpriced."""
     costs = [call.estimated_cost_usd for call in calls]
     return CompletionUsage(
@@ -461,5 +525,6 @@ def _usage(options: ChatExecutionOptions, calls: Sequence[HarborChatResponse]) -
         prompt_tokens=sum(call.usage.prompt_tokens for call in calls),
         completion_tokens=sum(call.usage.completion_tokens for call in calls),
         reasoning_tokens=sum(call.usage.reasoning_tokens or 0 for call in calls),
+        citations_dropped=citations_dropped,
         cost_usd=None if None in costs else sum(cost for cost in costs if cost is not None),
     )

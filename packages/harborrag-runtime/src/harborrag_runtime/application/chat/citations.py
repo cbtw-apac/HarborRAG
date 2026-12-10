@@ -2,9 +2,12 @@
 
 The model cites passage ``k`` of its prompt as ``[k]``, or several as ``[k, m]`` or
 ``[k-m]``. The caller sees ``[n]``, where ``n`` counts the passages in the order the
-answer first cites them, one number per bracket, so every citation is cited. Only a
-marker whose every number names a passage is rewritten. Every other bracket is left
-as written: a year such as ``[2024]``, a list or range glued to a word such as
+answer first cites them, one number per bracket, so every citation is cited. A marker
+whose every number names a passage in scope is rewritten; one that looks like a
+citation but names no retrieved passage -- an invented ``[7]`` when only 3 were
+retrieved -- or names a passage retrieval should never have handed to this turn, is
+dropped from the answer and counted in ``dropped``. Every other bracket is left as
+written: a year such as ``[2024]``, a list or range glued to a word such as
 ``m[1, 2]``, and anything inside inline code or a fenced code block.
 """
 
@@ -24,7 +27,8 @@ _MAX_RANGE = 20
 _MAX_CITED_NUMBER = 100
 _ITEM = r"\d{1,4}(?:\s*[-–]\s*\d{1,4})?"
 _MARKER = re.compile(rf"\[\s*({_ITEM}(?:\s*,\s*{_ITEM})*)\s*\]")
-_HELD = re.compile(r"(?:\s*\[[\d\s,\-–]{0,40}|\s+|`+)$")
+_HELD = re.compile(r"(?:\s*\[[\d\s,\-–]*|\s+|`+)$")
+_BRACKET_BREAK = re.compile(r"[^\d\s,\-–]")
 _CODE_DELIMITER = re.compile(r"`+")
 _LIST_OR_RANGE = re.compile(r"[,\-–]")
 _ELLIPSIS = "…"
@@ -40,22 +44,52 @@ class CitationNumbering:
 
     Args:
         passages: The passages of the prompt, in the order the model saw them.
+        allowed_source_scopes: The source scopes this turn may cite, as a defense in
+            depth against a passage retrieval should already have excluded. ``None``
+            trusts every passage handed in (the turn reads the whole tenant, or the
+            caller does not track source scopes).
     """
 
-    def __init__(self, passages: Sequence[RetrievalResult]) -> None:
+    def __init__(
+        self,
+        passages: Sequence[RetrievalResult],
+        *,
+        allowed_source_scopes: frozenset[str] | None = None,
+    ) -> None:
         self._passages = tuple(passages)
+        self._allowed_source_scopes = allowed_source_scopes
         self._numbers: dict[int, int] = {}
         self._pending = ""
+        self._open_bracket = False
         self._code_delimiter = ""
         self._previous = ""
         self._dangling = 0
 
     def feed(self, text: str) -> str:
-        """Return the renumbered text that no later piece can change."""
+        """Return the renumbered text that no later piece can change.
+
+        An unclosed ``[...`` of any length is held across calls; once open, a later
+        call only scans its own new piece for what closes or disqualifies it, not
+        the whole held marker again, so a long one costs no more than a short one.
+        """
+        if self._open_bracket:
+            end = _BRACKET_BREAK.search(text)
+            if end is None:
+                self._pending += text
+                return ""
+            # A closing "]" belongs with what it closes. Anything else -- another
+            # "[" starting a marker of its own, a backtick run, plain text -- was
+            # never part of this one and must be fed again, whole, on its own.
+            split = end.start() + 1 if text[end.start()] == "]" else end.start()
+            resolved = self._rewrite(self._pending + text[:split])
+            self._pending = ""
+            self._open_bracket = False
+            return resolved + self.feed(text[split:])
         buffered = self._pending + text
         held = _HELD.search(buffered)
         cut = held.start() if held else len(buffered)
         self._pending = buffered[cut:]
+        self._open_bracket = "[" in self._pending
         return self._rewrite(buffered[:cut])
 
     def finish(self) -> str:
@@ -67,6 +101,11 @@ class CitationNumbering:
         """Return the cited passages, ``n`` ascending."""
         order = sorted(self._numbers.items(), key=lambda item: item[1])
         return tuple(citation_record(n, self._passages[index - 1]) for index, n in order)
+
+    @property
+    def dropped(self) -> int:
+        """How many markers looked like a citation but named no retrieved passage."""
+        return self._dangling
 
     def check(self) -> CitationCheck | None:
         """Judge the citations of the answer fed so far.
@@ -111,12 +150,14 @@ class CitationNumbering:
             self._code_delimiter = ""
 
     def _renumber(self, marker: re.Match[str]) -> str:
-        """Rewrite one marker that names passages, and count one that names none."""
+        """Rewrite one marker that names passages, drop one invented, keep every other."""
         if _is_subscript(marker):
             return marker.group(0)
         indexes = self._indexes(marker.group(1))
         if indexes is None:
-            self._dangling += _looks_cited(marker.group(1))
+            if _looks_cited(marker.group(1)):
+                self._dangling += 1
+                return ""
             return marker.group(0)
         numbers = [self._numbers.setdefault(index, len(self._numbers) + 1) for index in indexes]
         return "".join(f"[{number}]" for number in dict.fromkeys(numbers))
@@ -130,8 +171,18 @@ class CitationNumbering:
             high = int(last) if last.strip() else low
             if not (1 <= low <= high <= len(self._passages) and high - low < _MAX_RANGE):
                 return None
-            indexes.extend(range(low, high + 1))
+            for index in range(low, high + 1):
+                if self._out_of_scope(index):
+                    return None
+                indexes.append(index)
         return indexes
+
+    def _out_of_scope(self, index: int) -> bool:
+        """Whether passage ``index`` sits outside the source scopes this turn may cite."""
+        if self._allowed_source_scopes is None:
+            return False
+        scope_id = self._passages[index - 1].metadata.get("source_scope_id")
+        return scope_id is not None and scope_id not in self._allowed_source_scopes
 
 
 def _looks_cited(items: str) -> bool:
@@ -156,6 +207,10 @@ def citation_record(n: int, result: RetrievalResult) -> CitationRecord:
     document_id = str(metadata.get("document_id", ""))
     locator = metadata.get("citation_locator")
     page = locator.get("page_start") if isinstance(locator, dict) else None
+    document_version_id = metadata.get("document_version_id")
+    document_kind = metadata.get("document_kind")
+    section_path = metadata.get("section_path")
+    source_item_id = metadata.get("source_item_id")
     return CitationRecord(
         n=n,
         chunk_id=result.id,
@@ -166,6 +221,10 @@ def citation_record(n: int, result: RetrievalResult) -> CitationRecord:
         snippet=snippet(result.text),
         url=citation_uri(locator),
         page=page if isinstance(page, int) and not isinstance(page, bool) else None,
+        document_version_id=document_version_id if isinstance(document_version_id, str) else None,
+        document_kind=document_kind if isinstance(document_kind, str) and document_kind else None,
+        section_path=list(section_path) if isinstance(section_path, list) else [],
+        source_item_id=source_item_id if isinstance(source_item_id, str) else None,
     )
 
 
