@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 
 import pytest
 
 from harborrag_core.contracts.errors import HarborAuthError, HarborAuthorizationUnavailableError
+from harborrag_core.ports.access import LoadedKey
+from harborrag_core.schemas.ids import ApiKeyId
 from harborrag_core.security.api_keys import generate_key
 from harborrag_core.security.grants import CallerAccess
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
@@ -283,4 +286,38 @@ async def test_forget_key_drops_cached_context(
     service.forget_key(store.key_id("hr.user"))
     await service.context_for_key(raw_keys["hr.user"])
 
+    assert store.calls["load_key"] == 2
+
+
+class _StoreThatHoldsLoads(InMemoryAccessStore):
+    """Holds each ``load_key`` after it has read the store, until ``release`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.read_done = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def load_key(self, key_id: ApiKeyId) -> LoadedKey | None:
+        loaded = await super().load_key(key_id)
+        self.read_done.set()
+        await self.release.wait()
+        return loaded
+
+
+@pytest.mark.asyncio
+async def test_forget_key_during_a_load_keeps_the_old_context_out_of_the_cache(
+    clock: FakeClock,
+) -> None:
+    store, raw_keys = _StoreThatHoldsLoads.from_corpus(CANARY_CORPUS, issued_at=CANARY_ISSUED_AT)
+    service = _service(store, clock)
+    in_flight = asyncio.create_task(service.context_for_key(raw_keys["hr.user"]))
+    await store.read_done.wait()
+
+    store.revoke_key("hr.user", clock.now)
+    service.forget_key(store.key_id("hr.user"))
+    store.release.set()
+    await in_flight
+
+    with pytest.raises(HarborAuthError, match=INVALID_KEY_MESSAGE):
+        await service.context_for_key(raw_keys["hr.user"])
     assert store.calls["load_key"] == 2
