@@ -289,7 +289,11 @@ def test_worker_source_mount_comes_from_the_connector_environment() -> None:
     # LOCAL_SOURCE_PATH in env/.env.connector.
     assert "HARBORRAG_LOCAL_SOURCE_MOUNT" not in temporal
     assert "HARBORRAG_LOCAL_SOURCE_MOUNT" not in temporal_env_example
-    assert "${HARBORRAG_LOCAL_SOURCE_DIR:-" in temporal
+    # The mount lives in an override file the script adds only when the folder exists.
+    assert "/data/sources:ro" not in temporal
+    assert "${HARBORRAG_LOCAL_SOURCE_DIR:?" in (
+        ROOT / "deploy/compose/docker-compose.temporal.local-source.yml"
+    ).read_text(encoding="utf-8")
     assert "LOCAL_SOURCE_PATH: /data/sources" in temporal
     assert "s/^LOCAL_SOURCE_PATH=//p" in script
     assert "export HARBORRAG_LOCAL_SOURCE_DIR" in script
@@ -397,6 +401,10 @@ def test_the_api_reads_the_same_local_sources_as_the_workers() -> None:
     """Connection tests run in the API, so it must see the folder runs read, read-only."""
     api = _service("deploy/compose/docker-compose.yml", "api")
     worker = _service("deploy/compose/docker-compose.temporal.yml", "temporal-worker")
+    api_mount = _service("deploy/compose/docker-compose.local-source.yml", "api")
+    worker_mount = _service(
+        "deploy/compose/docker-compose.temporal.local-source.yml", "temporal-worker"
+    )
 
     def source_mounts(service: dict[str, Any]) -> list[str]:
         return [
@@ -405,7 +413,9 @@ def test_the_api_reads_the_same_local_sources_as_the_workers() -> None:
             if ":/data/sources" in str(volume)
         ]
 
-    api_mounts, worker_mounts = source_mounts(api), source_mounts(worker)
+    # The base files carry no mount, so a missing folder leaves /data/sources absent.
+    assert source_mounts(api) == [] and source_mounts(worker) == []
+    api_mounts, worker_mounts = source_mounts(api_mount), source_mounts(worker_mount)
     assert api_mounts == worker_mounts
     assert len(api_mounts) == 1 and api_mounts[0].endswith(":/data/sources:ro")
     assert api["environment"]["LOCAL_SOURCE_PATH"] == worker["environment"]["LOCAL_SOURCE_PATH"]

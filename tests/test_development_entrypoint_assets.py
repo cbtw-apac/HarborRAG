@@ -142,7 +142,7 @@ esac
     assert expected_docker_call in docker_calls
     if arguments == ("--build", "up"):
         assert "Building HarborRAG API image" in result.stdout
-        assert "docker-compose.yml up --build" in docker_calls
+        assert " up --build" in docker_calls
 
 
 def test_api_and_worker_reuse_local_images_unless_rebuild_is_requested() -> None:
@@ -802,8 +802,12 @@ def _copy_dev_checks(script: Path) -> None:
         target.write_bytes((ROOT / relative).read_bytes())
 
 
-@pytest.mark.parametrize("folder_exists", [True, False])
-def test_dev_api_mounts_the_folder_the_workers_read(tmp_path: Path, folder_exists: bool) -> None:
+@pytest.mark.parametrize(
+    ("folder_exists", "windows_path"), [(True, False), (False, False), (True, True)]
+)
+def test_dev_api_mounts_the_folder_the_workers_read(
+    tmp_path: Path, folder_exists: bool, windows_path: bool
+) -> None:
     project = tmp_path / "project"
     script = project / "scripts/deployment/dev.sh"
     script.parent.mkdir(parents=True)
@@ -816,11 +820,25 @@ def test_dev_api_mounts_the_folder_the_workers_read(tmp_path: Path, folder_exist
     (environment / ".env.database").write_text(
         "HARBORRAG_SECRETS_ENCRYPTION_KEY=test-encryption-key\n", encoding="utf-8"
     )
-    (environment / ".env.connector").write_text("LOCAL_SOURCE_PATH=./notes\n", encoding="utf-8")
+    source_path = "C:\\Users\\me\\notes" if windows_path else "./notes"
+    (environment / ".env.connector").write_text(
+        f"LOCAL_SOURCE_PATH={source_path}\n", encoding="utf-8"
+    )
     if folder_exists:
         (project / "notes").mkdir()
     fake_bin = project / "fake-bin"
     fake_bin.mkdir()
+    if windows_path:
+        # WSL's bash cannot test a drive path; wslpath maps it to the folder it names.
+        fake_wslpath = fake_bin / "wslpath"
+        fake_wslpath.write_text(
+            f"""#!/usr/bin/env sh
+[ "$1" = "-u" ] && [ "$2" = 'C:\\Users\\me\\notes' ] || exit 1
+printf '%s\\n' '{project / "notes"}'
+""",
+            encoding="utf-8",
+        )
+        fake_wslpath.chmod(0o755)
     docker_log = project / "docker.log"
     fake_docker = fake_bin / "docker"
     fake_docker.write_text(
@@ -848,14 +866,21 @@ esac
     )
 
     calls = docker_log.read_text(encoding="utf-8") if docker_log.exists() else ""
-    api_up = [line for line in calls.splitlines() if "docker-compose.yml up" in line]
+    api_up = [
+        line
+        for line in calls.splitlines()
+        if "--project-name harborrag-api" in line and " up " in line
+    ]
     if folder_exists:
         assert result.returncode == 0, result.stderr
         assert api_up and api_up[0].endswith(f"source_dir={project / 'notes'}")
+        assert "docker-compose.local-source.yml" in api_up[0]
     else:
-        assert result.returncode == 2
+        assert result.returncode == 0, result.stderr
         assert "Local connector source directory does not exist" in result.stderr
-        assert api_up == []
+        assert "Nothing is mounted" in result.stderr
+        assert api_up and api_up[0].endswith("source_dir=")
+        assert "docker-compose.local-source.yml" not in api_up[0]
 
 
 @pytest.mark.parametrize("grant_fails", [False, True])
@@ -911,7 +936,9 @@ esac
     calls = docker_log.read_text(encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert "HarborRAG API is healthy" in result.stdout
-    assert calls.index("docker-compose.yml up") < calls.index("exec -T -e POSTGRES_MCP_PASSWORD")
+    assert calls.index("docker-compose.local-source.yml up") < calls.index(
+        "exec -T -e POSTGRES_MCP_PASSWORD"
+    )
     # The MCP restart hint belongs to an explicit mcp-access, not to every API start.
     assert "mcp.sh --http" not in result.stdout
     if grant_fails:

@@ -132,7 +132,9 @@ first start and
 [Running HarborRAG from a checkout](../../docs/developers/checkout-quick-start.md#6-start-the-services)
 for starting one service at a time. The Temporal frontend is published on `localhost:7233`
 and the UI on <http://localhost:8080> by default. The local connector reads the folder that
-`LOCAL_SOURCE_PATH` names in `env/.env.connector`, or `docs/` when it is unset.
+`LOCAL_SOURCE_PATH` names in `env/.env.connector`. If it is unset or the folder does not
+exist, `dev.sh` warns and mounts nothing: the local connector then fails to build, and the
+other connectors still start.
 
 ## Troubleshoot the connection
 
