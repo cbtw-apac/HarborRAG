@@ -254,8 +254,8 @@ resolve_local_source_dir() {
     require_file "${CONNECTOR_ENV_FILE}" "connector environment"
     local local_source_path
     local_source_path="$(
-        sed -n 's/^LOCAL_SOURCE_PATH=//p' \
-            "${ROOT_DIR}/${CONNECTOR_ENV_FILE}" | tail -n 1
+        sed -n 's/^LOCAL_SOURCE_PATH=//p' "${ROOT_DIR}/${CONNECTOR_ENV_FILE}" |
+            tail -n 1 | tr -d '\r' | sed -E "s/^(['\"])(.*)\1\$/\2/"
     )"
 
     if [[ -z "${local_source_path}" ]]; then
@@ -264,7 +264,7 @@ resolve_local_source_dir() {
         return 0
     fi
     local source_dir
-    if [[ "${local_source_path}" == /* ]]; then
+    if [[ "${local_source_path}" == /* || "${local_source_path}" =~ ^[A-Za-z]:[\\/] ]]; then
         source_dir="${local_source_path}"
     else
         source_dir="${ROOT_DIR}/${local_source_path#./}"
