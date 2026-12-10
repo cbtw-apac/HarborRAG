@@ -96,16 +96,52 @@ class AccessScope(StrictModel):
         return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+PLATFORM_TENANT_ID = TenantId("__platform__")
+"""Reserved tenant of platform contexts.
+
+It names no real tenant, so a repository that enforces ``context.tenant_id`` matches no
+rows for it, and ``AccessContext`` refuses it as the tenant of a tenant context.
+"""
+
+
 class AccessContext(StrictModel):
     """Required principal and tenant boundary for every HarborRAG operation.
 
-    ``scope`` is the part of the tenant the principal may read; ``None`` means nothing.
+    ``boundary`` is ``tenant`` for everything bound to one tenant. ``platform`` is the
+    explicit administrative boundary for operations that are global by nature, such as
+    looking a key up by its ID before its tenant is known, or tenant discovery; it goes
+    with ``PLATFORM_TENANT_ID`` and no scope. ``scope`` is the part of the tenant the
+    principal may read, always of ``tenant_id``; ``None`` means nothing.
     """
 
     principal_id: str = Field(min_length=1, max_length=255)
     tenant_id: TenantId
     corpus_mode: CorpusMode = "source_acl"
+    boundary: Literal["tenant", "platform"] = "tenant"
     scope: AccessScope | None = None
+
+    @model_validator(mode="after")
+    def _boundary_and_scope_match_tenant(self) -> Self:
+        is_platform = self.boundary == "platform"
+        if is_platform != (self.tenant_id == PLATFORM_TENANT_ID):
+            raise ValueError("the platform boundary and the reserved platform tenant go together")
+        if is_platform and self.scope is not None:
+            raise ValueError("a platform context reads no tenant data and takes no scope")
+        if self.scope is not None and self.scope.tenant_id != self.tenant_id:
+            raise ValueError("the scope must belong to the context's tenant")
+        return self
+
+    @classmethod
+    def platform(cls, principal_id: str) -> AccessContext:
+        """Build the explicit administrative identity for operations with no tenant.
+
+        Args:
+            principal_id: Operator or service performing the operation.
+
+        Returns:
+            A platform context on the reserved tenant, with no scope.
+        """
+        return cls(principal_id=principal_id, tenant_id=PLATFORM_TENANT_ID, boundary="platform")
 
     @classmethod
     def system(cls, tenant_id: str | TenantId) -> AccessContext:
