@@ -55,6 +55,11 @@ class FakeSchedules:
             == (tenant_id, project_id, connection_id)
         ]
 
+    async def reconciliation_page(
+        self, *, after: tuple[str, str] | None, limit: int
+    ) -> list[tuple[str, str]]:
+        return [key for key in sorted(self.rows) if after is None or key > after][:limit]
+
     async def next_runs(
         self, *, tenant_id: str, connections: Sequence[tuple[str, str]]
     ) -> dict[tuple[str, str], datetime]:
@@ -89,6 +94,8 @@ class FakeSchedules:
             paused=current.paused,
             consecutive_failures=current.consecutive_failures,
             next_run_at=current.next_run_at,
+            last_run_at=current.last_run_at,
+            last_success_at=current.last_success_at,
             version=current.version + 1,
             created_by=current.created_by,
             created_at=current.created_at,
@@ -120,12 +127,28 @@ class FakeSchedules:
         if current is not None:
             self.rows[(tenant_id, schedule_id)] = replace(current, next_run_at=next_run_at)
 
-    async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
+    async def record_run_outcome(
+        self,
+        *,
+        tenant_id: str,
+        schedule_id: str,
+        failed: bool,
+        completed_at: datetime | None = None,
+    ) -> int:
         current = self.rows.get((tenant_id, schedule_id))
         if current is None:
             return 0
         failures = current.consecutive_failures + 1 if failed else 0
-        self.rows[(tenant_id, schedule_id)] = replace(current, consecutive_failures=failures)
+        last_success = current.last_success_at
+        if (
+            not failed
+            and completed_at is not None
+            and (last_success is None or completed_at > last_success)
+        ):
+            last_success = completed_at
+        self.rows[(tenant_id, schedule_id)] = replace(
+            current, consecutive_failures=failures, last_success_at=last_success
+        )
         return failures
 
     async def claim_queue(self, *, tenant_id: str, schedule_id: str) -> bool:
@@ -139,6 +162,11 @@ class FakeSchedules:
 
     async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
         if (tenant_id, schedule_id) in self.rows:
+            if slot.outcome == "started":
+                current = self.rows[(tenant_id, schedule_id)]
+                self.rows[(tenant_id, schedule_id)] = replace(
+                    current, last_run_at=datetime.now(UTC)
+                )
             slots = self.slots.setdefault((tenant_id, schedule_id), [])
             slots.insert(0, slot)
             del slots[RECENT_SLOT_LIMIT:]

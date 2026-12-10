@@ -53,7 +53,8 @@ class TemporalScheduleTimers:
 
     The Temporal Schedule ID is ``harborrag-schedule:{tenant_id}:{schedule_id}``,
     since Temporal IDs are global. Each slot starts ``harborrag.schedule_slot`` with
-    overlap allowed; the slot itself skips or queues.
+    the Temporal overlap policy matches the stored ``if_running`` setting. The slot
+    also guards against other runs of the connection.
 
     Args:
         client: Connected Temporal client.
@@ -167,7 +168,11 @@ class TemporalScheduleTimers:
             ),
             spec=_spec(schedule),
             policy=SchedulePolicy(
-                overlap=ScheduleOverlapPolicy.ALLOW_ALL,
+                overlap=(
+                    ScheduleOverlapPolicy.SKIP
+                    if schedule.if_running == "skip"
+                    else ScheduleOverlapPolicy.BUFFER_ONE
+                ),
                 catchup_window=timedelta(seconds=catch_up_window_seconds),
             ),
             state=ScheduleState(

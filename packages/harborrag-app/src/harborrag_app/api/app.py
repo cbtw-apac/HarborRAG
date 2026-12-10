@@ -180,6 +180,34 @@ async def _sync_declared_schedules(app: FastAPI) -> None:
         await asyncio.sleep(_SCHEDULE_SYNC_RETRY_INTERVAL_SECONDS)
 
 
+async def _reconcile_schedule_timers(app: FastAPI) -> None:
+    """Restore stored admin schedules, retrying failures without blocking startup."""
+    while True:
+        try:
+            count = await app.state.app_service.reconcile_schedule_timers()
+            log_event(logger, "api.schedule_timers_reconciled", schedule_count=count)
+            return
+        except (ImportError, MissingOptionalDependencyError) as exc:
+            log_event(
+                logger,
+                "api.schedule_timer_reconciliation_failed",
+                level=logging.ERROR,
+                hint="Install the Temporal extra in the API image, then restart the API.",
+                error=exc,
+                retryable=False,
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 - background recovery retries failures
+            log_failure(
+                logger,
+                "api.schedule_timer_reconciliation_failed",
+                exc,
+                retryable=True,
+                retry_in_seconds=_SCHEDULE_SYNC_RETRY_INTERVAL_SECONDS,
+            )
+        await asyncio.sleep(_SCHEDULE_SYNC_RETRY_INTERVAL_SECONDS)
+
+
 async def _refresh_source_freshness(app: FastAPI) -> None:
     """Refresh the source freshness gauges at once, then every minute until cancelled."""
     while True:
@@ -287,6 +315,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     background_tasks = [recovery_task, progress_task, control_plane_effect_recovery_task]
     if hasattr(service, "sync_declared_schedules"):
         background_tasks.append(asyncio.create_task(_sync_declared_schedules(app)))
+    if hasattr(service, "reconcile_schedule_timers"):
+        background_tasks.append(asyncio.create_task(_reconcile_schedule_timers(app)))
     if hasattr(service, "run_schedule_slots"):
         background_tasks.append(asyncio.create_task(_run_schedule_slots(app)))
     if hasattr(service, "resume_connection_removals"):

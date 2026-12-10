@@ -64,6 +64,8 @@ def schedule_view(
             else None
         ),
         "next_run_at": (schedule.next_run_at if enabled and schedule.paused is None else None),
+        "last_run_at": schedule.last_run_at,
+        "last_success_at": schedule.last_success_at,
         "consecutive_failures": schedule.consecutive_failures,
         "recent_slots": [_slot_view(slot, runs) for slot in slots],
         "created_by": schedule.created_by,

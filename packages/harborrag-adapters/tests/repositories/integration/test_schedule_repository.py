@@ -129,6 +129,57 @@ async def test_put_creates_then_overwrite_keeps_runtime_state(sessions: SessionF
 
 
 @pytest.mark.asyncio
+async def test_reconciliation_pages_keys_across_tenants(sessions: SessionFactory) -> None:
+    repository = SqlScheduleRepository(sessions)
+    for tenant, name in (("acme", "b"), ("acme", "a"), ("other", "a")):
+        await repository.put(
+            _schedule(name, tenant_id=tenant), expected_version=None, create_only=True
+        )
+
+    first = await repository.reconciliation_page(after=None, limit=2)
+    second = await repository.reconciliation_page(after=first[-1], limit=2)
+
+    assert first == [("acme", "a"), ("acme", "b")]
+    assert second == [("other", "a")]
+    assert await repository.reconciliation_page(after=second[-1], limit=2) == []
+
+
+@pytest.mark.asyncio
+async def test_run_timestamps_record_only_started_slots_and_latest_success(
+    sessions: SessionFactory,
+) -> None:
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+    await repository.record_slot(
+        tenant_id="acme",
+        schedule_id="nightly",
+        slot=ScheduleSlot(due_at=_CREATED, outcome="skipped", reason="already_running"),
+    )
+    skipped = await repository.get(tenant_id="acme", schedule_id="nightly")
+    assert skipped is not None and skipped.last_run_at is None
+
+    await repository.record_slot(tenant_id="acme", schedule_id="nightly", slot=_slot(0))
+    success = _CREATED + timedelta(hours=2)
+    await repository.record_run_outcome(
+        tenant_id="acme", schedule_id="nightly", failed=False, completed_at=success
+    )
+    await repository.record_run_outcome(
+        tenant_id="acme", schedule_id="nightly", failed=False, completed_at=_CREATED
+    )
+    await repository.record_run_outcome(
+        tenant_id="acme",
+        schedule_id="nightly",
+        failed=True,
+        completed_at=success + timedelta(hours=1),
+    )
+    stored = await repository.get(tenant_id="acme", schedule_id="nightly")
+    assert stored is not None
+    assert stored.last_run_at is not None
+    assert stored.last_success_at == success
+    assert stored.version == 1
+
+
+@pytest.mark.asyncio
 async def test_put_overwrite_keeps_a_pause(sessions: SessionFactory) -> None:
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=False)

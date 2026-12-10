@@ -84,7 +84,7 @@ The body of the `PUT` is the whole schedule. Unknown fields are refused.
 | `cron` | none | Five fields (minute, hour, day of month, month, day of week), or a macro such as `@hourly` or `@daily`. No two runs may come closer together than `schedules.min_interval`. |
 | `timezone` | `UTC` | IANA time zone that `cron` runs in, such as `Asia/Ho_Chi_Minh`. |
 | `jitter` | `PT0S` | Delays each slot at random by up to this long: at most half the interval, or half the shortest gap between `cron` runs, and at most `PT1H`. |
-| `if_running` | `skip` | What a slot does when the connection already has a pending, running or paused run: `skip` records the slot as skipped; `queue` waits and starts the run when that one ends. One slot waits at most: a later slot is skipped while one waits, and a waiting slot gives up after 24 hours. |
+| `if_running` | `skip` | For overlapping firings of the same schedule, Temporal uses `skip` or `buffer_one` for `queue`. For a run started manually or by another schedule, the slot checks the connection: `skip` records a skipped slot; `queue` waits for at most 24 hours, with at most one waiting slot. |
 | `catch_up` | `false` | How late a slot may still run, for example after an outage of Temporal or of every API replica: `false` allows less than a minute; `true` allows the interval, or the shortest gap between `cron` runs, 24 hours at most. `jitter` adds to both. A later slot is dropped and leaves no record. When several missed slots fall within the window, the first starts a run and the others are skipped or queued as `if_running` says. |
 | `pause_after_failures` | `3` | Pauses the schedule after this many failed runs in a row, 0 to 20; `0` never pauses it. |
 
@@ -127,6 +127,8 @@ Besides the fields you set, the schedule carries:
 | `state` | `active` or `paused`. |
 | `paused` | `null` while active; otherwise `reason`, `by` (the subject who paused it, or `system` for an automatic pause) and `at`. |
 | `next_run_at` | When the next slot fires; `null` while the schedule is paused or while `schedules.enabled` is `false`. |
+| `last_run_at` | When the latest scheduled or manual run was recorded as started; `null` if none has been recorded. |
+| `last_success_at` | Completion time of the latest successful run followed by the schedule; `null` if none has been recorded. |
 | `consecutive_failures` | Failed runs in a row, counted toward `pause_after_failures`. |
 | `recent_slots` | The latest slots, skipped ones included: `due_at`, `outcome`, `reason`, `manual` (`true` for a slot that `trigger` started) and `run` (`type`, `id` and current `status` of the run involved, or `null`). |
 | `created_by`, `updated_by`, `created_at`, `updated_at` | Who wrote the schedule, read from the token, and when. |
@@ -144,7 +146,10 @@ Each slot's `outcome` and `reason`:
 | `skipped` | `null` | The run's own checks refused it, for example because the connection's stored settings no longer match its source type. The slot counts as a failed run toward `pause_after_failures`, and the API logs `Schedule slot could not start a run schedule_id=<schedule_id> error_type=<error_type>`. |
 
 A paused schedule fires no slots and records none, and a slot dropped after its catch-up
-window records nothing either.
+window records nothing either. Temporal-native overlap skips appear in Temporal's
+schedule history, not in `recent_slots`, because they do not start a slot workflow.
+Run completion is recorded by the follow workflow; if it cannot follow a run, its
+success may not be reflected in `last_success_at`.
 
 ## List schedules
 

@@ -101,6 +101,28 @@ class SqlScheduleRepository:
             rows = await session.scalars(statement)
             return [_to_domain(row) for row in rows]
 
+    async def reconciliation_page(
+        self, *, after: tuple[str, str] | None, limit: int
+    ) -> list[tuple[str, str]]:
+        """Page schedule identities across tenants for internal recovery."""
+        statement = sa.select(ScheduleRow.tenant_id, ScheduleRow.schedule_id)
+        if after is not None:
+            tenant_id, schedule_id = after
+            statement = statement.where(
+                sa.or_(
+                    ScheduleRow.tenant_id > tenant_id,
+                    sa.and_(
+                        ScheduleRow.tenant_id == tenant_id, ScheduleRow.schedule_id > schedule_id
+                    ),
+                )
+            )
+        statement = statement.order_by(ScheduleRow.tenant_id, ScheduleRow.schedule_id).limit(limit)
+        async with self.sessions() as session:
+            return [
+                (tenant_id, schedule_id)
+                for tenant_id, schedule_id in (await session.execute(statement))
+            ]
+
     async def next_runs(
         self, *, tenant_id: str, connections: Sequence[tuple[str, str]]
     ) -> dict[tuple[str, str], datetime]:
@@ -183,12 +205,26 @@ class SqlScheduleRepository:
         """Store the next slot time; a missing schedule is a no-op."""
         await self._changed(_update_one(tenant_id, schedule_id).values(next_run_at=next_run_at))
 
-    async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
+    async def record_run_outcome(
+        self,
+        *,
+        tenant_id: str,
+        schedule_id: str,
+        failed: bool,
+        completed_at: datetime | None = None,
+    ) -> int:
         """Count a failed run or reset the count in one UPDATE; 0 for a missing schedule."""
         failures = ScheduleRow.consecutive_failures + 1 if failed else 0
+        values: dict[str, Any] = {"consecutive_failures": failures}
+        if not failed and completed_at is not None:
+            values["last_success_at"] = sa.case(
+                (ScheduleRow.last_success_at.is_(None), completed_at),
+                (ScheduleRow.last_success_at < completed_at, completed_at),
+                else_=ScheduleRow.last_success_at,
+            )
         statement = (
             _update_one(tenant_id, schedule_id)
-            .values(consecutive_failures=failures)
+            .values(**values)
             .returning(ScheduleRow.consecutive_failures)
         )
         async with self.sessions.begin() as session:
@@ -216,6 +252,7 @@ class SqlScheduleRepository:
     async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
         """Append a slot and prune older ones in one transaction under the schedule's lock."""
         async with self.sessions.begin() as session:
+            recorded_at = utc_now()
             version = await session.scalar(
                 sa.select(ScheduleRow.version)
                 .where(_one_schedule(tenant_id, schedule_id))
@@ -232,9 +269,13 @@ class SqlScheduleRepository:
                     reason=slot.reason,
                     manual=slot.manual,
                     ingestion_id=slot.ingestion_id,
-                    recorded_at=utc_now(),
+                    recorded_at=recorded_at,
                 )
             )
+            if slot.outcome == "started":
+                await session.execute(
+                    _update_one(tenant_id, schedule_id).values(last_run_at=recorded_at)
+                )
             await session.execute(_prune_slots(tenant_id, schedule_id))
 
     async def recent_slots(
@@ -459,6 +500,8 @@ def _to_domain(row: ScheduleRow) -> Schedule:
         paused=_pause_of(row),
         consecutive_failures=row.consecutive_failures,
         next_run_at=row.next_run_at,
+        last_run_at=row.last_run_at,
+        last_success_at=row.last_success_at,
         version=row.version,
         created_by=row.created_by,
         updated_by=row.updated_by,
