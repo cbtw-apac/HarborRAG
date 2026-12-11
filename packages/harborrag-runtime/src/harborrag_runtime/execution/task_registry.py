@@ -260,6 +260,15 @@ class IngestionTaskRegistry:
         """Fail the task when it was never submitted; return its new state."""
         return await self._control.tasks.fail_if_unsubmitted(task_id, summary=summary)
 
+    async def cancel_if_unsubmitted(
+        self, task_id: str, *, reason: str
+    ) -> IngestionTaskState | None:
+        """Cancel the task when its start is unconfirmed, then close any scan it opened."""
+        state = await self._control.tasks.cancel_if_unsubmitted(task_id, reason=reason)
+        if state is IngestionTaskState.CANCELLED:
+            await self._control.source_scans.cancel_if_started(source_scan_id(task_id))
+        return state
+
     async def close_abandoned(
         self, task_id: str, state: IngestionTaskState, *, reason: str
     ) -> None:
