@@ -1,7 +1,8 @@
 """The handlers that answer every failure with one error envelope.
 
-Services own the exceptions they raise; these handlers only map them. A validation
-failure never repeats a submitted value or an unknown key.
+Services own the exceptions they raise, and these handlers only map them. The handler of
+HarborRAG errors also notes an access refusal on the request's access decision record. A
+validation failure never repeats a submitted value or an unknown key.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from harborrag_app.operations.errors import catalog_code, error_body
 from harborrag_app.operations.schemas.common import Error
 from harborrag_core.contracts.errors import HarborError, HarborRateLimitError
+from harborrag_engine.security.decision import note_refusal
 
 from .middleware import TRACE_HEADER, current_trace_id
 
@@ -116,7 +118,12 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(HarborError)
     async def _harbor_error(request: Request, exc: HarborError) -> JSONResponse:
-        """Envelope a ``HarborError`` with its mapped status and catalog code."""
+        """Envelope a ``HarborError`` with its mapped status and catalog code.
+
+        An access error is first noted as the request's refusal. The handler reads the
+        error itself, so a backend outage that also answers 503 is not taken for one.
+        """
+        note_refusal(exc)
         body = error_body(exc)
         if body.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
             logger.exception("%s returned as %s", type(exc).__name__, body.status)

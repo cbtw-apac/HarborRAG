@@ -29,7 +29,7 @@ from harborrag_core.contracts.reader import (
     RetrievalResponse,
 )
 from harborrag_core.contracts.tools import BaseTool, ToolInvocationContext, ToolSpec
-from harborrag_core.schemas.ids import TenantId, new_grant_id
+from harborrag_core.schemas.ids import ApiKeyId, TenantId, new_grant_id
 from harborrag_core.security import AccessContext
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
@@ -41,7 +41,13 @@ from harborrag_core.security.canary_corpus import (
 )
 from harborrag_core.security.grants import CallerKind, Grant, GrantRole, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
-from harborrag_engine.security import AccessService, AccessServiceOptions
+from harborrag_engine.security import (
+    AccessService,
+    AccessServiceOptions,
+    AccessTelemetry,
+    ContextCache,
+    DecisionRecord,
+)
 from harborrag_engine.tools.catalog import build_reader_tool_catalog
 from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_engine.tools.retrieval_inputs import TENANT_PROPERTY
@@ -61,7 +67,8 @@ from harborrag_mcp_server.server.http import (
 )
 from harborrag_mcp_server.server.http_auth import McpAuthRefusalCounter
 from harborrag_mcp_server.server.request_limits import CredentialLimiter, RequestLimits
-from harborrag_runtime.observability.mcp_telemetry import shared_mcp_telemetry
+from harborrag_runtime.observability.access_telemetry import shared_access_telemetry
+from harborrag_runtime.observability.mcp_telemetry import McpTelemetry, shared_mcp_telemetry
 from harborrag_runtime.testing.chat_fakes import FakeChatFacade
 
 if TYPE_CHECKING:
@@ -198,12 +205,14 @@ def verified_app(access: CanaryAccess) -> Starlette:
     return app
 
 
-def served_app(
+def served_app(  # noqa: PLR0913 - each keyword replaces one part of the served registry
     access: CanaryAccess,
     *,
     tools: list[BaseTool] | None = None,
     owner_token: str | None = None,
     configuration: McpConfiguration | None = None,
+    access_telemetry: AccessTelemetry | None = None,
+    telemetry: McpTelemetry | None = None,
 ) -> tuple[Starlette, McpServer]:
     """Serve a registry that opens every call through ``access``, as ``verified_app`` serves it.
 
@@ -216,12 +225,22 @@ def served_app(
         owner_token: A static owner token accepted beside the keys, or ``None`` for keys only.
         configuration: The tool configuration in force when the tools are registered; the
             empty one when omitted.
+        access_telemetry: Takes the registry's access decision records; the process's
+            shared access telemetry when omitted.
+        telemetry: Traces and counts the registry's tool calls; the process's shared MCP
+            telemetry when omitted. The key verifier always counts into the shared one.
 
     Returns:
         The ASGI app, and the registry it serves. Enter the app's lifespan once per test.
     """
     audit = McpAuditLog()
-    registry = McpServer(tools=tools, audit=audit, access=access.service)
+    registry = McpServer(
+        tools=tools,
+        audit=audit,
+        access=access.service,
+        telemetry=telemetry or shared_mcp_telemetry(),
+        access_telemetry=access_telemetry or shared_access_telemetry(),
+    )
     store = McpConfigurationStore(
         path=UNUSED_CONFIGURATION_PATH,
         configuration=configuration or McpConfiguration(),
@@ -412,6 +431,31 @@ class RecordingRetrieval:
         """Record ``request`` and answer with no entities."""
         self.requests.append(request)
         return EntityFindResponse("entities-1", ())
+
+
+@dataclass
+class RecordingAccessTelemetry:
+    """Access telemetry that keeps every decision record and identified key, in order.
+
+    Attributes:
+        records: Decision records, in the order the calls ended.
+        key_ids: Keys reported as identified, in order.
+    """
+
+    records: list[DecisionRecord] = field(default_factory=list)
+    key_ids: list[ApiKeyId] = field(default_factory=list)
+
+    def caller_identified(self, key_id: ApiKeyId) -> None:
+        """Keep the key ID."""
+        self.key_ids.append(key_id)
+
+    def record_decision(self, record: DecisionRecord) -> None:
+        """Keep the record."""
+        self.records.append(record)
+
+    def record_context_lookup(self, *, cache: ContextCache, seconds: float) -> None:
+        """Ignore the lookup; the access service's own tests time it."""
+        del cache, seconds
 
 
 class CountingTenantDirectory:

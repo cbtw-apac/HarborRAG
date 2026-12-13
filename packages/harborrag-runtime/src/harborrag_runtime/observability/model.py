@@ -1,7 +1,8 @@
 """Ingestion and retrieval telemetry owned by one worker or reader process.
 
 Metric labels stay low-cardinality (stage, outcome, connector type, parser family), and
-nothing recorded here carries document content, titles or file names.
+nothing recorded here carries document content, titles or file names. Retrieval's
+final-check drops are counted by the process's access telemetry, not in this registry.
 """
 
 from __future__ import annotations
@@ -23,8 +24,9 @@ from harborrag_adapters.models.runtime import (
     TelemetryDispatcher,
 )
 from harborrag_engine.retrieval.service.contracts import RetrievalStep
-from harborrag_engine.security import DropReason
+from harborrag_engine.security import NO_OPERATION, DropReason, current_operation
 
+from .access_telemetry import RuntimeAccessTelemetry, shared_access_telemetry
 from .connector_metrics import connector_metric_label
 from .discovery_metrics import DiscoveryMetrics
 from .observability_types import (
@@ -57,6 +59,8 @@ class IngestionTelemetry:
         metrics_bind_address: Address the metrics server binds to.
         registry: Registry the metrics live in. A new one when omitted.
         tracer: Tracer for stage spans. The global ``harborrag.ingestion`` tracer when omitted.
+        access: Counts retrieval's final-check drops. The process's shared access
+            telemetry when omitted.
     """
 
     def __init__(
@@ -66,9 +70,11 @@ class IngestionTelemetry:
         metrics_bind_address: str = "0.0.0.0",
         registry: CollectorRegistry | None = None,
         tracer: trace.Tracer | None = None,
+        access: RuntimeAccessTelemetry | None = None,
     ) -> None:
         self.registry = registry or CollectorRegistry(auto_describe=True)
         self._tracer = tracer or trace.get_tracer("harborrag.ingestion")
+        self._access = access if access is not None else shared_access_telemetry()
         self._retrieval_tracer = trace.get_tracer("harborrag.retrieval")
         self._metrics_port = metrics_port
         self._metrics_bind_address = metrics_bind_address
@@ -152,11 +158,6 @@ class IngestionTelemetry:
         self._retention_backlog = Gauge(
             "harborrag_retention_purge_backlog",
             "Retired versions still eligible for purging when the latest sweep stopped.",
-            registry=self.registry,
-        )
-        self._stale_rejections = Counter(
-            "harborrag_retrieval_stale_candidates_rejected_total",
-            "Stale vector candidates rejected by Postgres active-version validation.",
             registry=self.registry,
         )
         self._temporal_queue_depth = Gauge(
@@ -327,14 +328,17 @@ class IngestionTelemetry:
             self._retention_backlog.set(max(0, backlog))
 
     def record_final_check_drops(self, dropped: Mapping[DropReason, int]) -> None:
-        """Count one retrieval's final-check drops; only stale versions are exported so far.
+        """Count one retrieval's final-check drops on the access telemetry, per reason.
+
+        The drops are labelled with the operation of the access decision scope open in the
+        caller's context, or ``none`` outside one.
 
         Args:
             dropped: Candidates the access final check dropped, per reason.
         """
-        stale = dropped.get(DropReason.NOT_ACTIVE, 0)
-        if stale > 0:
-            self._stale_rejections.inc(stale)
+        self._access.record_final_check_drops(
+            dropped, operation=current_operation() or NO_OPERATION
+        )
 
     def retrieval_step(self, step: RetrievalStep) -> AbstractContextManager[object]:
         """Trace one retrieval step as the ``retrieval.<step>`` span.

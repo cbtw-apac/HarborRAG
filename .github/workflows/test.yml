@@ -227,6 +227,9 @@ jobs:
     name: ACL gates (PostgreSQL and Qdrant)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # promtool runs the access alert tests from the image the monitoring stack pins.
+      HARBORRAG_PROMTOOL_IMAGE: prom/prometheus:v3.13.1
     services:
       # Throwaway credentials for a service container that lives for this job only.
       postgres:

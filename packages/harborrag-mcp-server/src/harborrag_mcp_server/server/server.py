@@ -4,9 +4,10 @@ Every call runs for a caller the engine resolved from a HarborRAG key, or under 
 in-process context. The registry asks ``AccessService.check_request`` for the tool's action
 and the named tenant, and sets the resolved tenant as the tool's ``tenant_id``. Only read
 tools are served. A tool closed under ACL is never listed, and a call to one is refused
-exactly as a call to an unknown tool is. One default policy and one audit trail are
-shared by every ``McpServer`` in the process, because the module-level facade builds a
-new server for each call.
+exactly as a call to an unknown tool is. A key caller's call leaves one access decision
+record, with IDs and counts only. One default policy and one audit trail are shared by
+every ``McpServer`` in the process, because the module-level facade builds a new server
+for each call.
 """
 
 from __future__ import annotations
@@ -14,8 +15,8 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -29,6 +30,7 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.contracts.tools import BaseTool, ToolInvocationContext, ToolSpec
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.security import AccessContext
+from harborrag_engine.security import Transport, access_decision, note_caller, note_refusal
 from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
 from harborrag_engine.tools.access_arguments import CALLER_ONLY_TOOLS, access_request
 from harborrag_engine.tools.budgets import ToolBudget
@@ -38,6 +40,7 @@ from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_mcp_server.audit import DEFAULT_AUDIT_PATH, McpAuditLog
 from harborrag_mcp_server.policy import McpToolPolicy
 from harborrag_mcp_server.server.base import BaseMcpServer, tool_reported_error
+from harborrag_runtime.observability.access_telemetry import shared_access_telemetry
 from harborrag_runtime.observability.mcp_telemetry import (
     UNKNOWN_TOOL,
     AuthFailureReason,
@@ -52,7 +55,7 @@ if TYPE_CHECKING:
     from harborrag_core.ports.reader import ReaderServices
     from harborrag_core.ports.tenant_directory import TenantDirectory
     from harborrag_core.security.grants import CallerAccess
-    from harborrag_engine.security import AccessService
+    from harborrag_engine.security import AccessService, AccessTelemetry
     from harborrag_mcp_server.configuration import McpConfigurationStore
 
 logger = logging.getLogger("harborrag.mcp.server")
@@ -115,6 +118,8 @@ class McpServer(BaseMcpServer):
         telemetry: Traces and counts every tool call.
         access: Opens each caller's access context. Without it, a caller can run only
             the tools that read no tenant's data.
+        access_telemetry: Takes the access decision record of each call a key caller
+            makes.
     """
 
     runtime: ReaderServices | None = None
@@ -129,6 +134,7 @@ class McpServer(BaseMcpServer):
     tenant_directory: TenantDirectory | None = None
     telemetry: McpTelemetry = field(default_factory=shared_mcp_telemetry)
     access: AccessService | None = None
+    access_telemetry: AccessTelemetry = field(default_factory=shared_access_telemetry)
 
     def __post_init__(self) -> None:
         """Build the catalog and invoker left unset and reject an inconsistent setup.
@@ -243,7 +249,10 @@ class McpServer(BaseMcpServer):
         each one is flushed to disk. The call is traced, and its outcome, duration and
         result size are counted under the tool's name, or under ``unknown`` when no served
         tool has that name. An access refusal, the tool's own included, counts as refused,
-        and a permission outage as an error.
+        and a permission outage as an error. A served tool's call made for ``caller``
+        leaves one access decision record, and the caller's key lands on the call's span.
+        A call already inside a decision scope adds nothing to that scope's record, and a
+        call under ``context`` leaves none.
 
         Args:
             name: The tool to run.
@@ -274,15 +283,14 @@ class McpServer(BaseMcpServer):
                 is audited and counted as the most restrictive refusal in it.
         """
         payload = _stripped_tenant(arguments)
-        label = self._tool_label(name)
-        try:
-            tool, opened = await self._invocation(name, payload, caller=caller, context=context)
-        except BaseException:
-            with self._observed(label, _home_tenant(caller, context)):
-                raise
-        tenant_id = _call_tenant(tool.spec, opened)
-        with self._observed(label, tenant_id) as call:
-            result = await self._run_tool(tool.spec, payload, opened, tenant_id)
+        tool = await self._served_or_refused(name, payload, caller=caller, context=context)
+        with self._observed(name, _home_tenant(caller, context)) as call:
+            async with self._decided(name, caller=caller, context=context):
+                opened = await self._call_context(
+                    tool.spec, payload, caller=caller, context=context
+                )
+                call.tenant_id = _call_tenant(tool.spec, opened)
+                result = await self._run_tool(tool.spec, payload, opened, call.tenant_id)
             call.succeed(
                 result,
                 status=ToolCallStatus.TOOL_ERROR
@@ -290,6 +298,29 @@ class McpServer(BaseMcpServer):
                 else ToolCallStatus.OK,
             )
             return result
+
+    async def refuse_unresolved_caller(
+        self, name: str, arguments: Mapping[str, object], error: Exception
+    ) -> None:
+        """Note, count and audit a call refused while its caller was resolved.
+
+        The call is counted under the tool's name, or ``unknown`` when no served tool has
+        it, a permission outage as an error and any other refusal as refused, as
+        ``call_tool`` counts its own refusals. It is counted before it is audited under the
+        unauthenticated principal, so an audit write that fails, which propagates, never
+        hides an outage from the error alert. The refusal decides the open access decision
+        record, if any.
+
+        Args:
+            name: The tool the call named.
+            arguments: The call's arguments, recorded only as a hash.
+            error: The access refusal.
+        """
+        note_refusal(error)
+        self._count_refused_call(self._tool_label(name), None, error)
+        await asyncio.to_thread(
+            self.audit_refusal, name, arguments, error, principal_id=UNAUTHENTICATED_PRINCIPAL
+        )
 
     def audit_refusal(
         self, name: str, arguments: Mapping[str, object], error: Exception, *, principal_id: str
@@ -333,37 +364,98 @@ class McpServer(BaseMcpServer):
                 call.status = ToolCallStatus.REFUSED if _refused(exc) else ToolCallStatus.ERROR
                 raise
 
-    async def _invocation(
+    def _count_refused_call(self, label: str, tenant_id: str | None, error: Exception) -> None:
+        """Trace and count a call refused before its tool ran, as ``_observed`` would."""
+        with self.telemetry.tool_call(label, tenant_id=tenant_id) as call:
+            call.error = error
+            call.status = ToolCallStatus.REFUSED if _refused(error) else ToolCallStatus.ERROR
+
+    async def _served_or_refused(
         self,
         name: str,
         payload: dict[str, object],
         *,
         caller: CallerAccess | None,
         context: ToolInvocationContext | None,
-    ) -> tuple[BaseTool, ToolInvocationContext]:
-        """Find the tool and the call's context, and set the context's tenant as the argument.
+    ) -> BaseTool:
+        """Return the served tool called ``name``, or count, audit and refuse the call.
+
+        The call is counted before it is audited, so an audit write that fails, which
+        propagates, never leaves it uncounted.
 
         Args:
             name: The tool the call names.
+            payload: The call's arguments.
+            caller: The verified key holder behind the call.
+            context: A trusted in-process context, used instead of ``caller``.
+
+        Returns:
+            The served tool.
+
+        Raises:
+            ValueError: No served tool has the name, which a tool closed under ACL is
+                refused as too. It is counted under ``unknown``.
+        """
+        tool = self._served_tool(name)
+        if tool is not None:
+            return tool
+        unknown = _caller_correctable(ValueError(f"Unknown MCP tool: {name}"))
+        self._count_refused_call(UNKNOWN_TOOL, _home_tenant(caller, context), unknown)
+        await asyncio.to_thread(
+            self.audit_refusal, name, payload, unknown, principal_id=_principal(caller, context)
+        )
+        raise unknown
+
+    @asynccontextmanager
+    async def _decided(
+        self,
+        name: str,
+        *,
+        caller: CallerAccess | None,
+        context: ToolInvocationContext | None,
+    ) -> AsyncIterator[None]:
+        """Record the access decision of a call made for ``caller``, noting the caller first.
+
+        A call under a trusted ``context``, or with no caller, is not recorded here.
+
+        Args:
+            name: The served tool the call runs, which names the record's operation.
+            caller: The verified key holder behind the call.
+            context: A trusted in-process context, used instead of ``caller``.
+
+        Yields:
+            None: Control while the call is checked and run.
+        """
+        if context is not None or caller is None:
+            yield
+            return
+        async with access_decision(self.access_telemetry, transport=Transport.MCP, operation=name):
+            note_caller(caller)
+            yield
+
+    async def _call_context(
+        self,
+        spec: ToolSpec,
+        payload: dict[str, object],
+        *,
+        caller: CallerAccess | None,
+        context: ToolInvocationContext | None,
+    ) -> ToolInvocationContext:
+        """Open the call's context, and set the context's tenant as the tool's argument.
+
+        Args:
+            spec: The served tool's spec.
             payload: The call's arguments; its ``tenant_id`` is replaced in place.
             caller: The verified key holder behind the call.
             context: A trusted in-process context, used instead of ``caller``.
 
         Returns:
-            The served tool and the context the call runs under.
+            The context the call runs under.
 
         Raises:
-            ValueError: No served tool has the name, which a tool closed under ACL is
-                refused as too.
             HarborAuthError: There is neither a caller nor a context.
         """
-        tool = self._served_tool(name)
-        if tool is None:
-            unknown = _caller_correctable(ValueError(f"Unknown MCP tool: {name}"))
-            await asyncio.to_thread(
-                self.audit_refusal, name, payload, unknown, principal_id=_principal(caller, context)
-            )
-            raise unknown
+        name = spec.name
         if context is None:
             if caller is None:
                 refusal = HarborAuthError(INVALID_KEY_MESSAGE)
@@ -376,9 +468,9 @@ class McpServer(BaseMcpServer):
                 )
                 raise refusal
             context = await self._open_context(name, payload, caller)
-        if _declares_tenant(tool.spec):
+        if _declares_tenant(spec):
             payload[_TENANT_ARGUMENT] = str(context.access.tenant_id)
-        return tool, context
+        return context
 
     async def _open_context(
         self, name: str, payload: dict[str, object], caller: CallerAccess
@@ -387,7 +479,9 @@ class McpServer(BaseMcpServer):
 
         A tool that reads no tenant's data runs in the caller's own tenant with no scope.
         Every other tool runs with the context ``check_request`` returns for its action and
-        named tenant. A refusal is audited and counted, then raised.
+        named tenant. A refusal is noted on the call's decision record and counted before it
+        is audited, so an audit write that fails, which propagates, never records it as
+        allowed. Then it is raised.
 
         Args:
             name: The tool the call names.
@@ -431,6 +525,7 @@ class McpServer(BaseMcpServer):
         except Exception as exc:
             if access_outcome(exc) is None:
                 raise
+            note_refusal(exc)
             self.count_refusal(exc)
             await asyncio.to_thread(
                 self.audit_refusal, name, payload, exc, principal_id=principal_id
@@ -456,7 +551,11 @@ class McpServer(BaseMcpServer):
         context: ToolInvocationContext,
         tenant_id: str | None,
     ) -> dict[str, object]:
-        """Run one admitted tool under configuration, policy and audit, as ``call_tool`` says."""
+        """Run one admitted tool under configuration, policy and audit, as ``call_tool`` says.
+
+        A refusal the tool raises is noted on the call's decision record before its audit
+        line is closed, so an audit write that fails never records it as allowed.
+        """
         name = spec.name
         principal_id = context.access.principal_id
         invocation_id = await asyncio.to_thread(
@@ -498,6 +597,7 @@ class McpServer(BaseMcpServer):
             )
             return result
         except BaseException as exc:
+            note_refusal(exc)
             self.audit.finish(
                 invocation_id,
                 name,

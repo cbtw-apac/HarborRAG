@@ -1,0 +1,121 @@
+# promtool unit tests of the harborrag-access alert group. From the repository root:
+#   docker run --rm --volume "$PWD/deploy/prometheus:/rules:ro" --entrypoint promtool \
+#     prom/prometheus:v3.13.1 test rules /rules/tests/access_alerts_test.yml
+# Cases 1, 3 and 5 pad the series past the 5-minute offset, so only the increase() arm can
+# fire there; case 2 evaluates at the first sample, where only the "unless ... offset 5m"
+# arm can.
+rule_files:
+  - ../harborrag_alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: "case 1: drift on a series that already existed"
+    interval: 1m
+    input_series:
+      - series: 'harborrag_access_final_check_dropped_total{reason="out_of_scope",operation="search"}'
+        values: "0x9 1x3"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: HarborRAGAccessDriftOutOfGrant
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              side: online
+            exp_annotations:
+              summary: A search candidate outside the caller's grants reached the final check
+              description: "In the last 5 minutes the final check dropped a search candidate whose document lies outside the caller's scope: its labels in Qdrant and in PostgreSQL disagree. The caller never saw it."
+              dashboard: harborrag-online-overview
+              runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#access-drift-out-of-grant
+
+  - name: "case 2: drift whose first sample is already a drop"
+    interval: 1m
+    input_series:
+      - series: 'harborrag_access_final_check_dropped_total{reason="out_of_scope",operation="search"}'
+        values: "_x10 1x3"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HarborRAGAccessDriftOutOfGrant
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              side: online
+            exp_annotations:
+              summary: A search candidate outside the caller's grants reached the final check
+              description: "In the last 5 minutes the final check dropped a search candidate whose document lies outside the caller's scope: its labels in Qdrant and in PostgreSQL disagree. The caller never saw it."
+              dashboard: harborrag-online-overview
+              runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#access-drift-out-of-grant
+
+  - name: "case 3: stale and unknown candidates warn and page nobody"
+    interval: 1m
+    input_series:
+      - series: 'harborrag_access_final_check_dropped_total{reason="out_of_scope",operation="search"}'
+        values: "0x13"
+      - series: 'harborrag_access_final_check_dropped_total{reason="not_active",operation="search"}'
+        values: "0x9 1x3"
+      - series: 'harborrag_access_final_check_dropped_total{reason="unknown_document",operation="search"}'
+        values: "_x10 1x3"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: HarborRAGFinalCheckDropped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              side: online
+              reason: not_active
+            exp_annotations:
+              summary: The final check dropped search candidates
+              description: "In the last 5 minutes the final check dropped search candidates with reason not_active: the vector index is out of step with PostgreSQL."
+              dashboard: harborrag-mcp-retrieval
+              runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#final-check-dropped
+          - exp_labels:
+              severity: warning
+              side: online
+              reason: unknown_document
+            exp_annotations:
+              summary: The final check dropped search candidates
+              description: "In the last 5 minutes the final check dropped search candidates with reason unknown_document: the vector index is out of step with PostgreSQL."
+              dashboard: harborrag-mcp-retrieval
+              runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#final-check-dropped
+      - eval_time: 11m
+        alertname: HarborRAGAccessDriftOutOfGrant
+        exp_alerts: []
+
+  - name: "case 4: a flat zero never alerts"
+    interval: 1m
+    input_series:
+      - series: 'harborrag_access_final_check_dropped_total{reason="out_of_scope",operation="search"}'
+        values: "0x10"
+      - series: 'harborrag_access_final_check_dropped_total{reason="not_active",operation="search"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: HarborRAGAccessDriftOutOfGrant
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HarborRAGFinalCheckDropped
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HarborRAGAccessDriftOutOfGrant
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HarborRAGFinalCheckDropped
+        exp_alerts: []
+
+  - name: "case 5: drift after a counter reset"
+    interval: 1m
+    input_series:
+      - series: 'harborrag_access_final_check_dropped_total{reason="out_of_scope",operation="search"}'
+        values: "5x9 0 1x2"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: HarborRAGAccessDriftOutOfGrant
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              side: online
+            exp_annotations:
+              summary: A search candidate outside the caller's grants reached the final check
+              description: "In the last 5 minutes the final check dropped a search candidate whose document lies outside the caller's scope: its labels in Qdrant and in PostgreSQL disagree. The caller never saw it."
+              dashboard: harborrag-online-overview
+              runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#access-drift-out-of-grant

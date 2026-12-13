@@ -109,6 +109,34 @@ async def test_chat_completion_attaches_access_metadata_and_projects_response() 
 
 
 @pytest.mark.asyncio
+async def test_both_model_calls_of_a_turn_carry_the_callers_key_id() -> None:
+    """The scope check's call and the answer's call carry the key ID, never the key.
+
+    Model telemetry keeps the key ID, so Langfuse can tell which key made each call.
+
+    Kills: the key ID set on the scope check only, which leaves answer generations in
+    Langfuse without a key.
+    """
+    chat = FakeChatFacade()
+    runtime = FakeRuntime(chat, FakeRetrievalFacade(()))
+    service = AppService(
+        FakeComposition({"runtime": {"ready": True}}),
+        factories=AppServiceFactories(
+            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]
+        ),
+    )
+    options = await _options(service)
+
+    response = await service.chat_completion(
+        "Hello", tenant_id="ACME", principal_id="reader-1", options=options
+    )
+
+    assert response.ok is True
+    calls = [*chat.gate_requests, *chat.requests]
+    assert [call.metadata.key_id for call in calls] == [str(READER_ACCESS.key_id)] * 2
+
+
+@pytest.mark.asyncio
 async def test_chat_completion_hides_provider_failure_details() -> None:
     """A provider failure reaches the caller without the provider's error text."""
     runtime = FakeRuntime(FakeChatFacade(RuntimeError("secret provider response")))

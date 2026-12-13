@@ -264,3 +264,41 @@ groups:
           summary: A HarborRAG schedule keeps skipping its runs
           description: "Schedule {{ $labels.schedule_id }} skipped runs in the last 24 hours without completing one; its source scope is held by another ingestion or a stranded scan."
           dashboard: harborrag-ingestion
+
+  # Search candidates the final access check dropped; reads by ID never count. A drop
+  # counter's series starts with its first drop, which increase() cannot see, so each rule's
+  # second arm also fires on a series that did not exist 5 minutes earlier. No rule has a
+  # for: a single drop alerts. promtool cases: tests/access_alerts_test.yml.
+  - name: harborrag-access
+    rules:
+      # A candidate outside the caller's scope reached the final check: its labels in
+      # Qdrant and in PostgreSQL disagree.
+      - alert: HarborRAGAccessDriftOutOfGrant
+        expr: |
+          sum(increase(harborrag_access_final_check_dropped_total{reason="out_of_scope"}[5m])) > 0
+          or
+          sum(harborrag_access_final_check_dropped_total{reason="out_of_scope"}
+              unless harborrag_access_final_check_dropped_total{reason="out_of_scope"} offset 5m) > 0
+        labels:
+          severity: critical
+          side: online
+        annotations:
+          summary: A search candidate outside the caller's grants reached the final check
+          description: "In the last 5 minutes the final check dropped a search candidate whose document lies outside the caller's scope: its labels in Qdrant and in PostgreSQL disagree. The caller never saw it."
+          dashboard: harborrag-online-overview
+          runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#access-drift-out-of-grant
+
+      - alert: HarborRAGFinalCheckDropped
+        expr: |
+          sum by (reason) (increase(harborrag_access_final_check_dropped_total{reason!="out_of_scope"}[5m])) > 0
+          or
+          sum by (reason) (harborrag_access_final_check_dropped_total{reason!="out_of_scope"}
+              unless harborrag_access_final_check_dropped_total{reason!="out_of_scope"} offset 5m) > 0
+        labels:
+          severity: warning
+          side: online
+        annotations:
+          summary: The final check dropped search candidates
+          description: "In the last 5 minutes the final check dropped search candidates with reason {{ $labels.reason }}: the vector index is out of step with PostgreSQL."
+          dashboard: harborrag-mcp-retrieval
+          runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#final-check-dropped

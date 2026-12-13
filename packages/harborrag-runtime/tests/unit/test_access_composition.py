@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -30,6 +30,7 @@ from harborrag_runtime.composition.access import (
     open_access_resources,
 )
 from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.observability.access_telemetry import shared_access_telemetry
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -249,6 +250,22 @@ def test_select_access_resources_reads_the_environment(
 
     assert isinstance(resources.service, AccessService)
     assert resources.engine.url.render_as_string(hide_password=False) == sqlite_dsn
+
+
+def test_the_access_service_reports_to_the_shared_access_telemetry(
+    monkeypatch: pytest.MonkeyPatch, sqlite_dsn: str
+) -> None:
+    """The access service the API guard, retrieval and the reader share times its lookups.
+
+    Mutant killed: the access service built without telemetry, so no context lookup is
+    timed and no caller reaches the request span.
+    """
+    built = Mock(wraps=AccessService)
+    monkeypatch.setattr(access_composition, "AccessService", built)
+
+    open_access_resources(RuntimeSettings(env="dev", control_db_url=sqlite_dsn))
+
+    assert built.call_args.kwargs["telemetry"] is shared_access_telemetry()
 
 
 @pytest.mark.asyncio

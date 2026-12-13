@@ -154,5 +154,6 @@ async def prepare_turn(
         model=options.model,
         evidence=evidence,
         trace_id=options.trace_id,
+        key_id=options.key_id,
     )
     return PreparedTurn(request, evidence.passages if evidence is not None else results, context)

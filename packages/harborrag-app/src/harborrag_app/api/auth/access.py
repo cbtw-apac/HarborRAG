@@ -43,6 +43,7 @@ from harborrag_core.security.access_rules import Action
 from harborrag_core.security.context import AccessContext
 from harborrag_core.security.grants import CallerAccess
 from harborrag_engine.security.access_service import AccessRequest, AccessService
+from harborrag_engine.security.decision import name_operation
 
 from ..rate_limit import charge
 from ..sse import StreamRecheck
@@ -77,7 +78,9 @@ async def authorize_request(
 ) -> AuthorizedRequest:
     """Check the request's key against its route's entry in the registry.
 
-    FastAPI runs this once per request, however many dependencies ask for it.
+    FastAPI runs this once per request, however many dependencies ask for it. Once the
+    route is found in the registry, its name becomes the operation of the request's
+    access decision record, before the key is read, so a missing key is recorded too.
 
     Args:
         request: The request being served.
@@ -97,6 +100,7 @@ async def authorize_request(
         HarborRateLimitError: The caller's rate window is full.
     """
     route = _route_of(request)
+    name_operation(_route_name(request))
     raw_key = _raw_key(credentials)
     access = await _caller_access(service, raw_key)
     context = await service.check_request(

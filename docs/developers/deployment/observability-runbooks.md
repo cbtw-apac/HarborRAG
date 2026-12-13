@@ -54,6 +54,9 @@ failed for a caller or deployment reason do not count: `invalid_request`, `query
 2. Open a failed call from *Slowest and failed calls, last hour*. The failed span names the
    cause's type, its `harborrag.error.code` and the store span that raised it.
 3. If one store fails for every tool, open Stores and host and check that store's container.
+4. A call refused because the permission store could not answer counts as an error, and the
+   server counts it before it writes its audit record. If the audit trail fails as well, the
+   error alert still fires.
 
 **Verify:** *Error rate, 5 min* drops below 5% and the alert resolves.
 
@@ -105,6 +108,152 @@ invoice, and self-hosted models report 0.
 
 **Verify:** the 24-hour cost falls under the budget. To change the budget, edit the recording
 rule.
+
+## Access drift out of grant
+
+**Severity:** critical, online. In the last 5 minutes the final access check dropped at least
+one search candidate as `out_of_scope`. Qdrant returned the point under the caller's scope
+filter, but its document's tenant, project or source in PostgreSQL lies outside that scope:
+the labels in Qdrant and in PostgreSQL disagree. The final check removed the candidate, so the
+caller never saw it. A single drop fires the alert, including the first drop a service records
+after it starts. Only search counts: a read by ID outside the caller's grants is answered as
+not found and never fires it.
+
+1. Open Online overview. *Final-check drops by reason*, in the *Access* row at the bottom,
+   shows when the `out_of_scope` drops started and whether they go on. The alert can also
+   fire for drops recorded before a gap in monitoring, such as a collector restart or a failed
+   scrape, starting 5 minutes after the gap. If the panel shows no drop, graph
+   `harborrag_access_final_check_dropped_total{reason="out_of_scope"}` in Prometheus: a
+   counter that stays flat across the gap means no new drop.
+2. Find the requests that met the drift in Grafana's Explore, on Loki, with
+   `{service_name=~"harborrag-(api|mcp|mcp-ui)"} | event="access.decision" | dropped_reason=~".*out_of_scope.*"`.
+   Each line names the request's `tenant_id`, `project_id`, `key_id` and `operation`. The log
+   holds no document ID, so it cannot name the drifted document.
+3. Check the tenant's labels. The check writes no label. It reports the drifted points as a
+   `points_mislabelled:<source_id> <count>` gap and exits `4`:
+
+   ```bash
+   uv run harborrag labels verify --tenant <tenant>
+   ```
+
+4. Copy the labels from PostgreSQL onto the points again. The backfill sets payload keys in
+   place: it never embeds, and it changes no point ID and no vector.
+   [Label the existing data](../../users/upgrading/2.1.0.md#label-the-existing-data) explains
+   its report.
+
+   ```bash
+   uv run harborrag labels backfill --tenant <tenant>
+   ```
+
+**Verify:** `labels verify` exits `0`, and *Final-check drops by reason* shows no new
+`out_of_scope` drop. The alert resolves on its own 5 minutes after the last drop, so a
+resolved alert alone does not mean the drift is gone.
+**Escalate** when drops go on after the verify passes, with the `trace_id` of a line from
+step 2.
+
+## Final check dropped
+
+**Severity:** warning, online. In the last 5 minutes the final access check dropped search
+candidates for a reason other than drift. The alert's `reason` label says which:
+
+- `not_active`: the point belongs to a version that is not its document's active one: a
+  version not yet published, or one a newer version replaced.
+- `unknown_document`: PostgreSQL has no document for the point, or the document's project or
+  source is still empty.
+- `malformed`: the point has no usable document or version ID.
+
+The caller never saw these candidates. As with drift, a single drop fires the alert, a gap in
+monitoring can fire it again for older drops, and reads by ID never count.
+
+1. Open MCP and retrieval, which the alert names. *Final-check drops by reason*, in its
+   *Access* row at the bottom, counts the MCP server's drops; the same panel on Online
+   overview counts every service.
+2. Find the requests in Loki as in step 2 of
+   [Access drift out of grant](#access-drift-out-of-grant), with the alert's reason in place
+   of `out_of_scope`.
+3. Act on the reason:
+   - `not_active`: HarborRAG writes a version's points before it publishes the version, and
+     removes the old version's points later, as
+     [Verify and publish](../architecture/data-lifecycle.md#4-verify-and-publish) describes.
+     A run that changes documents therefore causes drops while it runs and until the old
+     points are cleaned up. If they go on after the run, check Ingestion and schedules for
+     failed or partial runs of the source.
+   - `unknown_document`: the labels backfill labels documents whose project or source is
+     still empty, and lists those it cannot label as `unmapped:<connection_id>`, as
+     [Label the existing data](../../users/upgrading/2.1.0.md#label-the-existing-data)
+     describes. Points of documents PostgreSQL no longer has, for example after a cleanup
+     that stopped partway, have no removal command in this release, so each search that
+     ranks one fires the alert again.
+   - `malformed`: escalate with the `trace_id` of a line from step 2.
+
+**Verify:** *Final-check drops by reason* shows no new drop for the reason, and the alert
+resolves 5 minutes after the last one.
+
+## Check access telemetry end to end
+
+Confirm that access decisions reach Prometheus, Grafana and Loki, and that Langfuse holds no
+restricted content, after you [turn telemetry export on](README.md#turn-telemetry-export-on)
+for the API and the MCP server.
+
+Each protected HTTP request that reaches its key check writes one decision record, and so
+does each call of a served MCP tool. A record holds IDs, counts and durations only. A request
+that runs several searches still writes one record, whose counts add up all of them. These
+requests write none:
+
+- An HTTP request that fails validation before its key is checked, such as one whose
+  `X-Tenant-Id` header and `tenant_id` query parameter name different tenants.
+- A call refused before its key could be resolved, on the Tool Playground, or on the MCP
+  Explorer when the call names no tenant.
+- An MCP call refused before any tool runs, because its key's rate window is full or its
+  bearer token is rejected. `harborrag_mcp_auth_failures_total` counts the rejected tokens.
+
+A record's Loki line has these fields:
+
+| Field | Holds |
+| --- | --- |
+| `key_id` | The public ID of the verified key, never the key; absent when no key was verified |
+| `caller_kind`, `caller_id` | Whether the key acts for a person or a service group, and which one |
+| `tenant_id` | The tenant the access check let the request reach, else absent |
+| `project_id` | The one project the request named, if any |
+| `transport_kind`, `operation` | `http` or `mcp`, and the route or tool name |
+| `decision_code` | `allowed`, `unauthenticated`, `not_found`, `forbidden`, `tenant_required` or `unavailable` |
+| `grants_count` | The number of grants the caller holds |
+| `candidates_before_count` | The checked candidates: those the final check kept plus those it dropped |
+| `candidates_after_count` | The candidates the final check kept |
+| `dropped_count`, `dropped_reason` | The candidates it dropped, and sorted `reason:count` pairs |
+| `duration_ms` | How long the request ran, from its start to its record |
+
+The line is logged at WARNING when the permission store could not answer, and at INFO
+otherwise.
+
+1. With a HarborRAG key, send `GET /v1/me` to the API and call the MCP tool `whoami` from your
+   MCP client. Do each twice, a minute apart: a new series' first sample reaches Prometheus,
+   but an `increase()` panel cannot show it.
+
+   ```bash
+   curl -s -H "Authorization: Bearer <harborrag-key>" http://127.0.0.1:8000/v1/me
+   ```
+
+2. In Prometheus, on port `9090`, query `harborrag_access_decisions_total`. It has one series
+   per `decision`, `transport` and `operation`, here `allowed` for `http` with `me` and for
+   `mcp` with `whoami`. `harborrag_access_context_duration_seconds_count` is above 0.
+3. In Grafana, on port `3030`, open `/d/harborrag-online-overview` and
+   `/d/harborrag-mcp-retrieval`. *Access decisions*, in the *Access* row at the bottom of each,
+   shows the `allowed` decisions. On MCP and retrieval it counts MCP calls only.
+4. In Grafana's Explore, on Loki, run
+   `{service_name=~"harborrag-(api|mcp|mcp-ui)"} | event="access.decision"`. Each request has
+   one line, with `key_id` and the fields above. `harborrag-mcp-ui` is the MCP Explorer. A line
+   with a `dropped_fields` field means the log helper refused a field name: report it.
+5. Langfuse receives model calls only when the service's env file sets
+   `HARBORRAG_LANGFUSE_ENABLED=true` and `env/.env.models` holds the `LANGFUSE_*` keys. On a
+   stack loaded with the access-control canary corpus, whose tenant IDs and document markers
+   start with `CANARY-`, search Langfuse's traces for `CANARY-`: nothing matches. The shipped
+   model catalogs send no prompt or answer (`log_inputs` and `log_outputs` are false), and
+   tenant and user IDs arrive hashed. Chat observations carry the caller's `key_id` in their
+   metadata.
+
+**Verify:** each request shows once in Prometheus, in the Grafana *Access* rows and in Loki,
+and Langfuse finds no `CANARY-` text.
 
 ## Host resources
 

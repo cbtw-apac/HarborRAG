@@ -55,5 +55,10 @@ it coming from, and what to open. Alerts, the admin console and the dashboards l
 other by these uids, so keep them when you change a dashboard. Edit it in Grafana, export the
 JSON without external data source references, and replace the file.
 
+Online overview and MCP and retrieval end with an *Access* row below the four bands: access
+decisions, access context p95 by cache and final-check drops by reason, where the MCP copy
+counts the MCP server only. Its `increase()` panels miss a series' first sample, so read the
+raw counter in Prometheus when the exact count matters.
+
 To start the monitoring stack, see
 [Run the monitoring stack](../../../docs/developers/deployment/README.md#run-the-monitoring-stack).

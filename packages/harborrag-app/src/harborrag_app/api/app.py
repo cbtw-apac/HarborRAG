@@ -2,10 +2,11 @@
 
 `uvicorn harborrag_app.api.app:create_fastapi_app --factory` is the deploy
 entrypoint (Dockerfile.api CMD). The factory wires settings, observability,
-trace middleware, CORS, the error envelope and versioned public routers. The
-lifespan builds the app service, the access service and the access admin service
-through runtime composition, and runs the background loops, which stop at shutdown
-and never block startup. A start-up refusal from any service stops the process.
+trace and access decision middleware, CORS, the error envelope and versioned
+public routers. The lifespan builds the app service, the access service and the
+access admin service through runtime composition, and runs the background loops,
+which stop at shutdown and never block startup. A start-up refusal from any
+service stops the process.
 """
 
 from __future__ import annotations
@@ -28,7 +29,12 @@ from harborrag_app import __version__
 from harborrag_app.api.capacity import build_api_capacity_limiter
 from harborrag_app.api.errors import register_error_handlers
 from harborrag_app.api.metrics import ApiMetrics, ApiMetricsMiddleware
-from harborrag_app.api.middleware import TRACE_HEADER, RequestBodyLimitMiddleware, TraceIdMiddleware
+from harborrag_app.api.middleware import (
+    TRACE_HEADER,
+    AccessDecisionMiddleware,
+    RequestBodyLimitMiddleware,
+    TraceIdMiddleware,
+)
 from harborrag_app.api.openapi import install_openapi
 from harborrag_app.api.ops import OpsPortMiddleware
 from harborrag_app.api.rate_limit import build_rate_limiter
@@ -44,6 +50,7 @@ from harborrag_runtime.application.composition.selection import (
     select_app_service,
 )
 from harborrag_runtime.errors import MissingOptionalDependencyError
+from harborrag_runtime.observability.access_telemetry import shared_access_telemetry
 from harborrag_runtime.observability.export import TelemetryService, configure_telemetry_export
 
 if TYPE_CHECKING:
@@ -401,11 +408,13 @@ def create_fastapi_app(settings: ApiSettings | None = None) -> FastAPI:
     )
     app.state.rate_limiter = build_rate_limiter(redis_url)
     app.state.api_metrics = ApiMetrics(version=app.version)
+    app.state.access_telemetry = shared_access_telemetry()
     app.add_middleware(OpsPortMiddleware, settings=settings, metrics=app.state.api_metrics)
     app.add_middleware(
         RequestBodyLimitMiddleware,
         max_body_bytes=settings.max_request_body_bytes,
     )
+    app.add_middleware(AccessDecisionMiddleware)
     app.add_middleware(ApiMetricsMiddleware, metrics=app.state.api_metrics)
     app.add_middleware(TraceIdMiddleware)
     if settings.cors_origins:

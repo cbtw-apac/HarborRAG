@@ -23,6 +23,7 @@ from harborrag_core.contracts.reader import (
     EntityFindResponse,
 )
 from harborrag_core.indexing import VectorFilter, VectorSearchResult
+from harborrag_core.observability.log_events import log_event
 from harborrag_core.security import AccessContext
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology.search import RetrievalMode
@@ -68,10 +69,13 @@ from harborrag_engine.retrieval.service.result_loader import EvidenceResultLoade
 from harborrag_engine.retrieval.service.source_fields import SourceFieldTrace, split_field_filters
 from harborrag_engine.retrieval.service.topology import TopologyRetrieval
 from harborrag_engine.retrieval.service.validation import validate_retrieval_request
-from harborrag_engine.security import AccessService, DropReason
+from harborrag_engine.security import AccessService, DropReason, note_final_check
+from harborrag_engine.security.decision import TELEMETRY_FAILED_EVENT
 
 RERANK_POOL_FACTOR = 4
 RERANK_POOL_LIMIT = 100
+_DROP_COUNT_RECORDING = "final_check_drops"
+"""What a failed drop count was recording, as its ``access.telemetry_failed`` log names it."""
 
 _NO_CANDIDATES = AuthoritativeSearchDiagnostics(
     candidate_count=0,
@@ -230,7 +234,8 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         a ``facet.*`` filter is refused before any read, and the entity lane is off.
         Candidates pass the access final check in the search and again once loaded.
         Its drops are recorded once per search, and out-of-scope ones never reach the
-        diagnostics.
+        diagnostics. The same drops, with the candidates kept after loading, are added
+        to the open access decision scope.
 
         Filters are split before searching. The caller's own keys are checked
         before permission conditions join them, and an unindexed key is refused
@@ -386,7 +391,8 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         candidate_hits = len(search.candidates) - loaded_check.dropped.get(
             DropReason.OUT_OF_SCOPE, 0
         )
-        self._telemetry.record_final_check_drops(drops)
+        note_final_check(kept=len(loaded_check.kept), dropped=drops)
+        _count_drops(self._telemetry, drops)
         logger.info(
             "Completed authoritative retrieval",
             extra={
@@ -497,6 +503,25 @@ def _asks_for_graph(options: RetrievalOptions) -> bool:
         or options.observe_graph
         or any(field.startswith(FACET_FILTER_PREFIX) for field in fields)
     )
+
+
+def _count_drops(telemetry: RetrievalTelemetry, drops: Mapping[DropReason, int]) -> None:
+    """Count one retrieval's final-check drops, logging a failed count by its error type only.
+
+    Catches every ``Exception`` (BLE001) because a telemetry sink can fail in any way, and a
+    failed count must never change the search's answer. The error's message is never logged,
+    because it can carry content.
+    """
+    try:
+        telemetry.record_final_check_drops(drops)
+    except Exception as error:  # noqa: BLE001
+        log_event(
+            logger,
+            TELEMETRY_FAILED_EVENT,
+            level=logging.WARNING,
+            recording_kind=_DROP_COUNT_RECORDING,
+            error_type=type(error).__name__,
+        )
 
 
 def _request_drops(*checks: Mapping[DropReason, int]) -> Mapping[DropReason, int]:

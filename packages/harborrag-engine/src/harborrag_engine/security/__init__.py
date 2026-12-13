@@ -1,6 +1,6 @@
-"""Access control use cases: API keys, access contexts, the final check and access admin.
+"""Access control use cases: keys, contexts, the final check, admin and decisions.
 
-Depends on core only; never imports adapters or vendor SDKs.
+Depends on core only. It never imports adapters or vendor SDKs.
 """
 
 from .access_admin_service import (
@@ -27,24 +27,52 @@ from .api_key_service import (
     ApiKeyVerificationService,
     VerifiedKey,
 )
+from .decision import (
+    NO_OPERATION,
+    AccessDecision,
+    AccessTelemetry,
+    ContextCache,
+    DecisionRecord,
+    Transport,
+    access_decision,
+    current_operation,
+    name_operation,
+    note_caller,
+    note_context,
+    note_final_check,
+    note_refusal,
+)
 
 __all__ = [
     "ADMIN_API_REVOCATION_REASON",
     "DEFAULT_ADMIN_GROUP",
     "KEY_NAME_RE",
+    "NO_OPERATION",
     "AccessAdminOptions",
     "AccessAdminService",
     "BootstrapRequest",
     "BootstrapResult",
+    "AccessDecision",
     "AccessRequest",
     "AccessService",
     "AccessServiceOptions",
+    "AccessTelemetry",
     "MAX_LIFETIME",
     "MIN_LIFETIME",
     "ApiKeyManagementService",
     "ApiKeyPolicyError",
     "ApiKeyVerificationService",
+    "ContextCache",
+    "DecisionRecord",
     "DropReason",
     "FinalCheck",
+    "Transport",
     "VerifiedKey",
+    "access_decision",
+    "current_operation",
+    "name_operation",
+    "note_caller",
+    "note_context",
+    "note_final_check",
+    "note_refusal",
 ]

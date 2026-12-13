@@ -258,7 +258,7 @@ def test_stage_observation_isolates_span_and_metric_failures() -> None:
 def test_domain_counters_use_bounded_labels_and_never_record_zeroes() -> None:
     """Unknown connector types collapse to ``other`` and zero amounts record nothing.
 
-    Only a final-check drop for a stale version counts as a stale rejection.
+    Final-check drops go to the access telemetry, so the retired stale counter is absent.
     """
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
 
@@ -309,7 +309,7 @@ def test_domain_counters_use_bounded_labels_and_never_record_zeroes() -> None:
         'harborrag_temporal_worker_slot_saturation{task_queue="harborrag-discovery"} 1.0' in output
     )
     assert "harborrag_ingestion_cleanup_backlog 3.0" in output
-    assert "harborrag_retrieval_stale_candidates_rejected_total 2.0" in output
+    assert "harborrag_retrieval_stale_candidates_rejected_total" not in output
 
 
 def test_unchanged_document_records_one_terminal_skip_outcome() -> None:
