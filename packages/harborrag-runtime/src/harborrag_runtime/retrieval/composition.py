@@ -21,8 +21,9 @@ from harborrag_engine.retrieval.service.contextual import ContextualEvidenceSear
 from harborrag_engine.retrieval.service.contracts import RetrievalPolicy, RetrievalResources
 from harborrag_engine.retrieval.service.entity_summary import EntitySummarySearch
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
+from harborrag_engine.security import AccessService
 
-from ..composition.access import open_access_resources
+from ..composition.access import AccessResources, open_access_resources
 from ..composition.resources import (
     build_ingestion_control,
     build_knowledge_graph,
@@ -44,13 +45,24 @@ _UNBOUND_METRICS_PORTS: set[int | None] = set()
 
 async def connect_retrieval_service(
     settings: RuntimeSettings,
+    *,
+    access: AccessService | None = None,
 ) -> RuntimeRetrievalService:
     """Connect Postgres, MinIO, Qdrant, and FalkorDB as one owned resource set.
 
     Summary views are joined onto nodes only when summarization is enabled. A
     metrics port that cannot be bound leaves the service without its exporter.
-    The access store the final check reads is opened here too, and closed with
-    the rest when any of them fails to connect.
+    Without ``access``, the access store the checks read is opened here too, and
+    closed with the rest, also when any of them fails to connect. A lent access
+    service is used as it is, and its pool stays with its lender.
+
+    Args:
+        settings: Runtime settings the providers and the policy are built from.
+        access: An access service the caller opened and keeps open for the service's
+            life, so the process holds one access pool. ``None`` opens one here.
+
+    Returns:
+        The connected service, which closes every provider it opened.
     """
     settings = GraphBuildConfig.from_settings(settings).effective_settings(settings)
     embed_config = HarborEmbedClientConfig.from_file(settings.model_config_path)
@@ -83,12 +95,15 @@ async def connect_retrieval_service(
     vector_repository = build_vector_repository(settings)
     graph_repository = build_knowledge_graph(settings)
     connected: list[Callable[[], Awaitable[None]]] = []
+    owned_access: AccessResources | None = None
     try:
         await _start_metrics_exporter(telemetry, settings.metrics_port)
         connected.append(telemetry.close)
-        access = open_access_resources(settings)
-        connected.append(access.aclose)
-        await access.start()
+        if access is None:
+            owned_access = open_access_resources(settings)
+            connected.append(owned_access.aclose)
+            await owned_access.start()
+            access = owned_access.service
         for resource in (
             control,
             object_store,
@@ -120,7 +135,7 @@ async def connect_retrieval_service(
                     fixed_avg_len=settings.sparse_fixed_avg_len,
                 )
             ),
-            access=access.service,
+            access=access,
             graph_repository=graph_repository,
             topology_repository=control.topology,
             summary_repository=(control.summaries if settings.topology_parent_enabled else None),
@@ -133,7 +148,7 @@ async def connect_retrieval_service(
                 else None
             ),
             document_snapshots=control.document_versions,
-            source_catalog=getattr(control, "source_scans", None),
+            source_catalog=control.source_scans,
             rerank_client=rerank_client,
         ),
         policy=RetrievalPolicy(
@@ -151,7 +166,7 @@ async def connect_retrieval_service(
             graph_repository.close,
             embed_client.aclose,
             *((rerank_client.aclose,) if rerank_client is not None else ()),
-            access.aclose,
+            *((owned_access.aclose,) if owned_access is not None else ()),
             telemetry.close,
         ),
         telemetry=telemetry,

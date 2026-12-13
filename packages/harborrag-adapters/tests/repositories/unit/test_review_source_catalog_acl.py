@@ -1,16 +1,16 @@
-"""Source listings count only the documents the reader may read."""
+"""Source listings count only the documents the reader's scope reaches."""
 
 from __future__ import annotations
 
-from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from harborrag_core.base import utc_now
 from harborrag_core.ingestion import SourceCatalogQuery
+from harborrag_core.ingestion.labels import SourceLabels
+from harborrag_core.schemas.ids import SourceId, TenantId
 from harborrag_core.security import AccessContext
-from harborrag_core.topology.permissions import ResolvedPermissionSnapshot
+from harborrag_core.security.context import AccessScope, ScopeCoverage
 
 from .ingestion_control_fixtures import (
     advance_to_verified,
@@ -21,29 +21,24 @@ from .ingestion_control_fixtures import (
 
 pytestmark = pytest.mark.unit
 
-TENANT = "DEFAULT"
+TENANT = TenantId("DEFAULT")
 SCOPE = "scope-engineering"
+OPEN = SourceLabels(TENANT, "project-engineering", "src_open")
+HIDDEN = SourceLabels(TENANT, "project-engineering", "src_hidden")
 
 
-def _snapshot(kind: str, resource_id: str, *, public: bool) -> ResolvedPermissionSnapshot:
-    now = utc_now()
-    return ResolvedPermissionSnapshot(
-        tenant_id=TENANT,
-        resource_kind=kind,  # type: ignore[arg-type]
-        resource_id=resource_id,
-        revision="acl-1",
-        resolved_at=now,
-        expires_at=now + timedelta(hours=1),
-        known=True,
-        processing_allowed=True,
-        public=public,
-    )
+def _access(scope: AccessScope) -> AccessContext:
+    """Return the access of a reader of the tenant whose scope is ``scope``."""
+    return AccessContext(principal_id="user:usr_reader", tenant_id=TENANT, scope=scope)
 
 
 @pytest.mark.asyncio
-async def test_list_readable_sources_under_source_acl_counts_only_readable_documents(
-    tmp_path: Path,
-) -> None:
+async def test_list_readable_sources_counts_only_documents_in_scope(tmp_path: Path) -> None:
+    """A scope holding two sources' documents counts and dates only the one in scope.
+
+    The hidden source's document is published last, so a listing that read it would
+    report its later ingestion time.
+    """
     async with make_control_plane(tmp_path) as control:
         await control.source_scans.register_scope(
             source_scope_id=SCOPE,
@@ -51,36 +46,37 @@ async def test_list_readable_sources_under_source_acl_counts_only_readable_docum
             connection_id="wiki.example",
             configuration_fingerprint="fingerprint",
         )
-        await control.topology.set_permissions(_snapshot("source", SCOPE, public=True))
-        for item, readable in (("page-open", True), ("page-hidden", False)):
-            version = candidate(f"{item} body", source=source_identity(item))
+        for item, labels in (("page-open", OPEN), ("page-hidden", HIDDEN)):
+            version = candidate(f"{item} body", source=source_identity(item), labels=labels)
             await advance_to_verified(control, version)
             await control.publisher.publish(
                 document_id=str(version.document_id),
                 candidate_document_version_id=str(version.document_version_id),
             )
-            await control.topology.set_permissions(
-                _snapshot("document", str(version.document_id), public=readable)
-            )
 
-        strict = await control.source_scans.list_readable_sources(
-            SourceCatalogQuery(
-                tenant_id=TENANT, access=AccessContext(tenant_id=TENANT, principal_id="reader")
-            )
-        )
-        shared = await control.source_scans.list_readable_sources(
+        partial = await control.source_scans.list_readable_sources(
             SourceCatalogQuery(
                 tenant_id=TENANT,
-                access=AccessContext(
-                    tenant_id=TENANT, principal_id="reader", corpus_mode="tenant_shared"
+                access=_access(
+                    AccessScope(
+                        tenant_id=TENANT,
+                        coverage=ScopeCoverage.PARTIAL,
+                        source_ids=frozenset({SourceId(OPEN.source_id)}),
+                    )
                 ),
             )
         )
+        tenant = await control.source_scans.list_readable_sources(
+            SourceCatalogQuery(tenant_id=TENANT, access=_access(AccessScope.whole_tenant(TENANT)))
+        )
 
-    assert [(item.source_scope_id, item.active_document_count) for item in strict] == [(SCOPE, 1)]
-    assert [(item.source_scope_id, item.active_document_count) for item in shared] == [(SCOPE, 2)]
-    readable_at = strict[0].last_successful_ingestion_at
-    newest_at = shared[0].last_successful_ingestion_at
-    assert readable_at is not None
-    assert newest_at is not None
-    assert readable_at < newest_at
+    assert [(item.labels, item.active_document_count) for item in partial] == [(OPEN, 1)]
+    assert {(item.labels, item.active_document_count) for item in tenant} == {
+        (OPEN, 1),
+        (HIDDEN, 1),
+    }
+    open_at = partial[0].last_successful_ingestion_at
+    hidden_at = next(item for item in tenant if item.labels == HIDDEN).last_successful_ingestion_at
+    assert open_at is not None
+    assert hidden_at is not None
+    assert open_at < hidden_at

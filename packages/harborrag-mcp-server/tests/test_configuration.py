@@ -287,7 +287,8 @@ def test_alpha1_shipped_configuration_loads_against_the_current_catalog(tmp_path
     """The alpha1 server configuration still loads, clamped to the current graph caps.
 
     It allowed graph ``max_depth`` 8 and ``max_paths`` 20; the graph tools now cap them at
-    4 and 5.
+    4 and 5. It is checked against the whole catalog, so it loads while the graph tools are
+    closed under ACL.
     """
     config_path = tmp_path / "mcp.yaml"
     config_path.write_text(
@@ -303,7 +304,7 @@ def test_alpha1_shipped_configuration_loads_against_the_current_catalog(tmp_path
     registry = McpServer(audit=McpAuditLog(path=tmp_path / "audit.jsonl"))
 
     store = McpConfigurationStore.load(
-        path=config_path, specs=registry.list_tools(), audit=registry.audit, environment={}
+        path=config_path, specs=registry.catalog_specs(), audit=registry.audit, environment={}
     )
 
     path = store.resolve("graph_path_search", None)

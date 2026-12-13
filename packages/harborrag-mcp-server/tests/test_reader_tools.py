@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 from acl_support import reader_callers, reader_context, tenant_reader
-from catalog_support import EXPECTED_READER_TOOLS
+from catalog_support import CLOSED_ON_MCP, EXPECTED_READER_TOOLS
 
 from harborrag_core.ingestion import (
     GraphEntityType,
@@ -181,17 +181,19 @@ class FakeRuntime:
 
 
 @pytest.mark.asyncio
-async def test_default_catalog_contains_all_shared_reader_and_graph_tools() -> None:
-    """The default catalog lists every reader and graph tool, describe_graph argument-free."""
+async def test_default_catalog_lists_the_served_reader_tools() -> None:
+    """The default catalog lists the served reader tools, ``whoami`` argument-free."""
     server = McpServer(runtime=FakeRuntime())  # type: ignore[arg-type]
-    assert [spec.name for spec in server.list_tools()] == EXPECTED_READER_TOOLS
-    assert server.list_tools()[4].input_schema == {
+    specs = {spec.name: spec for spec in server.list_tools()}
+    assert list(specs) == EXPECTED_READER_TOOLS
+    assert specs["whoami"].input_schema == {
         "type": "object",
         "properties": {},
         "additionalProperties": False,
     }
 
 
+@CLOSED_ON_MCP
 @pytest.mark.asyncio
 async def test_document_inventory_cursor_is_bound_to_tenant_and_principal() -> None:
     """A document list cursor works only for the tenant and principal it was made for."""
@@ -301,8 +303,8 @@ async def test_document_cursor_is_owner_bound_and_keeps_one_version() -> None:
 
 
 @pytest.mark.asyncio
-async def test_source_pagination_and_graph_resolution_are_explicit() -> None:
-    """The facet vocabulary find_entities filters by is discoverable per source."""
+async def test_source_pagination_is_explicit() -> None:
+    """Sources page with a cursor, and each shows the facet vocabulary of its entities."""
     runtime = FakeRuntime()
     server = McpServer(runtime=runtime)  # type: ignore[arg-type]
     sources = await server.call_tool(
@@ -311,15 +313,6 @@ async def test_source_pagination_and_graph_resolution_are_explicit() -> None:
     next_sources = await server.call_tool(
         "list_sources",
         {"tenant_id": "tenant-1", "limit": 1, "cursor": sources["next_cursor"]},
-        context=reader_context("tenant-1"),
-    )
-    resolved = await server.call_tool(
-        "resolve_graph_nodes",
-        {
-            "tenant_id": "tenant-1",
-            "selector": {"kind": "exact_title", "value": "Payments"},
-            "source_ids": ["source-1"],
-        },
         context=reader_context("tenant-1"),
     )
 
@@ -334,6 +327,24 @@ async def test_source_pagination_and_graph_resolution_are_explicit() -> None:
     jsonschema = pytest.importorskip("jsonschema")
     jsonschema.validate(sources, LIST_SOURCES_SPEC.output_schema)
     jsonschema.validate(next_sources, LIST_SOURCES_SPEC.output_schema)
+
+
+@CLOSED_ON_MCP
+@pytest.mark.asyncio
+async def test_graph_resolution_is_explicit() -> None:
+    """An ambiguous title resolves to every candidate node, with content not yet known."""
+    runtime = FakeRuntime()
+    server = McpServer(runtime=runtime)  # type: ignore[arg-type]
+    resolved = await server.call_tool(
+        "resolve_graph_nodes",
+        {
+            "tenant_id": "tenant-1",
+            "selector": {"kind": "exact_title", "value": "Payments"},
+            "source_ids": ["source-1"],
+        },
+        context=reader_context("tenant-1"),
+    )
+
     assert resolved["resolution"] == "ambiguous"
     assert [item["node_key"] for item in resolved["candidates"]] == ["node-1", "node-2"]
     assert all(item["content_availability"] == "unknown" for item in resolved["candidates"])

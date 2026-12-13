@@ -1,4 +1,9 @@
-"""Schema validation for MCP tool configuration overrides."""
+"""Schema validation for MCP tool configuration overrides.
+
+A configured default never stands in for an argument the access check reads: the
+access check sees only the caller's own arguments, so such a default would be advertised
+and then silently dropped.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +15,7 @@ from jsonschema.exceptions import ValidationError
 from jsonschema.validators import validator_for
 
 from harborrag_core.contracts.tools import ToolSpec
+from harborrag_engine.tools.access_arguments import NARROWING_PROPERTIES, NARROWING_TOOLS
 
 from .models import McpConfiguration, ToolConfiguration
 
@@ -20,6 +26,20 @@ def validate_tools(
     configuration: McpConfiguration,
     specs: Mapping[str, ToolSpec],
 ) -> None:
+    """Refuse a configuration that names an unknown tool or overrides one unsafely.
+
+    Each global override is checked on its own, and each tenant override merged over
+    the global one.
+
+    Args:
+        configuration: The configuration to check.
+        specs: The tools the configuration may name, by name.
+
+    Raises:
+        ValueError: A tool is unknown, or an override names an unknown field, defaults a
+            required, tenant or narrowing field, breaks a field's schema, or sets a limit
+            the field does not support.
+    """
     configured_names = set(configuration.tools)
     for tenant in configuration.tenants.values():
         configured_names.update(tenant.tools)
@@ -61,14 +81,16 @@ def _validate_tool_override(
     if unknown:
         raise ValueError(f"Unknown fields for MCP tool {tool_name}: {', '.join(sorted(unknown))}")
     required = set(spec.input_schema.get("required", []))
-    protected_defaults = set(override.defaults) & (required | {"tenant_id"})
+    protected_defaults = set(override.defaults) & (
+        required | {"tenant_id"} | _narrowing_fields(spec)
+    )
     if protected_defaults:
         raise ValueError(
-            f"MCP tool {tool_name} must not default required or tenant fields: "
+            f"MCP tool {tool_name} must not default required, tenant or narrowing fields: "
             f"{', '.join(sorted(protected_defaults))}"
         )
-    for field_name, value in override.defaults.items():
-        _validate_property(tool_name, field_name, value, properties[field_name])
+    for field_name in override.defaults:
+        _validate_property(tool_name, field_name, override.defaults, properties[field_name])
     for field_name, limit in override.limits.items():
         _validate_limit(
             tool_name,
@@ -77,6 +99,16 @@ def _validate_tool_override(
             properties[field_name],
             override.defaults,
         )
+
+
+def _narrowing_fields(spec: ToolSpec) -> frozenset[str]:
+    """Return the fields that narrow the access check of ``spec``'s tool.
+
+    Only a tool in ``NARROWING_TOOLS`` has them. Another tool may take a field of the same
+    name that means something else, such as the source scope IDs of ``list_sources``, and
+    a default for that field still applies.
+    """
+    return frozenset(NARROWING_PROPERTIES) if spec.name in NARROWING_TOOLS else frozenset()
 
 
 def _validate_limit(
@@ -106,7 +138,7 @@ def _validate_limit(
 def _validate_property(
     tool_name: str,
     field_name: str,
-    value: Any,
+    defaults: Mapping[str, Any],
     schema: object,
 ) -> None:
     if not isinstance(schema, dict):
@@ -114,7 +146,7 @@ def _validate_property(
     try:
         validator = validator_for(schema)
         validator.check_schema(schema)
-        validator(schema).validate(value)
+        validator(schema).validate(defaults[field_name])
     except ValidationError as exc:
         raise ValueError(f"Invalid default for MCP tool {tool_name}.{field_name}") from exc
 
@@ -131,7 +163,6 @@ def clamp_to_safety_maxima(
     the server starting. Each lowered value is logged as a WARNING so the
     operator can update the file; the configuration editor still rejects them.
     """
-
     raw = configuration.model_dump(mode="python")
     scopes = [("", raw["tools"])] + [
         (f"tenant {tenant_id!r} ", tenant["tools"]) for tenant_id, tenant in raw["tenants"].items()

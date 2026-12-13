@@ -392,9 +392,11 @@ codex mcp add harborrag-http --url http://127.0.0.1:8010/mcp --bearer-token-env-
 1. Open the client's MCP tool list and find `whoami` on the `harborrag`
    server (or the name you registered).
 2. Ask the assistant to run HarborRAG's `whoami`. It returns your key's
-   `principal_id`, `tenant_id`, `group_ids` and `grants`. Check that a grant
-   covers the source you ingested.
-3. Ask a question about that source and have the assistant call `vector_search`
+   `principal_id`, `tenant_id`, `group_ids` and `grants`.
+3. Ask it to run `list_sources`, and check that the source you ingested is
+   listed. The list holds the sources your grants reach that hold labelled
+   published documents.
+4. Ask a question about that source and have the assistant call `vector_search`
    followed by `fetch_evidence` for citations.
 
 ### Troubleshoot a connection
@@ -408,9 +410,9 @@ codex mcp add harborrag-http --url http://127.0.0.1:8010/mcp --bearer-token-env-
 | Stdio server exits naming `HARBORRAG_MCP_API_KEY` | Set your HarborRAG key in the `env` object of the client's entry, as [Give the stdio server your key](#give-the-stdio-server-your-key) shows, then restart the client. |
 | HTTP rejects authentication with `401` | Check that the client sends `Authorization: Bearer <your-harborrag-key>` to `/mcp`. A missing, malformed, unknown, revoked or expired key gets the same answer. |
 | A tool answers `unauthenticated: invalid API key` | The call ran without a usable key, or with the owner token. Present your HarborRAG key. |
-| A tool answers `not_found: not found` | The `tenant_id` names a tenant your grants do not reach. Leave it out to use your own tenant, or run `whoami` to see your tenant. |
+| A tool answers `not_found: not found` | The `tenant_id` names a tenant your grants do not reach, or a `vector_search` `project_ids` or `source_ids` value names a project or source outside them. Leave `tenant_id` out to use your own tenant, run `whoami` to see your tenant and grants, and take the `labels` IDs from `list_sources`. |
 | A tool answers `unavailable: permissions could not be read; retry later` | The server cannot read the permission store. Ask the operator to run `harborrag-mcp --http --preflight`; see [startup diagnostics](server-operations.md#checks-before-the-http-server-starts). |
-| `vector_search` returns no hits | Run `whoami` and check that a grant covers the source, and that the source is published. |
+| `vector_search` returns no hits | Run `list_sources`. A source missing from it is outside your grants, or has no labelled published documents yet, for example while an upgraded deployment still waits for its labels backfill. |
 
 See the [MCP tool reference](README.md) for arguments, defaults, and the full
 search-to-evidence workflow.

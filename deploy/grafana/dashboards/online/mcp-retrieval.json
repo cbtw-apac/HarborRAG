@@ -516,7 +516,7 @@
     {
       "type": "timeseries",
       "title": "Calls by tool family",
-      "description": "Calls per second, stacked by family: search (vector_search), documents (fetch_evidence, get_document_context, list_documents, list_sources) and graph. Per-tool figures are in Per-tool summary.",
+      "description": "Calls per second, stacked by family: search (vector_search), documents (fetch_evidence, get_document_context, list_sources) and graph, which stays empty while the MCP server hides the graph tools. Per-tool figures are in Per-tool summary.",
       "datasource": {
         "type": "prometheus",
         "uid": "harborrag-prometheus"
@@ -1579,7 +1579,7 @@
     {
       "type": "timeseries",
       "title": "Graph calls by tool",
-      "description": "Calls per second to the graph tools: node resolution, triplet, subgraph and path search.",
+      "description": "Calls per second to the graph tools: node resolution, triplet, subgraph and path search. In this release the MCP server hides the graph tools, so this panel stays empty.",
       "datasource": {
         "type": "prometheus",
         "uid": "harborrag-prometheus"
@@ -1733,7 +1733,7 @@
     {
       "type": "timeseries",
       "title": "Graph p95 by tool",
-      "description": "p95 per graph tool. Each call is a few graph-store queries, so this is the store's latency as callers see it; deeper max_depth and larger max_nodes cost more.",
+      "description": "p95 per graph tool. Each call is a few graph-store queries, so this is the store's latency as callers see it; deeper max_depth and larger max_nodes cost more. In this release the MCP server hides the graph tools, so this panel stays empty.",
       "datasource": {
         "type": "prometheus",
         "uid": "harborrag-prometheus"
@@ -1903,7 +1903,7 @@
     {
       "type": "timeseries",
       "title": "Graph results per call",
-      "description": "Mean results per successful call: candidates for resolve_graph_nodes, triplets, paths, and relations for a subgraph. Falling to 0 after an ingestion: check the graph projection.",
+      "description": "Mean results per successful call: candidates for resolve_graph_nodes, triplets, paths, and relations for a subgraph. Falling to 0 after an ingestion: check the graph projection. In this release the MCP server hides the graph tools, so this panel stays empty.",
       "datasource": {
         "type": "prometheus",
         "uid": "harborrag-prometheus"
@@ -2057,7 +2057,7 @@
     {
       "type": "timeseries",
       "title": "Incomplete answers by reason",
-      "description": "Successful graph calls whose answer is incomplete, per interval and reason code: max_nodes, max_depth, max_paths, edge_limit or candidate_limit mean a limit cut it short (the caller can narrow the query); projection_truncated means the store capped the traversal.",
+      "description": "Successful graph calls whose answer is incomplete, per interval and reason code: max_nodes, max_depth, max_paths, edge_limit or candidate_limit mean a limit cut it short (the caller can narrow the query); projection_truncated means the store capped the traversal. In this release the MCP server hides the graph tools, so this panel stays empty.",
       "datasource": {
         "type": "prometheus",
         "uid": "harborrag-prometheus"

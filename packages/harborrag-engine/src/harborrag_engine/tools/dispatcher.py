@@ -83,6 +83,8 @@ class ToolInvoker:
             PermissionError: The tool is disabled, or the access policy refuses it.
             ValueError: The tool is unknown, or the call or its result breaks a budget or
                 schema.
+            HarborInvariantError: The ``tenant_id`` argument names another tenant than
+                the context's.
         """
         token = None
         try:

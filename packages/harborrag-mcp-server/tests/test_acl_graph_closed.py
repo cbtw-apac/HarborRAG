@@ -1,4 +1,9 @@
-"""MCP graph tools and ``find_entities`` refuse as forbidden without touching any store."""
+"""The graph tools and ``find_entities`` refuse as forbidden inside, without touching any store.
+
+MCP neither lists nor runs these tools while they are closed under ACL, so the tests drive
+them through the engine's tool invoker. The refusal inside them is what still stands
+when MCP serves them again.
+"""
 
 from __future__ import annotations
 
@@ -6,8 +11,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from acl_support import reader_callers, tenant_reader
-from fastmcp.exceptions import ToolError
 
 from harborrag_core.contracts.errors import GraphSearchClosedError
 from harborrag_core.contracts.tools import ToolInvocationContext
@@ -19,8 +22,9 @@ from harborrag_engine.testing.retrieval_fakes import (
     reader_access,
     resources,
 )
-from harborrag_mcp_server.audit import McpAuditLog
-from harborrag_mcp_server.server import McpServer, _tool_handler
+from harborrag_engine.tools.catalog import build_reader_tool_catalog
+from harborrag_engine.tools.dispatcher import ToolInvoker
+from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_runtime.retrieval.facades import GraphFacade, KnowledgeFacade, RetrievalFacade
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
@@ -71,9 +75,8 @@ async def test_graph_tools_refused_and_store_untouched(
 
     The tool runs over the real facades and retrieval service. The refusal sits in both the
     graph facade and the service, so the first mutant restores the old body at both layers.
-    The registry raises ``GraphSearchClosedError`` itself, so a call that fails for any
-    other reason, such as broken argument parsing, does not pass for the refusal, and the
-    MCP handler reports it as ``forbidden: forbidden``.
+    The invoker raises ``GraphSearchClosedError`` itself, so a call that fails for any
+    other reason, such as broken argument parsing, does not pass for the refusal.
 
     Mutants killed: a graph tool reaching the store through the facade; the tool fails for
     another reason; the refusal swallowed by the tool as a backend failure.
@@ -95,22 +98,15 @@ async def test_graph_tools_refused_and_store_untouched(
         graph=GraphFacade(owner),
         knowledge=KnowledgeFacade(owner),
     )
-    access = reader_access(TENANT)
-    reader = tenant_reader(TENANT)
-    registry = McpServer(runtime=runtime, audit=McpAuditLog(), access=reader.service)  # type: ignore[arg-type]
+    invoker = ToolInvoker(build_reader_tool_catalog(runtime, KnowledgeReferenceStore()))  # type: ignore[arg-type]
 
     with pytest.raises(GraphSearchClosedError):
-        await registry.call_tool(
-            tool, {"tenant_id": TENANT, **arguments}, context=ToolInvocationContext(access=access)
+        await invoker.invoke(
+            tool,
+            {"tenant_id": TENANT, **arguments},
+            context=ToolInvocationContext(access=reader_access(TENANT)),
         )
-    with pytest.raises(ToolError) as raised:
-        await _tool_handler(registry, tool, reader_callers(reader))(**arguments)
 
-    assert str(raised.value) == "forbidden: forbidden"
-    assert [entry["error_type"] for entry in registry.audit.entries[1::2]] == [
-        "GraphSearchClosedError",
-        "GraphSearchClosedError",
-    ]
     assert graph.calls == []
     assert topology.calls == []
     assert summaries.calls == []

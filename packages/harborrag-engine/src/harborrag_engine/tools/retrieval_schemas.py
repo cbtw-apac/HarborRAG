@@ -1,12 +1,12 @@
 """Canonical retrieval input schema builders for the shared read-tool catalog.
 
 These builders are the single definition of the retrieval tool surface. The MCP server
-renders the same schemas under its own policy bounds rather than restating them, because
-the two copies previously drifted -- ``max_nodes`` defaulted to the policy maximum in one
-and a hardcoded 20 in the other, equal only by coincidence.
+renders the same schemas under its own policy bounds and never restates them.
 """
 
 from __future__ import annotations
+
+import copy
 
 from harborrag_core.chunking import PROJECTED_RELATION_TYPES
 from harborrag_core.retrieval import GraphDirection
@@ -14,6 +14,7 @@ from harborrag_core.topology.search import RetrievalMode
 from harborrag_engine.retrieval import RetrievalLane
 from harborrag_engine.retrieval.evidence_filters import evidence_filters_schema
 
+from .access_arguments import NARROWING_PROPERTIES
 from .base import MAX_TOOL_RESULTS
 
 _TENANT = {"type": "string", "minLength": 1, "maxLength": 128}
@@ -52,7 +53,10 @@ def vector_search_schema(
 
     ``filters`` is rendered from the provisioned payload indexes, so a caller sees the keys
     that are fast to filter on, and an unknown key fails validation instead of becoming a
-    full payload scan. ``tenant_id`` is not among them.
+    full payload scan. ``tenant_id`` is not among them. ``project_ids`` and ``source_ids``
+    narrow the search to named projects and sources before it runs. ``mode`` offers
+    ``flat`` alone and there is no graph observation, because graph reads are closed under
+    ACL until the graph filter lands.
 
     Args:
         max_results: Largest ``top_k`` a caller may ask for.
@@ -68,6 +72,7 @@ def vector_search_schema(
         "properties": {
             "query": {"type": "string", "minLength": 1},
             "tenant_id": dict(tenant or _TENANT),
+            **{name: copy.deepcopy(schema) for name, schema in NARROWING_PROPERTIES.items()},
             "top_k": {"type": "integer", "minimum": 1, "maximum": max_results, "default": 5},
             "lane": {
                 "type": "string",
@@ -77,10 +82,9 @@ def vector_search_schema(
             "filters": evidence_filters_schema(),
             "mode": {
                 "type": "string",
-                "enum": [mode.value for mode in RetrievalMode],
+                "enum": [RetrievalMode.FLAT.value],
                 "default": RetrievalMode.FLAT.value,
             },
-            "observe_graph": {"type": "boolean", "default": False},
             "include_content": {"type": "boolean", "default": True},
             "score_threshold": {
                 "type": "number",

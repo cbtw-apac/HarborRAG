@@ -259,7 +259,7 @@ See the [Chat guide](../users/chat/README.md).
 scripts/deployment/mcp.sh --check
 ```
 
-That performs a real MCP handshake and prints the twelve advertised retrieval tools without
+That performs a real MCP handshake and prints the five advertised retrieval tools without
 opening provider connections.
 
 The MCP server reads with read-only accounts of its own, not the owner credentials in

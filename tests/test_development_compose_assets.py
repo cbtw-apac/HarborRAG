@@ -412,13 +412,15 @@ def test_mcp_compose_reads_permissions_with_the_search_login() -> None:
     """The MCP image reads permissions as ``harborrag_search`` and ships no key file path.
 
     Every caller presents a HarborRAG key, so the image keeps no setting of the removed key
-    file. The service never carries the stdio key: the launcher passes it to the stdio run
-    alone, which ``test_mcp_launcher_passes_the_client_key_to_the_stdio_run_alone`` pins.
+    file. The service blanks the stdio key, which beats the env file in Compose, so only
+    the launcher's stdio run carries one, as
+    ``test_mcp_launcher_passes_the_client_key_to_the_stdio_run_alone`` pins.
 
     Kills: the MCP reading permissions as ``harborrag_mcp``, which cannot read the ACL
     tables and would answer ``unavailable`` everywhere, an image that still points at
-    the removed key file, and the client's key written into the service's environment,
-    where the detached HTTP server would keep it.
+    the removed key file, the client's key written into the service's environment, and
+    a key written into ``env/.env.mcp`` reaching the detached HTTP server and its
+    preflight because the service no longer blanks it.
     """
     compose = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
     image = (ROOT / "deploy/docker/Dockerfile.mcp").read_text(encoding="utf-8")
@@ -426,7 +428,7 @@ def test_mcp_compose_reads_permissions_with_the_search_login() -> None:
 
     assert "HARBORRAG_ACCESS_DB_URL: postgresql+asyncpg://harborrag_search:" in compose
     assert "HARBORRAG_MCP_KEYS_PATH" not in image
-    assert "HARBORRAG_MCP_API_KEY" not in mcp
+    assert mcp["HARBORRAG_MCP_API_KEY"] == ""
 
 
 def _service(path: str, name: str) -> dict[str, Any]:

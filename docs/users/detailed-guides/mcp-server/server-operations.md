@@ -353,8 +353,9 @@ caller of the old file a HarborRAG key.
 ### Start-up refusals
 
 `harborrag-mcp` checks these settings before it serves, on both transports and
-with `--preflight`. A refused setting prints one line that names the variable,
-never its value, and exits with status `2`:
+with `--preflight`. A refused setting prints one line that names the variable
+and exits with status `2`. The line never prints a key or a token. It may show
+a value that is not secret, such as a host name or an environment:
 
 - `HARBORRAG_MCP_KEY_STORE` is set to anything but `postgres`.
 - `HARBORRAG_MCP_READER_TENANT_ID` has a value.
@@ -374,8 +375,9 @@ exits with status `2` in both cases.
 An MCP call reads only the projects and sources its key's grants cover, in the
 tenant the call resolves to. The corpus mode settings,
 `HARBORRAG_CORPUS_ACCESS_MODE` and `HARBORRAG_CORPUS_SHARED_TENANT_ID`, do not
-change what the MCP server reads. Run `whoami` to see a key's grants, and
-search over MCP or `POST /v1/search` for the passages they cover.
+change what the MCP server reads. Run `whoami` to see a key's grants,
+`list_sources` for the sources they reach, and search over MCP or
+`POST /v1/search` for the passages they cover.
 
 Both HTTP modes bind to loopback; put TLS and any remote access at a reverse
 proxy on the same host, and list the proxy's host name in
@@ -458,7 +460,10 @@ development MCP endpoint from a container.
 
 The MCP server is the most exposed HarborRAG process: it takes remote reader
 keys and tool arguments that a model wrote. So it reads with read-only accounts
-and never gets the Postgres owner or the MinIO root credentials.
+and never gets the Postgres owner or the MinIO root credentials. Neither the
+`mcp.sh` wrapper nor `harborrag-mcp --local-stack-root` passes them on: from
+`env/.env.database` the server gets only the database name and the three
+passwords below, and under `--local-stack-root` also the published ports.
 
 | Account | Store | What it may do | Password in `env/.env.database` |
 | --- | --- | --- | --- |
@@ -561,7 +566,8 @@ clause to run as a superuser.
   [Read-only database and object-store accounts](#read-only-database-and-object-store-accounts).
 - **No secrets key.** The server is not given
   `HARBORRAG_SECRETS_ENCRYPTION_KEY`, so it cannot decrypt stored connector
-  credentials.
+  credentials. Neither the `mcp.sh` wrapper nor `--local-stack-root` takes it
+  from `env/.env.database`.
 - **Loopback only, with one exception.** The server refuses to bind anything
   but `127.0.0.1`, `localhost` or `::1`, because beyond loopback its tokens
   travel over plain HTTP. The exception is a development container: with

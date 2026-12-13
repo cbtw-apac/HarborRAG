@@ -99,7 +99,10 @@ async def test_vector_search_defaults_to_hybrid_without_graph_observation() -> N
 
 @pytest.mark.asyncio
 async def test_vector_search_forwards_explicit_controls_and_threshold() -> None:
-    """Lane, mode, filters and the threshold reach the request; low hits are dropped."""
+    """Lane, mode, filters and the threshold reach the request; low hits are dropped.
+
+    The tool never asks for graph observation, even when called directly with it.
+    """
     harbor, retrieval = runtime(
         [_result("high", "alpha", 0.9, 0.9), _result("low", "beta", 0.2, 0.2)]
     )
@@ -111,7 +114,7 @@ async def test_vector_search_forwards_explicit_controls_and_threshold() -> None:
             "lane": "dense",
             "mode": "local_semantic",
             "filters": {"status": "runbook"},
-            "observe_graph": False,
+            "observe_graph": True,
             "score_threshold": 0.8,
         },
         principal_id="subject-1",
@@ -146,7 +149,7 @@ async def test_vector_search_rejects_invalid_direct_inputs(arguments) -> None:
 
 
 def test_vector_search_schema_exposes_all_retrieval_controls() -> None:
-    """The schema requires only the query and offers every retrieval control."""
+    """The schema requires only the query and offers the flat search controls alone."""
     schema = VectorSearchTool.spec.input_schema
 
     assert schema["required"] == ["query"]
@@ -156,9 +159,11 @@ def test_vector_search_schema_exposes_all_retrieval_controls() -> None:
         "top_k",
         "lane",
         "filters",
-        "observe_graph",
+        "mode",
         "score_threshold",
     } <= set(schema["properties"])
+    assert schema["properties"]["mode"]["enum"] == ["flat"]
+    assert "observe_graph" not in schema["properties"]
     assert schema["properties"]["top_k"]["maximum"] == 20
 
 

@@ -2,9 +2,11 @@
 
 Every call runs for a caller the engine resolved from a HarborRAG key, or under a trusted
 in-process context. The registry asks ``AccessService.check_request`` for the tool's action
-and the named tenant, and sets the resolved tenant as the tool's ``tenant_id``. One default
-policy and one audit trail are shared by every ``McpServer`` in the process, because the
-module-level facade builds a new server for each call.
+and the named tenant, and sets the resolved tenant as the tool's ``tenant_id``. Only read
+tools are served. A tool closed under ACL is never listed, and a call to one is refused
+exactly as a call to an unknown tool is. One default policy and one audit trail are
+shared by every ``McpServer`` in the process, because the module-level facade builds a
+new server for each call.
 """
 
 from __future__ import annotations
@@ -30,12 +32,11 @@ from harborrag_core.security import AccessContext
 from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
 from harborrag_engine.tools.access_arguments import CALLER_ONLY_TOOLS, access_request
 from harborrag_engine.tools.budgets import ToolBudget
-from harborrag_engine.tools.catalog import build_reader_tool_catalog
+from harborrag_engine.tools.catalog import CLOSED_UNDER_ACL, build_reader_tool_catalog
 from harborrag_engine.tools.dispatcher import ToolInvoker
 from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_mcp_server.audit import DEFAULT_AUDIT_PATH, McpAuditLog
 from harborrag_mcp_server.policy import McpToolPolicy
-from harborrag_mcp_server.server.access_refusals import ACCESS_REFUSALS
 from harborrag_mcp_server.server.base import BaseMcpServer, tool_reported_error
 from harborrag_runtime.observability.mcp_telemetry import (
     UNKNOWN_TOOL,
@@ -66,10 +67,20 @@ _default_audit_log: McpAuditLog | None = None
 _TOP_K_KEY = "retrieval.top_k"
 _VECTOR_SEARCH = "vector_search"
 _TENANT_ARGUMENT = "tenant_id"
+_READ_CAPABILITY = "read"
 _COUNTED_REFUSALS = {
     AccessOutcome.NOT_FOUND: AuthFailureReason.TENANT_DENIED,
     AccessOutcome.FORBIDDEN: AuthFailureReason.ROLE_DENIED,
 }
+_CALLER_REFUSALS: frozenset[AccessOutcome] = frozenset(
+    {
+        AccessOutcome.UNAUTHENTICATED,
+        AccessOutcome.NOT_FOUND,
+        AccessOutcome.FORBIDDEN,
+        AccessOutcome.TENANT_REQUIRED,
+    }
+)
+"""Access outcomes a call counts as refused; a permission outage counts as an error."""
 
 
 def _shared_audit_log() -> McpAuditLog:
@@ -90,7 +101,8 @@ class McpServer(BaseMcpServer):
 
     Attributes:
         runtime: Reader services the default tool catalog is built from.
-        tools: The tool catalog. Left unset, it comes from the invoker or the runtime.
+        tools: The tool catalog, read tools only. Left unset, it comes from the invoker or
+            the runtime. The tools closed under ACL stay in it, unserved.
         policy: Limits applied when no configuration store is attached.
         audit: The trail that records every tool call.
         configuration: Tool defaults, limits and enablement, global and per tenant.
@@ -119,7 +131,11 @@ class McpServer(BaseMcpServer):
     access: AccessService | None = None
 
     def __post_init__(self) -> None:
-        """Build the catalog and invoker left unset and reject an inconsistent setup."""
+        """Build the catalog and invoker left unset and reject an inconsistent setup.
+
+        A catalog with a tool that is not a read tool, or that declares no output schema,
+        is refused, whether it came as ``tools``, through the invoker or from the runtime.
+        """
         if (
             self.invoker is not None
             and self.tools is not None
@@ -132,6 +148,7 @@ class McpServer(BaseMcpServer):
             self.tools = build_reader_tool_catalog(self.runtime, self.references)
         if self.invoker is None:
             self.invoker = ToolInvoker(self.tools)
+        _require_read_tools(self.tools)
         missing_output_schema = [
             tool.spec.name for tool in self.tools if tool.spec.output_schema is None
         ]
@@ -168,7 +185,9 @@ class McpServer(BaseMcpServer):
             return []
 
     def list_tools(self, tenant_id: str | None = None) -> list[ToolSpec]:
-        """List the specs of the tools enabled for a tenant, with its configured defaults.
+        """List the specs of the served tools enabled for a tenant, with its configured defaults.
+
+        A tool closed under ACL is never listed, whatever the configuration says.
 
         Args:
             tenant_id: The tenant whose overrides apply, or None for the global view.
@@ -176,15 +195,33 @@ class McpServer(BaseMcpServer):
         Returns:
             The enabled tools' specs.
         """
-        if self.tools is None:
-            raise HarborInvariantError("self.tools must not be None here")
+        served = self._served_tools()
         if self.configuration is None:
-            return [tool.spec for tool in self.tools]
+            return [tool.spec for tool in served]
         return [
             self.configuration.tool_spec(tool.spec, tenant_id)
-            for tool in self.tools
+            for tool in served
             if self.configuration.resolve(tool.spec.name, tenant_id).enabled
         ]
+
+    def catalog_specs(self) -> list[ToolSpec]:
+        """Return the spec of every tool in the catalog, the closed ones included.
+
+        Configuration is validated against these specs, so a configuration file that names
+        a closed tool keeps loading.
+
+        Returns:
+            The specs as the tools declare them, before any configuration.
+        """
+        if self.tools is None:
+            raise HarborInvariantError("self.tools must not be None here")
+        return [tool.spec for tool in self.tools]
+
+    def _served_tools(self) -> list[BaseTool]:
+        """Return the catalog without the tools closed under ACL."""
+        if self.tools is None:
+            raise HarborInvariantError("self.tools must not be None here")
+        return [tool for tool in self.tools if tool.spec.name not in CLOSED_UNDER_ACL]
 
     async def call_tool(
         self,
@@ -196,15 +233,17 @@ class McpServer(BaseMcpServer):
     ) -> dict[str, object]:
         """Run one tool for its caller under access, configuration, policy, audit and telemetry.
 
-        The first failure decides. An unknown tool is refused first. Then the call's access
-        context is opened: a trusted in-process ``context`` is used as it is, and otherwise
-        the engine checks ``caller`` for the tool's action and named tenant. The resolved
-        tenant replaces the ``tenant_id`` argument of a tool that takes one, so
-        configuration, audit, schema validation and the tool all see the same tenant.
-        Refusals are audited. Audit events are written off the event loop, because each
-        one is flushed to disk. The call is traced, and its outcome, duration and result
-        size are counted under the tool's name, or under ``unknown`` when no registered
-        tool has that name.
+        The first failure decides. An unknown tool, or one closed under ACL, is refused
+        first, before the caller's access is checked, and the two refusals are the same.
+        Then the call's access context is opened: a trusted in-process ``context`` is used
+        as it is, and otherwise the engine checks ``caller`` for the tool's action and named
+        tenant. The resolved tenant replaces the ``tenant_id`` argument of a tool that takes
+        one, so configuration, audit, schema validation and the tool all see the same
+        tenant. Refusals are audited. Audit events are written off the event loop, because
+        each one is flushed to disk. The call is traced, and its outcome, duration and
+        result size are counted under the tool's name, or under ``unknown`` when no served
+        tool has that name. An access refusal, the tool's own included, counts as refused,
+        and a permission outage as an error.
 
         Args:
             name: The tool to run.
@@ -217,13 +256,22 @@ class McpServer(BaseMcpServer):
             The tool's result object.
 
         Raises:
-            ValueError: The tool is unknown, the tenant argument is invalid, or the
-                arguments break the tool's schema or budget.
+            ValueError: The tool is unknown or closed under ACL, the tenant argument or a
+                ``project_ids`` or ``source_ids`` list is malformed, or the arguments break
+                the tool's schema or budget.
             PermissionError: The tool is disabled.
-            HarborAuthError: There is neither a caller nor a context.
-            HarborNotFoundError: The named tenant lies outside the caller's grants.
+            HarborAuthError: There is neither a caller nor a context, or the caller's role
+                is too low for the tool (``forbidden`` is set).
+            HarborNotFoundError: The named tenant, or a named project or source, lies
+                outside the caller's grants.
             TenantRequiredError: The caller reaches every tenant and names none.
             HarborAuthorizationUnavailableError: The permission store could not be read.
+            GraphSearchClosedError: The tool reached the closed knowledge graph, for
+                example through a ``facet.*`` filter.
+            ClosedUnderAclError: The tool reached a read that cannot yet filter by the
+                caller's grants.
+            ExceptionGroup: The tool raised a group that holds one of these refusals. It
+                is audited and counted as the most restrictive refusal in it.
         """
         payload = _stripped_tenant(arguments)
         label = self._tool_label(name)
@@ -265,9 +313,12 @@ class McpServer(BaseMcpServer):
         )
 
     def _tool_label(self, name: str) -> str:
-        """Return ``name`` when a registered tool has it, else ``UNKNOWN_TOOL``."""
-        registered = self.tools or ()
-        return name if any(tool.spec.name == name for tool in registered) else UNKNOWN_TOOL
+        """Return ``name`` when a served tool has it, else ``UNKNOWN_TOOL``."""
+        return name if self._served_tool(name) is not None else UNKNOWN_TOOL
+
+    def _served_tool(self, name: str) -> BaseTool | None:
+        """Return the served tool called ``name``; a closed tool is not served."""
+        return next((tool for tool in self._served_tools() if tool.spec.name == name), None)
 
     @contextmanager
     def _observed(self, label: str, tenant_id: str | None) -> Iterator[ToolCallObservation]:
@@ -299,13 +350,14 @@ class McpServer(BaseMcpServer):
             context: A trusted in-process context, used instead of ``caller``.
 
         Returns:
-            The registered tool and the context the call runs under.
+            The served tool and the context the call runs under.
 
         Raises:
-            ValueError: No registered tool has the name.
+            ValueError: No served tool has the name, which a tool closed under ACL is
+                refused as too.
             HarborAuthError: There is neither a caller nor a context.
         """
-        tool = next((item for item in self.tools or () if item.spec.name == name), None)
+        tool = self._served_tool(name)
         if tool is None:
             unknown = _caller_correctable(ValueError(f"Unknown MCP tool: {name}"))
             await asyncio.to_thread(
@@ -347,7 +399,14 @@ class McpServer(BaseMcpServer):
 
         Raises:
             HarborInvariantError: The registry has no access service.
-            ValueError: The tenant argument is invalid; the caller can correct it.
+            ValueError: The tenant argument or a ``project_ids`` or ``source_ids`` list is
+                malformed, which the caller can correct.
+            HarborNotFoundError: The named tenant, or a named project or source, lies
+                outside the caller's grants.
+            HarborAuthError: The caller's role is too low for the tool (``forbidden`` is
+                set).
+            TenantRequiredError: The caller reaches every tenant and names none.
+            HarborAuthorizationUnavailableError: The permission store could not be read.
         """
         if name in CALLER_ONLY_TOOLS:
             return ToolInvocationContext(
@@ -369,7 +428,9 @@ class McpServer(BaseMcpServer):
             raise refusal from exc
         try:
             access = await self.access.check_request(caller, request)
-        except ACCESS_REFUSALS as exc:
+        except Exception as exc:
+            if access_outcome(exc) is None:
+                raise
             self.count_refusal(exc)
             await asyncio.to_thread(
                 self.audit_refusal, name, payload, exc, principal_id=principal_id
@@ -506,6 +567,22 @@ class McpServer(BaseMcpServer):
         return spec, policy, defaults
 
 
+def _require_read_tools(tools: list[BaseTool]) -> None:
+    """Refuse a catalog with a tool that writes, ingests or administers: MCP only reads.
+
+    Args:
+        tools: The catalog the registry was given or built.
+
+    Raises:
+        HarborInvariantError: A tool's capability is not ``read``; the message names it.
+    """
+    not_read = sorted(tool.spec.name for tool in tools if tool.spec.capability != _READ_CAPABILITY)
+    if not_read:
+        raise HarborInvariantError(
+            f"MCP serves read tools only; not a read tool: {', '.join(not_read)}"
+        )
+
+
 def _clamped(top_k: int, policy: McpToolPolicy, limits: dict[str, int | float]) -> int:
     """Return ``top_k`` under the policy ceiling and the tool's ``top_k`` limit."""
     return int(min(top_k, policy.max_results, limits.get("top_k", top_k)))
@@ -528,10 +605,7 @@ def _caller_correctable[E: Exception](exc: E) -> E:
 
 def _refused(exc: BaseException) -> bool:
     """Whether ``exc`` refused the call, rather than failed it; an outage is a failure."""
-    outcome = access_outcome(exc)
-    return is_caller_correctable(exc) or (
-        outcome is not None and outcome is not AccessOutcome.UNAVAILABLE
-    )
+    return is_caller_correctable(exc) or access_outcome(exc) in _CALLER_REFUSALS
 
 
 def _stripped_tenant(arguments: Mapping[str, object] | None) -> dict[str, object]:

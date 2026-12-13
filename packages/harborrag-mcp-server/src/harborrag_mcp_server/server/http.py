@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import ValidationError
 
+from harborrag_core.contracts.access import access_outcome
 from harborrag_core.contracts.errors import (
     HarborAuthError,
     HarborValidationError,
@@ -31,11 +32,7 @@ from harborrag_mcp_server.configuration import (
     McpConfiguration,
     McpConfigurationStore,
 )
-from harborrag_mcp_server.server.access_refusals import (
-    ACCESS_REFUSALS,
-    refusal_status,
-    refusal_text,
-)
+from harborrag_mcp_server.server.access_refusals import refusal_status, refusal_text
 from harborrag_mcp_server.server.callers import caller_of_token
 from harborrag_mcp_server.server.http_auth import (
     ADMIN_SCOPE,
@@ -444,7 +441,9 @@ def _list_tools_handler(
             return error_response(str(exc), status_code=422)
         try:
             tenant_id, any_tenant = await _catalog_tenant(request, registry, named)
-        except ACCESS_REFUSALS as exc:
+        except Exception as exc:
+            if access_outcome(exc) is None:
+                raise
             registry.count_refusal(exc)
             return error_response(refusal_text(exc), status_code=refusal_status(exc))
         tools = [
@@ -513,12 +512,13 @@ def _call_tool_handler(
     The call runs for the caller of the verified key, exactly as on the MCP transport. A
     token without a caller, such as the owner token, gets 403, and a key whose
     permissions cannot be read gets 503. Both refusals are audited under the
-    unauthenticated principal, as the MCP transport audits them. An access refusal is
-    answered with its own status and its outcome text, so an outage never reads as not
-    found. A malformed request and a refusal ``call_tool`` raises before the tool runs
-    are the caller's to correct, so they are answered in full with 422 or 403. A failure
-    inside the tool is answered with its exception type only, and logged with the
-    tool's name and where it was raised, without any exception message.
+    unauthenticated principal, as the MCP transport audits them. An access refusal, one
+    inside an exception group included, is answered with its own status and its outcome
+    text, so an outage never reads as not found. A malformed request and a refusal
+    ``call_tool`` raises before the tool runs are the caller's to correct, so they are
+    answered in full with 422 or 403. A failure inside the tool is answered with its
+    exception type only, and logged with the tool's name and where it was raised,
+    without any exception message.
     """
 
     @reader_or_owner(token_verifier)
@@ -531,7 +531,9 @@ def _call_tool_handler(
             return error_response(str(exc), status_code=422)
         try:
             caller = caller_of_token(getattr(request.state, "access_token", None))
-        except ACCESS_REFUSALS as exc:
+        except Exception as exc:
+            if access_outcome(exc) is None:
+                raise
             await asyncio.to_thread(
                 registry.audit_refusal, name, arguments, exc, principal_id=UNAUTHENTICATED_PRINCIPAL
             )
@@ -540,9 +542,9 @@ def _call_tool_handler(
             return error_response(refusal_text(exc), status_code=refusal_status(exc))
         try:
             result = await registry.call_tool(name, arguments, caller=caller)
-        except ACCESS_REFUSALS as exc:
-            return error_response(refusal_text(exc), status_code=refusal_status(exc))
         except Exception as exc:  # noqa: BLE001 - the route's boundary; logged without the message
+            if access_outcome(exc) is not None:
+                return error_response(refusal_text(exc), status_code=refusal_status(exc))
             if is_caller_correctable(exc):
                 refused = 403 if isinstance(exc, PermissionError) else 422
                 return error_response(str(exc), status_code=refused)

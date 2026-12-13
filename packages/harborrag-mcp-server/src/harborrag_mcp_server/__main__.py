@@ -1,9 +1,9 @@
 """Command-line entry point for the HarborRAG MCP server and the Explorer UI server.
 
 Every tool call runs for the caller of a HarborRAG key: the bearer on HTTP, and
-``HARBORRAG_MCP_API_KEY`` on stdio. The key check and the tool registry share one access
-service, so every key lookup goes through one permission cache. The stdio key is held as
-a secret and never printed.
+``HARBORRAG_MCP_API_KEY`` on stdio. The key check, the tool registry and retrieval share
+one access service and its pool, so every key lookup goes through one permission cache.
+The stdio key is held as a secret and never printed.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from harborrag_core.observability.process_logging import configure_logging
 from harborrag_core.security.api_keys import generate_key, parse_key
 from harborrag_mcp_server.audit import DEFAULT_AUDIT_PATH, McpAuditLog, prepare_audit_directory
 from harborrag_mcp_server.configuration import McpConfigurationStore
-from harborrag_mcp_server.configuration.launch import load_launch_environment
+from harborrag_mcp_server.configuration.launch import API_KEY_VARIABLE, load_launch_environment
 from harborrag_mcp_server.preflight import describe_startup_failure, start_and_stop
 from harborrag_mcp_server.server import (
     McpServer,
@@ -78,8 +78,6 @@ class _TerminalStream(Protocol):
 logger = logging.getLogger("harborrag.mcp.server.preflight")
 
 _PACKAGED_CONFIG_PATH = Path(__file__).parent / "defaults" / "mcp.yaml"
-API_KEY_VARIABLE = "HARBORRAG_MCP_API_KEY"
-"""The HarborRAG key a stdio server acts with; an MCP client sets it in the server's env."""
 _KEY_STORE_VARIABLE = "HARBORRAG_MCP_KEY_STORE"
 _READER_TENANT_VARIABLE = "HARBORRAG_MCP_READER_TENANT_ID"
 _KEY_STORE = "postgres"
@@ -109,9 +107,13 @@ def _tool_names(registry: McpServer, *, ui: bool = False) -> list[str]:
 
 
 def _configure_registry(registry: McpServer, path: str) -> McpConfigurationStore:
+    """Load the configuration at ``path`` into the registry, checked against its whole catalog.
+
+    A configuration may name a tool closed under ACL; the registry still never serves it.
+    """
     store = McpConfigurationStore.load(
         path=path,
-        specs=registry.list_tools(),
+        specs=registry.catalog_specs(),
         audit=registry.audit,
     )
     registry.configuration = store
@@ -256,16 +258,27 @@ def _http_auth(
 def _prepare_arguments(
     parser: argparse.ArgumentParser, arguments: argparse.Namespace, *, ui: bool = False
 ) -> None:
+    """Load the env files for the run's transport, then fill in the remaining arguments.
+
+    The transport is settled first, so an HTTP run never takes the stdio key from a file.
+
+    Args:
+        parser: Reports a refused setting and exits with status 2.
+        arguments: The parsed command line; the transport, bind, limits, configuration
+            and audit path are filled in place.
+        ui: Whether this is the Explorer server, which has its own default port.
+    """
+    if arguments.http:
+        arguments.transport = "http"
     try:
         load_launch_environment(
             checkout_root=arguments.local_stack_root,
             env_files=arguments.env_file,
             check=arguments.check,
+            transport=arguments.transport,
         )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    if arguments.http:
-        arguments.transport = "http"
     if arguments.host is None:
         arguments.host = os.environ.get("HARBORRAG_MCP_HOST", "127.0.0.1")
     if arguments.port is None:
@@ -367,7 +380,8 @@ class _ComposedServer:
         configuration: Tool configuration the registry enforces.
         auth: Token verifier for the HTTP transport, or ``None`` on stdio.
         settings: Runtime settings the server was composed from.
-        access: The one access service the verifier, the stdio key and the registry share.
+        access: The one access service the verifier, the stdio key, the registry and
+            retrieval share.
     """
 
     transport: FastMCP[Any]

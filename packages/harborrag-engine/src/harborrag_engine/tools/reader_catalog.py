@@ -229,6 +229,34 @@ GET_DOCUMENT_CONTEXT_SPEC = ToolSpec(
     behavior=ToolBehavior(read_only=True, idempotent=True),
 )
 
+_SOURCE_LABELS = {
+    "type": ["object", "null"],
+    "description": "Tenant, project and source of this source's documents. Pass project_id "
+    "and source_id in vector_search's project_ids and source_ids to narrow a search.",
+    "required": ["tenant_id", "project_id", "source_id"],
+    "properties": {
+        "tenant_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Tenant of the source's documents.",
+        },
+        "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A value for vector_search's project_ids. Not filters.project_id, "
+            "a connector's own project field.",
+        },
+        "source_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A value for vector_search's source_ids. Not this source's "
+            "source_id, which is its source-scope ID.",
+        },
+    },
+    "additionalProperties": False,
+}
+"""Tenant, project and source of a listed source's documents: the IDs narrowing takes."""
+
 _SOURCE = {
     "type": "object",
     "required": [
@@ -242,7 +270,12 @@ _SOURCE = {
         "active_document_count",
     ],
     "properties": {
-        "source_id": {"type": "string", "minLength": 1},
+        "source_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Source-scope ID: the source_scope_id filter of vector_search. "
+            "To narrow vector_search with source_ids, pass labels.source_id instead.",
+        },
         "name": {"type": "string", "minLength": 1},
         "connector_type": {"type": "string", "minLength": 1},
         "ingestion_state": {"type": ["string", "null"]},
@@ -261,18 +294,18 @@ _SOURCE = {
             "type": ["string", "null"],
             "enum": ["disabled", "idle", "queued", "running", "blocked", "failed", None],
         },
+        "labels": _SOURCE_LABELS,
     },
     "additionalProperties": False,
 }
 
 LIST_SOURCES_SPEC = ToolSpec(
     "list_sources",
-    "List corpus scopes readable by the authenticated principal, with safe connector and "
-    "freshness metadata. Source IDs can be used as source_scope_id filters in vector_search "
-    "and resolve_graph_nodes. Each source also lists entity_facets -- the facet names and "
-    "types find_entities accepts for its entities (field is the connector field each is "
-    "copied from) -- and entity_summaries: disabled means its entities have no summaries, "
-    "so find_entities cannot reach them and vector_search is the way in. Connection "
+    "List the sources your key's grants reach that hold labelled published documents, "
+    "with safe connector and freshness metadata. Each source's labels name the tenant, "
+    "project and source of its documents: pass labels.project_id and labels.source_id in "
+    "vector_search's project_ids and source_ids to narrow a search. source_id is the "
+    "source-scope ID that vector_search's source_scope_id filter takes. Connection "
     "configuration and storage addresses are excluded.",
     {
         "type": "object",
@@ -283,6 +316,8 @@ LIST_SOURCES_SPEC = ToolSpec(
                 "items": {"type": "string", "minLength": 1},
                 "maxItems": SOURCE_LIST_LIMIT,
                 "uniqueItems": True,
+                "description": "Source-scope IDs to list, the source_id values this tool "
+                "returns. Not the labels.source_id values vector_search's source_ids take.",
             },
             "connector_types": {
                 "type": "array",

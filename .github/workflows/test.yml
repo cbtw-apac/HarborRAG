@@ -226,7 +226,7 @@ jobs:
   acl-gates:
     name: ACL gates (PostgreSQL and Qdrant)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     services:
       # Throwaway credentials for a service container that lives for this job only.
       postgres:

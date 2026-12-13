@@ -8,16 +8,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 from acl_support import CanaryAccess, canary_access
+from pydantic import SecretStr
 
 import harborrag_mcp_server
 from harborrag_core.config_store import SettingsLevel, SettingsSnapshot
 from harborrag_core.config_store.resolution import EffectiveSettings, EffectiveValue
-from harborrag_core.contracts.reader import RetrievalLane
+from harborrag_core.contracts.reader import RetrievalLane, RetrievalRequest, RetrievalResponse
 from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_engine.retrieval.service.contracts import (
     RetrievalDiagnostics,
     RuntimeRetrievalReport,
 )
+from harborrag_engine.security import AccessService
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import McpConfigurationStore
 from harborrag_mcp_server.server.server import McpServer
@@ -54,9 +56,9 @@ class RecordingRetrieval:
 
     def __init__(self, hits: int) -> None:
         self.hits = hits
-        self.requests: list[object] = []
+        self.requests: list[RetrievalRequest] = []
 
-    async def search(self, request):
+    async def search(self, request: RetrievalRequest) -> RetrievalResponse:
         """Record the request and return the canned results."""
         self.requests.append(request)
         results = tuple(
@@ -78,7 +80,7 @@ class RecordingRetrieval:
             )
             for index in range(self.hits)
         )
-        return SimpleNamespace(
+        return RetrievalResponse(
             request_id="retrieval-1",
             lane=request.lane,
             results=results[: request.top_k],
@@ -106,12 +108,16 @@ def canary() -> CanaryAccess:
 def _server(
     provider: FakeConfigProvider, retrieval: RecordingRetrieval, canary: CanaryAccess
 ) -> McpServer:
+    """Serve the packaged configuration over ``retrieval``, with ``provider``'s settings."""
     runtime = SimpleNamespace(retrieval=retrieval)
     server = McpServer(
-        runtime=runtime, audit=McpAuditLog(), config_provider=provider, access=canary.service
+        runtime=runtime,
+        audit=McpAuditLog(),
+        config_provider=provider,  # type: ignore[arg-type]  # the registry reads only effective()
+        access=canary.service,
     )
     server.configuration = McpConfigurationStore.load(
-        path=PACKAGED_CONFIG, specs=server.list_tools(), audit=server.audit
+        path=PACKAGED_CONFIG, specs=server.catalog_specs(), audit=server.audit
     )
     return server
 
@@ -119,6 +125,7 @@ def _server(
 async def _search(
     server: McpServer, canary: CanaryAccess, **arguments: object
 ) -> dict[str, object]:
+    """Call ``vector_search`` as hr.user with ``arguments`` beside the query."""
     caller = await canary.service.context_for_key(canary.keys["hr.user"])
     return await server.call_tool("vector_search", {"query": "harbor", **arguments}, caller=caller)
 
@@ -130,8 +137,10 @@ async def test_vector_search_uses_tenant_top_k_override(canary: CanaryAccess) ->
 
     result = await _search(_server(provider, retrieval, canary), canary)
 
+    passages = result["results"]
     assert retrieval.requests[0].top_k == 3
-    assert len(result["results"]) <= 3
+    assert isinstance(passages, list)
+    assert len(passages) <= 3
     assert provider.levels == ["tenant"]
 
 
@@ -205,7 +214,9 @@ class RecordingRetrievalService:
     def __init__(self) -> None:
         self.top_k: list[int] = []
 
-    async def retrieve(self, query: str, *, tenant_id: str, top_k: int, **_: object):
+    async def retrieve(
+        self, query: str, *, tenant_id: str, top_k: int, **_: object
+    ) -> RuntimeRetrievalReport:
         """Record ``top_k`` and return an empty report."""
         del query, tenant_id
         self.top_k.append(top_k)
@@ -235,11 +246,16 @@ async def test_server_built_before_the_reader_starts_applies_the_tenant_override
     monkeypatch.setenv("HARBORRAG_TOOL_EXECUTION_AUDIT_PATH", str(tmp_path / "execution.jsonl"))
     service = RecordingRetrievalService()
 
-    async def connect_retrieval_service(_settings: RuntimeSettings) -> RecordingRetrievalService:
+    async def connect_retrieval_service(
+        _settings: RuntimeSettings, *, access: AccessService | None = None
+    ) -> RecordingRetrievalService:
+        assert access is runtime.access
         return service
 
     def build_config_provider(settings: RuntimeSettings, **_: object) -> CachedConfigProvider:
-        return CachedConfigProvider(TenantTopKStore("demo", 3), registry_for(settings))
+        store = TenantTopKStore("demo", 3)
+        registry = registry_for(settings)
+        return CachedConfigProvider(store, registry)  # type: ignore[arg-type]  # a read-only store
 
     monkeypatch.setattr(
         "harborrag_runtime.retrieval.composition.connect_retrieval_service",
@@ -253,7 +269,9 @@ async def test_server_built_before_the_reader_starts_applies_the_tenant_override
         "tables_beyond_reader_grants",
         AsyncMock(return_value=()),
     )
-    settings = RuntimeSettings(control_db_url="postgresql+asyncpg://reader@127.0.0.1:1/control")
+    settings = RuntimeSettings(
+        control_db_url=SecretStr("postgresql+asyncpg://reader@127.0.0.1:1/control")
+    )
     runtime = open_reader_application(settings)
     server = McpServer(
         invoker=runtime.invoker,
@@ -263,7 +281,7 @@ async def test_server_built_before_the_reader_starts_applies_the_tenant_override
         access=canary.service,
     )
     server.configuration = McpConfigurationStore.load(
-        path=PACKAGED_CONFIG, specs=server.list_tools(), audit=server.audit
+        path=PACKAGED_CONFIG, specs=server.catalog_specs(), audit=server.audit
     )
 
     await runtime.start()

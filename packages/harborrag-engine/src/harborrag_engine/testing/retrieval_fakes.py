@@ -62,9 +62,6 @@ GRAPH_LANES_CLOSED_REASON = "graph lanes closed under ACL until the graph filter
 GRAPH_SEARCH_CLOSED_REASON = "graph search is refused under ACL until the graph filter lands"
 """Skip reason of every test whose subject is a graph search, node resolution or entity search."""
 
-LISTING_CLOSED_REASON = "document and source listing is closed under ACL until it filters on labels"
-"""Skip reason of every test whose subject is ``list_documents`` or ``list_sources``."""
-
 
 class RecordingStore:
     """Store double that records every method called on it and answers ``None``.
