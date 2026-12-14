@@ -114,15 +114,15 @@ DOCUMENTS = Table(
     Column("updated_at", UTCDateTime(), nullable=False),
     Column("project_id", Text, nullable=True),
     Column("source_id", Text, nullable=True),
-    CheckConstraint(
-        "source_id IS NULL OR project_id IS NOT NULL", name="ck_documents_source_names_project"
-    ),
     UniqueConstraint(
         "tenant_id",
         "connector_type",
         "connection_id",
         "source_item_id",
         name="uq_document_source_identity",
+    ),
+    CheckConstraint(
+        "(project_id IS NULL) = (source_id IS NULL)", name="ck_documents_labels_complete"
     ),
 )
 

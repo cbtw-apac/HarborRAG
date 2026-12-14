@@ -34,8 +34,8 @@ def world() -> ConnectionWorld:
 async def test_delete_without_purge_keeps_source_row_as_deleted(world: ConnectionWorld) -> None:
     """A delete without purge keeps the row as ``deleted`` and the documents' history.
 
-    Kills the mutant that still deletes the row without purge. Documents labelled with
-    the source refuse that delete, which would fail the job.
+    Kills the mutant that still deletes the row without purge. From migration 0054 the
+    documents labelled with the source refuse that delete, which would fail the job.
     """
     await world.service.put(KEY, JIRA_WRITE, actor="u")
     stored = await world.service.stored(KEY)
