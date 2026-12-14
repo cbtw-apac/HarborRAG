@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version < '3.13' and sys_platform == 'darwin'",
@@ -1258,15 +1258,6 @@ wheels = [
 ]
 
 [[package]]
-name = "docx2txt"
-version = "0.9"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ea/07/4486a038624e885e227fe79111914c01f55aa70a51920ff1a7f2bd216d10/docx2txt-0.9.tar.gz", hash = "sha256:18013f6229b14909028b19aa7bf4f8f3d6e4632d7b089ab29f7f0a4d1f660e28", size = 3613, upload-time = "2025-03-24T20:59:25.21Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/d6/51/756e71bec48ece0ecc2a10e921ef2756e197dcb7e478f2b43673b6683902/docx2txt-0.9-py3-none-any.whl", hash = "sha256:e3718c0653fd6f2fcf4b51b02a61452ad1c38a4c163bcf0a6fd9486cd38f529a", size = 4025, upload-time = "2025-03-24T20:59:24.394Z" },
-]
-
-[[package]]
 name = "email-validator"
 version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1524,11 +1515,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "4.2.4"
+version = "4.3.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d8/28/3893324bcadf8f89b1616637468d766af3f625008c0735bf704fdfa86617/filelock-4.2.4.tar.gz", hash = "sha256:c6d8663535e1650ee430507b4ffbac7b464dd64b7647ea0112a9f406499d163d", size = 652444, upload-time = "2026-10-19T01:57:51.001Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/b8/a74f3f881abc18a1c5a79db682eeaef2913703dc9c1b7abb39b880285f5b/filelock-4.3.3.tar.gz", hash = "sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f", size = 746439, upload-time = "2026-12-04T18:20:48.789Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/1b/5e74289a1878e666bb4b65fe5805a04cafcac2aa5f519ef1ead67ef91c56/filelock-4.2.4-py3-none-any.whl", hash = "sha256:301241438c57936ef93f4243a94f2559022268bfcf9b375a9a72eb0f8db8358e", size = 162475, upload-time = "2026-10-19T01:57:49.419Z" },
+    { url = "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl", hash = "sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3", size = 245561, upload-time = "2026-12-04T18:20:47.249Z" },
 ]
 
 [[package]]
@@ -1998,7 +1989,6 @@ dev = [
 ]
 document = [
     { name = "defusedxml" },
-    { name = "docx2txt" },
     { name = "odfpy" },
     { name = "olefile" },
 ]
@@ -2041,7 +2031,6 @@ opentelemetry = [
 parsers = [
     { name = "beautifulsoup4" },
     { name = "defusedxml" },
-    { name = "docx2txt" },
     { name = "liteparse" },
     { name = "odfpy" },
     { name = "olefile" },
@@ -2056,7 +2045,6 @@ parsers-all = [
     { name = "beautifulsoup4" },
     { name = "defusedxml" },
     { name = "docling" },
-    { name = "docx2txt" },
     { name = "liteparse" },
     { name = "mineru" },
     { name = "odfpy" },
@@ -2153,9 +2141,6 @@ requires-dist = [
     { name = "docling", marker = "extra == 'parsers-all'", specifier = ">=2.0.0" },
     { name = "docling", marker = "extra == 'pdf'", specifier = ">=2.0.0" },
     { name = "docling", marker = "extra == 'pdf-docling'", specifier = ">=2.0.0" },
-    { name = "docx2txt", marker = "extra == 'document'", specifier = ">=0.9" },
-    { name = "docx2txt", marker = "extra == 'parsers'", specifier = ">=0.9" },
-    { name = "docx2txt", marker = "extra == 'parsers-all'", specifier = ">=0.9" },
     { name = "falkordb", marker = "extra == 'falkordb'", specifier = ">=1.0,<2" },
     { name = "greenlet", marker = "extra == 'control-plane'", specifier = ">=3" },
     { name = "harborrag-core", editable = "packages/harborrag-core" },
@@ -2285,9 +2270,7 @@ api = [
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "redis" },
-    { name = "sse-starlette" },
     { name = "uvicorn", extra = ["standard"] },
-    { name = "websockets" },
 ]
 durable = [
     { name = "harborrag-runtime", extra = ["temporal"] },
@@ -2317,10 +2300,8 @@ requires-dist = [
     { name = "redis", marker = "extra == 'api'", specifier = ">=5,<6" },
     { name = "rich", specifier = ">=14,<16" },
     { name = "sqlalchemy", specifier = ">=2,<3" },
-    { name = "sse-starlette", marker = "extra == 'api'", specifier = ">=2.1" },
     { name = "typer", specifier = ">=0.24,<0.25" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'api'", specifier = ">=0.30" },
-    { name = "websockets", marker = "extra == 'api'", specifier = ">=12" },
 ]
 provides-extras = ["api", "durable", "production"]
 
@@ -2449,10 +2430,8 @@ dev = [
     { name = "cairosvg" },
     { name = "click" },
     { name = "defusedxml" },
-    { name = "docx2txt" },
     { name = "fastapi" },
     { name = "httpx" },
-    { name = "httpx2" },
     { name = "import-linter" },
     { name = "jsonschema" },
     { name = "litellm" },
@@ -2505,10 +2484,8 @@ requires-dist = [
     { name = "cairosvg", marker = "extra == 'dev'", specifier = ">=2.7.0" },
     { name = "click", marker = "extra == 'dev'", specifier = ">=8.4.0,<9" },
     { name = "defusedxml", marker = "extra == 'dev'", specifier = ">=0.7.1" },
-    { name = "docx2txt", marker = "extra == 'dev'", specifier = ">=0.9" },
     { name = "fastapi", marker = "extra == 'dev'", specifier = ">=0.115" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.1" },
-    { name = "httpx2", marker = "extra == 'dev'", specifier = ">=2.10.0,<3" },
     { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.13,<3" },
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.26,<5" },
     { name = "litellm", marker = "extra == 'dev'", specifier = ">=1.106.0,<1.106.5" },
