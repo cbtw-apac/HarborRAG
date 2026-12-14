@@ -249,6 +249,84 @@ async def test_check_request_all_mode_without_tenant_requires_tenant(
     assert context.scope.coverage is ScopeCoverage.TENANT
 
 
+def _all_mode_access(base: CallerAccess, store: InMemoryAccessStore) -> CallerAccess:
+    all_grant = Grant(
+        new_grant_id(),
+        store.group_id("ACL-Admins"),
+        ResourceRef(TenantId(CBTW), all_tenants=True),
+        GrantRole.ADMIN,
+    )
+    return CallerAccess(
+        caller=base.caller,
+        key_id=base.key_id,
+        group_ids=base.group_ids,
+        grants=(all_grant,),
+        key_expires_at=base.key_expires_at,
+    )
+
+
+@pytest.mark.asyncio
+async def test_check_request_all_mode_unknown_tenant_not_found_identically(
+    store: InMemoryAccessStore,
+) -> None:
+    """Kills the mutant with no tenant check, which scopes a tenant that does not exist."""
+    access = _all_mode_access(await _access(store, "acl.admin"), store)
+    service = _service(store)
+
+    with pytest.raises(HarborNotFoundError) as unknown_tenant:
+        await service.check_request(
+            access, AccessRequest(Action.SEARCH, tenant_id=TenantId("CANARY-NOPE"))
+        )
+    assert store.calls["locate"] == 1
+    reference = await _access(store, "hr.user")
+    with pytest.raises(HarborNotFoundError) as unknown_project:
+        await service.check_request(
+            reference,
+            AccessRequest(
+                Action.SEARCH,
+                narrowing=Narrowing(project_ids=frozenset({ProjectId("prj_random")})),
+            ),
+        )
+
+    first, second = unknown_tenant.value, unknown_project.value
+    assert type(first) is type(second)
+    assert str(first) == str(second)
+    assert first.args == second.args
+    assert vars(first) == vars(second)
+
+
+@pytest.mark.asyncio
+async def test_check_request_all_mode_foreign_tenant_with_narrowing_is_one_locate(
+    store: InMemoryAccessStore,
+) -> None:
+    """Kills the mutant that locates the tenant in a second call (G6 allows two round-trips)."""
+    access = _all_mode_access(await _access(store, "acl.admin"), store)
+    request = AccessRequest(
+        Action.SEARCH,
+        tenant_id=TenantId(TENANT_B),
+        narrowing=Narrowing(project_ids=frozenset({canary_project_id("canary-project-b")})),
+    )
+
+    await _service(store).check_request(access, request)
+
+    assert store.calls["locate"] == 1
+    assert store.calls["load_key"] <= 1
+
+
+@pytest.mark.asyncio
+async def test_check_request_own_tenant_search_makes_no_locate(
+    store: InMemoryAccessStore,
+) -> None:
+    """Kills the mutant that locates the tenant even for the caller's own tenant."""
+    access = await _access(store, "hr.user")
+
+    await _service(store).check_request(
+        access, AccessRequest(Action.SEARCH, tenant_id=TenantId(CBTW))
+    )
+
+    assert store.calls["locate"] == 0
+
+
 @pytest.mark.asyncio
 async def test_check_request_admin_manage_access_naming_project_is_allowed(
     store: InMemoryAccessStore,

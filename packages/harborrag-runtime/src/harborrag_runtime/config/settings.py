@@ -115,6 +115,15 @@ class RuntimeSettings(BaseSettings):
         ),
     )
     control_db_max_overflow: int = Field(default=32, ge=0, le=200)
+    access_db_url: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Read-only login for permission lookups. Required outside dev, where the "
+            "access composition refuses to open without it; dev falls back to control_db_url."
+        ),
+    )
+    access_lookup_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    access_cache_ttl_seconds: int = Field(default=60, ge=1, le=60)
     secrets_encryption_key: SecretStr | None = None
     secrets_encryption_key_file: Path | None = None
     temporal_target: str = "localhost:7233"
