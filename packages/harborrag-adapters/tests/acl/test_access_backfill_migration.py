@@ -45,6 +45,8 @@ REVISION = "0054"
 PREVIOUS_REVISION = "0053"
 MIGRATION_LOGGER = "harborrag.migrations.0054"
 LABELS_CHECK = "ck_documents_labels_complete"
+SOURCE_CHECK = "ck_documents_source_names_project"
+"""0052's check on documents, which 0054 replaces and its downgrade restores."""
 
 
 class _Source(NamedTuple):
@@ -237,10 +239,10 @@ def _revision(database: SyncDatabase) -> object:
     return version
 
 
-def _labels_checks(database: SyncDatabase) -> list[str | None]:
-    """Return the names of the labels checks on documents, one entry per check."""
+def _document_checks(database: SyncDatabase) -> list[str | None]:
+    """Return the names of the checks on documents in order, one entry per check."""
     checks = database.inspect(lambda inspector: inspector.get_check_constraints("documents"))
-    return [check["name"] for check in checks if check["name"] == LABELS_CHECK]
+    return sorted((check["name"] for check in checks), key=str)
 
 
 @contextmanager
@@ -308,8 +310,9 @@ def test_populated_database_upgrade_downgrade_upgrade(previous_database: _Migrat
     head with no difference between the models and the schema.
 
     Kills the mutants: ``sources.connection_id`` matched instead of ``sources.source_key``
-    (here the two differ), a 0054 downgrade that leaves labels or a 0052 downgrade that
-    deletes documents, and a head that drifts from the models (``alembic check``).
+    (here the two differ), a 0054 that keeps 0052's check, a 0054 downgrade that leaves
+    labels or does not restore 0052's check, a 0052 downgrade that deletes documents, and
+    a head that drifts from the models (``alembic check``).
     """
     database, config = previous_database
     sources = (CPM, RHR, ARCH, TENANTB, RETIRED)
@@ -331,12 +334,22 @@ def test_populated_database_upgrade_downgrade_upgrade(previous_database: _Migrat
     }
 
     command.upgrade(config, "head")
-    after_upgrade = (_row_ids(database), _labels(database))
+    after_upgrade = (_row_ids(database), _labels(database), _document_checks(database))
     _seed_access_rows(database)
     command.downgrade(config, PREVIOUS_REVISION)
-    after_one_step_down = (_row_ids(database), _labels(database), _access_row_counts(database))
+    after_one_step_down = (
+        _row_ids(database),
+        _labels(database),
+        _access_row_counts(database),
+        _document_checks(database),
+    )
     command.upgrade(config, "head")
-    after_reupgrade = (_row_ids(database), _labels(database), _access_row_counts(database))
+    after_reupgrade = (
+        _row_ids(database),
+        _labels(database),
+        _access_row_counts(database),
+        _document_checks(database),
+    )
     command.downgrade(config, "0051")
     after_full_downgrade = _row_ids(database)
     tables_at_0051 = database.inspect(lambda inspector: set(inspector.get_table_names()))
@@ -346,9 +359,14 @@ def test_populated_database_upgrade_downgrade_upgrade(previous_database: _Migrat
 
     sources_without_retired = [row for row in rows_before["sources"] if row != RETIRED.source_id]
     assert [len(ids) for ids in rows_before.values()] == [3, 5, 17, 17]
-    assert after_upgrade == (rows_before, expected)
-    assert after_one_step_down == (rows_before, dict.fromkeys(expected, (None, None)), [1, 1, 1])
-    assert after_reupgrade == (rows_before, expected, [1, 1, 1])
+    assert after_upgrade == (rows_before, expected, [LABELS_CHECK])
+    assert after_one_step_down == (
+        rows_before,
+        dict.fromkeys(expected, (None, None)),
+        [1, 1, 1],
+        [SOURCE_CHECK],
+    )
+    assert after_reupgrade == (rows_before, expected, [1, 1, 1], [LABELS_CHECK])
     assert after_full_downgrade == {**rows_before, "sources": sources_without_retired}
     assert not {name for name in tables_at_0051 if name.startswith("acl_")} | (
         tables_at_0051 & {"tenants"}
@@ -474,6 +492,31 @@ def test_documents_of_deleted_connections_are_labelled(previous_sqlite: _Migrate
     }
 
 
+def test_project_label_without_a_source_is_relabelled_or_cleared(
+    previous_database: _Migrated,
+) -> None:
+    """A project label held without a source takes its source's labels, or is cleared.
+
+    0052's check accepts such a row and the labels check refuses it, so a row the walk
+    skips would fail the upgrade on every run. Here the mapped document holds the wrong
+    project. Kills the mutant that updates only documents whose source exists.
+    """
+    database, config = previous_database
+    mapped = _Document("doc_01", CBTW, CPM.source_key)
+    unmapped = _Document("doc_02", CBTW, "retired-before-0041")
+    _seed_sources(database, CPM, ARCH)
+    _seed_documents(database, [mapped, unmapped])
+    _execute(database, f"UPDATE documents SET project_id = '{ARCH.project_id}'")
+
+    command.upgrade(config, "head")
+
+    assert _labels(database) == {
+        **_expected_labels([mapped], CPM),
+        unmapped.document_id: (None, None),
+    }
+    assert _revision(database) == REVISION
+
+
 @pytest.mark.unit
 def test_backfill_rerun_is_noop(previous_sqlite: _Migrated) -> None:
     """A second run of 0054 changes no row and adds no tenant or check.
@@ -500,7 +543,7 @@ def test_backfill_rerun_is_noop(previous_sqlite: _Migrated) -> None:
     assert [label for label in labels_before.values() if label != (None, None)]
     assert _query(database, "SELECT * FROM tenants ORDER BY tenant_id") == tenants_before
     assert rowcounts == [0]
-    assert _labels_checks(database) == [LABELS_CHECK]
+    assert _document_checks(database) == [LABELS_CHECK]
     assert _revision(database) == REVISION
 
 
@@ -616,10 +659,11 @@ def test_interrupted_backfill_keeps_committed_batches(
 def test_downgrade_clears_labels_in_batches_and_keeps_tenants(
     previous_sqlite: _Migrated, small_batches: None
 ) -> None:
-    """Downgrading to 0053 clears every label page by page and drops the check.
+    """Downgrading to 0053 clears every label page by page and swaps back to 0052's check.
 
-    Kills the mutants: a downgrade that leaves the labels, one that keeps the check,
-    and one that deletes the tenants rows, which only 0052's downgrade may drop.
+    Kills the mutants: a downgrade that leaves the labels, one that keeps the labels
+    check or does not restore 0052's, and one that deletes the tenants rows, which only
+    0052's downgrade may drop.
     """
     del small_batches
     database, config = previous_sqlite
@@ -634,7 +678,7 @@ def test_downgrade_clears_labels_in_batches_and_keeps_tenants(
 
     assert _labels(database) == {document.document_id: (None, None) for document in documents}
     assert rowcounts == [5, 5, 2]
-    assert _labels_checks(database) == []
+    assert _document_checks(database) == [SOURCE_CHECK]
     assert [tenant_id for tenant_id, _created_at in tenants_before] == [CBTW]
     assert _query(database, "SELECT * FROM tenants") == tenants_before
     assert _revision(database) == PREVIOUS_REVISION

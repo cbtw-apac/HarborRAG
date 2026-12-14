@@ -568,10 +568,11 @@ def test_document_source_without_project_rejected(database: _AccessDatabase) -> 
     """A document that names a source names its project too.
 
     MATCH SIMPLE skips the label key when ``project_id`` is NULL, so only the check
-    stops a source label that could name any source of any tenant. Kills the mutant
-    ``ck_documents_source_names_project`` dropped.
+    stops a source label that could name any source of any tenant. From migration 0054
+    ``ck_documents_labels_complete`` holds that rule in place of 0052's check. Kills the
+    mutant that drops 0052's check without the labels check in its place.
     """
-    with pytest.raises(IntegrityError, match="ck_documents_source_names_project"):
+    with pytest.raises(IntegrityError, match="ck_documents_labels_complete"):
         _add_document(database, CBTW, project_id=None, source_id=canary_source_id("cpm"))
 
     assert database.count("documents") == 0
