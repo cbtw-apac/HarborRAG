@@ -26,6 +26,7 @@ from harborrag_core.contracts.errors import (
     HarborSecurityError,
     HarborUnavailableError,
     HarborValidationError,
+    TenantRequiredError,
 )
 
 CATALOG: Mapping[str, int] = {
@@ -79,12 +80,6 @@ OPAQUE_ERRORS = (HarborConfigurationError, HarborSecretDecryptionError)
 INTERNAL_MESSAGE = "the server could not complete the request"
 
 
-class TenantRequiredError(HarborError):
-    """The credential holds several tenants and the request names none."""
-
-    error_code = "tenant_required"
-
-
 class TenantForbiddenError(HarborAuthError):
     """The request names a tenant the credential does not hold."""
 
@@ -116,7 +111,7 @@ _STATUS_BY_TYPE: dict[type[HarborError], int] = {
 class ErrorBody:
     """A failure as a transport reports it.
 
-    Args:
+    Attributes:
         status: HTTP status, which the CLI maps onto its exit code.
         code: Stable string from ``CATALOG``.
         message: Client-safe text; opaque for configuration and secret failures.

@@ -97,7 +97,9 @@ class StorageOperationContext(StrictModel):
 
     @property
     def is_platform(self) -> bool:
-        return self.access.scope == "platform"
+        """Tell whether the context has the administrative platform boundary."""
+
+        return self.access.boundary == "platform"
 
     def require_platform(self) -> None:
         """Refuse a tenant-scoped context for an operation that is global by nature."""

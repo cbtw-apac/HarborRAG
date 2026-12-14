@@ -344,14 +344,14 @@ async def test_each_operation_runs_under_the_scope_its_contract_names(store, man
     )
     await management.revoke_key(operator="op", key_id=record.key_id, reason="r")
 
-    scopes = {name: (ctx.access.scope, str(ctx.tenant_id)) for name, ctx in store.contexts}
+    scopes = {name: (ctx.access.boundary, str(ctx.tenant_id)) for name, ctx in store.contexts}
 
     assert scopes["get_by_key_id"][0] == "platform"  # verification and revoke look up globally
     assert scopes["revoke"][0] == "platform"
     assert scopes["create"] == ("tenant", "engineering")
     assert scopes["list_for_tenant"] == ("tenant", "engineering")
     assert scopes["revoke_by_owner"] == ("tenant", "engineering")
-    assert [ctx.access.scope for ctx in management._tenants.contexts] == ["platform"]
+    assert [ctx.access.boundary for ctx in management._tenants.contexts] == ["platform"]
     assert all(ctx.access.principal_id == "op" for _, ctx in store.contexts if _ != "get_by_key_id")
 
 
