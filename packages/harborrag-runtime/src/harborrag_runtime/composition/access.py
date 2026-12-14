@@ -16,7 +16,10 @@ Typical usage example:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING
@@ -26,11 +29,12 @@ import sqlalchemy as sa
 from harborrag_adapters.repositories.database.control_plane.access_reader_grants import (
     acl_tables_writable,
 )
+from harborrag_adapters.repositories.database.control_plane.engine import is_memory_sqlite_url
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
     SqlPermissionReader,
     create_access_engine,
 )
-from harborrag_core.contracts.errors import HarborConfigurationError
+from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
 from harborrag_core.observability.log_events import log_event
 from harborrag_engine.security.access_service import AccessService, AccessServiceOptions
 
@@ -42,7 +46,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("harborrag.runtime.composition")
 
+ACCESS_DB_VARIABLE = "HARBORRAG_ACCESS_DB_URL"
+CONTROL_DB_VARIABLE = "HARBORRAG_CONTROL_DB_URL"
+LOGIN_CHECK_TIMEOUT = timedelta(seconds=10)
+"""Longest ``AccessResources.start`` waits for the access login's grants to be read."""
+
 _logged_control_login_fallback = False
+_running_login_checks: set[asyncio.Task[tuple[str, ...]]] = set()
 
 
 @dataclass
@@ -70,11 +80,12 @@ class AccessResources:
         Raises:
             HarborConfigurationError: The login can write to or block the tables named,
                 or create in the database or schemas named.
-            HarborUnavailableError: The database cannot be reached or read.
+            HarborUnavailableError: The database cannot be reached or read, or does not
+                answer within ``LOGIN_CHECK_TIMEOUT``.
         """
         if not self.check_login_is_read_only:
             return
-        writable = await acl_tables_writable(self.engine)
+        writable = await _login_grants(self.engine)
         if writable:
             raise HarborConfigurationError(
                 "HARBORRAG_ACCESS_DB_URL names a login that can write to or block writes "
@@ -91,7 +102,7 @@ def open_access_resources(settings: RuntimeSettings) -> AccessResources:
 
     In dev with no ``access_db_url`` the control database login is used and the
     read-only check is off. The check runs only for an explicit PostgreSQL URL outside
-    dev.
+    dev. Errors name the setting at fault, never its URL.
 
     Args:
         settings: Runtime settings; ``access_*`` fields and ``env`` decide the wiring.
@@ -100,21 +111,19 @@ def open_access_resources(settings: RuntimeSettings) -> AccessResources:
         Resources the caller starts with ``start`` and closes with ``aclose``.
 
     Raises:
-        HarborConfigurationError: ``access_db_url`` is unset outside dev.
+        HarborConfigurationError: ``access_db_url`` is unset outside dev, is not a valid
+            database URL, or names SQLite outside dev or an in-memory SQLite database.
     """
-    if settings.access_db_url is not None:
-        dsn = settings.access_db_url.get_secret_value()
-        check = settings.env != "dev" and sa.make_url(dsn).get_backend_name() == "postgresql"
-    elif settings.env == "dev":
-        dsn = settings.control_db_url.get_secret_value()
-        check = False
+    dsn, variable = _access_dsn(settings)
+    with _url_errors_name(variable):
+        url = sa.make_url(dsn)
+    _refuse_unusable_store(url, variable, settings.env)
+    if settings.access_db_url is None:
         _log_control_login_fallback()
-    else:
-        raise HarborConfigurationError(
-            "HARBORRAG_ACCESS_DB_URL is required when HARBORRAG_ENV is staging or prod"
-        )
+    check = settings.env != "dev" and url.get_backend_name() == "postgresql"
     lookup_timeout = timedelta(seconds=settings.access_lookup_timeout_seconds)
-    engine = create_access_engine(dsn, lookup_timeout=lookup_timeout)
+    with _url_errors_name(variable):
+        engine = create_access_engine(dsn, lookup_timeout=lookup_timeout)
     reader = SqlPermissionReader(engine, timeout=lookup_timeout)
     service = AccessService(
         reader,
@@ -126,6 +135,82 @@ def open_access_resources(settings: RuntimeSettings) -> AccessResources:
     return AccessResources(
         service=service, reader=reader, engine=engine, check_login_is_read_only=check
     )
+
+
+async def _login_grants(engine: AsyncEngine) -> tuple[str, ...]:
+    """Read what the access login may write to or create, within ``LOGIN_CHECK_TIMEOUT``.
+
+    The read runs in its own task, awaited through ``asyncio.shield``. At the deadline
+    the task is cancelled and not awaited, because cancelling a query on a silent peer
+    can block without bound inside asyncpg. PostgreSQL's ``statement_timeout`` cannot
+    bound that case: a silent peer never reports it.
+
+    Raises:
+        HarborUnavailableError: The database cannot be reached or read, or does not
+            answer within the deadline.
+    """
+    check = asyncio.create_task(acl_tables_writable(engine))
+    _running_login_checks.add(check)
+    check.add_done_callback(_forget_login_check)
+    try:
+        async with asyncio.timeout(LOGIN_CHECK_TIMEOUT.total_seconds()):
+            return await asyncio.shield(check)
+    except TimeoutError as exc:
+        raise HarborUnavailableError("the access login's grants cannot be read") from exc
+    finally:
+        check.cancel()
+
+
+def _forget_login_check(check: asyncio.Task[tuple[str, ...]]) -> None:
+    """Drop a finished login check, consuming its outcome."""
+    _running_login_checks.discard(check)
+    if not check.cancelled():
+        check.exception()
+
+
+def _access_dsn(settings: RuntimeSettings) -> tuple[str, str]:
+    """Return the access store's URL and the environment variable that supplies it."""
+    if settings.access_db_url is not None:
+        return settings.access_db_url.get_secret_value(), ACCESS_DB_VARIABLE
+    if settings.env == "dev":
+        return settings.control_db_url.get_secret_value(), CONTROL_DB_VARIABLE
+    raise HarborConfigurationError(
+        f"{ACCESS_DB_VARIABLE} is required when HARBORRAG_ENV is staging or prod"
+    )
+
+
+@contextmanager
+def _url_errors_name(variable: str) -> Iterator[None]:
+    """Turn SQLAlchemy's URL errors into one that names ``variable``.
+
+    The original error is dropped from the chain, because its text can quote the URL
+    and the URL can hold the login's password.
+    """
+    try:
+        yield
+    except (sa.exc.ArgumentError, ValueError):
+        raise HarborConfigurationError(f"{variable} is not a valid database URL") from None
+
+
+def _refuse_unusable_store(url: sa.URL, variable: str, env: str) -> None:
+    """Refuse SQLite outside dev, and an in-memory SQLite database anywhere.
+
+    Outside dev a SQLite access store is not the control database, so its grants are
+    stale or missing. An in-memory database is private to its engine, so it never holds
+    the control plane's access tables.
+    """
+    if url.get_backend_name() != "sqlite":
+        return
+    if env != "dev":
+        raise HarborConfigurationError(
+            f"{variable} names a SQLite database, which is development-only; "
+            "use PostgreSQL when HARBORRAG_ENV is staging or prod"
+        )
+    if is_memory_sqlite_url(url):
+        raise HarborConfigurationError(
+            f"{variable} names an in-memory SQLite database, which the access store "
+            "cannot share with the control plane; use a file or a server database"
+        )
 
 
 def _log_control_login_fallback() -> None:
