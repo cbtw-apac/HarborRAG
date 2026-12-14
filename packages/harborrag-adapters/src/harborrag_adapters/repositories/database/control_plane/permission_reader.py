@@ -63,6 +63,13 @@ from .schemas_access import (
 UNAVAILABLE_MESSAGE = "permission store unavailable"
 ACCESS_POOL_SIZE = 5
 ACCESS_MAX_OVERFLOW = 5
+ACCESS_POOL_RECYCLE_SECONDS = 1800
+"""Age in seconds after which a pooled access connection is replaced at its next checkout.
+
+It bounds how long a connection can sit in the pool, so a failover or an idle-connection
+drop leaves fewer stale connections to fail a lookup each. Replacing one costs a connect,
+never a round trip on the lookups in between, which a ping on every checkout would.
+"""
 FORCE_CLOSE_GRACE = timedelta(seconds=0.5)
 """Longest wait for an abandoned lookup to end after its cancel before it is force-closed.
 
@@ -105,7 +112,8 @@ def create_access_engine(dsn: str, *, lookup_timeout: timedelta) -> AsyncEngine:
     connection rather than per lookup. The fixed ``search_path`` outranks the login's
     own setting, so the login cannot put tables of its own before the access tables.
     Checkouts are not pinged: a stale pooled connection fails one lookup as unavailable,
-    which fails closed.
+    which fails closed. A pooled connection older than ``ACCESS_POOL_RECYCLE_SECONDS`` is
+    replaced at its next checkout.
 
     Args:
         dsn: Database URL of the read-only login; may hold its password.
@@ -127,6 +135,7 @@ def create_access_engine(dsn: str, *, lookup_timeout: timedelta) -> AsyncEngine:
         dsn,
         pool_size=ACCESS_POOL_SIZE,
         max_overflow=ACCESS_MAX_OVERFLOW,
+        pool_recycle=ACCESS_POOL_RECYCLE_SECONDS,
         connect_args=connect_args,
     )
     return engine.execution_options(isolation_level="AUTOCOMMIT")
