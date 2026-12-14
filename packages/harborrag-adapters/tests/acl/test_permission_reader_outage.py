@@ -294,6 +294,34 @@ class _LateFailureEngine:
         yield _LateFailureConnection()
 
 
+def _unfinished_tasks() -> set[asyncio.Task[Any]]:
+    """Return every task but the current one that has not ended."""
+    return {task for task in asyncio.all_tasks() - {asyncio.current_task()} if not task.done()}
+
+
+@pytest.mark.chaos
+async def test_aclose_ends_abandoned_lookups_at_once() -> None:
+    """Closing the reader leaves no abandoned lookup running, without waiting out the grace.
+
+    The connection outlasts the first cancel, as asyncpg does on a silent peer, so only the
+    cancel ``aclose`` sends ends the lookup before the grace runs out. Kills the mutant
+    whose ``aclose`` does nothing: the lookup would still be running.
+    """
+    reader = SqlPermissionReader(
+        cast(AsyncEngine, _LateFailureEngine()), timeout=timedelta(seconds=0.3)
+    )
+    with pytest.raises(HarborAuthorizationUnavailableError):
+        await reader.load_key(ApiKeyId("0" * 24))
+    abandoned = _unfinished_tasks()
+
+    await reader.aclose()
+    still_running = _unfinished_tasks()
+    await reader.aclose()
+
+    assert len(abandoned) == 1
+    assert still_running == set()
+
+
 @pytest.mark.chaos
 async def test_late_failure_of_an_abandoned_lookup_is_consumed() -> None:
     """An abandoned lookup that fails after its deadline leaves no unretrieved error.

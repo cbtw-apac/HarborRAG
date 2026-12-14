@@ -13,13 +13,15 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    SqlPermissionReader,
+)
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
-from harborrag_core.ports.access import PermissionReader
 from harborrag_engine.security.access_service import AccessService
 from harborrag_runtime.composition import access as access_composition
 from harborrag_runtime.composition.access import AccessResources, open_access_resources
@@ -87,10 +89,12 @@ class _SilentEngine:
         yield _SilentConnection()
 
 
-def _resources(engine: object, *, check: bool = True) -> AccessResources:
+def _resources(
+    engine: object, *, check: bool = True, reader: object | None = None
+) -> AccessResources:
     return AccessResources(
         service=cast(AccessService, object()),
-        reader=cast(PermissionReader, object()),
+        reader=cast(SqlPermissionReader, reader),
         engine=cast(AsyncEngine, engine),
         check_login_is_read_only=check,
     )
@@ -308,9 +312,15 @@ async def test_start_reports_a_silent_store_as_unavailable_at_the_deadline(
 
 
 @pytest.mark.asyncio
-async def test_aclose_disposes_the_engine() -> None:
-    engine = AsyncMock()
+async def test_aclose_closes_the_reader_before_disposing_the_engine() -> None:
+    """Mutants killed: the reader left open, and the engine disposed of first.
 
-    await _resources(engine).aclose()
+    Disposing of the engine does not close a connection an abandoned lookup still holds.
+    """
+    steps = Mock()
+    steps.reader.aclose = AsyncMock()
+    steps.engine.dispose = AsyncMock()
 
-    engine.dispose.assert_awaited_once()
+    await _resources(steps.engine, reader=steps.reader).aclose()
+
+    assert steps.mock_calls == [call.reader.aclose(), call.engine.dispose()]

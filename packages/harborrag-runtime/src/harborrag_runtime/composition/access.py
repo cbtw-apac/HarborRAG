@@ -41,7 +41,6 @@ from harborrag_engine.security.access_service import AccessService, AccessServic
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
 
-    from harborrag_core.ports.access import PermissionReader
     from harborrag_runtime.config.settings import RuntimeSettings
 
 logger = logging.getLogger("harborrag.runtime.composition")
@@ -61,14 +60,14 @@ class AccessResources:
 
     Attributes:
         service: Resolves API keys to caller access.
-        reader: Permission store the service reads through ``engine``.
+        reader: Permission store the service reads through ``engine``; closed first.
         engine: Pooled engine on the access login; opens no connection until used.
         check_login_is_read_only: Whether ``start`` verifies the login cannot write to
             or block writes to an access table, nor create in the database or a schema.
     """
 
     service: AccessService
-    reader: PermissionReader
+    reader: SqlPermissionReader
     engine: AsyncEngine
     check_login_is_read_only: bool
 
@@ -93,7 +92,8 @@ class AccessResources:
             )
 
     async def aclose(self) -> None:
-        """Close every pooled connection."""
+        """Release the reader's abandoned lookups, then close every pooled connection."""
+        await self.reader.aclose()
         await self.engine.dispose()
 
 

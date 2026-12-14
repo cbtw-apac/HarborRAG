@@ -174,6 +174,19 @@ class SqlPermissionReader:
             return MappingProxyType({})
         return await self._read(_facts_statement(document_ids, self._ids_match), _facts)
 
+    async def aclose(self) -> None:
+        """Force-close the lookups still abandoned and wait for them to end.
+
+        Call it before disposing of the engine, which does not close a connection that
+        is still checked out. The wait is at most the force-close grace.
+        """
+        abandoned = tuple(self._abandoned)
+        if not abandoned:
+            return
+        for fetch in abandoned:
+            fetch.cancel()
+        await asyncio.wait(abandoned, timeout=self._force_close_grace)
+
     async def _read[T](self, statement: sa.Executable, fold: Callable[[_Rows], T]) -> T:
         """Run one statement under the deadline and fold its rows, or fail as unavailable.
 
