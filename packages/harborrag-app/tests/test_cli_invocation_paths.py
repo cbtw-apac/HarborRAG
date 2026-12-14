@@ -48,6 +48,10 @@ def test_a_relative_secret_output_lands_where_the_user_stood_and_is_reported_abs
         expires_at=datetime(2026, 12, 1, tzinfo=UTC),
         raw_key="hrk_dev_v1_0123456789abcdef01234567." + "a" * 43,
     )
+    dsn_file = in_project_subdirectory.parent / "management.dsn"
+    dsn_file.write_text("sqlite+aiosqlite:///:memory:\n", encoding="utf-8")
+    dsn_file.chmod(0o600)
+    monkeypatch.setenv(auth_keys.MANAGEMENT_DSN_FILE_ENV, str(dsn_file))
     monkeypatch.setattr(api_key_operations, "ensure_key_schema", AsyncMock(return_value=False))
     monkeypatch.setattr(api_key_operations, "create_key", AsyncMock(return_value=created))
     monkeypatch.setattr(auth_keys, "operator_identity", lambda: "op@host")
