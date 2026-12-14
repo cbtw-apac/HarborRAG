@@ -17,6 +17,7 @@ from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.pool import QueuePool
 
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    ACCESS_POOL_RECYCLE_SECONDS,
     SqlPermissionReader,
     create_access_engine,
 )
@@ -47,6 +48,25 @@ async def test_access_engine_runs_every_lookup_in_autocommit(dsn: str) -> None:
         await engine.dispose()
 
     assert options.get("isolation_level") == "AUTOCOMMIT"
+
+
+@pytest.mark.unit
+async def test_access_engine_replaces_an_old_pooled_connection() -> None:
+    """A pooled PostgreSQL connection is replaced once it is older than the recycle age.
+
+    Kills the mutant that drops ``pool_recycle``: connections would stay pooled without
+    limit, and after a failover each stale one fails a lookup.
+    """
+    engine = create_access_engine(
+        "postgresql+asyncpg://acl:unused@127.0.0.1:1/acl", lookup_timeout=LOOKUP_TIMEOUT
+    )
+    try:
+        pool = engine.sync_engine.pool
+    finally:
+        await engine.dispose()
+
+    assert isinstance(pool, QueuePool)
+    assert pool._recycle == ACCESS_POOL_RECYCLE_SECONDS == 1800
 
 
 @pytest.mark.integration

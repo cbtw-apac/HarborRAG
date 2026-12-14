@@ -35,7 +35,6 @@ from harborrag_core.ingestion import IngestionTask
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext
-from harborrag_core.security.secret_refs import stored_refs
 from harborrag_engine.control_plane.connection_views import (
     ingestion_view,
     read_connection_views,
@@ -83,6 +82,7 @@ from .connection_writes import (
     validate_write,
 )
 from .effect_recovery import defer_retirement, log_activity, retire_refs
+from .removal_hold import RemovalFailure, RemovalHold, removal_job_id
 from .schedule_settings import read_schedule_settings
 
 if TYPE_CHECKING:
@@ -92,6 +92,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger("harborrag.runtime.application.control_plane.connections")
 
 _DELETE_CONNECTION_JOB: Final = "delete_connection"
+_CLAIMABLE_STATUSES: frozenset[ConnectionStatus] = frozenset(
+    {"active", "needs_reauth", "error", "deleted"}
+)
+"""Every status but ``deleting``, which means another removal already holds the row."""
 _GUARDED_SAVE_ATTEMPTS = 2
 """Saves an unconditioned ``put`` tries before reporting a concurrent write."""
 SYNC_LEASE_TTL_SECONDS = 5.0
@@ -133,7 +137,6 @@ class ConnectionService:
         self._settings = settings
         self._schedule_removal = schedule_removal
         self._background: set[asyncio.Task[None]] = set()
-        self._removing: set[tuple[str, str]] = set()
 
     async def get(self, key: ConnectionKey) -> tuple[dict[str, Any], int]:
         """Return a connection's view and version.
@@ -650,58 +653,110 @@ class ConnectionService:
         self.spawn(self.finish_deletion(connection, job_id=job.id, purge=purge))
         return job.id
 
-    async def finish_deletion(self, connection: Connection, *, job_id: str, purge: bool) -> None:
+    async def claim_removal(
+        self,
+        connection: Connection,
+        *,
+        job_id: str,
+        purge: bool,
+        only_from: frozenset[ConnectionStatus] = _CLAIMABLE_STATUSES,
+    ) -> bool:
+        """Mark the connection ``deleting`` for ``job_id``, unless a removal already holds it.
+
+        A ``put`` cannot write over a ``deleting`` row, so a claimed connection, a deleted
+        one included, can no longer be revived before its removal finishes.
+
+        Args:
+            connection: The connection to claim, live or deleted.
+            job_id: Job that records the removal.
+            purge: The removal also drops the Postgres history and the row.
+            only_from: Statuses the row may have when claimed. A caller that listed
+                deleted rows passes ``{"deleted"}``, so a row revived since its listing
+                is not claimed. ``deleting`` is never claimable.
+
+        Returns:
+            True when this call claimed it; False when it is gone, already ``deleting``,
+            or in a status outside ``only_from``.
+        """
+        return await self._control_plane().connections.set_status(
+            tenant_id=connection.tenant_id,
+            source_key=connection.source_key,
+            status="deleting",
+            detail={"job_id": job_id, "purge": purge},
+            only_from=only_from & _CLAIMABLE_STATUSES,
+        )
+
+    async def finish_deletion(
+        self,
+        connection: Connection,
+        *,
+        job_id: str,
+        purge: bool,
+        failure: RemovalFailure = RemovalFailure.RETRY,
+    ) -> None:
         """Remove the schedules, documents and secrets, then retire the row.
 
         Without ``purge`` the row stays with status ``deleted``, because the documents
         kept in Postgres still name it as their source. With ``purge`` the row goes too.
-        Idempotent and resumable.
+        One pass at a time holds the connection, across processes (see ``RemovalHold``),
+        and goes on only while the row stays ``deleting`` for ``job_id``. A connection
+        already removed, revived, held by another pass or claimed by another removal is
+        left alone. Idempotent and resumable.
 
         Args:
-            connection: The connection to remove, ``deleting`` or ``deleted``.
-            job_id: Job that records the outcome; an unknown ID records nothing.
+            connection: The connection to remove; the pass re-reads its row by
+                ``source_key`` and works from that.
+            job_id: The removal the row must be ``deleting`` for, and the job that
+                records the outcome; an unknown ID records nothing.
             purge: Also drop the connection's Postgres history and its row.
+            failure: What a failed pass does with the row: leave it ``deleting`` for
+                recovery, or return it to ``deleted`` while it still holds the row.
         """
-        marker = (connection.tenant_id, connection.source_key)
-        if marker in self._removing:
-            return
-        self._removing.add(marker)
+        hold = RemovalHold(
+            control_plane=self._control_plane(),
+            tenant_id=connection.tenant_id,
+            source_key=connection.source_key,
+            job_id=job_id,
+            holder=f"{self._instance_id}:{uuid4().hex}",
+        )
         try:
-            await self._finish_deletion(connection, job_id=job_id, purge=purge)
+            await self._finish_deletion(connection, hold=hold, purge=purge, failure=failure)
         finally:
-            self._removing.discard(marker)
+            await hold.release()
 
-    async def _finish_deletion(self, connection: Connection, *, job_id: str, purge: bool) -> None:
-        """Run one removal pass and record its outcome on the job.
+    async def _finish_deletion(
+        self,
+        connection: Connection,
+        *,
+        hold: RemovalHold,
+        purge: bool,
+        failure: RemovalFailure,
+    ) -> None:
+        """Run one removal pass under ``hold`` and record its outcome on the job.
 
         A connection removed as part of a project cascade leaves the project's
         job running; only the project removal finishes it.
         """
         control_plane = self._control_plane()
-        job = await control_plane.jobs.get(job_id, tenant_ids=frozenset({connection.tenant_id}))
+        current = await hold.current()
+        if current is None:
+            self._log_removal("control_plane.connection_removal_skipped", connection, hold)
+            return
+        job = await control_plane.jobs.get(hold.job_id, tenant_ids=frozenset({current.tenant_id}))
         try:
-            await self._remove_schedules(connection)
-            await self._removal().remove(
-                tenant_id=connection.tenant_id, source_key=connection.source_key, purge=purge
-            )
-            refs = set(stored_refs(connection.credentials))
-            if control_plane.connection_revisions is not None:
-                for snapshot in await control_plane.connection_revisions.list_for_source(
-                    tenant_id=connection.tenant_id, source_key=connection.source_key
-                ):
-                    refs.update(ref for ref in snapshot.secret_refs if ref.startswith("secret://"))
-            await retire_refs(control_plane, sorted(refs), tenant_id=connection.tenant_id)
-            await self._retire_row(connection, job_id=job_id, purge=purge)
+            removed = await self._remove(current, hold=hold, purge=purge)
         except Exception as error:  # noqa: BLE001 - logged and recorded on the job
             log_failure(
                 logger,
                 "control_plane.connection_removal_failed",
                 error,
                 FailureKind.EXPECTED,
-                job_id=job_id,
-                tenant_id=connection.tenant_id,
-                connection_id=connection.connection_id,
+                job_id=hold.job_id,
+                tenant_id=current.tenant_id,
+                connection_id=current.connection_id,
             )
+            if failure is RemovalFailure.RESTORE:
+                await hold.run(lambda: hold.retire_row(current, purge=False))
             if job is None:
                 return
             if job.job_type == _DELETE_CONNECTION_JOB:
@@ -709,29 +764,36 @@ class ConnectionService:
             else:
                 await control_plane.jobs.save(replace(job, last_error=type(error).__name__))
             return
+        if not removed:
+            self._log_removal("control_plane.connection_removal_released", current, hold)
+            return
         if job is not None and job.job_type == _DELETE_CONNECTION_JOB:
             await control_plane.jobs.save(_finished(job, "succeeded"))
 
-    async def _retire_row(self, connection: Connection, *, job_id: str, purge: bool) -> None:
-        """Delete the row after a purge; otherwise keep it, hidden, with status ``deleted``.
+    async def _remove(self, connection: Connection, *, hold: RemovalHold, purge: bool) -> bool:
+        """Run each removal step under ``hold``; False when the hold is lost on the way."""
+        steps: tuple[Callable[[], Awaitable[object]], ...] = (
+            lambda: self._remove_schedules(connection),
+            lambda: self._removal().remove(
+                tenant_id=connection.tenant_id, source_key=connection.source_key, purge=purge
+            ),
+            lambda: hold.retire_secrets(connection),
+            lambda: hold.retire_row(connection, purge=purge),
+        )
+        for step in steps:
+            if not await hold.run(step):
+                return False
+        return True
 
-        Without purge only a row still ``deleting`` is hidden, so a connection revived
-        before a late or second finisher gets here stays visible.
-        """
-        control_plane = self._control_plane()
-        if purge:
-            await control_plane.connections.delete(
-                tenant_id=connection.tenant_id,
-                project_id=connection.project_id,
-                connection_id=connection.connection_id,
-            )
-            return
-        await control_plane.connections.set_status(
+    @staticmethod
+    def _log_removal(event: str, connection: Connection, hold: RemovalHold) -> None:
+        """Log a removal pass that did not run to the end because it lacked the hold."""
+        log_event(
+            logger,
+            event,
+            job_id=hold.job_id,
             tenant_id=connection.tenant_id,
-            source_key=connection.source_key,
-            status="deleted",
-            detail={"job_id": job_id},
-            only_from=frozenset({"deleting"}),
+            connection_id=connection.connection_id,
         )
 
     async def _remove_schedules(self, connection: Connection) -> None:
@@ -747,11 +809,10 @@ class ConnectionService:
             tenant_ids=None, status="deleting"
         )
         for connection in connections:
-            detail = connection.status_detail or {}
             await self.finish_deletion(
                 connection,
-                job_id=str(detail.get("job_id", "")),
-                purge=bool(detail.get("purge", False)),
+                job_id=removal_job_id(connection),
+                purge=bool((connection.status_detail or {}).get("purge", False)),
             )
         return len(connections)
 

@@ -63,6 +63,21 @@ from .schemas_access import (
 UNAVAILABLE_MESSAGE = "permission store unavailable"
 ACCESS_POOL_SIZE = 5
 ACCESS_MAX_OVERFLOW = 5
+ACCESS_POOL_RECYCLE_SECONDS = 1800
+"""Age in seconds after which a pooled access connection is replaced at its next checkout.
+
+It bounds how long a connection can sit in the pool, so a failover or an idle-connection
+drop leaves fewer stale connections to fail a lookup each. Replacing one costs a connect,
+never a round trip on the lookups in between, which a ping on every checkout would.
+"""
+FORCE_CLOSE_GRACE = timedelta(seconds=0.5)
+"""Longest wait for an abandoned lookup to end after its cancel before it is force-closed.
+
+A healthy PostgreSQL answers asyncpg's cancel request in one new connection and one round
+trip, a few milliseconds locally and well under this across regions, TLS included. The
+reader uses the lookup timeout instead when that is shorter, so a silent peer holds a
+pool slot for at most twice the lookup timeout.
+"""
 
 _Rows = Sequence[sa.Row[Any]]
 _IdColumn = sa.ColumnElement[str] | QueryableAttribute[str]
@@ -97,7 +112,8 @@ def create_access_engine(dsn: str, *, lookup_timeout: timedelta) -> AsyncEngine:
     connection rather than per lookup. The fixed ``search_path`` outranks the login's
     own setting, so the login cannot put tables of its own before the access tables.
     Checkouts are not pinged: a stale pooled connection fails one lookup as unavailable,
-    which fails closed.
+    which fails closed. A pooled connection older than ``ACCESS_POOL_RECYCLE_SECONDS`` is
+    replaced at its next checkout.
 
     Args:
         dsn: Database URL of the read-only login; may hold its password.
@@ -119,6 +135,7 @@ def create_access_engine(dsn: str, *, lookup_timeout: timedelta) -> AsyncEngine:
         dsn,
         pool_size=ACCESS_POOL_SIZE,
         max_overflow=ACCESS_MAX_OVERFLOW,
+        pool_recycle=ACCESS_POOL_RECYCLE_SECONDS,
         connect_args=connect_args,
     )
     return engine.execution_options(isolation_level="AUTOCOMMIT")
@@ -139,6 +156,7 @@ class SqlPermissionReader:
     def __init__(self, engine: AsyncEngine, *, timeout: timedelta) -> None:
         self._engine = engine
         self._timeout = timeout
+        self._force_close_grace = min(FORCE_CLOSE_GRACE, timeout).total_seconds()
         self._ids_match: _IdsMatch = _any_of if engine.dialect.name == "postgresql" else _in_list
         self._abandoned: set[asyncio.Task[_Rows]] = set()
 
@@ -165,15 +183,30 @@ class SqlPermissionReader:
             return MappingProxyType({})
         return await self._read(_facts_statement(document_ids, self._ids_match), _facts)
 
+    async def aclose(self) -> None:
+        """Force-close the lookups still abandoned and wait for them to end.
+
+        Call it before disposing of the engine, which does not close a connection that
+        is still checked out. The wait is at most the force-close grace.
+        """
+        abandoned = tuple(self._abandoned)
+        if not abandoned:
+            return
+        for fetch in abandoned:
+            fetch.cancel()
+        await asyncio.wait(abandoned, timeout=self._force_close_grace)
+
     async def _read[T](self, statement: sa.Executable, fold: Callable[[_Rows], T]) -> T:
         """Run one statement under the deadline and fold its rows, or fail as unavailable.
 
         The statement runs in its own task, awaited through ``asyncio.shield``. At the
         deadline the lookup stops waiting at once and cancels the task without awaiting
         it, because cancelling a query on a silent peer can block without bound inside
-        asyncpg. An abandoned task keeps its pooled connection until the peer closes it.
-        Once every pooled connection is held, later lookups time out at the pool wait,
-        so the reader still fails closed within its deadline.
+        asyncpg. A healthy store answers the cancel and the connection closes cleanly. A
+        fetch still running after a short grace is cancelled again, which makes SQLAlchemy
+        force-close the connection and frees its pool slot instead of holding it until the
+        peer closes. A force-closed connection fails the next lookup that checks it out,
+        which then reconnects.
         """
         with _unavailable_on_failure():
             fetch = asyncio.create_task(self._fetch(statement))
@@ -191,12 +224,22 @@ class SqlPermissionReader:
             return (await connection.execute(statement)).all()
 
     def _abandon(self, fetch: asyncio.Task[_Rows]) -> None:
-        """Cancel an unfinished fetch and hold it until it ends; nobody awaits its outcome."""
+        """Cancel an unfinished fetch, force it if it lingers, and hold it until it ends.
+
+        The first cancel stops the query, and SQLAlchemy then invalidates the connection
+        with a graceful close that waits for asyncpg's cancel request. A healthy store
+        answers that within milliseconds, so the fetch ends and its connection closes
+        cleanly. If the fetch is still running after ``_force_close_grace`` seconds, a
+        second cancel interrupts the wait and SQLAlchemy force-closes the connection.
+        Nobody awaits the fetch's outcome.
+        """
         if fetch.done():
             return
         fetch.cancel()
         self._abandoned.add(fetch)
         fetch.add_done_callback(self._forget)
+        force_close = asyncio.get_running_loop().call_later(self._force_close_grace, fetch.cancel)
+        fetch.add_done_callback(lambda _: force_close.cancel())
 
     def _forget(self, fetch: asyncio.Task[_Rows]) -> None:
         """Drop an abandoned fetch once it ends, consuming its outcome."""

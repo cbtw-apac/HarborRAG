@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
@@ -11,8 +13,12 @@ from harborrag_core.contracts.errors import (
     HarborPreconditionFailedError,
     HarborUnavailableError,
 )
+from harborrag_core.domain.connection import Connection
+from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
+from harborrag_core.ingestion import IngestionTaskState
 from harborrag_core.testing.acl_canary import CBTW
+from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
 from harborrag_core.testing.fakes import FakeSecrets
 from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
 from harborrag_runtime.application.control_plane.connections import ConnectionService
@@ -20,15 +26,18 @@ from harborrag_runtime.application.control_plane.projects import (
     ProjectIdTakenError,
     ProjectService,
 )
+from harborrag_runtime.application.control_plane.removal_hold import RemovalHold
 from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.config.connectors.models import ConnectionValidationError
 from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.ingestion.connections import ConnectionUnavailableError
 from harborrag_runtime.testing.connection_fakes import (
     JIRA_WRITE,
     Removal,
     Runs,
     Submitter,
     fake_control_plane,
+    running_task,
 )
 
 pytestmark = pytest.mark.unit
@@ -39,7 +48,11 @@ type Services = tuple[ProjectService, ConnectionService, ControlPlaneRepositorie
 @pytest.fixture
 def services() -> Services:
     """Return the project and connection services over in-memory stores."""
-    runs = Runs()
+    return _services(Runs())
+
+
+def _services(runs: Runs) -> Services:
+    """Return the project and connection services over in-memory stores and ``runs``."""
     removal = Removal()
     control_plane = fake_control_plane(
         [Project(id="theirs", name="T", collection="theirs", tenant_id="other")], FakeSecrets()
@@ -304,14 +317,95 @@ async def test_a_project_whose_deleted_connection_fails_to_purge_is_kept(
 
 @pytest.mark.acl
 @pytest.mark.asyncio
+async def test_a_connection_revived_after_the_listing_keeps_its_data_and_the_project(
+    services: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A put that revives a deleted connection between the listing and the claim wins.
+
+    The request purge claims only rows still ``deleted``, so the revived connection
+    keeps its data and secrets, the project stays, and the delete answers unavailable.
+    Kills the mutant that claims any status but ``deleting``: it would purge the live
+    connection and then delete the project.
+    """
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=False)
+    listed = FakeConnectionRepository.list
+    revivals: list[ConnectionKey] = []
+
+    async def list_then_revive(
+        repository: FakeConnectionRepository, **filters: Any
+    ) -> tuple[list[Connection], str | None]:
+        page = await listed(repository, **filters)
+        if filters.get("status") == "deleted" and not revivals:
+            revivals.append(DELETED_KEY)
+            await connections.put(DELETED_KEY, JIRA_WRITE, actor="u_ops")
+        return page
+
+    monkeypatch.setattr(FakeConnectionRepository, "list", list_then_revive)
+    removals_before = list(removal.calls)
+
+    with pytest.raises(HarborUnavailableError):
+        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    await connections.aclose()
+
+    revived = await connections.stored(DELETED_KEY)
+    secrets = control_plane.secrets
+    assert isinstance(secrets, FakeSecrets)
+    assert revivals == [DELETED_KEY]
+    assert revived.status == "active"
+    assert removal.calls == removals_before
+    assert revived.secret_refs
+    assert all((CBTW, ref) in secrets.values for ref in revived.secret_refs)
+    assert await control_plane.projects.get("demo", tenant_ids=None) is not None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_purge_held_by_another_pass_is_left_deleting_not_restored(
+    services: Services,
+) -> None:
+    """A request purge that finds its connection held by another pass leaves it to that pass.
+
+    Recovery on another process can hold the row once the request claims it. The row
+    stays ``deleting`` for the holder to finish, and the delete answers unavailable.
+    Kills the mutant that returns the row to ``deleted`` after any pass: a put could
+    then revive it while the holder still removes its data.
+    """
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=False)
+    deleted, _ = await control_plane.connections.list(tenant_ids=None, status="deleted")
+    source_key = deleted[0].source_key
+    recovery = RemovalHold(
+        control_plane=control_plane,
+        tenant_id=CBTW,
+        source_key=source_key,
+        job_id="",
+        holder="recovery-process",
+    )
+    assert await control_plane.leases.try_acquire(recovery.lease, recovery.holder, ttl_seconds=60)
+    removals_before = list(removal.calls)
+
+    with pytest.raises(HarborUnavailableError):
+        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    await connections.aclose()
+
+    row = await control_plane.connections.get_by_source_key(tenant_id=CBTW, source_key=source_key)
+    assert row is not None and row.status == "deleting"
+    assert removal.calls == removals_before
+    assert await control_plane.projects.get("demo", tenant_ids=None) is not None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
 async def test_a_cascade_waits_for_a_deleted_connection_that_fails_to_purge(
     services: Services,
 ) -> None:
-    """A cascade keeps its job running while a deleted connection remains.
+    """A cascade keeps its job running while a connection it claimed remains.
 
-    The deleted connection is purged first, so the one failure hits it. Kills the
-    mutant that counts only live connections as remaining, which would delete the
-    project over the deleted row.
+    The cascade claims the deleted connection with the live one when it starts, so
+    the one failure leaves a ``deleting`` row and the next pass purges it. Kills the
+    mutant that deletes the project without checking what remains: the remaining row
+    would refuse the delete.
     """
     projects, connections, control_plane, removal = services
     await _project_with_deleted_connection(services, live=True)
@@ -331,3 +425,64 @@ async def test_a_cascade_waits_for_a_deleted_connection_that_fails_to_purge(
     assert finished is not None and finished.status == "succeeded"
     assert await control_plane.projects.get("demo", tenant_ids=None) is None
     assert await _deleted_rows(control_plane) == []
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_cascade_claims_deleted_connections_so_none_is_revived_meanwhile(
+    services: Services,
+) -> None:
+    """A put of a deleted ``connection_id`` while its project's cascade runs is refused.
+
+    The cascade marks the deleted connections ``deleting`` when it starts, as it does
+    the live ones, so a put cannot bring one back, answer 201 and then lose it to the
+    cascade's purge. Kills the mutant that claims only the live connections.
+    """
+    projects, connections, control_plane, _ = services
+    await _project_with_deleted_connection(services, live=True)
+
+    await projects.delete(tenant_id=CBTW, project_id="demo", actor="u", cascade=True)
+    with pytest.raises(ConnectionUnavailableError):
+        await connections.put(DELETED_KEY, JIRA_WRITE, actor="u_ops")
+    await connections.aclose()
+
+    assert await control_plane.projects.get("demo", tenant_ids=None) is None
+    assert await _deleted_rows(control_plane) == []
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_cascade_leaves_a_connection_ingesting_since_it_began_for_a_later_pass() -> None:
+    """A cascade pass skips a connection that is ingesting and keeps its job running.
+
+    Such a connection was created after the cascade began, which checked only the
+    connections it found then. Kills the mutant that drops the busy check from the
+    pass: it would purge the connection's history while its ingestion runs.
+    """
+    runs = Runs()
+    projects, connections, control_plane, removal = _services(runs)
+    await projects.put(tenant_id=CBTW, project_id="demo", name="DEMO", description=None, actor="u")
+    await connections.put(LIVE_KEY, JIRA_WRITE, actor="u")
+    runs.active = running_task("ing_running", IngestionTaskState.RUNNING)
+    project = await control_plane.projects.get("demo", tenant_ids=None)
+    job = await control_plane.jobs.save(
+        Job(
+            id="job_cascade_0001",
+            source_id="demo",
+            project_id="demo",
+            job_type="delete_project",
+            tenant_id=CBTW,
+            status="running",
+            payload={"project": "demo", "actor": "u"},
+        )
+    )
+    assert project is not None
+
+    await projects.finish_deletion(project, job_id=job.id)
+
+    finished = await control_plane.jobs.get(job.id, tenant_ids=None)
+    kept = await connections.stored(LIVE_KEY)
+    assert finished is not None
+    assert (finished.status, finished.last_error) == ("running", "connections remain")
+    assert kept.status == "active"
+    assert removal.calls == []
