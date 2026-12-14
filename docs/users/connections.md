@@ -404,6 +404,11 @@ One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `st
 `error_category`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
 `trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
 
+When a run is still active, this read checks its workflow. If it was terminated in
+Temporal, the run is recorded as `cancelled` with `finished_at` set. If Temporal cannot
+be reached, the stored status is returned and the next read can retry. Listing runs does
+not perform this check.
+
 `counters.processed` counts the documents the run published. `counters.skipped` counts
 three kinds:
 

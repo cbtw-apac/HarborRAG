@@ -167,6 +167,9 @@ def _keys(
 class IngestionActions(Protocol):
     """The workflow actions on a run."""
 
+    async def settle_if_ended(self, task_id: str) -> bool:
+        """Record a workflow's end if its run is still active."""
+
     async def pause(self, task_id: str, *, actor: str | None = None) -> dict[str, object]:
         """Ask the run's workflow to pause."""
 
@@ -302,10 +305,22 @@ class IngestionOperations:
         Raises:
             IngestionNotFoundError: No such run in the tenant.
         """
+        return await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=True)
+
+    async def _get(self, *, tenant_id: str, ingestion_id: str, settle: bool) -> dict[str, Any]:
+        """Read a run, optionally settling a workflow that ended outside HarborRAG."""
         runs = await self._runs()
         task = await runs.get(ingestion_id)
         if task is None or task.request.get("tenant_id") != tenant_id:
             raise IngestionNotFoundError(f"ingestion {ingestion_id!r} not found")
+        if (
+            settle
+            and task.status not in TERMINAL_STATES
+            and await self._actions.settle_if_ended(ingestion_id)
+        ):
+            task = await runs.get(ingestion_id)
+            if task is None or task.request.get("tenant_id") != tenant_id:
+                raise IngestionNotFoundError(f"ingestion {ingestion_id!r} not found")
         connection = await self._connections().get_by_source_key(
             tenant_id=tenant_id, source_key=str(task.request.get("connection_id"))
         )
@@ -390,7 +405,8 @@ class IngestionOperations:
                 ``action`` pauses or resumes a retry run, which can only be cancelled,
                 or it resumes a running run that holds no pause.
         """
-        _require_allowed(action, await self.get(tenant_id=tenant_id, ingestion_id=ingestion_id))
+        current = await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=False)
+        _require_allowed(action, current)
         await getattr(self._actions, action)(ingestion_id, actor=actor)
         await self._wait_for(ingestion_id, _TARGET_STATES[action], ACTION_WAIT_SECONDS[action])
         return await self.get(tenant_id=tenant_id, ingestion_id=ingestion_id)

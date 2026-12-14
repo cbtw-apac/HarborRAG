@@ -14,6 +14,7 @@ from harborrag_adapters.repositories.database import IngestionControlPlaneDataba
 from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,
     IngestionActionStateError,
+    IngestionNotFoundError,
 )
 from harborrag_core.domain.connection import ConnectionBuilder
 from harborrag_core.domain.project import Project
@@ -108,6 +109,42 @@ async def _finish_with_failures(
             )
         )
     await control.tasks.finalize(task_id, state, summary={"stage": "COMPLETED"})
+
+
+@pytest.mark.asyncio
+async def test_get_settles_a_workflow_terminated_outside_harborrag(
+    service_resources: _Resources,
+) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources)
+    temporal.statuses[task_id] = "terminated"
+
+    view = await _operations(service_resources, _Clock()).get(
+        tenant_id=_TENANT, ingestion_id=task_id
+    )
+
+    assert view["status"] == "cancelled"
+    assert view["finished_at"] is not None
+    assert view["error_category"] == "workflow_terminated"
+    stored = await control.tasks.get(task_id)
+    assert stored is not None
+    assert stored.status is IngestionTaskState.CANCELLED
+    assert stored.completed_at == view["finished_at"]
+
+
+@pytest.mark.asyncio
+async def test_get_does_not_settle_another_tenants_run(service_resources: _Resources) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources)
+    temporal.statuses[task_id] = "terminated"
+    temporal.execution_status = AsyncMock(wraps=temporal.execution_status)
+
+    with pytest.raises(IngestionNotFoundError):
+        await _operations(service_resources, _Clock()).get(tenant_id="OTHER", ingestion_id=task_id)
+
+    temporal.execution_status.assert_not_awaited()
+    stored = await control.tasks.get(task_id)
+    assert stored is not None and stored.status is IngestionTaskState.RUNNING
 
 
 @pytest.mark.asyncio
