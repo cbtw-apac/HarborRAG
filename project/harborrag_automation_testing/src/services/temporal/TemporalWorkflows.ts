@@ -25,11 +25,14 @@ export const TEMPORAL_STATUS_FOR_API: Record<string, string> = {
 
 export type TemporalWorkflow = { workflowId: string; runId: string; status: string };
 
-/** Describes the source workflow of an ingestion run, or returns null while Temporal does not know it yet. */
-export async function describeSourceWorkflow(request: APIRequestContext, ingestionId: string): Promise<TemporalWorkflow | null> {
+/**
+ * Describes a workflow by its ID, or returns null while Temporal does not know it yet.
+ * A retry run has its own workflow (harborrag-retry:<id>, the API's workflow_id), not the source workflow.
+ */
+export async function describeWorkflow(request: APIRequestContext, workflowId: string): Promise<TemporalWorkflow | null> {
   const uiUrl = config.temporal.uiUrl.replace(/\/$/, '');
   const response = await request.get(
-    `${uiUrl}/api/v1/namespaces/${config.temporal.namespace}/workflows/${sourceWorkflowId(ingestionId)}`,
+    `${uiUrl}/api/v1/namespaces/${config.temporal.namespace}/workflows/${workflowId}`,
     { failOnStatusCode: false }
   );
   if (response.status() === 404) return null;
@@ -39,4 +42,9 @@ export async function describeSourceWorkflow(request: APIRequestContext, ingesti
   };
   const info = body.workflowExecutionInfo;
   return { workflowId: info.execution.workflowId, runId: info.execution.runId, status: info.status };
+}
+
+/** Describes the source workflow of an ingestion run, or returns null while Temporal does not know it yet. */
+export function describeSourceWorkflow(request: APIRequestContext, ingestionId: string): Promise<TemporalWorkflow | null> {
+  return describeWorkflow(request, sourceWorkflowId(ingestionId));
 }

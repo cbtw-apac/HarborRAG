@@ -1,3 +1,4 @@
+import { config } from '../../config/env';
 import { ALLOWED_EXTENSIONS_CONFLUENCE } from './ConfluenceAttachments';
 
 export type ConfluenceConnectionInput = {
@@ -18,6 +19,26 @@ export type ConfluenceConnectionInput = {
  *
  * The config keys are the fields of ConfluenceSpaceConfig (packages/harborrag-adapters/.../confluence/config.py).
  */
+/**
+ * Connection body that ingests only the pages carrying one label, with the site and the valid token from .env.
+ * The label is the run's page scope (see docs/confluence-labels.md).
+ */
+export function labelledConfluenceConnectionBody(input: { name: string; spaceKey: string; label: string }) {
+  const email = config.atlassian.email;
+  const apiToken = config.atlassian.apiToken;
+  if (!email || !apiToken) {
+    throw new Error('HARBORRAG_V2_ATLASSIAN_EMAIL and HARBORRAG_V2_ATLASSIAN_API_TOKEN must be set in .env');
+  }
+  return confluenceConnectionBody({
+    name: input.name,
+    baseUrl: config.atlassian.confluenceUrl,
+    email,
+    apiToken,
+    spaceKey: input.spaceKey,
+    includeLabels: [input.label]
+  });
+}
+
 export function confluenceConnectionBody(input: ConfluenceConnectionInput) {
   return {
     source_type: 'confluence',

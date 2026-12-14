@@ -1,0 +1,20 @@
+{
+  "tests/acceptance/api/e2e/confluence/HARBORRAG-1364-confluence-ingestion.spec.ts::Step 5 FalkorDB graph: pages, attachments, versions, comments and chunks match the run snapshot": [
+    "HARBORRAG-1606"
+  ],
+  "tests/acceptance/api/e2e/confluence/HARBORRAG-1364-confluence-ingestion.spec.ts::Step 3 Run detail and documents: the .yml is skipped, every supported file succeeds": [
+    "HARBORRAG-1583"
+  ],
+  "tests/acceptance/api/http-v2.0.0/chat/HARBORRAG-1435-chat.spec.ts::CHAT_TC_007 AC7 stream: text/event-stream, events in order, JSON data lines": [
+    "HARBORRAG-1610"
+  ],
+  "tests/acceptance/api/http-v2.0.0/chat/HARBORRAG-1435-chat.spec.ts::TC-1435-026 Event ids increase monotonically": [
+    "HARBORRAG-1610"
+  ],
+  "tests/acceptance/api/http-v2.0.0/chat/HARBORRAG-1435-chat.spec.ts::TC-1435-027 Joined message.delta text equals the stored answer; run.completed.completion_id exists in history": [
+    "HARBORRAG-1610"
+  ],
+  "tests/acceptance/api/http-v2.0.0/chat/HARBORRAG-1435-chat.spec.ts::CHAT_TC_015 AC10 list my sessions: another reader\\'s session is not in the list": [
+    "HARBORRAG-1610"
+  ]
+}

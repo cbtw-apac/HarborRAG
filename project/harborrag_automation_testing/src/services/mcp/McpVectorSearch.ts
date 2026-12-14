@@ -49,6 +49,17 @@ export async function searchHits(
   return hitsOf(await vectorSearchTopK(mcp, tenant, query, topK, filters));
 }
 
+/**
+ * Hits whose metadata.source_item_id is the given ref, for example confluence://<SPACE>/<page id>. The comparison is
+ * exact, so a page id never matches a longer id that starts with it, and a chunk text cannot match by accident.
+ */
+export function hitsFromSource(hits: Array<Record<string, unknown>>, sourceRef: string): Array<Record<string, unknown>> {
+  return hits.filter((hit) => {
+    const metadata = hit.metadata as Record<string, unknown> | undefined;
+    return metadata?.source_item_id === sourceRef;
+  });
+}
+
 /** Hits whose text, or metadata, contains every given text. */
 export function mentioning(hits: Array<Record<string, unknown>>, ...texts: string[]): Array<Record<string, unknown>> {
   return hits.filter((hit) => {

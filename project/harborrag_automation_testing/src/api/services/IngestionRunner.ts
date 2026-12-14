@@ -1,7 +1,7 @@
 import type { APIRequestContext } from '@playwright/test';
 import { call, type CallOptions } from '../clients/V2ApiClient';
 import { expectMatchesSchema } from '../contract/OpenApiContract';
-import { describeSourceWorkflow, TEMPORAL_STATUS_FOR_API } from '../../services/temporal/TemporalWorkflows';
+import { describeSourceWorkflow, describeWorkflow, TEMPORAL_STATUS_FOR_API } from '../../services/temporal/TemporalWorkflows';
 import { sleep } from '../../utils/sleep';
 import { listAllIngestionDocuments, type IngestionDocument } from './IngestionDocuments';
 
@@ -85,9 +85,15 @@ export async function getIngestion(request: APIRequestContext, tenant: string | 
   return (await response.json()) as IngestionDetail;
 }
 
-/** Temporal status of the ingestion's workflow, or null while Temporal does not know the workflow. */
-export async function temporalStatus(request: APIRequestContext, ingestionId: string): Promise<string | null> {
-  return (await describeSourceWorkflow(request, ingestionId))?.status ?? null;
+/**
+ * Temporal status of an ingestion's workflow, or null while Temporal does not know the workflow.
+ * Pass the workflow_id the API returned for a retry (harborrag-retry:<id>); without it the source workflow is read.
+ */
+export async function temporalStatus(request: APIRequestContext, ingestionId: string, workflowId?: string): Promise<string | null> {
+  const described = workflowId
+    ? await describeWorkflow(request, workflowId)
+    : await describeSourceWorkflow(request, ingestionId);
+  return described?.status ?? null;
 }
 
 /**
