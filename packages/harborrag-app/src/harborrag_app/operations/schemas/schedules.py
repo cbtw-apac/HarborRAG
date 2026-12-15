@@ -166,6 +166,8 @@ class ScheduleOut(BaseModel):
     next_run_at: datetime | None = Field(
         description="null while paused or while schedules.enabled is false"
     )
+    last_run_at: datetime | None = None
+    last_success_at: datetime | None = None
     consecutive_failures: int
     recent_slots: list[ScheduleSlotOut] = Field(
         description="Newest first: the last 20 slots, including skipped ones. Lists carry "

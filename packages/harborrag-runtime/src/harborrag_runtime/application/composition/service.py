@@ -257,6 +257,10 @@ class AppService(
         """Schedule use cases behind the ``/v1/admin/schedules`` routes."""
         return self._schedule_service
 
+    async def reconcile_schedule_timers(self) -> int:
+        """Restore admin schedule timers from the control-plane database."""
+        return await self._schedule_service.reconcile_timers()
+
     async def run_schedule_slots(self) -> None:
         """Run the worker that fires schedule slots in this process until cancelled.
 

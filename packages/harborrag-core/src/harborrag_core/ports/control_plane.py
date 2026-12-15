@@ -452,6 +452,11 @@ class ScheduleRepositoryPort(Protocol):
             HarborValidationError: ``cursor`` is malformed.
         """
 
+    async def reconciliation_page(
+        self, *, after: tuple[str, str] | None, limit: int
+    ) -> list[tuple[str, str]]:
+        """Page all schedule keys in tenant and schedule ID order for internal recovery."""
+
     async def list_for_connection(
         self, *, tenant_id: str, project_id: str, connection_id: str
     ) -> list[Schedule]:
@@ -517,8 +522,15 @@ class ScheduleRepositoryPort(Protocol):
     ) -> None:
         """Store the next slot time read from the timer; a missing schedule is a no-op."""
 
-    async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
-        """Count a failed run, or reset the count after a successful one.
+    async def record_run_outcome(
+        self,
+        *,
+        tenant_id: str,
+        schedule_id: str,
+        failed: bool,
+        completed_at: datetime | None = None,
+    ) -> int:
+        """Count a failed run, or reset the count and record a successful completion.
 
         Args:
             tenant_id: Tenant that owns the schedule.

@@ -69,6 +69,7 @@ SCHEDULE_ACTOR_TYPE: Final = "schedule"
 DEFAULT_PAUSE_REASON: Final = "Paused by an operator"
 _ENDED_STATUSES: Final = frozenset({"succeeded", "failed", "cancelled"})
 _TIMER_SYNC_ROUNDS: Final = 3
+_RECONCILE_PAGE_SIZE: Final = 100
 
 
 class ConnectionScheduleService:
@@ -121,6 +122,20 @@ class ConnectionScheduleService:
         schedule = await self._require(key)
         (view,) = await self._views(key.tenant_id, [schedule], slot_limit=RECENT_SLOT_LIMIT)
         return view, schedule.version
+
+    async def reconcile_timers(self) -> int:
+        """Restore each stored schedule's timer from the database, across tenants."""
+        schedules = self._schedules()
+        after: tuple[str, str] | None = None
+        count = 0
+        while True:
+            keys = await schedules.reconciliation_page(after=after, limit=_RECONCILE_PAGE_SIZE)
+            if not keys:
+                return count
+            for tenant_id, schedule_id in keys:
+                await self._sync_timer(ScheduleKey(tenant_id, schedule_id))
+                count += 1
+            after = keys[-1]
 
     async def put(
         self, key: ScheduleKey, write: ScheduleWrite, *, actor: str, conditions: WriteConditions
@@ -293,6 +308,7 @@ class ConnectionScheduleService:
         due_at: datetime,
         attempt: SlotAttempt = SlotAttempt.DUE,
         fired_at: datetime | None = None,
+        workflow_started_at: datetime | None = None,
     ) -> SlotStart:
         """Run one slot: start the schedule's operation or record why it did not start.
 
@@ -310,6 +326,7 @@ class ConnectionScheduleService:
             attempt: ``DUE`` when the slot comes due, ``AFTER_WAIT`` once the run it
                 waited for ended.
             fired_at: When a worker picked the slot up; ``None`` skips the lateness check.
+            workflow_started_at: When Temporal started the slot workflow, before worker delay.
 
         Returns:
             What the slot did and the run involved.
@@ -318,7 +335,15 @@ class ConnectionScheduleService:
         if schedule is None or schedule.paused is not None:
             await self._release_queue(key, attempt)
             return SlotStart("ignored")
-        if attempt is SlotAttempt.DUE and _fired_too_late(schedule, due_at, fired_at):
+        lateness_at = fired_at
+        if (
+            schedule.if_running == "queue"
+            and workflow_started_at is not None
+            and fired_at is not None
+            and workflow_started_at > due_at
+        ):
+            lateness_at = due_at + max(fired_at - workflow_started_at, timedelta(0))
+        if attempt is SlotAttempt.DUE and _fired_too_late(schedule, due_at, lateness_at):
             logger.info(
                 "Schedule slot fired after its catch-up window schedule_id=%s",
                 schedule.schedule_id,
@@ -376,12 +401,22 @@ class ConnectionScheduleService:
         status = ingestion_status(task.status)
         if status not in {"succeeded", "failed"}:
             return
-        await self._count_run(key, failed=status == "failed", category=_error_category(task))
+        await self._count_run(
+            key,
+            failed=status == "failed",
+            category=_error_category(task),
+            completed_at=task.completed_at,
+        )
 
-    async def _count_run(self, key: ScheduleKey, *, failed: bool, category: str) -> None:
+    async def _count_run(
+        self, key: ScheduleKey, *, failed: bool, category: str, completed_at: datetime | None = None
+    ) -> None:
         """Count a run's outcome and pause the schedule as ``system`` at its failure limit."""
         failures = await self._schedules().record_run_outcome(
-            tenant_id=key.tenant_id, schedule_id=key.schedule_id, failed=failed
+            tenant_id=key.tenant_id,
+            schedule_id=key.schedule_id,
+            failed=failed,
+            completed_at=completed_at,
         )
         schedule = await self._schedules().get(tenant_id=key.tenant_id, schedule_id=key.schedule_id)
         if schedule is None or not _reached_failure_limit(schedule, failures):
@@ -498,6 +533,9 @@ class ConnectionScheduleService:
             if current is not None and current.version == stored.version:
                 return
             stored = current
+        raise HarborUnavailableError(
+            f"schedule {key.schedule_id!r} changed repeatedly while synchronizing its timer"
+        )
 
     async def _sync_timer_quietly(self, key: ScheduleKey) -> None:
         """Set the timer from the stored schedule; an unreachable engine is logged, not raised."""

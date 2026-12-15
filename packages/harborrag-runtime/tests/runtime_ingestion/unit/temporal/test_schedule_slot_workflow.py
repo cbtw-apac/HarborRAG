@@ -6,7 +6,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -14,6 +14,7 @@ import pytest_asyncio
 from temporalio.client import WorkflowFailureError
 from temporalio.testing import WorkflowEnvironment
 
+from harborrag_core.domain.schedule import Schedule
 from harborrag_runtime.application.control_plane.schedule_models import (
     ScheduleKey,
     SlotAttempt,
@@ -27,6 +28,7 @@ from harborrag_runtime.temporal.schedule_slots import (
     ScheduleSlotWorkflow,
     run_schedule_slot_worker,
 )
+from harborrag_runtime.temporal.schedule_timers import TemporalScheduleTimers
 
 pytestmark = [pytest.mark.graybox, pytest.mark.asyncio]
 
@@ -60,6 +62,7 @@ class _Schedules:
         due_at: datetime,
         attempt: SlotAttempt,
         fired_at: datetime | None = None,
+        workflow_started_at: datetime | None = None,
     ) -> SlotStart:
         assert key == ScheduleKey("acme", "nightly")
         assert fired_at is not None and fired_at >= due_at
@@ -98,6 +101,18 @@ async def environment() -> AsyncIterator[WorkflowEnvironment]:
         await env.shutdown()
 
 
+@pytest_asyncio.fixture
+async def schedule_environment() -> AsyncIterator[WorkflowEnvironment]:
+    try:
+        env = await WorkflowEnvironment.start_local()
+    except Exception as error:  # pragma: no cover - depends on the local server download
+        pytest.skip(f"Temporal local server unavailable: {error}")
+    try:
+        yield env
+    finally:
+        await env.shutdown()
+
+
 async def _run(
     environment: WorkflowEnvironment, schedules: _Schedules, request: ScheduleSlotInput
 ) -> BaseException | None:
@@ -126,6 +141,76 @@ async def _run(
 
 
 SLOT = ScheduleSlotInput(tenant_id="acme", schedule_id="nightly")
+
+
+async def test_temporal_schedule_skips_overlapping_slot(
+    schedule_environment: WorkflowEnvironment,
+) -> None:
+    schedules = _Schedules(
+        starts=[SlotStart("started", "ing_1")], polls_until_ended={"ing_1": 10_000}
+    )
+    timers = TemporalScheduleTimers(schedule_environment.client, task_queue=QUEUE)
+    worker = asyncio.create_task(
+        run_schedule_slot_worker(
+            schedule_environment.client, schedules, task_queue=QUEUE, config=TemporalRuntimeConfig()
+        )
+    )
+    schedule = Schedule(
+        tenant_id="acme",
+        schedule_id="nightly",
+        project_id="demo",
+        connection_id="demo-tickets",
+        interval_seconds=3,
+    )
+    created = False
+    try:
+        await timers.put(schedule, catch_up_window_seconds=60)
+        created = True
+        await schedule_environment.sleep(timedelta(seconds=12))
+        description = await schedule_environment.client.get_schedule_handle(
+            "harborrag-schedule:acme:nightly"
+        ).describe()
+        assert schedules.attempts == [SlotAttempt.DUE]
+        assert description.info.num_actions_skipped_overlap > 0
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        if created:
+            await timers.delete("acme", "nightly")
+
+
+async def test_temporal_schedule_runs_one_buffered_slot(
+    schedule_environment: WorkflowEnvironment,
+) -> None:
+    schedules = _Schedules(starts=[SlotStart("started", "ing_1"), SlotStart("skipped")])
+    timers = TemporalScheduleTimers(schedule_environment.client, task_queue=QUEUE)
+    worker = asyncio.create_task(
+        run_schedule_slot_worker(
+            schedule_environment.client, schedules, task_queue=QUEUE, config=TemporalRuntimeConfig()
+        )
+    )
+    schedule = Schedule(
+        tenant_id="acme",
+        schedule_id="nightly",
+        project_id="demo",
+        connection_id="demo-tickets",
+        interval_seconds=3,
+        if_running="queue",
+    )
+    created = False
+    try:
+        await timers.put(schedule, catch_up_window_seconds=60)
+        created = True
+        deadline = asyncio.get_running_loop().time() + 40
+        while len(schedules.attempts) < 2 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.5)
+        assert schedules.attempts[:2] == [SlotAttempt.DUE, SlotAttempt.DUE]
+        assert schedules.finished == ["ing_1"]
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        if created:
+            await timers.delete("acme", "nightly")
 
 
 async def test_a_started_slot_follows_its_run_and_counts_it_once(
