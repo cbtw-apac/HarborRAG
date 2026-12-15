@@ -401,10 +401,11 @@ message `no project found. …`; with `-t` or `-o table` it prints
 
 A command that calls an operation also needs the service settings: `HARBORRAG_CONTROL_DB_URL`,
 `HARBORRAG_SECRETS_ENCRYPTION_KEY` and the store endpoints the container can reach, here in
-an environment file of your own, `cli.env`, and `env/.env.models` for chat. The container is
-not a checkout, so it reads no corpus-mode lines and `chat` runs on the default `source_acl`;
-add `HARBORRAG_CORPUS_ACCESS_MODE` and `HARBORRAG_CORPUS_SHARED_TENANT_ID` to `cli.env`, with
-the API's values, to answer from the shared corpus:
+an environment file of your own, `cli.env`, and `env/.env.models` for chat. `chat` reads as
+the local operator, a reader of the whole tenant it acts in, whatever the corpus access mode.
+It checks every passage against the access tables: through `HARBORRAG_CONTROL_DB_URL` while
+`HARBORRAG_ENV` is `dev`, the image's default, and through `HARBORRAG_ACCESS_DB_URL`, which
+`cli.env` must then set, with `staging` or `prod`:
 
 ```bash
 mkdir -p cli-project && touch cli-project/harborrag.yaml

@@ -6,9 +6,11 @@ import asyncio
 import logging
 from collections.abc import Sequence
 
+from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.models.embed import EmbeddingPurpose, HarborEmbedRequest
+from harborrag_core.models.errors import HarborEmbedError
 from harborrag_core.ports.model_clients import AsyncHarborEmbedClientProtocol
 
 from .contracts import RetrievalPolicy
@@ -32,18 +34,27 @@ class EvidenceResultLoader:
         self._policy = policy
 
     async def dense_vector(self, query: str) -> tuple[float, ...]:
-        """Embed ``query`` as a non-cacheable query vector."""
-        response = await self._embed.aembed(
-            request=HarborEmbedRequest(
-                inputs=(query,),
-                logical_model=self._policy.embedding_model,
-                dimensions=self._policy.embedding_dimensions,
-                purpose=EmbeddingPurpose.QUERY,
-                normalize=self._policy.normalize_embeddings,
-                cacheable=False,
-                sensitive=True,
-            )
+        """Embed ``query`` as a non-cacheable query vector.
+
+        Raises:
+            HarborUnavailableError: The embedding model is down, slow or rate limited, so a
+                later try may succeed.
+        """
+        request = HarborEmbedRequest(
+            inputs=(query,),
+            logical_model=self._policy.embedding_model,
+            dimensions=self._policy.embedding_dimensions,
+            purpose=EmbeddingPurpose.QUERY,
+            normalize=self._policy.normalize_embeddings,
+            cacheable=False,
+            sensitive=True,
         )
+        try:
+            response = await self._embed.aembed(request=request)
+        except HarborEmbedError as error:
+            if not error.retryable:
+                raise
+            raise HarborUnavailableError("the embedding model is unavailable") from error
         value = response.embeddings[0].value
         if not isinstance(value, tuple):
             raise ValueError("retrieval requires a float query embedding")

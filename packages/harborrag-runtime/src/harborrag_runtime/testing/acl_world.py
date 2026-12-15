@@ -67,6 +67,7 @@ from harborrag_engine.security import (
 from harborrag_engine.testing.retrieval_fakes import resources
 from harborrag_runtime.retrieval.facades import RetrievalFacade
 from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
+from harborrag_runtime.testing.chat_service_double import FakeConnectionCatalog
 from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
 
 STALE_CPM_TOKEN = "CANARY-CPM-SUPERSEDED"
@@ -350,6 +351,35 @@ async def canary_search_world(
             await repository.close()
 
 
+def canary_source_scope_id(source_key: str) -> str:
+    """Return the source scope every point of the canary source ``source_key`` carries."""
+    return f"canary-{source_key}"
+
+
+def canary_connection_catalog(corpus: CanaryCorpus = CANARY_CORPUS) -> FakeConnectionCatalog:
+    """Return a connection catalog with one published connection per corpus source.
+
+    The connection of a source is ``<project>/<source key>``. It holds that source and the
+    one source scope its points carry.
+
+    Args:
+        corpus: Projects and sources to list.
+
+    Returns:
+        The catalog chat resolves a turn's connections with.
+    """
+    catalog = FakeConnectionCatalog()
+    for source in corpus.sources:
+        catalog.add(
+            source.project_key,
+            f"{source.project_key}/{source.key}",
+            (canary_source_scope_id(source.key),),
+            source_id=canary_source_id(source.key),
+            documents=sum(document.source_key == source.key for document in corpus.documents),
+        )
+    return catalog
+
+
 def _vector_config(qdrant_url: str | None) -> QdrantVectorConfig:
     """Return an embedded in-memory Qdrant, or the server under a random namespace."""
     if qdrant_url is None:
@@ -477,7 +507,7 @@ def _point(
         "content_hash": sha256(text.encode()).hexdigest(),
         "document_title": document.name,
         "section_path": [document.name],
-        "source_scope_id": f"canary-{document.source_key}",
+        "source_scope_id": canary_source_scope_id(document.source_key),
         "source_item_id": document.name,
         "citation_locator": {
             "uri": f"https://docs.example.test/{document.source_key}/{document.name}"

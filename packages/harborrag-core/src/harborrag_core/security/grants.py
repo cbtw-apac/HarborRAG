@@ -118,7 +118,8 @@ class CallerAccess:
         grants: Grants held by those groups.
         key_expires_at: When the key stops being valid.
         legacy_owner: Old owner, such as ``user-alex``, that a key moved from an earlier
-            release still acts for; ``None`` for every other key.
+            release still acts for, so it owns that owner's conversations. Never part of
+            what the caller may read; ``None`` for every other key.
     """
 
     caller: Caller

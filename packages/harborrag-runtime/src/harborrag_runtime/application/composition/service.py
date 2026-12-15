@@ -67,6 +67,7 @@ from ..memory import (
 from ..ports import BaseAppService
 from ..scheduling.service import ScheduleApplicationService
 from ..schemas import AppResponse
+from ..search import SearchClientMixin
 from .factories import AppServiceFactories
 from .resources import AppResources
 
@@ -77,6 +78,7 @@ logger = logging.getLogger("harborrag.runtime.application.composition.service")
 
 class AppService(
     ChatClientMixin,
+    SearchClientMixin,
     MemoryAdminClientMixin,
     PublicIngestionClientMixin,
     DirectIngestionClientMixin,
@@ -155,6 +157,7 @@ class AppService(
             ),
         )
         self._direct = DirectIngestionOperations(self._resources.runtime_sdk)
+        self._search_runtime = self._resources.runtime_sdk
         access_admin = getattr(getattr(composition, "control_plane", None), "access_admin", None)
         grants_naming = None if access_admin is None else access_admin.grants_naming
         self._connection_service = ConnectionService(

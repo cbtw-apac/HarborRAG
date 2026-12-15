@@ -67,6 +67,8 @@ class CallerSummary(StrictModel):
         group_ids: Groups of the caller, sorted.
         grants: Grants of those groups, sorted by grant ID.
         role: Highest role among the grants, or ``None`` without grants.
+        legacy_owner: Old owner, such as ``user-alex``, a key moved from an earlier release
+            acts for in conversations; ``None`` for every other key.
     """
 
     principal_id: str
@@ -77,6 +79,7 @@ class CallerSummary(StrictModel):
     group_ids: tuple[GroupId, ...]
     grants: tuple[GrantSummary, ...]
     role: GrantRole | None
+    legacy_owner: str | None = None
 
     @classmethod
     def from_access(cls, access: CallerAccess) -> CallerSummary:
@@ -95,4 +98,5 @@ class CallerSummary(StrictModel):
             group_ids=tuple(sorted(access.group_ids)),
             grants=grants,
             role=max((grant.role for grant in grants), key=ROLE_RANK.__getitem__, default=None),
+            legacy_owner=access.legacy_owner,
         )

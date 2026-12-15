@@ -21,7 +21,6 @@ from harborrag_core.contracts.errors import (
     HarborSecurityError,
     HarborUnavailableError,
     HarborValidationError,
-    UnknownReferenceError,
 )
 from harborrag_core.domain.identity import MemoryIdentity
 from harborrag_core.models.errors import HarborChatError
@@ -31,7 +30,13 @@ from harborrag_core.ports.conversation import (
     new_message_id,
 )
 from harborrag_core.ports.usage import ModelUsageRepository
+from harborrag_core.schemas.ids import ProjectId, TenantId
+from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE, Action, Narrowing
+from harborrag_core.security.context import AccessContext
+from harborrag_core.security.grants import CallerAccess
 from harborrag_engine.chat.scope import ConnectionCatalog, RetrievalScope, resolve_scope
+from harborrag_engine.security.access_admin_reach import invalid_credentials
+from harborrag_engine.security.access_service import AccessRequest
 from harborrag_runtime.application.errors import failure_response
 from harborrag_runtime.application.schemas import AppResponse
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -142,6 +147,23 @@ class ChatApplicationService:
         """
         await require_project(self._projects, project_id, tenant_id=tenant_id)
 
+    async def check_project(
+        self, caller: CallerAccess, *, tenant_id: str, project_id: str | None
+    ) -> None:
+        """Refuse a project the caller may not read, before anything about it is read.
+
+        Args:
+            caller: The caller and grants the request's key resolved to.
+            tenant_id: The tenant the project must belong to.
+            project_id: The project to check; ``None`` checks only the tenant.
+
+        Raises:
+            HarborNotFoundError: The project is unknown, in another tenant or outside the
+                grants; the error is the same for every cause.
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        await self._narrowed(caller, tenant_id, () if project_id is None else (project_id,))
+
     async def complete(
         self,
         query: str,
@@ -188,8 +210,8 @@ class ChatApplicationService:
     ) -> AsyncGenerator[TurnEvent, None]:
         """Run one turn, yielding the passages found, the answer text, then the completion.
 
-        Classic checks the request's scope with a model call after retrieval and
-        observes the graph per settings; instant does neither. In a session the
+        Classic checks the request's scope with a model call after retrieval; instant
+        does not. Both search the caller's narrowed scope flat. In a session the
         exchange is stored under the completion's id before ``TurnCompleted``; a
         one-off question stores nothing. Every check that can refuse the turn runs
         before any model call. ``validate`` sees the completion before it is stored;
@@ -207,10 +229,13 @@ class ChatApplicationService:
             TurnEvent: The passages found, the answer text, then the completion.
 
         Raises:
-            HarborNotFoundError: The session does not exist for this caller.
+            HarborAuthError: ``options.access`` is ``None``; nothing was read.
+            HarborNotFoundError: The session does not exist for this caller, or a project
+                or connection is unknown or outside the caller's grants. The error is the
+                same for every cause.
             HarborValidationError: ``project_ids`` in a session, or a request the
                 retrieval or prompt budget refuses.
-            UnknownReferenceError: A project or connection does not exist.
+            GraphSearchClosedError: A filter needs graph search, which is closed.
             ConnectionOutOfScopeError: A connection sits outside the scope's projects.
             HarborNoIndexedContentError: Nothing is indexed in the scope.
             ConversationTurnBusyError: Another turn is answering in the session.
@@ -257,9 +282,7 @@ class ChatApplicationService:
         options = replace(options, trace_id=trace_id)
         identity, scope = await self._admit(tenant_id, principal_id, options)
         async with self._turn(identity):
-            prepared = await prepare_turn(
-                self._resources, query, identity, options, filters=scope.filters
-            )
+            prepared = await prepare_turn(self._resources, query, identity, options, scope=scope)
             history = await self._scope_history(identity, options)
             yield RetrievalFound(prepared.results)
             check = await self._check_scope(query, identity, options, history)
@@ -297,20 +320,23 @@ class ChatApplicationService:
     async def _admit(
         self, tenant_id: str, principal_id: str, options: ChatExecutionOptions
     ) -> tuple[MemoryIdentity, RetrievalScope]:
-        """Find the session and the scope it reads, refusing before any model call."""
+        """Find the session and the scope it reads, refusing before any model call.
+
+        A turn without a caller is refused before anything is read. The turn's projects,
+        those of its connections included, are narrowed into the caller's grants before any
+        connection is looked up.
+        """
+        if options.access is None:
+            raise invalid_credentials()
         await self.validate_model(options.model, tenant_id=tenant_id)
         if options.session_id is None:
             projects = tuple(dict.fromkeys(options.project_ids))
-            for project_id in projects:
-                try:
-                    await require_project(self._projects, project_id, tenant_id=tenant_id)
-                except HarborNotFoundError as exc:
-                    raise UnknownReferenceError(str(exc), {"field": "project_ids"}) from exc
         else:
             projects = await self._session_projects(tenant_id, principal_id, options)
+        named = (*projects, *(ref.partition("/")[0] for ref in options.connections))
         scope = await resolve_scope(
             self._catalog,
-            tenant_id=tenant_id,
+            access=await self._narrowed(options.access, tenant_id, named),
             projects=projects,
             connections=options.connections,
             filters=options.filters,
@@ -323,6 +349,19 @@ class ChatApplicationService:
             project_id=scope.project_id,
         )
         return identity, scope
+
+    async def _narrowed(
+        self, caller: CallerAccess, tenant_id: str, projects: Sequence[str]
+    ) -> AccessContext:
+        """Return the caller's scope in ``tenant_id``, narrowed to ``projects`` when it names any."""
+        return await self._resources.runtime().retrieval.check_request(
+            caller,
+            AccessRequest(
+                Action.SEARCH,
+                TenantId(tenant_id),
+                Narrowing(project_ids=frozenset(ProjectId(project_id) for project_id in projects)),
+            ),
+        )
 
     async def _session_projects(
         self, tenant_id: str, principal_id: str, options: ChatExecutionOptions
@@ -342,7 +381,7 @@ class ChatApplicationService:
         ).conversation()
         session = await self._resources.memory.get_conversation(owner)
         if session is None:
-            raise HarborNotFoundError("Conversation session was not found")
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         return (session.project_id,) if session.project_id else ()
 
     @asynccontextmanager
@@ -357,7 +396,10 @@ class ChatApplicationService:
     async def _scope_history(
         self, identity: MemoryIdentity, options: ChatExecutionOptions
     ) -> ScopeHistory | None:
-        """Classic only: the history the scope check reads, read before any model call."""
+        """Read the history the classic scope check reads, before any model call.
+
+        Other modes run no scope check and get ``None``.
+        """
         if options.mode != "classic":
             return None
         return await scope_history(self._resources, _access(identity))
@@ -369,7 +411,10 @@ class ChatApplicationService:
         options: ChatExecutionOptions,
         history: ScopeHistory | None,
     ) -> ScopeCheck | None:
-        """Classic only: the scope check's call and, out of scope, the refusal to answer with."""
+        """Run the classic scope check, returning its call and any refusal to answer with.
+
+        Without ``history`` no check runs, and the result is ``None``.
+        """
         if history is None:
             return None
         try:

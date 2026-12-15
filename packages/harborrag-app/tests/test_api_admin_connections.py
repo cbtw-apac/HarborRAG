@@ -252,7 +252,7 @@ def test_a_connection_without_schedules_has_no_next_run(client: TestClient) -> N
     assert [item["next_run_at"] for item in listed] == [None]
 
 
-@pytest.mark.usefixtures("open_chat_routes")
+@pytest.mark.usefixtures("open_closed_routes")
 def test_projects_and_reader_chips(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

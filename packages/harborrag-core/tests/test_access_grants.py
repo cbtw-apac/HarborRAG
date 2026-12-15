@@ -27,6 +27,8 @@ P = ProjectId("proj-1")
 P2 = ProjectId("proj-2")
 S = SourceId("src-1")
 S2 = SourceId("src-2")
+PINNED_PARTIAL_FINGERPRINT = "39702cd0f523c34cc816ede40e4c943b2a381100b2c1dfa77e675c5baaaf5dce"
+"""The fingerprint of the partial scope on ``T`` that names project ``P`` and source ``S``."""
 
 
 def test_role_rank_orders_reader_below_ingestor_below_admin() -> None:
@@ -110,6 +112,23 @@ def test_scope_fingerprint_ignores_order_and_separates_tenants() -> None:
     assert first.fingerprint() == second.fingerprint()
     assert first.fingerprint() != other_tenant.fingerprint()
     assert AccessScope.nothing(T).fingerprint() != AccessScope.whole_tenant(T).fingerprint()
+
+
+def test_scope_fingerprint_matches_its_pinned_value() -> None:
+    """A fixed partial scope keeps the digest that replay claims already store.
+
+    The digest is the SHA-256 of ``["tenant-a","partial",["proj-1"],["src-1"]]``. Mutant
+    killed: separators changed in ``fingerprint``, which would make every replay record
+    still in flight answer 422.
+    """
+    scope = AccessScope(
+        tenant_id=T,
+        coverage=ScopeCoverage.PARTIAL,
+        project_ids=frozenset({P}),
+        source_ids=frozenset({S}),
+    )
+
+    assert scope.fingerprint() == PINNED_PARTIAL_FINGERPRINT
 
 
 def test_system_context_has_whole_tenant_scope() -> None:

@@ -12,7 +12,7 @@ from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_runtime.chat import ChatPrompt
 
-pytestmark = pytest.mark.usefixtures("open_chat_routes")
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
@@ -26,7 +26,13 @@ def service() -> MockAppService:
     """A mock app service where tenant ACME has the demo project with indexed content."""
     double = MockAppService()
     double.tenant_projects = {"ACME": {"demo"}}
-    double.catalog.add("demo", "demo/demo-tickets", ("scope-demo-tickets",), documents=2)
+    double.catalog.add(
+        "demo",
+        "demo/demo-tickets",
+        ("scope-demo-tickets",),
+        source_id="src_demo_tickets",
+        documents=2,
+    )
     return double
 
 

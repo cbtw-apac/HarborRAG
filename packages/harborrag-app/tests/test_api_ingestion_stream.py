@@ -17,10 +17,13 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.dependencies import ResponseContext
 from harborrag_app.api.settings import ApiSettings
+from harborrag_app.api.sse import StreamRecheck
 from harborrag_app.api.v1.ingestion.routes import stream_ingestion
 from harborrag_app.operations import LocalOperations, Scope
 from harborrag_app.operations.principal import Principal
 from harborrag_core.contracts.events import HarborEvent
+
+pytestmark = pytest.mark.unit
 
 
 class _StreamingAppService(MockAppService):
@@ -57,6 +60,14 @@ def _sse_frames_with_id(body: str) -> list[tuple[str, dict[str, object], str | N
         )
         frames.append((event, json.loads(data), event_id))
     return frames
+
+
+async def _key_still_valid() -> None:
+    """A key check that always passes, for streams whose key is never revoked."""
+
+
+_PASSING_RECHECK = StreamRecheck(_key_still_valid, interval_seconds=600.0, checked_at=0.0)
+"""The re-check a directly called route gets: it runs once at once, then every ten minutes."""
 
 
 def _context(deadline_seconds: float = 600.0) -> ResponseContext:
@@ -197,6 +208,7 @@ async def test_stream_closes_the_app_service_generator_on_early_disconnect() -> 
             Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
         ),
         context=_context(),
+        recheck=_PASSING_RECHECK,
         last_event_id=None,
     )
     body = response.body_iterator
@@ -232,6 +244,7 @@ async def test_stream_sends_a_ping_comment_while_the_run_is_quiet(
             Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
         ),
         context=_context(),
+        recheck=_PASSING_RECHECK,
         last_event_id=None,
     )
     chunks = [chunk async for chunk in response.body_iterator]
@@ -266,6 +279,7 @@ async def test_disconnect_while_idle_between_pings_closes_cleanly(
             Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
         ),
         context=_context(),
+        recheck=_PASSING_RECHECK,
         last_event_id=None,
     )
     body = response.body_iterator
@@ -303,6 +317,7 @@ async def test_stream_past_its_deadline_ends_with_a_deadline_exceeded_error_even
             Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
         ),
         context=_context(0.05),
+        recheck=_PASSING_RECHECK,
         last_event_id=None,
     )
     chunks = [chunk async for chunk in response.body_iterator]
@@ -395,6 +410,7 @@ async def test_a_quiet_run_opens_at_once_and_ends_with_a_deadline_error_event(
             Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
         ),
         context=_context(0.1),
+        recheck=_PASSING_RECHECK,
         last_event_id="7",
     )
     chunks = [chunk async for chunk in response.body_iterator]

@@ -237,11 +237,10 @@ admission fast path, not an error: it skips parsing, chunking and encoding. Use
 
 ### 9. Chat over the ingested documents
 
-[Quick Start step 6](../getting-started/quick-start.md#6-ask-a-question) explains the corpus
-mode: the `env/.env.api` template sets `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-`HARBORRAG_CORPUS_SHARED_TENANT_ID=*` (every tenant), and the CLI reads those two lines from that
-file. An `env/.env.api` copied from an older template needs them added, or chat from a
-checkout finds no passages; `uv run harborrag doctor` shows the mode in its `corpus mode` row.
+`harborrag chat` reads as the local operator, a reader of the whole tenant it acts in,
+whatever the corpus access mode, and needs no key. It checks every passage against the
+access tables, through the control database login while `HARBORRAG_ENV` is `dev`; see
+[Ask from the CLI](../users/chat/README.md#ask-from-the-cli).
 
 Chat is retrieval-grounded and makes a real provider request, so it can incur charges. It
 asks a one-off question, which stores nothing; `-o json` prints the HTTP completion body:
@@ -250,8 +249,9 @@ asks a one-off question, which stores nothing; `-o json` prints the HTTP complet
 uv run harborrag chat "Explain HarborRAG in one paragraph." -o json
 ```
 
-To keep a conversation's context, create a session over HTTP and pass its ID with
-`--session-id` on each question. See the [Chat guide](../users/chat/README.md).
+`--session-id` continues a session stored for `DEFAULT_USER`, the user the CLI acts as.
+A session created over HTTP belongs to its key's user, so the CLI answers `404` for it.
+See the [Chat guide](../users/chat/README.md).
 
 ### 10. Connect an MCP client
 

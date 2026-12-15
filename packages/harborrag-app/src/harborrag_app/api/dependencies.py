@@ -55,8 +55,8 @@ def get_operations(request: Request) -> Operations:
 
 
 def operation_scope(authorized: AuthorizedDependency) -> Scope:
-    """Return the caller the key check verified and the tenant it chose."""
-    return Scope(authorized.principal, authorized.context.tenant_id)
+    """Return the caller the key check verified, its grants and the tenant it chose."""
+    return Scope(authorized.principal, authorized.context.tenant_id, access=authorized.access)
 
 
 def get_access_admin_service(request: Request) -> AccessAdminService:

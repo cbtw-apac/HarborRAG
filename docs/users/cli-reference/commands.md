@@ -87,6 +87,7 @@ These operations have no command.
 | `resume_schedule` | `POST /v1/admin/schedules/{schedule_id}/resume` | Schedules are managed over HTTP; no `schedules` command yet |
 | `revoke_grant` | `DELETE /v1/admin/grants/{grant_id}` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `revoke_key` | `DELETE /v1/admin/keys/{key_id}` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
+| `search` | `POST /v1/search` | Searches as the presented key; the CLI chats instead |
 | `stream_ingestion` | `GET /v1/admin/ingestions/{ingestion_id}/events` | Server-sent events for the web console; `ingestions get --watch` polls |
 | `trigger_schedule` | `POST /v1/admin/schedules/{schedule_id}/trigger` | Schedules are managed over HTTP; no `schedules` command yet |
 

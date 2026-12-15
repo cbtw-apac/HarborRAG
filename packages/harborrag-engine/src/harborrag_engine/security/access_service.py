@@ -184,6 +184,11 @@ class AccessService:
         self._unverified_reads = asyncio.Semaphore(UNVERIFIED_KEY_READS)
         self._forget_count = 0
 
+    @property
+    def cache_ttl(self) -> timedelta:
+        """The longest a loaded context is reused, and so how long a revocation may go unseen."""
+        return self._options.cache_ttl
+
     async def context_for_key(self, raw_key: str) -> CallerAccess:
         """Return who the key acts for and what its groups may do.
 

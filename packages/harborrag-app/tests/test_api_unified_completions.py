@@ -16,9 +16,12 @@ from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.models.errors import HarborChatConnectionError
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security.access_rules import scope_for
+from harborrag_runtime.application.chat.completion_request import ReplayKey
 from harborrag_runtime.application.chat.replay import CompletionAttempt
 
-pytestmark = pytest.mark.usefixtures("open_chat_routes")
+pytestmark = pytest.mark.unit
 
 PATH = "/v1/chat/completions"
 
@@ -28,7 +31,9 @@ def service() -> MockAppService:
     """A mock app service with the demo project indexed and an empty fresh project."""
     double = MockAppService()
     double.known_projects = {"demo", "fresh"}
-    double.catalog.add("demo", "demo/tickets", ("scope-tickets",), documents=3)
+    double.catalog.add(
+        "demo", "demo/tickets", ("scope-tickets",), source_id="src_tickets", documents=3
+    )
     return double
 
 
@@ -119,7 +124,7 @@ def test_a_refusal_before_any_model_call_leaves_the_key_reusable(client, service
     key = {"Idempotency-Key": "prespend-1"}
 
     refused = client.post(PATH, json=body, headers=key)
-    service.catalog.add("fresh", "fresh/wiki", ("scope-wiki",), documents=1)
+    service.catalog.add("fresh", "fresh/wiki", ("scope-wiki",), source_id="src_wiki", documents=1)
     retried = client.post(PATH, json=body, headers=key)
 
     assert refused.status_code == 409
@@ -135,6 +140,9 @@ class _RetrievalOutage:
     def __init__(self, healthy: object, outages: int = 1) -> None:
         self.healthy = healthy
         self.outages = outages
+
+    async def check_request(self, caller: object, request: object) -> object:
+        return await self.healthy.check_request(caller, request)  # type: ignore[attr-defined]
 
     async def search(self, request: object) -> object:
         if self.outages:
@@ -254,15 +262,22 @@ def test_a_store_failure_after_the_answer_spends_the_key(client, service, monkey
     assert len(service.chat.requests) == 1
 
 
-def test_a_result_stored_by_an_older_release_is_not_replayed(
+def test_a_stored_result_in_an_older_body_format_is_not_replayed(
     client, service, access: AccessFixture
 ):
-    """A result stored in an older format is not replayed as a new response."""
+    """A completed claim whose stored body has an older format answers 409, not a replay.
+
+    The record is stored under this caller's scope-bound claim, as this release writes it,
+    so the claim matches and the stored-format check decides.
+    """
     body = {"message": "Explain the release"}
     request = ChatCompletionRequest.model_validate(body)
     owner = access.store.user_id("DEFAULT.admin")
+    caller = client.portal.call(access.service.context_for_key, access.keys["DEFAULT.admin"])
+    scope = scope_for(caller.grants, TenantId("DEFAULT"))
+    replay = ReplayKey("old-1", request.idempotency_hash())
     attempt = CompletionAttempt(
-        service.conversations, "DEFAULT", owner, "old-1", request.idempotency_hash()
+        service.conversations, "DEFAULT", owner, "old-1", replay.claim_hash(scope.fingerprint())
     )
     old = {"completion_id": "chat-1", "message": {"role": "assistant", "content": "Answer"}}
 

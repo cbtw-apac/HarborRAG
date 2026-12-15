@@ -1,6 +1,7 @@
 """Runtime-distinct string identifiers shared by every HarborRAG store.
 
 Access IDs are created only through the ``new_*_id`` helpers so their prefixes stay uniform.
+The one reserved ID, ``LOCAL_OPERATOR_GROUP``, has the same shape.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ TId = TypeVar("TId", bound="HarborId")
 USER_ID_PREFIX = "usr_"
 GROUP_ID_PREFIX = "grp_"
 GRANT_ID_PREFIX = "gnt_"
+LOCAL_OPERATOR_GROUP = f"{GROUP_ID_PREFIX}{'0' * 32}"
+"""The group the in-process CLI operator acts as. No generated group ID is all zeros."""
 
 
 class HarborId(str):

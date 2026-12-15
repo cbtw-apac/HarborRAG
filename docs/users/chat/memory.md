@@ -9,9 +9,10 @@ leaving them out of a prompt does not erase them.
 
 For the request and response contract, see [Chat](README.md).
 
-> **Closed over HTTP.** A missing or invalid key still gets `401`, and a tenant outside
-> the key's grants `404`; any other key gets `403 closed_under_acl` from the chat routes
-> until access control covers them. Sessions stay stored and reachable again then.
+> **History is closed over HTTP.** `GET /v1/chat/sessions/{session_id}/messages`
+> answers `403 closed_under_acl` to every valid key until access control covers it.
+> Creating and listing sessions and asking in them work; the history stays stored, and a
+> turn still reads its session's latest exchanges.
 
 ## Identity and scope
 
@@ -83,8 +84,7 @@ processes.
 
 ## Browse sessions and history
 
-List your sessions, then read one session's messages. Both calls need tenant
-access and, with authentication on, the `reader` role:
+List your sessions with a HarborRAG key, then read one session's messages:
 
 ```bash
 curl "http://127.0.0.1:8000/v1/chat/sessions?limit=20&q=rollout" \
@@ -95,7 +95,9 @@ curl "http://127.0.0.1:8000/v1/chat/sessions/<session-id>/messages?limit=20" \
 ```
 
 Replace `<session-id>` with a `session_id` from the first call. A key whose
-grants span every tenant also sends `--header "X-Tenant-Id: <tenant>"`.
+grants span every tenant also sends `--header "X-Tenant-Id: <tenant>"`. The second call
+answers `403 closed_under_acl` until access control covers it; the message fields below
+are what it returns then.
 
 Both lists answer `{"items": [...], "next_cursor": null}`:
 

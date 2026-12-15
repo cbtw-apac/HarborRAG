@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from harborrag_core.ports.conversation import encode_conversation_cursor
 
-pytestmark = pytest.mark.usefixtures("open_chat_routes")
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture

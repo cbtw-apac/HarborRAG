@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Collection, Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Self
@@ -209,6 +210,11 @@ class InMemoryAccessStore(InMemoryAccessAdmin, PermissionReader):
     def set_key_expiry(self, name: str, at: datetime) -> None:
         """Make the key ``name`` expire at ``at``."""
         self._replace_key(self._key_ids[name], expires_at=at)
+
+    def set_legacy_owner(self, name: str, owner: str) -> None:
+        """Give the key ``name`` an old owner, as migration 0055 does for a moved key."""
+        key_id = self._key_ids[name]
+        self._keys[key_id] = replace(self._keys[key_id], legacy_owner=owner)
 
     def delete_owner(self, name: str) -> None:
         """Delete the user or service group that owns the key ``name``; the key row stays."""

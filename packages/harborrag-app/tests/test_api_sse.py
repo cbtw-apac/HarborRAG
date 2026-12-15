@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
+import json
+from collections.abc import AsyncGenerator, AsyncIterator
 
 import pytest
 
-from harborrag_app.api.sse import bounded_sse_frames
+from harborrag_app.api.sse import StreamRecheck, bounded_sse_frames, rechecked_frames
 from harborrag_app.operations.sse import sse_frame
+from harborrag_core.contracts.errors import (
+    HarborAuthError,
+    HarborAuthorizationUnavailableError,
+    HarborNotFoundError,
+)
+
+pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
@@ -58,3 +66,109 @@ async def test_frame_production_keeps_the_consumers_task_identity() -> None:
     stream = bounded_sse_frames(source(), timeout_seconds=1, error_message="deadline exceeded")
     assert len([frame async for frame in stream]) == 3
     assert observed == [owner, owner, owner]
+
+
+class _KeyCheck:
+    """A key check that passes ``passes`` times, then raises ``failure`` on every call."""
+
+    def __init__(self, failure: Exception, *, passes: int = 0) -> None:
+        self.failure = failure
+        self.passes = passes
+        self.calls = 0
+
+    async def __call__(self) -> None:
+        self.calls += 1
+        if self.calls > self.passes:
+            raise self.failure
+
+
+async def _quiet_after_one_frame(closed: list[bool]) -> AsyncGenerator[bytes, None]:
+    try:
+        yield sse_frame("run.status", {"n": 1})
+        await asyncio.Event().wait()
+    finally:
+        closed.append(True)
+
+
+async def _collect(stream: AsyncIterator[bytes]) -> list[bytes]:
+    async with asyncio.timeout(2):
+        return [frame async for frame in stream]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (HarborAuthError("missing or invalid credentials"), "unauthenticated"),
+        (HarborNotFoundError("not found"), "not_found"),
+        (
+            HarborAuthorizationUnavailableError("permission store unavailable"),
+            "dependency_unavailable",
+        ),
+    ],
+    ids=["revoked_key", "revoked_grant", "store_down"],
+)
+async def test_a_quiet_stream_ends_with_one_error_frame_when_its_key_check_fails(
+    failure: Exception, code: str
+) -> None:
+    """A stream that sends nothing is still re-checked, and a failed check ends it once.
+
+    Kills the mutants: the check run only when a frame arrives, which leaves a quiet stream
+    open; and a failed check that leaves the stream open or sends no error frame.
+    """
+    closed: list[bool] = []
+    check = _KeyCheck(failure)
+    loop = asyncio.get_running_loop()
+    recheck = StreamRecheck(check, interval_seconds=0.01, checked_at=loop.time())
+
+    frames = await _collect(rechecked_frames(_quiet_after_one_frame(closed), recheck=recheck))
+
+    assert frames[0] == sse_frame("run.status", {"n": 1})
+    assert len(frames) == 2
+    assert frames[1].startswith(b"event: error\n")
+    assert json.loads(frames[1].split(b"data: ")[1]) == {
+        "code": code,
+        "message": str(failure),
+    }
+    assert check.calls == 1
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_passing_key_check_keeps_relaying_and_runs_every_interval() -> None:
+    """Every frame is relayed while the key check passes, and the check runs on each interval.
+
+    Kills the mutant: the check run once, so a later revocation is never seen.
+    """
+
+    async def slow_source() -> AsyncGenerator[bytes, None]:
+        for index in range(3):
+            await asyncio.sleep(0.03)
+            yield sse_frame("progress", {"index": index})
+
+    check = _KeyCheck(HarborAuthError("missing or invalid credentials"), passes=100)
+    loop = asyncio.get_running_loop()
+    recheck = StreamRecheck(check, interval_seconds=0.01, checked_at=loop.time())
+
+    frames = await _collect(rechecked_frames(slow_source(), recheck=recheck))
+
+    assert frames == [sse_frame("progress", {"index": index}) for index in range(3)]
+    assert check.calls >= 3
+
+
+@pytest.mark.asyncio
+async def test_a_check_due_before_the_first_frame_runs_before_it_is_sent() -> None:
+    """A request whose key check is older than the interval is checked before any frame.
+
+    Kills the mutant: the first check timed from the stream's start, so an answer that took
+    longer than the interval is sent on a key check that is out of date.
+    """
+    closed: list[bool] = []
+    check = _KeyCheck(HarborAuthError("missing or invalid credentials"))
+    loop = asyncio.get_running_loop()
+    recheck = StreamRecheck(check, interval_seconds=60, checked_at=loop.time() - 61)
+
+    frames = await _collect(rechecked_frames(_quiet_after_one_frame(closed), recheck=recheck))
+
+    assert [frame.split(b"\n", 1)[0] for frame in frames] == [b"event: error"]
+    assert closed == [True]

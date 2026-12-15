@@ -12,7 +12,7 @@ from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.models.errors import HarborChatConnectionError
 
-pytestmark = pytest.mark.usefixtures("open_chat_routes")
+pytestmark = pytest.mark.unit
 
 PATH = "/v1/chat/completions"
 
@@ -35,17 +35,17 @@ def client(monkeypatch, service: MockAppService, access: AccessFixture) -> TestC
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_an_unknown_project_is_refused_before_any_frame(
+def test_an_unknown_session_is_refused_before_any_frame(
     client: TestClient, service: MockAppService, *, stream: bool
 ) -> None:
-    """An unknown project answers a JSON 422, streamed or not, before any chat request."""
+    """An unknown session answers a JSON 404, streamed or not, before any chat request."""
     response = client.post(
-        PATH, json={"message": "Hello", "project_ids": ["missing"], "stream": stream}
+        PATH, json={"message": "Hello", "session_id": "ses_missing", "stream": stream}
     )
 
-    assert response.status_code == 422
+    assert response.status_code == 404
     assert response.headers["content-type"].startswith("application/json")
-    assert response.json()["error"]["code"] == "reference_not_found"
+    assert response.json()["error"]["code"] == "not_found"
     assert not service.chat.requests
 
 

@@ -7,7 +7,7 @@ Split out of ``service.py`` so the service keeps only the turn's control flow
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -16,6 +16,7 @@ from harborrag_core.models.chat import HarborChatRequest
 from harborrag_core.ports.config_store import ConfigProvider
 from harborrag_core.ports.conversation import ConversationHistoryRepository
 from harborrag_core.ports.usage import ModelUsageRepository
+from harborrag_engine.chat.scope import RetrievalScope
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import MemoryContext
 from harborrag_runtime.sdk import HarborRAG
@@ -74,37 +75,30 @@ async def prepare_turn(
     identity: MemoryIdentity,
     options: ChatExecutionOptions,
     *,
-    filters: Mapping[str, object] | None = None,
+    scope: RetrievalScope,
 ) -> PreparedTurn:
     """Load the last three exchanges, search the raw query, and build the request.
 
     Context is loaded before the current question is persisted, so the prompt
-    contains that question once; a one-off question has none. Retrieval stays in
-    the caller's tenant and within ``filters``, at the ``retrieval.top_k`` and
-    ``retrieval.rerank`` of the identity's project; older conversation history
-    does not enter the prompt. Results are gated once by the minimum relevance, before they
-    become both the model's evidence and the caller's citations, so an answer is never
-    reported as grounded in a document too weak a match to be shown to the model.
+    contains that question once; a one-off question has none. Retrieval reads only
+    ``scope.access``, within ``scope.filters``, at the ``retrieval.top_k`` and
+    ``retrieval.rerank`` of the identity's project. It searches passages flat: chat never
+    observes the graph or adds graph guidance, whatever ``chat_retrieval_graph_search``
+    says. Older conversation history does not enter the prompt. Results are gated once by
+    the minimum relevance, before they become both the model's evidence and the caller's
+    citations, so an answer is never reported as grounded in a document too weak a match
+    to be shown to the model.
     """
     context = (
         await recent_memory_context(resources.memory, identity, query)
         if identity.session_id is not None
         else empty_memory_context(query)
     )
-    graph_enabled = options.mode == "classic" and (
-        resources.settings.chat_retrieval_graph_search
-        if options.graph_search is None
-        else options.graph_search
-    )
     response = await search_documents(
         resources.runtime(),
         context,
-        identity=identity,
-        acl_subject=options.acl_subject or identity.principal_id,
-        settings=resources.settings,
-        observe_graph=graph_enabled,
+        scope=scope,
         top_k=await chat_top_k(resources.config, identity, resources.settings),
-        filters=filters if filters is not None else options.filters,
         rerank=await chat_rerank(resources.config, identity),
     )
     results = relevant_results(
@@ -119,7 +113,7 @@ async def prepare_turn(
             max_bytes=(
                 resources.settings.topology_retrieval_policy.max_context_tokens * _BYTES_PER_TOKEN
             ),
-            overlay=graph_enabled,
+            overlay=False,
         )
         if results
         else None

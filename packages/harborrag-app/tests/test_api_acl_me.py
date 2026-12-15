@@ -6,6 +6,7 @@ it kills.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 
 import pytest
@@ -18,6 +19,7 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.contracts.access import CallerSummary
+from harborrag_core.ports.conversation import ConversationIdentity
 from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, canary_source_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
@@ -154,9 +156,47 @@ def test_me_openapi_body_is_the_caller_summary(app: FastAPI) -> None:
     assert schema["$ref"].endswith("/CallerSummary")
     properties = document["components"]["schemas"]["CallerSummary"]["properties"]
     assert set(properties) == set(CallerSummary.model_fields)
-    assert len(properties) == 8
+    assert len(properties) == 9
 
 
 def test_me_rejects_a_missing_key(client: TestClient) -> None:
     """Kills: a ``/v1/me`` that answers without a key."""
     assert client.get("/v1/me").status_code == 401
+
+
+def test_moved_key_acts_as_its_old_owner_on_me_and_in_chat(
+    monkeypatch: pytest.MonkeyPatch, access: AccessFixture
+) -> None:
+    """A key moved by migration 0055 shows its old owner and reaches that owner's session.
+
+    The same old owner in another tenant does not reach the session, so a lookup that
+    ignored the tenant would fail this test.
+
+    Kills the mutants: ``legacy_owner`` ignored by ``principal_for`` (the session answers
+    404), left off ``/v1/me``, or dropped by the key check.
+    """
+    store = access.store
+    store.set_legacy_owner("workflow.service", "user-alex")
+    store.set_legacy_owner("tenantb.user", "user-alex")
+    service = MockAppService()
+    asyncio.run(
+        service.conversations.create(ConversationIdentity(CBTW, "mcp", "ses_moved", "user-alex"))
+    )
+    monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
+    body = {"session_id": "ses_moved", "message": "What changed?", "mode": "instant"}
+
+    with TestClient(create_fastapi_app(ApiSettings())) as client:
+        me = _me(client, access, "workflow.service")
+        answered = client.post(
+            "/v1/chat/completions", json=body, headers=access.headers("workflow.service")
+        )
+        foreign = client.post(
+            "/v1/chat/completions", json=body, headers=access.headers("tenantb.user")
+        )
+
+    assert me["legacy_owner"] == "user-alex"
+    assert me["principal_id"] == f"group:{store.group_id('Workflow-Service')}"
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["session_id"] == "ses_moved"
+    assert foreign.status_code == 404
+    assert foreign.json()["error"]["code"] == "not_found"

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, get_args
 
 from harborrag_app.operations.contract import OPERATIONS
 from harborrag_app.operations.etags import etag, version_from_etag
-from harborrag_app.operations.local.chat import acl_subject
+from harborrag_app.operations.principal import Principal
 from harborrag_app.operations.results import Saved, Tagged
 from harborrag_app.operations.schemas.connections import (
     ConnectionChipPage,
@@ -328,6 +328,14 @@ class AdminOps:
             principal_id=acl_subject(scope.principal),
         )
         return ConnectionChipPage.model_validate({"items": items})
+
+
+def acl_subject(principal: Principal) -> str:
+    """Return the subject the picker's document ACLs check: a key's owner, else the subject.
+
+    A key moved from an earlier release checks as its old owner, as MCP does.
+    """
+    return principal.user_id if principal.kind == "api_key" else principal.subject
 
 
 def _category(value: str | None) -> Category | None:

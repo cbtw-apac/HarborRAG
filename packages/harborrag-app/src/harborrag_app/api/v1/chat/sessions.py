@@ -31,9 +31,14 @@ router = APIRouter(prefix="/sessions", dependencies=[Depends(_no_store)])
 
 CREATE_ERRORS = documented_error_responses(
     {
-        403: "Role too low (forbidden) or closed under ACL (closed_under_acl)",
-        422: "A field fails the schema (validation_error), or project_id is unknown in "
-        "the tenant (reference_not_found)",
+        404: "project_id is unknown or outside the key's grants (not_found)",
+        422: "A field fails the schema (validation_error)",
+        503: "The conversation store or the permission store is unavailable",
+    }
+)
+LIST_ERRORS = documented_error_responses(
+    {
+        422: "A malformed or foreign cursor, or a limit out of range",
         503: "The conversation store is unavailable",
     }
 )
@@ -71,7 +76,7 @@ async def create_chat_session(
 
 @router.get(
     "",
-    responses=READ_ERRORS,
+    responses=LIST_ERRORS,
     name="list_chat_sessions",
     **route_kwargs("list_chat_sessions"),
 )

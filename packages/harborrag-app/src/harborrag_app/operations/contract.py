@@ -58,6 +58,7 @@ from harborrag_app.operations.schemas.ingestions import (
 )
 from harborrag_app.operations.schemas.me import MeOut
 from harborrag_app.operations.schemas.schedules import ScheduleOut, SchedulePage
+from harborrag_app.operations.schemas.search import SearchResponse
 from harborrag_app.operations.schemas.settings import SettingsOut, SettingsPatchOut
 from harborrag_core.domain.member import Role
 from harborrag_core.security.access_rules import Action, required_role
@@ -142,9 +143,9 @@ class OperationSpec:
         return LEGACY_ROLE[required_role(self.access.action)]
 
 
-def protected(action: Action) -> RouteAccess:
+def protected(action: Action, *, bucket: RateBucket = "default") -> RouteAccess:
     """Return the access of a route any reader may call."""
-    return RouteAccess(RouteClass.PROTECTED, action)
+    return RouteAccess(RouteClass.PROTECTED, action, bucket=bucket)
 
 
 def admin(action: Action, target: TargetCheck = TargetCheck.TENANT) -> RouteAccess:
@@ -179,6 +180,7 @@ _USE_CASE = TargetCheck.USE_CASE
 
 OPERATIONS: Mapping[str, OperationSpec] = {
     "me": _spec(protected(Action.SEARCH), MeOut, port=False),
+    "search": _spec(protected(Action.SEARCH), SearchResponse),
     "create_user": _spec(admin(_ACCESS), UserCreatedOut, status_code=201, port=False),
     "list_users": _spec(admin(_ACCESS), UserPage, port=False),
     "create_group": _spec(admin(_ACCESS), GroupCreatedOut, status_code=201, port=False),
@@ -226,9 +228,11 @@ OPERATIONS: Mapping[str, OperationSpec] = {
     "read_settings": _spec(admin(_VIEW), SettingsOut),
     "patch_settings": _spec(admin(_SETTINGS), SettingsPatchOut),
     "settings_schema": _spec(admin(_VIEW), dict[str, Any]),
-    "create_chat_completion": _spec(closed(Action.SEARCH, bucket="chat"), ChatCompletionResponse),
-    "create_chat_session": _spec(closed(Action.SEARCH), Session, status_code=201),
-    "list_chat_sessions": _spec(closed(Action.SEARCH), SessionList),
+    "create_chat_completion": _spec(
+        protected(Action.SEARCH, bucket="chat"), ChatCompletionResponse
+    ),
+    "create_chat_session": _spec(protected(Action.SEARCH), Session, status_code=201),
+    "list_chat_sessions": _spec(protected(Action.SEARCH), SessionList),
     "list_conversation_messages": _spec(closed(Action.SEARCH), MessageList),
 }
 

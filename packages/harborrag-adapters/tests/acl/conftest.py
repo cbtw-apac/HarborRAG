@@ -122,6 +122,10 @@ class PermissionWorld(Protocol):
         """Make the key ``name`` expire at ``at``."""
         ...
 
+    async def set_legacy_owner(self, name: str, owner: str) -> None:
+        """Give the key ``name`` an old owner, as migration 0055 does for a moved key."""
+        ...
+
     async def revoke_grant(self, group_name: str, source_key: str) -> None:
         """Remove the grants a group holds on one source; ``KeyError`` when it holds none."""
         ...
@@ -192,6 +196,10 @@ class InMemoryWorld:
     async def set_key_expiry(self, name: str, at: datetime) -> None:
         """Make the key ``name`` expire at ``at``."""
         self._store.set_key_expiry(name, at)
+
+    async def set_legacy_owner(self, name: str, owner: str) -> None:
+        """Give the key ``name`` an old owner."""
+        self._store.set_legacy_owner(name, owner)
 
     async def revoke_grant(self, group_name: str, source_key: str) -> None:
         """Remove the grants a group holds on one source."""

@@ -98,7 +98,6 @@ def test_calls_over_the_default_limit_are_refused_until_the_window_moves(
     assert client.get("/v1/admin/connections", headers=editor).status_code == 200
 
 
-@pytest.mark.usefixtures("open_chat_routes")
 def test_the_chat_bucket_is_separate_and_per_principal(
     client: TestClient, access: AccessFixture
 ) -> None:

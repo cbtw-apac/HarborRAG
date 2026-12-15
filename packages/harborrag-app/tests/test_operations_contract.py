@@ -32,7 +32,7 @@ def test_the_table_names_exactly_the_v1_routes() -> None:
     names = {route.name for route in _v1_routes()}
 
     assert set(OPERATIONS) == names
-    assert len(names) == 52
+    assert len(names) == 53
 
 
 def test_every_route_matches_its_table_entry() -> None:
@@ -71,6 +71,7 @@ def test_schema_modules_import_without_fastapi(monkeypatch: pytest.MonkeyPatch) 
         "harborrag_app.operations.schemas.ingestions",
         "harborrag_app.operations.schemas.chat",
         "harborrag_app.operations.schemas.me",
+        "harborrag_app.operations.schemas.search",
         "harborrag_app.operations.contract",
     ):
         monkeypatch.delitem(sys.modules, name, raising=False)
@@ -80,6 +81,7 @@ def test_schema_modules_import_without_fastapi(monkeypatch: pytest.MonkeyPatch) 
         "harborrag_app.operations.schemas.ingestions",
         "harborrag_app.operations.schemas.chat",
         "harborrag_app.operations.schemas.me",
+        "harborrag_app.operations.schemas.search",
         "harborrag_app.operations.contract",
     ):
         assert importlib.import_module(name) is not None

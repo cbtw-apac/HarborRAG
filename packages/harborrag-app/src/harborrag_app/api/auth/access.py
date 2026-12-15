@@ -15,6 +15,7 @@ Typical usage example:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator, Sequence
@@ -50,6 +51,7 @@ from harborrag_core.security.grants import CallerAccess
 from harborrag_engine.security.access_service import AccessRequest, AccessService
 
 from ..rate_limit import charge
+from ..sse import StreamRecheck
 from .dependencies import UNAUTHENTICATED, bearer_scheme, get_access_service
 from .tenancy import requested_tenant
 
@@ -96,9 +98,7 @@ async def authenticate_caller(
         HarborAuthorizationUnavailableError: The permission store could not be read.
     """
     _registered_access(request)
-    if credentials is None:
-        raise HarborAuthError(UNAUTHENTICATED)
-    return await _caller_access(service, credentials.credentials)
+    return await _caller_access(service, _raw_key(credentials))
 
 
 async def authorize_request(
@@ -145,12 +145,60 @@ async def authorize_request(
 AuthorizedDependency = Annotated[AuthorizedRequest, Depends(authorize_request)]
 
 
+async def stream_recheck(
+    request: Request,
+    authorized: AuthorizedDependency,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)],
+    tenant: Annotated[TenantId | None, Depends(requested_tenant)],
+    service: Annotated[AccessService, Depends(get_access_service)],
+) -> StreamRecheck:
+    """Return how an event stream of this request re-runs its key check while it is open.
+
+    It runs after ``authorize_request`` and repeats the same checks on the same key,
+    tenant and route, at least every ``access_cache_ttl_seconds``. The raw key stays in
+    the returned check and is never logged.
+
+    Args:
+        request: The request being served.
+        authorized: The request's own key check, which must have passed.
+        credentials: The ``Authorization: Bearer`` credential.
+        tenant: The tenant the request names, or ``None`` for the key's own.
+        service: Resolves keys and decides what the caller may do.
+
+    Returns:
+        The check, its interval and when the request's own check ran.
+    """
+    del authorized
+    route = _registered_access(request)
+    raw_key = _raw_key(credentials)
+    checked = AccessRequest(_checked_action(route), tenant_id=tenant)
+
+    async def check() -> None:
+        await service.check_request(await _caller_access(service, raw_key), checked)
+
+    return StreamRecheck(
+        check,
+        interval_seconds=service.cache_ttl.total_seconds(),
+        checked_at=asyncio.get_running_loop().time(),
+    )
+
+
+StreamRecheckDependency = Annotated[StreamRecheck, Depends(stream_recheck)]
+
+
 def _registered_access(request: Request) -> RouteAccess:
     """Return the registry's entry of the matched route, or fail closed without one."""
     route = route_access(_route_name(request))
     if route is None:
         raise HarborConfigurationError("route has no access classification")
     return route
+
+
+def _raw_key(credentials: HTTPAuthorizationCredentials | None) -> str:
+    """Return the presented key, or the one 401 when none was sent."""
+    if credentials is None:
+        raise HarborAuthError(UNAUTHENTICATED)
+    return credentials.credentials
 
 
 def _route_name(request: Request) -> str:

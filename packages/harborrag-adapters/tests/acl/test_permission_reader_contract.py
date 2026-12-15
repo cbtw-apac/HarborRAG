@@ -140,6 +140,23 @@ async def test_load_key_unknown_key_is_none(permission_world: PermissionWorld) -
     assert await permission_world.reader.load_key(ApiKeyId("0" * 24)) is None
 
 
+async def test_load_key_keeps_a_moved_keys_legacy_owner(
+    permission_world: PermissionWorld,
+) -> None:
+    """A key moved by migration 0055 loads with its old owner; every other key has none.
+
+    Kills the mutant: ``legacy_owner`` left out of the key statement, so a moved key acts as
+    its group over HTTP and its conversations are lost.
+    """
+    await permission_world.set_legacy_owner("workflow.service", "user-alex")
+
+    moved = await _load(permission_world, "workflow.service")
+    other = await _load(permission_world, "hr.user")
+
+    assert (moved.legacy_owner, other.legacy_owner) == ("user-alex", None)
+    assert moved.caller.id == permission_world.group_id("Workflow-Service")
+
+
 async def test_load_key_datetimes_are_timezone_aware(permission_world: PermissionWorld) -> None:
     """Expiry and revocation come back timezone-aware UTC, so the engine can compare them.
 
