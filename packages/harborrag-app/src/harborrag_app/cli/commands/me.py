@@ -10,9 +10,8 @@ from harborrag_app.cli.globals import (
     YesOption,
     current_globals,
 )
-from harborrag_app.cli.invoke import run_operation
-from harborrag_app.operations.local import LocalOperations
-from harborrag_app.operations.scope import Scope
+from harborrag_app.cli.invoke import run_standalone
+from harborrag_app.cli.local_mode import cli_scope
 
 
 def command(
@@ -22,12 +21,13 @@ def command(
     config: ConfigOption = None,
     yes: YesOption = False,
 ) -> None:
-    """Show the principal, role and tenants the CLI acts with."""
+    """Show the local operator the CLI acts as and the tenant it acts in."""
     resolved = current_globals(
         tenant=tenant, output=output, profile=profile, config=config, yes=yes
     )
-    run_operation("me", _me, globals=resolved)
 
+    async def _local_operator() -> object:
+        scope = cli_scope(resolved.tenant)
+        return {"principal": scope.principal.subject, "tenant_id": scope.tenant_id, "mode": "local"}
 
-async def _me(operations: LocalOperations, scope: Scope) -> object:
-    return await operations.me(scope.principal, tenant_id=scope.tenant_id)
+    run_standalone(_local_operator, globals=resolved)

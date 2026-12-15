@@ -47,6 +47,8 @@ class LoadedKey:
         revoked_at: When the key was revoked, timezone-aware UTC, or ``None`` while it is not.
         group_ids: Groups the caller belongs to.
         grants: Grants held by those groups, ordered by grant ID.
+        legacy_owner: Old owner, such as ``user-alex``, of a key moved from an earlier
+            release; ``None`` for every other key.
     """
 
     key_id: ApiKeyId
@@ -57,6 +59,7 @@ class LoadedKey:
     revoked_at: datetime | None
     group_ids: frozenset[GroupId]
     grants: tuple[Grant, ...]
+    legacy_owner: str | None = None
 
 
 @runtime_checkable
@@ -81,9 +84,9 @@ class PermissionReader(Protocol):
     async def caller_grants(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:
         """Return the caller's group IDs and the grants those groups hold.
 
-        Read fresh, without any cache, for the admin ``explain`` operation and the HTTP
-        ``/v1/me`` endpoint. Only groups of ``caller.tenant_id`` count, so a caller named
-        with another tenant has no groups and no grants. So does a service caller whose
+        Read fresh, without any cache, for the admin ``explain`` operation. Only groups
+        of ``caller.tenant_id`` count, so a caller named with another tenant has no
+        groups and no grants. So does a service caller whose
         group no longer exists.
 
         Args:

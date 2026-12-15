@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from app_test_access import KEY_FOR_ROLE, AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_api_admin_connections import _BODY, _SECRET, _token
+from test_api_admin_connections import _BODY
 
 from harborrag_adapters.repositories.database.control_plane.config_store import SqlSettingsStore
 from harborrag_adapters.repositories.database.control_plane.engine import (
@@ -43,9 +44,10 @@ class _Env:
     client: TestClient
     store: SqlSettingsStore
     plane: ControlPlaneRepositories
+    access: AccessFixture
 
     def headers(self, role: str) -> dict[str, str]:
-        return {"Authorization": f"Bearer {_token(role, ['acme'])}", "X-Tenant-Id": "acme"}
+        return self.access.headers(f"acme.{KEY_FOR_ROLE[role]}", **{"X-Tenant-Id": "acme"})
 
     def get(self, role: str = "admin", **params: Any) -> Any:
         return self.client.get(_URL, params=params, headers=self.headers(role))
@@ -72,7 +74,7 @@ class _App(MockAppService):
 
 
 @pytest.fixture
-def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Env]:
+def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, access: AccessFixture) -> Iterator[_Env]:
     dsn = f"sqlite+aiosqlite:///{tmp_path / 'control.db'}"
     run_migrations(dsn)
     engine = create_control_plane_engine(dsn)
@@ -90,9 +92,9 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Env]:
     service = SettingsService(control_plane=lambda: plane, registry=registry)
     app_service = _App(world, service)
     monkeypatch.setattr(api_app, "select_app_service", lambda: (app_service, "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as client:
-        admin = {"Authorization": f"Bearer {_token('admin', ['acme'])}", "X-Tenant-Id": "acme"}
+        admin = access.headers("acme.admin", **{"X-Tenant-Id": "acme"})
         for path, body in (
             ("demo/connections/demo-tickets", _RAISED_BODY),
             ("demo/connections/demo-wiki", _BODY),
@@ -103,7 +105,7 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Env]:
                 == 201
             )
         _seed(client, store)
-        yield _Env(client, store, plane)
+        yield _Env(client, store, plane, access)
 
 
 def _seed(client: TestClient, store: SqlSettingsStore) -> None:
@@ -189,7 +191,7 @@ def test_patch_applies_and_records_actor(env: _Env) -> None:
     assert reread.headers["ETag"] == 'W/"rev-4"'
     logged = env.client.portal.call(lambda: env.store.revision("acme", 4))  # type: ignore[union-attr]
     assert logged is not None
-    assert (logged.source, logged.created_by) == ("api", "u_alex")
+    assert (logged.source, logged.created_by) == ("api", env.access.principal_id("acme.admin"))
     assert (
         env.patch({"chunking.max_tokens": 200}, role="editor", level="project:demo").status_code
         == 403

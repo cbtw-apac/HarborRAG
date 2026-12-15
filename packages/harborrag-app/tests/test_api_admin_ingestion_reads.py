@@ -7,9 +7,10 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
-from test_api_admin_connections import _BODY, _PATH, _SECRET, _token
+from test_api_admin_connections import _BODY, _PATH
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
@@ -176,13 +177,13 @@ def world() -> ConnectionWorld:
 
 @pytest.fixture
 def client(
-    monkeypatch: pytest.MonkeyPatch, runs: _Runs, world: ConnectionWorld
+    monkeypatch: pytest.MonkeyPatch, runs: _Runs, world: ConnectionWorld, access: AccessFixture
 ) -> Iterator[TestClient]:
     app_service = _App(world, runs)
     monkeypatch.setattr(api_app, "select_app_service", lambda: (app_service, "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('editor', ['acme', 'globex'])}"
+        test_client.headers.update(access.headers("acme.ingestor"))
         test_client.headers["X-Tenant-Id"] = "acme"
         assert test_client.put(_PATH, json=_BODY).status_code == 201
         wiki = "/v1/admin/projects/demo/connections/demo-wiki"
@@ -393,8 +394,8 @@ def test_limit_above_100_is_rejected(client: TestClient) -> None:
     assert client.get(_LIST, params={"limit": 101}).status_code == 422
 
 
-def test_reader_token_is_forbidden(client: TestClient) -> None:
-    headers = {"Authorization": f"Bearer {_token('reader', ['acme'])}"}
+def test_reader_token_is_forbidden(client: TestClient, access: AccessFixture) -> None:
+    headers = access.headers("acme.reader")
 
     assert client.get(_LIST, headers=headers).status_code == 403
     assert client.get(f"{_LIST}/ing_old", headers=headers).status_code == 403

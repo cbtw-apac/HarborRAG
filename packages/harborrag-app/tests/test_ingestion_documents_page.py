@@ -6,9 +6,9 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
-from test_api_admin_connections import _SECRET, _token
 from test_api_admin_ingestion_reads import without_offset
 
 from harborrag_app.api import app as api_app
@@ -133,12 +133,14 @@ def runs() -> _Runs:
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, runs: _Runs) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, runs: _Runs, access: AccessFixture
+) -> Iterator[TestClient]:
     world = connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
     monkeypatch.setattr(api_app, "select_app_service", lambda: (_App(world, runs), "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('editor', ['acme', 'globex'])}"
+        test_client.headers.update(access.headers("acme.ingestor"))
         test_client.headers["X-Tenant-Id"] = "acme"
         yield test_client
 
@@ -224,8 +226,10 @@ def test_a_run_of_another_tenant_or_a_missing_run_is_404(client: TestClient) -> 
     assert client.get("/v1/admin/ingestions/ing_other/events").status_code == 404
 
 
-def test_reader_is_forbidden_on_documents_and_events(client: TestClient) -> None:
-    headers = {"Authorization": f"Bearer {_token('reader', ['acme'])}"}
+def test_reader_is_forbidden_on_documents_and_events(
+    client: TestClient, access: AccessFixture
+) -> None:
+    headers = access.headers("acme.reader")
 
     assert client.get(_URL, headers=headers).status_code == 403
     assert client.get("/v1/admin/ingestions/ing_1/events", headers=headers).status_code == 403

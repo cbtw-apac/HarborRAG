@@ -19,10 +19,13 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    ACCESS_MAX_OVERFLOW,
+    ACCESS_POOL_SIZE,
     SqlPermissionReader,
 )
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
-from harborrag_engine.security.access_service import AccessService
+from harborrag_engine.security.access_service import UNVERIFIED_KEY_READS, AccessService
+from harborrag_runtime.application.composition.selection import select_access_resources
 from harborrag_runtime.composition import access as access_composition
 from harborrag_runtime.composition.access import AccessResources, open_access_resources
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -261,6 +264,28 @@ def test_postgres_access_url_in_dev_is_not_checked(sqlite_dsn: str) -> None:
     assert open_access_resources(settings).check_login_is_read_only is False
 
 
+def test_unverified_keys_can_hold_only_part_of_the_access_pool() -> None:
+    """Kills a share of reads for unverified keys that could take every pooled connection.
+
+    Counted twice, because a read abandoned at its deadline keeps its connection while the
+    next one already runs.
+    """
+    assert 2 * UNVERIFIED_KEY_READS < ACCESS_POOL_SIZE + ACCESS_MAX_OVERFLOW
+
+
+def test_select_access_resources_reads_the_environment(
+    monkeypatch: pytest.MonkeyPatch, sqlite_dsn: str
+) -> None:
+    """Mutant killed: the API's selection building the service from defaults, not the env."""
+    monkeypatch.setenv("HARBORRAG_ENV", "dev")
+    monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", sqlite_dsn)
+
+    resources = select_access_resources()
+
+    assert isinstance(resources.service, AccessService)
+    assert resources.engine.url.render_as_string(hide_password=False) == sqlite_dsn
+
+
 @pytest.mark.asyncio
 async def test_start_refuses_a_login_that_can_write_acl_tables() -> None:
     """Mutant killed: write check skipped."""
@@ -272,6 +297,7 @@ async def test_start_refuses_a_login_that_can_write_acl_tables() -> None:
 
 @pytest.mark.asyncio
 async def test_start_accepts_a_read_only_login() -> None:
+    """Mutant killed: a check that refuses every login, even one with no access table."""
     await _resources(_Engine(())).start()
 
 

@@ -1,4 +1,4 @@
-"""In-process identity, source-type, connection and project operations.
+"""In-process source-type, connection and project operations.
 
 The transport chooses status codes and headers.
 """
@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, get_args
 from harborrag_app.operations.contract import OPERATIONS
 from harborrag_app.operations.etags import etag, version_from_etag
 from harborrag_app.operations.local.chat import acl_subject
-from harborrag_app.operations.principal import Principal, authorize_role
 from harborrag_app.operations.results import Saved, Tagged
 from harborrag_app.operations.schemas.connections import (
     ConnectionChipPage,
@@ -26,7 +25,6 @@ from harborrag_app.operations.schemas.connections import (
     SourceTypeName,
     SourceTypePage,
 )
-from harborrag_app.operations.schemas.me import MeOut, MePrincipal
 from harborrag_app.operations.scope import ConnectionRef, Scope
 from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.domain.connection import ConnectionStatus
@@ -42,41 +40,12 @@ if TYPE_CHECKING:
 
 
 class AdminOps:
-    """The identity, source-type, connection and project operations of ``LocalOperations``.
+    """The source-type, connection and project operations of ``LocalOperations``.
 
     ``LocalOperations`` sets ``_app_service``, whose connection and project services run them.
     """
 
     _app_service: AppService
-
-    async def me(self, principal: Principal, *, tenant_id: str | None) -> MeOut:
-        """Describe the credential, so a client can pick its screens and its tenant.
-
-        Args:
-            principal: The verified caller.
-            tenant_id: The tenant picked for the call; ``None`` when several are held and
-                none was named.
-
-        Returns:
-            The principal, the picked tenant, every tenant held and the role.
-
-        Raises:
-            TenantForbiddenError: The principal does not hold ``tenant_id``.
-        """
-        if tenant_id is None:
-            authorize_role(principal, OPERATIONS["me"].role)
-        else:
-            Scope(principal, tenant_id).require(OPERATIONS["me"].role)
-        return MeOut(
-            principal=MePrincipal(
-                principal_type=principal.kind,  # type: ignore[arg-type]  # api_key or user
-                principal_id=principal.subject,
-                name=principal.name or principal.subject,
-            ),
-            tenant_id=tenant_id,
-            tenants=sorted(principal.tenant_ids),
-            role=principal.role,
-        )
 
     async def list_source_types(self, scope: Scope, *, category: str | None) -> SourceTypePage:
         """List each source type with its credential and config schemas and form hints.

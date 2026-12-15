@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import socket
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
-import jwt
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
@@ -19,32 +19,12 @@ from harborrag_app.api.settings import ApiSettings
 from harborrag_core.domain.schedule import ScheduleSlot
 from harborrag_runtime.observability.schedule_metrics import SCHEDULE_SLOT_METRICS
 
-_SECRET = "test-secret-at-least-32-bytes-long-for-hs256"
 _SCRAPE = "scrape-token-0123456789abcdef"
 _OPS = "http://testserver:9465"
 
 
-def _admin_token() -> str:
-    now = datetime.now(UTC)
-    return jwt.encode(
-        {
-            "sub": "u_admin",
-            "role": "admin",
-            "tenants": ["acme"],
-            "iat": now - timedelta(seconds=1),
-            "exp": now + timedelta(minutes=5),
-            "iss": "harborrag",
-            "aud": "harborrag-api",
-        },
-        _SECRET,
-        algorithm="HS256",
-    )
-
-
 def _settings(**overrides: object) -> ApiSettings:
     values: dict[str, object] = {
-        "auth_mode": "hmac",
-        "auth_secret": _SECRET,
         "ops_port": 9465,
         "metrics_scrape_token": SecretStr(_SCRAPE),
         **overrides,
@@ -60,11 +40,12 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         yield test_client
 
 
-@pytest.mark.parametrize(
-    "authorization", [None, f"Bearer {_admin_token()}", "Bearer wrong"], ids=["none", "jwt", "bad"]
-)
-def test_the_ops_port_wants_the_scrape_token(client: TestClient, authorization: str | None) -> None:
-    headers = {"Authorization": authorization} if authorization else {}
+@pytest.mark.parametrize("credential", [None, "api-key", "wrong"], ids=["none", "api-key", "bad"])
+def test_the_ops_port_wants_the_scrape_token(
+    client: TestClient, access: AccessFixture, credential: str | None
+) -> None:
+    tokens = {"api-key": access.keys["acme.admin"], "wrong": "wrong"}
+    headers = {} if credential is None else {"Authorization": f"Bearer {tokens[credential]}"}
 
     response = client.get(f"{_OPS}/metrics", headers=headers)
 

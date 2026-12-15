@@ -13,6 +13,11 @@ chat pages cover [which model answers](models.md),
 [limits, retries and cost](limits.md). AI agents and IDEs query HarborRAG
 through the [MCP tools](../detailed-guides/mcp-server/README.md) instead.
 
+> **Closed over HTTP.** A missing or invalid key still gets `401`, and a tenant outside
+> the key's grants `404`; any other key gets `403 closed_under_acl` from every chat route
+> until access control covers chat. The calls below work
+> again then; this page keeps their shape.
+
 ## Before you start
 
 - A running HarborRAG with at least one ingested source. The
@@ -32,6 +37,7 @@ A one-off question searches the whole tenant and is not stored:
 
 ```bash
 curl --fail-with-body http://127.0.0.1:8000/v1/chat/completions \
+  --header "Authorization: Bearer $KEY" \
   --header 'Content-Type: application/json' \
   --data '{"message":"Explain HarborRAG in one paragraph."}'
 ```
@@ -43,13 +49,14 @@ mode. The shipped `env-example/.env.api.example` sets `tenant_shared`; a deploym
 created from an older template has no such lines and runs `source_acl`. See
 [Troubleshooting](../troubleshooting/README.md#retrieval-chat-and-mcp).
 
-The development stack runs with `HARBORRAG_AUTH_MODE=none` and needs no
-credential. With authentication on, add `--header 'Authorization: Bearer <token>'`;
-the route needs the `reader` role. The tenant (the isolated workspace whose
-content is searched) comes from the credential, or from an
-`X-Tenant-Id: <tenant>` header when the credential holds several tenants.
+Every call needs `--header 'Authorization: Bearer <key>'`, on the development stack too.
+Issue the first key with `harborrag auth bootstrap-admin`; see
+[Issue keys with `auth bootstrap-admin`](../upgrading/2.1.0.md#5-issue-keys-with-auth-bootstrap-admin).
+The route needs the `reader` role. The tenant (the isolated workspace whose content is
+searched) is the key's own, or the one an `X-Tenant-Id: <tenant>` header names when the
+key's grants span every tenant.
 
-Each session belongs to one signed user in one tenant; see
+Each session belongs to one caller in one tenant; see
 [Identity and scope](memory.md#identity-and-scope).
 
 ## Ask in a session
@@ -61,6 +68,7 @@ question. The `Idempotency-Key` header makes the request safe to retry
 
 ```bash
 curl --fail-with-body http://127.0.0.1:8000/v1/chat/completions \
+  --header "Authorization: Bearer $KEY" \
   --header 'Content-Type: application/json' \
   --header 'Idempotency-Key: 5f0c2b1e-8d4a-4c3e-9f7b-1a2b3c4d5e6f' \
   --data '{"session_id":"<session-id>","message":"Which services does the DEMO-1 design change?"}'
@@ -250,11 +258,12 @@ paths. See [Chat models](models.md) for the catalog and per-tenant models.
 | GET | `/v1/chat/sessions` | List your chat sessions, newest first; `q` searches titles |
 | GET | `/v1/chat/sessions/{session_id}/messages` | Read a session's history, newest first |
 
-The session routes take the tenant from the credential, or from `X-Tenant-Id`
-when the credential holds several. Create a session scoped to a project:
+The session routes take the key's own tenant, or the one `X-Tenant-Id` names when the
+key's grants span every tenant. Create a session scoped to a project:
 
 ```bash
 curl --fail-with-body http://127.0.0.1:8000/v1/chat/sessions \
+  --header "Authorization: Bearer $KEY" \
   --header 'Content-Type: application/json' \
   --data '{"title": "Worker rollout questions", "project_id": "<project-id>"}'
 ```
@@ -341,7 +350,7 @@ replace these in clients:
 - `mode: "agent"` is removed and answers `422`.
 
 Authenticated ownership changes from the shared `DEFAULT_USER` to the
-configured signed user claim. Existing authenticated sessions stored under
+caller behind the key. Existing authenticated sessions stored under
 `DEFAULT_USER` cannot be assigned to individual people automatically: map them
 from trusted ownership records, or start fresh sessions. Do not make the old
 shared namespace visible to every authenticated user.

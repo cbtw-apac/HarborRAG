@@ -101,11 +101,13 @@ in the background. Read the ingestion first:
 
 ```bash
 curl --fail-with-body \
+  --header "Authorization: Bearer $TOKEN" \
   http://127.0.0.1:8000/v1/admin/ingestions/INGESTION_ID
 ```
 
-The local stack answers without a token. On a deployment that requires one, send the
-`Authorization` header shown in [Connections](../connections.md#add-a-connection). From the
+`$TOKEN` is a HarborRAG key with the `ingestor` role or higher; the local stack needs one
+too. The first key comes from `harborrag auth bootstrap-admin`; see
+[Connections](../connections.md#before-you-start). From the
 CLI, `uv run harborrag ingestions get INGESTION_ID` reads the same run.
 
 `counters.discovered` above 0 with `counters.processed` at 0 can mean the first bounded
@@ -158,6 +160,8 @@ Chat answers over HTTP and the CLI only; the MCP server exposes retrieval tools 
 | HTTP chat or `uv run harborrag chat` answers that no sources were retrieved, or its answer has no citations although content is ingested | The tenant runs `source_acl`, where a caller with no source permissions gets no sources. The shipped `env-example/.env.api.example` sets `tenant_shared`, so an `env/.env.api` created from an older template, or a tenant other than the shared one, lands here. `uv run harborrag doctor` shows the `corpus mode` the CLI uses | Add `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and `HARBORRAG_CORPUS_SHARED_TENANT_ID=*` (or one tenant, such as `DEFAULT`) to `env/.env.api` and restart the API; the CLI reads those two lines from the same file, and an exported variable outranks it. See [Ask from the CLI](../chat/README.md#ask-from-the-cli) and [Read access inside a tenant](../configuration/workspace-mode.md#read-access-inside-a-tenant) |
 | Chat fails with `environment variable HARBORRAG_CHAT_API_KEY is not set`, or names another model variable | `config/models/models.yaml` expands the key and the model names before the first call | Fill in `env/.env.models`, or inject the same values through the deployment's secret manager; see [Model configuration](../configuration/model-config.md#the-shipped-catalog) |
 | Answers got worse after a change of `HARBORRAG_EMBED_MODEL`, with no error | The stored vectors come from the previous embedding model; both models write 1536 dimensions, so nothing fails | Re-ingest every connection with `uv run harborrag ingestions start PROJECT_ID/CONNECTION_ID --mode force`; see [Model configuration](../configuration/model-config.md#the-shipped-catalog) |
+| Every `/v1` call answers `401` | The `Authorization: Bearer <key>` header is missing, or the key is expired or revoked. JWTs and `HARBORRAG_AUTH_MODE=none` no longer exist | Issue a key with `harborrag auth bootstrap-admin` and send it; `harborrag auth keys list` shows each key's state; see [Upgrade from 2.0.1 to 2.1.0](../upgrading/2.1.0.md#5-issue-keys-with-auth-bootstrap-admin) |
+| HTTP chat or the connection picker answers `403 closed_under_acl` | These routes are closed to every valid key in its own tenant until access control covers them | Nothing to fix on your side; use another search surface until then |
 | HTTP chat returns `409 no_indexed_content` | Nothing is published in the session's or the question's projects | Ingest a connection of that project first; see [Chat](../chat/README.md#handle-errors) |
 | HTTP chat returns `503 llm_unavailable` | Model configuration, credentials, provider reachability or a provider limit failed; provider details are not returned to callers | Read the API logs, and check the chat family with `uv run --env-file env/.env.models python -m harborrag_adapters.models validate config/models/models.yaml --family chat` |
 | The API answers `503 dependency_unavailable` | A store, such as Qdrant, FalkorDB or the S3 object store (MinIO), is down or timing out. `details.dependency` names it when known | Start or fix the store; `uv run harborrag doctor` checks each one. Ingestion retries such failures on its own |

@@ -18,9 +18,7 @@ def _deadline_scopes(dependant: Dependant) -> list[str | None]:
 
 @pytest.mark.unit
 def test_every_capacity_deadline_is_disarmed_when_its_handler_returns() -> None:
-    app = create_fastapi_app(
-        ApiSettings(env="dev", host="127.0.0.1", auth_mode="none", docs_enabled=False)
-    )
+    app = create_fastapi_app(ApiSettings(env="dev", host="127.0.0.1", docs_enabled=False))
 
     scopes = {
         f"{sorted(route.methods)[0]} {route.path}": _deadline_scopes(route.dependant)

@@ -182,7 +182,7 @@ async def test_chat_sessions_are_listed_for_their_own_user_only(
 async def test_the_operations_table_names_every_port_method() -> None:
     methods = {name for name in dir(Operations) if not name.startswith("_")}
 
-    assert methods == set(OPERATIONS)
+    assert methods == {name for name, spec in OPERATIONS.items() if spec.port}
 
 
 @pytest.mark.parametrize(

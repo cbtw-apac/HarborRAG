@@ -37,15 +37,16 @@ uv run harborrag me -o yaml
 ```
 
 ```yaml
-principal:
-  principal_type: user
-  principal_id: cli:alex
-  name: cli:alex
+principal: cli:alex
 tenant_id: DEFAULT
-tenants:
-- '*'
-role: owner
+mode: local
 ```
+
+`harborrag me` describes the local operator, not a key. Over HTTP, `GET /v1/me` describes
+the key that made the request: `principal_id`, `caller_kind`, `user_id` (`null` for a
+service key), `key_id`, `tenant_id`, `group_ids`, `grants` (each with `grant_id`,
+`group_id`, `tenant_id`, `project_id`, `source_id`, `all_tenants` and `role`) and `role`,
+the highest role among the grants or `null`. It carries no name, email or key secret.
 
 ### Find the HTTP route of a command
 
@@ -675,7 +676,9 @@ uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
 - `revoke` revokes one key by ID, or with `--tenant` and `--owner` every active key of
   one owner in a tenant. The owner is `user:<user_id>`, `group:<group_id>`, or the old
   owner of a key moved from an earlier release, such as `user-alex`. The reason is
-  recorded on the key, and the audit log records who revoked it.
+  recorded on the key, and the audit log records who revoked it. The HTTP API may accept
+  the key for up to `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` more, 60 by default; restart it
+  to cut the key off at once.
 
 `bootstrap-admin` and `auth keys` take the global options and print like the other
 commands. A command prints the object itself, such as `{"key_id": …, "environment": …,

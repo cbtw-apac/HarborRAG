@@ -691,11 +691,11 @@ def test_api_secret_configuration_stays_in_an_ignored_environment_file() -> None
     assert "path: ${HARBORRAG_API_ENV_FILE:-../../env/.env.api}" in compose
     assert "CONFLUENCE_TOKEN" not in compose
     assert "JIRA_TOKEN" not in compose
-    assert "HARBORRAG_AUTH_MODE=none" in example
-    assert "HARBORRAG_ALLOW_INSECURE_DEV=true" in example
     assert "HARBORRAG_API_BIND_ADDRESS=127.0.0.1" in example
-    assert "# HARBORRAG_AUTH_SECRET=" in example
-    assert "HARBORRAG_AUTH_SECRET=REPLACE" not in example
+    assert "harborrag auth bootstrap-admin" in example
+    assert "HARBORRAG_AUTH_MODE=" not in example
+    assert "HARBORRAG_ALLOW_INSECURE_DEV=" not in example
+    assert "HARBORRAG_AUTH_SECRET=" not in example
 
 
 def test_down_subcommand_stops_composed_projects_in_reverse_order() -> None:

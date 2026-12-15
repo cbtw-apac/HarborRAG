@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_conversations import (
     ALICE,
     BOB,
     CONVERSATIONS,
     auth,
-    hmac_app,
+    chat_app,
     message,
     seed,
 )
@@ -18,6 +19,8 @@ from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
 from harborrag_core.ports.conversation import encode_conversation_cursor
+
+pytestmark = pytest.mark.usefixtures("open_chat_routes")
 
 
 @pytest.fixture
@@ -27,7 +30,7 @@ def service() -> MockAppService:
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> Iterator[TestClient]:
-    with TestClient(hmac_app(monkeypatch, service)) as test_client:
+    with TestClient(chat_app(monkeypatch, service)) as test_client:
         yield test_client
 
 
@@ -45,8 +48,10 @@ def _ids(payload: dict[str, object]) -> list[str]:
 async def test_messages_come_back_newest_first(
     client: TestClient,
     service: MockAppService,
+    access: AccessFixture,
 ) -> None:
     await seed(
+        access,
         service,
         "session-1",
         messages=(
@@ -55,7 +60,7 @@ async def test_messages_come_back_newest_first(
         ),
     )
 
-    response = client.get(_path(), headers=auth())
+    response = client.get(_path(), headers=auth(access))
 
     assert response.status_code == 200
     payload = response.json()
@@ -78,10 +83,12 @@ async def test_messages_come_back_newest_first(
 async def test_a_partial_answer_is_left_out_of_history(
     client: TestClient,
     service: MockAppService,
+    access: AccessFixture,
 ) -> None:
     """A stream that died mid-answer must never read as a finished answer."""
 
     await seed(
+        access,
         service,
         "session-1",
         messages=(
@@ -96,26 +103,28 @@ async def test_a_partial_answer_is_left_out_of_history(
         ),
     )
 
-    response = client.get(_path(), headers=auth())
+    response = client.get(_path(), headers=auth(access))
 
     assert _ids(response.json()) == ["msg-1"]
-    assert client.get(CONVERSATIONS, headers=auth()).json()["items"][0]["message_count"] == 1
+    assert client.get(CONVERSATIONS, headers=auth(access)).json()["items"][0]["message_count"] == 1
 
 
 @pytest.mark.asyncio
 async def test_unparseable_stored_citations_read_back_as_none(
     client: TestClient,
     service: MockAppService,
+    access: AccessFixture,
 ) -> None:
     """An older or hand-edited payload must not turn a read into a 500."""
 
     await seed(
+        access,
         service,
         "session-1",
         messages=(message("msg-1", "assistant", "answer", citations_json="not json"),),
     )
 
-    response = client.get(_path(), headers=auth())
+    response = client.get(_path(), headers=auth(access))
 
     assert response.status_code == 200
     assert response.json()["items"][0]["citations"] == []
@@ -125,18 +134,20 @@ async def test_unparseable_stored_citations_read_back_as_none(
 async def test_paging_walks_the_history_exactly_once(
     client: TestClient,
     service: MockAppService,
+    access: AccessFixture,
 ) -> None:
     await seed(
+        access,
         service,
         "session-1",
         messages=tuple(message(f"msg-{index}") for index in range(3)),
     )
 
-    first = client.get(_path(), params={"limit": 2}, headers=auth()).json()
+    first = client.get(_path(), params={"limit": 2}, headers=auth(access)).json()
     second = client.get(
         _path(),
         params={"limit": 2, "cursor": first["next_cursor"]},
-        headers=auth(),
+        headers=auth(access),
     ).json()
 
     assert _ids(first) == ["msg-2", "msg-1"]
@@ -149,10 +160,11 @@ async def test_paging_walks_the_history_exactly_once(
 async def test_a_full_last_page_does_not_advertise_an_empty_next_page(
     client: TestClient,
     service: MockAppService,
+    access: AccessFixture,
 ) -> None:
-    await seed(service, "session-1", messages=(message("msg-1"), message("msg-2")))
+    await seed(access, service, "session-1", messages=(message("msg-1"), message("msg-2")))
 
-    payload = client.get(_path(), params={"limit": 2}, headers=auth()).json()
+    payload = client.get(_path(), params={"limit": 2}, headers=auth(access)).json()
 
     assert _ids(payload) == ["msg-2", "msg-1"]
     assert payload["next_cursor"] is None
@@ -164,18 +176,21 @@ async def test_an_unknown_or_malformed_cursor_is_a_client_error(
     client: TestClient,
     service: MockAppService,
     cursor: str,
+    access: AccessFixture,
 ) -> None:
-    await seed(service, "session-1", messages=(message("msg-1"),))
+    await seed(access, service, "session-1", messages=(message("msg-1"),))
 
-    response = client.get(_path(), params={"cursor": cursor}, headers=auth())
+    response = client.get(_path(), params={"cursor": cursor}, headers=auth(access))
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "validation_error"
     assert response.json()["error"]["details"][0]["field"] == "cursor"
 
 
-def test_an_unknown_conversation_is_the_not_found_envelope(client: TestClient) -> None:
-    response = client.get(_path("session-absent"), headers=auth())
+def test_an_unknown_conversation_is_the_not_found_envelope(
+    client: TestClient, access: AccessFixture
+) -> None:
+    response = client.get(_path("session-absent"), headers=auth(access))
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
@@ -185,10 +200,11 @@ def test_an_unknown_conversation_is_the_not_found_envelope(client: TestClient) -
 async def test_another_user_cannot_read_private_history(
     client: TestClient,
     service: MockAppService,
+    access: AccessFixture,
 ) -> None:
-    await seed(service, "session-1", ALICE, messages=(message("msg-1", "user", "private"),))
+    await seed(access, service, "session-1", ALICE, messages=(message("msg-1", "user", "private"),))
 
-    response = client.get(_path(), headers=auth(BOB))
+    response = client.get(_path(), headers=auth(access, BOB))
 
     assert response.status_code == 404
 
@@ -197,8 +213,9 @@ async def test_another_user_cannot_read_private_history(
 async def test_reading_messages_requires_a_bearer_token(
     client: TestClient,
     service: MockAppService,
+    access: AccessFixture,
 ) -> None:
-    await seed(service, "session-1", messages=(message("msg-1"),))
+    await seed(access, service, "session-1", messages=(message("msg-1"),))
 
     response = client.get(_path())
 
@@ -210,16 +227,19 @@ async def test_reading_messages_requires_a_bearer_token(
 async def test_a_foreign_tenant_is_refused(
     client: TestClient,
     service: MockAppService,
+    access: AccessFixture,
 ) -> None:
-    await seed(service, "session-1", messages=(message("msg-1"),))
+    await seed(access, service, "session-1", messages=(message("msg-1"),))
 
-    response = client.get(_path(), headers={**auth(), "X-Tenant-Id": "OTHER"})
+    response = client.get(_path(), headers={**auth(access), "X-Tenant-Id": "OTHER"})
 
-    assert response.status_code == 403
+    assert (response.status_code, response.json()["error"]["code"]) == (404, "not_found")
 
 
 @pytest.mark.parametrize("limit", [0, 101])
-def test_the_message_page_limit_is_bounded(client: TestClient, limit: int) -> None:
-    response = client.get(_path(), params={"limit": limit}, headers=auth())
+def test_the_message_page_limit_is_bounded(
+    client: TestClient, limit: int, access: AccessFixture
+) -> None:
+    response = client.get(_path(), params={"limit": limit}, headers=auth(access))
 
     assert response.status_code == 422

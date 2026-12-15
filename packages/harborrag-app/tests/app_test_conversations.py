@@ -1,12 +1,11 @@
-"""Conversation route harness for signed end-user identities per tenant."""
+"""Conversation route harness: one key per caller, in the DEFAULT tenant unless named."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
 
-import jwt
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi import FastAPI
 
@@ -19,60 +18,31 @@ from harborrag_core.ports.conversation import (
     ConversationMessage,
 )
 
-SECRET = "test-secret-at-least-32-bytes-long-for-hs256"
 CONVERSATIONS = "/v1/chat/sessions"
-# (credential subject, end-user identity)
-ALICE = ("cred-1", "alice")
-BOB = ("cred-2", "bob")
+ALICE = "DEFAULT.reader"
+"""Key of one caller; a key's user owns the conversations it creates."""
+BOB = "DEFAULT.ingestor"
+"""Key of a second caller in the same tenant."""
 
 
-def token(
-    caller: tuple[str, str] = ALICE,
-    *,
-    role: str = "reader",
-    tenants: tuple[str, ...] = ("DEFAULT",),
-) -> str:
-    """A token whose credential and signed end-user claim vary independently."""
-
-    now = datetime.now(UTC)
-    subject, user_id = caller
-    return jwt.encode(
-        {
-            "sub": subject,
-            "oid": user_id,
-            "role": role,
-            "tenants": list(tenants),
-            "iat": now,
-            "exp": now + timedelta(minutes=5),
-            "iss": "harborrag",
-            "aud": "harborrag-api",
-        },
-        SECRET,
-        algorithm="HS256",
-    )
-
-
-def auth(
-    caller: tuple[str, str] = ALICE,
-    *,
-    role: str = "reader",
-    tenants: tuple[str, ...] = ("DEFAULT",),
-) -> dict[str, str]:
+def auth(access: AccessFixture, caller: str = ALICE) -> dict[str, str]:
     """Authorization header for one caller."""
 
-    return {"Authorization": f"Bearer {token(caller, role=role, tenants=tenants)}"}
+    return access.headers(caller)
 
 
 def identity(
+    access: AccessFixture,
     session_id: str,
-    caller: tuple[str, str] = ALICE,
+    caller: str = ALICE,
     *,
     tenant: str = "DEFAULT",
 ) -> ConversationIdentity:
     """The stored isolation key for one caller's conversation."""
 
-    subject, user_id = caller
-    return ConversationIdentity(tenant, subject, session_id, user_id)
+    return ConversationIdentity(
+        tenant, access.principal_id(caller), session_id, access.store.user_id(caller)
+    )
 
 
 def message(  # noqa: PLR0913 - one stored message field per argument
@@ -98,9 +68,10 @@ def message(  # noqa: PLR0913 - one stored message field per argument
 
 
 async def seed(  # noqa: PLR0913 - one stored conversation attribute per argument
+    access: AccessFixture,
     service: MockAppService,
     session_id: str,
-    caller: tuple[str, str] = ALICE,
+    caller: str = ALICE,
     *,
     title: str | None = None,
     messages: Sequence[ConversationMessage] = (),
@@ -108,16 +79,15 @@ async def seed(  # noqa: PLR0913 - one stored conversation attribute per argumen
 ) -> ConversationIdentity:
     """Create one stored conversation, optionally with messages."""
 
-    owner = identity(session_id, caller, tenant=tenant)
+    owner = identity(access, session_id, caller, tenant=tenant)
     await service.conversations.create(owner, title=title)
     if messages:
         await service.conversations.append_messages(owner, tuple(messages))
     return owner
 
 
-def hmac_app(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> FastAPI:
-    """An authenticated app using the signed oid claim for session ownership."""
+def chat_app(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> FastAPI:
+    """An app over ``service`` whose callers authenticate with the ``access`` fixture's keys."""
 
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    settings = ApiSettings(auth_mode="hmac", auth_secret=SECRET, auth_user_id_claim="oid")
-    return create_fastapi_app(settings)
+    return create_fastapi_app(ApiSettings())

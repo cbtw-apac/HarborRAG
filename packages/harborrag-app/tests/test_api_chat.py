@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from app_test_access import AccessFixture, access_fixture, tenant_roles_corpus
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
@@ -10,6 +11,14 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_runtime.chat import ChatPrompt
+
+pytestmark = pytest.mark.usefixtures("open_chat_routes")
+
+
+@pytest.fixture
+def access() -> AccessFixture:
+    """Role keys of the DEFAULT, ACME and OTHER tenants."""
+    return access_fixture(tenant_roles_corpus(("DEFAULT", "ACME", "OTHER")))
 
 
 @pytest.fixture
@@ -21,15 +30,23 @@ def service() -> MockAppService:
 
 
 @pytest.fixture
-def client(monkeypatch, service: MockAppService) -> TestClient:
+def client(monkeypatch, service: MockAppService, access: AccessFixture) -> TestClient:
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings())) as test_client:
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, headers=access.headers("DEFAULT.admin")) as test_client:
         yield test_client
 
 
-def _session(client: TestClient, tenant: str = "DEFAULT", project_id: str | None = None) -> str:
+def _session(
+    client: TestClient,
+    access: AccessFixture,
+    tenant: str = "DEFAULT",
+    project_id: str | None = None,
+) -> str:
     body = {} if project_id is None else {"project_id": project_id}
-    response = client.post("/v1/chat/sessions", json=body, headers={"X-Tenant-Id": tenant})
+    response = client.post(
+        "/v1/chat/sessions", json=body, headers=access.headers(f"{tenant}.admin")
+    )
     assert response.status_code == 201
     payload = response.json()
     assert payload["session_id"].startswith("ses_")
@@ -39,14 +56,15 @@ def _session(client: TestClient, tenant: str = "DEFAULT", project_id: str | None
 def test_a_completion_in_a_session_runs_as_the_sessions_owner_in_its_tenant(
     client: TestClient,
     service: MockAppService,
+    access: AccessFixture,
 ) -> None:
-    """auth_mode=none: the implicit dev principal is also the end user."""
-    session_id = _session(client, "ACME", "demo")
+    """The key's user is also the end user."""
+    session_id = _session(client, access, "ACME", "demo")
 
     response = client.post(
         "/v1/chat/completions",
         json={"session_id": session_id, "message": "Explain HarborRAG"},
-        headers={"X-Tenant-Id": "ACME"},
+        headers=access.headers("ACME.admin"),
     )
 
     assert response.status_code == 200
@@ -57,7 +75,7 @@ def test_a_completion_in_a_session_runs_as_the_sessions_owner_in_its_tenant(
     assert response.headers["cache-control"] == "no-store"
     request = service.chat.requests[0]
     assert request.metadata.tenant_id == "ACME"
-    assert request.metadata.user_id == "DEFAULT_USER"
+    assert request.metadata.user_id == access.store.user_id("ACME.admin")
     assert request.metadata.conversation_id == session_id
     assert service.chat.prompts == [ChatPrompt.DEFAULT]
     assert service.retrieval.request.filters == {"source_scope_id": ["scope-demo-tickets"]}  # type: ignore[union-attr]
@@ -74,18 +92,20 @@ def test_chat_completion_rejects_get_to_keep_the_message_out_of_the_url(
     assert response.status_code == 405
 
 
-def test_chat_completion_rejects_unknown_or_cross_tenant_session(client: TestClient) -> None:
-    session_id = _session(client, "ACME")
+def test_chat_completion_rejects_unknown_or_cross_tenant_session(
+    client: TestClient, access: AccessFixture
+) -> None:
+    session_id = _session(client, access, "ACME")
 
     missing = client.post(
         "/v1/chat/completions",
         json={"session_id": "ses_missing", "message": "Hello"},
-        headers={"X-Tenant-Id": "ACME"},
+        headers=access.headers("ACME.admin"),
     )
     wrong_tenant = client.post(
         "/v1/chat/completions",
         json={"session_id": session_id, "message": "Hello"},
-        headers={"X-Tenant-Id": "OTHER"},
+        headers=access.headers("OTHER.admin"),
     )
 
     assert missing.status_code == 404
@@ -99,8 +119,10 @@ def test_chat_completion_requires_a_message(client: TestClient) -> None:
     assert response.json()["error"]["details"][0]["field"] == "message"
 
 
-def test_chat_completion_rejects_provider_specific_fields(client: TestClient) -> None:
-    session_id = _session(client)
+def test_chat_completion_rejects_provider_specific_fields(
+    client: TestClient, access: AccessFixture
+) -> None:
+    session_id = _session(client, access)
 
     response = client.post(
         "/v1/chat/completions",

@@ -12,6 +12,7 @@ from typing import Any
 import click
 import pytest
 import typer
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from cli_fakes import FakeOperations, raised_in_temporal_client, serving
 from cli_operation_samples import SAMPLES
@@ -47,7 +48,6 @@ _REFERENCE_PAGE = (
 _REF = "engineering/jira-main"
 _BODY_FILE = "connection.json"
 _ARGUMENTS: dict[str, tuple[str, ...]] = {
-    "me": (),
     "projects list": (),
     "projects get": ("engineering",),
     "projects create": ("engineering", "--project-name", "Engineering"),
@@ -146,10 +146,13 @@ def _hermetic(cli_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.fixture
-def http(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def http(monkeypatch: pytest.MonkeyPatch, access: AccessFixture) -> Iterator[TestClient]:
+    """A client of the app over the mock application service, with the DEFAULT admin key."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (MockAppService(), "test"))
-    app = create_fastapi_app(ApiSettings(env="dev", host="127.0.0.1", auth_mode="none"))
-    with TestClient(app, raise_server_exceptions=False) as client:
+    app = create_fastapi_app(ApiSettings(env="dev", host="127.0.0.1"))
+    with TestClient(
+        app, raise_server_exceptions=False, headers=access.headers("DEFAULT.admin")
+    ) as client:
         yield client
 
 
@@ -215,6 +218,7 @@ def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]
 
 
 def test_parity() -> None:
+    """Every operation and command is mapped, HTTP-only or CLI-only."""
     mapped = set(COMMAND_OPERATIONS.values())
     assert set(_operations()) == mapped | set(HTTP_ONLY)
     assert not mapped & set(HTTP_ONLY)
@@ -230,6 +234,7 @@ def test_output_matches_http_schema(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """Each command prints a body its route's schema accepts, and the route's own body."""
     operation_id = COMMAND_OPERATIONS[command]
     fake = FakeOperations(results=SAMPLES)
     monkeypatch.setattr(invoke, "local_operations", serving(fake))
@@ -256,6 +261,7 @@ def test_errors_match_http(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """A failure prints the status and code the route answers."""
     fake = FakeOperations(errors={"start_ingestion": make_error()})
     assert isinstance(http.app, FastAPI)
     http.app.state.operations = fake
@@ -276,11 +282,13 @@ def test_errors_match_http(
 
 
 def test_reference_is_current() -> None:
+    """The committed command reference is what the generator prints."""
     assert render_reference(_openapi()) == _REFERENCE_PAGE.read_text(encoding="utf-8"), (
         "the command reference is stale; run make cli-reference"
     )
 
 
 def test_reference_refuses_an_operation_missing_from_openapi() -> None:
+    """The generator refuses an operation the OpenAPI export lacks."""
     with pytest.raises(ValueError, match="is not in the OpenAPI document"):
         render_reference({"paths": {}})

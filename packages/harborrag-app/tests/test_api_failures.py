@@ -8,9 +8,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
-from test_api_admin_connections import _BODY, _PATH, _SECRET, _token
+from test_api_admin_connections import _BODY, _PATH
 from test_api_admin_ingestion_reads import without_offset
 
 from harborrag_app.api import app as api_app
@@ -273,13 +274,17 @@ def keys() -> dict[str, str]:
 
 @pytest.fixture
 def client(
-    monkeypatch: pytest.MonkeyPatch, runs: _Runs, actions: _Actions, keys: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch,
+    runs: _Runs,
+    actions: _Actions,
+    keys: dict[str, str],
+    access: AccessFixture,
 ) -> Iterator[TestClient]:
     world = connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
     monkeypatch.setattr(api_app, "select_app_service", lambda: (_App(world, runs, actions), "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('editor', ['acme', 'globex'])}"
+        test_client.headers.update(access.headers("acme.ingestor"))
         test_client.headers["X-Tenant-Id"] = "acme"
         assert test_client.put(_PATH, json=_BODY).status_code == 201
         wiki = "/v1/admin/projects/demo/connections/demo-wiki"
@@ -437,15 +442,15 @@ def test_cursor_without_a_utc_offset_is_a_422_on_cursor(client: TestClient, seed
     assert response.json()["error"]["details"][0]["field"] == "cursor"
 
 
-def test_reader_is_forbidden_on_both_routes(client: TestClient) -> None:
-    headers = {"Authorization": f"Bearer {_token('reader', ['acme'])}"}
+def test_reader_is_forbidden_on_both_routes(client: TestClient, access: AccessFixture) -> None:
+    headers = access.headers("acme.reader")
 
     assert client.get(_LIST, headers=headers).status_code == 403
     assert client.post(_RETRY, headers=headers, json={"filter": {}}).status_code == 403
 
 
 def test_retry_by_filter_starts_one_run_of_the_root(
-    client: TestClient, seeded: _Runs, actions: _Actions
+    client: TestClient, seeded: _Runs, actions: _Actions, access: AccessFixture
 ) -> None:
     response = client.post(
         _RETRY,
@@ -461,7 +466,7 @@ def test_retry_by_filter_starts_one_run_of_the_root(
     assert len(actions.calls) == 1
     assert actions.calls[0]["task_id"] == "run-1"
     assert len(actions.calls[0]["document_ids"]) == 12
-    assert actions.calls[0]["actor"] == "u_alex"
+    assert actions.calls[0]["actor"] == access.principal_id("acme.ingestor")
     assert seeded.tasks["retry-1"].request["retry_of"] == "run-1"
 
 

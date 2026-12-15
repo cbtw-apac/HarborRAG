@@ -40,6 +40,7 @@ reads the local folder that `LOCAL_SOURCE_PATH` names in `env/.env.connector`:
 ```bash
 curl --fail-with-body \
   --request POST \
+  --header "Authorization: Bearer $TOKEN" \
   --header 'Content-Type: application/json' \
   --data '{
     "project_id": "default",
@@ -49,9 +50,9 @@ curl --fail-with-body \
   http://127.0.0.1:8000/v1/admin/ingestions
 ```
 
-The local stack's API needs no token from the same machine; anywhere else, add
-`--header "Authorization: Bearer $TOKEN"` (see
-[Connections: Before you start](connections.md#before-you-start)). The answer is `202`
+Every `/v1` call, on the local stack too, needs a HarborRAG key in `$TOKEN` whose role is
+`ingestor` or higher. The first key comes from `harborrag auth bootstrap-admin`; see
+[Connections: Before you start](connections.md#before-you-start). The answer is `202`
 with the new run's `ingestion_id`; follow it as described in
 [Start and control ingestions](connections.md#start-and-control-ingestions). Because
 `incremental` is the default, leaving out `mode` has the same effect.
@@ -99,6 +100,7 @@ Start a force ingestion of the same connection:
 ```bash
 curl --fail-with-body \
   --request POST \
+  --header "Authorization: Bearer $TOKEN" \
   --header 'Content-Type: application/json' \
   --data '{
     "project_id": "default",

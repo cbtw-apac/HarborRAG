@@ -1,33 +1,32 @@
-"""Credential, tenant and role checks on every route (Story 2 AC6–AC10, AC19)."""
+"""Key, tenant and role checks on every route (Story 2 AC6–AC10, AC19)."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
 
-import jwt
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
-from harborrag_app.api.auth.access import api_routes, minimum_role
+from harborrag_app.api.auth.access import api_routes
 from harborrag_app.api.settings import ApiSettings
+from harborrag_app.operations.contract import OPERATIONS, RouteClass
 from harborrag_core.config_store import SettingsRegistry
+from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.domain.member import ROLE_ORDER
 from harborrag_core.domain.project import Project
-from harborrag_core.ports.api_keys import AuthStoreUnavailable
-from harborrag_engine.security.api_key_service import VerifiedKey
+from harborrag_core.security.grants import CallerAccess
 from harborrag_runtime.application.control_plane.projects import ProjectService
 from harborrag_runtime.application.control_plane.settings_service import SettingsService
 from harborrag_runtime.testing.connection_fakes import connection_world
 
 pytestmark = pytest.mark.unit
 
-_SECRET = "test-secret-at-least-32-bytes-long-for-hs256"
-_KEY = "hrk_dev_v1_0123456789abcdef01234567." + "k" * 43
+_UNKNOWN_KEY = "hrk_dev_v1_ffffffffffffffffffffffff." + "x" * 43
 _PATH_VALUES = {
     "project_id": "demo",
     "connection_id": "demo-tickets",
@@ -35,29 +34,6 @@ _PATH_VALUES = {
     "ingestion_id": "ing_1",
     "schedule_id": "demo-hourly",
 }
-
-
-def _token(
-    role: str = "admin",
-    tenants: tuple[str, ...] = ("acme",),
-    *,
-    secret: str = _SECRET,
-    expired: bool = False,
-    name: str | None = None,
-) -> str:
-    now = datetime.now(UTC) - (timedelta(hours=2) if expired else timedelta())
-    claims: dict[str, object] = {
-        "sub": "u_alex",
-        "role": role,
-        "tenants": list(tenants),
-        "iat": now - timedelta(seconds=1),
-        "exp": now + timedelta(minutes=5),
-        "iss": "harborrag",
-        "aud": "harborrag-api",
-    }
-    if name is not None:
-        claims["name"] = name
-    return jwt.encode(claims, secret, algorithm="HS256")
 
 
 def _bearer(token: str) -> dict[str, str]:
@@ -86,25 +62,6 @@ class _AccessApp(MockAppService):
         )
 
 
-class _Keys:
-    """API key verifier double: one known key, or a store that is down."""
-
-    def __init__(self, *, down: bool = False) -> None:
-        self.down = down
-
-    async def verify_key(self, raw_key: str) -> VerifiedKey | None:
-        if self.down:
-            raise AuthStoreUnavailable("store unreachable")
-        if raw_key != _KEY:
-            return None
-        return VerifiedKey(
-            key_id="0123456789abcdef01234567",
-            tenant_id="acme",
-            owner="svc-auta",
-            expires_at=datetime.now(UTC) + timedelta(days=1),
-        )
-
-
 @pytest.fixture
 def service() -> _AccessApp:
     return _AccessApp()
@@ -113,21 +70,15 @@ def service() -> _AccessApp:
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, service: _AccessApp) -> Iterator[TestClient]:
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
-        app.state.api_key_verifier = _Keys()
         yield test_client
 
 
 @pytest.mark.parametrize(
     "headers",
-    [
-        {},
-        _bearer(_token(secret="another-secret-that-is-at-least-32-bytes")),
-        _bearer(_token(expired=True)),
-        _bearer("hrk_dev_v1_ffffffffffffffffffffffff." + "x" * 43),
-    ],
-    ids=["missing", "bad-signature", "expired", "unknown-key"],
+    [{}, _bearer("not-a-key"), _bearer(_UNKNOWN_KEY)],
+    ids=["missing", "malformed", "unknown-key"],
 )
 def test_a_missing_or_bad_credential_is_one_plain_401(
     client: TestClient, headers: dict[str, str]
@@ -142,20 +93,23 @@ def test_a_missing_or_bad_credential_is_one_plain_401(
 
 
 def _routes(client: TestClient) -> list[tuple[str, str, str]]:
+    """Every ``/v1`` route as ``(method, path, operation name)``, with sample path values."""
     routes = []
     for route in api_routes(client.app.routes):  # type: ignore[attr-defined]
         if route.path.startswith("/v1/"):
-            role = minimum_role(route)
-            assert role is not None, f"{route.path} has no role check"
+            assert route.name in OPERATIONS, f"{route.path} has no access classification"
             path = re.sub(r"\{(\w+)\}", lambda match: _PATH_VALUES[match.group(1)], route.path)
-            routes.extend((method, path, role) for method in sorted(route.methods))
+            routes.extend((method, path, route.name) for method in sorted(route.methods))
     assert len(routes) >= 20, "the route walk found too few routes to mean anything"
     return routes
 
 
-@pytest.mark.parametrize("role", ["reader", "editor", "admin"])
+@pytest.mark.parametrize(
+    ("key_name", "role"),
+    [("acme.reader", "reader"), ("acme.ingestor", "editor"), ("acme.admin", "admin")],
+)
 def test_a_role_below_the_routes_minimum_is_forbidden(
-    client: TestClient, service: _AccessApp, role: str
+    client: TestClient, service: _AccessApp, access: AccessFixture, key_name: str, role: str
 ) -> None:
     def state() -> tuple[object, ...]:
         plane = service.world.control_plane
@@ -166,9 +120,10 @@ def test_a_role_below_the_routes_minimum_is_forbidden(
         )
 
     before = state()
-    headers = _bearer(_token(role))
+    headers = access.headers(key_name)
 
-    for method, path, minimum in _routes(client):
+    for method, path, name in _routes(client):
+        spec = OPERATIONS[name]
         response = client.request(
             method,
             path,
@@ -176,7 +131,10 @@ def test_a_role_below_the_routes_minimum_is_forbidden(
             params={"tenant_id": "acme", "level": "connection:demo/demo-tickets"},
             json={"tenant_id": "acme", "prompt": "hello", "connection_id": "demo-tickets"},
         )
-        if ROLE_ORDER[role] < ROLE_ORDER[minimum]:  # type: ignore[index]
+        if spec.access.route_class is RouteClass.CLOSED:
+            assert response.status_code == 403, (method, path)
+            assert response.json()["error"]["code"] == "closed_under_acl", (method, path)
+        elif ROLE_ORDER[role] < ROLE_ORDER[spec.role]:  # type: ignore[index]
             assert response.status_code == 403, (method, path)
             assert response.json()["error"]["code"] == "forbidden", (method, path)
         else:
@@ -186,7 +144,7 @@ def test_a_role_below_the_routes_minimum_is_forbidden(
 
 
 def test_every_v1_route_declares_its_minimum_role(client: TestClient) -> None:
-    roles = {(method, path): role for method, path, role in _routes(client)}
+    roles = {(method, path): OPERATIONS[name].role for method, path, name in _routes(client)}
 
     assert roles[("GET", "/v1/me")] == "reader"
     assert roles[("GET", "/v1/admin/source-types")] == "editor"
@@ -199,8 +157,8 @@ def test_every_v1_route_declares_its_minimum_role(client: TestClient) -> None:
     assert roles[("GET", "/v1/admin/settings/schema")] == "editor"
 
 
-def test_another_tenants_project_is_not_found(client: TestClient) -> None:
-    response = client.get("/v1/admin/projects/gx1", headers=_bearer(_token()))
+def test_another_tenants_project_is_not_found(client: TestClient, access: AccessFixture) -> None:
+    response = client.get("/v1/admin/projects/gx1", headers=access.headers("acme.admin"))
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
@@ -217,93 +175,56 @@ def test_another_tenants_project_is_not_found(client: TestClient) -> None:
     ],
 )
 def test_a_tenant_the_credential_does_not_hold_is_refused(
-    client: TestClient, method: str, path: str
+    client: TestClient, access: AccessFixture, method: str, path: str
 ) -> None:
-    response = client.request(method, path, headers={**_bearer(_token()), "X-Tenant-Id": "globex"})
-
-    assert response.status_code == 403
-    assert response.json()["error"]["code"] == "tenant_forbidden"
-
-
-def test_several_tenants_need_the_header(client: TestClient) -> None:
-    token = _token(tenants=("acme", "globex"))
-
-    missing = client.get("/v1/admin/projects", headers=_bearer(token))
-    chosen = client.get("/v1/admin/projects", headers={**_bearer(token), "X-Tenant-Id": "globex"})
-
-    assert missing.status_code == 400
-    assert missing.json()["error"]["code"] == "tenant_required"
-    assert chosen.status_code == 200
-    assert [item["tenant_id"] for item in chosen.json()["items"]] == ["globex"]
-
-
-def test_the_tenant_check_runs_before_the_role_check(client: TestClient) -> None:
-    response = client.get(
-        "/v1/admin/projects", headers=_bearer(_token("reader", ("acme", "globex")))
+    response = client.request(
+        method, path, headers=access.headers("acme.admin", **{"X-Tenant-Id": "globex"})
     )
 
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "tenant_required"
-
-
-def test_me_describes_a_user_token(client: TestClient) -> None:
-    response = client.get("/v1/me", headers=_bearer(_token(name="Alex Example")))
-
-    assert response.status_code == 200
-    assert response.json() == {
-        "principal": {"principal_type": "user", "principal_id": "u_alex", "name": "Alex Example"},
-        "tenant_id": "acme",
-        "tenants": ["acme"],
-        "role": "admin",
-    }
-
-
-def test_me_lists_every_tenant_without_a_header(client: TestClient) -> None:
-    response = client.get("/v1/me", headers=_bearer(_token(tenants=("globex", "acme"))))
-
-    assert response.status_code == 200
-    assert response.json()["tenants"] == ["acme", "globex"]
-    assert response.json()["tenant_id"] is None
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
 
 
 def test_an_api_key_is_a_reader_in_its_tenant(
-    client: TestClient, caplog: pytest.LogCaptureFixture
+    client: TestClient, access: AccessFixture, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level("DEBUG"):
-        me = client.get("/v1/me", headers=_bearer(_KEY))
-        editor_route = client.get("/v1/admin/connections", headers=_bearer(_KEY))
+        me = client.get("/v1/me", headers=access.headers("acme.reader"))
+        editor_route = client.get("/v1/admin/connections", headers=access.headers("acme.reader"))
 
     assert me.status_code == 200
-    assert me.json() == {
-        "principal": {
-            "principal_type": "api_key",
-            "principal_id": "0123456789abcdef01234567",
-            "name": "svc-auta",
-        },
-        "tenant_id": "acme",
-        "tenants": ["acme"],
-        "role": "reader",
-    }
+    assert (me.json()["tenant_id"], me.json()["role"]) == ("acme", "reader")
     assert editor_route.status_code == 403
-    assert _KEY not in me.text + editor_route.text + caplog.text
+    raw_key = access.keys["acme.reader"]
+    assert raw_key not in me.text + editor_route.text + caplog.text
 
 
 def test_an_unreachable_key_store_is_unavailable_not_unauthenticated(
-    client: TestClient,
+    client: TestClient, access: AccessFixture
 ) -> None:
-    client.app.state.api_key_verifier = _Keys(down=True)  # type: ignore[attr-defined]
+    access.store.fail = True
 
-    response = client.get("/v1/me", headers=_bearer(_KEY))
+    response = client.get("/v1/me", headers=access.headers("acme.reader"))
 
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "dependency_unavailable"
 
 
-def test_an_unknown_key_is_checked_against_the_control_database() -> None:
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+class _ForbiddingKeys:
+    """An access service that answers every key with a forbidden refusal."""
 
-    with TestClient(app) as test_client:
-        response = test_client.get("/v1/me", headers=_bearer(_KEY))
+    async def context_for_key(self, raw_key: str) -> CallerAccess:
+        del raw_key
+        raise HarborAuthError("forbidden", forbidden=True)
 
-    assert response.status_code == 401
-    assert app.state.api_key_verifier is not None
+
+def test_a_forbidden_answer_from_the_key_lookup_stays_a_403(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """Kills a key check that turns every refusal of the key lookup into a 401."""
+    client.app.state.access_service = _ForbiddingKeys()  # type: ignore[attr-defined]
+
+    response = client.get("/v1/me", headers=access.headers("acme.reader"))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "forbidden"

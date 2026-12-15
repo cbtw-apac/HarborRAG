@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
@@ -36,10 +37,12 @@ class _App(MockAppService):
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def client(monkeypatch: pytest.MonkeyPatch, access: AccessFixture) -> Iterator[TestClient]:
     service = _App(projects=45)
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings())) as test_client:
+    with TestClient(
+        create_fastapi_app(ApiSettings()), headers=access.headers("DEFAULT.admin")
+    ) as test_client:
         yield test_client
 
 
@@ -77,6 +80,7 @@ def test_out_of_range_paging_names_its_field(
     assert [item["field"] for item in response.json()["error"]["details"]] == [field]
 
 
+@pytest.mark.usefixtures("open_chat_routes")
 def test_a_garbage_chat_session_cursor_names_its_field(client: TestClient) -> None:
     response = client.get("/v1/chat/sessions", params={"cursor": "garbage"})
 
@@ -106,6 +110,7 @@ def test_an_etag_cycle_refuses_a_stale_write(client: TestClient) -> None:
     assert client.get("/v1/admin/projects/p01").json()["project_description"] == "v2"
 
 
+@pytest.mark.usefixtures("open_chat_routes")
 def test_an_idempotency_key_reused_with_another_body_is_a_validation_error(
     client: TestClient,
 ) -> None:

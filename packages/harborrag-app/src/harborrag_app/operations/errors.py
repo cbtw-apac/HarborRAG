@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from harborrag_app.operations.dependency_failures import failed_dependency
 from harborrag_core.contracts.errors import (
+    HarborAccessFilterRequiredError,
     HarborAuthError,
     HarborCapabilityError,
     HarborConfigurationError,
@@ -33,6 +34,8 @@ CATALOG: Mapping[str, int] = {
     "tenant_required": 400,
     "unauthenticated": 401,
     "forbidden": 403,
+    "closed_under_acl": 403,
+    "graph_search_closed": 403,
     "tenant_forbidden": 403,
     "not_found": 404,
     "already_exists": 409,
@@ -51,6 +54,7 @@ CATALOG: Mapping[str, int] = {
     "connection_out_of_scope": 422,
     "rate_limited": 429,
     "internal_error": 500,
+    "access_filter_required": 500,
     "not_supported": 501,
     "llm_unavailable": 503,
     "dependency_unavailable": 503,
@@ -76,7 +80,11 @@ DEFAULT_CODES: Mapping[int, str] = {
     504: "deadline_exceeded",
 }
 
-OPAQUE_ERRORS = (HarborConfigurationError, HarborSecretDecryptionError)
+OPAQUE_ERRORS = (
+    HarborConfigurationError,
+    HarborSecretDecryptionError,
+    HarborAccessFilterRequiredError,
+)
 INTERNAL_MESSAGE = "the server could not complete the request"
 
 
@@ -97,6 +105,7 @@ _STATUS_BY_TYPE: dict[type[HarborError], int] = {
     HarborNoIndexedContentError: 409,
     HarborConflictError: 409,
     HarborCapabilityError: 501,
+    HarborAccessFilterRequiredError: 500,
     HarborSecurityError: 403,
     HarborDeadlineExceeded: 504,
     HarborConfigurationError: 500,

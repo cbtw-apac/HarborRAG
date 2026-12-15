@@ -12,7 +12,6 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 from alembic import command
-from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import NullPool
 
@@ -40,7 +39,7 @@ from harborrag_adapters.repositories.database.control_plane.schemas_access impor
     AclAuditLogRow,
     AclGroupRow,
 )
-from harborrag_app.api.auth.dependencies import _api_key_principal
+from harborrag_app.operations.principal import principal_for
 from harborrag_core.schemas.ids import ApiKeyId, TenantId, new_group_id
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.access_admin import AuditAction
@@ -57,6 +56,8 @@ from harborrag_core.testing.access_fakes import KEY_LIFETIME
 from harborrag_engine.security import (
     AccessAdminOptions,
     AccessAdminService,
+    AccessService,
+    AccessServiceOptions,
     ApiKeyVerificationService,
 )
 from harborrag_mcp_server.server.api_keys import create_postgres_api_key_verifier
@@ -107,6 +108,14 @@ class _KeyWorld:
     def verification(self) -> ApiKeyVerificationService:
         """Return the dev key verifier over ``reader``, its clock stopped at ``AT``."""
         return ApiKeyVerificationService(self.reader, environment="dev", clock=lambda: AT)
+
+    def access_service(self) -> AccessService:
+        """Return the API's dev key check over the SQL reader, its clock stopped at ``AT``."""
+        return AccessService(
+            SqlPermissionReader(self.owner, timeout=timedelta(seconds=5)),
+            AccessServiceOptions(environment="dev"),
+            clock=lambda: AT,
+        )
 
 
 @dataclass(frozen=True)
@@ -225,18 +234,16 @@ async def test_reader_reads_acl_api_keys_owner_as_principal(key_world: _KeyWorld
 async def test_migrated_key_keeps_its_owner_for_http_and_mcp(key_world: _KeyWorld) -> None:
     """A migrated key acts as ``user-alex`` over HTTP and MCP, so its conversations stay its own.
 
-    The HTTP principal comes from the app's API key check, given the verifier the way the
-    app tests give it. Kills the mutant: ``legacy_owner`` ignored, which makes the key act
-    as ``group:<id>`` and orphans the conversations ``user-alex`` owns.
+    The HTTP principal comes from the access service over the SQL reader, as the API's key
+    check builds it. Kills the mutant: ``legacy_owner`` ignored by either check, which makes
+    the key act as ``group:<id>`` and orphans the conversations ``user-alex`` owns.
     """
     migrated = await _add_migrated_key(key_world.owner, CBTW, LEGACY_OWNER)
     verification = key_world.verification()
-    app = FastAPI()
-    app.state.api_key_verifier = verification
 
     verified = await verification.verify_key(migrated.raw_key)
-    principal = await _api_key_principal(app, migrated.raw_key)
     token = await create_postgres_api_key_verifier(verification).verify_token(migrated.raw_key)
+    access = await key_world.access_service().context_for_key(migrated.raw_key)
 
     assert verified is not None
     assert (verified.key_id, verified.tenant_id, verified.owner) == (
@@ -244,9 +251,9 @@ async def test_migrated_key_keeps_its_owner_for_http_and_mcp(key_world: _KeyWorl
         CBTW,
         LEGACY_OWNER,
     )
-    assert principal.user_id == LEGACY_OWNER
     assert token is not None
     assert token.claims["sub"] == LEGACY_OWNER
+    assert principal_for(access, TenantId(CBTW)).user_id == LEGACY_OWNER
 
 
 @ON_SQL_WORLDS

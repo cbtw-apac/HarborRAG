@@ -67,8 +67,6 @@ def test_docs_default_to_disabled_in_prod(env: Literal["staging", "prod"]) -> No
     schema route) via the docs_enabled=True default."""
     settings = ApiSettings(
         env=env,
-        auth_mode="hmac",
-        auth_secret="production-test-secret-at-least-32-bytes",
         api_capacity_redis_url="rediss://localhost:6379/1",
     )
     assert settings.docs_enabled is False
@@ -86,8 +84,6 @@ def test_prod_requires_distributed_api_capacity_backend(env: Literal["staging", 
     with pytest.raises(ValueError, match="API_CAPACITY_REDIS_URL is required"):
         ApiSettings(
             env=env,
-            auth_mode="hmac",
-            auth_secret="production-test-secret-at-least-32-bytes",
         )
 
 
@@ -111,8 +107,6 @@ def test_prod_rejects_plaintext_capacity_redis_even_with_acknowledgement(
     with pytest.raises(ValueError, match="encrypted transport"):
         ApiSettings(
             env=env,
-            auth_mode="hmac",
-            auth_secret="production-test-secret-at-least-32-bytes",
             api_capacity_redis_url="redis://redis.internal:6379/1",
             api_capacity_allow_insecure_remote=True,
         )
@@ -123,8 +117,6 @@ def test_docs_explicit_true_is_respected_even_in_prod() -> None:
     """An operator who explicitly opts in to docs in prod must still get them."""
     settings = ApiSettings(
         env="prod",
-        auth_mode="hmac",
-        auth_secret="production-test-secret-at-least-32-bytes",
         api_capacity_redis_url="rediss://localhost:6379/1",
         docs_enabled=True,
     )

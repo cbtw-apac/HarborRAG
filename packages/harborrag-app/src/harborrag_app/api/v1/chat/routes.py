@@ -1,23 +1,22 @@
 """``POST /v1/chat/completions``: one cited answer, in a session or as a one-off question.
 
-The tenant comes from the credential (and ``X-Tenant-Id``), the session's owner from the
-verified user claim. A retry with the same ``Idempotency-Key`` and body replays the
-stored answer byte for byte.
+The tenant comes from the key (and ``X-Tenant-Id``), the session's owner from the
+key's user. A retry with the same ``Idempotency-Key`` and body replays the stored answer
+byte for byte.
 """
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Header, Request, Response
+from fastapi import APIRouter, Body, Header, Request, Response
 from fastapi.responses import StreamingResponse
 
-from harborrag_app.api.auth.access import require_role
 from harborrag_app.api.capacity_dependency import ApiCapacityDependency
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.errors import documented_error_responses
 from harborrag_app.api.middleware import current_trace_id
-from harborrag_app.operations.contract import OPERATIONS, route_kwargs
+from harborrag_app.operations.contract import route_kwargs
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest
 
 from .sessions import router as session_router
@@ -55,7 +54,6 @@ COMPLETION_RESPONSES: dict[int | str, dict[str, object]] = {
     "/completions",
     responses=ERROR_RESPONSES | COMPLETION_RESPONSES,
     **route_kwargs("create_chat_completion"),
-    dependencies=[Depends(require_role(OPERATIONS["create_chat_completion"].role, bucket="chat"))],
     summary="Ask a question",
     description="Answer in mode instant or classic, inside a session or as a one-off question "
     "(leave out session_id). The same Idempotency-Key and body within 24 h returns the "

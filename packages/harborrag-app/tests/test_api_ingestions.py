@@ -5,6 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
@@ -19,13 +20,15 @@ def service() -> MockAppService:
 
 
 @pytest.fixture
-def client(monkeypatch, service: MockAppService) -> TestClient:
+def client(monkeypatch, service: MockAppService, access: AccessFixture) -> TestClient:
     monkeypatch.setattr(
         api_app,
         "select_app_service",
         lambda: (service, "test"),
     )
-    with TestClient(create_fastapi_app(ApiSettings())) as test_client:
+    with TestClient(
+        create_fastapi_app(ApiSettings()), headers=access.headers("DEFAULT.admin")
+    ) as test_client:
         yield test_client
 
 

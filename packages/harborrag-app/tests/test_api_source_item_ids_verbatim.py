@@ -5,9 +5,10 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
-from test_api_admin_connections import _BODY, _PATH, _SECRET, _token
+from test_api_admin_connections import _BODY, _PATH
 from test_api_failures import _Actions
 from test_api_failures import _App as _FailuresApp
 from test_api_failures import _Runs as _FailureRuns
@@ -35,13 +36,13 @@ _PROJECTS = [Project(id="demo", name="DEMO", collection="demo", tenant_id="acme"
 
 @contextmanager
 def _editor_client(
-    monkeypatch: pytest.MonkeyPatch, service: MockAppService
+    monkeypatch: pytest.MonkeyPatch, service: MockAppService, access: AccessFixture
 ) -> Iterator[TestClient]:
     """Serve ``service`` to an acme editor through the real FastAPI app."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as client:
-        client.headers["Authorization"] = f"Bearer {_token('editor', ['acme'])}"
+        client.headers.update(access.headers("acme.ingestor"))
         client.headers["X-Tenant-Id"] = "acme"
         yield client
 
@@ -87,14 +88,14 @@ def test_failure_out_with_edge_whitespace_keeps_document_ref(source_item_id: str
 
 @pytest.mark.parametrize("source_item_id", _SOURCE_ITEM_IDS)
 def test_documents_page_with_edge_whitespace_answers_the_source_item_id(
-    monkeypatch: pytest.MonkeyPatch, source_item_id: str
+    monkeypatch: pytest.MonkeyPatch, source_item_id: str, access: AccessFixture
 ) -> None:
     """The documents page answers the stored source item ID unchanged."""
     runs = _DocumentRuns()
     runs.add("doc-1", "published", 0, source_item_id=source_item_id)
     service = _DocumentsApp(connection_world(_PROJECTS), runs)
 
-    with _editor_client(monkeypatch, service) as client:
+    with _editor_client(monkeypatch, service, access) as client:
         response = client.get("/v1/admin/ingestions/ing_1/documents")
 
     assert response.status_code == 200
@@ -103,13 +104,13 @@ def test_documents_page_with_edge_whitespace_answers_the_source_item_id(
 
 @pytest.mark.parametrize("source_item_id", _SOURCE_ITEM_IDS)
 def test_failures_page_with_edge_whitespace_answers_the_source_item_id(
-    monkeypatch: pytest.MonkeyPatch, source_item_id: str
+    monkeypatch: pytest.MonkeyPatch, source_item_id: str, access: AccessFixture
 ) -> None:
     """The failure inbox answers the stored source item ID unchanged."""
     world = connection_world(_PROJECTS)
     runs = _FailureRuns()
 
-    with _editor_client(monkeypatch, _FailuresApp(world, runs, _Actions(runs))) as client:
+    with _editor_client(monkeypatch, _FailuresApp(world, runs, _Actions(runs)), access) as client:
         assert client.put(_PATH, json=_BODY).status_code == 201
         (connection,) = world.control_plane.connections.connections.values()
         runs.task("run-1", tenant="acme", source_key=connection.source_key)

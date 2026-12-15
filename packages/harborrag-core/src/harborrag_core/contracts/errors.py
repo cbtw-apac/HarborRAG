@@ -33,6 +33,15 @@ class GraphSearchClosedError(HarborSecurityError):
     error_code = "graph_search_closed"
 
 
+class ClosedUnderAclError(HarborSecurityError):
+    """The route is closed to every caller until it carries an access filter."""
+
+    error_code = "closed_under_acl"
+
+    def __init__(self) -> None:
+        super().__init__("closed under ACL")
+
+
 class TenantRequiredError(HarborError):
     """The credential holds several tenants and the request names none."""
 

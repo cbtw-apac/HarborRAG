@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
+from app_test_access import AccessFixture
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
@@ -13,8 +14,11 @@ from pydantic import ValidationError
 
 from harborrag_app.api.capacity_dependency import ApiCapacityDependency, capacity_scope_for
 from harborrag_app.api.capacity_scope import SHARED_TENANT_KEY, CapacityScope
+from harborrag_app.api.rate_limit import LocalRateLimiter
 from harborrag_app.api.settings import ApiSettings
+from harborrag_app.operations.contract import OPERATIONS, OperationSpec, protected
 from harborrag_app.operations.principal import Principal
+from harborrag_core.security.access_rules import Action
 
 
 def _principal(*, tenants: frozenset[str], user_id: str = "DEFAULT_USER") -> Principal:
@@ -135,11 +139,20 @@ class _RecordingLimiter:
         return None
 
 
-def test_a_streamed_body_holds_its_lease_while_the_handler_deadline_is_disarmed() -> None:
+def test_a_streamed_body_holds_its_lease_while_the_handler_deadline_is_disarmed(
+    access: AccessFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        OPERATIONS,  # type: ignore[arg-type]  # the registry is a dict behind a Mapping type
+        "stream",
+        OperationSpec(protected(Action.SEARCH)),
+    )
     events: list[str] = []
     app = FastAPI()
     app.state.settings = ApiSettings(api_request_timeout_seconds=1.0)
     app.state.api_capacity_limiter = _RecordingLimiter(events)
+    app.state.access_service = access.service
+    app.state.rate_limiter = LocalRateLimiter()
 
     @app.get("/stream")
     async def stream(_lease: ApiCapacityDependency) -> StreamingResponse:
@@ -156,7 +169,7 @@ def test_a_streamed_body_holds_its_lease_while_the_handler_deadline_is_disarmed(
         return StreamingResponse(frames(), media_type="text/event-stream")
 
     with TestClient(app) as client:
-        response = client.get("/stream")
+        response = client.get("/stream", headers=access.headers("DEFAULT.reader"))
 
     assert response.status_code == 200
     assert response.text == "frame-0\nframe-1\n"

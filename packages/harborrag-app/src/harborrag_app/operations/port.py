@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from harborrag_app.operations.etags import Preconditions
-from harborrag_app.operations.principal import Principal
 from harborrag_app.operations.results import Accepted, Saved, Tagged
 from harborrag_app.operations.schemas.chat import (
     ChatCompletionRequest,
@@ -50,7 +49,6 @@ from harborrag_app.operations.schemas.ingestions import (
     IngestionPage,
     RetryFailuresRequest,
 )
-from harborrag_app.operations.schemas.me import MeOut
 from harborrag_app.operations.schemas.schedules import (
     ScheduleListQuery,
     ScheduleOut,
@@ -69,7 +67,7 @@ from harborrag_runtime.application.control_plane.connection_models import WriteO
 class ChatCompletion:
     """One chat answer, whole or as a stream.
 
-    Args:
+    Attributes:
         body: The completion for ``stream=false``.
         events: The server-sent event frames for ``stream=true``.
         replayed: Whether the answer was replayed for a repeated ``Idempotency-Key``.
@@ -86,10 +84,6 @@ class Operations(Protocol):
     Each method refuses a caller below the role ``OPERATIONS`` lists for it, and one that
     does not hold the scope's tenant, before it reads or writes anything.
     """
-
-    async def me(self, principal: Principal, *, tenant_id: str | None) -> MeOut:
-        """Describe the caller's credential; ``tenant_id`` is ``None`` when none was picked."""
-        ...
 
     async def list_source_types(self, scope: Scope, *, category: str | None) -> SourceTypePage:
         """List the installed source types, optionally of one category."""

@@ -13,7 +13,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 COMMAND_OPERATIONS: Mapping[str, str] = {
-    "me": "me",
     "projects list": "list_projects",
     "projects get": "get_project",
     "projects create": "put_project",
@@ -43,6 +42,7 @@ COMMAND_OPERATIONS: Mapping[str, str] = {
 """The operationId each command calls, keyed by its path after ``harborrag``."""
 
 HTTP_ONLY: Mapping[str, str] = {
+    "me": "Describes the presented API key; the CLI acts as the local operator",
     "create_chat_session": "Chat sessions belong to the web chat; `chat --session-id` continues one",
     "list_chat_sessions": "Browsing chat history is a web console view",
     "list_conversation_messages": "Reading back a session's messages is a web console view",
@@ -62,6 +62,7 @@ HTTP_ONLY: Mapping[str, str] = {
 """Operations with no command, by operationId, with the reason."""
 
 CLI_ONLY: Mapping[str, str] = {
+    "me": "Shows the local operator the CLI acts as",
     "doctor": "Checks the local project, configuration and services",
     "settings import": "Writes a settings file as one revision; no HTTP route in v2.0.0",
     "settings export": "Prints the stored overrides as a settings file; no HTTP route in v2.0.0",

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import jwt
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
@@ -24,7 +23,6 @@ from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connecti
 
 pytestmark = pytest.mark.unit
 
-_SECRET = "test-secret-at-least-32-bytes-long-for-hs256"
 _PATH = "/v1/admin/projects/demo/connections/demo-tickets"
 _ROUTE = "/v1/admin/projects/{project_id}/connections/{connection_id}"
 _BODY = {
@@ -54,23 +52,6 @@ class _ConnectionApp(MockAppService):
         )
 
 
-def _token(role: str, tenants: list[str]) -> str:
-    now = datetime.now(UTC)
-    return jwt.encode(
-        {
-            "sub": "u_alex",
-            "role": role,
-            "tenants": tenants,
-            "iat": now - timedelta(seconds=1),
-            "exp": now + timedelta(minutes=5),
-            "iss": "harborrag",
-            "aud": "harborrag-api",
-        },
-        _SECRET,
-        algorithm="HS256",
-    )
-
-
 @pytest.fixture
 def app_service() -> _ConnectionApp:
     return _ConnectionApp(
@@ -79,11 +60,13 @@ def app_service() -> _ConnectionApp:
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, app_service: _ConnectionApp) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, app_service: _ConnectionApp, access: AccessFixture
+) -> Iterator[TestClient]:
     monkeypatch.setattr(api_app, "select_app_service", lambda: (app_service, "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('admin', ['acme'])}"
+        test_client.headers.update(access.headers("acme.admin"))
         yield test_client
 
 
@@ -105,7 +88,9 @@ def test_source_types_publish_every_v2_type(client: TestClient) -> None:
     assert {item["source_type"] for item in files} == {"sharepoint", "local_file"}
 
 
-def test_three_calls_add_a_jira_connection(client: TestClient, app_service: _ConnectionApp) -> None:
+def test_three_calls_add_a_jira_connection(
+    client: TestClient, app_service: _ConnectionApp, access: AccessFixture
+) -> None:
     created = client.put(_PATH, json=_BODY)
     started = client.post(
         "/v1/admin/ingestions", json={"project_id": "demo", "connection_id": "demo-tickets"}
@@ -117,7 +102,7 @@ def test_three_calls_add_a_jira_connection(client: TestClient, app_service: _Con
     assert body["connection_ref"] == "demo/demo-tickets"
     assert body["credentials"]["api_token"]["from"] == "stored"
     assert body["credentials"]["api_token"]["last4"] == "9f2c"
-    assert body["created_by"] == body["updated_by"] == "u_alex"
+    assert body["created_by"] == body["updated_by"] == access.principal_id("acme.admin")
     assert "ingestion" not in body
     assert started.status_code == 202 and started.json()["ingestion_id"] == "ing_1"
     assert "sentinel" not in created.text
@@ -258,8 +243,12 @@ def test_a_connection_without_schedules_has_no_next_run(client: TestClient) -> N
     assert [item["next_run_at"] for item in listed] == [None]
 
 
+@pytest.mark.usefixtures("open_chat_routes")
 def test_projects_and_reader_chips(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, app_service: _ConnectionApp
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    app_service: _ConnectionApp,
+    access: AccessFixture,
 ) -> None:
     created = client.put("/v1/admin/projects/hr", json={"project_name": "HR"})
     updated = client.put(
@@ -269,9 +258,9 @@ def test_projects_and_reader_chips(
     client.put(_PATH, json=_BODY)
     in_use = client.delete("/v1/admin/projects/demo")
     empty = client.delete("/v1/admin/projects/hr")
-    reader = {"Authorization": f"Bearer {_token('reader', ['acme'])}"}
+    reader = access.headers("acme.reader")
     app_service.world.runs.scopes["demo/demo-tickets"] = ["scope-1"]
-    app_service.world.runs.readable["u_alex"] = ("scope-1",)
+    app_service.world.runs.readable[access.store.user_id("acme.reader")] = ("scope-1",)
     chips = client.get("/v1/projects/demo/connections", headers=reader)
     forbidden = client.get("/v1/admin/projects", headers=reader)
 
@@ -288,15 +277,13 @@ def test_projects_and_reader_chips(
 def test_the_tenant_comes_from_the_credential_or_x_tenant_id(
     client: TestClient,
 ) -> None:
-    several = {"Authorization": f"Bearer {_token('admin', ['acme', 'other'])}"}
-
-    missing = client.get("/v1/admin/connections", headers=several)
-    picked = client.get("/v1/admin/connections", headers={**several, "X-Tenant-Id": "acme"})
+    own = client.get("/v1/admin/connections")
+    picked = client.get("/v1/admin/connections", headers={"X-Tenant-Id": "acme"})
     foreign = client.get("/v1/admin/connections", headers={"X-Tenant-Id": "other"})
 
-    assert (missing.status_code, missing.json()["error"]["code"]) == (400, "tenant_required")
+    assert own.status_code == 200
     assert picked.status_code == 200
-    assert (foreign.status_code, foreign.json()["error"]["code"]) == (403, "tenant_forbidden")
+    assert (foreign.status_code, foreign.json()["error"]["code"]) == (404, "not_found")
 
 
 def test_listing_ingestions_is_not_deprecated(client: TestClient) -> None:

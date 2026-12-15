@@ -152,7 +152,7 @@ def configure(
 
 app.command(
     "me",
-    help="Show the principal, role and tenants the CLI acts with.",
+    help="Show the local operator the CLI acts as and the tenant it acts in.",
     rich_help_panel=SETUP_PANEL,
 )(me.command)
 app.command(
