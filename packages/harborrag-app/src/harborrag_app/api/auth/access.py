@@ -281,18 +281,20 @@ def _route_contexts(routes: Sequence[BaseRoute]) -> Iterable[Any]:
 def _served_routes(routes: Sequence[BaseRoute]) -> Iterator[_ServedRoute]:
     """Yield every route the app serves, a mounted app as one route.
 
-    A route matched by host has no path. FastAPI leaves the path of a mount on an included
-    router empty and applies the router's prefix only to its ``starlette_route`` copy.
+    A route matched by host has no path. For a starlette route on an included router,
+    FastAPI leaves the path, name and methods empty and sets them, prefix applied, only on
+    its ``starlette_route`` copy.
     """
     for context in _route_contexts(routes):
-        is_mount = isinstance(getattr(context, "original_route", context), Mount)
-        located = getattr(context, "starlette_route", context) if is_mount else context
+        original = getattr(context, "original_route", context)
+        is_api_route = isinstance(original, APIRoute)
+        served = context if is_api_route else getattr(context, "starlette_route", context)
         yield _ServedRoute(
-            path=getattr(located, "path", None),
-            name=getattr(context, "name", None) or None,
-            methods=frozenset(getattr(context, "methods", None) or ()),
+            path=getattr(served, "path", None),
+            name=getattr(served, "name", None) or None,
+            methods=frozenset(getattr(served, "methods", None) or ()),
             dependant=getattr(context, "dependant", None),
-            is_mount=is_mount,
+            is_mount=isinstance(original, Mount),
         )
 
 
