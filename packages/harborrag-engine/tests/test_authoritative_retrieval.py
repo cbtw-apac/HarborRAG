@@ -117,7 +117,7 @@ async def test_search_expands_past_stale_top_k_candidates() -> None:
     )
 
     assert [candidate.id for candidate in result.candidates] == ["point-25"]
-    assert result.diagnostics.search_window == 40
+    assert result.diagnostics.search_window == 20
     assert result.diagnostics.stale_count == 25
     assert result.drops == {DropReason.NOT_ACTIVE: 25}
     assert [query.top_k for query, _ in repository.dense_queries] == [
@@ -132,8 +132,9 @@ async def test_search_expands_past_stale_top_k_candidates() -> None:
 async def test_hits_outside_the_callers_access_do_not_show_in_the_diagnostics() -> None:
     """Hidden hits widen the search, and the diagnostics read as if there were none.
 
-    Mutant killed: the last pass's window reported, so a caller with one readable hit sees
-    a window of 40 and learns that hidden documents matched its query.
+    Mutants killed: the last pass's window reported, so a caller with one readable hit sees
+    a window of 40 and learns that hidden documents matched its query; and a window that
+    differs only when something was hidden, which tells the caller the same.
     """
     evidence = [
         *(_candidate(index, version=f"active-{index}") for index in range(25)),

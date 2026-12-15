@@ -91,6 +91,7 @@ server, and give each deployment its own Temporal namespace.
 
 - Every search reads only the projects and sources the caller may read, inside Qdrant's dense, sparse and fused queries, and leaves out a hit whose document is stale or outside the caller's access before anything uses it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 - **Breaking.** A search with no access scope returns nothing, where it used to read the whole tenant. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- **Breaking.** Search no longer checks a document's own permission snapshot, in `source_acl` mode either. What the caller's grants cover decides, so do not grant a whole source to someone who may read only some of its documents. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 - The new metric `harborrag_access_final_check_dropped_total` counts the search candidates the final access check drops, by reason. A drop for a label that disagrees with PostgreSQL also logs a warning. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 
 #### Deployment

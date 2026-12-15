@@ -74,6 +74,12 @@ def _mcp_access(script: Path, env: dict[str, str]) -> subprocess.CompletedProces
     )
 
 
+def _api_signs_in_with(project: Path, password: str, *, host: str) -> None:
+    """Write an API env file whose access URL names ``harborrag_search`` at ``host``."""
+    url = f"postgresql+asyncpg://harborrag_search:{password}@{host}:5432/harborrag"
+    (project / "env/.env.api").write_text(f"HARBORRAG_ACCESS_DB_URL={url}\n", encoding="utf-8")
+
+
 def _value(path: Path, name: str) -> str:
     match = re.search(rf"^{name}=(.*)$", path.read_text(encoding="utf-8"), re.MULTILINE)
     assert match is not None
@@ -121,20 +127,24 @@ def test_mcp_access_generates_passwords_and_hands_them_over_outside_argv(tmp_pat
 
 
 @pytest.mark.acl
-def test_mcp_access_never_replaces_the_password_the_api_signs_in_with(tmp_path: Path) -> None:
-    """A password set in the API's access URL must be copied, not replaced by a new one.
+@pytest.mark.parametrize("known", ["", "bootstrap-generated"], ids=["blank", "different"])
+def test_mcp_access_never_replaces_the_password_the_api_signs_in_with(
+    tmp_path: Path, known: str
+) -> None:
+    """The password in the API's access URL must be copied, not replaced by another one.
 
-    Mutant killed: a password generated although the API already signs in with another, so
-    its next connection to the access store is refused and every key check answers 503.
+    Mutants killed: a password generated although the API already signs in with one, and a
+    different one, such as bootstrap wrote earlier, set on the role. Either way the API's
+    next connection to the access store is refused and every key check answers 503.
     """
-    script, env = _project(tmp_path, "POSTGRES_DB=harborrag\nPOSTGRES_SEARCH_PASSWORD=\n")
-    api = tmp_path / "env/.env.api"
-    url = "postgresql+asyncpg://harborrag_search:operator-search@postgres:5432/harborrag"
-    api.write_text(f"HARBORRAG_ACCESS_DB_URL={url}\n", encoding="utf-8")
+    script, env = _project(tmp_path, f"POSTGRES_DB=harborrag\nPOSTGRES_SEARCH_PASSWORD={known}\n")
+    database = tmp_path / "env/.env.database"
+    _api_signs_in_with(tmp_path, "operator-search", host="postgres")
 
     refused = _mcp_access(script, env)
-    untouched = _value(tmp_path / "env/.env.database", "POSTGRES_SEARCH_PASSWORD")
-    (tmp_path / "env/.env.database").write_text(
+    untouched = _value(database, "POSTGRES_SEARCH_PASSWORD")
+    role_unchanged = not (tmp_path / "stdin.postgres").exists()
+    database.write_text(
         "POSTGRES_DB=harborrag\nPOSTGRES_SEARCH_PASSWORD=operator-search\n", encoding="utf-8"
     )
     accepted = _mcp_access(script, env)
@@ -142,9 +152,34 @@ def test_mcp_access_never_replaces_the_password_the_api_signs_in_with(tmp_path: 
     assert refused.returncode == 2
     assert "Set POSTGRES_SEARCH_PASSWORD in env/.env.database" in refused.stderr
     assert "operator-search" not in refused.stdout + refused.stderr
-    assert untouched == ""
+    assert untouched == known
+    assert role_unchanged
     assert accepted.returncode == 0, accepted.stderr
     assert (tmp_path / "stdin.search-password").read_text() == "operator-search"
+
+
+@pytest.mark.acl
+def test_mcp_access_refuses_a_search_password_a_url_would_change(tmp_path: Path) -> None:
+    """Mutant killed: an encoded password copied as it is, which the role then takes literally."""
+    script, env = _project(tmp_path, "POSTGRES_DB=harborrag\nPOSTGRES_SEARCH_PASSWORD=p%40ss\n")
+    _api_signs_in_with(tmp_path, "p%40ss", host="localhost")
+
+    refused = _mcp_access(script, env)
+
+    assert refused.returncode == 2
+    assert "must use only letters, digits" in refused.stderr
+    assert "p%40ss" not in refused.stdout + refused.stderr
+
+
+@pytest.mark.acl
+def test_mcp_access_ignores_an_access_url_of_another_database(tmp_path: Path) -> None:
+    """Mutant killed: the host ignored, so an API on another database blocks this stack."""
+    script, env = _project(tmp_path, "POSTGRES_DB=harborrag\nPOSTGRES_SEARCH_PASSWORD=\n")
+    _api_signs_in_with(tmp_path, "elsewhere", host="db.example.com")
+
+    result = _mcp_access(script, env)
+
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.acl

@@ -133,9 +133,9 @@ class AuthoritativeSearchDiagnostics:
         unpublished_count: Hits dropped because the permission store does not know their
             document.
         malformed_count: Hits dropped because their payload names no document or version.
-        search_window: Hits the last pass asked for. When hits outside the caller's access
-            were dropped, only as many as the caller's own hits explain, because a wider
-            window would reveal that hidden documents matched.
+        search_window: Hits the first pass asked for. Later, wider passes are never
+            reported: hits outside the caller's access can cause them, so a wider window
+            would reveal that hidden documents matched.
         exhausted: The last window held fewer hits than it asked for.
         collapsed_count: Accepted hits dropped because a better-ranked hit had the same text.
     """
@@ -240,7 +240,6 @@ class AuthoritativeProjectionSearch:
                 stale, unpublished, malformed = public_drop_counts(checked.dropped)
                 out_of_scope = checked.dropped.get(DropReason.OUT_OF_SCOPE, 0)
                 candidate_count = len(evidence) - out_of_scope
-                shown_window = max(first_window, candidate_count) if out_of_scope else window
                 return AuthoritativeSearchResult(
                     candidates=accepted,
                     diagnostics=AuthoritativeSearchDiagnostics(
@@ -249,7 +248,7 @@ class AuthoritativeProjectionSearch:
                         stale_count=stale,
                         unpublished_count=unpublished,
                         malformed_count=malformed,
-                        search_window=shown_window,
+                        search_window=first_window,
                         exhausted=exhausted,
                         collapsed_count=collapsed,
                     ),

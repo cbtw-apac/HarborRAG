@@ -531,6 +531,9 @@ environment and pipes, never on a command line. Every step is safe to repeat.
 - **To change a password,** edit its value in `env/.env.database`, run
   `scripts/deployment/dev.sh mcp-access`, then restart the server with
   `scripts/deployment/mcp.sh down` and `scripts/deployment/mcp.sh --http`.
+  When `HARBORRAG_ACCESS_DB_URL` in `env/.env.api` signs in as `harborrag_search`, put the
+  new `POSTGRES_SEARCH_PASSWORD` there too, using only letters, digits and `. _ ~ -`, and
+  restart the API. Until both match, `mcp-access` stops before it changes the role.
 
 Outside a checkout, apply the control-plane migrations first, then:
 
