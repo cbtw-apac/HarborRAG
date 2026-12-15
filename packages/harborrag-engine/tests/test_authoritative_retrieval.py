@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 
 import pytest
 
@@ -25,11 +26,17 @@ SCOPE = READER.scope
 CONTEXT = StorageOperationContext.for_access(READER)
 
 
-def access_with(versions: Mapping[str, str]) -> AccessService:
-    """Return an access service whose store holds each document at its ACTIVE version."""
+def access_with(versions: Mapping[str, str], *, hidden: Collection[str] = ()) -> AccessService:
+    """Return an access service whose store holds each document at its ACTIVE version.
+
+    The documents in ``hidden`` belong to a source outside ``SCOPE``.
+    """
     store = InMemoryAccessStore()
     for document_id, version in versions.items():
-        store.put_document(fake_document(document_id, version))
+        facts = fake_document(document_id, version)
+        if document_id in hidden:
+            facts = replace(facts, labels=replace(facts.labels, tenant_id="tenant-hidden"))
+        store.put_document(facts)
     return AccessService(store, AccessServiceOptions(environment="dev"))
 
 
@@ -118,6 +125,41 @@ async def test_search_expands_past_stale_top_k_candidates() -> None:
         40,
     ]
     assert repository.accesses == [SCOPE, SCOPE]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_hits_outside_the_callers_access_do_not_show_in_the_diagnostics() -> None:
+    """Hidden hits widen the search, and the diagnostics read as if there were none.
+
+    Mutant killed: the last pass's window reported, so a caller with one readable hit sees
+    a window of 40 and learns that hidden documents matched its query.
+    """
+    evidence = [
+        *(_candidate(index, version=f"active-{index}") for index in range(25)),
+        _candidate(25, version="active-25"),
+    ]
+    repository = SearchRepository(evidence)
+    search = AuthoritativeProjectionSearch(
+        repository,
+        access_with(
+            {f"document-{index}": f"active-{index}" for index in range(26)},
+            hidden={f"document-{index}" for index in range(25)},
+        ),
+        over_fetch_factor=3,
+    )
+
+    result = await search.search(
+        AuthoritativeSearchRequest(lane=RetrievalLane.DENSE, top_k=1, dense_vector=(1.0, 0.0, 0.0)),
+        access=SCOPE,
+        context=CONTEXT,
+    )
+
+    assert [candidate.id for candidate in result.candidates] == ["point-25"]
+    assert result.drops == {DropReason.OUT_OF_SCOPE: 25}
+    assert [query.top_k for query, _ in repository.dense_queries] == [20, 40]
+    assert result.diagnostics.search_window == 20
+    assert result.diagnostics.candidate_count == 1
 
 
 @pytest.mark.asyncio

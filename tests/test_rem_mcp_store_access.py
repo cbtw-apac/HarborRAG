@@ -121,6 +121,33 @@ def test_mcp_access_generates_passwords_and_hands_them_over_outside_argv(tmp_pat
 
 
 @pytest.mark.acl
+def test_mcp_access_never_replaces_the_password_the_api_signs_in_with(tmp_path: Path) -> None:
+    """A password set in the API's access URL must be copied, not replaced by a new one.
+
+    Mutant killed: a password generated although the API already signs in with another, so
+    its next connection to the access store is refused and every key check answers 503.
+    """
+    script, env = _project(tmp_path, "POSTGRES_DB=harborrag\nPOSTGRES_SEARCH_PASSWORD=\n")
+    api = tmp_path / "env/.env.api"
+    url = "postgresql+asyncpg://harborrag_search:operator-search@postgres:5432/harborrag"
+    api.write_text(f"HARBORRAG_ACCESS_DB_URL={url}\n", encoding="utf-8")
+
+    refused = _mcp_access(script, env)
+    untouched = _value(tmp_path / "env/.env.database", "POSTGRES_SEARCH_PASSWORD")
+    (tmp_path / "env/.env.database").write_text(
+        "POSTGRES_DB=harborrag\nPOSTGRES_SEARCH_PASSWORD=operator-search\n", encoding="utf-8"
+    )
+    accepted = _mcp_access(script, env)
+
+    assert refused.returncode == 2
+    assert "Set POSTGRES_SEARCH_PASSWORD in env/.env.database" in refused.stderr
+    assert "operator-search" not in refused.stdout + refused.stderr
+    assert untouched == ""
+    assert accepted.returncode == 0, accepted.stderr
+    assert (tmp_path / "stdin.search-password").read_text() == "operator-search"
+
+
+@pytest.mark.acl
 def test_mcp_access_keeps_passwords_an_operator_set(tmp_path: Path) -> None:
     """Passwords an operator wrote, quoted or with CRLF, are used as written and kept.
 
