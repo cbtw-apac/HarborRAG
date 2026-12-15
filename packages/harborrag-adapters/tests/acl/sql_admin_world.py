@@ -37,7 +37,7 @@ from harborrag_core.schemas.ids import ApiKeyId, GroupId, TenantId, UserId
 from harborrag_core.security.canary_corpus import CANARY_ISSUED_AT
 from harborrag_core.security.grants import Grant
 
-from .sql_world import BROKEN_STORE_DSN, SqlCanaryWorld
+from .sql_world import BROKEN_STORE_DSN, SEED_ACTOR, SqlCanaryWorld
 
 ACCESS_TABLE_ROWS: Mapping[str, type[Base]] = {
     "tenants": TenantRow,
@@ -138,21 +138,21 @@ class SqlAdminWorld:
         return dict(row)
 
     async def seed_grant(self, grant: Grant) -> None:
-        """Store a grant without the checks and the audit row of a change."""
+        """Insert ``grant`` as it is through the owner, without ``apply`` or an audit row."""
+        target = grant.target
+        row = {
+            "grant_id": grant.grant_id,
+            "group_id": grant.group_id,
+            "tenant_id": target.tenant_id,
+            "project_id": target.project_id,
+            "source_id": target.source_id,
+            "all_tenants": target.all_tenants,
+            "role": grant.role.value,
+            "created_at": CANARY_ISSUED_AT,
+            "created_by": SEED_ACTOR,
+        }
         async with self._owner.begin() as connection:
-            await connection.execute(
-                sa.insert(AclGrantRow).values(
-                    grant_id=grant.grant_id,
-                    group_id=grant.group_id,
-                    tenant_id=grant.target.tenant_id,
-                    project_id=grant.target.project_id,
-                    source_id=grant.target.source_id,
-                    all_tenants=grant.target.all_tenants,
-                    role=grant.role.value,
-                    created_at=CANARY_ISSUED_AT,
-                    created_by="seed",
-                )
-            )
+            await connection.execute(sa.insert(AclGrantRow).values(**row))
 
     async def break_store(self) -> None:
         """Point the store at a database of the same dialect that refuses every connection."""

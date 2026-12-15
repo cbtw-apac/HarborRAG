@@ -27,7 +27,7 @@ def _settings() -> ApiSettings:
     return ApiSettings()
 
 
-def _constant(result: bool, calls: list[str], name: str) -> Callable[[], Awaitable[bool]]:
+def _constant(calls: list[str], name: str, *, result: bool) -> Callable[[], Awaitable[bool]]:
     async def check() -> bool:
         calls.append(name)
         return result
@@ -37,11 +37,12 @@ def _constant(result: bool, calls: list[str], name: str) -> Callable[[], Awaitab
 
 def _checks(failing: frozenset[str] = frozenset()) -> tuple[ReadinessChecks, list[str]]:
     calls: list[str] = []
-    checks = {name: _constant(name not in failing, calls, name) for name in _DEPENDENCIES}
+    checks = {name: _constant(calls, name, result=name not in failing) for name in _DEPENDENCIES}
     return ReadinessChecks(checks, ttl_seconds=5.0), calls
 
 
 def test_healthz_answers_without_a_token_or_dependency_calls() -> None:
+    """The healthz probe answers ok with no token and makes no dependency call."""
     app = create_fastapi_app(_settings())
     readiness, calls = _checks()
     with TestClient(app) as client:
@@ -55,6 +56,7 @@ def test_healthz_answers_without_a_token_or_dependency_calls() -> None:
 
 @pytest.mark.parametrize("authorization", [None, "Bearer not-a-token"])
 def test_readyz_reports_every_check_whatever_the_token(authorization: str | None) -> None:
+    """The readyz probe answers 200 with every check ok, whatever the token."""
     app = create_fastapi_app(_settings())
     readiness, _ = _checks()
     headers = {"Authorization": authorization} if authorization else {}
@@ -70,6 +72,7 @@ def test_readyz_reports_every_check_whatever_the_token(authorization: str | None
 
 
 def test_readyz_is_503_with_the_same_body_when_a_check_fails() -> None:
+    """When a check fails, readyz answers 503 with the same body and that check as fail."""
     app = create_fastapi_app(_settings())
     readiness, _ = _checks(failing=frozenset({"temporal"}))
     with TestClient(app) as client:
@@ -84,10 +87,11 @@ def test_readyz_is_503_with_the_same_body_when_a_check_fails() -> None:
 
 
 def test_readiness_reuses_a_report_until_it_expires() -> None:
+    """A readiness report is reused until its time-to-live passes, then the checks run again."""
     now = [100.0]
     calls: list[str] = []
     readiness = ReadinessChecks(
-        {"postgres": _constant(True, calls, "postgres")},
+        {"postgres": _constant(calls, "postgres", result=True)},
         ttl_seconds=5.0,
         clock=lambda: now[0],
     )
@@ -105,6 +109,8 @@ def test_readiness_reuses_a_report_until_it_expires() -> None:
 
 
 def test_readiness_marks_a_slow_or_broken_check_as_failed() -> None:
+    """A check that times out or raises is reported as fail rather than breaking the report."""
+
     async def slow() -> bool:
         await asyncio.sleep(1)
         return True
@@ -131,7 +137,9 @@ async def _serve(reply: bytes) -> tuple[asyncio.AbstractServer, int, list[bytes]
 
 
 @pytest.mark.parametrize(("reply", "ready"), [(b"N", True), (b"S", True), (b"E", False)])
-def test_postgres_probe_sends_an_ssl_request(reply: bytes, ready: bool) -> None:
+def test_postgres_probe_sends_an_ssl_request(reply: bytes, *, ready: bool) -> None:
+    """The Postgres probe sends an SSL request and treats an S or N reply as ready."""
+
     async def scenario() -> tuple[bool, list[bytes]]:
         server, port, received = await _serve(reply)
         async with server:
@@ -147,7 +155,9 @@ def test_postgres_probe_sends_an_ssl_request(reply: bytes, ready: bool) -> None:
     ("reply", "ready"),
     [(b"+PONG\r\n", True), (b"-NOAUTH Authentication required.\r\n", True), (b"-ERR\r\n", False)],
 )
-def test_redis_probe_pings(reply: bytes, ready: bool) -> None:
+def test_redis_probe_pings(reply: bytes, *, ready: bool) -> None:
+    """The Redis probe pings and treats PONG or an auth-required reply as ready."""
+
     async def scenario() -> bool:
         server, port, _ = await _serve(reply)
         async with server:
@@ -160,7 +170,9 @@ def test_redis_probe_pings(reply: bytes, ready: bool) -> None:
     ("reply", "ready"),
     [(b"HTTP/1.1 200 OK\r\n\r\n", True), (b"HTTP/1.1 503 Service Unavailable\r\n\r\n", False)],
 )
-def test_http_probe_reads_the_status_line(reply: bytes, ready: bool) -> None:
+def test_http_probe_reads_the_status_line(reply: bytes, *, ready: bool) -> None:
+    """The HTTP probe requests the readiness path and treats a 200 as ready, 503 as not."""
+
     async def scenario() -> tuple[bool, list[bytes]]:
         server, port, received = await _serve(reply)
         async with server:
@@ -173,6 +185,8 @@ def test_http_probe_reads_the_status_line(reply: bytes, ready: bool) -> None:
 
 
 def test_probes_report_an_unreachable_dependency_as_down() -> None:
+    """With nothing listening, the Postgres, Redis and HTTP probes all report not ready."""
+
     async def scenario() -> tuple[bool, bool, bool]:
         server, port, _ = await _serve(b"")
         server.close()
@@ -187,6 +201,7 @@ def test_probes_report_an_unreachable_dependency_as_down() -> None:
 
 
 def test_checks_cover_the_configured_dependencies() -> None:
+    """Readiness checks cover Postgres, Redis, Temporal, Qdrant and the graph when configured."""
     runtime = RuntimeSettings(
         control_db_url=SecretStr("postgresql+asyncpg://u:p@db:5432/harborrag"),
         redis_url=SecretStr("redis://cache:6379/0"),
@@ -199,6 +214,7 @@ def test_checks_cover_the_configured_dependencies() -> None:
 
 
 def test_the_capacity_redis_alone_adds_the_redis_check() -> None:
+    """A capacity Redis URL alone adds the Redis check even when the runtime has no Redis."""
     runtime = RuntimeSettings(control_db_url=SecretStr("sqlite+aiosqlite:///./control.db"))
 
     checks = build_readiness_checks(
@@ -209,6 +225,7 @@ def test_the_capacity_redis_alone_adds_the_redis_check() -> None:
 
 
 def test_checks_leave_out_postgres_and_redis_when_not_configured() -> None:
+    """With SQLite and no Redis, the checks are only Temporal, Qdrant and the graph."""
     runtime = RuntimeSettings(control_db_url=SecretStr("sqlite+aiosqlite:///./control.db"))
 
     checks = build_readiness_checks(runtime, capacity_redis_url=None, temporal=lambda: _true())
@@ -221,6 +238,7 @@ async def _true() -> bool:
 
 
 def test_checks_leave_out_stores_served_by_other_providers() -> None:
+    """With in-memory vector and graph providers, only the Temporal check remains."""
     runtime = RuntimeSettings(
         control_db_url=SecretStr("sqlite+aiosqlite:///./control.db"),
         vector_provider="memory",
@@ -233,6 +251,7 @@ def test_checks_leave_out_stores_served_by_other_providers() -> None:
 
 
 def test_a_slow_lookup_cannot_fail_a_healthy_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow failing DNS lookup for another host does not fail a healthy dependency's probe."""
     import socket
     import time
     from concurrent.futures import ThreadPoolExecutor
@@ -274,6 +293,7 @@ def test_a_slow_lookup_cannot_fail_a_healthy_dependency(monkeypatch: pytest.Monk
 def test_a_host_is_reached_on_its_next_address_when_the_first_refuses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A probe tries a host's next address when the first one refuses the connection."""
     import socket
 
     resolve = socket.getaddrinfo

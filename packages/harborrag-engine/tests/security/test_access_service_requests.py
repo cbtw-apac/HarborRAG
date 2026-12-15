@@ -1,3 +1,5 @@
+"""Access service request checks for tenant and source scoping."""
+
 from __future__ import annotations
 
 import pytest
@@ -46,6 +48,7 @@ def _service(store: InMemoryAccessStore) -> AccessService:
 
 @pytest.fixture
 def store() -> InMemoryAccessStore:
+    """An in-memory access store built from the canary corpus."""
     built, _ = InMemoryAccessStore.from_corpus(CANARY_CORPUS)
     return built
 
@@ -54,6 +57,7 @@ def store() -> InMemoryAccessStore:
 async def test_check_request_out_of_scope_targets_raise_identical_not_found(
     store: InMemoryAccessStore,
 ) -> None:
+    """A foreign tenant, an unknown project and an ungranted one raise the same not-found error."""
     access = await _access(store, "hr.user")
     service = _service(store)
     requests = [
@@ -82,6 +86,7 @@ async def test_check_request_out_of_scope_targets_raise_identical_not_found(
 async def test_check_request_reader_manage_access_forbidden_nothing_changed(
     store: InMemoryAccessStore,
 ) -> None:
+    """A reader managing access is forbidden, and its grants and key are unchanged."""
     access = await _access(store, "eng.user")
     group_id = store.group_id("Engineering")
     grants_before = await store.caller_grants(access.caller)
@@ -107,6 +112,7 @@ async def test_check_request_reader_manage_access_forbidden_nothing_changed(
 async def test_check_request_no_group_search_gives_nothing_scope(
     store: InMemoryAccessStore,
 ) -> None:
+    """A user in no group may search but gets a scope that covers nothing."""
     access = await _access(store, "nogroup.user")
 
     context = await _service(store).check_request(access, AccessRequest(Action.SEARCH))
@@ -119,6 +125,7 @@ async def test_check_request_no_group_search_gives_nothing_scope(
 
 @pytest.mark.asyncio
 async def test_check_request_hr_search_scope_is_cpm_and_rhr(store: InMemoryAccessStore) -> None:
+    """An HR user's search scope is the CPM and RHR sources, found without a locate call."""
     access = await _access(store, "hr.user")
 
     context = await _service(store).check_request(access, AccessRequest(Action.SEARCH))
@@ -133,6 +140,7 @@ async def test_check_request_hr_search_scope_is_cpm_and_rhr(store: InMemoryAcces
 async def test_check_request_hr_naming_partly_covered_project_gets_cpm_and_rhr(
     store: InMemoryAccessStore,
 ) -> None:
+    """A partly covered project named gives the HR user only the CPM and RHR sources."""
     access = await _access(store, "hr.user")
     request = AccessRequest(
         Action.SEARCH,
@@ -151,6 +159,7 @@ async def test_check_request_hr_naming_partly_covered_project_gets_cpm_and_rhr(
 async def test_check_request_ungranted_item_with_admin_action_is_not_found_not_forbidden(
     store: InMemoryAccessStore,
 ) -> None:
+    """An admin action on a project the caller has no grant in answers not found, not forbidden."""
     access = await _access(store, "hr.user")
     request = AccessRequest(
         Action.MANAGE_ACCESS,
@@ -166,6 +175,7 @@ async def test_check_request_ungranted_item_with_admin_action_is_not_found_not_f
 async def test_check_request_reader_admin_action_on_missing_or_foreign_project_is_not_found(
     project_key: str, store: InMemoryAccessStore
 ) -> None:
+    """An admin action on a missing or foreign project answers not found for a reader."""
     access = await _access(store, "tenantb.user")
     request = AccessRequest(
         Action.MANAGE_ACCESS,
@@ -180,6 +190,7 @@ async def test_check_request_reader_admin_action_on_missing_or_foreign_project_i
 async def test_check_request_reader_admin_action_on_named_source_is_forbidden(
     store: InMemoryAccessStore,
 ) -> None:
+    """An admin action on a source the reader can read is forbidden, not not-found."""
     access = await _access(store, "eng.user")
     request = AccessRequest(
         Action.MANAGE_ACCESS,
@@ -196,6 +207,7 @@ async def test_check_request_reader_admin_action_on_named_source_is_forbidden(
 async def test_check_request_no_group_admin_action_with_nothing_named_is_not_found(
     store: InMemoryAccessStore,
 ) -> None:
+    """An admin action by a user with no grants and nothing named answers not found."""
     access = await _access(store, "nogroup.user")
 
     with pytest.raises(HarborNotFoundError):
@@ -204,6 +216,7 @@ async def test_check_request_no_group_admin_action_with_nothing_named_is_not_fou
 
 @pytest.mark.asyncio
 async def test_check_request_narrowing_uses_one_locate_call(store: InMemoryAccessStore) -> None:
+    """A request naming both a project and a source makes one locate call."""
     access = await _access(store, "hr.user")
     request = AccessRequest(
         Action.SEARCH,
@@ -222,6 +235,7 @@ async def test_check_request_narrowing_uses_one_locate_call(store: InMemoryAcces
 async def test_check_request_all_mode_without_tenant_requires_tenant(
     store: InMemoryAccessStore,
 ) -> None:
+    """An all-tenants admin must name a tenant, then gets that tenant's whole scope."""
     base = await _access(store, "acl.admin")
     all_grant = Grant(
         new_grant_id(),
@@ -331,6 +345,7 @@ async def test_check_request_own_tenant_search_makes_no_locate(
 async def test_check_request_admin_manage_access_naming_project_is_allowed(
     store: InMemoryAccessStore,
 ) -> None:
+    """A tenant admin naming a project to manage gets a scope limited to that project."""
     access = await _access(store, "acl.admin")
     request = AccessRequest(
         Action.MANAGE_ACCESS,
@@ -351,6 +366,7 @@ async def test_check_request_admin_manage_access_naming_project_is_allowed(
 async def test_check_request_admin_manage_access_naming_nothing_gets_tenant_scope(
     store: InMemoryAccessStore,
 ) -> None:
+    """A tenant admin managing access without naming anything gets the whole-tenant scope."""
     access = await _access(store, "acl.admin")
 
     context = await _service(store).check_request(access, AccessRequest(Action.MANAGE_ACCESS))
@@ -364,6 +380,7 @@ async def test_check_request_admin_manage_access_naming_nothing_gets_tenant_scop
 async def test_check_request_ingestor_may_run_ingestion_on_granted_source_only(
     store: InMemoryAccessStore,
 ) -> None:
+    """An ingestor may run ingestion on its granted source and gets not found for others."""
     base = await _access(store, "hr.user")
     ingestor = CallerAccess(
         caller=base.caller,
@@ -405,6 +422,7 @@ async def test_check_request_ingestor_may_run_ingestion_on_granted_source_only(
 async def test_check_request_locate_unavailable_raises_unavailable(
     store: InMemoryAccessStore,
 ) -> None:
+    """A store outage while locating the named source raises the authorization-unavailable error."""
     access = await _access(store, "hr.user")
     store.fail = True
     request = AccessRequest(

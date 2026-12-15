@@ -16,11 +16,13 @@ from harborrag_app.api.settings import ApiSettings
 
 @pytest.fixture
 def service() -> MockAppService:
+    """A mock app service with its default ingestion runs."""
     return MockAppService()
 
 
 @pytest.fixture
 def client(monkeypatch, service: MockAppService, access: AccessFixture) -> TestClient:
+    """A test client of the app, signed in as the default tenant's admin."""
     monkeypatch.setattr(
         api_app,
         "select_app_service",
@@ -33,6 +35,7 @@ def client(monkeypatch, service: MockAppService, access: AccessFixture) -> TestC
 
 
 def test_a_run_reads_as_the_ingestion_object(client: TestClient) -> None:
+    """A run reads as the ingestion object, with status and counters, no workflow fields."""
     response = client.get("/v1/admin/ingestions/ing_1")
 
     assert response.status_code == 200
@@ -43,6 +46,7 @@ def test_a_run_reads_as_the_ingestion_object(client: TestClient) -> None:
 
 
 def test_metrics_labels_task_requests_by_route_template(client: TestClient) -> None:
+    """The request metrics label ingestion requests by route template, not run ID."""
     client.get("/v1/admin/ingestions/ing_1")
 
     metrics = client.app.state.api_metrics.render().decode()
@@ -51,6 +55,7 @@ def test_metrics_labels_task_requests_by_route_template(client: TestClient) -> N
 
 
 def test_document_results_support_status_and_cursor_parameters(client: TestClient) -> None:
+    """The documents route accepts status, cursor and limit and returns document items."""
     response = client.get(
         "/v1/admin/ingestions/ing_1/documents",
         params={"status": "succeeded", "cursor": "opaque", "limit": 25},
@@ -63,6 +68,7 @@ def test_document_results_support_status_and_cursor_parameters(client: TestClien
 
 
 def test_cancellation_is_asynchronous_and_terminal_tasks_conflict(client: TestClient) -> None:
+    """Cancel answers 200 for a running run and 409 invalid_state for a finished one."""
     accepted = client.post("/v1/admin/ingestions/ing_1/cancel")
     conflict = client.post("/v1/admin/ingestions/complete/cancel")
 
@@ -75,6 +81,7 @@ def test_cancellation_is_asynchronous_and_terminal_tasks_conflict(client: TestCl
 def test_pause_and_resume_are_asynchronous_and_terminal_tasks_conflict(
     client: TestClient,
 ) -> None:
+    """Pause and resume answer 200 for a live run and 409 invalid_state for a finished one."""
     pause_accepted = client.post("/v1/admin/ingestions/ing_1/pause")
     pause_conflict = client.post("/v1/admin/ingestions/complete/pause")
 
@@ -93,6 +100,7 @@ def test_pause_and_resume_are_asynchronous_and_terminal_tasks_conflict(
 
 
 def test_retry_failures_accepts_selected_or_all_documents(client: TestClient) -> None:
+    """Retry-failures answers 202 for selected or all documents, with the new run's Location."""
     selected = client.post(
         "/v1/admin/ingestions/ing_1/retry-failures",
         json={"document_ids": ["document:1"]},
@@ -105,6 +113,7 @@ def test_retry_failures_accepts_selected_or_all_documents(client: TestClient) ->
 
 
 def test_retry_failures_rejects_an_oversized_document_id_list(client: TestClient) -> None:
+    """Retry-failures refuses a list of 1001 document IDs with 422."""
     response = client.post(
         "/v1/admin/ingestions/ing_1/retry-failures",
         json={"document_ids": [f"document:{i}" for i in range(1001)]},
@@ -114,6 +123,7 @@ def test_retry_failures_rejects_an_oversized_document_id_list(client: TestClient
 
 
 def test_retry_failures_rejects_an_oversized_document_id(client: TestClient) -> None:
+    """Retry-failures refuses a document ID of 256 characters with 422."""
     response = client.post(
         "/v1/admin/ingestions/ing_1/retry-failures",
         json={"document_ids": ["x" * 256]},

@@ -31,6 +31,7 @@ def _principal(*, tenants: frozenset[str], user_id: str = "DEFAULT_USER") -> Pri
 
 
 def test_default_capacity_limits_give_the_tenant_room_for_several_users() -> None:
+    """The default limits give a tenant ten times a user's rate and concurrency."""
     limits = ApiSettings().default_capacity_limits()
 
     assert limits.user == limits.principal
@@ -61,6 +62,7 @@ def test_a_tenant_override_inherits_every_tier_it_does_not_set() -> None:
 def test_capacity_overrides_load_from_a_json_environment_variable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Per-tenant capacity overrides load from the JSON variable and replace the defaults."""
     monkeypatch.setenv(
         "HARBORRAG_API_TENANT_CAPACITY_OVERRIDES",
         '{"enterprise": {"tenant_max_inflight": 80}}',
@@ -82,11 +84,13 @@ def test_capacity_overrides_load_from_a_json_environment_variable(
 def test_invalid_tenant_overrides_are_rejected_naming_the_tenant(
     override: dict[str, int],
 ) -> None:
+    """An invalid override for a tenant fails validation with an error that names the tenant."""
     with pytest.raises(ValidationError, match="enterprise"):
         ApiSettings(api_tenant_capacity_overrides={"enterprise": override})
 
 
 def test_a_tenant_ceiling_below_one_members_share_is_unreachable_config() -> None:
+    """A tenant ceiling below one member's share is refused as unreachable."""
     with pytest.raises(ValidationError, match="per-tenant request rate"):
         ApiSettings(api_requests_per_minute_per_tenant=30)
     with pytest.raises(ValidationError, match="per-tenant concurrency ceiling"):
@@ -94,6 +98,7 @@ def test_a_tenant_ceiling_below_one_members_share_is_unreachable_config() -> Non
 
 
 def test_capacity_scope_charges_a_single_tenant_credential_to_that_tenant() -> None:
+    """A single-tenant credential is charged to that tenant, with its user ID."""
     scope = capacity_scope_for(_principal(tenants=frozenset({"acme"}), user_id="alice"))
 
     assert scope == CapacityScope(
@@ -111,11 +116,11 @@ def test_wildcard_and_multi_tenant_credentials_share_one_aggregate_pool(
     tenants: frozenset[str],
 ) -> None:
     """Adding a second tenant id must not mint a private tenant ceiling."""
-
     assert capacity_scope_for(_principal(tenants=tenants)).tenant_id == SHARED_TENANT_KEY
 
 
 def test_capacity_scope_uses_direct_caller_default_and_preserves_audit_subject() -> None:
+    """With no user ID the scope uses the default user and keeps the service principal."""
     scope = capacity_scope_for(_principal(tenants=frozenset({"acme"})))
 
     assert scope.user_id == "DEFAULT_USER"
@@ -142,6 +147,7 @@ class _RecordingLimiter:
 def test_a_streamed_body_holds_its_lease_while_the_handler_deadline_is_disarmed(
     access: AccessFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A streamed response keeps its capacity lease until its body ends."""
     monkeypatch.setitem(
         OPERATIONS,  # type: ignore[arg-type]  # the registry is a dict behind a Mapping type
         "stream",

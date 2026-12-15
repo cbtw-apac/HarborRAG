@@ -46,6 +46,7 @@ REMOVED = [
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, access: AccessFixture) -> Iterator[TestClient]:
+    """A test client of the app, signed in as the default tenant's admin."""
     service = MockAppService()
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     with TestClient(
@@ -56,6 +57,7 @@ def client(monkeypatch: pytest.MonkeyPatch, access: AccessFixture) -> Iterator[T
 
 @pytest.mark.parametrize(("method", "path"), REMOVED)
 def test_a_removed_route_is_a_plain_not_found(client: TestClient, method: str, path: str) -> None:
+    """A removed route answers 404 not_found with no Deprecation or Sunset header."""
     response = client.request(method, path, json={})
 
     assert response.status_code == 404
@@ -69,6 +71,7 @@ def test_a_removed_route_is_a_plain_not_found(client: TestClient, method: str, p
     ["/healthz", "/v1/admin/ingestions", "/v1/chat/sessions"],
 )
 def test_a_live_route_announces_no_deprecation(client: TestClient, path: str) -> None:
+    """A live route sends no Deprecation, Sunset or Link header."""
     response = client.get(path)
 
     assert "deprecation" not in response.headers
@@ -77,6 +80,7 @@ def test_a_live_route_announces_no_deprecation(client: TestClient, path: str) ->
 
 
 def test_openapi_lists_no_removed_path(client: TestClient) -> None:
+    """OpenAPI lists none of the removed paths or the old api and v1 ingestion prefixes."""
     paths = set(client.app.openapi()["paths"])  # type: ignore[attr-defined]
 
     assert not {path for _, path in REMOVED} & paths
@@ -84,6 +88,7 @@ def test_openapi_lists_no_removed_path(client: TestClient) -> None:
 
 
 def test_ingestion_routes_share_one_prefix_and_one_tag(client: TestClient) -> None:
+    """All ingestion operations sit under one admin prefix and tag, and no old tag remains."""
     openapi = client.app.openapi()  # type: ignore[attr-defined]
     ingestion = {
         path

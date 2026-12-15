@@ -19,7 +19,7 @@ from harborrag_app.operations.principal import Principal
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest, ChatSessionCreateRequest
 from harborrag_core.config_store import SettingChange
 from harborrag_core.contracts.errors import HarborAuthError
-from harborrag_core.domain.member import ROLE_ORDER
+from harborrag_core.domain.member import ROLE_ORDER, Role
 from harborrag_runtime.application.control_plane.settings_service import (
     SettingsPatch,
     SettingsPatched,
@@ -40,17 +40,22 @@ class _Settings:
         self.reads: list[dict[str, Any]] = []
         self.patches: list[dict[str, Any]] = []
 
-    async def read(self, **request: Any) -> SettingsRead:
-        self.reads.append(request)
-        return SettingsRead(request["level"] or "tenant", 3, {"chunking.max_tokens": 384})
-
-    async def patch(self, **request: Any) -> SettingsPatched:
-        self.patches.append(request)
-        patch: SettingsPatch = request["request"]
-        change = SettingChange(
-            patch.level or "tenant", "chunking.max_tokens", 384, 300, "next_ingestion"
+    async def read(
+        self, *, tenant_id: str, level: str | None, effective: bool, role: Role
+    ) -> SettingsRead:
+        """Record the request and answer revision 3 of ``level``."""
+        self.reads.append(
+            {"tenant_id": tenant_id, "level": level, "effective": effective, "role": role}
         )
-        return SettingsPatched(4, patch.dry_run, (change,))
+        return SettingsRead(level or "tenant", 3, {"chunking.max_tokens": 384})
+
+    async def patch(self, *, tenant_id: str, request: SettingsPatch, actor: str) -> SettingsPatched:
+        """Record the request and answer revision 4 with one change."""
+        self.patches.append({"tenant_id": tenant_id, "request": request, "actor": actor})
+        change = SettingChange(
+            request.level or "tenant", "chunking.max_tokens", 384, 300, "next_ingestion"
+        )
+        return SettingsPatched(4, request.dry_run, (change,))
 
     def schema(self) -> dict[str, Any]:
         return {"groups": []}
@@ -73,23 +78,26 @@ class _Untouchable:
         raise AssertionError(f"the operation used the service before its role check: {name}")
 
 
-def _scope(role: Any = "reader", user_id: str = "alex@example.com") -> Scope:
+def _scope(role: Role = "reader", user_id: str = "alex@example.com") -> Scope:
     return Scope(Principal("u_demo", role, frozenset({"acme"}), user_id=user_id), "acme")
 
 
 @pytest.fixture
 def app() -> _App:
+    """The app service double the operations run against."""
     return _App()
 
 
 @pytest.fixture
 def operations(app: _App) -> LocalOperations:
+    """The local operations over ``app``."""
     return LocalOperations(app)
 
 
 async def test_read_settings_passes_the_callers_role_and_tags_the_revision(
     operations: LocalOperations, app: _App
 ) -> None:
+    """A settings read carries the caller's role and answers the revision as an ETag."""
     read = await operations.read_settings(_scope("editor"), level=_WORKSPACE, effective=False)
 
     assert isinstance(read, Tagged)
@@ -103,6 +111,7 @@ async def test_read_settings_passes_the_callers_role_and_tags_the_revision(
 async def test_patch_settings_tags_the_new_revision_and_records_the_actor(
     operations: LocalOperations, app: _App
 ) -> None:
+    """A settings patch answers the new revision and records who made it."""
     patched = await operations.patch_settings(
         _scope("admin"),
         {"chunking.max_tokens": 300},
@@ -127,6 +136,7 @@ async def test_patch_settings_tags_the_new_revision_and_records_the_actor(
 async def test_a_replayed_completion_is_flagged_and_answers_the_same_body(
     operations: LocalOperations,
 ) -> None:
+    """A completion repeated under one idempotency key is flagged and answers the same body."""
     first = await operations.create_chat_completion(
         _scope(), _QUESTION, idempotency_key="request-1", trace_id="trace-1"
     )
@@ -141,6 +151,7 @@ async def test_a_replayed_completion_is_flagged_and_answers_the_same_body(
 
 
 async def test_a_streamed_completion_is_framed_as_events(operations: LocalOperations) -> None:
+    """A streamed completion answers server-sent event frames, not a body."""
     streamed = ChatCompletionRequest.model_validate(
         {"message": "Explain the release", "stream": True}
     )
@@ -162,6 +173,7 @@ async def test_a_streamed_completion_is_framed_as_events(operations: LocalOperat
 async def test_chat_sessions_are_listed_for_their_own_user_only(
     operations: LocalOperations,
 ) -> None:
+    """A user lists only their own chat sessions."""
     created = await operations.create_chat_session(
         _scope(), ChatSessionCreateRequest(project_id="engineering")
     )
@@ -180,17 +192,22 @@ async def test_chat_sessions_are_listed_for_their_own_user_only(
 
 
 async def test_the_operations_table_names_every_port_method() -> None:
+    """The port's methods are exactly the registry entries served through it."""
     methods = {name for name in dir(Operations) if not name.startswith("_")}
 
     assert methods == {name for name, spec in OPERATIONS.items() if spec.port}
 
 
 @pytest.mark.parametrize(
-    "name", [name for name, spec in OPERATIONS.items() if spec.role != "reader"]
+    "name", [name for name, spec in OPERATIONS.items() if spec.port and spec.role != "reader"]
 )
 async def test_each_operation_refuses_the_role_below_its_own_before_any_service_call(
     name: str,
 ) -> None:
+    """Each port operation refuses the role below its own before it touches the app service.
+
+    Entries served outside the port (``port=False``) have no ``LocalOperations`` method.
+    """
     below = _ROLE_BELOW[ROLE_ORDER[OPERATIONS[name].role]]
     method = getattr(LocalOperations(_Untouchable()), name)
     required = [

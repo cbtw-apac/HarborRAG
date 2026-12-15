@@ -33,6 +33,7 @@ from harborrag_core.contracts.errors import (
     HarborNotFoundError,
     UnknownReferenceError,
 )
+from harborrag_core.ports.access import AccessAdminStore
 from harborrag_core.schemas.ids import (
     ApiKeyId,
     GroupId,
@@ -40,6 +41,7 @@ from harborrag_core.schemas.ids import (
     UserId,
     new_grant_id,
     new_group_id,
+    new_user_id,
 )
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.access_admin import (
@@ -54,6 +56,7 @@ from harborrag_core.security.access_admin import (
     NewGrant,
     NewGroup,
     NewMembership,
+    NewUser,
 )
 from harborrag_core.security.api_keys import generate_key
 from harborrag_core.security.canary_corpus import (
@@ -101,6 +104,19 @@ def _new_group() -> NewGroup:
     return NewGroup(CBTW_ID, new_group_id(), "Support")
 
 
+async def _add_second_admin(store: AccessAdminStore) -> None:
+    """Give the tenant another admin, in its own group, so that ``acl.admin`` may be removed."""
+    user = NewUser(CBTW_ID, new_user_id(), "second.admin@example.com", "Synthetic Person")
+    group = NewGroup(CBTW_ID, new_group_id(), "Second-Admins")
+    for change in (
+        user,
+        group,
+        _admin_grant(group.group_id, ResourceRef(CBTW_ID)),
+        NewMembership(CBTW_ID, group.group_id, user.user_id),
+    ):
+        await store.apply(change, actor=OPERATOR, at=AT)
+
+
 async def _refused(world: AdminWorld, change: AccessChange, actor: AuditActor) -> HarborAuthError:
     """Apply ``change`` as ``actor``, expecting an auth refusal that writes nothing."""
     before = await world.row_counts()
@@ -126,6 +142,7 @@ async def test_an_actor_removed_from_its_admin_group_cannot_put_itself_back(
     actor, admins = _actor(admin_world), admin_world.group_id(ADMINS)
     user_id = admin_world.user_id("acl.admin")
     removal = MembershipRemoval(CBTW_ID, admins, user_id)
+    await _add_second_admin(admin_world.store)
     await admin_world.store.apply(removal, actor=OPERATOR, at=AT)
 
     refusal = await _refused(admin_world, NewMembership(CBTW_ID, admins, user_id), actor)
@@ -139,6 +156,7 @@ async def test_an_actor_whose_grant_was_revoked_cannot_grant_it_again(
 ) -> None:
     """Kills the mutant: the re-check reading memberships only, not the groups' grants."""
     actor, admins = _actor(admin_world), admin_world.group_id(ADMINS)
+    await _add_second_admin(admin_world.store)
     held = await admin_world.store.list_grants(CBTW_ID, group_id=admins, limit=100, after=None)
     for grant in held.items:
         revocation = GrantRevocation(CBTW_ID, grant.grant_id)
@@ -356,6 +374,7 @@ async def test_an_admin_being_removed_cannot_land_a_change_behind_the_removal(
         admins, user_id = world.group_id(ADMINS), world.user_id("acl.admin")
         (grant,) = (await store.list_grants(CBTW_ID, group_id=admins, limit=9, after=None)).items
         removal, undo = _removal_and_undo(taken_away, admins, user_id, grant)
+        await _add_second_admin(store)
         async with asyncio.timeout(HANG_GUARD_SECONDS):
             removing = asyncio.create_task(held.apply(removal, actor=OPERATOR, at=AT))
             await held.written.wait()

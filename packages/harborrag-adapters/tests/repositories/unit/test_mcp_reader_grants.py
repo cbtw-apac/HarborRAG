@@ -121,21 +121,25 @@ def test_0055_moves_the_mcp_reader_grant_to_acl_api_keys() -> None:
 
 @pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
 def test_0055_sets_the_lock_timeout_first_on_postgres(direction: str) -> None:
+    """Migration 0055 sets the lock timeout first, in both directions, on PostgreSQL."""
     assert _key_move_statements(direction)[0] == _LOCK_TIMEOUT
 
 
 def test_every_allow_listed_table_is_a_control_plane_table() -> None:
+    """Every table the MCP reader may read exists in the control-plane or ingestion metadata."""
     tables = set(Base.metadata.tables) | set(INGESTION_METADATA.tables)
 
     assert MCP_READER_TABLES <= tables
 
 
 def test_migration_creates_the_login_the_server_checks() -> None:
+    """The upgrade SQL creates the NOLOGIN reader role the MCP server checks at startup."""
     assert f"CREATE ROLE {MCP_READER_LOGIN} NOLOGIN" in _upgrade_sql()
 
 
 @pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
 def test_migration_does_nothing_on_sqlite(direction: str) -> None:
+    """On SQLite both upgrade and downgrade emit no statements."""
     op = _RecordingOp("sqlite")
 
     getattr(_migration(op), direction)()
@@ -145,6 +149,7 @@ def test_migration_does_nothing_on_sqlite(direction: str) -> None:
 
 @pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
 def test_migration_sets_the_lock_timeout_first_on_postgres(direction: str) -> None:
+    """On PostgreSQL both directions open with the lock timeout before any grant or revoke."""
     op = _RecordingOp("postgresql")
 
     getattr(_migration(op), direction)()
@@ -153,6 +158,7 @@ def test_migration_sets_the_lock_timeout_first_on_postgres(direction: str) -> No
 
 
 def test_upgrade_grants_only_reads_and_sets_no_password() -> None:
+    """The upgrade grants only CONNECT, USAGE and SELECT, with no blanket grant or password."""
     statements = _upgrade_sql().upper()
 
     granted = set(re.findall(r"\bGRANT (\w+) ON\b", statements))
@@ -181,6 +187,7 @@ def test_upgrade_removes_role_attributes_only_where_they_are_set() -> None:
 
 
 def test_downgrade_restores_no_broader_grant() -> None:
+    """The downgrade only revokes the reader role's table access and grants nothing."""
     op = _RecordingOp("postgresql")
 
     _migration(op).downgrade()
@@ -261,6 +268,7 @@ async def test_tables_beyond_reader_grants_keys_on_the_session_user() -> None:
 
 @pytest.mark.asyncio
 async def test_tables_beyond_reader_grants_is_empty_when_only_allowed_tables_are_readable() -> None:
+    """A reader that can read only the allow-listed tables has no table beyond its grants."""
     connection = _Connection(tuple(sorted(MCP_READER_TABLES)))
 
     assert await tables_beyond_reader_grants(_Engine(connection)) == ()  # type: ignore[arg-type]  # a stand-in engine
@@ -268,6 +276,7 @@ async def test_tables_beyond_reader_grants_is_empty_when_only_allowed_tables_are
 
 @pytest.mark.asyncio
 async def test_tables_beyond_reader_grants_names_an_unreachable_database() -> None:
+    """An unreachable database raises HarborUnavailableError, not an empty grant list."""
     with pytest.raises(HarborUnavailableError, match="grants cannot be read"):
         await tables_beyond_reader_grants(_UnreachableEngine())  # type: ignore[arg-type]  # a stand-in engine
 

@@ -38,13 +38,13 @@ Each command calls the operation behind its HTTP route, with the same input, out
 
 ## CLI-only commands
 
-These commands have no HTTP route, because HTTP cannot do their job.
+These commands call no HTTP operation; where an HTTP route does the same job, the reason names it.
 
 | Command | Why it has no HTTP route |
 | --- | --- |
 | [`harborrag auth bootstrap-admin`](#harborrag-auth-bootstrap-admin) | A tenant's first admin comes only from an operator command |
-| [`harborrag auth keys list`](#harborrag-auth-keys-list) | API keys are listed from the CLI; the HTTP admin API comes in a later release |
-| [`harborrag auth keys revoke`](#harborrag-auth-keys-revoke) | API keys are revoked from the CLI; the HTTP admin API comes in a later release |
+| [`harborrag auth keys list`](#harborrag-auth-keys-list) | The CLI lists keys from the local control database; over HTTP use GET /v1/admin/keys |
+| [`harborrag auth keys revoke`](#harborrag-auth-keys-revoke) | The CLI revokes keys in the local control database; over HTTP use DELETE /v1/admin/keys/{key_id} |
 | [`harborrag doctor`](#harborrag-doctor) | Checks the local project, configuration and services |
 | [`harborrag me`](#harborrag-me) | Shows the local operator the CLI acts as |
 | [`harborrag settings export`](#harborrag-settings-export) | Prints the stored overrides as a settings file; no HTTP route in v2.0.0 |
@@ -56,20 +56,35 @@ These operations have no command.
 
 | Operation | HTTP route | Why it has no command |
 | --- | --- | --- |
+| `add_member` | `POST /v1/admin/groups/{group_id}/members` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `create_chat_session` | `POST /v1/chat/sessions` | Chat sessions belong to the web chat; `chat --session-id` continues one |
+| `create_grant` | `POST /v1/admin/grants` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
+| `create_group` | `POST /v1/admin/groups` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
+| `create_user` | `POST /v1/admin/users` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
+| `delete_group` | `DELETE /v1/admin/groups/{group_id}` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `delete_schedule` | `DELETE /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
+| `explain_access` | `GET /v1/admin/access/explain` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `get_schedule` | `GET /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
 | `healthz` | `GET /healthz` | Liveness probe for the orchestrator |
+| `issue_key` | `POST /v1/admin/keys` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `list_chat_sessions` | `GET /v1/chat/sessions` | Browsing chat history is a web console view |
 | `list_conversation_messages` | `GET /v1/chat/sessions/{session_id}/messages` | Reading back a session's messages is a web console view |
+| `list_grants` | `GET /v1/admin/grants` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
+| `list_groups` | `GET /v1/admin/groups` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `list_ingestion_documents` | `GET /v1/admin/ingestions/{ingestion_id}/documents` | Per-document drill-down of a run is a web console view |
+| `list_keys` | `GET /v1/admin/keys` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
+| `list_members` | `GET /v1/admin/groups/{group_id}/members` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `list_schedules` | `GET /v1/admin/schedules` | Schedules are managed over HTTP; no `schedules` command yet |
 | `list_searchable_connections` | `GET /v1/projects/{project_id}/connections` | Feeds the chat's connection picker for readers |
+| `list_users` | `GET /v1/admin/users` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `me` | `GET /v1/me` | Describes the presented API key; the CLI acts as the local operator |
 | `pause_schedule` | `POST /v1/admin/schedules/{schedule_id}/pause` | Schedules are managed over HTTP; no `schedules` command yet |
 | `put_schedule` | `PUT /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
 | `readyz` | `GET /readyz` | Readiness probe for the orchestrator; `doctor` runs the same checks locally |
+| `remove_member` | `DELETE /v1/admin/groups/{group_id}/members/{user_id}` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `resume_schedule` | `POST /v1/admin/schedules/{schedule_id}/resume` | Schedules are managed over HTTP; no `schedules` command yet |
+| `revoke_grant` | `DELETE /v1/admin/grants/{grant_id}` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
+| `revoke_key` | `DELETE /v1/admin/keys/{key_id}` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `stream_ingestion` | `GET /v1/admin/ingestions/{ingestion_id}/events` | Server-sent events for the web console; `ingestions get --watch` polls |
 | `trigger_schedule` | `POST /v1/admin/schedules/{schedule_id}/trigger` | Schedules are managed over HTTP; no `schedules` command yet |
 

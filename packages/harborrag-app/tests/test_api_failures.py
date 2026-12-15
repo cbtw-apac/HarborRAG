@@ -219,7 +219,7 @@ class _Actions:
         self.calls: list[dict[str, Any]] = []
 
     async def retry_failures(
-        self, *, task_id: str, document_ids: Sequence[str], **kwargs: Any
+        self, *, task_id: str, document_ids: Sequence[str], **kwargs: object
     ) -> dict[str, object]:
         self.calls.append({"task_id": task_id, "document_ids": list(document_ids), **kwargs})
         if task_id in self.failing:
@@ -259,16 +259,19 @@ def _provide(runs: _Runs):  # type: ignore[no-untyped-def]
 
 @pytest.fixture
 def runs() -> _Runs:
+    """An empty in-memory store of ingestion runs."""
     return _Runs()
 
 
 @pytest.fixture
 def actions(runs: _Runs) -> _Actions:
+    """The fake ingestion actions that retry failures of the run store."""
     return _Actions(runs)
 
 
 @pytest.fixture
 def keys() -> dict[str, str]:
+    """A map from connection ID to source key, filled once the client has run."""
     return {}
 
 
@@ -280,6 +283,7 @@ def client(
     keys: dict[str, str],
     access: AccessFixture,
 ) -> Iterator[TestClient]:
+    """A test client signed in as the acme ingestor, with two demo connections created."""
     world = connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
     monkeypatch.setattr(api_app, "select_app_service", lambda: (_App(world, runs, actions), "test"))
     app = create_fastapi_app(ApiSettings())
@@ -300,6 +304,7 @@ def client(
 
 @pytest.fixture
 def seeded(runs: _Runs, keys: dict[str, str], client: TestClient) -> _Runs:
+    """The run store seeded with failures of both connections, one of them resolved."""
     tickets, wiki = keys["demo-tickets"], keys["demo-wiki"]
     runs.task("run-1", tenant="acme", source_key=tickets)
     runs.task("run-wiki", tenant="acme", source_key=wiki)
@@ -325,6 +330,7 @@ def seeded(runs: _Runs, keys: dict[str, str], client: TestClient) -> _Runs:
 def test_page_answers_the_failure_shape_with_counts_for_an_editor(
     client: TestClient, seeded: _Runs
 ) -> None:
+    """An editor gets a failure page with counts, total on request, a cursor and items."""
     response = client.get(
         _LIST, params={"connection_ref": "demo/demo-tickets", "limit": 3, "include_total": "true"}
     )
@@ -354,6 +360,7 @@ def test_page_answers_the_failure_shape_with_counts_for_an_editor(
 def test_total_is_absent_unless_requested_and_cursor_walks_all_pages(
     client: TestClient, seeded: _Runs
 ) -> None:
+    """The total is omitted unless requested, and the cursor lists all 17 failures once."""
     seen: list[str] = []
     cursor = None
     while True:
@@ -369,6 +376,7 @@ def test_total_is_absent_unless_requested_and_cursor_walks_all_pages(
 
 
 def test_resolved_flag_lists_resolved_failures(client: TestClient, seeded: _Runs) -> None:
+    """The resolved filter lists only the resolved failures."""
     body = client.get(_LIST, params={"resolved": "true"}).json()
 
     assert [item["document_ref"] for item in body["items"]] == ["item-doc-done"]
@@ -378,6 +386,7 @@ def test_resolved_flag_lists_resolved_failures(client: TestClient, seeded: _Runs
 def test_stage_capture_also_matches_missing_and_unknown_stages(
     client: TestClient, seeded: _Runs, keys: dict[str, str]
 ) -> None:
+    """The capture filter also returns failures with no or unknown stage, interpret does not."""
     wiki = keys["demo-wiki"]
     seeded.fail("run-wiki", "doc-bare", source_key=wiki, minutes=60, stage=None)
     seeded.fail("run-wiki", "doc-odd", source_key=wiki, minutes=61, stage="Brand New")
@@ -395,6 +404,7 @@ def test_stage_capture_also_matches_missing_and_unknown_stages(
 def test_error_category_unknown_matches_failures_without_a_code(
     client: TestClient, seeded: _Runs, keys: dict[str, str]
 ) -> None:
+    """The unknown category matches failures that have no error code and counts them."""
     seeded.fail("run-wiki", "doc-bare", source_key=keys["demo-wiki"], minutes=60, code=None)
 
     body = client.get(_LIST, params={"error_category": "unknown"}).json()
@@ -407,6 +417,7 @@ def test_error_category_unknown_matches_failures_without_a_code(
 def test_filters_narrow_by_project_connection_and_category(
     client: TestClient, seeded: _Runs
 ) -> None:
+    """The connection, project, category and text filters each narrow the failure list."""
     wiki = client.get(_LIST, params={"connection_ref": "demo/demo-wiki"}).json()
     nowhere = client.get(_LIST, params={"project_id": "nope"}).json()
     auth = client.get(_LIST, params={"error_category": "auth_expired"}).json()
@@ -421,6 +432,7 @@ def test_filters_narrow_by_project_connection_and_category(
 def test_cursor_is_bound_to_its_filters_and_garbage_is_a_422(
     client: TestClient, seeded: _Runs
 ) -> None:
+    """A cursor reused with another filter, or one that is not a cursor, answers 422."""
     cursor = client.get(_LIST, params={"limit": 2}).json()["next_cursor"]
 
     other = client.get(
@@ -434,6 +446,7 @@ def test_cursor_is_bound_to_its_filters_and_garbage_is_a_422(
 
 
 def test_cursor_without_a_utc_offset_is_a_422_on_cursor(client: TestClient, seeded: _Runs) -> None:
+    """A cursor whose timestamp has no UTC offset answers 422 on the cursor field."""
     cursor = client.get(_LIST, params={"limit": 2}).json()["next_cursor"]
 
     response = client.get(_LIST, params={"limit": 2, "cursor": without_offset(cursor)})
@@ -443,6 +456,7 @@ def test_cursor_without_a_utc_offset_is_a_422_on_cursor(client: TestClient, seed
 
 
 def test_reader_is_forbidden_on_both_routes(client: TestClient, access: AccessFixture) -> None:
+    """A reader key gets 403 on both listing and retrying failures."""
     headers = access.headers("acme.reader")
 
     assert client.get(_LIST, headers=headers).status_code == 403
@@ -452,6 +466,7 @@ def test_reader_is_forbidden_on_both_routes(client: TestClient, access: AccessFi
 def test_retry_by_filter_starts_one_run_of_the_root(
     client: TestClient, seeded: _Runs, actions: _Actions, access: AccessFixture
 ) -> None:
+    """Retrying by filter starts one retry of the root run and queues its 12 failures."""
     response = client.post(
         _RETRY,
         json={"filter": {"connection_ref": "demo/demo-tickets", "error_category": "parse_failed"}},
@@ -473,6 +488,7 @@ def test_retry_by_filter_starts_one_run_of_the_root(
 def test_retry_by_ids_queues_only_those_failures(
     client: TestClient, seeded: _Runs, actions: _Actions
 ) -> None:
+    """Retrying by failure ID queues only the named failure."""
     response = client.post(_RETRY, json={"ids": [_failure_id("run-1", "doc-parse-03")]})
 
     assert response.status_code == 202
@@ -483,6 +499,7 @@ def test_retry_by_ids_queues_only_those_failures(
 def test_retry_skips_resolved_and_not_retryable_failures(
     client: TestClient, seeded: _Runs, actions: _Actions
 ) -> None:
+    """Retrying a fatal and a resolved failure answers 409 invalid_state and starts no run."""
     response = client.post(
         _RETRY, json={"ids": [_failure_id("run-1", "doc-fatal"), _failure_id("run-1", "doc-done")]}
     )
@@ -495,6 +512,7 @@ def test_retry_skips_resolved_and_not_retryable_failures(
 def test_retry_with_nothing_selected_starts_no_run(
     client: TestClient, seeded: _Runs, actions: _Actions
 ) -> None:
+    """A retry filter that matches no failure answers 409 and starts no run."""
     response = client.post(_RETRY, json={"filter": {"error_category": "no_such_category"}})
 
     assert response.status_code == 409
@@ -509,6 +527,7 @@ def test_retry_with_nothing_selected_starts_no_run(
     [{}, {"ids": ["fail_x"], "filter": {}}, {"ids": []}, {"filter": {"stage": "nope"}}],
 )
 def test_retry_needs_exactly_one_of_ids_or_filter(client: TestClient, body: dict[str, Any]) -> None:
+    """A retry body with both or neither of ids and filter answers 422 validation_error."""
     response = client.post(_RETRY, json=body)
 
     assert response.status_code == 422
@@ -516,6 +535,7 @@ def test_retry_needs_exactly_one_of_ids_or_filter(client: TestClient, body: dict
 
 
 def test_an_undecodable_failure_id_is_a_422_on_ids(client: TestClient) -> None:
+    """A failure ID that cannot be decoded answers 422 on the ids field."""
     response = client.post(_RETRY, json={"ids": ["fail_!!!", "not-prefixed"]})
 
     assert response.status_code == 422
@@ -525,6 +545,7 @@ def test_an_undecodable_failure_id_is_a_422_on_ids(client: TestClient) -> None:
 def test_failures_of_a_retry_run_are_retried_through_the_root(
     client: TestClient, seeded: _Runs, actions: _Actions, keys: dict[str, str]
 ) -> None:
+    """Failures of a retry-of-a-retry run are retried through the original root run."""
     tickets = keys["demo-tickets"]
     seeded.task("retry-old", tenant="acme", source_key=tickets, retry_of="run-1")
     seeded.task("retry-older", tenant="acme", source_key=tickets, retry_of="retry-old")
@@ -542,6 +563,7 @@ def test_failures_of_a_retry_run_are_retried_through_the_root(
 def test_two_roots_start_two_runs_and_queued_is_summed(
     client: TestClient, seeded: _Runs, actions: _Actions
 ) -> None:
+    """A filter matching two root runs starts two retries and sums the queued count."""
     response = client.post(_RETRY, json={"filter": {"error_category": "parse_failed"}})
 
     assert response.status_code == 202
@@ -555,6 +577,7 @@ def test_two_roots_start_two_runs_and_queued_is_summed(
 def test_retry_stage_capture_filter_passes_the_known_stages(
     client: TestClient, seeded: _Runs
 ) -> None:
+    """The capture and interpret stage filters select the internal stages they stand for."""
     client.post(_RETRY, json={"filter": {"stage": "capture"}})
     client.post(_RETRY, json={"filter": {"stage": "interpret"}})
 
@@ -568,6 +591,7 @@ def test_retry_stage_capture_filter_passes_the_known_stages(
 def test_a_root_that_fails_is_skipped_and_the_others_are_reported(
     client: TestClient, seeded: _Runs, actions: _Actions, keys: dict[str, str]
 ) -> None:
+    """A root whose retry conflicts is skipped, and the other roots are still reported."""
     seeded.task("run-3", tenant="acme", source_key=keys["demo-tickets"])
     seeded.fail("run-3", "doc-three", source_key=keys["demo-tickets"], minutes=80)
     actions.failing["run-wiki"] = IngestionRetryConflictError("root is still running")
@@ -585,6 +609,7 @@ def test_a_root_that_fails_is_skipped_and_the_others_are_reported(
 def test_when_every_root_fails_the_first_error_is_answered(
     client: TestClient, seeded: _Runs, actions: _Actions
 ) -> None:
+    """When every root's retry fails, the response is the first error, a 404 not_found."""
     actions.failing["run-1"] = IngestionRetryConflictError("no matching retryable failures")
     actions.failing["run-wiki"] = IngestionNotFoundError("run gone")
 

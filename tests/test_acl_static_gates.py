@@ -1,3 +1,5 @@
+"""Static gate that keeps production modules from importing testing modules."""
+
 from __future__ import annotations
 
 import ast
@@ -88,7 +90,7 @@ def test_src_modules_do_not_import_testing_modules() -> None:
         ("import harborrag_core.security\n", False),
     ],
 )
-def test_the_checker_flags_testing_imports_and_only_those(source: str, flagged: bool) -> None:
+def test_the_checker_flags_testing_imports_and_only_those(source: str, *, flagged: bool) -> None:
     """The checker flags absolute and relative imports of a ``testing`` module.
 
     Mutants killed: relative imports skipped (``node.level == 0`` only), and ``from

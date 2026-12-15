@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from harborrag_app.operations.errors import TenantForbiddenError
 from harborrag_app.operations.principal import Principal, authorize_role
+from harborrag_core.contracts.errors import HarborNotFoundError
 from harborrag_core.domain.member import Role
+from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE
 from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
 
 
@@ -17,7 +18,7 @@ from harborrag_runtime.application.control_plane.connection_models import Connec
 class Scope:
     """The principal and tenant one operation acts for.
 
-    Args:
+    Attributes:
         principal: Authenticated caller.
         tenant_id: Tenant the operation reads and writes.
     """
@@ -26,15 +27,19 @@ class Scope:
     tenant_id: str
 
     def require(self, minimum: Role) -> None:
-        """Refuse a caller below ``minimum`` or one that does not hold the tenant.
+        """Refuse a caller that does not hold the tenant, then one below ``minimum``.
+
+        Args:
+            minimum: Lowest role the operation accepts.
 
         Raises:
+            HarborNotFoundError: The principal does not hold ``tenant_id``, which looks like a
+                tenant that does not exist.
             HarborAuthError: The principal's role is below ``minimum``.
-            TenantForbiddenError: The principal does not hold ``tenant_id``.
         """
-        authorize_role(self.principal, minimum)
         if not self.principal.can_access_tenant(self.tenant_id):
-            raise TenantForbiddenError()
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
+        authorize_role(self.principal, minimum)
 
     @property
     def actor(self) -> str:
@@ -51,7 +56,7 @@ class Scope:
 class ConnectionRef:
     """A connection named as ``project_id/connection_id``.
 
-    Args:
+    Attributes:
         project_id: Project that owns the connection.
         connection_id: Connection within the project.
     """
@@ -62,6 +67,12 @@ class ConnectionRef:
     @classmethod
     def parse(cls, value: str) -> ConnectionRef:
         """Split ``project_id/connection_id``.
+
+        Args:
+            value: The text to split, with one ``/`` between the two names.
+
+        Returns:
+            The connection the text names.
 
         Raises:
             ValueError: ``value`` does not hold exactly one ``/`` between two non-blank parts.
@@ -79,4 +90,5 @@ class ConnectionRef:
         return ConnectionKey(tenant_id, self.project_id, self.connection_id)
 
     def __str__(self) -> str:
+        """The connection as ``project_id/connection_id``."""
         return f"{self.project_id}/{self.connection_id}"

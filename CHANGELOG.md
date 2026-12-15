@@ -18,6 +18,7 @@ server, and give each deployment its own Temporal namespace.
 - Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - `harborrag auth bootstrap-admin` creates a tenant's first admin user, an admin group with an admin grant on the whole tenant, and a personal key written to a private file. With `--reissue` it gives an existing tenant admin a new key when the old one expired, was revoked or was lost. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- Manage users, groups, grants and API keys over HTTP, and check whether a person can see a document. [#187](https://github.com/cbtw-apac/HarborRAG/pull/187)
 
 #### harborrag-adapters
 
@@ -57,6 +58,8 @@ server, and give each deployment its own Temporal namespace.
 - A flood of invented API keys can no longer keep recently used keys from being checked. While one lasts, a key not used in the last hour may get `503 dependency_unavailable`. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
 - The API's published schema names each operation's access class, action and lowest key role. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
 - Runs started over HTTP record the API key as their trigger for every key, a personal one included, for now. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
+- A change that would leave a tenant without an admin is refused. [#187](https://github.com/cbtw-apac/HarborRAG/pull/187)
+- Validation errors no longer repeat a submitted value or the name of an unknown field. [#187](https://github.com/cbtw-apac/HarborRAG/pull/187)
 
 #### harborrag-core
 

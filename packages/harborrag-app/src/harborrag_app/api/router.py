@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, FastAPI
 from harborrag_app.api.auth.access import authorize_request
 from harborrag_app.api.deadline import enforce_deadline
 from harborrag_app.api.probes import router as probes_router
+from harborrag_app.api.v1.admin.access_routes import routers as access_admin_routers
 from harborrag_app.api.v1.admin.connection_routes import routers as connection_admin_routers
 from harborrag_app.api.v1.admin.schedule_routes import router as schedules_router
 from harborrag_app.api.v1.admin.settings_routes import router as settings_router
@@ -32,6 +33,7 @@ def register_routes(app: FastAPI) -> None:
     for router in (
         me_router,
         chat_router,
+        *access_admin_routers,
         *connection_admin_routers,
         settings_router,
         ingestion_router,

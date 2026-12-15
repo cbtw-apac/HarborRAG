@@ -25,12 +25,28 @@ DEFAULT_CASES = Path(__file__).with_name("chat_quality_cases.json")
 
 @dataclass(frozen=True, slots=True)
 class Check:
+    """Outcome of one release quality check.
+
+    Attributes:
+        name: Short check name shown in the report.
+        passed: Whether the check succeeded.
+        detail: Human-readable evidence for the result.
+    """
+
     name: str
     passed: bool
     detail: str
 
 
 class HarborApi:
+    """Minimal HTTP client for the HarborRAG chat API that remembers the sessions it opened.
+
+    Args:
+        endpoint: Base URL of the API.
+        tenant: Tenant id sent with every request.
+        token: Bearer token, or None for an unauthenticated API.
+    """
+
     def __init__(self, endpoint: str, tenant: str, token: str | None) -> None:
         self.endpoint = endpoint.rstrip("/")
         self.tenant = tenant
@@ -38,11 +54,11 @@ class HarborApi:
         self.sessions: set[str] = set()
 
     def get(self, path: str) -> dict[str, Any]:
+        """Return the decoded JSON body of a GET request."""
         return self._request(path, method="GET")
 
     def open_session(self) -> str:
         """Track a temporary session before any model request can fail."""
-
         result = self._request(
             "/v1/chat/sessions",
             method="POST",
@@ -55,6 +71,7 @@ class HarborApi:
         return session_id
 
     def complete(self, prompt: str, **options: object) -> dict[str, Any]:
+        """Request one chat completion and track the session it created."""
         payload = {"tenant_id": self.tenant, "prompt": prompt, **options}
         result = self._request("/v1/chat/completions", method="POST", payload=payload)
         session_id = result.get("session_id")
@@ -64,7 +81,6 @@ class HarborApi:
 
     def complete_with_status(self, prompt: str, **options: object) -> tuple[int, dict[str, Any]]:
         """Keep structured 4xx responses for negative quality checks."""
-
         payload = {"tenant_id": self.tenant, "prompt": prompt, **options}
         status, raw = self._send_with_status("/v1/chat/completions", method="POST", payload=payload)
         try:
@@ -79,6 +95,7 @@ class HarborApi:
         return status, parsed
 
     def stream(self, prompt: str, **options: object) -> list[tuple[str, dict[str, Any]]]:
+        """Request a streamed completion and return its decoded event frames."""
         payload = {"tenant_id": self.tenant, "prompt": prompt, "stream": True, **options}
         raw = self._send("/v1/chat/completions", method="POST", payload=payload)
         frames: list[tuple[str, dict[str, Any]]] = []
@@ -281,7 +298,7 @@ def _run_check(name: str, operation: Callable[[], tuple[bool, str]]) -> Check:
     try:
         passed, detail = operation()
     except Exception as exc:  # noqa: BLE001 - keep the complete release report
-        return Check(name, False, f"request failed: {exc}")
+        return Check(name=name, passed=False, detail=f"request failed: {exc}")
     return Check(name, bool(passed), str(detail))
 
 
@@ -517,7 +534,6 @@ def _workflow_term_present(term: str, answer: str) -> bool:
 
 def _declines_complete_answer(answer: str) -> bool:
     """Do not count a partial or explicitly unsupported trace as a full answer."""
-
     return bool(
         re.search(
             r"\b(?:not|does\s+not|doesn't)\s+(?:provide|establish|have)\s+enough\b"
@@ -553,6 +569,7 @@ def _arguments() -> argparse.Namespace:
 
 
 def main() -> int:
+    """Run the quality probe against the API and return the process exit code."""
     args = _arguments()
     api = HarborApi(args.endpoint, args.tenant, args.token)
     checks = _probe(

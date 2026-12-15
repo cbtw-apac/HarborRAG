@@ -297,7 +297,6 @@ _EDITED_SOURCE = "VALUE = 2\n"
 
 def _commit_source(project: Path) -> str:
     """Make the project a git checkout with one committed source file; return the commit."""
-
     (project / "packages").mkdir()
     (project / "packages/module.py").write_text(_COMMITTED_SOURCE, encoding="utf-8")
     git = ["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.com"]
@@ -520,7 +519,6 @@ def test_mcp_http_start_removes_a_server_that_never_becomes_healthy(tmp_path: Pa
 
 def _project_with_templates(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     """An MCP project whose template and model configuration name the settings they need."""
-
     script, _, env = _mcp_project(tmp_path)
     project = script.parents[2]
     (project / "env-example").mkdir()
@@ -803,7 +801,7 @@ def _copy_dev_checks(script: Path) -> None:
 
 
 @pytest.mark.parametrize("folder_exists", [True, False])
-def test_dev_api_mounts_the_folder_the_workers_read(tmp_path: Path, folder_exists: bool) -> None:
+def test_dev_api_mounts_the_folder_the_workers_read(tmp_path: Path, *, folder_exists: bool) -> None:
     project = tmp_path / "project"
     script = project / "scripts/deployment/dev.sh"
     script.parent.mkdir(parents=True)
@@ -860,7 +858,7 @@ esac
 
 @pytest.mark.parametrize("grant_fails", [False, True])
 def test_dev_api_refreshes_mcp_accounts_without_failing_a_healthy_start(
-    tmp_path: Path, grant_fails: bool
+    tmp_path: Path, *, grant_fails: bool
 ) -> None:
     project = tmp_path / "project"
     script = project / "scripts/deployment/dev.sh"

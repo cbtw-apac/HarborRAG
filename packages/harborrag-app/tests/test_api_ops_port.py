@@ -34,6 +34,7 @@ def _settings(**overrides: object) -> ApiSettings:
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """A test client of the app with an ops port and a scrape token configured."""
     service = MockAppService()
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     with TestClient(create_fastapi_app(_settings())) as test_client:
@@ -44,6 +45,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
 def test_the_ops_port_wants_the_scrape_token(
     client: TestClient, access: AccessFixture, credential: str | None
 ) -> None:
+    """The ops port answers 401 to a missing, wrong or API-key credential."""
     tokens = {"api-key": access.keys["acme.admin"], "wrong": "wrong"}
     headers = {} if credential is None else {"Authorization": f"Bearer {tokens[credential]}"}
 
@@ -56,6 +58,7 @@ def test_the_ops_port_wants_the_scrape_token(
 
 
 def test_the_scrape_token_reads_the_metrics(client: TestClient) -> None:
+    """The scrape token reads Prometheus metrics, including the route-templated request counter."""
     client.get("/v1/admin/ingestions/ing_1")
 
     response = client.get(f"{_OPS}/metrics", headers={"Authorization": f"Bearer {_SCRAPE}"})
@@ -69,6 +72,7 @@ def test_the_scrape_token_reads_the_metrics(client: TestClient) -> None:
 
 
 def test_the_metrics_count_schedule_slots_by_outcome_and_reason(client: TestClient) -> None:
+    """The metrics count schedule slots labelled by outcome and reason."""
     SCHEDULE_SLOT_METRICS.record(
         ScheduleSlot(due_at=datetime.now(UTC), outcome="skipped", reason="already_running")
     )
@@ -83,6 +87,7 @@ def test_the_metrics_count_schedule_slots_by_outcome_and_reason(client: TestClie
 
 
 def test_the_public_port_has_no_metrics(client: TestClient) -> None:
+    """The public port answers 404 for the metrics path, even with the scrape token."""
     response = client.get("/metrics", headers={"Authorization": f"Bearer {_SCRAPE}"})
 
     assert response.status_code == 404
@@ -91,6 +96,7 @@ def test_the_public_port_has_no_metrics(client: TestClient) -> None:
 
 @pytest.mark.parametrize("path", ["/healthz", "/v1/me", "/docs"])
 def test_the_ops_port_serves_nothing_else(client: TestClient, path: str) -> None:
+    """The ops port answers 404 for every path except the metrics."""
     response = client.get(f"{_OPS}{path}", headers={"Authorization": f"Bearer {_SCRAPE}"})
 
     assert response.status_code == 404
@@ -98,6 +104,7 @@ def test_the_ops_port_serves_nothing_else(client: TestClient, path: str) -> None
 
 
 def test_without_an_ops_port_no_port_serves_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no ops port configured, the metrics path answers 404 on the public port."""
     service = MockAppService()
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     with TestClient(create_fastapi_app(_settings(ops_port=None))) as test_client:
@@ -111,6 +118,7 @@ def test_without_an_ops_port_no_port_serves_metrics(monkeypatch: pytest.MonkeyPa
 def test_without_a_scrape_token_the_ops_port_refuses_everyone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """With no scrape token configured, the ops port answers 401 even to an empty Bearer."""
     service = MockAppService()
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     with TestClient(create_fastapi_app(_settings(metrics_scrape_token=None))) as test_client:
@@ -120,6 +128,7 @@ def test_without_a_scrape_token_the_ops_port_refuses_everyone(
 
 
 def test_the_ops_port_must_differ_from_the_public_port() -> None:
+    """Settings with the same public and ops port fail validation naming HARBORRAG_OPS_PORT."""
     with pytest.raises(ValidationError, match="HARBORRAG_OPS_PORT"):
         ApiSettings(port=8000, ops_port=8000)
 
@@ -131,6 +140,7 @@ def _free_port() -> int:
 
 
 def test_the_launcher_listens_on_both_ports() -> None:
+    """With an ops port set, the launcher binds sockets for both the public and the ops port."""
     public, ops = _free_port(), _free_port()
 
     sockets = bind_sockets(ApiSettings(host="127.0.0.1", port=public, ops_port=ops))
@@ -142,6 +152,7 @@ def test_the_launcher_listens_on_both_ports() -> None:
 
 
 def test_the_launcher_listens_on_the_public_port_alone_without_an_ops_port() -> None:
+    """With no ops port, the launcher binds only the public port."""
     public = _free_port()
 
     sockets = bind_sockets(ApiSettings(host="127.0.0.1", port=public, ops_port=None))

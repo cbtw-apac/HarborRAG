@@ -55,6 +55,7 @@ from harborrag_core.schemas.ids import (
     UserId,
 )
 from harborrag_core.security.access_admin import (
+    LAST_ADMIN_MESSAGE,
     SHORTEST_KEY_LIFE,
     AccessChange,
     AdminPage,
@@ -149,6 +150,14 @@ _KEY_COLUMNS = (
     AclApiKeyRow.legacy_owner,
 )
 """Every key column but the secret hash and the revocation reason, which no read returns."""
+_TENANT_ADMIN_GRANT = (
+    AclGrantRow.role == GrantRole.ADMIN.value,
+    AclGrantRow.project_id.is_(None),
+    AclGrantRow.source_id.is_(None),
+)
+"""Conditions of a grant that is ADMIN on its whole tenant, with no project and no source."""
+_WAS_TENANT_ADMIN = "was_tenant_admin"
+"""Label of the revoked grant's ``_TENANT_ADMIN_GRANT`` value in the revocation's RETURNING."""
 
 
 @contextmanager
@@ -158,8 +167,8 @@ def _store_errors() -> Generator[None]:
     The engine's message for a refused row can quote the row, so the race error is raised
     ``from None``. It names no field, because the store cannot tell which reference or
     database check refused the row. Any other failure means the store cannot be read or
-    written. It keeps
-    its cause for the operator's traceback; the control-plane engine hides bound values.
+    written. It keeps its cause for the operator's traceback; the control-plane engine
+    hides bound values.
     """
     try:
         yield
@@ -178,9 +187,11 @@ class SqlAccessAdminStore:
     ``apply`` checks before it writes, in the order the in-memory store does, so both
     report the same error for the same change. Changes of one tenant take turns on its
     ``tenants`` row: see ``lock_tenant``, and a bootstrap, which may create the row, locks
-    it with ``FOR UPDATE``. On PostgreSQL a group deletion also locks the group row with
-    ``FOR UPDATE`` before it counts what still uses it. On PostgreSQL a statement waits at
-    most 2 s for a lock and runs at most 5 s, then a change fails with
+    it with ``FOR UPDATE``. A member removal and a grant revocation check under that lock
+    that they did not take the tenant's last admins away, so two such changes that each cut
+    one of the last two admins cannot both pass. On PostgreSQL a group deletion also locks
+    the group row with ``FOR UPDATE`` before it counts what still uses it. On PostgreSQL a
+    statement waits at most 2 s for a lock and runs at most 5 s, then a change fails with
     ``AccessChangeNotAppliedError`` and writes nothing.
 
     Attributes:
@@ -407,19 +418,7 @@ class _ChangeWriter:
                 await self._insert_grant(change.grant)
                 await self._audit(change)
             case GrantRevocation():
-                statement = (
-                    sa.delete(AclGrantRow)
-                    .where(
-                        AclGrantRow.grant_id == change.grant_id,
-                        AclGrantRow.tenant_id == change.tenant_id,
-                    )
-                    .returning(AclGrantRow.group_id)
-                    .execution_options(synchronize_session=False)
-                )
-                group_id = (await self.session.execute(statement)).scalar_one_or_none()
-                if group_id is None:
-                    raise HarborNotFoundError(NOT_FOUND_MESSAGE)
-                await self._audit(change, held_by=group_id)
+                await self._revoke_grant(change)
             case _:
                 assert_never(change)
 
@@ -453,9 +452,7 @@ class _ChangeWriter:
         )
         admin_grants = await self._ids(
             sa.select(AclGrantRow.grant_id).where(
-                AclGrantRow.tenant_id == tenant_id,
-                AclGrantRow.role == GrantRole.ADMIN.value,
-                AclGrantRow.project_id.is_(None),
+                AclGrantRow.tenant_id == tenant_id, *_TENANT_ADMIN_GRANT
             )
         )
         if admin_grants:
@@ -470,6 +467,7 @@ class _ChangeWriter:
         await self._audit(change)
 
     async def _remove_member(self, change: MembershipRemoval) -> None:
+        """Delete the membership, then refuse if no tenant admin is left."""
         statement = (
             sa.delete(AclGroupMembershipRow)
             .where(
@@ -482,6 +480,65 @@ class _ChangeWriter:
         )
         if (await self.session.execute(statement)).first() is None:
             raise HarborNotFoundError(NOT_FOUND_MESSAGE)
+        admin_group = sa.select(AclGrantRow.grant_id).where(
+            AclGrantRow.group_id == change.group_id,
+            AclGrantRow.tenant_id == change.tenant_id,
+            *_TENANT_ADMIN_GRANT,
+        )
+        if await self._exists(admin_group) and not await self._has_tenant_admin(change.tenant_id):
+            raise _last_admin(change.group_id, [change.user_id])
+
+    async def _revoke_grant(self, change: GrantRevocation) -> None:
+        """Delete the grant, then refuse if no tenant admin is left."""
+        statement = (
+            sa.delete(AclGrantRow)
+            .where(
+                AclGrantRow.grant_id == change.grant_id,
+                AclGrantRow.tenant_id == change.tenant_id,
+            )
+            .returning(
+                AclGrantRow.group_id,
+                sa.and_(*_TENANT_ADMIN_GRANT).label(_WAS_TENANT_ADMIN),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        revoked = (await self.session.execute(statement)).one_or_none()
+        if revoked is None:
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
+        if revoked._mapping[_WAS_TENANT_ADMIN] and not await self._has_tenant_admin(
+            change.tenant_id
+        ):
+            await self._refuse_if_members(revoked.group_id)
+        await self._audit(change, held_by=revoked.group_id)
+
+    async def _refuse_if_members(self, group_id: str) -> None:
+        """Refuse a revocation that took the admin grant of a group with members.
+
+        No tenant admin is left, so the group's members were the tenant's last admins. A
+        group with no member made nobody an admin, so dropping its grant is allowed.
+        """
+        members = await self._ids(
+            sa.select(AclGroupMembershipRow.user_id).where(
+                AclGroupMembershipRow.group_id == group_id
+            )
+        )
+        if members:
+            raise _last_admin(group_id, members)
+
+    async def _has_tenant_admin(self, tenant_id: TenantId) -> bool:
+        """Tell whether a user of the tenant is in a group holding ADMIN on the whole tenant."""
+        return await self._exists(
+            sa.select(AclGroupMembershipRow.user_id)
+            .join(
+                AclGrantRow,
+                sa.and_(
+                    AclGrantRow.group_id == AclGroupMembershipRow.group_id,
+                    AclGrantRow.tenant_id == AclGroupMembershipRow.tenant_id,
+                ),
+            )
+            .where(AclGroupMembershipRow.tenant_id == tenant_id, *_TENANT_ADMIN_GRANT)
+            .limit(1)
+        )
 
     async def _delete_group(self, change: GroupDeletion) -> None:
         """Lock the group, list what still uses it, and delete it only when nothing does."""
@@ -831,6 +888,18 @@ def _group_caller(tenant_id: TenantId, group_id: GroupId) -> Caller:
 
 def _unknown(message: str, field: str) -> UnknownReferenceError:
     return UnknownReferenceError(message, details={"field": field})
+
+
+def _last_admin(group_id: str, user_ids: Sequence[str]) -> HarborInUseError:
+    """Return the refusal naming the admin group and its members by ID.
+
+    A refused change cuts every tenant admin's path, so the admins before the change are
+    the members of the one group it touches.
+    """
+    return HarborInUseError(
+        LAST_ADMIN_MESSAGE,
+        details={"admin_group_ids": [group_id], "admin_user_ids": sorted(user_ids)},
+    )
 
 
 class _Window(NamedTuple):

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from datetime import timedelta
 
 import pytest
@@ -16,7 +14,7 @@ from harborrag_core.contracts.errors import (
     HarborNotFoundError,
     UnknownReferenceError,
 )
-from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GrantId, GroupId, UserId
+from harborrag_core.schemas.ids import GroupId
 from harborrag_core.security.access_admin import AuditAction
 from harborrag_core.security.access_rules import (
     Action,
@@ -35,14 +33,17 @@ from harborrag_core.security.canary_corpus import (
     canary_project_id,
     canary_source_id,
 )
-from harborrag_core.security.grants import Caller, CallerAccess, CallerKind, GrantRole, ResourceRef
+from harborrag_core.security.grants import Caller, CallerKind, GrantRole, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
-from harborrag_engine.security import AccessAdminService, AccessRequest
+from harborrag_engine.security import AccessRequest
 
 from .admin_world import (
+    ADMIN_CHANGES,
     LISTINGS,
     TENANT,
+    AdminInputs,
     AdminWorld,
+    admin_inputs,
     bootstrap,
     build_world,
     corpus_world,
@@ -342,89 +343,7 @@ async def test_add_existing_membership_refused_naming_it_no_audit() -> None:
     assert store_state(world.store) == before
 
 
-@dataclass(frozen=True)
-class _Inputs:
-    """Inputs with which every admin change would succeed for the tenant admin.
-
-    Attributes:
-        empty_group: A group with no grants, members or keys.
-        hr: The HR group.
-        hr_user: ``hr.user``, a member of HR.
-        nogroup_user: ``nogroup.user``, a member of no group.
-        hr_key: ``hr.user``'s unrevoked key.
-        hr_cpm_grant_id: HR's reader grant on CPM.
-        hr_cpm_target: Target of that grant.
-        cpm_canary: CPM's canary document.
-    """
-
-    empty_group: GroupId
-    hr: GroupId
-    hr_user: UserId
-    nogroup_user: UserId
-    hr_key: ApiKeyId
-    hr_cpm_grant_id: GrantId
-    hr_cpm_target: ResourceRef
-    cpm_canary: DocumentId
-
-
-async def _inputs(world: AdminWorld) -> _Inputs:
-    admin = await world.actor("acl.admin")
-    store = world.store
-    grant_id = await grant_of(store, "HR", CPM)
-    found = await store.find_grant(TENANT, grant_id)
-    assert found is not None
-    return _Inputs(
-        empty_group=await world.admin.create_group(admin, name="Empty"),
-        hr=store.group_id("HR"),
-        hr_user=store.user_id("hr.user"),
-        nogroup_user=store.user_id("nogroup.user"),
-        hr_key=store.key_id("hr.user"),
-        hr_cpm_grant_id=grant_id,
-        hr_cpm_target=found.target,
-        cpm_canary=_cpm_canary(store).document_id,
-    )
-
-
-_Change = Callable[[AccessAdminService, CallerAccess, _Inputs], Awaitable[object]]
-
-_CHANGES: dict[str, _Change] = {
-    "add_user": lambda admin, actor, i: admin.add_user(
-        actor, email="new.hire@example.com", display_name="New Hire"
-    ),
-    "create_group": lambda admin, actor, i: admin.create_group(actor, name="Contractors"),
-    "add_member": lambda admin, actor, i: admin.add_member(
-        actor, group_id=i.hr, user_id=i.nogroup_user
-    ),
-    "remove_member": lambda admin, actor, i: admin.remove_member(
-        actor, group_id=i.hr, user_id=i.hr_user
-    ),
-    "delete_group": lambda admin, actor, i: admin.delete_group(actor, group_id=i.empty_group),
-    "grant": lambda admin, actor, i: admin.grant(
-        actor,
-        group_id=i.hr,
-        target=ResourceRef(TENANT, canary_project_id(PROJECT_A), TECH),
-        role=GrantRole.READER,
-    ),
-    "revoke_grant": lambda admin, actor, i: admin.revoke_grant(actor, grant_id=i.hr_cpm_grant_id),
-    "issue_key": lambda admin, actor, i: admin.issue_key(
-        actor,
-        owner=Caller(CallerKind.USER, i.nogroup_user, TENANT),
-        name="made-by-reader",
-        lifetime=timedelta(days=1),
-    ),
-    "revoke_key": lambda admin, actor, i: admin.revoke_key(
-        actor, key_id=i.hr_key, reason="left the company"
-    ),
-    "rotate_key": lambda admin, actor, i: admin.rotate_key(
-        actor, key_id=i.hr_key, grace=timedelta(hours=1), lifetime=timedelta(days=1)
-    ),
-    "explain": lambda admin, actor, i: admin.explain(
-        actor, user_id=i.hr_user, document_id=i.cpm_canary
-    ),
-}
-
-
-def _authorization_target(method: str, inputs: _Inputs) -> ResourceRef:
+def _authorization_target(method: str, inputs: AdminInputs) -> ResourceRef:
     """Return what ``method`` is authorized against: its grant target, else the tenant."""
     if method == "grant":
         return ResourceRef(TENANT, canary_project_id(PROJECT_A), TECH)
@@ -434,7 +353,7 @@ def _authorization_target(method: str, inputs: _Inputs) -> ResourceRef:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", list(_CHANGES))
+@pytest.mark.parametrize("method", list(ADMIN_CHANGES))
 async def test_every_admin_change_refused_without_admin_grant(method: str) -> None:
     """A reader is refused every admin function, and nothing is written.
 
@@ -445,7 +364,7 @@ async def test_every_admin_change_refused_without_admin_grant(method: str) -> No
     ``_raise_unless_allowed`` line of that method removed).
     """
     world = corpus_world()
-    inputs = await _inputs(world)
+    inputs = await admin_inputs(world)
     actor = await world.actor("eng.user")
     _, fresh_grants = await world.store.caller_grants(actor.caller)
     outcome = action_outcome(
@@ -457,7 +376,7 @@ async def test_every_admin_change_refused_without_admin_grant(method: str) -> No
     applies = world.store.calls["apply"]
 
     with pytest.raises(expected) as raised:
-        await _CHANGES[method](world.admin, actor, inputs)
+        await ADMIN_CHANGES[method](world.admin, actor, inputs)
 
     assert type(raised.value) is expected
     if isinstance(raised.value, HarborAuthError):
@@ -467,21 +386,21 @@ async def test_every_admin_change_refused_without_admin_grant(method: str) -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", list(_CHANGES))
+@pytest.mark.parametrize("method", list(ADMIN_CHANGES))
 async def test_every_admin_change_allowed_for_tenant_admin(method: str) -> None:
     """The positive twin of the refusal test: its inputs succeed for the tenant admin."""
     world = corpus_world()
-    inputs = await _inputs(world)
+    inputs = await admin_inputs(world)
     actor = await world.actor("acl.admin")
     audit_before = len(world.store.audit)
 
-    await _CHANGES[method](world.admin, actor, inputs)
+    await ADMIN_CHANGES[method](world.admin, actor, inputs)
 
     expected_rows = 0 if method == "explain" else 1
     assert len(world.store.audit) == audit_before + expected_rows
 
 
-_TENANT_WIDE = [name for name in _CHANGES if name not in {"grant", "revoke_grant"}]
+_TENANT_WIDE = [name for name in ADMIN_CHANGES if name not in {"grant", "revoke_grant"}]
 _TENANT_LISTINGS = [name for name in LISTINGS if name != "list_grants"]
 
 
@@ -496,7 +415,7 @@ async def test_every_tenant_admin_method_refused_for_project_admin(method: str) 
     Mutant killed: ``_require_tenant_admin`` accepts any admin grant in the tenant (A2).
     """
     world = corpus_world()
-    inputs = await _inputs(world)
+    inputs = await admin_inputs(world)
     actor = await project_a_admin(world)
     before = store_state(world.store)
     applies = world.store.calls["apply"]
@@ -505,7 +424,7 @@ async def test_every_tenant_admin_method_refused_for_project_admin(method: str) 
         if method in LISTINGS:
             await LISTINGS[method](world, actor)
         else:
-            await _CHANGES[method](world.admin, actor, inputs)
+            await ADMIN_CHANGES[method](world.admin, actor, inputs)
 
     assert raised.value.forbidden is True
     assert store_state(world.store) == before

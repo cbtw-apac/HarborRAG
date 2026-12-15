@@ -25,6 +25,7 @@ PATH = "/v1/chat/completions"
 
 @pytest.fixture
 def service() -> MockAppService:
+    """A mock app service with the demo project indexed and an empty fresh project."""
     double = MockAppService()
     double.known_projects = {"demo", "fresh"}
     double.catalog.add("demo", "demo/tickets", ("scope-tickets",), documents=3)
@@ -33,6 +34,7 @@ def service() -> MockAppService:
 
 @pytest.fixture
 def client(monkeypatch, service: MockAppService, access: AccessFixture):
+    """A test client of the app, signed in as the default tenant's admin."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     app = create_fastapi_app(ApiSettings())
     with TestClient(app, headers=access.headers("DEFAULT.admin")) as client:
@@ -40,6 +42,7 @@ def client(monkeypatch, service: MockAppService, access: AccessFixture):
 
 
 def test_json_and_sse_carry_the_same_completion(client, service):
+    """A JSON and a streamed request carry the same completion, the stream as three events."""
     session = client.post("/v1/chat/sessions", json={}).json()["session_id"]
     body = {"session_id": session, "message": "Explain the release", "mode": "instant"}
 
@@ -64,6 +67,7 @@ def test_json_and_sse_carry_the_same_completion(client, service):
 
 
 def test_a_one_off_retry_replays_without_a_session_or_a_model_call(client, service):
+    """A one-off retry with the same Idempotency-Key replays the result with one model call."""
     body = {"message": "Explain the release"}
     key = {"Idempotency-Key": "request-1"}
 
@@ -82,6 +86,7 @@ def test_a_one_off_retry_replays_without_a_session_or_a_model_call(client, servi
 
 
 def test_a_streamed_result_can_be_retried_as_json(client, service):
+    """A completion first streamed can be retried as JSON with the same key."""
     body = {"message": "Explain the release"}
     key = {"Idempotency-Key": "stream-1"}
 
@@ -94,6 +99,7 @@ def test_a_streamed_result_can_be_retried_as_json(client, service):
 
 
 def test_a_request_that_failed_at_the_model_needs_a_new_key(client, service):
+    """After a model failure the same key answers 409 invalid_state, so a retry needs a new key."""
     service.chat.failure = HarborChatConnectionError("provider unreachable")
     key = {"Idempotency-Key": "failed-1"}
 
@@ -108,6 +114,7 @@ def test_a_request_that_failed_at_the_model_needs_a_new_key(client, service):
 
 
 def test_a_refusal_before_any_model_call_leaves_the_key_reusable(client, service):
+    """A request refused before any model call leaves its key reusable once the cause is fixed."""
     body = {"message": "Explain the release", "project_ids": ["fresh"]}
     key = {"Idempotency-Key": "prespend-1"}
 
@@ -143,6 +150,7 @@ class OperationalError(Exception):
 
 
 def test_a_retrieval_outage_before_any_model_call_leaves_the_key_reusable(client, service):
+    """A retrieval outage before any model call answers 503 and leaves the key reusable."""
     service.chat_runtime.retrieval = _RetrievalOutage(service.chat_runtime.retrieval)
     key = {"Idempotency-Key": "outage-1"}
 
@@ -158,6 +166,7 @@ def test_a_retrieval_outage_before_any_model_call_leaves_the_key_reusable(client
 def test_a_store_outage_before_any_model_call_names_postgres_and_frees_the_key(
     service, monkeypatch, access: AccessFixture
 ):
+    """A database outage before any model call is reported as Postgres down and frees the key."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     app = create_fastapi_app(ApiSettings())
     headers = access.headers("DEFAULT.admin")
@@ -193,6 +202,7 @@ def _store_outage_frees_the_key(client, service, monkeypatch):
 def test_a_store_outage_reading_the_scope_checks_history_frees_the_key(
     service, monkeypatch, access: AccessFixture
 ):
+    """A database outage reading history for the scope check frees the key for a retry."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     app = create_fastapi_app(ApiSettings())
     headers = access.headers("DEFAULT.admin")
@@ -222,6 +232,7 @@ def test_a_store_outage_reading_the_scope_checks_history_frees_the_key(
 
 
 def test_a_store_failure_after_the_answer_spends_the_key(client, service, monkeypatch):
+    """A storage failure after the answer is made answers 503 and keeps the key spent."""
     session = client.post("/v1/chat/sessions", json={}).json()["session_id"]
 
     async def refuse(identity, messages):
@@ -246,6 +257,7 @@ def test_a_store_failure_after_the_answer_spends_the_key(client, service, monkey
 def test_a_result_stored_by_an_older_release_is_not_replayed(
     client, service, access: AccessFixture
 ):
+    """A result stored in an older format is not replayed as a new response."""
     body = {"message": "Explain the release"}
     request = ChatCompletionRequest.model_validate(body)
     owner = access.store.user_id("DEFAULT.admin")
@@ -267,11 +279,13 @@ def test_a_result_stored_by_an_older_release_is_not_replayed(
 
 
 def test_client_user_identity_is_rejected(client):
+    """A user_id in a session or completion body is refused with 422."""
     assert client.post("/v1/chat/sessions", json={"user_id": "other"}).status_code == 422
     assert client.post(PATH, json={"message": "Hi", "user_id": "other"}).status_code == 422
 
 
 def test_chat_session_routes_are_the_only_conversation_routes(client):
+    """Only the chat session routes exist for conversations, and older paths answer 404."""
     paths = client.app.openapi()["paths"]
     created = client.post("/v1/chat/sessions", json={})
     assert created.status_code == 201

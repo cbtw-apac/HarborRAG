@@ -46,6 +46,7 @@ CORPUS = CANARY_CORPUS
 
 
 def grants_of(key: CanaryKey) -> list[Grant]:
+    """Return the corpus grants that the key holds through its groups."""
     return [
         Grant(
             GrantId(f"gnt_{index}"),
@@ -59,6 +60,7 @@ def grants_of(key: CanaryKey) -> list[Grant]:
 
 
 def active_facts(document: CanaryDocument) -> DocumentFacts:
+    """Return the facts of a canary document at its latest version."""
     source = CORPUS.source(document.source_key)
     project = CORPUS.project(source.project_key)
     version = canary_version_id(document, document.superseded_versions + 1)
@@ -74,10 +76,12 @@ def active_facts(document: CanaryDocument) -> DocumentFacts:
 
 
 def key_scope(key: CanaryKey) -> AccessScope:
+    """Return the access scope the key resolves to from its grants."""
     return scope_for(grants_of(key), TenantId(key.tenant_id))
 
 
 def test_canary_corpus_covers_every_grant_shape() -> None:
+    """The canary corpus has tenant, project and source grants and a source no grant reaches."""
     grants = CORPUS.grants
     assert any(g.project_key is None and g.source_key is None for g in grants)
     assert any(g.project_key is not None and g.source_key is None for g in grants)
@@ -88,6 +92,7 @@ def test_canary_corpus_covers_every_grant_shape() -> None:
 
 
 def test_canary_tokens_are_unique_one_per_source() -> None:
+    """The six canary tokens are unique and each appears in exactly one document of its source."""
     tokens = [source.canary for source in CORPUS.sources]
 
     assert len(tokens) == len(set(tokens)) == len(CORPUS.sources) == 6
@@ -97,6 +102,7 @@ def test_canary_tokens_are_unique_one_per_source() -> None:
 
 
 def test_canary_tenants_use_reserved_prefix() -> None:
+    """Canary tenants use the reserved test prefix, and other names do not count."""
     assert all(t.tenant_id.startswith(TEST_TENANT_PREFIX) for t in CORPUS.tenants)
     assert is_test_tenant("CANARY-CBTW")
     assert not is_test_tenant("CANARY-UNKNOWN")
@@ -104,6 +110,7 @@ def test_canary_tenants_use_reserved_prefix() -> None:
 
 
 def test_canary_people_use_example_domain() -> None:
+    """Every canary person's email is on the example.com domain."""
     emails = [key.email for key in CORPUS.keys if key.email is not None]
 
     assert emails
@@ -111,10 +118,12 @@ def test_canary_people_use_example_domain() -> None:
 
 
 def test_bypass_tests_starts_empty() -> None:
+    """No bypass tests are registered yet."""
     assert dict(BYPASS_TESTS) == {}
 
 
 def test_cpm_canary_document_has_one_superseded_version() -> None:
+    """Only the CPM canary document has a superseded version, with its documented ID."""
     superseded = {d.source_key: d.superseded_versions for d in CORPUS.documents if d.is_canary}
 
     assert superseded == {key: int(key == "cpm") for key in superseded}
@@ -123,6 +132,7 @@ def test_cpm_canary_document_has_one_superseded_version() -> None:
 
 
 def test_expected_access_follows_from_grants_by_read_rule() -> None:
+    """Each key's expected canary tokens equal the ones its grants allow under the read rule."""
     all_tokens = frozenset(s.canary for s in CORPUS.sources)
     assert {e.key_name for e in CORPUS.expected} == {k.name for k in CORPUS.keys}
     for expected in CORPUS.expected:
@@ -141,6 +151,7 @@ def test_expected_access_follows_from_grants_by_read_rule() -> None:
 
 
 def test_read_decision_agrees_with_in_scope() -> None:
+    """For every key and document, the read decision agrees with the scope's in-scope check."""
     for key in CORPUS.keys:
         grants = grants_of(key)
         scope = key_scope(key)
@@ -204,6 +215,7 @@ def _covered(scope: AccessScope) -> tuple[set[ProjectId], set[SourceId]]:
 
 
 def test_narrow_result_is_subset_of_scope() -> None:
+    """Narrowing never returns a project or source outside the scope it narrows."""
     located = _located()
     for key in CORPUS.keys:
         scope = key_scope(key)

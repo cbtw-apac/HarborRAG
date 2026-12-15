@@ -27,6 +27,7 @@ _CONNECT_RETRIEVAL = "harborrag_runtime.retrieval.composition.connect_retrieval_
 
 
 def test_reader_import_does_not_load_optional_layers() -> None:
+    """The reader application and MCP server load eleven tools and no optional layer."""
     script = """
 import sys
 from harborrag_runtime.composition.readers import open_reader_application
@@ -46,6 +47,7 @@ for prefix in ('harborrag_runtime.memory', 'harborrag_runtime.chat',
 
 @pytest.mark.asyncio
 async def test_reader_application_closes_its_service_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Starting the reader application twice connects once, and closing closes the service once."""
     service = type("Service", (), {"aclose": AsyncMock()})()
     connect = AsyncMock(return_value=service)
     monkeypatch.setattr(_CONNECT_RETRIEVAL, connect)
@@ -77,6 +79,7 @@ def _postgres_application(
 async def test_reader_application_refuses_to_start_when_the_mcp_login_reads_other_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The reader application refuses to start when the MCP login reaches other tables."""
     application, _, connect = _postgres_application(
         monkeypatch, beyond=("ingestion_tasks", "write acl_api_keys", "database harbor")
     )
@@ -104,6 +107,7 @@ async def test_reader_application_refuses_to_start_when_the_mcp_login_reads_othe
 async def test_reader_application_starts_when_the_mcp_login_reads_only_its_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The reader application starts after the grant check passes for the allow-listed tables."""
     application, check, connect = _postgres_application(monkeypatch, beyond=())
 
     try:
@@ -119,6 +123,7 @@ async def test_reader_application_starts_when_the_mcp_login_reads_only_its_table
 async def test_reader_application_checks_no_grants_over_sqlite(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Over SQLite the reader application does not check database grants."""
     check = AsyncMock(return_value=("ingestion_tasks",))
     monkeypatch.setattr(_GRANT_CHECK, check)
     monkeypatch.setattr(_CONNECT_RETRIEVAL, AsyncMock())
@@ -134,6 +139,7 @@ async def test_reader_application_checks_no_grants_over_sqlite(
 async def test_reader_invocation_uses_shared_execution_audit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """A reader tool call writes the shared execution audit without opening retrieval."""
     audit_path = tmp_path / "execution.jsonl"
     monkeypatch.setenv("HARBORRAG_TOOL_EXECUTION_AUDIT_PATH", str(audit_path))
     application = open_reader_application(RuntimeSettings())
@@ -148,6 +154,7 @@ async def test_reader_invocation_uses_shared_execution_audit(
 
 @pytest.mark.asyncio
 async def test_reader_application_offers_a_tenant_directory_only_over_postgres() -> None:
+    """The reader application offers a tenant directory over Postgres and none over SQLite."""
     over_postgres = open_reader_application(RuntimeSettings(control_db_url=_POSTGRES_URL))
     over_sqlite = open_reader_application(RuntimeSettings())
     try:
@@ -159,6 +166,7 @@ async def test_reader_application_offers_a_tenant_directory_only_over_postgres()
 
 
 def test_mcp_factory_uses_reader_application_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The MCP factory uses the reader application's tool catalog, not its own."""
     application = open_reader_application(RuntimeSettings())
 
     def unexpected_catalog(*args: object, **kwargs: object) -> None:

@@ -1,3 +1,5 @@
+"""API settings keep secrets out of errors and default to safe values."""
+
 from __future__ import annotations
 
 import pytest
@@ -41,6 +43,7 @@ def test_the_api_binds_to_loopback_by_default(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.parametrize("token", ["", "   "])
 def test_blank_scrape_token_is_no_token(monkeypatch: pytest.MonkeyPatch, token: str) -> None:
+    """A blank metrics scrape token in the environment loads as no token."""
     monkeypatch.setenv("HARBORRAG_METRICS_SCRAPE_TOKEN", token)
 
     assert ApiSettings().metrics_scrape_token is None
@@ -50,6 +53,7 @@ def test_blank_scrape_token_is_no_token(monkeypatch: pytest.MonkeyPatch, token: 
 def test_blank_scrape_token_refuses_an_empty_bearer(
     monkeypatch: pytest.MonkeyPatch, authorization: str
 ) -> None:
+    """With a blank scrape token, an empty Bearer credential on the ops port still answers 401."""
     monkeypatch.setenv("HARBORRAG_METRICS_SCRAPE_TOKEN", "")
     monkeypatch.setattr(api_app, "select_app_service", lambda: (MockAppService(), "test"))
     settings = ApiSettings(ops_port=9465)

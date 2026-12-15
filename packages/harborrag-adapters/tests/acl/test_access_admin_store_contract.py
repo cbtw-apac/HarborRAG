@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
+from typing import Literal
 
 import pytest
 
@@ -263,6 +264,44 @@ async def test_membership_with_user_of_other_tenant_is_unknown_reference(
 async def test_grant_naming_missing_group_is_unknown_reference(admin_world: AdminWorld) -> None:
     """Kills the mutant that stores a grant for a group that does not exist."""
     await _assert_changes_nothing(admin_world, _group_grant(new_group_id()), UnknownReferenceError)
+
+
+def _grant_naming(world: AdminWorld, field: str, kind: Literal["foreign", "unknown"]) -> NewGrant:
+    """Return a CANARY-CBTW grant whose ``field`` names a TENANT-B item or one nobody has."""
+    foreign = kind == "foreign"
+    group_id = world.group_id("HR")
+    project_id, source_id = None, None
+    if field == "group_id":
+        group_id = world.group_id("B-Staff") if foreign else new_group_id()
+    elif field == "project_id":
+        project_id = canary_project_id(PROJECT_B if foreign else "nope")
+    else:
+        project_id = canary_project_id(PROJECT_A)
+        source_id = canary_source_id("tenantb" if foreign else "nope")
+    target = ResourceRef(CBTW_ID, project_id, source_id)
+    return NewGrant(Grant(new_grant_id(), group_id, target, GrantRole.READER))
+
+
+@pytest.mark.parametrize("field", ["group_id", "project_id", "source_id"])
+async def test_grant_naming_other_tenants_item_answers_as_an_unknown_one(
+    admin_world: AdminWorld, field: str
+) -> None:
+    """A TENANT-B group, project or source in a CANARY-CBTW grant is refused as an unknown one.
+
+    Kills the mutant that looks a reference up without its tenant, or refuses a foreign one
+    with another error, message or field, which would tell a caller that the item exists.
+    """
+    foreign = _grant_naming(admin_world, field, "foreign")
+    unknown = _grant_naming(admin_world, field, "unknown")
+
+    foreign_error = await _assert_changes_nothing(admin_world, foreign, UnknownReferenceError)
+    unknown_error = await _assert_changes_nothing(admin_world, unknown, UnknownReferenceError)
+
+    assert (str(foreign_error), foreign_error.details) == (
+        str(unknown_error),
+        unknown_error.details,
+    )
+    assert foreign_error.details == {"field": field}
 
 
 async def test_grant_with_source_from_other_project_is_unknown_reference(
@@ -856,67 +895,6 @@ async def test_list_keys_hold_no_secret_and_show_revocation(admin_world: AdminWo
     listed = repr(page)
     for key in page.items:
         assert hashes[key.key_id] not in listed
-
-
-async def _listed_grant_ids(world: AdminWorld, *, project: str) -> list[GrantId]:
-    """Return the grant IDs of the CBTW grants that name ``project``, sorted, from the listing."""
-    page = await world.store.list_grants(CBTW_ID, group_id=None, limit=100, after=None)
-    return sorted(
-        grant.grant_id
-        for grant in page.items
-        if grant.target.project_id == canary_project_id(project)
-    )
-
-
-async def test_grants_naming_lists_project_and_source_grants(admin_world: AdminWorld) -> None:
-    """Kills the mutants that miss a source or project grant, or answer across tenants.
-
-    A source asks for the grants on it. A project asks for the grants on it and on any of
-    its sources, sorted. A tenant grant never names one, and a project of another tenant
-    has none.
-    """
-    store = admin_world.store
-    project_a = canary_project_id(PROJECT_A)
-    b_grant = Grant(
-        new_grant_id(),
-        admin_world.group_id("B-Staff"),
-        ResourceRef(TENANT_B_ID, canary_project_id(PROJECT_B)),
-        GrantRole.READER,
-    )
-    await _apply(admin_world, NewGrant(b_grant), actor=BOOTSTRAP_ACTOR)
-
-    rhr = await store.grants_naming(
-        CBTW_ID, project_id=project_a, source_id=canary_source_id("rhr")
-    )
-    finance = await store.grants_naming(
-        CBTW_ID, project_id=project_a, source_id=canary_source_id("finance")
-    )
-    whole_project = await store.grants_naming(CBTW_ID, project_id=project_a)
-    internal = await store.grants_naming(CBTW_ID, project_id=canary_project_id(PROJECT_INTERNAL))
-    foreign = await store.grants_naming(CBTW_ID, project_id=canary_project_id(PROJECT_B))
-    own_tenant_of_b = await store.grants_naming(
-        TENANT_B_ID, project_id=canary_project_id(PROJECT_B)
-    )
-
-    assert len(rhr) == 2
-    assert finance == ()
-    assert len(whole_project) == 5
-    assert list(whole_project) == await _listed_grant_ids(admin_world, project=PROJECT_A)
-    assert list(internal) == await _listed_grant_ids(admin_world, project=PROJECT_INTERNAL)
-    assert len(internal) == 1
-    assert set(rhr) <= set(whole_project)
-    assert list(rhr) == sorted(rhr)
-    assert foreign == ()
-    assert own_tenant_of_b == (b_grant.grant_id,)
-
-
-async def test_grants_naming_writes_nothing(admin_world: AdminWorld) -> None:
-    """Kills the mutant that audits or writes while it only reads."""
-    counts = await admin_world.row_counts()
-
-    await admin_world.store.grants_naming(CBTW_ID, project_id=canary_project_id(PROJECT_A))
-
-    assert await admin_world.row_counts() == counts
 
 
 @pytest.mark.parametrize(

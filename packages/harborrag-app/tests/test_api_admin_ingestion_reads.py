@@ -167,11 +167,13 @@ def _provide(runs: _Runs):  # type: ignore[no-untyped-def]
 
 @pytest.fixture
 def runs() -> _Runs:
+    """An empty in-memory store of ingestion runs."""
     return _Runs()
 
 
 @pytest.fixture
 def world() -> ConnectionWorld:
+    """A connection world holding one demo project of tenant acme."""
     return connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
 
 
@@ -179,6 +181,7 @@ def world() -> ConnectionWorld:
 def client(
     monkeypatch: pytest.MonkeyPatch, runs: _Runs, world: ConnectionWorld, access: AccessFixture
 ) -> Iterator[TestClient]:
+    """A test client signed in as the acme ingestor, with the demo connections created first."""
     app_service = _App(world, runs)
     monkeypatch.setattr(api_app, "select_app_service", lambda: (app_service, "test"))
     app = create_fastapi_app(ApiSettings())
@@ -205,6 +208,7 @@ def _ids(response) -> list[str]:  # type: ignore[no-untyped-def]
 
 
 def test_list_returns_the_ingestion_shape_newest_first_for_the_tenant(client: TestClient) -> None:
+    """The list returns the tenant's runs newest first, with no cursor when all fit."""
     response = client.get(_LIST)
 
     assert response.status_code == 200
@@ -215,6 +219,7 @@ def test_list_returns_the_ingestion_shape_newest_first_for_the_tenant(client: Te
 
 
 def test_stages_carry_each_run_s_failure_steps(client: TestClient, runs: _Runs) -> None:
+    """A run's stages count documents done and failed, with failures at their own step."""
     runs.failure_stages["ing_bad"] = {"EncodeChunks": 2}
     expected = [
         {"stage": "capture", "done": 3, "failed": 0, "total": 3},
@@ -234,10 +239,12 @@ def test_stages_carry_each_run_s_failure_steps(client: TestClient, runs: _Runs) 
 
 
 def test_status_filter_keeps_one_status(client: TestClient) -> None:
+    """The status filter keeps only runs in that status."""
     assert _ids(client.get(_LIST, params={"status": "failed"})) == ["ing_bad"]
 
 
 def test_status_outside_the_spec_enum_is_a_422_on_status(client: TestClient) -> None:
+    """A status outside the spec enum answers 422 on the status field."""
     response = client.get(_LIST, params={"status": "done"})
 
     assert response.status_code == 422
@@ -245,6 +252,7 @@ def test_status_outside_the_spec_enum_is_a_422_on_status(client: TestClient) -> 
 
 
 def test_connection_ref_and_project_filters(client: TestClient) -> None:
+    """The connection_ref and project_id filters keep matching runs and none for unknown ones."""
     assert _ids(client.get(_LIST, params={"connection_ref": "demo/demo-tickets"})) == [
         "ing_bad",
         "ing_old",
@@ -261,6 +269,7 @@ def test_connection_ref_and_project_filters(client: TestClient) -> None:
 def test_a_deleted_connections_runs_stay_listed_under_its_ref_and_project(
     client: TestClient, world: ConnectionWorld
 ) -> None:
+    """After a connection is deleted its runs are still listed under its ref and project."""
     stored = world.control_plane.connections.connections
     for pk in [pk for pk, row in stored.items() if row.connection_id == "demo-tickets"]:
         del stored[pk]
@@ -302,6 +311,7 @@ def started(runs: _Runs) -> _Runs:
 def test_trigger_and_schedule_filters_keep_the_runs_that_starter_began(
     client: TestClient, started: _Runs, params: dict[str, str], expected: list[str]
 ) -> None:
+    """The trigger and schedule filters keep the runs the given starter began."""
     response = client.get(_LIST, params=params)
 
     assert response.status_code == 200
@@ -309,12 +319,14 @@ def test_trigger_and_schedule_filters_keep_the_runs_that_starter_began(
 
 
 def test_a_run_a_schedule_started_names_the_schedule(client: TestClient, started: _Runs) -> None:
+    """A run started by a schedule names that schedule as the principal that triggered it."""
     (item,) = client.get(_LIST, params={"schedule_id": "tickets-hourly"}).json()["items"]
 
     assert item["triggered_by"] == {"principal_type": "schedule", "principal_id": "tickets-hourly"}
 
 
 def test_trigger_outside_the_spec_enum_is_a_422_on_trigger(client: TestClient) -> None:
+    """A trigger outside the spec enum answers 422 on the trigger field."""
     response = client.get(_LIST, params={"trigger": "robot"})
 
     assert response.status_code == 422
@@ -325,6 +337,7 @@ def test_trigger_outside_the_spec_enum_is_a_422_on_trigger(client: TestClient) -
 def test_cursor_is_bound_to_its_trigger_and_schedule_filters(
     client: TestClient, other: dict[str, str]
 ) -> None:
+    """A cursor answers 422 on cursor when the trigger or schedule filter changes."""
     first = client.get(_LIST, params={"limit": 2, "trigger": "user"})
     cursor = first.json()["next_cursor"]
 
@@ -338,12 +351,14 @@ def test_cursor_is_bound_to_its_trigger_and_schedule_filters(
 
 
 def test_created_after_cuts_older_runs(client: TestClient) -> None:
+    """The created_after filter drops runs created before the cutoff."""
     cutoff = (_T0 + timedelta(minutes=1)).isoformat()
 
     assert _ids(client.get(_LIST, params={"created_after": cutoff})) == ["ing_wiki", "ing_bad"]
 
 
 def test_cursor_walks_pages_and_is_bound_to_its_filters(client: TestClient) -> None:
+    """The cursor pages the runs and answers 422 on cursor when the status filter changes."""
     first = client.get(_LIST, params={"limit": 2})
     cursor = first.json()["next_cursor"]
     second = client.get(_LIST, params={"limit": 2, "cursor": cursor})
@@ -356,6 +371,7 @@ def test_cursor_walks_pages_and_is_bound_to_its_filters(client: TestClient) -> N
 
 
 def test_garbage_cursor_is_a_422_on_cursor(client: TestClient) -> None:
+    """A cursor that is not valid encoding answers 422 on the cursor field."""
     response = client.get(_LIST, params={"cursor": "not-base64"})
 
     assert response.status_code == 422
@@ -372,6 +388,7 @@ def without_offset(cursor: str) -> str:
 
 
 def test_cursor_without_a_utc_offset_is_a_422_on_cursor(client: TestClient) -> None:
+    """A cursor whose timestamp has no UTC offset answers 422 on the cursor field."""
     cursor = client.get(_LIST, params={"limit": 2}).json()["next_cursor"]
 
     response = client.get(_LIST, params={"limit": 2, "cursor": without_offset(cursor)})
@@ -384,6 +401,7 @@ def test_cursor_without_a_utc_offset_is_a_422_on_cursor(client: TestClient) -> N
 def test_created_after_without_a_utc_offset_is_a_422_on_created_after(
     client: TestClient, created_after: str
 ) -> None:
+    """A created_after value without a UTC offset answers 422 on the created_after field."""
     response = client.get(_LIST, params={"created_after": created_after})
 
     assert response.status_code == 422
@@ -391,10 +409,12 @@ def test_created_after_without_a_utc_offset_is_a_422_on_created_after(
 
 
 def test_limit_above_100_is_rejected(client: TestClient) -> None:
+    """A limit above 100 answers 422."""
     assert client.get(_LIST, params={"limit": 101}).status_code == 422
 
 
 def test_reader_token_is_forbidden(client: TestClient, access: AccessFixture) -> None:
+    """A reader key gets 403 on both the run list and a single run."""
     headers = access.headers("acme.reader")
 
     assert client.get(_LIST, headers=headers).status_code == 403
@@ -402,6 +422,7 @@ def test_reader_token_is_forbidden(client: TestClient, access: AccessFixture) ->
 
 
 def test_get_reads_one_run_with_its_connection(client: TestClient) -> None:
+    """Reading one run returns the ingestion shape with its status and project."""
     response = client.get(f"{_LIST}/ing_bad")
 
     assert response.status_code == 200
@@ -411,6 +432,7 @@ def test_get_reads_one_run_with_its_connection(client: TestClient) -> None:
 
 
 def test_a_run_of_another_tenant_is_not_found_and_not_listed(client: TestClient) -> None:
+    """A run of another tenant answers 404 and is not listed, as if it did not exist."""
     assert client.get(f"{_LIST}/ing_other").status_code == 404
     assert "ing_other" not in _ids(client.get(_LIST))
     assert client.get(f"{_LIST}/missing").status_code == 404

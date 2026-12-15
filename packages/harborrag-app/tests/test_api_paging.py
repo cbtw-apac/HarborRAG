@@ -38,6 +38,7 @@ class _App(MockAppService):
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, access: AccessFixture) -> Iterator[TestClient]:
+    """A test client of the app over a service holding 45 projects."""
     service = _App(projects=45)
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     with TestClient(
@@ -47,6 +48,7 @@ def client(monkeypatch: pytest.MonkeyPatch, access: AccessFixture) -> Iterator[T
 
 
 def test_a_cursor_walk_has_no_repeats_or_gaps(client: TestClient) -> None:
+    """Walking 45 projects 20 at a time returns pages of 20, 20 and 5, each project once."""
     pages: list[list[str]] = []
     cursor: str | None = None
     while True:
@@ -62,6 +64,7 @@ def test_a_cursor_walk_has_no_repeats_or_gaps(client: TestClient) -> None:
 
 
 def test_the_default_page_is_twenty(client: TestClient) -> None:
+    """A list with no limit returns 20 items."""
     assert len(client.get("/v1/admin/projects").json()["items"]) == 20
 
 
@@ -73,6 +76,7 @@ def test_the_default_page_is_twenty(client: TestClient) -> None:
 def test_out_of_range_paging_names_its_field(
     client: TestClient, path: str, params: dict[str, object], field: str
 ) -> None:
+    """An out-of-range limit or cursor answers 422 naming only the offending field."""
     response = client.get(path, params=params)
 
     assert response.status_code == 422
@@ -82,6 +86,7 @@ def test_out_of_range_paging_names_its_field(
 
 @pytest.mark.usefixtures("open_chat_routes")
 def test_a_garbage_chat_session_cursor_names_its_field(client: TestClient) -> None:
+    """A garbage chat-session cursor answers 422 naming the cursor field."""
     response = client.get("/v1/chat/sessions", params={"cursor": "garbage"})
 
     assert response.status_code == 422
@@ -89,6 +94,7 @@ def test_a_garbage_chat_session_cursor_names_its_field(client: TestClient) -> No
 
 
 def test_an_etag_cycle_refuses_a_stale_write(client: TestClient) -> None:
+    """A write with the read ETag succeeds once, and a second write with it is stale."""
     etag = client.get("/v1/admin/projects/p01").headers["etag"]
     body = {"project_name": "DEMO runbooks"}
 
@@ -114,6 +120,7 @@ def test_an_etag_cycle_refuses_a_stale_write(client: TestClient) -> None:
 def test_an_idempotency_key_reused_with_another_body_is_a_validation_error(
     client: TestClient,
 ) -> None:
+    """An Idempotency-Key reused with another body answers 422 on the Idempotency-Key field."""
     key = {"Idempotency-Key": "key-1"}
     first = client.post("/v1/chat/completions", json={"message": "One"}, headers=key)
     reused = client.post("/v1/chat/completions", json={"message": "Two"}, headers=key)

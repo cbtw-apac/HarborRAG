@@ -84,8 +84,9 @@ def _hermetic(cli_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeOperations:
+    """Fake CLI operations standing in for the local ones, with a project page and a save result."""
     operations = FakeOperations(
-        results={"list_projects": _PAGE, "put_project": Saved(_PROJECT, "e1", True)}
+        results={"list_projects": _PAGE, "put_project": Saved(_PROJECT, "e1", created=True)}
     )
     monkeypatch.setattr(invoke, "local_operations", serving(operations))
     return operations
@@ -107,6 +108,7 @@ def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]
 def test_a_command_prints_the_body_as_json_for_the_cli_principal(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A command prints JSON and calls the operation as the local CLI owner in DEFAULT."""
     code, out, _ = _run(capsys, "projects", "list", "-o", "json")
 
     assert code == 0
@@ -125,6 +127,7 @@ def test_a_command_prints_the_body_as_json_for_the_cli_principal(
 def test_a_command_prints_json_when_stdout_is_not_a_terminal(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """When stdout is not a terminal, a command prints JSON by default."""
     code, out, _ = _run(capsys, "projects", "list")
 
     assert code == 0
@@ -137,6 +140,7 @@ def test_output_from_the_environment_beats_the_profile_and_the_flag_beats_both(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    """The environment output format overrides the profile's, and -o overrides both."""
     config = _config(tmp_path, {"default": {"output": "json"}})
     monkeypatch.setenv("HARBORRAG_OUTPUT", "yaml")
 
@@ -152,6 +156,7 @@ def test_output_from_the_environment_beats_the_profile_and_the_flag_beats_both(
 def test_a_profile_with_an_api_url_waits_for_remote_mode(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
+    """A profile with an API URL exits 2, saying remote mode is for v2.1.0."""
     config = _config(tmp_path, {"default": {"api_url": "https://harborrag.example.com"}})
 
     code, _, err = _run(capsys, "projects", "list", "--config", config)
@@ -164,6 +169,7 @@ def test_a_profile_with_an_api_url_waits_for_remote_mode(
 def test_an_unknown_profile_is_a_usage_error(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
+    """An unknown profile exits 2, with or without a config file, and calls no operation."""
     config = _config(tmp_path, {"default": {"tenant": "DEMO"}})
 
     in_file, _, _ = _run(capsys, "projects", "list", "--config", config, "--profile", "staging")
@@ -176,6 +182,7 @@ def test_an_unknown_profile_is_a_usage_error(
 def test_a_missing_resource_prints_one_error_line_and_exits_3(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A not-found error prints one error line with the trace ID, nothing on stdout, and exits 3."""
     fake.errors["list_projects"] = HarborNotFoundError("connection default/x not found")
 
     code, out, err = _run(capsys, "projects", "list", "-o", "table")
@@ -189,6 +196,7 @@ def test_a_missing_resource_prints_one_error_line_and_exits_3(
 def test_json_mode_prints_the_http_error_envelope(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """With -o json an error prints the HTTP error envelope with a trace ID."""
     fake.errors["list_projects"] = HarborNotFoundError("connection default/x not found")
 
     code, _, err = _run(capsys, "projects", "list", "-o", "json")
@@ -204,6 +212,7 @@ def test_json_mode_prints_the_http_error_envelope(
 def test_field_issues_follow_the_message_and_exit_2(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A validation error appends each field issue to its message and exits 2."""
     issue = FieldIssue("config.source_path", "must be inside /data/sources")
     fake.errors["list_projects"] = ConnectionValidationError([issue])
 
@@ -219,6 +228,7 @@ def test_field_issues_follow_the_message_and_exit_2(
 def test_a_lost_temporal_connection_is_unavailable_and_exits_6(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A lost Temporal connection exits 6 with dependency_unavailable and no traceback."""
     fake.errors["list_projects"] = raised_in_temporal_client()
 
     code, _, err = _run(capsys, "projects", "list", "-o", "table")
@@ -233,6 +243,7 @@ probe = typer.Typer()
 
 @probe.command()
 def _put_project(
+    *,
     tenant: TenantOption = None,
     output: OutputOption = None,
     profile: ProfileOption = None,
@@ -270,6 +281,7 @@ def _probe(*argv: str) -> int:
 def test_a_first_write_into_an_empty_tenant_needs_yes_without_a_terminal(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A first write into an empty tenant exits 2 asking for --yes when there is no terminal."""
     fake.has_data = False
 
     code = _probe("--tenant", "DEMO")
@@ -281,8 +293,9 @@ def test_a_first_write_into_an_empty_tenant_needs_yes_without_a_terminal(
 
 @pytest.mark.parametrize(("has_data", "argv"), [(False, ["--yes"]), (True, [])])
 def test_a_write_runs_with_yes_or_into_a_tenant_with_data(
-    fake: FakeOperations, capsys: pytest.CaptureFixture[str], has_data: bool, argv: list[str]
+    fake: FakeOperations, capsys: pytest.CaptureFixture[str], *, has_data: bool, argv: list[str]
 ) -> None:
+    """A write runs when --yes is given or the tenant already has data."""
     fake.has_data = has_data
 
     code = _probe("--tenant", "DEMO", *argv)
@@ -294,6 +307,7 @@ def test_a_write_runs_with_yes_or_into_a_tenant_with_data(
 
 @pytest.mark.asyncio
 async def test_declining_the_new_tenant_prompt_aborts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answering no to the new-tenant prompt aborts the command."""
     monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
 
     with pytest.raises(click.exceptions.Abort):
@@ -326,10 +340,11 @@ async def test_declining_the_new_tenant_prompt_aborts(monkeypatch: pytest.Monkey
     ],
 )
 def test_exit_code_for_maps_each_status(status: int, code: int) -> None:
+    """The CLI maps each HTTP status class to its documented process exit code."""
     assert exit_code_for(status) == code
 
 
-def _resolve(tmp_path: Path, environ: dict[str, str], **flags: Any) -> Globals:
+def _resolve(tmp_path: Path, environ: dict[str, str], **flags: object) -> Globals:
     config = tmp_path / "config.yaml"
     config.write_text(
         yaml.safe_dump({"profiles": {"default": {"tenant": "engineering", "output": "yaml"}}}),
@@ -340,6 +355,7 @@ def _resolve(tmp_path: Path, environ: dict[str, str], **flags: Any) -> Globals:
 
 
 def test_tenant_takes_the_flag_then_the_environment_then_the_profile(tmp_path: Path) -> None:
+    """The tenant comes from the flag, then the environment, then the profile."""
     environ = {"HARBORRAG_TENANT_ID": "DEMO"}
 
     assert _resolve(tmp_path, environ, tenant="acme").tenant == "acme"
@@ -350,6 +366,7 @@ def test_tenant_takes_the_flag_then_the_environment_then_the_profile(tmp_path: P
 
 @pytest.mark.unit
 def test_the_stack_tenant_is_the_last_default_before_the_literal(tmp_path: Path) -> None:
+    """The stack tenant applies only when no flag, environment or profile sets one."""
     assert _resolve(tmp_path, {}, stack_tenant="ACME").tenant == "engineering"
     assert _resolve(tmp_path, {"HARBORRAG_TENANT_ID": "DEMO"}, stack_tenant="ACME").tenant == "DEMO"
     unprofiled = resolve_globals(
@@ -366,6 +383,7 @@ def test_the_stack_tenant_is_the_last_default_before_the_literal(tmp_path: Path)
 
 
 def test_tenant_and_output_fall_back_to_the_built_in_defaults() -> None:
+    """With nothing set, the tenant is DEFAULT, the output a table and the profile default."""
     resolved = resolve_globals(
         tenant=None,
         output=None,
@@ -384,6 +402,7 @@ def test_tenant_and_output_fall_back_to_the_built_in_defaults() -> None:
 
 
 def test_an_unknown_output_in_the_environment_is_a_usage_error(tmp_path: Path) -> None:
+    """An unknown HARBORRAG_OUTPUT value is a usage error naming the variable."""
     with pytest.raises(click.UsageError, match="HARBORRAG_OUTPUT"):
         _resolve(tmp_path, {"HARBORRAG_OUTPUT": "xml"})
 
@@ -391,6 +410,7 @@ def test_an_unknown_output_in_the_environment_is_a_usage_error(tmp_path: Path) -
 def test_table_mode_lists_identifiers_and_the_next_cursor(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """Table output shows each project's ID and name and ends with a hint for the next cursor."""
     page = {"items": [_PROJECT.model_dump(mode="json")], "next_cursor": "c2"}
 
     print_body("list_projects", page, output=OutputFormat.TABLE)
@@ -404,6 +424,7 @@ def test_table_mode_lists_identifiers_and_the_next_cursor(
 def test_table_mode_shows_a_stored_secret_by_its_last_four_characters(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """Table output shows a stored secret only as set with its last four characters."""
     secret = {"set": True, "last4": "0001", "updated_at": None, "from": "stored"}
 
     render("get_connection", {"name": "Engineering Jira", "credentials": {"api_token": secret}})
@@ -414,6 +435,7 @@ def test_table_mode_shows_a_stored_secret_by_its_last_four_characters(
 
 
 def test_an_empty_body_prints_done_only_in_table_mode(capsys: pytest.CaptureFixture[str]) -> None:
+    """An empty response body prints Done only in table mode and nothing in JSON mode."""
     print_body("delete_project", None, output=OutputFormat.JSON)
     print_body("delete_project", None, output=OutputFormat.TABLE)
 
@@ -422,12 +444,13 @@ def test_an_empty_body_prints_done_only_in_table_mode(capsys: pytest.CaptureFixt
 
 class _Unready(MockAppService):
     def health(self) -> AppResponse:
-        return AppResponse(False, {}, "control-plane migrations failed")
+        return AppResponse(ok=False, data={}, error="control-plane migrations failed")
 
 
 def test_a_command_runs_the_real_operation_over_the_built_service(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A command runs the real operation over the built service and lists source types."""
     monkeypatch.setattr(invoke, "runtime_app_service", MockAppService)
 
     code, out, err = _run(capsys, "source-types", "list", "--tenant", "DEMO")
@@ -439,6 +462,7 @@ def test_a_command_runs_the_real_operation_over_the_built_service(
 def test_an_unready_control_plane_is_one_unavailable_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """An unready control plane prints one dependency_unavailable line and exits 6."""
     monkeypatch.setattr(invoke, "runtime_app_service", _Unready)
 
     code, _, err = _run(capsys, "projects", "list", "-o", "table")
@@ -451,6 +475,7 @@ def test_an_unready_control_plane_is_one_unavailable_line(
 def test_an_internal_error_is_the_only_thing_on_stderr(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """An unexpected error prints only an internal_error envelope on stderr and exits 1."""
     fake.errors["list_projects"] = ValueError("boom")
 
     code, _, err = _run(capsys, "projects", "list", "-o", "json")
@@ -508,6 +533,7 @@ def test_a_failed_local_setup_prints_one_envelope_that_says_what_to_fix(
     factory: Callable[[], MockAppService],
     expected: tuple[int, str, str],
 ) -> None:
+    """A failed local setup prints one error envelope for its cause, with no secret."""
     monkeypatch.setattr(invoke, "runtime_app_service", factory)
 
     code, _, err = _run(capsys, "projects", "list", "-o", "json")
@@ -520,6 +546,7 @@ def test_a_failed_local_setup_prints_one_envelope_that_says_what_to_fix(
 def test_the_renamed_tenant_variable_is_named_in_the_error(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The old tenant variable exits 1 with an error naming the new one, in both modes."""
     monkeypatch.setenv("HARBORRAG_INGESTION_TENANT_ID", "acme")
 
     json_code, _, json_err = _run(capsys, "projects", "list", "-o", "json")
@@ -539,6 +566,7 @@ def test_a_run_from_a_project_subdirectory_leaves_stderr_to_the_error(
     cli_project: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Running from a project subdirectory prints only the error on stderr, with no extra output."""
     (cli_project / "sub").mkdir()
     monkeypatch.chdir(cli_project / "sub")
     fake.errors["list_projects"] = HarborNotFoundError("connection default/x not found")
@@ -552,6 +580,7 @@ def test_a_run_from_a_project_subdirectory_leaves_stderr_to_the_error(
 def test_debug_logging_shows_the_cause_of_a_failure(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """With debug logging a failure also prints its traceback and cause before the error line."""
     monkeypatch.setenv("HARBORRAG_LOG_LEVEL", "DEBUG")
     monkeypatch.setattr(invoke, "runtime_app_service", _unconfigured)
 
@@ -567,6 +596,8 @@ def test_debug_logging_shows_the_cause_of_a_failure(
 def test_a_success_still_prints_the_warnings_it_logged(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A successful command still prints the warnings logged while building the service."""
+
     def warned() -> MockAppService:
         _COMPOSITION.warning("Control-plane schema check skipped")
         return MockAppService()
@@ -587,6 +618,7 @@ def test_a_success_still_prints_the_warnings_it_logged(
 def test_a_mistyped_command_prints_the_suggestion_once(
     argv: tuple[str, ...], suggestion: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A mistyped command exits 2 and prints one Did you mean suggestion."""
     code, _, err = _run(capsys, *argv)
 
     assert code == 2

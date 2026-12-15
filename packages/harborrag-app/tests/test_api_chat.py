@@ -23,6 +23,7 @@ def access() -> AccessFixture:
 
 @pytest.fixture
 def service() -> MockAppService:
+    """A mock app service where tenant ACME has the demo project with indexed content."""
     double = MockAppService()
     double.tenant_projects = {"ACME": {"demo"}}
     double.catalog.add("demo", "demo/demo-tickets", ("scope-demo-tickets",), documents=2)
@@ -31,6 +32,7 @@ def service() -> MockAppService:
 
 @pytest.fixture
 def client(monkeypatch, service: MockAppService, access: AccessFixture) -> TestClient:
+    """A test client of the app, signed in as the default tenant's admin."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     app = create_fastapi_app(ApiSettings())
     with TestClient(app, headers=access.headers("DEFAULT.admin")) as test_client:
@@ -84,6 +86,7 @@ def test_a_completion_in_a_session_runs_as_the_sessions_owner_in_its_tenant(
 def test_chat_completion_rejects_get_to_keep_the_message_out_of_the_url(
     client: TestClient,
 ) -> None:
+    """A GET to chat completions answers 405, so a message never travels in a URL."""
     response = client.get(
         "/v1/chat/completions",
         params={"session_id": "ses_1", "message": "sensitive"},
@@ -95,6 +98,7 @@ def test_chat_completion_rejects_get_to_keep_the_message_out_of_the_url(
 def test_chat_completion_rejects_unknown_or_cross_tenant_session(
     client: TestClient, access: AccessFixture
 ) -> None:
+    """A completion for an unknown session or another tenant's session answers 404."""
     session_id = _session(client, access, "ACME")
 
     missing = client.post(
@@ -113,6 +117,7 @@ def test_chat_completion_rejects_unknown_or_cross_tenant_session(
 
 
 def test_chat_completion_requires_a_message(client: TestClient) -> None:
+    """A completion without a message answers 422 on the message field."""
     response = client.post("/v1/chat/completions", json={"session_id": "ses_1"})
 
     assert response.status_code == 422
@@ -122,6 +127,7 @@ def test_chat_completion_requires_a_message(client: TestClient) -> None:
 def test_chat_completion_rejects_provider_specific_fields(
     client: TestClient, access: AccessFixture
 ) -> None:
+    """A completion that names a model is refused with 422, so clients cannot pick a provider."""
     session_id = _session(client, access)
 
     response = client.post(
@@ -133,6 +139,7 @@ def test_chat_completion_rejects_provider_specific_fields(
 
 
 def test_chat_completion_rejects_a_malformed_project_id(client: TestClient) -> None:
+    """A project ID that is not a valid slug answers 422 on the project_ids item."""
     response = client.post(
         "/v1/chat/completions", json={"message": "Hi", "project_ids": ["../etc"]}
     )

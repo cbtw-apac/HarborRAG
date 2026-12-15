@@ -1,3 +1,5 @@
+"""Source item ids with edge whitespace stay verbatim through the API."""
+
 from __future__ import annotations
 
 from collections.abc import Iterator

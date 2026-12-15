@@ -7,7 +7,13 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from app_test_access import AccessFixture, StubAccessResources, access_fixture, tenant_roles_corpus
+from app_test_access import (
+    AccessFixture,
+    StubAccessAdminResources,
+    StubAccessResources,
+    access_fixture,
+    tenant_roles_corpus,
+)
 from app_test_access import open_chat_routes as open_chat_routes
 from typer import rich_utils
 
@@ -34,9 +40,18 @@ def access() -> AccessFixture:
 def _keys_checked_by_the_access_fixture(
     monkeypatch: pytest.MonkeyPatch, access: AccessFixture
 ) -> None:
-    """Make every app a test builds check keys with ``access`` instead of a database."""
+    """Make every app a test builds check keys and administer access with ``access``'s store.
+
+    The admin service is built from the ``forget_key`` the lifespan passes, so the app's
+    own wiring of the access cache is what the tests exercise.
+    """
     monkeypatch.setattr(
         api_app, "select_access_resources", lambda: StubAccessResources(access.service)
+    )
+    monkeypatch.setattr(
+        api_app,
+        "select_access_admin_service",
+        lambda *, forget_key: StubAccessAdminResources(access.admin_service(forget_key)),
     )
 
 
