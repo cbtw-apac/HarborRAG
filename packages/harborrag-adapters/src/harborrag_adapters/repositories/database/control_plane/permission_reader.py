@@ -63,6 +63,13 @@ from .schemas_access import (
 UNAVAILABLE_MESSAGE = "permission store unavailable"
 ACCESS_POOL_SIZE = 5
 ACCESS_MAX_OVERFLOW = 5
+ACCESS_POOL_RECYCLE_SECONDS = 1800
+"""Age in seconds after which a pooled access connection is replaced at its next checkout.
+
+It bounds how long a connection can sit in the pool, so a failover or an idle-connection
+drop leaves fewer stale connections to fail a lookup each. Replacing one costs a connect,
+never a round trip on the lookups in between, which a ping on every checkout would.
+"""
 FORCE_CLOSE_GRACE = timedelta(seconds=0.5)
 """Longest wait for an abandoned lookup to end after its cancel before it is force-closed.
 
@@ -105,7 +112,8 @@ def create_access_engine(dsn: str, *, lookup_timeout: timedelta) -> AsyncEngine:
     connection rather than per lookup. The fixed ``search_path`` outranks the login's
     own setting, so the login cannot put tables of its own before the access tables.
     Checkouts are not pinged: a stale pooled connection fails one lookup as unavailable,
-    which fails closed.
+    which fails closed. A pooled connection older than ``ACCESS_POOL_RECYCLE_SECONDS`` is
+    replaced at its next checkout.
 
     Args:
         dsn: Database URL of the read-only login; may hold its password.
@@ -127,6 +135,7 @@ def create_access_engine(dsn: str, *, lookup_timeout: timedelta) -> AsyncEngine:
         dsn,
         pool_size=ACCESS_POOL_SIZE,
         max_overflow=ACCESS_MAX_OVERFLOW,
+        pool_recycle=ACCESS_POOL_RECYCLE_SECONDS,
         connect_args=connect_args,
     )
     return engine.execution_options(isolation_level="AUTOCOMMIT")
@@ -173,6 +182,19 @@ class SqlPermissionReader:
         if not document_ids:
             return MappingProxyType({})
         return await self._read(_facts_statement(document_ids, self._ids_match), _facts)
+
+    async def aclose(self) -> None:
+        """Force-close the lookups still abandoned and wait for them to end.
+
+        Call it before disposing of the engine, which does not close a connection that
+        is still checked out. The wait is at most the force-close grace.
+        """
+        abandoned = tuple(self._abandoned)
+        if not abandoned:
+            return
+        for fetch in abandoned:
+            fetch.cancel()
+        await asyncio.wait(abandoned, timeout=self._force_close_grace)
 
     async def _read[T](self, statement: sa.Executable, fold: Callable[[_Rows], T]) -> T:
         """Run one statement under the deadline and fold its rows, or fail as unavailable.
@@ -253,6 +275,7 @@ def _key_statement(key_id: ApiKeyId) -> sa.Select[Any]:
             AclApiKeyRow.group_id.label("key_group_id"),
             AclApiKeyRow.expires_at,
             AclApiKeyRow.revoked_at,
+            AclApiKeyRow.legacy_owner,
             owner_group.group_id.label("owner_group_id"),
             caller_group_id.label("group_id"),
             *_GRANT_COLUMNS,
@@ -379,6 +402,7 @@ def _loaded_key(rows: _Rows) -> LoadedKey | None:
         revoked_at=key.revoked_at,
         group_ids=group_ids,
         grants=grants,
+        legacy_owner=key.legacy_owner,
     )
 
 

@@ -2,10 +2,11 @@
 
 A key's secret is written once to a file the operator names, created with ``O_EXCL``
 and mode 0600, and never printed: terminal scrollback, shell recordings and CI logs all
-outlive a key's usefulness. Operator notices go through the CLI log, which the kernel
-holds until the command succeeds, so a failure's stderr is its error report alone; only
-the local SQLite warning is released at once, because a failure on the wrong database
-needs that hint.
+outlive a key's usefulness. The control database DSN is read from the file
+``HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE`` names, so it never appears in argv or shell
+history. Operator notices go through the CLI log, which the kernel holds until the
+command succeeds, so a failure's stderr is its error report alone; only the local SQLite
+warning is released at once, because a failure on the wrong database needs that hint.
 """
 
 from __future__ import annotations
@@ -41,9 +42,12 @@ from harborrag_app.cli.invoke import (
 )
 from harborrag_app.cli.typer_app import new_typer
 from harborrag_app.operations.errors import ErrorBody
+from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.invariants import HarborInvariantError
 
 if TYPE_CHECKING:
+    from pydantic import ValidationError
+
     from harborrag_runtime.config.settings import RuntimeSettings
 
 logger = logging.getLogger("harborrag.app.cli.auth_keys")
@@ -64,8 +68,16 @@ def parse_duration(value: str) -> timedelta:
 
 
 def operator_identity() -> str:
-    """Who ran the command, for the audit trail; access control is the DB credential."""
-    return f"{getpass.getuser()}@{socket.gethostname()}"
+    """Who ran the command, for the audit trail; access control is the DB credential.
+
+    A user with no name, such as a container running as an arbitrary UID with no
+    passwd entry, is recorded by its numeric ID instead of failing the command.
+    """
+    try:
+        user = getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        user = f"uid-{os.getuid()}" if hasattr(os, "getuid") else "unknown"
+    return f"{user}@{socket.gethostname()}"
 
 
 DEFAULT_KEY_DIR = Path("~/.harborrag/keys")
@@ -99,15 +111,21 @@ def check_secret_output(path: Path) -> None:
             raise typer.BadParameter(f"cannot create {parent}: {type(error).__name__}") from None
     elif not parent.is_dir():
         raise typer.BadParameter(f"{parent} is not a directory")
-    if parent.stat().st_mode & stat.S_IWOTH:
+    # Windows reports a synthetic st_mode (directories look 0o777), so the POSIX
+    # world-writable test is meaningless there; access is governed by NTFS ACLs.
+    if os.name != "nt" and parent.stat().st_mode & stat.S_IWOTH:
         raise typer.BadParameter(f"{parent} is world-writable; use a private directory")
 
 
 def _make_private_directories(directory: Path) -> None:
-    """Create ``directory`` and each missing directory above it with mode 0700."""
+    """Create ``directory`` and each missing directory above it with mode 0700.
+
+    Each one is synced into its parent, so a secret written below survives a power loss.
+    """
     missing = [path for path in (directory, *directory.parents) if not path.exists()]
     for path in reversed(missing):
         path.mkdir(mode=0o700, exist_ok=True)
+        _sync_directory(path.parent)
 
 
 def write_secret_file(path: Path, secret: str) -> None:
@@ -131,12 +149,86 @@ def write_secret_file(path: Path, secret: str) -> None:
 
 
 def _sync_directory(directory: Path) -> None:
-    """Sync a directory so a file just created in it survives a power loss."""
-    descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    """Sync a directory so a file just created in it survives a power loss.
+
+    Does nothing on Windows, which has no ``O_DIRECTORY`` and cannot open a directory.
+    """
+    if not hasattr(os, "O_DIRECTORY"):
+        return
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+MANAGEMENT_DSN_FILE_ENV = "HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE"
+
+
+def read_management_dsn() -> str:
+    """Read the management DSN from the file ``MANAGEMENT_DSN_FILE_ENV`` names.
+
+    The DSN lives in a file so it never appears in argv or shell history. No message
+    names the file's path or its contents.
+
+    Returns:
+        The DSN, stripped of surrounding whitespace.
+
+    The file is opened once, and its type and mode are checked on that open
+    descriptor, so a file swapped in after the check is never read. ``O_NONBLOCK``
+    keeps a FIFO from blocking the open; it is then refused as not a regular file.
+
+    Raises:
+        LocalSetupError: The variable is unset, or the file is not a regular file, is
+            readable by other users, is unreadable, is not UTF-8 or is empty; reported
+            as the operator's configuration error.
+    """
+    location = os.environ.get(MANAGEMENT_DSN_FILE_ENV, "").strip()
+    if not location:
+        raise LocalSetupError(
+            HarborConfigurationError(
+                f"set {MANAGEMENT_DSN_FILE_ENV} to a file holding the management DSN"
+            )
+        )
+    path = Path(location).expanduser()
+    flags = os.O_RDONLY
+    for optional in ("O_CLOEXEC", "O_NONBLOCK", "O_BINARY"):
+        flags |= getattr(os, optional, 0)
+    try:
+        descriptor = os.open(path, flags)
+        with os.fdopen(descriptor, "rb") as handle:
+            metadata = os.fstat(handle.fileno())
+            if not stat.S_ISREG(metadata.st_mode):
+                raise LocalSetupError(
+                    HarborConfigurationError(
+                        f"the file {MANAGEMENT_DSN_FILE_ENV} names is not a regular file"
+                    )
+                )
+            if os.name != "nt" and metadata.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                raise LocalSetupError(
+                    HarborConfigurationError(
+                        f"the file {MANAGEMENT_DSN_FILE_ENV} names is readable by other users; "
+                        "restrict it to mode 0600"
+                    )
+                )
+            raw = handle.read()
+    except OSError as error:
+        raise LocalSetupError(
+            HarborConfigurationError(
+                f"cannot read the file {MANAGEMENT_DSN_FILE_ENV} names: {type(error).__name__}"
+            )
+        ) from None
+    try:
+        dsn = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        raise LocalSetupError(
+            HarborConfigurationError(f"the file {MANAGEMENT_DSN_FILE_ENV} names is not UTF-8 text")
+        ) from None
+    if not dsn:
+        raise LocalSetupError(
+            HarborConfigurationError(f"the file {MANAGEMENT_DSN_FILE_ENV} names is empty")
+        )
+    return dsn
 
 
 async def _guarded[T](operation: Awaitable[T]) -> T:
@@ -174,26 +266,17 @@ async def _guarded[T](operation: Awaitable[T]) -> T:
 
 
 def settings_overrides(root: Path | None) -> dict[str, Any]:
-    """Connection settings a checkout supplies when the environment does not.
+    """Settings a checkout supplies when the environment does not.
 
-    The CLI never loads ``env/.env.database`` wholesale (it points services at
-    in-cluster hostnames), but the control database is exactly what these
-    commands need: derive the loopback URL from it the way the MCP launcher
-    does, and take ``HARBORRAG_ENV`` from ``env/.env.api`` so an issued key
-    carries the environment the server runs with. An exported variable wins.
+    ``HARBORRAG_ENV`` comes from ``env/.env.api`` so an issued key carries the
+    environment the server runs with; an exported variable wins. The control
+    database never comes from the checkout: ``read_management_dsn`` supplies it.
     """
-    from harborrag_runtime.config.checkout import (
-        checkout_control_db_url,
-        checkout_environment_name,
-    )
+    from harborrag_runtime.config.checkout import checkout_environment_name
 
     overrides: dict[str, Any] = {}
     if root is None:
         return overrides
-    if "HARBORRAG_CONTROL_DB_URL" not in os.environ:
-        url = checkout_control_db_url(root)
-        if url:
-            overrides["control_db_url"] = url
     if "HARBORRAG_ENV" not in os.environ:
         name = checkout_environment_name(root)
         if name:
@@ -201,30 +284,63 @@ def settings_overrides(root: Path | None) -> dict[str, Any]:
     return overrides
 
 
+_CONTROL_DB_VARIABLE = "HARBORRAG_CONTROL_DB_URL"
+
+
 def _settings() -> RuntimeSettings:
-    """Runtime settings for the control database.
+    """Runtime settings for the control database, whose DSN is the management DSN file's.
+
+    A DSN that names SQLite is warned about at once: no MCP server reads a local
+    SQLite file, so a failure on that database needs the hint.
 
     Returns:
-        Settings read from the environment and, in a checkout, its ``env`` files.
+        Settings read from the DSN file, the environment and, in a checkout, its
+        ``env/.env.api``.
 
     Raises:
-        LocalSetupError: The settings are invalid; reported as the operator's configuration error.
+        LocalSetupError: The DSN file or the settings are invalid; reported as the
+            operator's configuration error. A rule the DSN breaks names the DSN file,
+            since ``HARBORRAG_CONTROL_DB_URL`` has no effect here.
     """
+    from pydantic import ValidationError
+
     from harborrag_app.cli.project import find_legacy_checkout
     from harborrag_runtime.config.settings import RuntimeSettings
 
+    dsn = read_management_dsn()
     try:
-        settings = RuntimeSettings(**settings_overrides(find_legacy_checkout()))
+        overrides = settings_overrides(find_legacy_checkout())
+        overrides["control_db_url"] = dsn  # wins over HARBORRAG_CONTROL_DB_URL
+        settings = RuntimeSettings(**overrides)
+    except ValidationError as error:
+        raise LocalSetupError(_dsn_file_error(error) or error) from error
     except Exception as error:
         raise LocalSetupError(error) from error
-    if settings.control_db_url.get_secret_value().lower().startswith("sqlite"):
+    if dsn.lower().startswith("sqlite"):
         logger.warning(
-            "the control database is the local SQLite default; run from the "
-            "checkout root (env/.env.database) or export HARBORRAG_CONTROL_DB_URL so keys land "
-            "in the database the MCP server reads"
+            "the management DSN names a local SQLite database, which no MCP server reads; "
+            "point %s at a file holding the control database DSN the MCP server uses",
+            MANAGEMENT_DSN_FILE_ENV,
         )
         release_held_logs()
     return settings
+
+
+def _dsn_file_error(error: ValidationError) -> HarborConfigurationError | None:
+    """Reword a settings rule the management DSN breaks so it names the DSN file.
+
+    Args:
+        error: The ``ValidationError`` the runtime settings raised.
+
+    Returns:
+        The rule, worded for the DSN file, or ``None`` when the DSN broke no rule.
+    """
+    for detail in error.errors(include_url=False, include_input=False):
+        message = str(detail["msg"]).removeprefix("Value error, ")
+        if "control_db_url" in detail["loc"] or _CONTROL_DB_VARIABLE in message:
+            where = f"the DSN in the file {MANAGEMENT_DSN_FILE_ENV} names"
+            return HarborConfigurationError(message.replace(_CONTROL_DB_VARIABLE, where))
+    return None
 
 
 @app.command("list")
@@ -240,6 +356,7 @@ def list_keys(
     resolved = current_globals(
         tenant=tenant, output=output, profile=profile, config=config, yes=yes
     )
+    operator = operator_identity()
 
     async def call() -> object:
         from harborrag_runtime.security import api_key_operations  # noqa: PLC0415
@@ -250,7 +367,10 @@ def list_keys(
                 settings, migrate=False, need=api_key_operations.KeySchemaNeed.KEYS_MOVED
             )
         )
-        return {"keys": await _guarded(api_key_operations.list_keys(settings, resolved.tenant))}
+        keys = await _guarded(
+            api_key_operations.list_keys(settings, operator=operator, tenant_id=resolved.tenant)
+        )
+        return {"keys": keys}
 
     run_standalone(call, globals=resolved)
 
@@ -258,7 +378,9 @@ def list_keys(
 @app.command("revoke")
 def revoke(  # noqa: PLR0913 - the selectors plus the global options
     *,
-    reason: Annotated[str, typer.Option("--reason", help="Recorded in the audit trail.")],
+    reason: Annotated[
+        str, typer.Option("--reason", help="Stored with the key, not in the audit log.")
+    ],
     key_id: Annotated[
         str | None, typer.Option("--key-id", help="One key; do not combine with --tenant.")
     ] = None,
@@ -291,7 +413,8 @@ def revoke(  # noqa: PLR0913 - the selectors plus the global options
 ) -> None:
     """Revoke one key by id, or all active keys of an owner in a tenant (offboarding).
 
-    Pass --key-id alone, or --owner together with an explicit --tenant.
+    Pass --key-id alone, or --owner together with an explicit --tenant. The HTTP API may
+    accept the key for up to HARBORRAG_ACCESS_CACHE_TTL_SECONDS more, 60 by default.
     """
     by_id = key_id is not None and tenant is None and owner is None
     by_owner = key_id is None and tenant is not None and owner is not None

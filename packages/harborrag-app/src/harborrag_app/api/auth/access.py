@@ -1,8 +1,9 @@
 """The one key check every ``/v1`` route runs before its handler, and the gate that proves it.
 
 The checks run in a fixed order and the first failure decides: a route missing from the
-registry fails closed, a bad key is 401, a tenant or item outside the grants is 404, a role
-too low is 403, a closed route is 403, and then the call is charged to the caller's rate.
+registry fails closed, a bad key is 401, a malformed tenant is 422, a tenant or item outside
+the grants is 404, a role too low is 403, a closed route is 403, and then the call is charged
+to the caller's rate.
 The raw key never reaches a log line or an error message. ``route_access_violations`` is
 the CI gate: every route the app serves must be classified, and every operation must run
 this check.
@@ -72,40 +73,63 @@ class AuthorizedRequest:
     principal: Principal
 
 
-async def authorize_request(
+async def authenticate_caller(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)],
+    service: Annotated[AccessService, Depends(get_access_service)],
+) -> CallerAccess:
+    """Resolve the request's key, before anything else of the request is read.
+
+    Args:
+        request: The request being served.
+        credentials: The ``Authorization: Bearer`` credential, if any.
+        service: Resolves keys.
+
+    Returns:
+        The caller, its groups and their grants.
+
+    Raises:
+        HarborConfigurationError: The route has no entry in the registry (opaque 500).
+        HarborAuthError: The key is missing or invalid (401).
+        HarborAuthorizationUnavailableError: The permission store could not be read.
+    """
+    _registered_access(request)
+    if credentials is None:
+        raise HarborAuthError(UNAUTHENTICATED)
+    return await _caller_access(service, credentials.credentials)
+
+
+async def authorize_request(
+    request: Request,
+    access: Annotated[CallerAccess, Depends(authenticate_caller)],
     tenant: Annotated[TenantId | None, Depends(requested_tenant)],
     service: Annotated[AccessService, Depends(get_access_service)],
 ) -> AuthorizedRequest:
     """Check the request's key against its route's entry in the registry.
 
-    FastAPI runs this once per request, however many dependencies ask for it.
+    FastAPI runs this once per request, however many dependencies ask for it. It resolves
+    the parameters in order, so ``access`` must come before ``tenant``: a bad key is then
+    refused before the tenant is validated.
 
     Args:
         request: The request being served.
-        credentials: The ``Authorization: Bearer`` credential, if any.
+        access: The caller the key resolved to.
         tenant: The tenant the request names, or ``None`` for the key's own.
-        service: Resolves keys and decides what the caller may do.
+        service: Decides what the caller may do.
 
     Returns:
         The caller's access, the decision and the principal for the role checks.
 
     Raises:
         HarborConfigurationError: The route has no entry in the registry (opaque 500).
-        HarborAuthError: The key is missing or invalid (401), or the role is too low (403).
+        HarborAuthError: The role is too low (403).
         TenantRequiredError: A caller who reaches every tenant named none.
         HarborNotFoundError: The tenant lies outside the caller's grants.
         ClosedUnderAclError: The route is closed to every caller for now.
         HarborAuthorizationUnavailableError: The permission store could not be read.
         HarborRateLimitError: The caller's rate window is full.
     """
-    route = route_access(_route_name(request))
-    if route is None:
-        raise HarborConfigurationError("route has no access classification")
-    if credentials is None:
-        raise HarborAuthError(UNAUTHENTICATED)
-    access = await _caller_access(service, credentials.credentials)
+    route = _registered_access(request)
     context = await service.check_request(
         access, AccessRequest(_checked_action(route), tenant_id=tenant)
     )
@@ -117,6 +141,14 @@ async def authorize_request(
 
 
 AuthorizedDependency = Annotated[AuthorizedRequest, Depends(authorize_request)]
+
+
+def _registered_access(request: Request) -> RouteAccess:
+    """Return the registry's entry of the matched route, or fail closed without one."""
+    route = route_access(_route_name(request))
+    if route is None:
+        raise HarborConfigurationError("route has no access classification")
+    return route
 
 
 def _route_name(request: Request) -> str:

@@ -213,12 +213,33 @@ class FakeRuns:
     async def get(self, task_id: str) -> IngestionTask | None:
         return self.tasks.get(task_id)
 
-    def add(self, task_id: str, status: IngestionTaskState, *, tenant_id: str = TENANT) -> None:
+    async def latest_for_connection(
+        self, *, tenant_id: str, connection_id: str
+    ) -> IngestionTask | None:
+        """Return the newest run added for the connection."""
+        found = [
+            task
+            for task in self.tasks.values()
+            if (task.request.get("tenant_id"), task.request.get("connection_id"))
+            == (tenant_id, connection_id)
+        ]
+        return found[-1] if found else None
+
+    def add(
+        self,
+        task_id: str,
+        status: IngestionTaskState,
+        *,
+        tenant_id: str = TENANT,
+        submitted_at: datetime | None = None,
+        **request: str,
+    ) -> None:
         self.tasks[task_id] = IngestionTask(
             task_id=task_id,
             source_scope_id="scope-1",
             status=status,
-            request={"tenant_id": tenant_id},
+            submitted_at=submitted_at,
+            request={"tenant_id": tenant_id, **request},
             summary={"error_code": "connector_auth"},
         )
 
