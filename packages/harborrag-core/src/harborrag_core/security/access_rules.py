@@ -24,6 +24,8 @@ from harborrag_core.security.context import AccessScope, ScopeCoverage
 from harborrag_core.security.grants import ROLE_RANK, Grant, GrantRole, ResourceRef, covers, reaches
 
 NOT_FOUND_MESSAGE = "not found"
+INVALID_KEY_MESSAGE = "invalid API key"
+FORBIDDEN_MESSAGE = "forbidden"
 
 
 class Action(StrEnum):
@@ -66,7 +68,21 @@ def action_outcome(grants: Sequence[Grant], action: Action, target: ResourceRef)
     project and tenant visible. That ``ALLOWED`` never means the whole target may be read, so
     a reader action must still limit its data with ``scope_for`` and ``narrow``. Any other
     action needs a grant that covers the target with a high enough role.
+
+    Args:
+        grants: Grants of the caller's groups.
+        action: What the caller asks to do.
+        target: Tenant, project or source the action applies to.
+
+    Returns:
+        ``ALLOWED``, ``NOT_FOUND`` when no grant reaches the target, or ``FORBIDDEN`` when
+        the roles are too low.
+
+    Raises:
+        ValueError: ``target`` spans all tenants; only grants do, never an action.
     """
+    if target.all_tenants:
+        raise ValueError("an action target cannot span all tenants")
     if not any(reaches(grant.target, target) for grant in grants):
         return ActionOutcome.NOT_FOUND
     needed = required_role(action)
@@ -114,6 +130,7 @@ class DenyReason(StrEnum):
     NO_COVERING_GRANT = "no_covering_grant"
     NOT_ACTIVE = "not_active"
     UNKNOWN_DOCUMENT = "unknown_document"
+    KEY_NOT_LIVE = "key_not_live"
 
 
 @dataclass(frozen=True)

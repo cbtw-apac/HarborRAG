@@ -1,4 +1,4 @@
-"""Contract tests for the MCP reader-key and tenant ports, run against the in-memory fakes.
+"""Contract tests for the API key and tenant ports, run against the in-memory fakes.
 
 The ports name the scope each operation needs: lookups by key ID and tenant discovery
 are platform-scoped, everything on one tenant's keys is scoped to that tenant.
@@ -46,6 +46,10 @@ def _record(key_id: str, **overrides: object) -> ApiKeyRecord:
     return ApiKeyRecord(**fields)  # type: ignore[arg-type]
 
 
+def _seed(store: FakeApiKeyStore, *records: ApiKeyRecord) -> None:
+    store.records.update({record.key_id: record for record in records})
+
+
 @pytest.fixture
 def store() -> FakeApiKeyStore:
     return FakeApiKeyStore()
@@ -69,7 +73,7 @@ def test_the_fakes_implement_their_ports(store: FakeApiKeyStore, tenants: FakeKn
 async def test_scoped_operations_accept_the_scope_their_contract_names(
     store: FakeApiKeyStore, tenants: FakeKnownTenants
 ) -> None:
-    await store.create(_record("a" * 24), context=ENGINEERING)
+    _seed(store, _record("a" * 24))
 
     assert await store.get_by_key_id("a" * 24, context=PLATFORM) == _record("a" * 24)
     assert [r.key_id for r in await store.list_for_tenant("engineering", context=ENGINEERING)] == [
@@ -89,8 +93,6 @@ REJECTED: list[tuple[str, Operation]] = [
         lambda s, t: s.revoke("a" * 24, at=NOW, by="op", reason="r", context=ENGINEERING),
     ),
     ("exists under a tenant", lambda s, t: t.exists("engineering", context=ENGINEERING)),
-    ("create under the platform", lambda s, t: s.create(_record("b" * 24), context=PLATFORM)),
-    ("create under another tenant", lambda s, t: s.create(_record("b" * 24), context=OTHER)),
     ("list under the platform", lambda s, t: s.list_for_tenant("engineering", context=PLATFORM)),
     ("list under another tenant", lambda s, t: s.list_for_tenant("engineering", context=OTHER)),
     (
@@ -113,7 +115,7 @@ REJECTED: list[tuple[str, Operation]] = [
 async def test_scoped_operations_refuse_any_other_scope_and_change_nothing(
     store: FakeApiKeyStore, tenants: FakeKnownTenants, case: str, operation: Operation
 ) -> None:
-    await store.create(_record("a" * 24), context=ENGINEERING)
+    _seed(store, _record("a" * 24))
     before = dict(store.records)
 
     with pytest.raises(HarborInvariantError):
@@ -126,7 +128,7 @@ async def test_scoped_operations_refuse_any_other_scope_and_change_nothing(
 async def test_revoke_reports_false_for_an_unknown_or_already_revoked_key(
     store: FakeApiKeyStore,
 ) -> None:
-    await store.create(_record("a" * 24), context=ENGINEERING)
+    _seed(store, _record("a" * 24))
 
     assert await store.revoke("a" * 24, at=NOW, by="op", reason="lost", context=PLATFORM)
     assert not await store.revoke("a" * 24, at=NOW, by="op", reason="again", context=PLATFORM)
@@ -138,14 +140,14 @@ async def test_revoke_reports_false_for_an_unknown_or_already_revoked_key(
 async def test_revoke_by_owner_changes_only_that_owners_active_keys(
     store: FakeApiKeyStore,
 ) -> None:
-    for record in (
+    _seed(
+        store,
         _record("a" * 24, created_at=NOW - timedelta(minutes=2)),
         _record("b" * 24, created_at=NOW - timedelta(minutes=1)),
         _record("c" * 24, revoked_at=NOW - timedelta(days=1)),
         _record("d" * 24, owner="user-other"),
         _record("e" * 24, created_at=NOW - timedelta(days=3), expires_at=NOW - timedelta(days=1)),
-    ):
-        await store.create(record, context=ENGINEERING)
+    )
 
     revoked = await store.revoke_by_owner(
         "engineering", "user-demo", at=NOW, by="op", reason="left", context=ENGINEERING
@@ -160,7 +162,6 @@ async def test_revoke_by_owner_changes_only_that_owners_active_keys(
 
 @pytest.mark.asyncio
 async def test_a_tenant_lists_only_its_own_keys(store: FakeApiKeyStore) -> None:
-    await store.create(_record("a" * 24), context=ENGINEERING)
-    await store.create(_record("b" * 24, tenant_id="other"), context=OTHER)
+    _seed(store, _record("a" * 24), _record("b" * 24, tenant_id="other"))
 
     assert [r.key_id for r in await store.list_for_tenant("other", context=OTHER)] == ["b" * 24]

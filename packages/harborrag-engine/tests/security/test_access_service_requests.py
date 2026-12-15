@@ -11,10 +11,7 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.schemas.ids import ProjectId, TenantId, new_grant_id
 from harborrag_core.security.access_rules import Action, Narrowing, in_scope
-from harborrag_core.security.context import ScopeCoverage
-from harborrag_core.security.grants import CallerAccess, Grant, GrantRole, ResourceRef
-from harborrag_core.testing.access_fakes import InMemoryAccessStore
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CBTW,
     PROJECT_A,
@@ -23,6 +20,9 @@ from harborrag_core.testing.acl_canary import (
     canary_project_id,
     canary_source_id,
 )
+from harborrag_core.security.context import ScopeCoverage
+from harborrag_core.security.grants import CallerAccess, Grant, GrantRole, ResourceRef
+from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security import AccessRequest, AccessService, AccessServiceOptions
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]

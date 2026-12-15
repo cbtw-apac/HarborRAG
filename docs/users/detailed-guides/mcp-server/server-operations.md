@@ -64,13 +64,20 @@ printed a warning at the end of the start. Compose stops earlier, with
 `run scripts/deployment/dev.sh mcp-access to set POSTGRES_MCP_PASSWORD`, when
 `env/.env.database` has no such value.
 
-When the role can read a table the server does not need, the preflight refuses
-to start and names those tables after the fix, for example on a database that
-the API of this release has not migrated yet:
+When the role can read a table in schema `public` that the server does not
+need, write to any table in schema `public`, or create objects in the database,
+temporary tables included, or in a schema, the preflight refuses to start and names those tables, the
+database and the schemas after the fix. The table checks cover schema `public`
+only, where HarborRAG keeps all its tables. A table the role can write is named
+as `write <table>`, even one the server reads. A database that the API of this
+release has not migrated yet gives, for example:
 
 ```text
-HarborRAG MCP preflight failed: HarborConfigurationError: Postgres login harborrag_mcp can read 19 tables outside the MCP allow-list; apply the control-plane migrations, which set its grants, or revoke its SELECT on: document_failures, ingestion_tasks, ...
+HarborRAG MCP preflight failed: HarborConfigurationError: Postgres login harborrag_mcp reaches 19 tables, databases or schemas beyond its read-only MCP allow-list; apply the control-plane migrations, which set its grants, or remove the grant, membership or ownership behind each of: document_failures, ingestion_tasks, ...
 ```
+
+The check covers every role the login may switch to, and a role the login sets
+as its default with `ALTER ROLE harborrag_mcp SET role` cannot hide one.
 
 Start the API of the same release, for example with
 `scripts/deployment/dev.sh api --build`, so that it applies the migrations, then
@@ -141,10 +148,10 @@ The Tool Playground on the status page runs any tool by hand. Each step
 unlocks the next:
 
 1. Open `http://127.0.0.1:8010/`.
-2. Under **Connect**, enter the owner token from `env/.env.mcp`, or a reader
-   key issued by `harborrag auth keys create` (server in `api_key` mode), and
-   select **Connect**. In `api_key` mode the owner token is accepted only when
-   `HARBORRAG_MCP_READER_TENANT_ID` names one tenant.
+2. Under **Connect**, enter the owner token from `env/.env.mcp`, or your own
+   API key (server in `api_key` mode), and select **Connect**. In `api_key`
+   mode the owner token is accepted only when `HARBORRAG_MCP_READER_TENANT_ID`
+   names one tenant.
 3. Under **Choose a tenant**, pick one. A token bound to one tenant gets only
    that tenant: `HARBORRAG_MCP_READER_TENANT_ID` for the owner token, or the
    key's own tenant for a reader key. An unbound owner token gets every tenant
@@ -192,18 +199,20 @@ works where the server can write its configuration file, such as
 ## Tenant-bound reader keys and shared corpus access
 
 For anything beyond one developer's loopback session, do not share the owner
-token. Give each person or workload its own **reader key**: a secret
-bound to one tenant, with an expiry, that can list and run tools but cannot
-change the server.
+token. Callers use a **reader key** instead: a secret bound to one tenant, with
+an expiry, that can list and run tools but cannot change the server. Keys
+moved from an earlier release keep working. Keys for further people and
+workloads come with the admin API, in a later release.
 
 ### Issue, list and revoke reader keys
 
 1. Set `HARBORRAG_MCP_AUTH_MODE=api_key` in `env/.env.mcp` and restart the
    server.
 2. Put the control database DSN, with the owner credentials, in a file only you
-   can read, and point `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` at it. Every
-   `auth keys` command refuses to start without it. Write the DSN with an editor
-   rather than `echo`, so the password stays out of your shell history:
+   can read, and point `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` at it.
+   `auth bootstrap-admin` and every `auth keys` command refuse to start without
+   it. Write the DSN with an editor rather than `echo`, so the password stays
+   out of your shell history:
 
    ```bash
    install -d -m 700 ~/.harborrag
@@ -216,24 +225,34 @@ change the server.
    With the Compose stack, `USER`, `PASSWORD` and `DATABASE` are `POSTGRES_USER`,
    `POSTGRES_PASSWORD` and `POSTGRES_DB` in `env/.env.database`.
 
-3. Inside your repository checkout, create a key. `auth keys create` requires
-   `--tenant`, `--owner` (`user-<name>` or `svc-<name>`),
-   `--name` (the device or workload) and `--expires-in`. `--tenant` names the
-   tenant the key may read and never defaults, so a mistyped tenant cannot mint
-   a key in the wrong one:
+3. Inside your repository checkout, create the tenant's first admin, who gets
+   the first key. `auth bootstrap-admin` requires `--tenant`, `--email`,
+   `--name` (the admin's display name) and `--expires-in`. `--tenant` names the
+   tenant the key may read and never defaults. It must be 1 to 128 ASCII letters,
+   digits, `.`, `_` or `-`, starting with a letter or digit; any other ID is refused
+   with exit code 2 before anything is written. A well-formed but mistyped tenant
+   ID creates a new tenant with a live admin key, so check the ID before you run
+   the command:
 
    ```bash
-   uv run harborrag auth keys create \
-     --tenant engineering --owner user-alex --name alex-laptop --expires-in 7d
+   uv run harborrag auth bootstrap-admin \
+     --tenant engineering --email admin.user@example.com --name "Admin User" --expires-in 7d
    ```
 
-   The secret is written to `~/.harborrag/keys/alex-laptop.key`; the directory
-   is created with mode `0700` when it is missing. `--secret-output` picks
-   another new file, and `--migrate` applies pending control-plane migrations
-   when the database is behind this release. A key is issued only for a known
-   tenant, one that holds a project, a connection or saved settings, or has had
-   an ingestion submitted. On a fresh stack, create a project in the tenant
-   first; until then `create` answers `422 reference_not_found`.
+   It creates the admin user, an admin group named `tenant-admins` with an
+   admin grant on the whole tenant, and the user's key, and prints their IDs
+   and the key's environment. That environment is `HARBORRAG_ENV`, or `dev`
+   when it is not set; a server in another environment refuses the key.
+   The secret is written to `~/.harborrag/keys/admin.key`; the directory is
+   created with mode `0700` when it is missing. `--key-name` names the key and
+   its file, `--group-name` the group, and `--secret-output` picks another new
+   file. `--migrate` applies pending control-plane migrations when the database
+   is behind this release.
+
+   A second `bootstrap-admin` for the same tenant is refused with exit code 4
+   while any group holds an admin grant on the whole tenant. Keep the bootstrap
+   key with the admin and do not hand it to other people or workloads; their
+   keys come with the admin API, in a later release.
 
 List a tenant's keys, revoke one key by its ID, or revoke every active key of
 one owner in a tenant:
@@ -244,21 +263,54 @@ uv run harborrag auth keys revoke --key-id 0123456789abcdef01234567 --reason "la
 uv run harborrag auth keys revoke --tenant engineering --owner user-alex --reason "left team"
 ```
 
+`--owner` takes the owner that `auth keys list` shows: `user:<user_id>` for a
+person's key, `group:<group_id>` for a group's key, or the old owner of a key
+moved from an earlier release, such as `user-alex`. `group:<group_id>` also
+revokes the moved keys in that group.
+
+### Give an admin a new key
+
+When the admin's key has expired, or you revoked it after a lost laptop, the
+tenant still has its admin, and `bootstrap-admin` without `--reissue` stays
+refused. Issue that admin a new key with `--reissue`, also shortly before a key
+expires. It revokes no key, so revoke a lost one with `auth keys revoke` first:
+
+```bash
+uv run harborrag auth bootstrap-admin --reissue \
+  --tenant engineering --email admin.user@example.com --expires-in 7d --key-name admin-2
+```
+
+- The user named by `--email`, in any case, must be in a group with an admin
+  grant on the whole tenant. It gets a new personal key; no user, group or
+  grant is created, and the command prints the user ID, the key ID, its expiry
+  and the file holding the secret.
+- `--name` and `--group-name` are refused with `--reissue`.
+- An email that names no such admin in the tenant answers `not_found` with exit
+  code 3 and writes nothing.
+- The secret goes to a new file, as for the first key. The first key's file,
+  `~/.harborrag/keys/admin.key`, usually still exists, so pass a new
+  `--key-name` or `--secret-output`.
+- The audit log records the new key as `key.issued` by
+  `system:bootstrap:<operator>`.
+
 ### How reader keys work
 
 - A key looks like `hrk_<env>_v1_<key_id>.<secret>`. Only its SHA-256 hash is
-  stored, in the control database table `mcp_api_keys`, with the tenant, the
+  stored, in the control database table `acl_api_keys`, with the tenant, the
   owner, an expiry and who issued it. The secret is written once to the
   output file (created exclusively, mode `0600`) and never printed; deliver it
   through your secret-sharing tool and delete the file.
+- A key acts for its owner, which the MCP server reports as the caller. A key
+  moved from an earlier release keeps its old owner, such as `user-alex`, so
+  its conversations stay its own.
 - Every lifetime is bounded: at least 1 hour, and at most 7 days when
-  `HARBORRAG_ENV=dev`, 90 days in `staging` and 90 days in `prod`. On a dev
+  `HARBORRAG_ENV=dev` and 90 days in `staging` and `prod`. On a dev
   stack, `--expires-in 30d` is refused and the CLI prints the rule.
 - A key is bound to the environment it was issued in and refused elsewhere.
   `mcp.sh` starts the server with the API's `HARBORRAG_ENV` from `env/.env.api`
   for that reason.
 - The server looks the key up on **every** request and caches only a key ID
-  it found missing, for 5 seconds, so a key created or revoked by the CLI takes
+  it found missing, for 5 seconds, so a key issued or revoked by the CLI takes
   effect on the next call, on every replica, without a restart. If the
   database cannot be reached, the request is refused.
 - The tenant comes from the stored key, never from the client: a call naming
@@ -274,22 +326,21 @@ uv run harborrag auth keys revoke --tenant engineering --owner user-alex --reaso
   `WARNING`; set `HARBORRAG_MCP_READER_TENANT_ID=<tenant>` and restart to get
   the configuration editor back. Leave `HARBORRAG_MCP_BEARER_TOKEN` empty on a
   deployment that must have no owner over HTTP.
-- Creating and revoking keys is recorded in the `activity` table. Rotation is
-  create a new key, switch the client, revoke the old one; nothing rotates
-  keys automatically.
+- Issuing and revoking keys is recorded in the access audit log, the
+  `acl_audit_log` table. A revocation by `auth keys revoke` is recorded as
+  `key.revoked` by `system:cli`, with the operator who ran the command; the
+  reason stays on the key. Nothing rotates keys automatically.
 
 ### Where the CLI stores keys
 
-`harborrag auth keys` writes to the same control database as the API, with the
-owner credentials. It reads that database's DSN from the file
-`HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names, which must be readable only by
-you (mode `0600`), so the DSN never appears in argv or shell history. That DSN
-wins over `HARBORRAG_CONTROL_DB_URL` and `env/.env.database`, and the command
-refuses to start without it. Like every HarborRAG command, it runs inside a
-repository checkout and takes `HARBORRAG_ENV` from `env/.env.api` unless
-`HARBORRAG_ENV` is exported. A key is issued only for a tenant that already
-holds a project, a connection or saved settings, or has had an ingestion
-submitted.
+`harborrag auth bootstrap-admin` and `harborrag auth keys` write to the same
+control database as the API, with the owner credentials. They read that
+database's DSN from the file `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names,
+which must be readable only by you (mode `0600`), so the DSN never appears in
+argv or shell history. That DSN wins over `HARBORRAG_CONTROL_DB_URL` and
+`env/.env.database`, and the commands refuse to start without it. Like every
+HarborRAG command, they run inside a repository checkout and take
+`HARBORRAG_ENV` from `env/.env.api` unless `HARBORRAG_ENV` is exported.
 
 The older file-backed key list, `config/mcp/keys.yaml` with hashes in
 environment variables, still works with `HARBORRAG_MCP_KEY_STORE=file`, but new
@@ -413,7 +464,7 @@ its own and never gets the Postgres owner or the MinIO root credentials.
 
 | Account | Store | What it may do | Password in `env/.env.database` |
 | --- | --- | --- | --- |
-| `harborrag_mcp` role | Postgres control database | `SELECT` on the 20 tables the server reads, through the `harborrag_mcp_read` role: the published documents and their versions, source scopes and scans, the topology and summary tables behind the reader tools, `mcp_api_keys`, `setting_overrides` and `setting_revisions`. No other table, no `INSERT`, `UPDATE`, `DELETE`, DDL or row locks, and every session is read-only | `POSTGRES_MCP_PASSWORD` |
+| `harborrag_mcp` role | Postgres control database | `SELECT` on the 20 tables the server reads, through the `harborrag_mcp_read` role: the published documents and their versions, source scopes and scans, the topology and summary tables behind the reader tools, the API keys in `acl_api_keys`, `setting_overrides` and `setting_revisions`. Sessions start read-only by default, but a session may turn that off, so the grants are what keep the role from writing: the server refuses to start while the role, or any role it may switch to, can read another table in schema `public`, write to any table in schema `public` (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, or `UPDATE` on a sequence that fills a table), owns a table there, or can create objects in the database, temporary tables included, or in a schema | `POSTGRES_MCP_PASSWORD` |
 | `harborrag-mcp` user | MinIO | Read objects in `harborrag-artifacts` (`s3:GetObject`, `s3:ListBucket`); nothing in `harborrag-raw`, no writes or deletes | `MINIO_MCP_PASSWORD` |
 
 The role cannot read any other table: not the control-plane tables that hold
@@ -425,9 +476,10 @@ and grant `harborrag_mcp_read` exactly the tables in `MCP_READER_TABLES`, in
 A table that a later migration adds stays closed to the role until a migration
 grants it. The migrations also remove any `SUPERUSER`, `CREATEDB`, `CREATEROLE`,
 `REPLICATION` or `BYPASSRLS` attribute from both roles, and revoke `CREATE` on
-schema `public` from `PUBLIC`. At start-up the server lists the tables its login
-can read and refuses to start when one is outside that list. Tables and views
-that an extension owns, such as `pg_stat_statements`, are not counted.
+schema `public` from `PUBLIC`. At start-up the server lists the tables in schema
+`public` that its login can read and refuses to start when one is outside that
+list; tables in other schemas are not checked. Tables and views that an
+extension owns, such as `pg_stat_statements`, are not counted.
 `deploy/compose/minio/mcp-reader-policy.json` is the MinIO policy.
 
 ### Set the passwords

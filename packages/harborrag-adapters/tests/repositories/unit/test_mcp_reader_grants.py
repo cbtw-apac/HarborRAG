@@ -1,4 +1,4 @@
-"""Migration 0050 and the MCP server's grant check agree on the tables the MCP login reads."""
+"""Migrations 0051 and 0055 and the MCP server's grant check agree on what the MCP login reads."""
 
 from __future__ import annotations
 
@@ -26,27 +26,35 @@ from harborrag_core.contracts.errors import HarborUnavailableError
 
 pytestmark = pytest.mark.unit
 
-_MIGRATION = (
-    Path(control_plane.__file__).parent / "alembic" / "versions" / "0051_mcp_reader_grants.py"
-)
+_VERSIONS = Path(control_plane.__file__).parent / "alembic" / "versions"
+_MIGRATION = _VERSIONS / "0051_mcp_reader_grants.py"
+_KEY_MOVE_MIGRATION = _VERSIONS / "0055_mcp_keys_to_access_keys.py"
+_LOCK_TIMEOUT = "SET LOCAL lock_timeout = '5s'"
 
 
 class _RecordingOp:
-    """The slice of ``alembic.op`` the migration calls, recorded in order."""
+    """The slice of ``alembic.op`` the migration calls, recorded in order.
 
-    def __init__(self, dialect: str) -> None:
+    Args:
+        dialect: Dialect name the migration sees.
+        as_sql: Stand for Alembic's offline mode, in which 0055 moves no key and so needs
+            no connection.
+    """
+
+    def __init__(self, dialect: str, *, as_sql: bool = False) -> None:
         self.dialect = dialect
+        self.as_sql = as_sql
         self.statements: list[str] = []
 
     def get_context(self) -> SimpleNamespace:
-        return SimpleNamespace(dialect=SimpleNamespace(name=self.dialect))
+        return SimpleNamespace(dialect=SimpleNamespace(name=self.dialect), as_sql=self.as_sql)
 
     def execute(self, statement: str) -> None:
         self.statements.append(statement)
 
 
-def _migration(op: _RecordingOp) -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0050", _MIGRATION)
+def _migration(op: _RecordingOp, path: Path = _MIGRATION) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"migration_{path.name[:4]}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -60,13 +68,60 @@ def _upgrade_sql() -> str:
     return "\n".join(op.statements)
 
 
-def test_migration_grants_exactly_the_tables_the_server_checks() -> None:
-    frozen = _migration(_RecordingOp("postgresql"))._MCP_READER_TABLES
+def _key_move_statements(direction: str) -> list[str]:
+    """Return what 0055 runs on PostgreSQL in offline mode: its DDL and grants, no key."""
+    op = _RecordingOp("postgresql", as_sql=True)
+    getattr(_migration(op, _KEY_MOVE_MIGRATION), direction)()
+    return op.statements
 
-    assert len(frozen) == len(set(frozen))
-    assert set(frozen) == MCP_READER_TABLES
-    for table in MCP_READER_TABLES:
+
+def test_migration_grants_exactly_the_tables_the_server_checks() -> None:
+    """0051's tables, less those 0055 revokes and plus those it grants, are the allow-list.
+
+    Kills the mutants: ``mcp_api_keys`` kept in the server's list, and a table 0055
+    grants left out of it.
+    """
+    granted = _migration(_RecordingOp("postgresql"))._MCP_READER_TABLES
+    moved = _migration(_RecordingOp("postgresql"), _KEY_MOVE_MIGRATION)
+    added, removed = moved._MCP_READER_TABLES_ADDED, moved._MCP_READER_TABLES_REMOVED
+    key_move_sql = "\n".join(_key_move_statements("upgrade"))
+
+    assert len(granted) == len(set(granted))
+    assert (set(granted) - set(removed)) | set(added) == MCP_READER_TABLES
+    for table in granted:
         assert f"'{table}'" in _upgrade_sql()
+    for table in added:
+        assert f"GRANT SELECT ON TABLE public.{table} TO harborrag_mcp_read" in key_move_sql
+    for table in removed:
+        assert f"REVOKE ALL ON TABLE public.{table} FROM harborrag_mcp_read" in key_move_sql
+
+
+def test_0055_moves_the_mcp_reader_grant_to_acl_api_keys() -> None:
+    """0055 swaps ``mcp_api_keys`` for ``acl_api_keys``, only where the role exists.
+
+    The downgrade swaps them back. Kills the mutants: the revoke of ``mcp_api_keys``
+    dropped, which stops the MCP server from starting, and an unguarded GRANT, which
+    fails on a database without the MCP roles.
+    """
+    moved = _migration(_RecordingOp("postgresql"), _KEY_MOVE_MIGRATION)
+    upgrade = "\n".join(_key_move_statements("upgrade"))
+    downgrade = "\n".join(_key_move_statements("downgrade"))
+
+    assert moved._MCP_READER_TABLES_ADDED == ("acl_api_keys",)
+    assert moved._MCP_READER_TABLES_REMOVED == ("mcp_api_keys",)
+    for statements in (upgrade, downgrade):
+        assert "IF to_regrole('harborrag_mcp_read') IS NOT NULL THEN" in statements
+    assert "GRANT SELECT ON TABLE public.acl_api_keys TO harborrag_mcp_read" in upgrade
+    assert "REVOKE ALL ON TABLE public.mcp_api_keys FROM harborrag_mcp_read" in upgrade
+    assert "GRANT SELECT ON TABLE public.mcp_api_keys TO harborrag_mcp_read" in downgrade
+    assert "REVOKE ALL ON TABLE public.acl_api_keys FROM harborrag_mcp_read" in downgrade
+    for statements in (upgrade, downgrade):
+        assert set(re.findall(r"\bGRANT (\w+) ON\b", statements)) == {"SELECT"}
+
+
+@pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
+def test_0055_sets_the_lock_timeout_first_on_postgres(direction: str) -> None:
+    assert _key_move_statements(direction)[0] == _LOCK_TIMEOUT
 
 
 def test_every_allow_listed_table_is_a_control_plane_table() -> None:
@@ -94,7 +149,7 @@ def test_migration_sets_the_lock_timeout_first_on_postgres(direction: str) -> No
 
     getattr(_migration(op), direction)()
 
-    assert op.statements[0] == "SET LOCAL lock_timeout = '5s'"
+    assert op.statements[0] == _LOCK_TIMEOUT
 
 
 def test_upgrade_grants_only_reads_and_sets_no_password() -> None:
@@ -163,13 +218,45 @@ class _UnreachableEngine:
 
 @pytest.mark.asyncio
 async def test_tables_beyond_reader_grants_returns_the_readable_tables_off_the_list() -> None:
-    connection = _Connection(("documents", "ingestion_tasks", "mcp_api_keys", "task_events"))
+    """Write, database and schema entries are never on the list, so they always come back.
+
+    Kills the mutant that filters a write on an allow-listed table out with its name.
+    """
+    connection = _Connection(
+        (
+            "acl_api_keys",
+            "documents",
+            "ingestion_tasks",
+            "mcp_api_keys",
+            "write acl_api_keys",
+            "database harbor",
+            "schema public",
+        )
+    )
 
     beyond = await tables_beyond_reader_grants(_Engine(connection))  # type: ignore[arg-type]  # a stand-in engine
 
-    assert beyond == ("ingestion_tasks", "task_events")
+    assert beyond == (
+        "ingestion_tasks",
+        "mcp_api_keys",
+        "write acl_api_keys",
+        "database harbor",
+        "schema public",
+    )
     assert connection.statement is not None
-    assert connection.statement.compile().params == {"login": MCP_READER_LOGIN}
+    assert connection.statement.compile().params["login"] == MCP_READER_LOGIN
+
+
+@pytest.mark.asyncio
+async def test_tables_beyond_reader_grants_keys_on_the_session_user() -> None:
+    """``ALTER ROLE <login> SET role`` changes ``current_user`` but not the session user."""
+    connection = _Connection(())
+
+    await tables_beyond_reader_grants(_Engine(connection))  # type: ignore[arg-type]  # a stand-in engine
+
+    assert connection.statement is not None
+    assert "session_user = :login" in str(connection.statement)
+    assert "current_user" not in str(connection.statement)
 
 
 @pytest.mark.asyncio

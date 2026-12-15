@@ -9,7 +9,7 @@ import sys
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as distribution_version
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import uuid4
 
 import click
@@ -99,7 +99,7 @@ app = new_typer(
 )
 
 
-def _print_version(requested: bool) -> None:
+def _print_version(*, requested: bool) -> None:
     """Print ``harborrag VERSION`` and exit 0 when ``--version`` was given.
 
     The version is that of the ``harborrag`` distribution, else of ``harborrag-app``, which
@@ -118,6 +118,7 @@ def _print_version(requested: bool) -> None:
 @app.callback()
 def configure(
     context: typer.Context,
+    *,
     version: Annotated[
         bool,
         typer.Option(
@@ -144,7 +145,6 @@ def configure(
     ] = None,
 ) -> None:
     """Configure presentation shared by all HarborRAG commands."""
-
     del context, version, project  # project is consumed before Click ran; see main()
     if no_color:
         os.environ["NO_COLOR"] = "1"
@@ -195,7 +195,7 @@ app.add_typer(
 app.add_typer(
     auth.app,
     name="auth",
-    help="Manage MCP reader keys (auth keys create|list|revoke).",
+    help="Create a tenant's first admin and manage API keys (auth bootstrap-admin, auth keys list|revoke).",
     rich_help_panel=ACCESS_PANEL,
 )
 app.command(
@@ -207,7 +207,6 @@ app.command(
 
 def main(argv: list[str] | None = None) -> int:
     """Run the Typer application and expose a test-friendly integer exit code."""
-
     args = list(argv) if argv is not None else sys.argv[1:]
     # Before logging is configured and before any command builds a service: a project's
     # harborrag.yaml and .env, then the checkout's env files, must be in os.environ.
@@ -278,7 +277,6 @@ def _announce(notice: str | None) -> None:
 
 def _command_name(args: list[str]) -> str | None:
     """The sub-command being invoked, ignoring global options and their values."""
-
     rest = list(args)
     while rest and rest[0].startswith("-"):
         option = rest.pop(0)
@@ -289,7 +287,6 @@ def _command_name(args: list[str]) -> str | None:
 
 def _requests_version(args: list[str]) -> bool:
     """True when ``--version`` is among the global options before the command name."""
-
     rest = list(args)
     while rest and rest[0].startswith("-"):
         option = rest.pop(0)
@@ -313,13 +310,11 @@ def _load_environment(args: list[str]) -> None:
 
 def _needs_catalogs(args: list[str]) -> bool:
     """True when the command reads catalogs: every project command, and ``doctor``."""
-
     return _command_name(args) == "doctor" or _requires_project(args)
 
 
 def _requires_project(args: list[str]) -> bool:
     """True for a real command invocation that needs catalogs (not help or doctor)."""
-
     command = _command_name(args)
     return (
         command is not None
@@ -330,7 +325,6 @@ def _requires_project(args: list[str]) -> bool:
 
 def _registered_names() -> frozenset[str]:
     """Names of every top-level command and group, so unknown ones skip project lookup."""
-
     names = {
         command.name or getattr(command.callback, "__name__", "")
         for command in app.registered_commands
@@ -372,7 +366,7 @@ def _configure_cli_logging(level: str) -> logging.Logger:
     return logger
 
 
-def _exit_code(value: Any) -> int:
+def _exit_code(value: object) -> int:
     return value if isinstance(value, int) else 1
 
 

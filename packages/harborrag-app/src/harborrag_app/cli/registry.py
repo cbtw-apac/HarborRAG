@@ -65,8 +65,12 @@ CLI_ONLY: Mapping[str, str] = {
     "doctor": "Checks the local project, configuration and services",
     "settings import": "Writes a settings file as one revision; no HTTP route in v2.0.0",
     "settings export": "Prints the stored overrides as a settings file; no HTTP route in v2.0.0",
-    "auth keys create": "MCP reader keys are managed from the CLI until v2.1.0",
-    "auth keys list": "MCP reader keys are managed from the CLI until v2.1.0",
-    "auth keys revoke": "MCP reader keys are managed from the CLI until v2.1.0",
+    "auth keys list": (
+        "API keys are listed from the CLI; the HTTP admin API comes in a later release"
+    ),
+    "auth keys revoke": (
+        "API keys are revoked from the CLI; the HTTP admin API comes in a later release"
+    ),
+    "auth bootstrap-admin": "A tenant's first admin comes only from an operator command",
 }
 """Commands with no operation, by path after ``harborrag``, with the reason."""

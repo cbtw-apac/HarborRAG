@@ -11,7 +11,7 @@ import pytest
 from harborrag_core.base import utc_now
 from harborrag_core.domain.connection import Connection
 from harborrag_core.domain.project import Project
-from harborrag_core.testing.acl_canary import CBTW
+from harborrag_core.security.canary_corpus import CBTW
 from harborrag_core.testing.control_plane_fakes import FakeLeaseRepository
 from harborrag_runtime.application.control_plane import removal_hold
 from harborrag_runtime.application.control_plane.connection_models import ConnectionKey

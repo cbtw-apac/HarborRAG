@@ -1,15 +1,13 @@
-"""The canary corpus: the one definition every ACL test and loader reads.
+"""The synthetic canary world used by tests and the canary reset command.
 
-The corpus is declarative. It holds frozen values and pure ID derivations, and does no I/O.
-People are synthetic and use ``example.com``.
+Never used by production data paths. The corpus is declarative: it holds frozen values and pure ID
+derivations, and does no I/O. People are synthetic and use ``example.com``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from types import MappingProxyType
 
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId, ProjectId, SourceId, TenantId
 from harborrag_core.security.grants import CallerKind, GrantRole, ResourceRef
@@ -18,8 +16,6 @@ TEST_TENANT_PREFIX = "CANARY-"
 CANARY_ISSUED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 CANARY_DOCUMENT_NAME = "canary.md"
 NOTE_DOCUMENT_NAMES = ("note-1.md", "note-2.md")
-
-BYPASS_TESTS: Mapping[str, str] = MappingProxyType({})
 
 
 @dataclass(frozen=True)

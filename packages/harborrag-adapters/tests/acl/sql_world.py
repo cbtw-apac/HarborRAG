@@ -37,15 +37,15 @@ from harborrag_core.schemas.ids import (
     ApiKeyId,
     DocumentId,
     GroupId,
+    ProjectId,
+    TenantId,
     UserId,
     new_group_id,
     new_user_id,
 )
 from harborrag_core.security.access_rules import DocumentFacts
 from harborrag_core.security.api_keys import generate_key
-from harborrag_core.security.grants import CallerKind
-from harborrag_core.testing.access_fakes import KEY_LIFETIME, descending_grant_ids
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CBTW,
     CanaryCorpus,
     CanaryDocument,
@@ -56,6 +56,8 @@ from harborrag_core.testing.acl_canary import (
     canary_version_id,
     grant_target,
 )
+from harborrag_core.security.grants import CallerKind
+from harborrag_core.testing.access_fakes import KEY_LIFETIME, descending_grant_ids
 
 SEED_ACTOR = "acl-canary-seed"
 CONNECTOR_TYPE = "localfile"
@@ -135,6 +137,27 @@ class SqlCanaryWorld:
             await _insert_keys(connection, corpus, environment, issued_at, seeded)
         return cls(owner_engine, seeded, issued_at)
 
+    @classmethod
+    async def seed_resources(
+        cls, owner_engine: AsyncEngine, corpus: CanaryCorpus, *, issued_at: datetime
+    ) -> Self:
+        """Insert only the corpus's tenants, projects, sources and documents.
+
+        No users, groups, grants or keys: the state before a tenant bootstrap.
+
+        Args:
+            owner_engine: Engine with write access to a database migrated to head.
+            corpus: Tenants, projects, sources and documents to insert.
+            issued_at: When the rows were created; timezone-aware.
+
+        Returns:
+            The seeded world, without a reader yet.
+        """
+        seeded = _SeededIds()
+        async with owner_engine.begin() as connection:
+            await _insert_resources(connection, corpus, issued_at, seeded)
+        return cls(owner_engine, seeded, issued_at)
+
     def open_reader(self, dsn: str) -> None:
         """Point the reader at ``dsn`` and count every statement its engine runs."""
         engine = create_access_engine(dsn, lookup_timeout=WORLD_LOOKUP_TIMEOUT)
@@ -207,6 +230,27 @@ class SqlCanaryWorld:
         async with self._owner.begin() as connection:
             await connection.execute(
                 sa.insert(DOCUMENTS), [_document_row(document_id, CBTW, self._issued_at)]
+            )
+
+    async def add_tenant_row(self, tenant_id: TenantId) -> None:
+        """Insert a ``tenants`` row with no project, as a bootstrap leaves a new tenant."""
+        async with self._owner.begin() as connection:
+            await connection.execute(
+                sa.insert(TenantRow).values(tenant_id=tenant_id, created_at=self._issued_at)
+            )
+
+    async def add_project(self, tenant_id: TenantId, project_id: ProjectId) -> None:
+        """Insert a project of ``tenant_id`` without adding a ``tenants`` row for it."""
+        async with self._owner.begin() as connection:
+            await connection.execute(
+                sa.insert(ProjectRow).values(
+                    id=project_id,
+                    tenant_id=tenant_id,
+                    name=project_id,
+                    collection=f"collection_{project_id}",
+                    created_at=self._issued_at,
+                    updated_at=self._issued_at,
+                )
             )
 
     def round_trips(self) -> int:

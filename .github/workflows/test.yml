@@ -174,9 +174,9 @@ jobs:
       # The first run collects only the integration directories: each of the eight
       # xdist workers collects what it is given, and the whole tree is ~10,000 tests.
       # tests/test_integration_job_scope.py keeps every integration test inside one.
-      # The MCP key repository tests are unmarked, so the package jobs run them on
-      # SQLite only; the second run adds their PostgreSQL variants. The ACL tests,
-      # PostgreSQL ones included, run once, in acl-gates.
+      # The MCP key repository tests are not marked integration, so the package jobs
+      # run them on SQLite only; the second run adds their PostgreSQL variants. The ACL
+      # tests, PostgreSQL ones included, run once, in acl-gates.
       - name: Run integration tests with coverage
         run: |
           shopt -s globstar
