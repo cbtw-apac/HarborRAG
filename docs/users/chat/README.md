@@ -146,8 +146,8 @@ What a turn may read:
 - Each citation names its `chunk_id` (the passage), `document_id` and
   `title`, a `snippet` of the passage of up to about 300 characters, and `url`
   or `page` when the source has one. `url` is set only when the source's link is an
-  `http` or `https` page. It never carries a signature or fragment, and a link to your
-  object store or to Amazon S3 is left out.
+  `http` or `https` page. It never carries a signature or fragment, and a link to the host
+  of `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` or to a public cloud store is left out.
 - `usage` adds up every model call of the turn: the `classic` scope check and
   the answer. `steps` counts the retrieval steps, and `cost_usd` is `null` when
   any of those calls has no known price. See

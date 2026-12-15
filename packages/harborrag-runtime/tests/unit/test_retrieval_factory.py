@@ -226,6 +226,23 @@ async def test_retrieval_composition_passes_the_access_service_and_factor(
 
 
 @pytest.mark.asyncio
+async def test_a_deployment_without_s3_storage_refuses_no_host_for_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Mutant killed: the endpoint's default, localhost, refused when no store runs there."""
+    _providers(monkeypatch)
+    built = Mock(wraps=retrieval_factory.RuntimeRetrievalService)
+    monkeypatch.setattr(retrieval_factory, "RuntimeRetrievalService", built)
+    settings = _with_summarization(tmp_path, enabled=False)
+
+    await retrieval_factory.connect_retrieval_service(
+        settings.model_copy(update={"object_store_provider": "filesystem"})
+    )
+
+    assert built.call_args.kwargs["policy"].object_store_hosts == frozenset()
+
+
+@pytest.mark.asyncio
 async def test_retrieval_factory_closes_connected_resources_after_failure(
     monkeypatch,
 ) -> None:

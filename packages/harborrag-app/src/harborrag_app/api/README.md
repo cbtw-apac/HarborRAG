@@ -130,7 +130,10 @@ key check also reads.
 A search hit's `citation.locator`, a passage's `citation_locator` and a chat citation's
 `url` keep a source link only when it is a plain `http` or `https` page, without a signature
 or fragment. Any other link is left out, and so is a link to the host of
-`HARBORRAG_OBJECT_STORE_ENDPOINT_URL`, to Amazon S3, or with an object-store signature. A locator holds only that `uri`, the
+`HARBORRAG_OBJECT_STORE_ENDPOINT_URL`, to Amazon S3, Google Cloud Storage or Azure Blob
+Storage, or with an object-store signature. The whole host counts, on any port and with
+its subdomains, so give the object store a name that no source site shares. A second,
+public name of the same store is not known to HarborRAG. A locator holds only that `uri`, the
 `source_element_ids` and the line, offset or page ranges.
 
 The calls of the users, groups, grants and keys routes are in

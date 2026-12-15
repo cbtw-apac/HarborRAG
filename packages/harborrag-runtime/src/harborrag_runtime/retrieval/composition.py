@@ -144,7 +144,11 @@ async def connect_retrieval_service(
             semantic_weight=settings.topology_retrieval_policy.semantic_weight,
             topology=settings.topology_retrieval_policy,
             over_fetch_factor=settings.retrieval_over_fetch_factor,
-            object_store_hosts=object_store_hosts(settings.object_store_endpoint_url),
+            object_store_hosts=object_store_hosts(
+                settings.object_store_endpoint_url
+                if settings.object_store_provider == "s3"
+                else None
+            ),
         ),
         close_resources=(
             control.close,

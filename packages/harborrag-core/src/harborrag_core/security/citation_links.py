@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from unicodedata import category
-from urllib.parse import SplitResult, urlsplit, urlunsplit
+from unicodedata import category, normalize
+from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
 MAX_RAW_URI_LENGTH = 2048
 """The longest stored URI considered at all, query included."""
@@ -27,9 +27,18 @@ and ``file``; Confluence names a page in ``pageId``. Without them the link opens
 """
 _PATH_PARAMETER = re.compile(r";[^/;=]+=[^/;]*")
 """A ``;name=value`` in a path, where ``;jsessionid=...`` carries a session."""
-_SIGNED_STORAGE_KEYS = ("x-amz-", "x-goog-", "awsaccesskeyid")
+_SIGNED_STORAGE_KEYS = ("x-amz-", "x-goog-", "awsaccesskeyid", "googleaccessid")
 """How the query parameters of a presigned object-store link start, in lower case."""
-_AMAZON_S3_HOST = re.compile(r"(?:^|\.)s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com(?:\.cn)?$")
+_AZURE_SIGNATURE_KEYS = frozenset({"sig", "sv"})
+"""The query parameters that together mark an Azure shared access signature."""
+_CLOUD_STORAGE_HOST = re.compile(
+    r"(?:^|\.)(?:"
+    r"s3(?:express)?[.-](?:[a-z0-9-]+\.)*amazonaws\.com(?:\.cn)?"
+    r"|storage\.googleapis\.com|storage\.cloud\.google\.com"
+    r"|(?:blob|dfs)\.core\.windows\.net"
+    r")$"
+)
+"""The hosts of Amazon S3, Google Cloud Storage and Azure Blob Storage, buckets included."""
 _WEB_SCHEMES = frozenset({"https", "http"})
 _URI_KEY = "uri"
 _ELEMENT_IDS_KEY = "source_element_ids"
@@ -45,13 +54,14 @@ def object_store_hosts(endpoint_url: str | None) -> frozenset[str]:
 
     Args:
         endpoint_url: The object store's endpoint, or ``None`` when it has none, as for
-            Amazon S3, whose hosts are always refused.
+            Amazon S3. The hosts of the public cloud stores are always refused.
 
     Returns:
         The endpoint's host in lower case, without its port, or nothing.
     """
     parsed = _split(endpoint_url) if endpoint_url else None
-    return frozenset({parsed.hostname}) if parsed is not None and parsed.hostname else frozenset()
+    host = _comparable_host(parsed) if parsed is not None else ""
+    return frozenset({host}) if host else frozenset()
 
 
 def safe_citation_uri(value: object, *, storage_hosts: frozenset[str] = frozenset()) -> str | None:
@@ -63,8 +73,9 @@ def safe_citation_uri(value: object, *, storage_hosts: frozenset[str] = frozense
     unassigned characters, and no line or paragraph separator or space other than the ASCII
     space. Its fragment, its path parameters and its query, where a presigned signature
     sits, are dropped, except for the ``PAGE_QUERY_KEYS``. The rest must be at most
-    ``MAX_CITATION_URI_LENGTH`` characters. A presigned object-store link, a link to Amazon
-    S3 and a link to one of ``storage_hosts`` are not safe pages.
+    ``MAX_CITATION_URI_LENGTH`` characters. A presigned object-store link, a link to a
+    public cloud store or to one of ``storage_hosts``, and a page that takes another
+    address as its file are not safe pages.
 
     Args:
         value: The ``uri`` a citation locator holds, of any type.
@@ -90,7 +101,10 @@ def safe_citation_uri(value: object, *, storage_hosts: frozenset[str] = frozense
     ):
         return None
     path = _PATH_PARAMETER.sub("", parsed.path)
-    uri = urlunsplit((parsed.scheme, parsed.netloc, path, _page_query(parsed.query), ""))
+    query = _page_query(parsed.query)
+    if _names_another_address(query):
+        return None
+    uri = urlunsplit((parsed.scheme, parsed.netloc, path, query, ""))
     return uri if len(uri) <= MAX_CITATION_URI_LENGTH else None
 
 
@@ -128,16 +142,31 @@ def _is_refused_character(character: str) -> bool:
 
 
 def _is_object_store_link(parsed: SplitResult, storage_hosts: frozenset[str]) -> bool:
-    """Whether a link is presigned, or its host is an object store's or a bucket's under it."""
-    host = (parsed.hostname or "").rstrip(".")
+    """Whether a link is presigned, or its host is an object store's or a bucket's under it.
+
+    A host with a percent escape is refused too: a browser decodes it to another host.
+    """
+    host = _comparable_host(parsed)
+    keys = {unquote(parameter.partition("=")[0]).lower() for parameter in parsed.query.split("&")}
     return (
-        any(
-            parameter.lower().startswith(_SIGNED_STORAGE_KEYS)
-            for parameter in parsed.query.split("&")
-        )
-        or _AMAZON_S3_HOST.search(host) is not None
+        "%" in host
+        or any(key.startswith(_SIGNED_STORAGE_KEYS) for key in keys)
+        or keys >= _AZURE_SIGNATURE_KEYS
+        or _CLOUD_STORAGE_HOST.search(host) is not None
         or any(host == store or host.endswith(f".{store}") for store in storage_hosts)
     )
+
+
+def _comparable_host(parsed: SplitResult) -> str:
+    """Return the host as a browser resolves it: lower case, plain dots, none at the end."""
+    host = normalize("NFKC", parsed.hostname or "").lower()
+    return host.replace("\u3002", ".").rstrip(".")
+
+
+def _names_another_address(query: str) -> bool:
+    """Whether a kept parameter's value is itself a link, which would carry past every check."""
+    decoded = unquote(unquote(query))
+    return "://" in decoded or "=//" in decoded
 
 
 def _page_query(query: str) -> str:

@@ -26,6 +26,15 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
         ("file:///srv/x", None),
         (SIGNED_URI, None),
         ("https://storage.example.test/b/k?X-Goog-Signature=abc", None),
+        ("https://storage.example.test/b/k?GoogleAccessId=svc&Signature=abc", None),
+        ("https://storage.example.test/c/k?sv=2024-01-01&sig=abc", None),
+        ("https://storage.example.test/b/k?X%2DAmz%2DSignature=abc", None),
+        ("https://storage.googleapis.com/bucket/k", None),
+        ("https://account.blob.core.windows.net/c/k", None),
+        ("https://b--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com/k", None),
+        (f"{SOURCE_PAGE}viewer.html?file=https%3A%2F%2Fminio.example.test%2Fa%2Fk", None),
+        (f"{SOURCE_PAGE}viewer.html?file=s3://artifacts/k", None),
+        (f"{SOURCE_PAGE}viewer.html?file=%252F%252Fminio.example.test%252Fk", None),
         ("https://s3.amazonaws.com/artifacts/k", None),
         ("https://artifacts.s3.eu-west-1.amazonaws.com/k", None),
         ("https://u:p@docs.example.test/x", None),
@@ -46,6 +55,15 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
         "local_file",
         "signed_url",
         "signed_google_url",
+        "signed_google_v2_url",
+        "signed_azure_url",
+        "signed_url_with_escaped_key",
+        "google_storage",
+        "azure_storage",
+        "amazon_s3_express",
+        "page_naming_a_storage_link",
+        "page_naming_an_s3_address",
+        "page_naming_an_escaped_address",
         "amazon_s3",
         "amazon_s3_bucket_host",
         "userinfo",
@@ -68,7 +86,8 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
     """Only an http or https page with a host, a valid port and no userinfo survives.
 
     Mutants killed: a presigned link shown without its signature, which still names the
-    internal host, the bucket and the key; Amazon S3's own hosts let through; the
+    internal host, the bucket and the key; the public cloud stores' hosts let through; a
+    link carried inside a ``file`` parameter, signature included; the
     raw 2048-character bound removed, so an oversized query is only stripped; the
     1024-character bound on the rebuilt URI removed; control characters checked as ``Cc``
     only, which lets a bidi override through; separators and spaces other than the ASCII
@@ -79,24 +98,43 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
 
 
 @pytest.mark.parametrize(
+    "endpoint", ["https://minio.example.test:9000", "https://MINIO.example.test.:9000"]
+)
+@pytest.mark.parametrize(
     ("value", "shown"),
     [
         (UNSIGNED_URI, False),
         ("https://MINIO.example.test:9000/artifacts/k", False),
         ("https://minio.example.test./artifacts/k", False),
         ("https://artifacts.minio.example.test/k", False),
+        ("https://minio%2Eexample.test/artifacts/k", False),
+        ("https://minio\uff0eexample.test/artifacts/k", False),
+        ("https://minio\u3002example.test/artifacts/k", False),
         ("https://notminio.example.test/page", True),
         (f"{SOURCE_PAGE}page", True),
     ],
-    ids=["endpoint", "other_port", "trailing_dot", "bucket_host", "other_host", "source_page"],
+    ids=[
+        "endpoint",
+        "other_port",
+        "trailing_dot",
+        "bucket_host",
+        "escaped_dot",
+        "full_width_dot",
+        "ideographic_dot",
+        "other_host",
+        "source_page",
+    ],
 )
-def test_a_link_to_the_configured_object_store_is_never_shown(value: str, *, shown: bool) -> None:
+def test_a_link_to_the_configured_object_store_is_never_shown(
+    endpoint: str, value: str, *, shown: bool
+) -> None:
     """An unsigned link names the internal host and key, and an open bucket serves the file.
 
     Mutants killed: ``storage_hosts`` ignored; the port compared; a bucket's own host let
-    through; and any host that only ends in the same text refused.
+    through; a host compared as written, when a browser reads it as the store's; and any
+    host that only ends in the same text refused.
     """
-    hosts = object_store_hosts("https://minio.example.test:9000")
+    hosts = object_store_hosts(endpoint)
 
     assert safe_citation_uri(value, storage_hosts=hosts) == (value if shown else None)
     assert safe_citation_locator({"uri": value}, storage_hosts=hosts) == (
