@@ -353,8 +353,20 @@ def test_a_filter_narrows_retrieval_and_an_unsupported_one_is_refused(
         {"field": "document_kind", "op": "gte", "value": 3},
         {"field": "document_kind", "op": "contains", "value": "jira"},
         {"field": "no_such_key", "op": "eq", "value": "x"},
+        {"field": "fields.years", "op": "eq", "value": 2.5},
+        {"field": "fields.years", "op": "eq", "value": 2**63},
+        {"field": "fields.years", "op": "gte", "value": 10**400},
     ],
-    ids=["numeric-scope", "numeric-scope-list", "range-on-keyword", "contains", "unindexed"],
+    ids=[
+        "numeric-scope",
+        "numeric-scope-list",
+        "range-on-keyword",
+        "contains",
+        "unindexed",
+        "decimal-eq",
+        "eq-beyond-64-bits",
+        "range-beyond-64-bits",
+    ],
 )
 def test_a_filter_retrieval_cannot_apply_is_refused_on_filters(
     client: TestClient, service: MockAppService, condition: dict[str, object], access: AccessFixture
