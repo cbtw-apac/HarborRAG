@@ -28,6 +28,7 @@ from harborrag_core.ports.control_plane import ConnectionRepositoryPort
 from harborrag_engine.control_plane.connection_views import (
     INGESTION_STATES,
     IngestionLinks,
+    IngestionViewOptions,
     ingestion_view,
 )
 from harborrag_engine.ingestion.models import DocumentPageCursor, TaskPageCursor
@@ -82,7 +83,7 @@ class IngestionRuns(Protocol):
     async def failure_stages_for_tasks(self, task_ids: Sequence[str]) -> dict[str, dict[str, int]]:
         """Return failed-document counts by internal failure step for each of ``task_ids``."""
 
-    async def document_results_page(  # noqa: PLR0913 - the registry's page filters
+    async def document_results_page(
         self,
         task_id: str,
         *,
@@ -198,7 +199,7 @@ class IngestionOperations:
         sleep: Pause used between status polls; replaced in tests.
     """
 
-    def __init__(  # noqa: PLR0913 - the run reads plus the action seam
+    def __init__(
         self,
         *,
         connections: Callable[[], ConnectionRepositoryPort],
@@ -280,9 +281,11 @@ class IngestionOperations:
             ingestion_view(
                 task,
                 connection=index.get(str(task.request.get("connection_id"))),
-                progress=counts.get(task.task_id),
-                failure_stages=failures.get(task.task_id),
-                links=self._links,
+                options=IngestionViewOptions(
+                    progress=counts.get(task.task_id),
+                    failure_stages=failures.get(task.task_id),
+                    links=self._links,
+                ),
             )
             for task in page.items
         ]
@@ -299,6 +302,13 @@ class IngestionOperations:
     async def get(self, *, tenant_id: str, ingestion_id: str) -> dict[str, Any]:
         """Return one run of the tenant.
 
+        Args:
+            tenant_id: Tenant the run must belong to.
+            ingestion_id: The run's ID.
+
+        Returns:
+            The spec's ``Ingestion`` object for the run.
+
         Raises:
             IngestionNotFoundError: No such run in the tenant.
         """
@@ -312,12 +322,16 @@ class IngestionOperations:
         return ingestion_view(
             task,
             connection=connection,
-            progress=await runs.progress(ingestion_id),
-            failure_stages=(await runs.failure_stages_for_tasks([ingestion_id])).get(ingestion_id),
-            links=self._links,
+            options=IngestionViewOptions(
+                progress=await runs.progress(ingestion_id),
+                failure_stages=(await runs.failure_stages_for_tasks([ingestion_id])).get(
+                    ingestion_id
+                ),
+                links=self._links,
+            ),
         )
 
-    async def documents(  # noqa: PLR0913 - the spec's page filters plus the tenant
+    async def documents(
         self,
         *,
         tenant_id: str,
@@ -502,6 +516,14 @@ async def _run_source_keys(
 
     A run is kept when its ``Ingestion`` view shows that project and connection: its
     connection's, or the ones its stored source key names once the connection is deleted.
+
+    Args:
+        runs: Run registry that lists every source key the tenant's runs carry.
+        index: The tenant's connections by source key.
+        tenant_id: Tenant whose runs are filtered.
+        project_id: Project the runs must show, or ``None`` for any.
+        connection_ref: Connection, as ``PROJECT_ID/CONNECTION_ID``, the runs must show,
+            or ``None`` for any.
 
     Returns:
         ``None`` when neither filter is set; otherwise the matching keys, empty when

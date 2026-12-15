@@ -262,6 +262,66 @@ class SourceLabelsInvalidError(HarborValidationError):
         self.gap = gap
 
 
+class CanaryRefusal(StrEnum):
+    """Why the canary reset refused to run."""
+
+    NOT_DEV = "not_dev"
+    NOT_A_TEST_TENANT = "not_a_test_tenant"
+    FOREIGN_SOURCE = "foreign_source"
+    NO_ACTING_ADMIN = "no_acting_admin"
+
+
+_CANARY_FIXES: Mapping[CanaryRefusal, str] = {
+    CanaryRefusal.NO_ACTING_ADMIN: (
+        "the corpus admin needs an admin grant on the whole tenant; add it back to its"
+        " corpus admin group, then reset again"
+    ),
+}
+
+
+class CanaryResetRefusedError(HarborValidationError):
+    """The canary reset refused to run, or to go on with one tenant.
+
+    It runs only in dev, only on the canary corpus's test tenants, and only when those
+    tenants hold no source the corpus does not name. Those refusals come before anything
+    is written. ``NO_ACTING_ADMIN`` means the corpus admin of a tenant can no longer act.
+    It comes before anything is written to that tenant. Tenants reset before it keep their
+    users, groups and grants, and the keys issued for them are revoked. The message names
+    the reason, the tenant, the source key and the fix, never a key, an email or document
+    text.
+
+    Args:
+        reason: Which rule refused the reset.
+        tenant_id: Tenant that broke the rule, or ``None`` when no tenant did.
+        source_key: Source the corpus does not name, or ``None``.
+
+    Attributes:
+        reason: Which rule refused the reset.
+        tenant_id: Tenant that broke the rule, or ``None``.
+        source_key: Source the corpus does not name, or ``None``.
+    """
+
+    reason: CanaryRefusal
+    tenant_id: str | None
+    source_key: str | None
+
+    def __init__(
+        self, reason: CanaryRefusal, *, tenant_id: str | None = None, source_key: str | None = None
+    ) -> None:
+        parts = [f"canary reset refused: {reason.value}"]
+        if tenant_id is not None:
+            parts.append(f"tenant {tenant_id}")
+        if source_key is not None:
+            parts.append(f"source {source_key}")
+        message = ", ".join(parts)
+        if reason in _CANARY_FIXES:
+            message = f"{message}: {_CANARY_FIXES[reason]}"
+        super().__init__(message, {"reason": reason.value})
+        self.reason = reason
+        self.tenant_id = tenant_id
+        self.source_key = source_key
+
+
 class ChatModelUnavailableError(HarborUnavailableError):
     """No chat model answered: none is configured, or the provider is down."""
 

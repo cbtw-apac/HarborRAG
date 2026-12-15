@@ -54,6 +54,8 @@ curl -X POST https://harborrag.example.com/v1/admin/grants \
 
 The role is `reader`, `ingestor` or `admin`. With no `project_id` and no `source_id` the grant covers the whole tenant. Add `"project_id": "<project_id>"` to cover one project, or `"project_id"` with `"source_id": "<source_id>"` to cover one source. The answer is `201` with `{"grant_id": "gnt_..."}`.
 
+A source is a connection, and its `source_id` field holds the ID to grant on. `harborrag connections get <project_id>/<connection_id>` prints it, and so does `GET /v1/admin/projects/{project_id}/connections/{connection_id}`.
+
 Grants only add access. A group that already holds a grant on the same target gets `409 already_exists`, whatever the role. To change a role, revoke the grant (step 7) and grant again. A group, project or source that is not in your tenant is `422 reference_not_found`, and `details.field` names which one.
 
 ## 5. Issue a key

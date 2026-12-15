@@ -108,6 +108,7 @@ _CONNECTION = ConnectionOut(
     connection_id="jira-main",
     source_type="jira",
     connection_ref=_REF,
+    source_id="src_jira_main",
     name="Jira main",
     credentials={
         "method": "api_token",

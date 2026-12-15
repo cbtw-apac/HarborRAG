@@ -41,3 +41,37 @@ async def test_a_searched_chunk_is_read_by_the_point_id_production_derives(
     assert (item.chunk_id, item.availability) == (chunk_id, "available")
     assert "CANARY-TECH" in str(item.text)
     assert world.raw_calls[-1]["ids"] == [UUID(point_id)]
+
+
+def _recorded(world: CanarySearchWorld) -> dict[str, int]:
+    """Return how many calls each recorder of the world holds."""
+    return {
+        "raw_calls": len(world.raw_calls),
+        "drops": len(world.drops),
+        "embed_requests": len(world.embed_requests),
+        "artifact_calls": sum(world.artifacts.calls.values()),
+        "store_calls": sum(world.store.calls.values()),
+    }
+
+
+async def test_reset_recorders_empties_every_recorder_of_the_world(
+    world: CanarySearchWorld,
+) -> None:
+    """After a search and a read by ID, ``reset_recorders`` leaves no recorded call anywhere.
+
+    A world that a module's tests share is reset before each test, so a test that counts
+    calls sees only its own. Mutant killed: a reset that leaves the artifacts' or the
+    permission store's call counts behind.
+    """
+    caller = await world.caller("eng.user")
+    access = await world.access.check_request(caller, AccessRequest(Action.READ_DOCUMENT))
+    report = await world.search("eng.user", "CANARY-TECH")
+    await world.knowledge.read_evidence(
+        EvidenceReadRequest(access, (EvidenceReadSelector(report.results[0].id),))
+    )
+    before = _recorded(world)
+
+    world.reset_recorders()
+
+    assert all(before.values()), before
+    assert _recorded(world) == dict.fromkeys(before, 0)

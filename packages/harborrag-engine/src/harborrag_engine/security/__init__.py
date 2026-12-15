@@ -1,4 +1,4 @@
-"""Access control use cases: keys, contexts, the final check, admin and decisions.
+"""Access control use cases: keys, contexts, checks, admin, decisions, canaries.
 
 Depends on core only. It never imports adapters or vendor SDKs.
 """
@@ -27,6 +27,14 @@ from .api_key_service import (
     ApiKeyVerificationService,
     VerifiedKey,
 )
+from .canary_reset import (
+    CANARY_ADMIN_KEY_NAME,
+    CanaryResetResult,
+    CanaryResetTools,
+    CanarySnapshot,
+    check_reset_allowed,
+    reset_canary_corpus,
+)
 from .decision import (
     NO_OPERATION,
     AccessDecision,
@@ -45,6 +53,7 @@ from .decision import (
 
 __all__ = [
     "ADMIN_API_REVOCATION_REASON",
+    "CANARY_ADMIN_KEY_NAME",
     "DEFAULT_ADMIN_GROUP",
     "KEY_NAME_RE",
     "NO_OPERATION",
@@ -57,6 +66,9 @@ __all__ = [
     "AccessService",
     "AccessServiceOptions",
     "AccessTelemetry",
+    "CanaryResetResult",
+    "CanaryResetTools",
+    "CanarySnapshot",
     "MAX_LIFETIME",
     "MIN_LIFETIME",
     "ApiKeyManagementService",
@@ -69,10 +81,12 @@ __all__ = [
     "Transport",
     "VerifiedKey",
     "access_decision",
+    "check_reset_allowed",
     "current_operation",
     "name_operation",
     "note_caller",
     "note_context",
     "note_final_check",
     "note_refusal",
+    "reset_canary_corpus",
 ]
