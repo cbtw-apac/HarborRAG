@@ -11,6 +11,7 @@ import pytest
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.domain.project import Project
 from harborrag_core.ports.usage import ModelUsageRecord
+from harborrag_core.schemas.ids import ProjectId, TenantId
 from harborrag_runtime.composition import CompositionRoot
 from harborrag_runtime.composition.control_plane import secrets_encryption_key
 from harborrag_runtime.config.settings import DEFAULT_CONTROL_DB_URL, RuntimeSettings
@@ -52,6 +53,28 @@ def test_production_composition_migrates_and_reports_ready(
     assert completed.__dict__["probe_status"] == "ok"
     assert completed.__dict__["schema_revision_id"] == "0055"
     assert "dropped_fields" not in completed.__dict__
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+@pytest.mark.whitebox
+async def test_production_wires_the_grants_lookup_over_the_migrated_database(
+    tmp_path: Path,
+) -> None:
+    """production() hands the delete guards an access store that reads the migrated tables.
+
+    Kills the mutant that leaves ``access_admin`` unset, which would skip the guards in the
+    API and the CLI.
+    """
+    composition = _production(tmp_path)
+    try:
+        assert composition.control_plane is not None
+        access_admin = composition.control_plane.access_admin
+        assert access_admin is not None
+        named = await access_admin.grants_naming(TenantId("DEFAULT"), project_id=ProjectId("p1"))
+        assert named == ()
+    finally:
+        await composition.aclose()
 
 
 @pytest.mark.asyncio

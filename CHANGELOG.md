@@ -63,6 +63,10 @@ server, and give each deployment its own Temporal namespace.
 - The upgrade moves every MCP key stored in the control database into the new access tables. Each key keeps its secret, its state and its old owner, and gets read access to its tenant. Keys in `config/mcp/keys.yaml` and the owner token do not move. The old key table then refuses every change, so a 2.0.1 `auth keys` command fails instead of reporting a revocation that has no effect. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - **Breaking.** The MCP server refuses to start when its database login can write to any table, or create objects in the database, temporary tables included, or in a schema. Before, it checked reads only. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
+#### harborrag-runtime
+
+- **Breaking.** Deleting a project, or purging a connection, is refused while an access grant still names it or one of its sources; revoke those grants first. A delete without purge still works. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+
 ### Removed
 
 #### harborrag-app
@@ -78,10 +82,25 @@ server, and give each deployment its own Temporal namespace.
 - Starting an ingestion right after the previous run ended no longer answers `409 already_running`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - `status=deleting` lists the connections being removed, and ingestion listings keep the runs of a deleted connection. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Deleting a connection, or a project with `cascade=true`, removes its schedules first. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- `harborrag_ingestion_source_last_run_status` and `harborrag_ingestion_source_last_success_timestamp_seconds` report each connection once. A failed backfill no longer keeps the *Source run failed* alert firing after later runs succeed, and neither does a deleted connection. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+
+#### harborrag-adapters
+
+- A source or project that is being removed takes no new access grant. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 
 #### harborrag-runtime
 
+- Deleting a connection twice no longer leaves the first delete unfinished: the second returns the same `job_id`, or `409 invalid_state` when it asks for a different `purge`. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- A purge checks for access grants again before it removes anything, so a grant added meanwhile no longer leaves a connection with its data gone and its row stuck. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- One project that cannot be deleted no longer stops the recovery of every other project delete, and its job records why. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- A removal that loses its database connection waits for its current step to stop before another process can take over. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- A scheduled slot that cannot start its run because the database or Temporal is down is recorded, with the new reason `start_failed`, instead of disappearing. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+
+#### Deployment
+
+- New alert *Ingestion worker down*. The other sync and schedule alerts read what the worker reports, so a stopped worker silenced them. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- The *Sync missed or stale* alert and the *Stale schedules* panel follow each schedule's own period. Weekly and weekday schedules, and schedules that are new or were just resumed, no longer raise false alarms. Schedules that run less than weekly are not covered. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 
 ### Security
 

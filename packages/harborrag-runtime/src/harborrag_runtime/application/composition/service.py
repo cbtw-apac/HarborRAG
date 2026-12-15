@@ -155,6 +155,8 @@ class AppService(
             ),
         )
         self._direct = DirectIngestionOperations(self._resources.runtime_sdk)
+        access_admin = getattr(getattr(composition, "control_plane", None), "access_admin", None)
+        grants_naming = None if access_admin is None else access_admin.grants_naming
         self._connection_service = ConnectionService(
             control_plane=self._control_plane,
             runs=self._resources.task_registry,
@@ -164,6 +166,7 @@ class AppService(
             instance_id=self._instance_id,
             settings=self._settings,
             schedule_removal=lambda key: self._schedule_service.remove_for_connection(key),
+            grants_naming=grants_naming,
         )
         self._ingestion_operations = IngestionOperations(
             connections=lambda: self._control_plane().connections,
@@ -184,6 +187,7 @@ class AppService(
             control_plane=self._control_plane,
             runs=self._resources.task_registry,
             connections=self._connection_service,
+            grants_naming=grants_naming,
         )
         self._ingestion_starter = IngestionStarter(
             projects=self._project_service,

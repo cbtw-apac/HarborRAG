@@ -8,6 +8,7 @@ import pytest
 
 from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_core.contracts.errors import (
+    HarborAuthorizationUnavailableError,
     HarborInUseError,
     HarborNotFoundError,
     HarborPreconditionFailedError,
@@ -17,10 +18,18 @@ from harborrag_core.domain.connection import Connection
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
 from harborrag_core.ingestion import IngestionTaskState
+from harborrag_core.schemas.ids import new_grant_id
 from harborrag_core.security.canary_corpus import CBTW
-from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
+from harborrag_core.testing.control_plane_fakes import (
+    FakeConnectionRepository,
+    FakeJobRepository,
+    FakeProjectRepository,
+)
 from harborrag_core.testing.fakes import FakeSecrets
-from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
+from harborrag_runtime.application.control_plane.connection_models import (
+    ConnectionKey,
+    GrantsNaming,
+)
 from harborrag_runtime.application.control_plane.connections import ConnectionService
 from harborrag_runtime.application.control_plane.projects import (
     ProjectIdTakenError,
@@ -33,6 +42,7 @@ from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.ingestion.connections import ConnectionUnavailableError
 from harborrag_runtime.testing.connection_fakes import (
     JIRA_WRITE,
+    GrantsNamingStub,
     Removal,
     Runs,
     Submitter,
@@ -51,8 +61,15 @@ def services() -> Services:
     return _services(Runs())
 
 
-def _services(runs: Runs) -> Services:
-    """Return the project and connection services over in-memory stores and ``runs``."""
+@pytest.fixture
+def granted() -> tuple[Services, GrantsNamingStub]:
+    """Return the services wired to a grants lookup stub."""
+    stub = GrantsNamingStub()
+    return _services(Runs(), stub), stub
+
+
+def _services(runs: Runs, grants_naming: GrantsNaming | None = None) -> Services:
+    """Build the services over in-memory stores and ``runs``, with the grants lookup when given."""
     removal = Removal()
     control_plane = fake_control_plane(
         [Project(id="theirs", name="T", collection="theirs", tenant_id="other")], FakeSecrets()
@@ -69,9 +86,13 @@ def _services(runs: Runs) -> Services:
         destination_policy=DestinationPolicy(),
         instance_id="test",
         settings=RuntimeSettings(),
+        grants_naming=grants_naming,
     )
     projects = ProjectService(
-        control_plane=lambda: control_plane, runs=provide_runs, connections=connections
+        control_plane=lambda: control_plane,
+        runs=provide_runs,
+        connections=connections,
+        grants_naming=grants_naming,
     )
     return projects, connections, control_plane, removal
 
@@ -429,6 +450,60 @@ async def test_a_cascade_waits_for_a_deleted_connection_that_fails_to_purge(
 
 @pytest.mark.acl
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cascade", [False, True])
+async def test_deleting_a_granted_project_is_refused_up_front(
+    granted: tuple[Services, GrantsNamingStub], *, cascade: bool
+) -> None:
+    """A project a grant names is refused before anything is purged or started.
+
+    The grant may sit on the project or on one of its sources, deleted or not; the store
+    answers for both. Kills the mutants with no guard, which fail on the RESTRICT key after
+    the deleted connections were purged, and with the guard after that purge.
+    """
+    services, stub = granted
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=True)
+    grants = sorted([new_grant_id(), new_grant_id()])
+    stub.named[("demo", None)] = tuple(grants)
+    removals_before = len(removal.calls)
+
+    with pytest.raises(HarborInUseError) as refused:
+        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u", cascade=cascade)
+    await connections.aclose()
+
+    assert refused.value.details == {"grant_ids": grants}
+    assert stub.calls == [("demo", None)]
+    assert len(removal.calls) == removals_before
+    assert await control_plane.projects.get("demo", tenant_ids=None) is not None
+    assert await _deleted_rows(control_plane) != []
+    jobs = await control_plane.jobs.list(tenant_ids=None)
+    assert [job for job in jobs if job.job_type == "delete_project"] == []
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_deleting_a_project_no_grant_names_still_removes_it(
+    granted: tuple[Services, GrantsNamingStub],
+) -> None:
+    """A project with no grant on it or its sources is deleted as before.
+
+    Kills the mutant that refuses every project delete once a grants lookup is wired.
+    """
+    services, stub = granted
+    projects, connections, control_plane, _ = services
+    await _project_with_deleted_connection(services, live=False)
+
+    job_id = await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    await connections.aclose()
+
+    assert job_id is None
+    assert stub.calls[0] == ("demo", None)
+    assert {project_id for project_id, _ in stub.calls} == {"demo"}
+    assert await control_plane.projects.get("demo", tenant_ids=None) is None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
 async def test_a_cascade_claims_deleted_connections_so_none_is_revived_meanwhile(
     services: Services,
 ) -> None:
@@ -448,6 +523,30 @@ async def test_a_cascade_claims_deleted_connections_so_none_is_revived_meanwhile
 
     assert await control_plane.projects.get("demo", tenant_ids=None) is None
     assert await _deleted_rows(control_plane) == []
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_deleting_a_project_when_the_grants_cannot_be_read_keeps_everything(
+    granted: tuple[Services, GrantsNamingStub],
+) -> None:
+    """An unreadable grants store refuses the project delete and purges nothing.
+
+    Kills the mutant that treats a failed lookup as no grants.
+    """
+    services, stub = granted
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=False)
+    stub.fail = True
+    removals_before = len(removal.calls)
+
+    with pytest.raises(HarborAuthorizationUnavailableError):
+        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    await connections.aclose()
+
+    assert len(removal.calls) == removals_before
+    assert await control_plane.projects.get("demo", tenant_ids=None) is not None
+    assert len(await _deleted_rows(control_plane)) == 1
 
 
 @pytest.mark.acl
@@ -486,3 +585,139 @@ async def test_a_cascade_leaves_a_connection_ingesting_since_it_began_for_a_late
     assert (finished.status, finished.last_error) == ("running", "connections remain")
     assert kept.status == "active"
     assert removal.calls == []
+
+
+async def _running_cascade(control_plane: ControlPlaneRepositories, project_id: str) -> Job:
+    """Store an empty project and the running job of its cascade, as a crash leaves them."""
+    await control_plane.projects.create(
+        Project(id=project_id, name=project_id, collection=project_id, tenant_id=CBTW)
+    )
+    return await control_plane.jobs.save(
+        Job(
+            id=f"job_{project_id}",
+            source_id=project_id,
+            project_id=project_id,
+            job_type="delete_project",
+            tenant_id=CBTW,
+            status="running",
+            payload={"project": project_id, "actor": "u"},
+        )
+    )
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_project_that_cannot_be_deleted_does_not_hold_up_the_others(
+    services: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery records why one project is kept and still finishes every other one.
+
+    Kills the mutants: the error left to end the round, so no other tenant's project is
+    ever removed while the first one is blocked; and the error not recorded, so the job
+    says nothing for as long as it fails.
+    """
+    projects, _, control_plane, _ = services
+    for project_id in ("blocked", "older"):
+        await _running_cascade(control_plane, project_id)
+    delete = FakeProjectRepository.delete
+
+    async def refuse_blocked(
+        repository: FakeProjectRepository, project_id: str, *, tenant_ids: frozenset[str] | None
+    ) -> None:
+        if project_id == "blocked":
+            raise HarborInUseError("an access grant still names the project")
+        await delete(repository, project_id, tenant_ids=tenant_ids)
+
+    monkeypatch.setattr(FakeProjectRepository, "delete", refuse_blocked)
+
+    resumed = await projects.resume_deletions()
+
+    blocked = await control_plane.jobs.get("job_blocked", tenant_ids=None)
+    older = await control_plane.jobs.get("job_older", tenant_ids=None)
+    assert resumed == 2
+    assert blocked is not None and older is not None
+    assert (blocked.status, blocked.last_error) == (
+        "running",
+        "an access grant still names the project",
+    )
+    assert older.status == "succeeded"
+    assert await control_plane.projects.get("older", tenant_ids=None) is None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_grant_added_to_a_project_while_it_is_removed_keeps_its_connections(
+    granted: tuple[Services, GrantsNamingStub],
+) -> None:
+    """Each pass of a cascade asks again before it removes anything, then goes on later.
+
+    Kills the mutant that asks only in the request: every connection is purged, then the
+    project's row cannot be deleted because of the grant.
+    """
+    services, stub = granted
+    projects, _, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=True)
+    project = await control_plane.projects.get("demo", tenant_ids=None)
+    assert project is not None
+    job = await control_plane.jobs.save(
+        Job(
+            id="job_cascade",
+            source_id="demo",
+            project_id="demo",
+            job_type="delete_project",
+            tenant_id=CBTW,
+            status="running",
+            payload={"project": "demo", "actor": "u"},
+        )
+    )
+    stub.named[("demo", None)] = (new_grant_id(),)
+    removals_before = len(removal.calls)
+
+    await projects.finish_deletion(project, job_id=job.id)
+    blocked = await control_plane.jobs.get(job.id, tenant_ids=None)
+    removals_while_blocked = len(removal.calls)
+    stub.named.clear()
+    await projects.resume_deletions()
+
+    finished = await control_plane.jobs.get(job.id, tenant_ids=None)
+    assert blocked is not None and blocked.status == "running"
+    assert blocked.last_error is not None and "access grant still names" in blocked.last_error
+    assert removals_while_blocked == removals_before
+    assert finished is not None and finished.status == "succeeded"
+    assert await control_plane.projects.get("demo", tenant_ids=None) is None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_grant_added_while_a_cascade_is_accepted_refuses_it_and_claims_nothing(
+    granted: tuple[Services, GrantsNamingStub], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The grants are read again once the job exists, which is what stops new ones.
+
+    Kills the mutants: no second check; and the job left ``running`` after the refusal,
+    so recovery would delete the project later although the caller was told it was kept.
+    """
+    services, stub = granted
+    projects, connections, control_plane, removal = services
+    await _project_with_deleted_connection(services, live=True)
+    save = FakeJobRepository.save
+
+    async def save_then_grant(repository: FakeJobRepository, job: Job) -> Job:
+        stub.named[("demo", None)] = (new_grant_id(),)
+        return await save(repository, job)
+
+    monkeypatch.setattr(FakeJobRepository, "save", save_then_grant)
+    removals_before = len(removal.calls)
+
+    with pytest.raises(HarborInUseError):
+        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u", cascade=True)
+    await connections.aclose()
+
+    jobs = [
+        job
+        for job in await control_plane.jobs.list(tenant_ids=None)
+        if job.job_type == "delete_project"
+    ]
+    assert [job.status for job in jobs] == ["failed"]
+    assert (await connections.stored(LIVE_KEY)).status == "active"
+    assert len(removal.calls) == removals_before
