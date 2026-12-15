@@ -28,6 +28,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.api_keys import parse_key
+from harborrag_core.security.context import PLATFORM_TENANT_ID
 from harborrag_engine.security import BootstrapRequest
 from harborrag_runtime.security import access_operations, api_key_operations
 
@@ -57,6 +58,15 @@ PRINTED_FIELDS = {
 @pytest.fixture(autouse=True)
 def _no_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("harborrag_app.cli.project.find_legacy_checkout", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _management_dsn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Name the test's control database in the DSN file every command refuses to start without."""
+    dsn_file = tmp_path / "management.dsn"
+    dsn_file.write_text(os.environ["HARBORRAG_CONTROL_DB_URL"], encoding="utf-8")
+    dsn_file.chmod(0o600)
+    monkeypatch.setenv(auth_keys.MANAGEMENT_DSN_FILE_ENV, str(dsn_file))
 
 
 @pytest.fixture
@@ -99,8 +109,8 @@ def _audit_actions(database: Path) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize(
     "tenant",
-    ["", " CANARY-CBTW", "CANARY-CBTW ", "*", "T" * 129],
-    ids=["blank", "leading-space", "trailing-space", "all-tenants", "129-chars"],
+    ["", " CANARY-CBTW", "CANARY-CBTW ", "*", PLATFORM_TENANT_ID, "T" * 129],
+    ids=["blank", "leading-space", "trailing-space", "all-tenants", "platform", "129-chars"],
 )
 def test_malformed_tenant_is_refused_before_any_file_or_row(
     database: Path, tmp_path: Path, tenant: str
@@ -140,6 +150,22 @@ def test_bad_key_name_is_refused_before_any_directory_is_created(
     assert result.exit_code == 2
     assert [item["field"] for item in _error(result)["details"]] == ["key_name"]
     assert not output.parent.exists()
+
+
+def test_missing_dsn_file_is_refused_before_any_directory_is_created(
+    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant killed: the DSN file read only after the destination's directories exist."""
+    monkeypatch.delenv(auth_keys.MANAGEMENT_DSN_FILE_ENV)
+    output = tmp_path / "refused" / "admin.key"
+    before = _row_counts(database)
+
+    result = _bootstrap(output, "-o", "json")
+
+    assert result.exit_code == 1
+    assert auth_keys.MANAGEMENT_DSN_FILE_ENV in _error(result)["message"]
+    assert not output.parent.exists()
+    assert _row_counts(database) == before
 
 
 def test_reissue_gives_the_existing_admin_a_new_key_after_its_key_was_revoked(

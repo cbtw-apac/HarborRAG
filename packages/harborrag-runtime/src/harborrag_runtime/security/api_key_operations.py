@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, assert_never
 
-from harborrag_engine.security import ApiKeyManagementService
+from harborrag_engine.security import ApiKeyManagementService, KeyNotFound
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -249,11 +249,14 @@ async def ensure_key_schema(
     return False
 
 
-async def list_keys(settings: RuntimeSettings, tenant_id: str) -> list[dict[str, Any]]:
+async def list_keys(
+    settings: RuntimeSettings, *, operator: str, tenant_id: str
+) -> list[dict[str, Any]]:
     """Return the safe view of every key of one tenant, newest first.
 
     Args:
         settings: Runtime settings naming the control database.
+        operator: Who lists the keys.
         tenant_id: Tenant of the keys.
 
     Returns:
@@ -261,7 +264,8 @@ async def list_keys(settings: RuntimeSettings, tenant_id: str) -> list[dict[str,
     """
     service, engine = await _service(settings)
     try:
-        return [describe(record) for record in await service.list_keys(tenant_id)]
+        records = await service.list_keys(operator=operator, tenant_id=tenant_id)
+        return [describe(record) for record in records]
     finally:
         await engine.dispose()
 
@@ -281,21 +285,14 @@ async def revoke_key(
         ``revoked`` when revoked now, ``already_revoked``, or ``not_found`` for an
         unknown key ID.
     """
-    from harborrag_adapters.repositories.database.control_plane.engine import (
-        create_session_factory,
-    )
-    from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
-        SqlApiKeyReader,
-    )
-
     service, engine = await _service(settings)
     try:
-        if await service.revoke_key(operator=operator, key_id=key_id, reason=reason):
-            return "revoked"
-        known = await SqlApiKeyReader(create_session_factory(engine)).get_by_key_id(key_id)
-        return "not_found" if known is None else "already_revoked"
+        revoked = await service.revoke_key(operator=operator, key_id=key_id, reason=reason)
+    except KeyNotFound:
+        return "not_found"
     finally:
         await engine.dispose()
+    return "revoked" if revoked else "already_revoked"
 
 
 async def revoke_owner(

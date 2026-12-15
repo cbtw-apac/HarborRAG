@@ -681,24 +681,30 @@ uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
 commands. A command prints the object itself, such as `{"key_id": …,
 "secret_written_to": …}` for `bootstrap-admin` and `{"keys": […]}` for `list`, in
 `-o table`, `json` or `yaml`. A failure is the common
-[error envelope](#read-errors-and-exit-codes) with its exit code: `2` for a policy
-violation such as a lifetime over the limit or a malformed tenant ID, `3` for a key or
-an admin that does not exist, `4` when the tenant already has an admin or the database
-rejects a row, and `6` when the key table is missing, behind or unreachable. `list`
-defaults `--tenant` like the resource commands; see [Global options](#global-options).
+[error envelope](#read-errors-and-exit-codes) with its exit code: `1` for a management
+DSN file that is missing, unreadable, not a regular file, not UTF-8, empty or readable
+by other users, `2` for a policy violation such as a lifetime over the limit or a
+malformed tenant ID, `3` for a key or an admin that does not exist, `4` when the tenant
+already has an admin or the database rejects a row, and `6` when the key table is
+missing, behind or unreachable. `list` defaults `--tenant` like the resource commands;
+see [Global options](#global-options).
 `bootstrap-admin` and `revoke` never default it: `bootstrap-admin` needs an explicit
 `--tenant`, so a forgotten tenant cannot mint a live key in the default tenant, and it
 refuses a tenant ID that is blank, holds a space, is longer than 128 characters or is
-`*`. A well-formed but mistyped tenant ID still creates a new tenant, so check it before
-you run the command. `revoke` needs `--key-id` alone, or `--owner` together with an
+`*` or `__platform__`. A well-formed but mistyped tenant ID still creates a new tenant,
+so check it before you run the command. `revoke` needs `--key-id` alone, or `--owner` together with an
 explicit `--tenant`, so revoking every key of an owner cannot hit a default tenant by
 accident. Both commands refuse a missing `--tenant` with exit 2. `--secret-output -` is
 refused, because the secret goes only to a file.
 
-The operator notices of `bootstrap-admin` and `auth keys` print on stderr only when the
-command succeeds, so a failure's stderr is the error envelope alone. The exception is the
-warning that the control database is the local SQLite default, which prints at once so a
-failure on the wrong database carries its hint.
+`bootstrap-admin` and `auth keys` read the control database DSN from the file that
+`HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names, so the DSN never appears in argv or shell
+history. The file must be readable only by you (mode `0600`), and its DSN wins over
+`HARBORRAG_CONTROL_DB_URL` and `env/.env.database`. Each command refuses to start
+without it, before it touches the filesystem. The operator notices of these commands
+print on stderr only when the command succeeds, so a failure's stderr is the error
+envelope alone. The exception is the warning that the DSN names a local SQLite database,
+which prints at once so a failure on the wrong database carries its hint.
 
 Lifetime limits, the key format and how the MCP server checks keys are in
 [Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access).

@@ -71,7 +71,7 @@ async def test_key_lifecycle(settings: RuntimeSettings) -> None:
 
     verifier = build_api_key_verification(settings)
     verified = await verifier.verify_key(created.key.raw_key)
-    listed = await api_key_operations.list_keys(settings, TENANT)
+    listed = await api_key_operations.list_keys(settings, operator=OPERATOR, tenant_id=TENANT)
     outcome = await api_key_operations.revoke_key(
         settings, operator=OPERATOR, key_id=key_id, reason="lost"
     )
@@ -84,7 +84,9 @@ async def test_key_lifecycle(settings: RuntimeSettings) -> None:
     assert all("secret" not in field for field in listed[0])
     assert outcome == "revoked"
     assert await verifier.verify_key(created.key.raw_key) is None
-    assert (await api_key_operations.list_keys(settings, TENANT))[0]["state"] == "revoked"
+    assert (await api_key_operations.list_keys(settings, operator=OPERATOR, tenant_id=TENANT))[0][
+        "state"
+    ] == "revoked"
 
 
 @pytest.mark.asyncio
@@ -122,7 +124,7 @@ async def test_ensure_key_schema_reports_or_applies_missing_migrations(tmp_path:
 
     assert await api_key_operations.ensure_key_schema(empty, migrate=True) is True
     assert await api_key_operations.ensure_key_schema(empty, migrate=False) is False
-    assert await api_key_operations.list_keys(empty, TENANT) == []
+    assert await api_key_operations.list_keys(empty, operator=OPERATOR, tenant_id=TENANT) == []
 
 
 @pytest.mark.asyncio

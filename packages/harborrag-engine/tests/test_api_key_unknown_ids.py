@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from harborrag_core.ports.api_keys import ApiKeyRecord, AuthStoreUnavailable
+from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.api_keys import NewKey, generate_key
 from harborrag_engine.security import ApiKeyVerificationService
 
@@ -29,7 +30,10 @@ class _CountingReader:
         self.lookups = 0
         self.unavailable = False
 
-    async def get_by_key_id(self, key_id: str) -> ApiKeyRecord | None:
+    async def get_by_key_id(
+        self, key_id: str, *, context: StorageOperationContext
+    ) -> ApiKeyRecord | None:
+        context.require_platform()
         self.lookups += 1
         if self.unavailable:
             raise AuthStoreUnavailable("down")

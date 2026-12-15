@@ -1,7 +1,8 @@
 """Turns a presented API key into the access context the rules work from.
 
 A key is checked against the permission store, then its context is cached for at
-most 60 seconds, so a revoked grant stops counting within a minute. Nothing here
+most 60 seconds, so a revoked key or grant stops counting within a minute in every
+process; ``forget_key`` drops a key from this process's cache at once. Nothing here
 logs or reports the key or its hash. Search results are re-checked against the
 permission store before anything else sees them.
 """
@@ -166,12 +167,15 @@ class AccessService:
         self._clock = clock
         self._contexts = _TtlCache[CallerAccess](options.cache_size, monotonic)
         self._unknown_key_ids = _TtlCache[str](options.cache_size, monotonic)
+        self._forget_count = 0
 
     async def context_for_key(self, raw_key: str) -> CallerAccess:
         """Return who the key acts for and what its groups may do.
 
         The context is reused for up to the cache time, or until the key itself
-        expires if that comes first. Store failures are never cached.
+        expires if that comes first. A key revoked after its context was cached keeps
+        working until the entry expires, unless ``forget_key`` drops it in this process.
+        Store failures are never cached.
 
         Args:
             raw_key: The key exactly as the caller presented it.
@@ -195,6 +199,7 @@ class AccessService:
             return cached
         if self._unknown_key_ids.get(parsed.key_id) is not None:
             raise _invalid_key()
+        forget_count_at_load = self._forget_count
         loaded = await self._reader.load_key(ApiKeyId(parsed.key_id))
         if loaded is None:
             self._unknown_key_ids.put(parsed.key_id, parsed.key_id, lifetime=UNKNOWN_KEY_TTL)
@@ -209,8 +214,9 @@ class AccessService:
             grants=loaded.grants,
             key_expires_at=loaded.expires_at,
         )
-        lifetime = min(self._options.cache_ttl, loaded.expires_at - now)
-        self._contexts.put(cache_key, access, lifetime=lifetime)
+        if self._forget_count == forget_count_at_load:
+            lifetime = min(self._options.cache_ttl, loaded.expires_at - now)
+            self._contexts.put(cache_key, access, lifetime=lifetime)
         return access
 
     async def check_request(self, access: CallerAccess, request: AccessRequest) -> AccessContext:
@@ -302,13 +308,14 @@ class AccessService:
     def forget_key(self, key_id: ApiKeyId) -> None:
         """Drop every cached context of a key, for example after it is revoked here.
 
-        Only this process's cache is cleared. A load already in flight may still cache the
-        old context, which then lives at most ``cache_ttl``, and so may a context other
-        processes cached before the change.
+        Only this process's cache is cleared; another process keeps a context it cached
+        before the change for at most ``cache_ttl``. A load already in flight here is
+        answered but not cached, so it cannot bring the old context back.
 
         Args:
             key_id: Key whose cached contexts to drop.
         """
+        self._forget_count += 1
         self._contexts.discard_where(lambda access: access.key_id == key_id)
 
     def _is_usable(self, loaded: LoadedKey, raw_key: str, now: datetime) -> bool:

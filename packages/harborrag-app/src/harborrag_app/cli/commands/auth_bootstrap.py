@@ -3,8 +3,9 @@
 Under access control an admin can only come from here: every other access change needs an
 existing admin's key. The key's secret is written once, before the commit, to a file the
 operator names, created with ``O_EXCL`` and mode 0600, and never printed. The tenant ID and
-key name are checked before that file's directory is prepared. When the commit's outcome is
-unknown the file is kept and the operator is told how to check the key.
+key name are checked, and the management DSN file is read, before that file's directory
+is prepared. When the commit's outcome is unknown the file is kept and the operator is
+told how to check the key.
 """
 
 from __future__ import annotations
@@ -283,6 +284,7 @@ def bootstrap_admin(  # noqa: PLR0913 - one parameter per documented option, plu
 
         check_tenant_id(tenant_id)
         check_key_name(key_name, field="key_name")
+        settings = _settings()  # refuse to start before touching the filesystem
         check_secret_output(destination)
         request = BootstrapRequest(
             tenant_id=tenant_id,
@@ -293,7 +295,6 @@ def bootstrap_admin(  # noqa: PLR0913 - one parameter per documented option, plu
             lifetime=lifetime,
             group_name=DEFAULT_ADMIN_GROUP if group_name is None else group_name,
         )
-        settings = _settings()
         if await _guarded(api_key_operations.ensure_key_schema(settings, migrate=migrate)):
             logger.warning("applied the pending control-plane migrations")
         if reissue:

@@ -20,14 +20,17 @@ from harborrag_core.security.access_admin import (
     NewUser,
     normalize_email,
 )
-from harborrag_core.security.context import ALL_TENANTS
+from harborrag_core.security.context import ALL_TENANTS, PLATFORM_TENANT_ID
 from harborrag_core.security.grants import ResourceRef
 
 from .api_key_service import KEY_NAME_RE
 
 ALL_TENANT_GRANT_MESSAGE = "all-tenant grants cannot be created"
 OTHER_TENANT_GRANT_MESSAGE = "grants on another tenant cannot be created"
-TENANT_ID_MESSAGE = "tenant_id must be 1 to 128 characters without whitespace, and not '*'"
+TENANT_ID_MESSAGE = (
+    "tenant_id must be 1 to 128 characters without whitespace, and not '*' or the reserved "
+    "platform tenant"
+)
 MAX_REASON_LENGTH = 256
 MAX_DISPLAY_NAME_LENGTH = 256
 MAX_OPERATOR_LENGTH = 143
@@ -54,7 +57,7 @@ def check_tenant_id(tenant_id: TenantId) -> None:
 
     The ID must be 1 to 128 characters with no whitespace anywhere, as every tenant
     column and domain record requires, and must not be ``*``, which reads as every
-    tenant. A padded ID is refused rather than stripped, so it never names a second
+    tenant, or ``PLATFORM_TENANT_ID``, which no tenant context accepts. A padded ID is refused rather than stripped, so it never names a second
     tenant that looks like the first.
 
     Args:
@@ -64,7 +67,7 @@ def check_tenant_id(tenant_id: TenantId) -> None:
         require_tenant_id(tenant_id)
     except ValueError:
         raise invalid("tenant_id", TENANT_ID_MESSAGE) from None
-    if tenant_id == ALL_TENANTS or len(tenant_id) > MAX_TENANT_ID_LENGTH:
+    if tenant_id in (ALL_TENANTS, PLATFORM_TENANT_ID) or len(tenant_id) > MAX_TENANT_ID_LENGTH:
         raise invalid("tenant_id", TENANT_ID_MESSAGE)
 
 

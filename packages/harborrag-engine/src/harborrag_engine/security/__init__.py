@@ -24,6 +24,7 @@ from .api_key_service import (
     ApiKeyManagementService,
     ApiKeyPolicyError,
     ApiKeyVerificationService,
+    KeyNotFound,
     VerifiedKey,
 )
 
@@ -44,5 +45,6 @@ __all__ = [
     "ApiKeyVerificationService",
     "DropReason",
     "FinalCheck",
+    "KeyNotFound",
     "VerifiedKey",
 ]
