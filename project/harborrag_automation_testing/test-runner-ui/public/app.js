@@ -81,6 +81,8 @@ function updateFilters() {
       const hiddenByFailed = filterFailed.checked && !row.classList.contains('failed');
       row.hidden = Boolean(hiddenByAutomation || hiddenByE2e || hiddenByFailed);
     }
+    const visibleFiles = new Set([...groupEl.querySelectorAll('.tc-row')].filter((row) => !row.hidden).map((row) => row.dataset.file));
+    for (const divider of groupEl.querySelectorAll('.spec-divider')) divider.hidden = !visibleFiles.has(divider.dataset.file);
     const visibleRows = [...groupEl.querySelectorAll('.tc-row')].some((row) => !row.hidden);
     groupEl.hidden = Boolean(hiddenByTab || !visibleRows);
   }
@@ -95,6 +97,80 @@ function renderTabs() {
     renderTabs();
     updateFilters();
   }));
+}
+
+/** Known-bug links of a failed test: the Jira keys of the failed runs, as links when the base URL is known. */
+function knownBugNodes(testCase) {
+  if (!isFailed(testCase)) return [document.createTextNode('—')];
+  const tickets = new Map();
+  for (const env of envs) {
+    const result = testCase.lastResult?.[env];
+    if (result?.status !== 'failed') continue;
+    for (const ticket of result.bugTickets || []) tickets.set(ticket.key, ticket);
+  }
+  if (!tickets.size) return [document.createTextNode('No known bug')];
+  return [...tickets.values()].map((ticket) => {
+    const link = document.createElement('a');
+    link.className = 'tc-bug-ticket-link';
+    link.textContent = ticket.key;
+    if (ticket.url) {
+      link.href = ticket.url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+    }
+    return link;
+  });
+}
+
+/** Attach or detach bugs by hand for a failed test; saved to known-bugs.json and kept across runs. */
+function bugEditorNode(testCase) {
+  const wrap = document.createElement('div');
+  wrap.className = 'bug-editor';
+  const error = document.createElement('div');
+  error.className = 'bug-error';
+
+  const save = async (keys) => {
+    error.textContent = '';
+    const response = await fetch('/api/known-bugs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseKey: testCase.caseKey, keys })
+    });
+    if (!response.ok) {
+      error.textContent = (await response.json()).error || 'Save failed';
+      return;
+    }
+    await loadGroups();
+  };
+
+  for (const key of testCase.manualBugs || []) {
+    const chip = document.createElement('span');
+    chip.className = 'bug-chip';
+    chip.textContent = key;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.title = `Remove ${key}`;
+    remove.textContent = '×';
+    remove.addEventListener('click', () => save((testCase.manualBugs || []).filter((item) => item !== key)));
+    chip.append(remove);
+    wrap.append(chip);
+  }
+
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'bug-input';
+  input.placeholder = 'HARBORRAG-xxxx';
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'btn bug-add';
+  add.textContent = 'Attach bug';
+  add.addEventListener('click', () => {
+    const extra = input.value.split(',').map((item) => item.trim().toUpperCase()).filter(Boolean);
+    if (!extra.length) return;
+    save([...new Set([...(testCase.manualBugs || []), ...extra])]);
+  });
+  wrap.append(input, add, error);
+  return wrap;
 }
 
 function renderGroup(group) {
@@ -128,7 +204,7 @@ function renderGroup(group) {
   const tableWrap = document.createElement('div');
   tableWrap.className = 'table-wrap';
   const table = document.createElement('table');
-  table.innerHTML = `<thead><tr><th></th><th>Test ID</th><th>Title</th><th>Automated</th><th>Source</th>${envs.map((env) => `<th>${escapeHtml(env)}</th>`).join('')}<th>Test Data</th></tr></thead>`;
+  table.innerHTML = `<thead><tr><th></th><th>Test ID</th><th>Title</th><th>Automated</th><th>Source</th>${envs.map((env) => `<th>${escapeHtml(env)}</th>`).join('')}<th>Test Data</th><th>Known bug</th></tr></thead>`;
   const tbody = document.createElement('tbody');
   const checkboxes = [];
 
@@ -141,8 +217,21 @@ function renderGroup(group) {
     updateExportButton();
   }
 
+  let previousFile = null;
   for (const testCase of testCases) {
+    if (testCase.file !== previousFile) {
+      previousFile = testCase.file;
+      const divider = document.createElement('tr');
+      divider.className = 'spec-divider';
+      divider.dataset.file = testCase.file;
+      const fileCell = document.createElement('td');
+      fileCell.colSpan = table.querySelectorAll('thead th').length;
+      fileCell.innerHTML = `<span class="spec-name">${escapeHtml(testCase.file.split('/').pop())}</span>${testCase.e2e ? '<span class="tc-badge tc-badge-e2e">E2E</span>' : ''}<code class="spec-path">${escapeHtml(testCase.file)}</code>`;
+      divider.append(fileCell);
+      tbody.append(divider);
+    }
     const row = document.createElement('tr');
+    row.dataset.file = testCase.file;
     row.className = `tc-row${testCase.automated ? '' : ' not-automated'}${testCase.e2e ? ' e2e-flow' : ''}${isFailed(testCase) ? ' failed' : ''}`;
     const checkboxCell = document.createElement('td');
     const checkbox = document.createElement('input');
@@ -172,7 +261,11 @@ function renderGroup(group) {
     });
     const dataCell = document.createElement('td');
     dataCell.textContent = testCase.dynamicTitle ? 'Runtime-generated title' : '—';
-    row.append(checkboxCell, idCell, titleCell, automatedCell, sourceCell, ...envCells, dataCell);
+    const bugCell = document.createElement('td');
+    bugCell.className = 'tc-bug-ticket-cell';
+    bugCell.append(...knownBugNodes(testCase));
+    if (isFailed(testCase)) bugCell.append(bugEditorNode(testCase));
+    row.append(checkboxCell, idCell, titleCell, automatedCell, sourceCell, ...envCells, dataCell, bugCell);
     tbody.append(row);
   }
 

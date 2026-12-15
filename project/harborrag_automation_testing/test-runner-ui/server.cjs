@@ -5,8 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
+const os = require('node:os');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
+// Same loader as the Playwright config: HARBORRAG_V2_JIRA_URL is read from .env for the bug links.
+require('dotenv').config({ path: path.join(PROJECT_ROOT, '.env') });
 const TEST_ROOT = path.join(PROJECT_ROOT, 'tests', 'acceptance');
 const PUBLIC_ROOT = path.join(__dirname, 'public');
 const TRACKING_FILE = path.join(__dirname, 'results.json');
@@ -49,6 +52,90 @@ function extractCaseId(title) {
   return title.match(/HARBORRAG-\d+(?:\/HARBORRAG-\d+)*/)?.[0] || null;
 }
 
+const BUG_KEY = /^[A-Z][A-Z0-9]*-[1-9]\d*$/;
+
+/** Jira keys of a test's known-bug annotations, e.g. annotations: [{ type: 'known-bug', description: 'HARBORRAG-1608' }]. */
+function knownBugKeys(annotations = []) {
+  const keys = annotations
+    .filter((annotation) => annotation.type === 'known-bug')
+    .flatMap((annotation) => String(annotation.description || '').split(','))
+    .map((key) => key.trim())
+    .filter((key) => BUG_KEY.test(key));
+  return [...new Set(keys)].sort();
+}
+
+function bugLinks(keys = []) {
+  const base = (process.env.HARBORRAG_V2_JIRA_URL || '').replace(/\/$/, '');
+  return keys.map((key) => ({ key, url: base ? `${base}/browse/${key}` : null }));
+}
+
+/** Bugs attached by hand in known-bugs.json, keyed by spec file and test title so they survive line shifts. */
+const KNOWN_BUGS_FILE = path.join(__dirname, 'known-bugs.json');
+
+function loadKnownBugs() {
+  try { return JSON.parse(fs.readFileSync(KNOWN_BUGS_FILE, 'utf8')); } catch { return {}; }
+}
+
+function saveKnownBugs(knownBugs) {
+  fs.writeFileSync(KNOWN_BUGS_FILE, JSON.stringify(knownBugs, null, 2));
+}
+
+function bugKeyOf(testCase) {
+  return `${testCase.file}::${testCase.title}`;
+}
+
+function manualBugKeys(testCase, knownBugs = loadKnownBugs()) {
+  return knownBugs[bugKeyOf(testCase)] || [];
+}
+
+/** Links for the failed results: bugs from the run's annotations plus the ones attached by hand. */
+function withBugLinks(lastResult, manualKeys = []) {
+  if (!lastResult) return lastResult;
+  return Object.fromEntries(
+    Object.entries(lastResult).map(([env, result]) => {
+      if (!result || result.status !== 'failed') return [env, result];
+      const keys = [...new Set([...(result.bugTickets || []), ...manualKeys])];
+      return [env, { ...result, bugTickets: bugLinks(keys) }];
+    })
+  );
+}
+
+/** Outcome of each test of one run, keyed like the catalog (file:line), read from Playwright's JSON report. */
+function readRunOutcomes(reportFile) {
+  const outcomes = new Map();
+  let report;
+  try {
+    report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+  } catch {
+    return outcomes;
+  } finally {
+    fs.rmSync(reportFile, { force: true });
+  }
+  const rootDir = report.config?.rootDir || PROJECT_ROOT;
+  const visit = (suite, inheritedFile) => {
+    const suiteFile = suite.file ? path.resolve(rootDir, suite.file) : inheritedFile;
+    for (const spec of suite.specs || []) {
+      const file = spec.file ? path.resolve(rootDir, spec.file) : suiteFile;
+      for (const test of spec.tests || []) {
+        const status = test.status === 'unexpected' ? 'failed' : test.status === 'skipped' ? 'skipped' : 'passed';
+        outcomes.set(`${relativePath(file)}:${spec.line}`, { status, knownBugs: knownBugKeys(test.annotations) });
+      }
+    }
+    for (const child of suite.suites || []) visit(child, suiteFile);
+  };
+  for (const suite of report.suites || []) visit(suite, null);
+  return outcomes;
+}
+
+/** Test ID shown in the UI: the ticket key in the title, else the ticket of the file name with the step number of the title. */
+function displayIdFor(title, file, caseId) {
+  if (caseId) return caseId;
+  const ticket = path.basename(file).match(/HARBORRAG-\d+/)?.[0];
+  const step = title.match(/^Step\s+(\d+[a-z]?)\b/i)?.[1];
+  if (ticket && step) return `${ticket} · Step ${step}`;
+  return ticket || 'TEST';
+}
+
 function parseTestDeclarations(source, file) {
   const lines = source.split(/\r?\n/);
   let suite = 'Unnamed suite';
@@ -61,7 +148,7 @@ function parseTestDeclarations(source, file) {
     // A test declaration has a title followed by a callback. This ignores
     // conditional test.skip(...) calls inside test bodies.
     const testMatch = line.match(
-      /\btest(?:\.(skip|fixme|fail|only))?\s*\(\s*(['"`])(.+?)\2\s*,\s*(?:async\b|function\b|\()/
+      /\btest(?:\.(skip|fixme|fail|only))?\s*\(\s*(['"`])(.+?)\2\s*,\s*(?:\{[^\n]*\}\s*,\s*)?(?:async\b|function\b|\()/
     );
     if (!testMatch) return;
 
@@ -76,7 +163,7 @@ function parseTestDeclarations(source, file) {
     cases.push({
       caseKey: fileKey,
       caseId: caseId || fileKey,
-      displayId: caseId || 'TEST',
+      displayId: displayIdFor(title, file, caseId),
       title: dynamicTitle ? `${title} (runtime-generated title)` : title,
       suite,
       file: relativePath(file),
@@ -100,6 +187,7 @@ function parseTestDeclarations(source, file) {
 
 function loadCatalog() {
   const results = loadResults();
+  const knownBugs = loadKnownBugs();
   const groups = new Map();
 
   for (const file of walk(TEST_ROOT).sort()) {
@@ -127,7 +215,8 @@ function loadCatalog() {
     const e2e = /(^|\/)e2e(\/|$)/.test(relativeFile);
     for (const testCase of parseTestDeclarations(source, file)) {
       const previousResult = results[testCase.caseKey] || results[testCase.caseId];
-      group.testCases.push({ ...testCase, e2e, lastResult: previousResult });
+      const manualBugs = manualBugKeys(testCase, knownBugs);
+      group.testCases.push({ ...testCase, e2e, manualBugs, lastResult: withBugLinks(previousResult, manualBugs) });
     }
   }
 
@@ -196,9 +285,10 @@ function startRun(selected, res) {
   const stack = selected[0].file.split('/')[2] === 'web' ? 'web' : 'api';
   const project = stack === 'web' ? 'web' : 'api';
   const cli = path.join(PROJECT_ROOT, 'node_modules', '@playwright', 'test', 'cli.js');
-  const args = [cli, 'test', ...files, `--project=${project}`, '--workers=1'];
+  const args = [cli, 'test', ...files, `--project=${project}`, '--workers=1', '--reporter=list,json'];
   if (grep && !dynamicSelected) args.push('--grep', grep);
-  const env = { ...process.env, FALKOR_ENABLED: process.env.FALKOR_ENABLED || 'false' };
+  const reportFile = path.join(os.tmpdir(), `harborrag-run-${runId}.json`);
+  const env = { ...process.env, FALKOR_ENABLED: process.env.FALKOR_ENABLED || 'false', PLAYWRIGHT_JSON_OUTPUT_NAME: reportFile };
   let child;
   try {
     child = spawn(process.execPath, args, { cwd: PROJECT_ROOT, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -225,9 +315,18 @@ function startRun(selected, res) {
   child.on('close', (code) => {
     run.status = run.status === 'stopping' ? 'stopped' : code === 0 ? 'passed' : 'failed';
     run.summary = summaryFrom(run.output, selected.length, run.status);
+    const outcomes = readRunOutcomes(reportFile);
     const results = loadResults();
+    const knownBugs = loadKnownBugs();
     for (const testCase of selected) {
-      results[testCase.caseKey] = { DEV: { status: run.status, lastRun: new Date().toISOString(), note: `Run ${runId}` } };
+      const outcome = outcomes.get(testCase.caseKey);
+      const status = outcome ? outcome.status : run.status;
+      const entry = { status, lastRun: new Date().toISOString(), note: `Run ${runId}` };
+      if (status === 'failed') {
+        const keys = [...new Set([...(outcome?.knownBugs || []), ...manualBugKeys(testCase, knownBugs)])];
+        if (keys.length) entry.bugTickets = keys;
+      }
+      results[testCase.caseKey] = { DEV: entry };
     }
     saveResults(results);
     const done = { status: run.status, summary: run.summary, runId };
@@ -279,10 +378,24 @@ const server = http.createServer(async (req, res) => {
       if (run.status === 'running') { run.status = 'stopping'; run.child.kill(); }
       return json(res, 200, { ok: true });
     }
+    if (url.pathname === '/api/known-bugs' && req.method === 'GET') return json(res, 200, loadKnownBugs());
+    if (url.pathname === '/api/known-bugs' && req.method === 'POST') {
+      const request = await body(req);
+      const testCase = loadCatalog().groups.flatMap((group) => group.testCases).find((item) => item.caseKey === request.caseKey);
+      if (!testCase) return json(res, 404, { error: 'Test not found.' });
+      const keys = [...new Set((Array.isArray(request.keys) ? request.keys : []).map((key) => String(key).trim().toUpperCase()).filter(Boolean))];
+      const invalid = keys.filter((key) => !BUG_KEY.test(key));
+      if (invalid.length) return json(res, 400, { error: `Invalid bug key: ${invalid.join(', ')}` });
+      const knownBugs = loadKnownBugs();
+      if (keys.length) knownBugs[bugKeyOf(testCase)] = keys;
+      else delete knownBugs[bugKeyOf(testCase)];
+      saveKnownBugs(knownBugs);
+      return json(res, 200, { keys });
+    }
     if (req.method === 'GET') return sendFile(res, path.join(PUBLIC_ROOT, url.pathname === '/' ? 'index.html' : url.pathname));
     return json(res, 404, { error: 'Not found.' });
   } catch (error) { return json(res, 500, { error: error.message }); }
 });
 
 if (require.main === module) server.listen(PORT, '127.0.0.1', () => console.log(`Test Runner UI: http://localhost:${PORT}`));
-module.exports = { server, loadCatalog, parseTestDeclarations, walk };
+module.exports = { server, loadCatalog, parseTestDeclarations, walk, readRunOutcomes, knownBugKeys };

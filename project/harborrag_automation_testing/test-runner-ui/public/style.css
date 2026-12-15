@@ -48,7 +48,25 @@ th { text-align: left; font-size: 11px; text-transform: uppercase; color: var(--
 td { padding: 7px 8px; border-bottom: 1px solid #f0f1f3; vertical-align: top; }
 tr:last-child td { border-bottom: none; }
 .tc-row.not-automated { color: var(--muted); }
-.tc-row.failed { background: #fff7f6; }
+/* Manual bug attach editor on failed rows. */
+.bug-editor { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.bug-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #7a1010; background: #fbd3cf; border: 1px solid var(--fail); border-radius: 10px; padding: 0 4px 0 8px; }
+.bug-chip button { border: none; background: none; cursor: pointer; color: #7a1010; font-size: 13px; line-height: 1; }
+.bug-input { width: 130px; font-size: 12px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; }
+.bug-add { padding: 3px 10px; font-size: 12px; }
+.bug-error { width: 100%; color: var(--fail); font-size: 11px; }
+
+/* One header row per spec file, so the tests of each file are visibly separated. */
+tbody tr.spec-divider td { background: #e6ebf1; border-top: 2px solid #aeb8c4; border-bottom: 1px solid #aeb8c4; padding: 8px 10px; }
+.spec-name { font-weight: 700; color: var(--text); margin-right: 8px; }
+.spec-path { color: var(--muted); font-size: 11px; margin-left: 6px; }
+
+/* Each test case is a separate band: zebra background and a clearer divider; failed rows stand out in red. */
+tbody tr.tc-row td { border-bottom: 1px solid #d5dae1; }
+tbody tr.tc-row:nth-child(even):not(.failed) { background: #f6f7f9; }
+.tc-row.failed, tr.failed { background: #fbe1de; }
+.tc-row.failed td:first-child, tr.failed td:first-child { box-shadow: inset 4px 0 0 var(--fail); }
+.tc-row.failed td, tr.failed td { color: #5c1212; }
 .tc-title-cell { max-width: 470px; white-space: pre-wrap; word-break: break-word; }
 .i18n-key { font-family: Consolas, monospace; font-weight: 600; white-space: nowrap; }
 code { color: #728096; font-family: Consolas, monospace; font-size: 11px; }
@@ -57,7 +75,8 @@ code { color: #728096; font-family: Consolas, monospace; font-size: 11px; }
 .tc-badge-skipped { color: var(--running); border-color: var(--running); }
 .tc-badge-e2e { color: #2a6f8c; border-color: #2a6f8c; }
 .tc-status { font-size: 11px; font-family: Consolas, monospace; text-transform: uppercase; }
-.tc-status-passed { color: var(--pass); } .tc-status-failed { color: var(--fail); } .tc-status-none { color: #b8bec6; }
+.tc-status-passed { color: #0f5c32; background: #c9efd9; border: 1px solid var(--pass); border-radius: 10px; padding: 1px 8px; font-weight: 700; } .tc-status-failed { color: #7a1010; background: #fbd3cf; border: 1px solid var(--fail); border-radius: 10px; padding: 1px 8px; font-weight: 700; } .tc-status-none { color: #b8bec6; }
+.tc-badge-passed { color: #0f5c32; background: #c9efd9; border-color: var(--pass); font-weight: 700; border-radius: 10px; padding: 1px 8px; } .tc-badge-failed { color: #7a1010; background: #fbd3cf; border-color: var(--fail); font-weight: 700; border-radius: 10px; padding: 1px 8px; }
 .ts { display: block; margin-top: 2px; color: var(--muted); font: 10px Consolas, monospace; }
 
 .run-col { width: 460px; flex-shrink: 0; position: sticky; top: 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }

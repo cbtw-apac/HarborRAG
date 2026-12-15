@@ -6,23 +6,56 @@
   <title>QA Dashboard</title>
   <link rel="stylesheet" href="/style.css" />
   <style>
+    body { background: linear-gradient(180deg, #eef1f5 0, var(--bg) 260px); }
     .dashboard { max-width: 1320px; margin: 0 auto; padding: 28px 32px 64px; }
-    .dashboard-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px; }
-    .dashboard-top h1 { margin: 0 0 4px; font-size: 20px; }
-    .dashboard-actions { display: flex; gap: 8px; }
-    .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 14px; margin-bottom: 24px; }
-    .kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
-    .kpi .label { color: var(--muted); font-size: 11px; text-transform: uppercase; }
-    .kpi .value { margin-top: 6px; font: 600 26px Consolas, monospace; }
-    .kpi .sub { color: var(--muted); font-size: 12px; margin-top: 6px; }
-    .dashboard-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
-    .dashboard-panel h2 { margin: 0 0 14px; font-size: 15px; }
-    .coverage-row { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr 80px; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .dashboard-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; padding: 22px 26px; margin-bottom: 22px; background: var(--panel); border: 1px solid var(--border); border-left: 5px solid var(--accent); border-radius: 12px; box-shadow: 0 1px 2px rgba(31, 39, 51, .05); }
+    .dashboard-top h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: -.01em; }
+    .dashboard-top .subtitle { margin: 0; color: var(--muted); font-size: 13px; }
+    .dashboard-actions { display: flex; gap: 8px; flex-shrink: 0; }
+    .dashboard-actions .btn { text-decoration: none; }
+    .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 22px; }
+    .kpi { position: relative; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px 16px 14px 20px; overflow: hidden; box-shadow: 0 1px 2px rgba(31, 39, 51, .04); }
+    .kpi::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--muted); }
+    .kpi.tone-info::before { background: #2a6f8c; }
+    .kpi.tone-total::before { background: #4b5b6e; }
+    .kpi.tone-pass::before { background: var(--pass); }
+    .kpi.tone-fail::before { background: var(--fail); }
+    .kpi.tone-warn::before { background: var(--running); }
+    .kpi .label { color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+    .kpi .value { margin-top: 8px; font: 700 28px Consolas, monospace; color: var(--text); }
+    .kpi.tone-info .value { color: #2a6f8c; }
+    .kpi.tone-pass .value { color: var(--pass); }
+    .kpi.tone-fail .value { color: var(--fail); }
+    .kpi.tone-warn .value { color: var(--running); }
+    .kpi .sub { color: var(--muted); font-size: 12px; margin-top: 6px; word-break: break-word; }
+    .dashboard-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin-bottom: 22px; box-shadow: 0 1px 2px rgba(31, 39, 51, .04); }
+    .dashboard-panel h2 { margin: 0 0 14px; font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--text); padding-bottom: 10px; border-bottom: 2px solid var(--accent); display: inline-block; }
+    .coverage-row { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr 80px; gap: 14px; align-items: center; padding: 10px 8px; border-bottom: 1px solid #eef0f3; border-radius: 6px; }
+    .coverage-row:hover { background: #f8f9fb; }
     .coverage-row:last-child { border-bottom: 0; }
-    .coverage-track { height: 8px; background: #eceff2; border-radius: 6px; overflow: hidden; }
-    .coverage-fill { height: 100%; background: var(--pass); }
-    .coverage-count { text-align: right; font: 12px Consolas, monospace; color: var(--muted); }
+    .coverage-track { height: 10px; background: #e7ebf0; border-radius: 6px; overflow: hidden; }
+    .coverage-fill { height: 100%; background: linear-gradient(90deg, #5fbf85, var(--pass)); border-radius: 6px; }
+    .coverage-count { text-align: right; font: 600 12px Consolas, monospace; color: var(--text); }
     .dashboard-note { color: var(--muted); font-size: 12px; margin-top: 22px; }
+    #sections .dashboard-note { margin-top: 0; margin-bottom: 14px; }
+    #sections .kpi-row { margin-bottom: 4px; }
+    #sections h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 22px 0 10px; }
+    #results table { width: 100%; border-collapse: collapse; }
+    #results th { position: sticky; top: 0; background: #f4f6f9; color: var(--muted); font-size: 11px; letter-spacing: .04em; padding: 9px 10px; border-bottom: 2px solid var(--border); }
+    #results td { padding: 9px 10px; border-bottom: 1px solid #eef0f3; font-size: 13px; }
+    #results tbody tr:nth-child(even) td { background: #fafbfc; }
+    #results tbody tr:hover td { background: #f1f4f8; }
+    #results tbody tr.failed td { background: #fdeceb; }
+    #results tbody tr.failed td:first-child { box-shadow: inset 4px 0 0 var(--fail); }
+    #results td code { font-size: 11px; color: var(--muted); }
+    .tc-badge { font-weight: 700; letter-spacing: .03em; }
+    .tc-badge-passed { color: #0f5c32; background: #d4f2e0; border-color: var(--pass); }
+    .tc-badge-failed { color: #7a1010; background: #fbd3cf; border-color: var(--fail); }
+    .tc-badge-skipped, .tc-badge-running { color: #7a5206; background: #fbefd6; border-color: var(--running); }
+    .tc-bug-ticket-link { color: var(--accent); font-weight: 600; text-decoration: none; }
+    .tc-bug-ticket-link:hover { text-decoration: underline; }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
     @media (max-width: 700px) { .dashboard { padding: 18px; } .dashboard-top { display: block; } .dashboard-actions { margin-top: 14px; } .coverage-row { grid-template-columns: 1fr 1fr 60px; } }
   </style>
 </head>
@@ -33,7 +66,7 @@
       <div class="dashboard-actions"><a class="btn" href="/">← Test Runner UI</a><button class="btn btn-primary" type="button" onclick="window.print()">Export report (PDF)</button></div>
     </header>
     <section id="kpis" class="kpi-row"></section>
-    <section class="dashboard-panel"><h2>Automation coverage by folder</h2><div id="coverage"></div></section>
+    <div id="sections"></div>
     <p class="dashboard-note">Source: live catalog from <code>tests/**/*.spec.ts</code> and the runner result history.</p>
   </main>
   <script src="/dashboard.js"></script>
