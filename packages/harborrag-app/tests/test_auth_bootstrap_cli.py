@@ -406,7 +406,7 @@ def test_failed_bootstrap_after_migrating_leaves_stderr_as_the_error_envelope(
     monkeypatch.delenv("HARBORRAG_LOG_LEVEL", raising=False)
     monkeypatch.setattr(logging.getLogger("harborrag"), "handlers", [])
     settings = RuntimeSettings(control_db_url="postgresql+asyncpg://u:p@localhost/d", env="dev")
-    monkeypatch.setattr(auth_bootstrap, "_settings", lambda: settings)
+    monkeypatch.setattr(auth_bootstrap, "runtime_settings", lambda: settings)
     monkeypatch.setattr(api_key_operations, "ensure_key_schema", AsyncMock(return_value=True))
     refusal = AsyncMock(side_effect=HarborAlreadyExistsError("taken", existing_id="x"))
     monkeypatch.setattr(access_operations, "bootstrap_admin", refusal)
