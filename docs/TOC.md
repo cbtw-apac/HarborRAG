@@ -46,6 +46,7 @@
 
 - [Troubleshooting](users/troubleshooting/README.md)
 - [Upgrading](users/upgrading/README.md)
+  - [Upgrade to 2.1.0](users/upgrading/2.1.0.md)
   - [Upgrade to 2.0.1](users/upgrading/2.0.1.md)
   - [Upgrade to 2.0.0](users/upgrading/2.0.0.md)
   - [2.0.0 Upgrade Reference](users/upgrading/2.0.0-reference.md)

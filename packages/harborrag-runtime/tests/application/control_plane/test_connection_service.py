@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -16,6 +17,7 @@ from harborrag_core.contracts.errors import (
     HarborNotFoundError,
     HarborPreconditionFailedError,
 )
+from harborrag_core.domain.connection import Connection, ConnectionPutOutcome, ConnectionStatus
 from harborrag_core.domain.project import Project
 from harborrag_core.ingestion import IngestionTaskState
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
@@ -39,9 +41,14 @@ from harborrag_runtime.testing.connection_fakes import (
     running_task,
 )
 
+pytestmark = pytest.mark.unit
+
+type CredentialsEdit = Callable[[dict[str, Any]], dict[str, Any]]
+
 
 @pytest.fixture
 def world() -> ConnectionWorld:
+    """Return a connection world with project ``demo`` of tenant ``acme``."""
     return connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
 
 
@@ -49,6 +56,7 @@ def world() -> ConnectionWorld:
 async def test_put_creates_a_connection_and_reads_secrets_back_as_status(
     world: ConnectionWorld,
 ) -> None:
+    """A new connection reads its secret back as a status, never as the value."""
     result = await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u_alex")
 
     view = result.connection
@@ -71,6 +79,7 @@ async def test_put_creates_a_connection_and_reads_secrets_back_as_status(
 
 @pytest.mark.asyncio
 async def test_put_overwrites_keeping_rotating_and_clearing_secrets(world: ConnectionWorld) -> None:
+    """An overwrite keeps an omitted secret and rotates a new one; clearing a needed one fails."""
     first = await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u_alex")
     kept = await world.service.put(
         CONNECTION_KEY,
@@ -102,6 +111,7 @@ async def test_put_overwrites_keeping_rotating_and_clearing_secrets(world: Conne
 
 @pytest.mark.asyncio
 async def test_put_preconditions_and_immutable_fields(world: ConnectionWorld) -> None:
+    """If-Match, If-None-Match and the immutable ``source_type`` refuse their writes."""
     with pytest.raises(HarborPreconditionFailedError):
         await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u", expected_version=1)
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
@@ -121,6 +131,7 @@ async def test_put_preconditions_and_immutable_fields(world: ConnectionWorld) ->
 
 @pytest.mark.asyncio
 async def test_invalid_writes_store_no_secret(world: ConnectionWorld) -> None:
+    """A write refused for its type, a field or its project stores no secret."""
     with pytest.raises(ConnectionValidationError) as unknown:
         await world.service.put(CONNECTION_KEY, ConnectionWrite("notion", {}, {}), actor="u")
     assert unknown.value.issues[0].field == "source_type"
@@ -140,6 +151,7 @@ async def test_invalid_writes_store_no_secret(world: ConnectionWorld) -> None:
 
 @pytest.mark.asyncio
 async def test_a_rotated_secret_waits_for_the_running_ingestion(world: ConnectionWorld) -> None:
+    """A replaced secret is deleted only once the running ingestion has ended."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     world.runs.active = running_task("ing_running", IngestionTaskState.RUNNING)
 
@@ -164,6 +176,7 @@ async def test_a_rotated_secret_waits_for_the_running_ingestion(world: Connectio
 
 @pytest.mark.asyncio
 async def test_sync_starts_one_ingestion_at_a_time(world: ConnectionWorld) -> None:
+    """A sync starts one ingestion and refuses a second one, or selected items."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
 
     ingestion = await world.service.sync(CONNECTION_KEY, actor="u_alex", mode="force")
@@ -188,9 +201,9 @@ async def test_sync_starts_one_ingestion_at_a_time(world: ConnectionWorld) -> No
         await world.service.sync(CONNECTION_KEY, actor="u", item_refs=("ENG-1",))
 
 
-@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_stored_returns_the_row_with_its_pinned_source_key(world: ConnectionWorld) -> None:
+    """``stored`` returns the row with the ``source_key`` its runs use."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     repository = world.control_plane.connections
     assert isinstance(repository, FakeConnectionRepository)
@@ -208,7 +221,9 @@ async def test_stored_returns_the_row_with_its_pinned_source_key(world: Connecti
         await world.service.stored(replace(CONNECTION_KEY, connection_id="missing"))
 
 
-async def _store_as(world: ConnectionWorld, **changes: Any) -> None:
+async def _store_as(
+    world: ConnectionWorld, *, status: ConnectionStatus, edit: CredentialsEdit | None = None
+) -> None:
     """Overwrite the stored test connection, skipping the validation ``put`` applies."""
     stored = await world.control_plane.connections.get(
         tenant_id=CONNECTION_KEY.tenant_id,
@@ -216,18 +231,20 @@ async def _store_as(world: ConnectionWorld, **changes: Any) -> None:
         connection_id=CONNECTION_KEY.connection_id,
     )
     assert stored is not None
-    edit = changes.pop("credentials", None)
-    if edit is not None:
-        changes["credentials"] = edit(dict(stored.credentials))
-    await world.control_plane.connections.put(replace(stored, **changes))
+    credentials = edit(dict(stored.credentials)) if edit is not None else stored.credentials
+    await world.control_plane.connections.put(
+        replace(stored, status=status, credentials=credentials)
+    )
 
 
 def _without_email(credentials: dict[str, Any]) -> dict[str, Any]:
+    """Drop the Jira email from ``credentials``."""
     credentials.pop("email")
     return credentials
 
 
 def _cloud_pat(credentials: dict[str, Any]) -> dict[str, Any]:
+    """Switch ``credentials`` to a personal access token on Jira Cloud, without the email."""
     return {**_without_email(credentials), "method": "pat"}
 
 
@@ -241,10 +258,11 @@ def _cloud_pat(credentials: dict[str, Any]) -> dict[str, Any]:
 )
 @pytest.mark.asyncio
 async def test_sync_refuses_a_connection_a_run_would_reject(
-    world: ConnectionWorld, edit: Any, issue: str
+    world: ConnectionWorld, edit: CredentialsEdit, issue: str
 ) -> None:
+    """A sync refuses values the schema or the connector rejects, and starts nothing."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
-    await _store_as(world, credentials=edit, status="error")
+    await _store_as(world, status="error", edit=edit)
 
     with pytest.raises(ConnectionValidationError) as invalid:
         await world.service.sync(CONNECTION_KEY, actor="u")
@@ -257,6 +275,7 @@ async def test_sync_refuses_a_connection_a_run_would_reject(
 async def test_a_run_whose_workflow_ended_unrecorded_no_longer_blocks(
     world: ConnectionWorld,
 ) -> None:
+    """A run whose workflow ended without recording it no longer blocks a sync."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     world.runs.active = running_task("ing_0", IngestionTaskState.RUNNING)
     world.submitter.ended.add("ing_0")
@@ -271,6 +290,7 @@ async def test_a_run_whose_workflow_ended_unrecorded_no_longer_blocks(
 async def test_a_connection_whose_runs_keep_settling_stays_busy_after_the_bound(
     world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A connection whose runs keep settling stays busy once the bound is reached."""
     world.runs.active = running_task("ing_0", IngestionTaskState.RUNNING)
     settles: list[str] = []
 
@@ -286,6 +306,7 @@ async def test_a_connection_whose_runs_keep_settling_stays_busy_after_the_bound(
 
 @pytest.mark.asyncio
 async def test_sync_starts_a_valid_connection_whatever_its_status(world: ConnectionWorld) -> None:
+    """A sync starts a connection with valid values, even one in ``needs_reauth``."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     await _store_as(world, status="needs_reauth")
 
@@ -296,6 +317,7 @@ async def test_sync_starts_a_valid_connection_whatever_its_status(world: Connect
 
 @pytest.mark.asyncio
 async def test_a_sync_right_after_the_last_run_ended_starts(world: ConnectionWorld) -> None:
+    """A second sync starts once the first run has ended."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
 
     first = await world.service.sync(CONNECTION_KEY, actor="u")
@@ -306,6 +328,7 @@ async def test_a_sync_right_after_the_last_run_ended_starts(world: ConnectionWor
 
 @pytest.mark.asyncio
 async def test_put_with_sync_now_returns_the_ingestion(world: ConnectionWorld) -> None:
+    """A put with ``sync_now`` returns the ingestion it started."""
     result = await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u", sync_now=True)
 
     assert result.ingestion is not None and result.ingestion["ingestion_id"] == "ing_1"
@@ -313,6 +336,7 @@ async def test_put_with_sync_now_returns_the_ingestion(world: ConnectionWorld) -
 
 @pytest.mark.asyncio
 async def test_delete_removes_documents_then_secrets_then_the_row(world: ConnectionWorld) -> None:
+    """A delete with purge removes the documents, then the secrets, then the row."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     world.runs.active = running_task("ing_running", IngestionTaskState.RUNNING)
     with pytest.raises(HarborAlreadyRunningError):
@@ -336,6 +360,7 @@ async def test_delete_removes_documents_then_secrets_then_the_row(world: Connect
 
 @pytest.mark.asyncio
 async def test_a_failed_removal_keeps_the_row_deleting_and_resumes(world: ConnectionWorld) -> None:
+    """A failed removal keeps the row ``deleting`` until a resume finishes it."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     world.removal.fail = True
 
@@ -356,6 +381,7 @@ async def test_a_failed_removal_keeps_the_row_deleting_and_resumes(world: Connec
 async def test_a_test_with_an_unreadable_env_secret_is_not_an_auth_failure(
     world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A test whose ``env:`` secret the API cannot read says so, not auth failed."""
     monkeypatch.delenv("MISSING_TOKEN", raising=False)
     write = ConnectionWrite(
         "jira", {**JIRA_WRITE.credentials, "api_token": {"secret_ref": "env:MISSING_TOKEN"}}, {}
@@ -373,6 +399,7 @@ async def test_a_test_with_an_unreadable_env_secret_is_not_an_auth_failure(
 
 @pytest.mark.asyncio
 async def test_a_test_with_a_missing_stored_secret_says_so(world: ConnectionWorld) -> None:
+    """A test of a saved connection whose stored secret is gone says so."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     world.secrets.values.clear()
 
@@ -388,6 +415,7 @@ async def test_a_test_with_a_missing_stored_secret_says_so(world: ConnectionWorl
 async def test_testing_form_values_saves_nothing(
     world: ConnectionWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Testing form values reports reachability and saves no connection or secret."""
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", str(tmp_path))
     missing = await world.service.test(
         CONNECTION_KEY,
@@ -414,6 +442,7 @@ async def test_testing_form_values_saves_nothing(
 
 @pytest.mark.asyncio
 async def test_list_and_searchable_hide_nothing_but_secrets(world: ConnectionWorld) -> None:
+    """The admin list and the reader's chips show the tenant's connections only."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     world.runs.scopes["demo/demo-tickets"] = ["scope-1"]
     world.runs.readable["u"] = ("scope-1",)
@@ -437,6 +466,7 @@ async def test_list_and_searchable_hide_nothing_but_secrets(world: ConnectionWor
 
 @pytest.mark.asyncio
 async def test_a_changed_endpoint_never_reuses_a_stored_secret(world: ConnectionWorld) -> None:
+    """A changed ``base_url`` must send the secret again, on save and on test."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     moved = ConnectionWrite("jira", {"base_url": "https://attacker.example", "email": "x@y.z"}, {})
 
@@ -464,6 +494,7 @@ async def test_a_changed_endpoint_never_reuses_a_stored_secret(world: Connection
 async def test_a_reference_sent_back_does_not_carry_a_secret_to_a_new_host(
     world: ConnectionWorld, held: str
 ) -> None:
+    """A secret reference sent back cannot follow the connection to a new host."""
     if held == "env":
         operator_write = ConnectionWrite(
             "jira", {**JIRA_WRITE.credentials, "api_token": {"secret_ref": "env:JIRA_TOKEN"}}, {}
@@ -502,6 +533,7 @@ async def test_a_reference_sent_back_does_not_carry_a_secret_to_a_new_host(
 async def test_a_test_cannot_borrow_another_connections_stored_secret(
     world: ConnectionWorld, origin: WriteOrigin
 ) -> None:
+    """A test of a new connection cannot use another connection's stored secret."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     stored = await world.control_plane.connections.get(
         tenant_id="acme", project_id="demo", connection_id="demo-tickets"
@@ -530,6 +562,7 @@ async def test_a_test_cannot_borrow_another_connections_stored_secret(
 async def test_switching_auth_method_drops_and_retires_the_old_secret(
     world: ConnectionWorld,
 ) -> None:
+    """Switching to an auth method without a secret deletes the old secret."""
     key = ConnectionKey("acme", "demo", "handbook")
     first = await world.service.put(
         key,
@@ -549,6 +582,7 @@ async def test_switching_auth_method_drops_and_retires_the_old_secret(
 
 @pytest.mark.asyncio
 async def test_a_secret_status_sent_back_keeps_the_stored_value(world: ConnectionWorld) -> None:
+    """A secret status pasted back keeps the stored value and adds no secret."""
     first = await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     echoed = {**JIRA_WRITE.credentials, "api_token": first.connection["credentials"]["api_token"]}
 
@@ -560,6 +594,7 @@ async def test_a_secret_status_sent_back_keeps_the_stored_value(world: Connectio
 
 @pytest.mark.asyncio
 async def test_a_failed_sync_now_still_saves_and_reports_why(world: ConnectionWorld) -> None:
+    """A ``sync_now`` refused by a running ingestion still saves and says why."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     world.runs.active = running_task("ing_0")
 
@@ -577,6 +612,7 @@ async def test_a_failed_sync_now_still_saves_and_reports_why(world: ConnectionWo
 
 @pytest.mark.asyncio
 async def test_if_match_star_matches_any_existing_version(world: ConnectionWorld) -> None:
+    """``If-Match: *`` updates any existing version and refuses a missing one."""
     with pytest.raises(HarborPreconditionFailedError):
         await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u", expected_version=ANY_VERSION)
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
@@ -590,6 +626,7 @@ async def test_if_match_star_matches_any_existing_version(world: ConnectionWorld
 
 @pytest.mark.asyncio
 async def test_a_write_that_changes_nothing_stores_nothing(world: ConnectionWorld) -> None:
+    """A write that changes nothing keeps the version, stamps, secrets and activity."""
     first = await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u_alex")
     stored = dict(world.secrets.values)
 
@@ -606,6 +643,7 @@ async def test_a_write_that_changes_nothing_stores_nothing(world: ConnectionWorl
 
 @pytest.mark.asyncio
 async def test_sending_the_same_token_again_clears_needs_reauth(world: ConnectionWorld) -> None:
+    """Sending the same token again clears ``needs_reauth`` without a new secret."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     await world.control_plane.connections.set_status(
         tenant_id="acme", source_key="demo/demo-tickets", status="needs_reauth"
@@ -621,6 +659,7 @@ async def test_sending_the_same_token_again_clears_needs_reauth(world: Connectio
 
 @pytest.mark.asyncio
 async def test_an_unchanged_write_still_starts_sync_now(world: ConnectionWorld) -> None:
+    """An unchanged write with ``sync_now`` still starts the ingestion."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
 
     again = await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u", sync_now=True)
@@ -631,6 +670,7 @@ async def test_an_unchanged_write_still_starts_sync_now(world: ConnectionWorld) 
 
 @pytest.mark.asyncio
 async def test_settings_the_connector_refuses_are_field_errors(world: ConnectionWorld) -> None:
+    """Settings the connector refuses are field errors and store no secret."""
     with pytest.raises(ConnectionValidationError) as caught:
         await world.service.put(
             ConnectionKey("acme", "demo", "site"),
@@ -652,6 +692,7 @@ _REPO = {"owner": "acme", "repo": "handbook"}
 
 @pytest.mark.asyncio
 async def test_only_operator_writes_may_set_an_env_reference(world: ConnectionWorld) -> None:
+    """Only an operator write sets a new ``env:`` reference; an API write keeps it."""
     by_reference = ConnectionWrite(
         "jira",
         {**JIRA_WRITE.credentials, "api_token": {"secret_ref": "env:HARBORRAG_EMBED_API_KEY"}},
@@ -694,6 +735,7 @@ _SITE = {"site_url": "https://acme.sharepoint.com/sites/knowledge"}
 
 @pytest.mark.asyncio
 async def test_only_operators_set_the_sharepoint_token_cache_path(world: ConnectionWorld) -> None:
+    """Only an operator sets the SharePoint token cache path; others may echo it."""
     key = ConnectionKey("acme", "demo", "knowledge")
     with_path = ConnectionWrite(
         "sharepoint", {**_DELEGATED, "token_cache_path": "/var/lib/harborrag/kb.json"}, _SITE
@@ -722,6 +764,7 @@ async def test_only_operators_set_the_sharepoint_token_cache_path(world: Connect
 async def test_a_malformed_sharepoint_tenant_id_is_a_field_issue_on_save_and_test(
     world: ConnectionWorld,
 ) -> None:
+    """A malformed SharePoint tenant ID is a field issue on save and on test."""
     key = ConnectionKey("acme", "demo", "knowledge")
     app = {"method": "app", "tenant_id": "a/b", "client_id": "cid", "client_secret": "secret"}
     write = ConnectionWrite("sharepoint", app, _SITE)
@@ -739,6 +782,7 @@ async def test_a_malformed_sharepoint_tenant_id_is_a_field_issue_on_save_and_tes
 async def test_a_connection_test_never_retries_and_runs_on_its_own_threads(
     world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A connection test turns retries off, caps its timeout and runs on its threads."""
     import threading
 
     from harborrag_runtime.application.control_plane import connection_testing as module
@@ -746,7 +790,7 @@ async def test_a_connection_test_never_retries_and_runs_on_its_own_threads(
 
     seen: dict[str, Any] = {}
 
-    def record(source_type: str, **parts: Any) -> Any:
+    def record(source_type: str, **parts: object) -> NoReturn:
         seen.update(tuning=parts["tuning"], thread=threading.current_thread().name)
         raise ConnectorConfigurationError("stop after recording")
 
@@ -769,7 +813,9 @@ async def test_a_connection_test_never_retries_and_runs_on_its_own_threads(
 async def test_a_sync_now_that_breaks_still_saves_and_reports_why(
     world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def broken(command: Any, *, idempotency_key: str | None) -> dict[str, object]:
+    """A ``sync_now`` that breaks still saves and reports no internal detail."""
+
+    async def broken(command: object, *, idempotency_key: str | None) -> dict[str, object]:
         raise RuntimeError("temporal client exploded")
 
     monkeypatch.setattr(world.submitter, "submit", broken)
@@ -786,6 +832,7 @@ async def test_a_sync_now_that_breaks_still_saves_and_reports_why(
 async def test_a_broken_connectors_yaml_does_not_block_submits(
     world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A broken ``connectors.yaml`` is tried once and fails no submit by itself."""
     from dataclasses import replace
 
     from harborrag_core.contracts.errors import HarborUnavailableError
@@ -826,7 +873,9 @@ def _racing(world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch, times: int)
     original = type(store).put
     raced: list[int] = []
 
-    async def put(self: Any, connection: Any, **kwargs: Any) -> Any:
+    async def put(
+        self: FakeConnectionRepository, connection: Connection, **kwargs: bool | int | None
+    ) -> tuple[Connection, ConnectionPutOutcome]:
         if len(raced) < times:
             raced.append(1)
             current = await self.get(
@@ -846,6 +895,7 @@ def _racing(world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch, times: int)
 async def test_a_save_without_if_match_retries_once_after_a_concurrent_write(
     world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A save without If-Match retries once after a concurrent write."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
     raced = _racing(world, monkeypatch, times=1)
     renamed = ConnectionWrite(
@@ -866,6 +916,7 @@ async def test_a_save_without_if_match_retries_once_after_a_concurrent_write(
 async def test_a_save_that_keeps_losing_the_race_answers_conflict_and_leaks_no_secret(
     world: ConnectionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A save that keeps losing the race answers conflict and leaves no secret."""
     from harborrag_core.contracts.errors import HarborConflictError, HarborPreconditionFailedError
 
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u")
@@ -886,6 +937,7 @@ async def test_a_save_that_keeps_losing_the_race_answers_conflict_and_leaks_no_s
 async def test_stats_errors_count_failed_documents_of_a_cancelled_latest_run(
     world: ConnectionWorld,
 ) -> None:
+    """``stats.errors`` counts the failed documents of a cancelled latest run."""
     await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u_alex")
     cancelled = running_task("ing_9", IngestionTaskState.CANCELLED)
     world.runs.active = cancelled
@@ -902,6 +954,7 @@ async def test_stats_errors_count_failed_documents_of_a_cancelled_latest_run(
 async def test_stats_errors_is_zero_for_a_connection_that_never_ran(
     world: ConnectionWorld,
 ) -> None:
+    """``stats.errors`` is 0 for a connection that never ran."""
     result = await world.service.put(CONNECTION_KEY, JIRA_WRITE, actor="u_alex")
 
     assert result.connection["stats"]["errors"] == 0
@@ -909,6 +962,7 @@ async def test_stats_errors_is_zero_for_a_connection_that_never_ran(
 
 @pytest.mark.asyncio
 async def test_list_batches_the_progress_of_every_latest_run(world: ConnectionWorld) -> None:
+    """The list reads the progress of every latest run in one batch call."""
     for name in ("one", "two", "three"):
         key = replace(CONNECTION_KEY, connection_id=f"demo-{name}")
         await world.service.put(key, JIRA_WRITE, actor="u_alex")

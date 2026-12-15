@@ -1,3 +1,8 @@
+"""Runtime-distinct string identifiers shared by every HarborRAG store.
+
+Access IDs are created only through the ``new_*_id`` helpers so their prefixes stay uniform.
+"""
+
 from __future__ import annotations
 
 from typing import TypeVar
@@ -7,16 +12,22 @@ from pydantic_core import core_schema
 
 TId = TypeVar("TId", bound="HarborId")
 
+USER_ID_PREFIX = "usr_"
+GROUP_ID_PREFIX = "grp_"
+GRANT_ID_PREFIX = "gnt_"
+
 
 class HarborId(str):
     """Runtime-distinct, JSON-compatible identifier used across storage systems."""
 
     @classmethod
     def new(cls: type[TId]) -> TId:
+        """Create an identifier from a random UUID."""
         return cls(str(uuid4()))
 
     @classmethod
     def from_uuid(cls: type[TId], value: UUID) -> TId:
+        """Create an identifier from an existing UUID."""
         return cls(str(value))
 
     @classmethod
@@ -25,6 +36,7 @@ class HarborId(str):
         source_type: object,
         handler: object,
     ) -> core_schema.CoreSchema:
+        """Validate a non-empty string and wrap it in this identifier type."""
         del source_type, handler
         return core_schema.no_info_after_validator_function(
             cls,
@@ -66,3 +78,42 @@ class WorkflowId(HarborId):
 
 class CheckpointId(HarborId):
     """Identifies one checkpoint across HarborRAG stores."""
+
+
+class UserId(HarborId):
+    """Identifies one access-control user."""
+
+
+class GroupId(HarborId):
+    """Identifies one access-control group."""
+
+
+class GrantId(HarborId):
+    """Identifies one access grant."""
+
+
+class ApiKeyId(HarborId):
+    """Identifies one API key without revealing its secret."""
+
+
+class ProjectId(HarborId):
+    """Identifies one project across HarborRAG stores."""
+
+
+class SourceId(HarborId):
+    """Identifies one source across HarborRAG stores."""
+
+
+def new_user_id() -> UserId:
+    """Create a user ID: ``usr_`` plus 32 hex characters."""
+    return UserId(f"{USER_ID_PREFIX}{uuid4().hex}")
+
+
+def new_group_id() -> GroupId:
+    """Create a group ID: ``grp_`` plus 32 hex characters."""
+    return GroupId(f"{GROUP_ID_PREFIX}{uuid4().hex}")
+
+
+def new_grant_id() -> GrantId:
+    """Create a grant ID: ``gnt_`` plus 32 hex characters."""
+    return GrantId(f"{GRANT_ID_PREFIX}{uuid4().hex}")

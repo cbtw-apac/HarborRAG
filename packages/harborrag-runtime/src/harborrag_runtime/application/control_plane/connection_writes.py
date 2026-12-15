@@ -29,24 +29,48 @@ def check_preconditions(
     existing: Connection | None,
     spec: SourceTypeSpec,
     expected_version: int | None,
+    *,
     create_only: bool,
+    deleted_source_type: str | None = None,
 ) -> None:
-    """Refuse a write that would break an immutable field or a precondition, before any I/O."""
+    """Refuse a write that would break an immutable field or a precondition, before any I/O.
+
+    Args:
+        existing: The stored connection, or None when it is missing or deleted.
+        spec: Source type the write sends.
+        expected_version: ``If-Match`` version, when sent.
+        create_only: ``If-None-Match: *`` was sent.
+        deleted_source_type: Source type of the connection deleted without purge that
+            the write would revive, or None when there is none.
+
+    Raises:
+        HarborPreconditionFailedError: ``If-Match`` or ``If-None-Match`` does not hold.
+        HarborImmutableFieldError: The write changes the source type of a stored or
+            deleted connection.
+        ConnectionUnavailableError: The connection is being deleted.
+    """
     if existing is None:
         if expected_version is not None:
             raise HarborPreconditionFailedError("connection does not exist")
+        _refuse_source_type_change(deleted_source_type, spec)
         return
     if existing.status == "deleting":
         raise ConnectionUnavailableError(f"connection {existing.ref!r} is being deleted")
-    if existing.source_type != spec.source_type:
-        raise HarborImmutableFieldError(
-            "source_type cannot change; delete the connection or pick another connection_id",
-            field="source_type",
-        )
+    _refuse_source_type_change(existing.source_type, spec)
     if create_only:
         raise HarborPreconditionFailedError("connection already exists")
     if expected_version is not None and expected_version != existing.version:
         raise HarborPreconditionFailedError("connection version does not match")
+
+
+def _refuse_source_type_change(stored_source_type: str | None, spec: SourceTypeSpec) -> None:
+    """Refuse a write whose source type differs from the stored one, when there is one."""
+    if stored_source_type is not None and stored_source_type != spec.source_type:
+        raise HarborImmutableFieldError(
+            "source_type cannot change; delete the connection with purge=true or pick "
+            "another connection_id",
+            field="source_type",
+        )
 
 
 def plan_credentials(
@@ -57,6 +81,14 @@ def plan_credentials(
     A secret left out, echoed as its status, or sent back as the reference it
     already holds keeps its stored value only when it belongs to the auth method
     being written and no endpoint field changed.
+
+    Args:
+        incoming: Credentials as sent.
+        existing: The stored connection, or None for a new one.
+        spec: Source type the write sends.
+
+    Returns:
+        The credentials to write, and the names of the stored secrets to keep.
 
     Raises:
         ConnectionValidationError: An endpoint changed while a stored secret would be kept.
@@ -98,6 +130,12 @@ def refuse_operator_fields(
 ) -> None:
     """Refuse an API write that only operators may make, such as setting a worker path.
 
+    Args:
+        spec: Source type the write sends.
+        write: The write as sent.
+        existing: The stored connection, or None for a new one.
+        origin: Who sends the write; only ``api`` writes are checked.
+
     Raises:
         ConnectionValidationError: ``origin`` is ``api`` and an operator-only field
             changes or an API-only install rule refuses the config.
@@ -117,12 +155,12 @@ def secret_sources(origin: WriteOrigin) -> frozenset[SecretSource]:
     return frozenset({"stored", "env"}) if origin == "operator" else frozenset({"stored"})
 
 
-def _is_status_echo(value: Any) -> bool:
+def _is_status_echo(value: object) -> bool:
     """Report whether ``value`` is a ``SecretStatus`` sent back as read."""
     return isinstance(value, Mapping) and "set" in value and "secret_ref" not in value
 
 
-def _endpoint(value: Any) -> str | None:
+def _endpoint(value: object) -> str | None:
     """Normalize an endpoint URL for comparison; blank counts as unset."""
     text = str(value).strip().rstrip("/").casefold() if value is not None else ""
     return text or None
@@ -144,6 +182,16 @@ def validate_write(
     tenant_id: str,
 ) -> ValidatedConnection:
     """Check the write against the source type's schemas, then against its connector.
+
+    Args:
+        spec: Source type the write sends.
+        credentials: Credentials as they will be once the write applies.
+        write: The write as sent.
+        existing: The stored connection, whose tuning a write without one keeps.
+        tenant_id: Tenant that owns the connection.
+
+    Returns:
+        The validated credentials, config and tuning.
 
     Raises:
         ConnectionValidationError: A schema or the connector rejects the values.

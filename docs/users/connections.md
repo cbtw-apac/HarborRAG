@@ -340,8 +340,29 @@ These routes need the `editor` role, except the reader list.
 | `GET /v1/admin/connections` | Every connection in the tenant, those needing attention (`needs_reauth`, `error`) first. Filter with `project_id`, `source_type`, `status` (`active`, `needs_reauth`, `error` or `deleting`) and `scheduled` (`true` keeps the connections that have a schedule that is not paused, `false` the others, before the page is cut); page with `limit` and `cursor`. |
 | `GET /v1/admin/projects/{project_id}/connections/{connection_id}` | One connection. Secrets come back as their status, never the value. The `ETag` header is the version. |
 | `PUT /v1/admin/projects/{project_id}/connections/{connection_id}` | Creates or overwrites the connection. `config` is replaced whole, and so is `advanced` unless it is left out. Send `If-Match` with the `ETag` you read to fail with `412` if someone changed it since, `If-Match: *` to update only, or `If-None-Match: *` to create only. `source_type` cannot change (`409 immutable_field`, `details` `{"field": "source_type"}`). A `PUT` that changes nothing stores nothing: the `ETag` and `updated_at` stay the same. Saving never starts an ingestion. |
-| `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets are deleted, then the row. `purge=true` also drops its Postgres history. |
+| `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets are deleted. Without `purge=true` the connection is then hidden, with its Postgres history kept: no read or list shows it, and a `PUT` of the same `connection_id` creates it again as the same source. `purge=true` also drops its Postgres history and then the connection itself. |
 | `GET /v1/projects/{project_id}/connections` | Role `reader`: the project's connections, for filter chips. Under `source_acl` it lists only connections with a source the caller may read, so a connection never ingested, which has no source yet, is hidden; a caller who may read more than 10,000 sources gets `409 invalid_state`. Under `tenant_shared` it lists every connection. Each item's `documents` counts all of the connection's documents, not only the readable ones. |
+
+A connection deleted without `purge=true` keeps its source row with the status
+`deleted`, because its documents in Postgres still name that source. The row is hidden
+from every read and list. A `PUT` of the same `connection_id` in the same project
+revives the same source, so its documents keep their project and source; it answers
+`201`, `If-None-Match: *` succeeds, and `If-Match` fails with `412` because the connection
+does not exist. The revival keeps the `source_type`: a `PUT` with another one answers
+`409 immutable_field`. To drop the Postgres history of a connection deleted without
+`purge=true`, revive it this way and then delete it with `purge=true`, or delete its
+project. The same `connection_id` in another project creates a new, separate
+source. The row also keeps its `source_key`. A `connectors.yaml` entry that pins the
+same `source_key` under another project or `connection_id` is therefore skipped, and
+the import logs `config.connection_import_connection_exists`. Give such an entry a
+key no deleted connection holds. A connection created through the API cannot meet this,
+because its `source_key` defaults to `PROJECT_ID/CONNECTION_ID`.
+
+`DELETE /v1/admin/projects/{project_id}` removes a project that has no live
+connections. When its only connections are deleted ones, it purges them inside the
+request, then deletes the project. If that purge fails, the answer is `503`, the project
+stays, and sending the same request again finishes the purge. With `cascade=true` the
+background job purges the deleted connections first, then the live ones.
 
 A connection read, saved or listed through `/v1/admin` carries `next_run_at`: the
 earliest next slot among its schedules that are not paused; see
@@ -392,7 +413,8 @@ Runs in the tenant, newest first. Page with `limit` (default 20, 1 to 100) and
 `project_id` and `connection_ref` also keep the runs of a connection deleted without
 `purge=true`. A deleted connection that was imported from `connectors.yaml` with a key
 that has no `project_id/` prefix, such as `jira-main`, is the exception: its runs no
-longer match either filter.
+longer match either filter until a `PUT` of the same `connection_id` creates it again,
+which keeps its key.
 
 From a terminal, `harborrag ingestions list` takes the same filters, such as
 `--trigger schedule` and `--schedule-id demo-tickets-hourly`.

@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
-from harborrag_engine.security import ApiKeyManagementService, CreatedKey
+from harborrag_engine.security import ApiKeyManagementService, CreatedKey, KeyNotFound
 
 KEY_TABLE = "mcp_api_keys"
 
@@ -111,13 +111,19 @@ async def _service(settings: RuntimeSettings) -> tuple[ApiKeyManagementService, 
         create_control_plane_engine,
         create_session_factory,
     )
+    from harborrag_adapters.repositories.database.control_plane.known_tenants import (
+        SqlKnownTenants,
+    )
     from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
         SqlApiKeyManager,
     )
 
     engine = create_control_plane_engine(settings.control_db_url.get_secret_value())
-    manager = SqlApiKeyManager(create_session_factory(engine))
-    return ApiKeyManagementService(manager, environment=settings.env), engine
+    sessions = create_session_factory(engine)
+    service = ApiKeyManagementService(
+        SqlApiKeyManager(sessions), SqlKnownTenants(sessions), environment=settings.env
+    )
+    return service, engine
 
 
 async def ensure_key_schema(
@@ -196,10 +202,13 @@ async def create_key(  # noqa: PLR0913 - one argument per CLI option
         await engine.dispose()
 
 
-async def list_keys(settings: RuntimeSettings, tenant_id: str) -> list[dict[str, Any]]:
+async def list_keys(
+    settings: RuntimeSettings, *, operator: str, tenant_id: str
+) -> list[dict[str, Any]]:
     service, engine = await _service(settings)
     try:
-        return [describe(record) for record in await service.list_keys(tenant_id)]
+        records = await service.list_keys(operator=operator, tenant_id=tenant_id)
+        return [describe(record) for record in records]
     finally:
         await engine.dispose()
 
@@ -207,21 +216,14 @@ async def list_keys(settings: RuntimeSettings, tenant_id: str) -> list[dict[str,
 async def revoke_key(
     settings: RuntimeSettings, *, operator: str, key_id: str, reason: str
 ) -> Literal["revoked", "already_revoked", "not_found"]:
-    from harborrag_adapters.repositories.database.control_plane.engine import (
-        create_session_factory,
-    )
-    from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
-        SqlApiKeyReader,
-    )
-
     service, engine = await _service(settings)
     try:
-        if await service.revoke_key(operator=operator, key_id=key_id, reason=reason):
-            return "revoked"
-        known = await SqlApiKeyReader(create_session_factory(engine)).get_by_key_id(key_id)
-        return "not_found" if known is None else "already_revoked"
+        revoked = await service.revoke_key(operator=operator, key_id=key_id, reason=reason)
+    except KeyNotFound:
+        return "not_found"
     finally:
         await engine.dispose()
+    return "revoked" if revoked else "already_revoked"
 
 
 async def revoke_owner(
