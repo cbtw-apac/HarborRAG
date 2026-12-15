@@ -52,6 +52,7 @@ from harborrag_engine.security.access_admin_service import (
     AccessAdminService,
 )
 from harborrag_engine.security.access_service import AccessService, AccessServiceOptions
+from harborrag_runtime.config.settings import CONTROL_DB_POOL_RECYCLE_SECONDS
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -182,6 +183,8 @@ def open_access_admin(
     Never uses the read-only access login: every admin change writes. The reader also
     runs on this login, so each call checks the actor's key and fresh grants with the same
     login that writes the change (PR6-R3). The search path keeps ``HARBORRAG_ACCESS_DB_URL``.
+    The API keeps this engine open, so a connection is pinged before use: one that the
+    database dropped is replaced instead of failing the change.
 
     Args:
         settings: Runtime settings; ``control_db_url`` and ``env`` decide the wiring.
@@ -190,7 +193,11 @@ def open_access_admin(
     Returns:
         Resources the caller closes with ``aclose``.
     """
-    engine = create_control_plane_engine(settings.control_db_url.get_secret_value())
+    engine = create_control_plane_engine(
+        settings.control_db_url.get_secret_value(),
+        pool_pre_ping=True,
+        pool_recycle=CONTROL_DB_POOL_RECYCLE_SECONDS,
+    )
     lookup_timeout = timedelta(seconds=settings.access_lookup_timeout_seconds)
     reader = SqlPermissionReader(engine, timeout=lookup_timeout)
     store = SqlAccessAdminStore(create_session_factory(engine))
