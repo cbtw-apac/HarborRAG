@@ -23,6 +23,8 @@ server, and give each deployment its own Temporal namespace.
 - Search over HTTP for the passages your key may read, optionally limited to projects or sources you name. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - An open chat or ingestion event stream checks its key again while it runs, and ends with an error event once the key no longer passes. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - Read one passage over HTTP by the ID a search returned; a passage your key may not read answers not found, like an unknown ID. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
+- `harborrag acl canary-reset` resets a development stack's ACL test tenants to the canary corpus and writes their new keys to a private file. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- Connection reads, saves and lists show `source_id`, the ID a grant on one source names. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 
 #### harborrag-adapters
 
@@ -58,6 +60,7 @@ server, and give each deployment its own Temporal namespace.
 #### Deployment
 
 - Alerts for access drift and other final-check drops, with runbooks, and an Access row on the Online overview and MCP and retrieval dashboards. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- Troubleshooting explains how to find a connection or project removal that waits on a failing cleanup, and how to release it without leaving the removed content in Qdrant. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 
 ### Changed
 
@@ -142,10 +145,15 @@ server, and give each deployment its own Temporal namespace.
 
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - The MCP server closes all its connections at shutdown even when an earlier one fails to close. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- Deleting a connection again after a failed removal now finishes the failed cleanup before it purges, and a connection or project delete waits while a cleanup of the connection's documents keeps failing. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 
 #### harborrag-mcp-server
 
 - An MCP call refused during a permission outage before its tool runs now counts as a tool-call error, even when the audit trail cannot be written. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+
+#### harborrag-adapters
+
+- Purging a connection also deletes its finished cleanup jobs, their manifests and its summary state. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 
 ### Security
 
