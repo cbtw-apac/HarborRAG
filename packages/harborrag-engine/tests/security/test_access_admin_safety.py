@@ -13,7 +13,8 @@ from harborrag_core.contracts.errors import (
     HarborAuthorizationUnavailableError,
     HarborValidationError,
 )
-from harborrag_core.security.access_admin import AccessChange, AuditActor
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security.access_admin import AccessChange, AuditActor, IssuedKey
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT
 from harborrag_core.security.grants import Caller, CallerAccess, CallerKind
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
@@ -156,3 +157,35 @@ async def test_a_lost_answer_still_drops_the_keys_cached_context(ending: str) ->
 
     with pytest.raises(HarborAuthError):
         await world.actor("hr.user")
+
+
+@pytest.mark.parametrize("tenant_id", ["a:b", "a/b", "-a", "a\n", "\u0430cme"])
+async def test_a_tenant_id_no_store_can_name_is_refused_before_delivery(tenant_id: str) -> None:
+    """Qdrant, the graph and the object store name a tenant's data after its ID.
+
+    Kills the mutant: the bootstrap's own looser rule, which commits a tenant and a key
+    that no ingestion or search can ever use.
+    """
+    world = build_world(InMemoryAccessStore.resources_only(CANARY_CORPUS))
+    request = replace(bootstrap_request(), tenant_id=TenantId(tenant_id))
+    delivered: list[IssuedKey] = []
+
+    async def deliver(issued: IssuedKey) -> None:
+        delivered.append(issued)
+
+    with pytest.raises(HarborValidationError) as raised:
+        await world.admin.bootstrap_admin(request, deliver=deliver)
+
+    assert raised.value.details == {"field": "tenant_id"}
+    assert delivered == []
+
+
+async def test_a_key_name_that_starts_with_a_hyphen_is_refused_with_the_rule_it_breaks() -> None:
+    """Kills the mutant: a message whose rule ``-ci`` already follows."""
+    world = corpus_world()
+    actor = await world.actor("acl.admin")
+
+    with pytest.raises(HarborValidationError, match="starting with a letter or digit"):
+        await world.admin.issue_key(actor, owner=_owner(world), name="-ci", lifetime=HOUR)
+
+    assert await world.admin.issue_key(actor, owner=_owner(world), name="ci-1", lifetime=HOUR)

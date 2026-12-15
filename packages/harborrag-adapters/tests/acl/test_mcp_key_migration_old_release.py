@@ -6,6 +6,7 @@ writes there must fail rather than report success while the key keeps working.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from collections.abc import Callable
@@ -55,15 +56,17 @@ def _migrate_behind(database: SyncDatabase, statement: str, migrate: Callable[[]
     """Run ``migrate`` while another session holds ``statement`` written but not committed.
 
     The session commits once the migration waits for it, or after ``WAIT_SECONDS`` when the
-    migration never does, so a migration that takes no lock fails on what it copied.
+    migration never does, which fails the test.
     """
-    written = threading.Event()
+    written, waited = threading.Event(), threading.Event()
 
     def hold(connection: sa.Connection) -> None:
         connection.execute(sa.text(statement))
         written.set()
         deadline = time.monotonic() + WAIT_SECONDS
-        while time.monotonic() < deadline and not connection.scalar(sa.text(BLOCKED_BY_ME)):
+        while time.monotonic() < deadline and not waited.is_set():
+            if connection.scalar(sa.text(BLOCKED_BY_ME)):
+                waited.set()
             time.sleep(0.01)
 
     def run() -> None:
@@ -80,6 +83,7 @@ def _migrate_behind(database: SyncDatabase, statement: str, migrate: Callable[[]
         migrate()
     finally:
         holder.join(timeout=10)
+    assert waited.is_set(), "the migration never waited for the open transaction"
 
 
 @pytest.mark.parametrize(
@@ -212,3 +216,37 @@ def test_a_refused_downgrade_leaves_the_old_table_closed(previous_database: _Mig
     assert _revision(database) == REVISION
     with pytest.raises(DBAPIError, match=MOVED):
         database.execute(_revoke_old(str(key["key_id"])))
+
+
+def test_a_short_owner_spelled_like_a_cut_name_keeps_its_name(
+    previous_database: _Migrated,
+) -> None:
+    """The long owner's cut name then takes more of its digest, so the two stay apart.
+
+    Kills the mutant: a cut name never compared with the names of the other owners.
+    """
+    database, config = previous_database
+    long_owner = "user-" + "x" * 121
+    cut = f"mcp-{long_owner}"[:119] + "-" + hashlib.sha256(long_owner.encode()).hexdigest()[:8]
+    short_owner = cut.removeprefix("mcp-")
+    _insert(
+        database,
+        "mcp_api_keys",
+        [
+            _mcp_key(generate_key("dev"), owner, name=f"key-{index}")
+            for index, owner in enumerate((long_owner, short_owner))
+        ],
+    )
+
+    command.upgrade(config, REVISION)
+
+    names = dict(
+        _query(
+            database,
+            "SELECT k.legacy_owner, g.name FROM acl_api_keys k JOIN acl_groups g "
+            "ON g.group_id = k.group_id",
+        )
+    )
+    assert names[short_owner] == cut
+    assert names[long_owner] != cut
+    assert len(str(names[long_owner])) == 128

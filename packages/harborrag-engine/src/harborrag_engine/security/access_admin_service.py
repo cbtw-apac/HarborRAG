@@ -130,7 +130,8 @@ class BootstrapRequest:
     """What a tenant's first admin is made of, or which admin gets a recovery key.
 
     Attributes:
-        tenant_id: Tenant to bootstrap: 1 to 128 characters, no whitespace, not ``*``.
+        tenant_id: Tenant to bootstrap: 1 to 128 ASCII letters, digits, ``.``, ``_`` or
+            ``-``, starting with a letter or digit.
         email: Admin's email in any case; stored lowercase.
         display_name: Admin's name in listings, 1 to 256 characters once stripped. Not
             used by ``reissue_admin_key``.
@@ -239,9 +240,8 @@ class AccessAdminService:
             The new IDs and the key, with the raw key shown this once.
 
         Raises:
-            HarborValidationError: The tenant ID is blank, holds whitespace, is longer than
-                128 characters, or is ``*`` or the reserved platform tenant;
-                ``details["field"]`` is ``tenant_id``.
+            HarborValidationError: A field of the request is out of bounds, such as a tenant
+                ID that ``check_tenant_id`` refuses; ``details["field"]`` names it.
             HarborAlreadyExistsError: The tenant already has a tenant-wide admin grant, or the
                 email or group name is taken.
         """
@@ -269,8 +269,9 @@ class AccessAdminService:
     ) -> IssuedKey:
         """Issue a new key to an existing admin of the whole tenant, as a bootstrap does.
 
-        For a tenant whose admin keys have all expired or been revoked. Runs without an
-        actor, for an operator with direct store access, and adds no user, group or
+        For an admin whose key expired, was revoked or was lost, or is about to expire. The
+        admin's other keys stay as they are, so a lost key must be revoked too. Runs without
+        an actor, for an operator with direct store access, and adds no user, group or
         grant: the user named by ``request.email`` must be in a group holding an admin
         grant on the whole tenant. The audit row is ``key.issued`` by
         ``system:bootstrap:<operator>``. The key is delivered before it is committed, with
@@ -286,9 +287,8 @@ class AccessAdminService:
             The key, with the raw key shown this once.
 
         Raises:
-            HarborValidationError: The tenant ID is blank, holds whitespace, is longer than
-                128 characters, or is ``*`` or the reserved platform tenant;
-                ``details["field"]`` is ``tenant_id``.
+            HarborValidationError: A field of the request is out of bounds, such as a tenant
+                ID that ``check_tenant_id`` refuses; ``details["field"]`` names it.
             HarborNotFoundError: No user of the tenant has this email and an admin grant on
                 the whole tenant; the same error whichever part is missing.
         """
@@ -524,14 +524,15 @@ class AccessAdminService:
     ) -> IssuedKey:
         """Replace a key by a new one for the same owner and name.
 
-        The old key keeps working until ``grace`` has passed, then expires. Its cached
-        contexts in this process are dropped at once. A key moved from an earlier release
+        The old key keeps working until ``grace`` has passed or its own expiry comes,
+        whichever is earlier; a rotation never extends it. Its cached contexts in this
+        process are dropped at once. A key moved from an earlier release
         passes its old owner on, so the new key acts for that owner too.
 
         Args:
             actor: The admin.
             key_id: Key to replace, taken from the path; it must be unrevoked and unexpired.
-            grace: How long the old key keeps working, from 0 to 7 days.
+            grace: Longest the old key keeps working, from 0 to 7 days.
             lifetime: Lifetime of the new key, from 1 hour to the environment's maximum.
 
         Returns:
@@ -590,8 +591,9 @@ class AccessAdminService:
     ) -> AccessExplanation:
         """Tell whether a key of the actor's tenant may read a document, and why.
 
-        A live key reads what the user or group it acts for may read. A revoked or expired
-        key reads nothing, with the reason ``KEY_NOT_LIVE``. Raises as ``explain`` does,
+        A live key reads what the user or group it acts for may read. A key that is revoked,
+        expired or issued for another environment reads nothing here, with the reason
+        ``KEY_NOT_LIVE``. Raises as ``explain`` does,
         with the key in the user's place.
         """
         grants = await self._require_tenant_admin(actor)
@@ -599,7 +601,7 @@ class AccessAdminService:
         if key is None:
             raise _not_found()
         owner = await self._explain(grants, key.owner, document_id)
-        return key_explanation(key, owner, self._clock())
+        return key_explanation(key, owner, environment=self._options.environment, now=self._clock())
 
     async def _explain(
         self, grants: Sequence[Grant], subject: Caller, document_id: DocumentId

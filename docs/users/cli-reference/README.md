@@ -665,8 +665,8 @@ uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
   another, never to the terminal. `--migrate` applies pending control-database
   migrations. A second bootstrap of the same tenant is refused while any group holds an
   admin grant on the whole tenant.
-- `bootstrap-admin --reissue` gives an existing admin a new personal key, for a tenant
-  whose admin keys expired or were revoked. The user named by `--email` must be in a
+- `bootstrap-admin --reissue` gives an existing admin a new personal key, when the old
+  one expired, was revoked or was lost. It revokes no key. The user named by `--email` must be in a
   group with an admin grant on the whole tenant; nothing else is created. `--name` and
   `--group-name` are refused with it, and an email that names no such admin exits 3.
   Pass a new `--key-name` or `--secret-output`, because the first key's file usually
@@ -695,8 +695,8 @@ commands. A command prints the object itself, such as `{"key_id": …, "environm
 see [Global options](#global-options).
 `bootstrap-admin` and `revoke` never default it: `bootstrap-admin` needs an explicit
 `--tenant`, so a forgotten tenant cannot mint a live key in the default tenant, and it
-refuses a tenant ID that is blank, holds a space, is longer than 128 characters or is
-`*` or `__platform__`. A well-formed but mistyped tenant ID still creates a new tenant,
+refuses a tenant ID that is not 1 to 128 ASCII letters, digits, `.`, `_` or `-`, starting
+with a letter or digit. A well-formed but mistyped tenant ID still creates a new tenant,
 so check it before you run the command. `revoke` needs `--key-id` alone, or `--owner` together with an
 explicit `--tenant`, so revoking every key of an owner cannot hit a default tenant by
 accident. Both commands refuse a missing `--tenant` with exit 2. `--secret-output -` is

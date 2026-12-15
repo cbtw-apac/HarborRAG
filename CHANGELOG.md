@@ -17,7 +17,7 @@ server, and give each deployment its own Temporal namespace.
 - Run a connection's ingestion on an interval or a cron timetable with `/v1/admin/schedules`. Create, update, pause, resume and delete schedules, and read each schedule's recent slots. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
-- `harborrag auth bootstrap-admin` creates a tenant's first admin user, an admin group with an admin grant on the whole tenant, and a personal key written to a private file. With `--reissue` it gives an existing tenant admin a new key after every admin key expired or was revoked. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- `harborrag auth bootstrap-admin` creates a tenant's first admin user, an admin group with an admin grant on the whole tenant, and a personal key written to a private file. With `--reissue` it gives an existing tenant admin a new key when the old one expired, was revoked or was lost. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
 #### harborrag-adapters
 
@@ -61,7 +61,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-adapters
 
 - The upgrade moves every MCP key stored in the control database into the new access tables. Each key keeps its secret, its state and its old owner, and gets read access to its tenant. Keys in `config/mcp/keys.yaml` and the owner token do not move. The old key table then refuses every change, so a 2.0.1 `auth keys` command fails instead of reporting a revocation that has no effect. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
-- **Breaking.** The MCP server refuses to start when its database login can write to any table, or create objects in the database or in a schema. Before, it checked reads only. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- **Breaking.** The MCP server refuses to start when its database login can write to any table, or create objects in the database, temporary tables included, or in a schema. Before, it checked reads only. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
 ### Removed
 

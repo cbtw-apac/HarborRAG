@@ -36,18 +36,23 @@ def explanation(grants: Sequence[Grant], facts: DocumentFacts) -> AccessExplanat
     )
 
 
-def key_explanation(key: KeyRecord, owner: AccessExplanation, now: datetime) -> AccessExplanation:
-    """Explain a key: a revoked or expired one reads nothing, a live one what its owner reads.
+def key_explanation(
+    key: KeyRecord, owner: AccessExplanation, *, environment: str, now: datetime
+) -> AccessExplanation:
+    """Explain a key: one this server refuses reads nothing, any other what its owner reads.
+
+    This server refuses a key that is revoked, expired or issued for another environment.
 
     Args:
         key: The stored key.
         owner: The explanation for the user or group the key acts for.
+        environment: Environment this server runs in.
         now: Current time, timezone-aware UTC.
 
     Returns:
-        ``owner`` for a live key, else a refusal with ``KEY_NOT_LIVE``.
+        ``owner`` for a key this server accepts, else a refusal with ``KEY_NOT_LIVE``.
     """
-    if key.revoked_at is None and key.expires_at > now:
+    if key.revoked_at is None and key.expires_at > now and key.environment == environment:
         return owner
     return AccessExplanation(
         allowed=False, grant_id=None, reason=DenyReason.KEY_NOT_LIVE, labels=owner.labels

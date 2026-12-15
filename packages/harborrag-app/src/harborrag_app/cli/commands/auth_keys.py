@@ -118,10 +118,14 @@ def check_secret_output(path: Path) -> None:
 
 
 def _make_private_directories(directory: Path) -> None:
-    """Create ``directory`` and each missing directory above it with mode 0700."""
+    """Create ``directory`` and each missing directory above it with mode 0700.
+
+    Each one is synced into its parent, so a secret written below survives a power loss.
+    """
     missing = [path for path in (directory, *directory.parents) if not path.exists()]
     for path in reversed(missing):
         path.mkdir(mode=0o700, exist_ok=True)
+        _sync_directory(path.parent)
 
 
 def write_secret_file(path: Path, secret: str) -> None:

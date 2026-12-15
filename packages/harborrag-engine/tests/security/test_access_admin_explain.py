@@ -24,6 +24,7 @@ from .admin_world import (
     build_world,
     corpus_world,
     grant_of,
+    loaded_access,
     project_a_admin,
     store_state,
 )
@@ -119,6 +120,26 @@ async def test_a_dead_key_reads_nothing_whatever_its_owner_may_read(ending: str)
     assert (explanation.allowed, explanation.grant_id) == (False, None)
     assert explanation.reason is DenyReason.KEY_NOT_LIVE
     assert explanation.labels.source_id == str(CPM)
+
+
+async def test_a_key_of_another_environment_reads_nothing_here() -> None:
+    """This server refuses a ``staging`` key, whatever its owner may read.
+
+    Kills the mutant: the key's environment left out, so its use here is explained as
+    allowed while the request with it answers 401.
+    """
+    store, raw_keys = InMemoryAccessStore.from_corpus(
+        CANARY_CORPUS, environment="dev", issued_at=CANARY_ISSUED_AT
+    )
+    world = build_world(store, raw_keys, environment="staging")
+    actor = await loaded_access(store, "acl.admin")
+
+    explanation = await world.admin.explain_key(
+        actor, key_id=store.key_id("hr.user"), document_id=_document(world)
+    )
+
+    assert (explanation.allowed, explanation.grant_id) == (False, None)
+    assert explanation.reason is DenyReason.KEY_NOT_LIVE
 
 
 @pytest.mark.parametrize("case", ["unknown_key", "foreign_key", "foreign_document"])

@@ -154,6 +154,9 @@ _ROUTES = {
     "create-on-database": _Route(
         ('GRANT CREATE ON DATABASE "{database}" TO {login}',), ("database {database}",)
     ),
+    "temporary-on-database": _Route(
+        ('GRANT TEMPORARY ON DATABASE "{database}" TO {login}',), ("database {database}",)
+    ),
     "create-on-another-schema": _Route(
         ("CREATE SCHEMA {role}", "GRANT CREATE ON SCHEMA {role} TO {login}"), ("schema {role}",)
     ),

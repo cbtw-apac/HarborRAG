@@ -89,7 +89,7 @@ harborrag auth bootstrap-admin [OPTIONS]
 | `--name` | text |  | The admin's display name; required unless --reissue. |
 | `--key-name` | text | `admin` | Name of the admin's key. |
 | `--group-name` | text |  | Name of the admin group; default tenant-admins. Not with --reissue. |
-| `--reissue` | boolean | `false` | Issue a new key to the existing admin named by --email, for a tenant whose admin keys expired or were revoked; creates no user, group or grant. |
+| `--reissue` | boolean | `false` | Issue a new key to the existing admin named by --email, whose key expired, was revoked or was lost. Revokes no key and creates no user, group or grant. |
 | `--secret-output` | path |  | New file to receive the key (mode 0600); default ~/.harborrag/keys/&lt;key-name&gt;.key. |
 | `--migrate` | boolean | `false` | Apply pending control-plane migrations if the control database is behind. |
 | `--tenant TENANT_ID` | text |  | Tenant to bootstrap; required. Never defaults: HARBORRAG_TENANT_ID and the profile are ignored. |

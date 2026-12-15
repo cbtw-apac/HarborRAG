@@ -55,8 +55,10 @@ Locks: row locks, plus a catalog update for the grants. On PostgreSQL lock_timeo
        first, so a revocation still open then is carried back too.
        SQLite adds the column in place, and copies acl_api_keys in batch mode to add the
        check and to drop both.
-       Offline (--sql) mode emits the column, its check and the grants but moves no
-       key, so a database stamped that way has no migrated key
+       Offline (--sql) mode works on PostgreSQL only. It emits the column, its check,
+       the triggers and the grants but moves no key, so a database stamped that way has
+       no migrated key. On SQLite, Alembic refuses it, here as in 0052, because batch
+       mode must read the table from a live database
 Deploy: before the release that repoints the key adapters to acl_api_keys; both ship in
         the same release. Stop every process of the old release first: one that connects
         as the owner still reads mcp_api_keys, where no later revocation arrives
@@ -95,7 +97,8 @@ _LOCK_TIMEOUT = "SET LOCAL lock_timeout = '5s'"
 _ADD_LEGACY_OWNER = "ALTER TABLE acl_api_keys ADD COLUMN IF NOT EXISTS legacy_owner VARCHAR(128)"
 _DROP_LEGACY_OWNER = "ALTER TABLE acl_api_keys DROP COLUMN legacy_owner"
 _OWNER_CHECK = "ck_acl_api_keys_legacy_owner_no_colon"
-_OWNER_RULE = "legacy_owner IS NULL OR legacy_owner NOT LIKE '%:%'"
+_OWNER_RULE = "legacy_owner IS NULL OR replace(legacy_owner, ':', '') = legacy_owner"
+"""Not ``LIKE``, which stops at a NUL on SQLite and would miss a colon behind it."""
 _ADD_OWNER_CHECK_NOT_VALID = f"""
 DO $$
 BEGIN
@@ -318,22 +321,44 @@ _RESTORE_MCP_READER_GRANT = _swap_mcp_reader_grant(
 _REVOKE_ACCESS_SEQUENCES = """
 DO $$
 DECLARE
-    held record;
-BEGIN
-    FOR held IN
-        SELECT DISTINCT c.relname AS sequence_name, grantee.rolname AS role_name
+    access_sequence_acl CURSOR FOR
+        SELECT DISTINCT
+            c.relname AS sequence_name,
+            grantee.rolname AS role_name,
+            item.grantor::regrole::text AS grantor_name
         FROM pg_catalog.pg_class AS c
         JOIN pg_catalog.pg_namespace AS space ON space.oid = c.relnamespace
         CROSS JOIN LATERAL aclexplode(c.relacl) AS item
         JOIN pg_catalog.pg_roles AS grantee ON grantee.oid = item.grantee
         WHERE space.nspname = 'public'
           AND c.relkind = 'S'
-          AND grantee.rolname IN ('harborrag_search', 'harborrag_access_read')
+          AND grantee.rolname IN ('harborrag_search', 'harborrag_access_read');
+    remaining text;
+BEGIN
+    FOR held IN access_sequence_acl
     LOOP
-        EXECUTE format(
-            'REVOKE ALL ON SEQUENCE public.%I FROM %I', held.sequence_name, held.role_name
+        BEGIN
+            EXECUTE format(
+                'REVOKE ALL ON SEQUENCE public.%I FROM %I', held.sequence_name, held.role_name
+            );
+        EXCEPTION WHEN insufficient_privilege THEN
+            NULL;
+        END;
+    END LOOP;
+    FOR held IN access_sequence_acl
+    LOOP
+        remaining := concat_ws(
+            '; ',
+            remaining,
+            format('%s to %s by %s', held.sequence_name, held.role_name, held.grantor_name)
         );
     END LOOP;
+    IF remaining IS NOT NULL THEN
+        RAISE EXCEPTION 'the access roles still hold a privilege on sequences: %', remaining
+            USING HINT = 'As a superuser, run SET ROLE <by role> and then '
+                'REVOKE ALL ON SEQUENCE <sequence> FROM <to role> for each; '
+                'then apply the migrations again.';
+    END IF;
 END
 $$
 """
@@ -400,7 +425,7 @@ class _ServiceGroup(NamedTuple):
         owner: The keys' owner in ``mcp_api_keys``.
         group_id: ``grp_`` and 32 hex characters of the SHA-256 of tenant and owner.
         grant_id: ``gnt_`` and 32 hex characters of the SHA-256 of tenant, owner and role.
-        name: ``mcp-<owner>``, cut to the 128 characters a group name holds.
+        name: ``mcp-<owner>``, or its start and a digest when that is over 128 characters.
     """
 
     tenant_id: str
@@ -415,24 +440,46 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:_ID_HEX_LENGTH]
 
 
-def _service_group(tenant_id: str, owner: str) -> _ServiceGroup:
-    """Return the group and grant IDs, and the group name, of one tenant and owner."""
+def _service_groups(
+    key_owners: Collection[tuple[str, str]],
+) -> dict[tuple[str, str], _ServiceGroup]:
+    """Return the group of each tenant and owner, no two of a tenant with the same name.
+
+    Args:
+        key_owners: The tenant and owner of every MCP key, each pair once.
+    """
+    names = {(tenant_id, f"mcp-{owner}") for tenant_id, owner in key_owners}
+    return {
+        (tenant_id, owner): _service_group(tenant_id, owner, names)
+        for tenant_id, owner in key_owners
+    }
+
+
+def _service_group(tenant_id: str, owner: str, names: Collection[tuple[str, str]]) -> _ServiceGroup:
+    """Return the group and grant of one tenant and owner; ``names`` are every full name."""
     return _ServiceGroup(
         tenant_id=tenant_id,
         owner=owner,
         group_id=f"grp_{_digest(f'{tenant_id}:{owner}')}",
         grant_id=f"gnt_{_digest(f'{tenant_id}:{owner}:{_READER}')}",
-        name=_group_name(owner),
+        name=_group_name(tenant_id, owner, names),
     )
 
 
-def _group_name(owner: str) -> str:
-    """Return ``mcp-<owner>``, or its start and a digest of the owner when that is too long."""
+def _group_name(tenant_id: str, owner: str, names: Collection[tuple[str, str]]) -> str:
+    """Return ``mcp-<owner>``, or its start and a digest of the owner when that is too long.
+
+    The digest grows past its first 8 characters while the cut name is the full name of
+    another owner of the tenant.
+    """
     name = f"mcp-{owner}"
     if len(name) <= _GROUP_NAME_LENGTH:
         return name
-    digest = _digest(owner)[:_GROUP_NAME_DIGEST_LENGTH]
-    return f"{name[: _GROUP_NAME_LENGTH - len(digest) - 1]}-{digest}"
+    for length in range(_GROUP_NAME_DIGEST_LENGTH, _ID_HEX_LENGTH + 1):
+        cut = f"{name[: _GROUP_NAME_LENGTH - length - 1]}-{_digest(owner)[:length]}"
+        if (tenant_id, cut) not in names:
+            break
+    return cut
 
 
 def _on_postgres() -> bool:
@@ -582,10 +629,9 @@ def _move_keys(connection: sa.Connection) -> None:
     """Fill the keys' tenants, then copy each absent key, group and grant, with audit rows."""
     now = datetime.now(UTC)
     connection.execute(_FILL_TENANTS)
-    groups = {
-        (tenant_id, owner): _service_group(tenant_id, owner)
-        for tenant_id, owner in connection.execute(_KEY_OWNERS)
-    }
+    groups = _service_groups(
+        [(tenant_id, owner) for tenant_id, owner in connection.execute(_KEY_OWNERS)]
+    )
     _refuse_name_clashes(connection, groups.values())
     audit = [
         *_insert_absent_groups(connection, groups.values(), now),

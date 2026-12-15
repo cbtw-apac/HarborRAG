@@ -239,7 +239,7 @@ class AclApiKeyRow(Base):
             "(user_id IS NULL) <> (group_id IS NULL)", name=conv("ck_acl_api_keys_one_owner")
         ),
         sa.CheckConstraint(
-            "legacy_owner IS NULL OR legacy_owner NOT LIKE '%:%'",
+            "legacy_owner IS NULL OR replace(legacy_owner, ':', '') = legacy_owner",
             name=conv("ck_acl_api_keys_legacy_owner_no_colon"),
         ),
         sa.ForeignKeyConstraint(

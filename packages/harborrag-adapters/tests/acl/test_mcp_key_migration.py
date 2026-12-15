@@ -373,6 +373,21 @@ def test_a_legacy_owner_with_a_colon_is_refused(previous_database: _Migrated, ow
     assert _query(database, "SELECT legacy_owner FROM acl_api_keys") == [(BOT,)]
 
 
+@pytest.mark.parametrize("previous_database", ["sqlite"], indirect=True)
+def test_a_colon_behind_a_nul_is_refused_too(previous_database: _Migrated) -> None:
+    """SQLite's ``LIKE`` stops at a NUL, which PostgreSQL cannot store.
+
+    Mutant killed: the check written with ``LIKE``, which lets the owner through.
+    """
+    database, config = previous_database
+    key = _mcp_key(generate_key("dev"), ALEX)
+    _insert(database, "mcp_api_keys", [key])
+    command.upgrade(config, REVISION)
+
+    with pytest.raises(IntegrityError, match=OWNER_CHECK):
+        _update_key(database, key["key_id"], legacy_owner="svc-bot\x00:tail")
+
+
 def test_an_mcp_owner_with_a_colon_stops_the_upgrade(previous_database: _Migrated) -> None:
     """A key whose old owner holds a colon stops 0055, which leaves the database at 0054.
 

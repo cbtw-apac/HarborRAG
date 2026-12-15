@@ -12,7 +12,6 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from harborrag_core.contracts.errors import HarborValidationError
-from harborrag_core.domain.validation import require_tenant_id
 from harborrag_core.schemas.ids import TenantId, new_group_id, new_user_id
 from harborrag_core.security.access_admin import (
     MAX_ADMIN_PAGE_LIMIT,
@@ -23,6 +22,7 @@ from harborrag_core.security.access_admin import (
 )
 from harborrag_core.security.context import ALL_TENANTS, PLATFORM_TENANT_ID
 from harborrag_core.security.grants import ResourceRef
+from harborrag_core.storage.namespace import tenant_namespace
 
 from .api_key_service import KEY_NAME_RE, MAX_LIFETIME, MIN_LIFETIME
 
@@ -32,15 +32,13 @@ if TYPE_CHECKING:
 ALL_TENANT_GRANT_MESSAGE = "all-tenant grants cannot be created"
 OTHER_TENANT_GRANT_MESSAGE = "grants on another tenant cannot be created"
 TENANT_ID_MESSAGE = (
-    "tenant_id must be 1 to 128 characters without whitespace, and not '*' or the reserved "
-    "platform tenant"
+    "tenant_id must be 1 to 128 ASCII letters, digits, '.', '_' or '-', starting with a "
+    "letter or digit"
 )
 MAX_REASON_LENGTH = 256
 MAX_DISPLAY_NAME_LENGTH = 256
 MAX_OPERATOR_LENGTH = 143
 """The 160-character audit actor column minus the 17-character ``system:bootstrap:`` prefix."""
-MAX_TENANT_ID_LENGTH = 128
-"""The length of every tenant ID column."""
 
 
 def invalid(field: str, message: str) -> HarborValidationError:
@@ -73,19 +71,19 @@ def check_storable(value: str, *, field: str) -> None:
 def check_tenant_id(tenant_id: TenantId) -> None:
     """Refuse a tenant ID that the rest of HarborRAG would not accept as one tenant.
 
-    The ID must be 1 to 128 characters with no whitespace anywhere, as every tenant
-    column and domain record requires, and must not be ``*``, which reads as every
-    tenant, or ``PLATFORM_TENANT_ID``, which no tenant context accepts. A padded ID is refused rather than stripped, so it never names a second
-    tenant that looks like the first.
+    The ID must follow ``tenant_namespace``, which names the tenant's vector collections,
+    graph and object prefix. It must not be ``*``, which reads as every tenant, or
+    ``PLATFORM_TENANT_ID``, which no tenant context accepts. A padded ID is refused rather
+    than stripped, so it never names a second tenant that looks like the first.
 
     Args:
         tenant_id: Tenant named by the operator.
     """
     try:
-        require_tenant_id(tenant_id)
+        tenant_namespace(tenant_id)
     except ValueError:
         raise invalid("tenant_id", TENANT_ID_MESSAGE) from None
-    if tenant_id in (ALL_TENANTS, PLATFORM_TENANT_ID) or len(tenant_id) > MAX_TENANT_ID_LENGTH:
+    if tenant_id in (ALL_TENANTS, PLATFORM_TENANT_ID):
         raise invalid("tenant_id", TENANT_ID_MESSAGE)
 
 
@@ -164,7 +162,10 @@ def check_key_name(name: str, *, field: str) -> None:
         field: Name of the argument, for the error.
     """
     if KEY_NAME_RE.fullmatch(name) is None:
-        raise invalid(field, "key name must be 1 to 128 lowercase letters, digits or '-'")
+        raise invalid(
+            field,
+            "key name must be 1 to 128 lowercase letters, digits or '-', starting with a letter or digit",
+        )
 
 
 def check_lifetime(lifetime: timedelta, environment: str) -> None:

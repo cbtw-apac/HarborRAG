@@ -101,6 +101,13 @@ async def _owner_execute(owner_url: sa.URL, statement: str, **values: object) ->
         await connection.execute(sa.text(statement), values)
 
 
+async def _owner_script(owner_url: sa.URL, *statements: str) -> None:
+    """Run the statements on one connection as the owner, then commit them together."""
+    async with _engine(owner_url) as engine, engine.begin() as connection:
+        for statement in statements:
+            await connection.execute(sa.text(statement))
+
+
 def _every_row(table: str) -> sa.Select[tuple[object]]:
     """Return a SELECT of every row of ``table``, its name quoted by SQLAlchemy."""
     return sa.select(sa.text("*")).select_from(sa.table(table)).order_by(sa.text("1"))
@@ -688,6 +695,40 @@ async def test_0055_revokes_sequence_privileges_from_the_access_roles(
     assert writable_before == ("acl_audit_log",)
     assert writable_after == ()
     assert can_update is False
+
+
+async def test_0055_stops_while_another_role_still_grants_a_sequence_to_an_access_role(
+    acl_postgres_url: sa.URL,
+) -> None:
+    """A revoke removes only the owner's own grants, and reports success for the rest.
+
+    0055 names the sequence, the grantee and the grantor, and the database stays at 0054.
+    Kills the mutant: the revokes run without reading back what is left.
+    """
+    config = _build_config(acl_postgres_url.render_as_string(hide_password=False))
+    await asyncio.to_thread(command.downgrade, config, "0054")
+    grantor = f"acl_grantor_{uuid4().hex[:12]}"
+    await _owner_execute(acl_postgres_url, f"CREATE ROLE {grantor} NOLOGIN")
+    try:
+        await _owner_script(
+            acl_postgres_url,
+            f"GRANT UPDATE ON SEQUENCE {_AUDIT_ID_SEQUENCE} TO {grantor} WITH GRANT OPTION",
+            f"SET LOCAL ROLE {grantor}",
+            f"GRANT UPDATE ON SEQUENCE {_AUDIT_ID_SEQUENCE} TO {ACCESS_SEARCH_LOGIN}",
+        )
+
+        with pytest.raises(sa.exc.DBAPIError) as refusal:
+            await asyncio.to_thread(command.upgrade, config, "0055")
+        stamped = await _owner_scalar(acl_postgres_url, "SELECT version_num FROM alembic_version")
+    finally:
+        await _owner_script(
+            acl_postgres_url,
+            f"REVOKE ALL ON SEQUENCE {_AUDIT_ID_SEQUENCE} FROM {grantor} CASCADE",
+            f"DROP ROLE {grantor}",
+        )
+
+    assert f"{_AUDIT_ID_SEQUENCE} to {ACCESS_SEARCH_LOGIN} by {grantor}" in str(refusal.value)
+    assert stamped == "0054"
 
 
 async def test_0055_removes_default_privileges_that_give_the_access_roles_sequences_or_tables(

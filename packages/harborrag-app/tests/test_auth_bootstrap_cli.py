@@ -24,7 +24,7 @@ from harborrag_adapters.repositories.database.control_plane.access_admin_store i
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
 from harborrag_app.cli.commands import auth_bootstrap, auth_keys
-from harborrag_app.cli.main import app
+from harborrag_app.cli.main import app, main
 from harborrag_core.contracts.errors import (
     HarborAlreadyExistsError,
     HarborAuthorizationUnavailableError,
@@ -34,6 +34,7 @@ from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.api_keys import parse_key
 from harborrag_core.security.context import PLATFORM_TENANT_ID
 from harborrag_engine.security import BootstrapRequest
+from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.security import access_operations, api_key_operations
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
@@ -391,17 +392,32 @@ def test_migrate_flag_reaches_the_schema_check_before_the_bootstrap(
 
 
 def test_failed_bootstrap_after_migrating_leaves_stderr_as_the_error_envelope(
-    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    cli_project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Mutant killed: the held migration notice is printed although the command failed."""
+    """The whole command, with the CLI's own log handler, prints nothing but the envelope.
+
+    The settings are stubbed, because the SQLite warning of real ones releases the held
+    notices. Mutant killed: the held migration notice released although the command failed.
+    """
+    monkeypatch.chdir(cli_project)
     monkeypatch.delenv("HARBORRAG_LOG_LEVEL", raising=False)
+    monkeypatch.setattr(logging.getLogger("harborrag"), "handlers", [])
+    settings = RuntimeSettings(control_db_url="postgresql+asyncpg://u:p@localhost/d", env="dev")
+    monkeypatch.setattr(auth_bootstrap, "_settings", lambda: settings)
     monkeypatch.setattr(api_key_operations, "ensure_key_schema", AsyncMock(return_value=True))
-    _refuse_commit(monkeypatch, HarborAlreadyExistsError("taken", existing_id="x"))
+    refusal = AsyncMock(side_effect=HarborAlreadyExistsError("taken", existing_id="x"))
+    monkeypatch.setattr(access_operations, "bootstrap_admin", refusal)
+    arguments = ["auth", "bootstrap-admin", "--tenant", TENANT, "--email", "a@example.com"]
+    arguments += ["--name", "Admin", "--expires-in", "1d", "--migrate", "-o", "json"]
+    capsys.readouterr()
 
-    result = _bootstrap(tmp_path / "admin.key", "--migrate", "-o", "json")
+    code = main([*arguments, "--secret-output", str(tmp_path / "admin.key")])
 
-    assert result.exit_code == 4
-    assert _error(result)["code"] == "already_exists"
+    assert code == 4
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "already_exists"
 
 
 @pytest.mark.parametrize("command", [_bootstrap, _reissue], ids=["bootstrap", "reissue"])
@@ -571,6 +587,28 @@ def test_a_failed_directory_sync_removes_the_file(
     assert not output.exists()
 
 
+def test_each_directory_the_command_creates_is_synced_into_its_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a new machine the secret's whole path survives a power loss, not only its last part.
+
+    Mutant killed: only the secret's own directory synced, so ``~/.harborrag`` can vanish
+    with the one copy of a committed key's secret.
+    """
+    synced: list[int] = []
+    real_fsync = os.fsync
+
+    def record(descriptor: int) -> None:
+        synced.append(os.fstat(descriptor).st_ino)
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", record)
+
+    auth_keys.check_secret_output(tmp_path / ".harborrag" / "keys" / "admin.key")
+
+    assert synced == [tmp_path.stat().st_ino, (tmp_path / ".harborrag").stat().st_ino]
+
+
 def test_a_platform_that_cannot_open_a_directory_still_gets_its_secret_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -723,6 +761,9 @@ def test_unknown_commit_outcome_keeps_the_file_and_names_the_key_and_the_check(
     assert error["details"] == {"key_id": key_id, "secret_written_to": str(output)}
     assert "unknown" in error["message"]
     assert f"harborrag auth keys list --tenant {TENANT}" in error["message"]
+    assert "may still be finishing" in error["message"]
+    assert "new --secret-output" in error["message"]
+    assert "delete the file and" not in error["message"]
     assert f"{type(failure).__name__}: {failure}" in _logged_traceback(caplog)
     assert "hrk_" not in _logged_traceback(caplog) + result.stderr
 

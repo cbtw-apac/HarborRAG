@@ -142,7 +142,9 @@ def _unknown_outcome_message(key_id: str, destination: Path, tenant_id: TenantId
     return (
         f"the outcome of the bootstrap is unknown; key {key_id} may be valid and its secret "
         f"is in {destination}. Run `{list_command}` and look for the key: if it is listed, "
-        "keep the file; if not, delete the file and run the same command again"
+        "keep the file. If not, the commit may still be finishing, so keep the file too and "
+        "run the same command again with a new --secret-output; delete this file only if "
+        "that run succeeds"
     )
 
 
@@ -238,8 +240,8 @@ def bootstrap_admin(  # noqa: PLR0913 - one parameter per documented option, plu
         typer.Option(
             "--reissue",
             help=(
-                "Issue a new key to the existing admin named by --email, for a tenant whose "
-                "admin keys expired or were revoked; creates no user, group or grant."
+                "Issue a new key to the existing admin named by --email, whose key expired, was "
+                "revoked or was lost. Revokes no key and creates no user, group or grant."
             ),
         ),
     ] = False,

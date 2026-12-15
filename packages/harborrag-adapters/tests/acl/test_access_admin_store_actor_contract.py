@@ -30,6 +30,7 @@ from harborrag_adapters.repositories.database.control_plane.permission_reader im
 from harborrag_core.contracts.errors import (
     HarborAuthError,
     HarborError,
+    HarborNotFoundError,
     UnknownReferenceError,
 )
 from harborrag_core.schemas.ids import (
@@ -101,12 +102,20 @@ def _new_group() -> NewGroup:
 
 
 async def _refused(world: AdminWorld, change: AccessChange, actor: AuditActor) -> HarborAuthError:
-    """Apply ``change`` as ``actor``, expecting a refusal that writes nothing."""
+    """Apply ``change`` as ``actor``, expecting an auth refusal that writes nothing."""
     before = await world.row_counts()
     with pytest.raises(HarborAuthError) as refusal:
         await world.store.apply(change, actor=actor, at=AT)
     assert await world.row_counts() == before
     return refusal.value
+
+
+async def _not_found(world: AdminWorld, change: AccessChange, actor: AuditActor) -> None:
+    """Apply ``change`` as ``actor``, expecting the one 404 and nothing written."""
+    before = await world.row_counts()
+    with pytest.raises(HarborNotFoundError, match="^not found$"):
+        await world.store.apply(change, actor=actor, at=AT)
+    assert await world.row_counts() == before
 
 
 @ON_EVERY_STORE
@@ -179,6 +188,63 @@ async def test_a_tenants_admin_changes_nothing_in_another_tenant(admin_world: Ad
     change = NewGroup(TenantId(TENANT_B), new_group_id(), "Support")
 
     assert (await _refused(admin_world, change, _actor(admin_world))).forbidden
+
+
+async def _give_all_tenants(world: AdminWorld, group_id: GroupId) -> None:
+    """Give a group an admin grant on all tenants, as only an operator can."""
+    target = ResourceRef(CBTW_ID, all_tenants=True)
+    await world.seed_grant(Grant(new_grant_id(), group_id, target, GrantRole.ADMIN))
+
+
+@ON_EVERY_STORE
+async def test_an_all_tenants_admin_that_was_removed_cannot_put_itself_back(
+    admin_world: AdminWorld,
+) -> None:
+    """It is still admin of its own tenant, which is not enough to join an ALL group again.
+
+    The service checked it as an ALL admin before the removal. Kills the mutant: only the
+    actor's tenant grant re-checked, so it regains every tenant.
+    """
+    actor, everywhere = _actor(admin_world), NewGroup(CBTW_ID, new_group_id(), "All-Admins")
+    joins = NewMembership(CBTW_ID, everywhere.group_id, admin_world.user_id("acl.admin"))
+    await admin_world.store.apply(everywhere, actor=OPERATOR, at=AT)
+    await _give_all_tenants(admin_world, everywhere.group_id)
+    await admin_world.store.apply(joins, actor=OPERATOR, at=AT)
+    invited = NewMembership(CBTW_ID, everywhere.group_id, admin_world.user_id("nogroup.user"))
+    assert await admin_world.store.apply(invited, actor=actor, at=AT)
+    removal = MembershipRemoval(CBTW_ID, everywhere.group_id, joins.user_id)
+    await admin_world.store.apply(removal, actor=OPERATOR, at=AT)
+
+    await _not_found(admin_world, joins, actor)
+
+
+@ON_EVERY_STORE
+async def test_a_tenant_admin_changes_nothing_of_a_principal_that_gained_all_tenants(
+    admin_world: AdminWorld,
+) -> None:
+    """Each change names HR, its member or that member's key, once HR holds an ALL grant.
+
+    Kills the mutants: any kind of change left out of the re-check. A key issued to a
+    member of HR, or HR's grants or members changed, would reach past the actor's tenant.
+    """
+    actor, readers = _actor(admin_world), admin_world.group_id("HR")
+    member, key_id = admin_world.user_id("hr.user"), admin_world.key_id("hr.user")
+    owner = Caller(CallerKind.USER, member, CBTW_ID)
+    held = await admin_world.store.list_grants(CBTW_ID, group_id=readers, limit=9, after=None)
+    internal = ResourceRef(CBTW_ID, canary_project_id(PROJECT_INTERNAL))
+    await _give_all_tenants(admin_world, readers)
+
+    for change in (
+        NewMembership(CBTW_ID, readers, admin_world.user_id("nogroup.user")),
+        MembershipRemoval(CBTW_ID, readers, member),
+        GroupDeletion(CBTW_ID, readers),
+        _admin_grant(readers, internal),
+        GrantRevocation(CBTW_ID, held.items[0].grant_id),
+        _key_issue(owner),
+        KeyRevocation(CBTW_ID, key_id, "left"),
+        KeyRotation(CBTW_ID, key_id, _key_issue(owner), grace_ends_at=AT),
+    ):
+        await _not_found(admin_world, change, actor)
 
 
 @ON_EVERY_STORE
@@ -307,6 +373,41 @@ async def test_an_admin_being_removed_cannot_land_a_change_behind_the_removal(
         assert grants == ()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.integration
+@pytest.mark.xdist_group("acl_postgres")
+async def test_a_key_that_expires_while_its_change_waits_changes_nothing(
+    acl_postgres_url: sa.URL,
+) -> None:
+    """The wait for the tenant counts: the key must be live when the change is made.
+
+    Kills the mutant: the expiry compared with the time taken before the wait, so a key
+    still changes access for as long as another change holds the tenant.
+    """
+    engine = create_control_plane_engine(acl_postgres_url.render_as_string(hide_password=False))
+    try:
+        world = await SqlCanaryWorld.seed(
+            engine, CANARY_CORPUS, environment="dev", issued_at=CANARY_ISSUED_AT
+        )
+        await world.set_key_expiry("acl.admin", AT + timedelta(seconds=0.3))
+        sessions = create_session_factory(engine)
+        held, store = _HeldStore(sessions), SqlAccessAdminStore(sessions)
+        async with asyncio.timeout(HANG_GUARD_SECONDS):
+            first = asyncio.create_task(held.apply(_new_group(), actor=OPERATOR, at=AT))
+            await held.written.wait()
+            late = NewGroup(CBTW_ID, new_group_id(), "Late")
+            waiting = asyncio.create_task(store.apply(late, actor=_actor(world), at=AT))
+            await _wait_until_blocked(engine)
+            await asyncio.sleep(0.4)
+            held.release.set()
+            await first
+            with pytest.raises(HarborAuthError) as refusal:
+                await waiting
+    finally:
+        await engine.dispose()
+
+    assert not refusal.value.forbidden
 
 
 def _removal_and_undo(

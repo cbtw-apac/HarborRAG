@@ -65,8 +65,8 @@ printed a warning at the end of the start. Compose stops earlier, with
 `env/.env.database` has no such value.
 
 When the role can read a table in schema `public` that the server does not
-need, write to any table in schema `public`, or create objects in the database
-or in a schema, the preflight refuses to start and names those tables, the
+need, write to any table in schema `public`, or create objects in the database,
+temporary tables included, or in a schema, the preflight refuses to start and names those tables, the
 database and the schemas after the fix. The table checks cover schema `public`
 only, where HarborRAG keeps all its tables. A table the role can write is named
 as `write <table>`, even one the server reads. A database that the API of this
@@ -228,8 +228,8 @@ workloads come with the admin API, in a later release.
 3. Inside your repository checkout, create the tenant's first admin, who gets
    the first key. `auth bootstrap-admin` requires `--tenant`, `--email`,
    `--name` (the admin's display name) and `--expires-in`. `--tenant` names the
-   tenant the key may read and never defaults. A tenant ID that is blank, holds
-   a space, is longer than 128 characters or is `*` or `__platform__` is refused
+   tenant the key may read and never defaults. It must be 1 to 128 ASCII letters,
+   digits, `.`, `_` or `-`, starting with a letter or digit; any other ID is refused
    with exit code 2 before anything is written. A well-formed but mistyped tenant
    ID creates a new tenant with a live admin key, so check the ID before you run
    the command:
@@ -268,11 +268,12 @@ person's key, `group:<group_id>` for a group's key, or the old owner of a key
 moved from an earlier release, such as `user-alex`. `group:<group_id>` also
 revokes the moved keys in that group.
 
-### Give an admin a new key after every admin key expired or was revoked
+### Give an admin a new key
 
 When the admin's key has expired, or you revoked it after a lost laptop, the
 tenant still has its admin, and `bootstrap-admin` without `--reissue` stays
-refused. Issue that admin a new key with `--reissue`:
+refused. Issue that admin a new key with `--reissue`, also shortly before a key
+expires. It revokes no key, so revoke a lost one with `auth keys revoke` first:
 
 ```bash
 uv run harborrag auth bootstrap-admin --reissue \
@@ -463,7 +464,7 @@ its own and never gets the Postgres owner or the MinIO root credentials.
 
 | Account | Store | What it may do | Password in `env/.env.database` |
 | --- | --- | --- | --- |
-| `harborrag_mcp` role | Postgres control database | `SELECT` on the 20 tables the server reads, through the `harborrag_mcp_read` role: the published documents and their versions, source scopes and scans, the topology and summary tables behind the reader tools, the API keys in `acl_api_keys`, `setting_overrides` and `setting_revisions`. Sessions start read-only by default, but a session may turn that off, so the grants are what keep the role from writing: the server refuses to start while the role, or any role it may switch to, can read another table in schema `public`, write to any table in schema `public` (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, or `UPDATE` on a sequence that fills a table), owns a table there, or can create objects in the database or in a schema | `POSTGRES_MCP_PASSWORD` |
+| `harborrag_mcp` role | Postgres control database | `SELECT` on the 20 tables the server reads, through the `harborrag_mcp_read` role: the published documents and their versions, source scopes and scans, the topology and summary tables behind the reader tools, the API keys in `acl_api_keys`, `setting_overrides` and `setting_revisions`. Sessions start read-only by default, but a session may turn that off, so the grants are what keep the role from writing: the server refuses to start while the role, or any role it may switch to, can read another table in schema `public`, write to any table in schema `public` (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, or `UPDATE` on a sequence that fills a table), owns a table there, or can create objects in the database, temporary tables included, or in a schema | `POSTGRES_MCP_PASSWORD` |
 | `harborrag-mcp` user | MinIO | Read objects in `harborrag-artifacts` (`s3:GetObject`, `s3:ListBucket`); nothing in `harborrag-raw`, no writes or deletes | `MINIO_MCP_PASSWORD` |
 
 The role cannot read any other table: not the control-plane tables that hold

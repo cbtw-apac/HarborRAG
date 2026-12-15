@@ -22,7 +22,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable, Generator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+from time import monotonic
 from typing import Any, NamedTuple, assert_never
 
 import sqlalchemy as sa
@@ -73,12 +74,18 @@ from harborrag_core.security.access_admin import (
     TenantBootstrap,
     UserRecord,
     require_current_admin,
+    require_reach,
     tenant_of,
 )
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
 
 from .access_admin_audit import audit_row
-from .permission_reader import _key_statement, _loaded_key
+from .permission_reader import (
+    _caller_statement,
+    _groups_and_grants,
+    _key_statement,
+    _loaded_key,
+)
 from .schemas import Base, ProjectRow, SourceRow
 from .schemas_access import (
     AclApiKeyRow,
@@ -343,9 +350,10 @@ class _ChangeWriter:
         if isinstance(change, TenantBootstrap):
             await self._bootstrap(change)
             return True
+        started = monotonic()
         if not await lock_tenant(self.session, tenant_of(change)):
             raise _unknown("tenant not found", "tenant_id")
-        await self._check_actor(change)
+        await self._check_actor(change, self.at + timedelta(seconds=monotonic() - started))
         match change:
             case NewUser() | NewGroup() | NewMembership() | MembershipRemoval() | GroupDeletion():
                 await self._apply_people(change)
@@ -547,33 +555,55 @@ class _ChangeWriter:
         if (await self.session.execute(statement)).first() is None:
             raise HarborNotFoundError(NOT_FOUND_MESSAGE)
 
-    async def _check_actor(self, change: AccessChange) -> None:
-        """Refuse an actor whose key or admin grant is gone; a system actor has no key.
+    async def _check_actor(self, change: AccessChange, now: datetime) -> None:
+        """Refuse an actor without the key, admin grant or reach it needs now.
 
         Runs after the tenant lock, so it reads every change the tenant committed before.
+        A system actor has no key and is not checked.
         """
         if self.actor.key_id is None:
             return
         rows = (await self.session.execute(_key_statement(self.actor.key_id))).all()
-        target = await self._managed_target(change)
-        require_current_admin(self.actor, _loaded_key(rows), target, self.at)
+        target, principal = await self._named(change)
+        actor_grants = require_current_admin(self.actor, _loaded_key(rows), target, now)
+        if principal is not None:
+            held = (await self.session.execute(_caller_statement(principal))).all()
+            require_reach(actor_grants, _groups_and_grants(held)[1])
 
-    async def _managed_target(self, change: AccessChange) -> ResourceRef:
-        """Return what the actor must administer: the grant's target, else the whole tenant."""
+    async def _named(self, change: AccessChange) -> tuple[ResourceRef, Caller | None]:
+        """Return what the actor must administer, and the group or key owner the change names."""
+        tenant_id = tenant_of(change)
+        tenant = ResourceRef(tenant_id)
         match change:
             case NewGrant():
-                return change.grant.target
+                return change.grant.target, _group_caller(tenant_id, change.grant.group_id)
             case GrantRevocation():
-                statement = sa.select(*_GRANT_COLUMNS).where(
-                    AclGrantRow.grant_id == change.grant_id,
-                    AclGrantRow.tenant_id == change.tenant_id,
+                stored_grant = sa.select(*_GRANT_COLUMNS).where(
+                    AclGrantRow.grant_id == change.grant_id, AclGrantRow.tenant_id == tenant_id
                 )
-                row = (await self.session.execute(statement)).one_or_none()
-                if row is None:
-                    raise HarborNotFoundError(NOT_FOUND_MESSAGE)
-                return _grant(row).target
+                grant = _grant(await self._one_or_not_found(stored_grant))
+                return grant.target, _group_caller(tenant_id, grant.group_id)
+            case NewMembership() | MembershipRemoval() | GroupDeletion():
+                return tenant, _group_caller(tenant_id, change.group_id)
+            case KeyIssue():
+                return tenant, change.owner
+            case KeyRevocation() | KeyRotation():
+                key_id = change.key_id if isinstance(change, KeyRevocation) else change.old_key_id
+                stored_key = sa.select(*_KEY_COLUMNS).where(
+                    AclApiKeyRow.key_id == key_id, AclApiKeyRow.tenant_id == tenant_id
+                )
+                return tenant, _key_record(await self._one_or_not_found(stored_key)).owner
+            case NewUser() | NewGroup() | TenantBootstrap():
+                return tenant, None
             case _:
-                return ResourceRef(tenant_of(change))
+                assert_never(change)
+
+    async def _one_or_not_found(self, statement: sa.Select[Any]) -> sa.Row[Any]:
+        """Return the one row ``statement`` selects, or raise the one not-found error."""
+        row = (await self.session.execute(statement)).one_or_none()
+        if row is None:
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
+        return row
 
     async def _check_group(self, tenant_id: TenantId, group_id: GroupId) -> None:
         if not await self._group_exists(tenant_id, group_id):
@@ -753,6 +783,11 @@ class _ChangeWriter:
                 AclUserRow.user_id == user_id, AclUserRow.tenant_id == tenant_id
             )
         )
+
+
+def _group_caller(tenant_id: TenantId, group_id: GroupId) -> Caller:
+    """Return a group as the principal a service key of it acts as."""
+    return Caller(CallerKind.SERVICE, group_id, tenant_id)
 
 
 def _unknown(message: str, field: str) -> UnknownReferenceError:
