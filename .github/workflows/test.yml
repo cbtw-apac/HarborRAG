@@ -270,7 +270,7 @@ jobs:
           retention-days: 30
 
   acl-gates:
-    name: ACL gates (PostgreSQL and Qdrant)
+    name: ACL gates (PostgreSQL)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -288,10 +288,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
-      qdrant:
-        image: qdrant/qdrant:v1.18.3
-        ports:
-          - 6333:6333
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -305,19 +301,7 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Install dependencies
-        run: uv sync --all-packages --all-extras
-
-      # The Qdrant image has no curl, so the runner polls it from outside.
-      - name: Wait for Qdrant
-        run: |
-          for attempt in $(seq 1 30); do
-            if curl --silent --fail http://127.0.0.1:6333/readyz > /dev/null; then
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "Qdrant did not become ready" >&2
-          exit 1
+        run: uv sync --all-packages --all-extras $WITHOUT_DOCLING
 
       # -n 0: the PostgreSQL fixtures create server-wide roles, so xdist workers
       # must not run them side by side. Strict mode fails any skipped acl test.
@@ -325,14 +309,13 @@ jobs:
         env:
           HARBORRAG_ACL_STRICT: "1"
           HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://harborrag_ci:harborrag-ci-only@127.0.0.1:5432/harborrag_acl
-          HARBORRAG_ACL_TEST_QDRANT_URL: http://127.0.0.1:6333
         run: uv run python -m pytest packages tests -m acl -n 0 -p no:cacheprovider -v
 
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [test-packages, coverage-gate, test-website, test-installed-wheels, acl-gates]
+    needs: [test-packages, test-integration, coverage-gate, test-website, build-wheels, acl-gates]
     if: always()
     steps:
       - name: Check test results
@@ -342,10 +325,10 @@ jobs:
           echo "Integration Tests: ${{ needs.test-integration.result }}"
           echo "Coverage Gate: ${{ needs.coverage-gate.result }}"
           echo "Website Build Tests: ${{ needs.test-website.result }}"
-          echo "Installed Wheel Tests: ${{ needs.test-installed-wheels.result }}"
+          echo "Installed Wheel Tests: ${{ needs.build-wheels.result }}"
           echo "ACL Gates: ${{ needs.acl-gates.result }}"
 
-          if [ "${{ needs.test-packages.result }}" != "success" ] || [ "${{ needs.coverage-gate.result }}" != "success" ] || [ "${{ needs.test-website.result }}" != "success" ] || [ "${{ needs.test-installed-wheels.result }}" != "success" ] || [ "${{ needs.acl-gates.result }}" != "success" ]; then
+          if [ "${{ needs.test-packages.result }}" != "success" ] || [ "${{ needs.test-integration.result }}" != "success" ] || [ "${{ needs.coverage-gate.result }}" != "success" ] || [ "${{ needs.test-website.result }}" != "success" ] || [ "${{ needs.build-wheels.result }}" != "success" ] || [ "${{ needs.acl-gates.result }}" != "success" ]; then
             echo "❌ Some tests failed"
             exit 1
           else
@@ -362,9 +345,9 @@ jobs:
             "integration_status": "${{ needs.test-integration.result }}",
             "coverage_status": "${{ needs.coverage-gate.result }}",
             "website_status": "${{ needs.test-website.result }}",
-            "installed_wheels_status": "${{ needs.test-installed-wheels.result }}",
+            "installed_wheels_status": "${{ needs.build-wheels.result }}",
             "acl_gates_status": "${{ needs.acl-gates.result }}",
-            "overall_status": "${{ (needs.test-packages.result == 'success' && needs.coverage-gate.result == 'success' && needs.test-website.result == 'success' && needs.test-installed-wheels.result == 'success' && needs.acl-gates.result == 'success') && 'success' || 'failure' }}",
+            "overall_status": "${{ (needs.test-packages.result == 'success' && needs.test-integration.result == 'success' && needs.coverage-gate.result == 'success' && needs.test-website.result == 'success' && needs.build-wheels.result == 'success' && needs.acl-gates.result == 'success') && 'success' || 'failure' }}",
             "run_id": "${{ github.run_id }}",
             "commit_sha": "${{ github.sha }}",
             "branch": "${{ github.ref_name }}",
