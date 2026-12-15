@@ -39,7 +39,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-engine
 
 - The engine turns an API key into the caller's access, checks each request against it, and re-checks search results before they are returned. Nothing uses it yet. [#177](https://github.com/cbtw-apac/HarborRAG/pull/177)
-- The engine can add users and groups, change memberships, grant and revoke access, issue, rotate and revoke keys, and explain why a person can or cannot read a document. Each change is checked against the caller's admin grants and recorded in the audit log. Nothing calls it over HTTP yet. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- The engine can add users and groups, change memberships, grant and revoke access, issue, rotate and revoke keys, and explain why a person or a key can or cannot read a document. Each change is checked against the caller's key and admin grants, again at the moment it is saved, and recorded in the audit log. Nothing calls it over HTTP yet. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
 ### Changed
 
@@ -60,7 +60,8 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-adapters
 
-- The upgrade moves every existing MCP key into the new access tables. Each key keeps its secret, its state and its old owner, and gets read access to its tenant. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- The upgrade moves every MCP key stored in the control database into the new access tables. Each key keeps its secret, its state and its old owner, and gets read access to its tenant. Keys in `config/mcp/keys.yaml` and the owner token do not move. The old key table then refuses every change, so a 2.0.1 `auth keys` command fails instead of reporting a revocation that has no effect. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- **Breaking.** The MCP server refuses to start when its database login can write to any table, or create objects in the database or in a schema. Before, it checked reads only. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
 ### Removed
 

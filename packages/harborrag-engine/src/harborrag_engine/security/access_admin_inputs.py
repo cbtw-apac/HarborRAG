@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from datetime import timedelta
+from typing import TYPE_CHECKING
 
 from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.domain.validation import require_tenant_id
@@ -23,7 +24,10 @@ from harborrag_core.security.access_admin import (
 from harborrag_core.security.context import ALL_TENANTS, PLATFORM_TENANT_ID
 from harborrag_core.security.grants import ResourceRef
 
-from .api_key_service import KEY_NAME_RE
+from .api_key_service import KEY_NAME_RE, MAX_LIFETIME, MIN_LIFETIME
+
+if TYPE_CHECKING:
+    from .access_admin_service import BootstrapRequest
 
 ALL_TENANT_GRANT_MESSAGE = "all-tenant grants cannot be created"
 OTHER_TENANT_GRANT_MESSAGE = "grants on another tenant cannot be created"
@@ -50,6 +54,20 @@ def invalid(field: str, message: str) -> HarborValidationError:
         The error, with ``details["field"]`` set to ``field``.
     """
     return HarborValidationError(message, details={"field": field})
+
+
+def check_storable(value: str, *, field: str) -> None:
+    """Refuse text holding a NUL or a lone surrogate, which PostgreSQL cannot store.
+
+    Both are valid in JSON. Sent on, they fail as an outage, and the driver's error can
+    quote the value.
+
+    Args:
+        value: Text as given.
+        field: Name of the argument, for the error.
+    """
+    if "\x00" in value or any("\ud800" <= character <= "\udfff" for character in value):
+        raise invalid(field, f"{field} holds a character that cannot be stored")
 
 
 def check_tenant_id(tenant_id: TenantId) -> None:
@@ -80,6 +98,7 @@ def checked_email(raw: str) -> str:
     Returns:
         The stripped, lowercase email.
     """
+    check_storable(raw, field="email")
     try:
         return normalize_email(raw)
     except ValueError:
@@ -87,7 +106,7 @@ def checked_email(raw: str) -> str:
 
 
 def bounded(value: str, *, field: str, longest: int) -> str:
-    """Return ``value`` stripped, or refuse it when blank or longer than ``longest``.
+    """Return ``value`` stripped, or refuse it when blank, too long or not storable.
 
     Args:
         value: Text as given.
@@ -97,6 +116,7 @@ def bounded(value: str, *, field: str, longest: int) -> str:
     Returns:
         The stripped text.
     """
+    check_storable(value, field=field)
     stripped = value.strip()
     if not 1 <= len(stripped) <= longest:
         raise invalid(field, f"{field} must be 1 to {longest} characters")
@@ -129,6 +149,7 @@ def new_group(tenant_id: TenantId, name: str, *, field: str) -> NewGroup:
     Returns:
         The group to create, with a new ID.
     """
+    check_storable(name, field=field)
     try:
         return NewGroup(tenant_id, new_group_id(), name.strip())
     except ValueError:
@@ -144,6 +165,44 @@ def check_key_name(name: str, *, field: str) -> None:
     """
     if KEY_NAME_RE.fullmatch(name) is None:
         raise invalid(field, "key name must be 1 to 128 lowercase letters, digits or '-'")
+
+
+def check_lifetime(lifetime: timedelta, environment: str) -> None:
+    """Refuse a key lifetime outside 1 hour to the environment's maximum.
+
+    Args:
+        lifetime: How long the key works.
+        environment: Environment the key is for, one of ``MAX_LIFETIME``.
+    """
+    longest = MAX_LIFETIME[environment]
+    if not MIN_LIFETIME <= lifetime <= longest:
+        raise invalid("lifetime", f"lifetime must be from 1 hour to {longest.days} days")
+
+
+def check_reissue(request: BootstrapRequest, environment: str) -> None:
+    """Refuse a reissue whose arguments are out of bounds, without reading the store.
+
+    Args:
+        request: The reissue; its display name and group name are not used.
+        environment: Environment the key is for.
+    """
+    check_tenant_id(request.tenant_id)
+    bounded(request.operator, field="operator", longest=MAX_OPERATOR_LENGTH)
+    checked_email(request.email)
+    check_key_name(request.key_name, field="key_name")
+    check_lifetime(request.lifetime, environment)
+
+
+def check_bootstrap(request: BootstrapRequest, environment: str) -> None:
+    """Refuse a bootstrap whose arguments are out of bounds, without reading the store.
+
+    Args:
+        request: The bootstrap.
+        environment: Environment the key is for.
+    """
+    check_reissue(request, environment)
+    new_user(request.tenant_id, request.email, request.display_name)
+    new_group(request.tenant_id, request.group_name, field="group_name")
 
 
 def check_grace(grace: timedelta) -> None:

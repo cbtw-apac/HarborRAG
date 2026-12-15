@@ -61,13 +61,11 @@ from harborrag_core.security.access_admin import (
     UserRecord,
 )
 from harborrag_core.security.access_rules import (
+    FORBIDDEN_MESSAGE,
     NOT_FOUND_MESSAGE,
     Action,
     ActionOutcome,
-    DenyReason,
-    DocumentFacts,
     action_outcome,
-    read_decision,
 )
 from harborrag_core.security.api_keys import KEY_ENVIRONMENTS, KEY_ID_LENGTH, generate_key
 from harborrag_core.security.grants import (
@@ -80,22 +78,21 @@ from harborrag_core.security.grants import (
     covers,
 )
 
+from .access_admin_explain import explanation, key_explanation
 from .access_admin_inputs import (
-    MAX_OPERATOR_LENGTH,
     MAX_REASON_LENGTH,
     bounded,
+    check_bootstrap,
     check_grace,
     check_grant_target,
     check_key_name,
-    check_tenant_id,
+    check_lifetime,
+    check_reissue,
     checked_email,
-    invalid,
     new_group,
     new_user,
     page_after,
 )
-from .access_service import FORBIDDEN_MESSAGE
-from .api_key_service import MAX_LIFETIME, MIN_LIFETIME
 
 DEFAULT_ADMIN_GROUP = "tenant-admins"
 _STUCK_PAGE_MESSAGE = "permission store returned a grant page that does not advance"
@@ -229,9 +226,9 @@ class AccessAdminService:
         fails writes nothing. The secret therefore exists outside the process before the
         key is live: a crash between delivery and commit leaves a file whose key never
         became valid. A commit that fails after delivery is not undone here, and the caller
-        owns what ``deliver`` wrote. Only ``HarborAlreadyExistsError`` and
-        ``HarborValidationError`` say nothing was committed; after any other failure it is
-        unknown whether the key is live.
+        owns what ``deliver`` wrote. Only ``HarborAlreadyExistsError``,
+        ``HarborValidationError`` and ``AccessChangeNotAppliedError`` say nothing was
+        committed; after any other failure it is unknown whether the key is live.
 
         Args:
             request: Tenant, admin user, operator, key and admin group to create.
@@ -249,12 +246,9 @@ class AccessAdminService:
                 email or group name is taken.
         """
         tenant_id = request.tenant_id
-        check_tenant_id(tenant_id)
-        operator = bounded(request.operator, field="operator", longest=MAX_OPERATOR_LENGTH)
+        check_bootstrap(request, self._options.environment)
         user = new_user(tenant_id, request.email, request.display_name)
         group = new_group(tenant_id, request.group_name, field="group_name")
-        check_key_name(request.key_name, field="key_name")
-        self._check_lifetime(request.lifetime)
         grant = Grant(new_grant_id(), group.group_id, ResourceRef(tenant_id), GrantRole.ADMIN)
         now = self._clock()
         issue, issued = self._new_key(
@@ -265,7 +259,7 @@ class AccessAdminService:
         await deliver(issued)
         await self._store.apply(
             TenantBootstrap(user, group, NewGrant(grant), issue),
-            actor=AuditActor.system(f"bootstrap:{operator}"),
+            actor=AuditActor.system(f"bootstrap:{request.operator.strip()}"),
             at=now,
         )
         return BootstrapResult(user.user_id, group.group_id, grant.grant_id, issued)
@@ -299,16 +293,13 @@ class AccessAdminService:
                 the whole tenant; the same error whichever part is missing.
         """
         tenant_id = request.tenant_id
-        check_tenant_id(tenant_id)
-        operator = bounded(request.operator, field="operator", longest=MAX_OPERATOR_LENGTH)
-        email = checked_email(request.email)
-        check_key_name(request.key_name, field="key_name")
-        self._check_lifetime(request.lifetime)
-        admin = await self._tenant_admin_by_email(tenant_id, email)
+        check_reissue(request, self._options.environment)
+        admin = await self._tenant_admin_by_email(tenant_id, checked_email(request.email))
         now = self._clock()
         issue, issued = self._new_key(admin, request.key_name, now + request.lifetime)
         await deliver(issued)
-        await self._store.apply(issue, actor=AuditActor.system(f"bootstrap:{operator}"), at=now)
+        actor = AuditActor.system(f"bootstrap:{request.operator.strip()}")
+        await self._store.apply(issue, actor=actor, at=now)
         return issued
 
     async def add_user(self, actor: CallerAccess, *, email: str, display_name: str) -> UserId:
@@ -350,13 +341,16 @@ class AccessAdminService:
         await self._apply(group, actor)
         return group.group_id
 
-    async def add_member(self, actor: CallerAccess, *, group_id: GroupId, user_id: UserId) -> None:
+    async def add_member(self, actor: CallerAccess, *, group_id: GroupId, user_id: UserId) -> str:
         """Add a user of the actor's tenant to one of its groups.
 
         Args:
             actor: The admin.
             group_id: Group to join, taken from the path.
             user_id: User who joins, taken from the request body.
+
+        Returns:
+            The membership's ID, ``<group_id>:<user_id>``.
 
         Raises:
             HarborNotFoundError: The group is unknown, in another tenant, or holds an ALL
@@ -369,6 +363,7 @@ class AccessAdminService:
         await self._require_group_reach(grants, actor.caller.tenant_id, group_id)
         membership = NewMembership(actor.caller.tenant_id, group_id, user_id)
         await self._apply(membership, actor, path_fields=_GROUP_PATH_FIELDS)
+        return membership.membership_id
 
     async def remove_member(
         self, actor: CallerAccess, *, group_id: GroupId, user_id: UserId
@@ -472,7 +467,7 @@ class AccessAdminService:
             actor: The admin.
             owner: User, or service group, the key acts for; taken from the request body.
             name: Key name matching ``KEY_NAME_RE``.
-            lifetime: From 1 hour to the environment's maximum: 7, 30 or 90 days.
+            lifetime: From 1 hour to the environment's maximum: 7 days in dev, else 90.
 
         Returns:
             The key, with the raw key shown this once.
@@ -484,7 +479,7 @@ class AccessAdminService:
         """
         grants = await self._require_tenant_admin(actor)
         check_key_name(name, field="name")
-        self._check_lifetime(lifetime)
+        check_lifetime(lifetime, self._options.environment)
         tenant_owner = Caller(owner.kind, owner.id, actor.caller.tenant_id)
         await self._require_owner_reach(grants, tenant_owner)
         now = self._clock()
@@ -519,9 +514,10 @@ class AccessAdminService:
             raise _not_found()
         await self._require_owner_reach(grants, found.owner)
         revocation = KeyRevocation(actor.caller.tenant_id, key_id, stated)
-        applied = await self._apply(revocation, actor)
-        self._forget_key(key_id)
-        return applied
+        try:
+            return await self._apply(revocation, actor)
+        finally:
+            self._forget_key(key_id)
 
     async def rotate_key(
         self, actor: CallerAccess, *, key_id: ApiKeyId, grace: timedelta, lifetime: timedelta
@@ -547,7 +543,7 @@ class AccessAdminService:
         """
         grants = await self._require_tenant_admin(actor)
         check_grace(grace)
-        self._check_lifetime(lifetime)
+        check_lifetime(lifetime, self._options.environment)
         tenant = actor.caller.tenant_id
         old = await self._store.find_key(tenant, key_id)
         if old is None:
@@ -558,8 +554,10 @@ class AccessAdminService:
             old.owner, old.name, now + lifetime, legacy_owner=old.legacy_owner
         )
         rotation = KeyRotation(tenant, key_id, issue, grace_ends_at=now + grace)
-        await self._apply(rotation, actor, at=now, path_fields=_ROTATED_KEY_PATH_FIELDS)
-        self._forget_key(key_id)
+        try:
+            await self._apply(rotation, actor, at=now, path_fields=_ROTATED_KEY_PATH_FIELDS)
+        finally:
+            self._forget_key(key_id)
         return issued
 
     async def explain(
@@ -585,15 +583,35 @@ class AccessAdminService:
         tenant = actor.caller.tenant_id
         if not await self._store.has_user(tenant, user_id):
             raise _not_found()
-        _, subject_grants = await self._reader.caller_grants(
-            Caller(CallerKind.USER, user_id, tenant)
-        )
+        return await self._explain(grants, Caller(CallerKind.USER, user_id, tenant), document_id)
+
+    async def explain_key(
+        self, actor: CallerAccess, *, key_id: ApiKeyId, document_id: DocumentId
+    ) -> AccessExplanation:
+        """Tell whether a key of the actor's tenant may read a document, and why.
+
+        A live key reads what the user or group it acts for may read. A revoked or expired
+        key reads nothing, with the reason ``KEY_NOT_LIVE``. Raises as ``explain`` does,
+        with the key in the user's place.
+        """
+        grants = await self._require_tenant_admin(actor)
+        key = await self._store.find_key(actor.caller.tenant_id, key_id)
+        if key is None:
+            raise _not_found()
+        owner = await self._explain(grants, key.owner, document_id)
+        return key_explanation(key, owner, self._clock())
+
+    async def _explain(
+        self, grants: Sequence[Grant], subject: Caller, document_id: DocumentId
+    ) -> AccessExplanation:
+        """Explain a document for a user or group, read fresh; ``grants`` are the actor's."""
+        _, subject_grants = await self._reader.caller_grants(subject)
         if not _is_all_admin(grants) and _any_all_grant(subject_grants):
             raise _not_found()
         facts = (await self._reader.document_facts([document_id])).get(document_id)
-        if facts is None or facts.labels.tenant_id != tenant:
+        if facts is None or facts.labels.tenant_id != subject.tenant_id:
             raise _not_found()
-        return _explanation(subject_grants, facts)
+        return explanation(subject_grants, facts)
 
     async def list_users(
         self, actor: CallerAccess, *, limit: int, cursor: str | None
@@ -797,12 +815,6 @@ class AccessAdminService:
             applied = await self._store.apply(change, actor=_audit_actor(actor), at=when)
         return applied
 
-    def _check_lifetime(self, lifetime: timedelta) -> None:
-        """Refuse a key lifetime outside 1 hour to the environment's maximum."""
-        longest = MAX_LIFETIME[self._options.environment]
-        if not MIN_LIFETIME <= lifetime <= longest:
-            raise invalid("lifetime", f"lifetime must be from 1 hour to {longest.days} days")
-
     async def _tenant_admin_by_email(self, tenant_id: TenantId, email: str) -> Caller:
         """Return the tenant's user with this email who may manage the whole tenant.
 
@@ -962,18 +974,3 @@ def _raise_unless_allowed(outcome: ActionOutcome) -> None:
 def _is_covered(grant: Grant, admin_targets: Sequence[ResourceRef]) -> bool:
     """Tell whether one of the admin targets covers the grant's target."""
     return any(covers(target, grant.target) for target in admin_targets)
-
-
-def _explanation(grants: Sequence[Grant], facts: DocumentFacts) -> AccessExplanation:
-    """Explain the read decision on the document's ACTIVE version with the subject's grants."""
-    if facts.active_version_id is None:
-        return AccessExplanation(
-            allowed=False, grant_id=None, reason=DenyReason.NOT_ACTIVE, labels=facts.labels
-        )
-    decision = read_decision(grants, facts, facts.active_version_id)
-    return AccessExplanation(
-        allowed=decision.allowed,
-        grant_id=decision.grant_id,
-        reason=decision.reason,
-        labels=facts.labels,
-    )

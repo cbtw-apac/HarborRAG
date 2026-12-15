@@ -10,15 +10,36 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import assert_never
+from typing import TYPE_CHECKING, assert_never
 
+from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.schemas.ids import ApiKeyId, GrantId, GroupId, TenantId, UserId
-from harborrag_core.security.access_rules import DenyReason
-from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole
+from harborrag_core.security.access_rules import (
+    FORBIDDEN_MESSAGE,
+    INVALID_KEY_MESSAGE,
+    DenyReason,
+)
+from harborrag_core.security.grants import (
+    Caller,
+    CallerKind,
+    Grant,
+    GrantRole,
+    ResourceRef,
+    covers,
+)
+
+if TYPE_CHECKING:
+    from harborrag_core.ports.access import LoadedKey
 
 MAX_ROTATION_GRACE = timedelta(days=7)
 MAX_KEY_LIFETIME = timedelta(days=365)
+SHORTEST_KEY_LIFE = timedelta(microseconds=1)
+"""The least time after its creation at which a store lets a key expire.
+
+A rotation ends the old key no earlier than this, also when the clock of the process that
+rotates it is behind the issuer's.
+"""
 MAX_ADMIN_PAGE_LIMIT = 100
 MAX_EMAIL_LENGTH = 320
 MAX_GROUP_NAME_LENGTH = 128
@@ -140,6 +161,11 @@ class NewMembership:
     tenant_id: TenantId
     group_id: GroupId
     user_id: UserId
+
+    @property
+    def membership_id(self) -> str:
+        """``<group_id>:<user_id>``, as the audit row and a duplicate's error name it."""
+        return f"{self.group_id}:{self.user_id}"
 
 
 @dataclass(frozen=True)
@@ -346,6 +372,39 @@ def tenant_of(change: AccessChange) -> TenantId:
             return change.user.tenant_id
         case _:
             assert_never(change)
+
+
+def require_current_admin(
+    actor: AuditActor, key: LoadedKey | None, target: ResourceRef, at: datetime
+) -> None:
+    """Refuse a change whose actor no longer has what the admin service saw it had.
+
+    A store calls this inside the change's transaction, once earlier changes of the tenant
+    are visible. Without it, access taken away after the service read the actor's grants
+    would not stop the change, and a removed admin could add itself back.
+
+    Args:
+        actor: Who makes the change, acting with a key.
+        key: The actor's key with its owner's grants, read in the change's transaction;
+            ``None`` when no such key is stored.
+        target: Tenant, project or source the actor must hold an admin grant on.
+        at: When the change happens, timezone-aware UTC.
+
+    Raises:
+        HarborAuthError: The key is gone, revoked, expired or not the actor's; or, with
+            ``forbidden`` set, no admin grant covers ``target`` any more.
+    """
+    if (
+        key is None
+        or key.caller.principal_id != actor.principal_id
+        or key.revoked_at is not None
+        or key.expires_at <= at
+    ):
+        raise HarborAuthError(INVALID_KEY_MESSAGE)
+    if not any(
+        grant.role is GrantRole.ADMIN and covers(grant.target, target) for grant in key.grants
+    ):
+        raise HarborAuthError(FORBIDDEN_MESSAGE, forbidden=True)
 
 
 @dataclass(frozen=True)

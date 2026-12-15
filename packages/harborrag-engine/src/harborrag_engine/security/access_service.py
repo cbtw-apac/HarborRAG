@@ -26,6 +26,8 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.ports.access import LoadedKey, PermissionReader
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, TenantId
 from harborrag_core.security.access_rules import (
+    FORBIDDEN_MESSAGE,
+    INVALID_KEY_MESSAGE,
     NOT_FOUND_MESSAGE,
     Action,
     ActionOutcome,
@@ -45,8 +47,6 @@ from harborrag_core.security.grants import CallerAccess, GrantRole, ResourceRef
 
 MAX_CACHE_TTL = timedelta(seconds=60)
 UNKNOWN_KEY_TTL = timedelta(seconds=5)
-INVALID_KEY_MESSAGE = "invalid API key"
-FORBIDDEN_MESSAGE = "forbidden"
 
 
 @dataclass(frozen=True)

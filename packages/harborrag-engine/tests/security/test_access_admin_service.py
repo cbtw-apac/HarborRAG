@@ -301,7 +301,7 @@ async def test_bootstrap_operator_must_be_1_to_143_characters(
 async def test_key_lifetime_capped_per_environment(
     environment: str, refused_days: int, cap_days: int
 ) -> None:
-    """Keys live at most 7, 30 or 90 days, by environment.
+    """Keys live at most 7 days in dev, and 90 elsewhere.
 
     Mutant killed: ``issue_key`` without its lifetime check.
     """

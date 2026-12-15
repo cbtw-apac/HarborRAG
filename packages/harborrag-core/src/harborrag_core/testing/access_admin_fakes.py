@@ -20,7 +20,7 @@ from harborrag_core.contracts.errors import (
     HarborNotFoundError,
     UnknownReferenceError,
 )
-from harborrag_core.ports.access import AccessAdminStore
+from harborrag_core.ports.access import AccessAdminStore, LoadedKey
 from harborrag_core.schemas.ids import (
     ApiKeyId,
     GrantId,
@@ -31,6 +31,7 @@ from harborrag_core.schemas.ids import (
     UserId,
 )
 from harborrag_core.security.access_admin import (
+    SHORTEST_KEY_LIFE,
     AccessChange,
     AdminPage,
     AuditAction,
@@ -49,6 +50,7 @@ from harborrag_core.security.access_admin import (
     NewUser,
     TenantBootstrap,
     UserRecord,
+    require_current_admin,
     tenant_of,
 )
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
@@ -174,6 +176,10 @@ class InMemoryAccessAdmin(AccessAdminStore):
     _user_records: dict[UserId, UserRecord]
     _group_records: dict[GroupId, GroupRecord]
 
+    def _loaded_key(self, key_id: ApiKeyId) -> LoadedKey | None:
+        """Return the key with its owner's grants, or ``None``; the subclass holds the data."""
+        raise NotImplementedError
+
     def _enter(self, method: str) -> None:
         self.calls[method] += 1
         if self.fail:
@@ -188,6 +194,7 @@ class InMemoryAccessAdmin(AccessAdminStore):
         stamp = _Stamp(actor, at)
         if not isinstance(change, TenantBootstrap):
             self._check_tenant(tenant_of(change))
+            self._check_actor(change, stamp)
         match change:
             case NewUser() | NewGroup() | NewMembership() | MembershipRemoval() | GroupDeletion():
                 self._apply_people(change, stamp)
@@ -497,7 +504,8 @@ class InMemoryAccessAdmin(AccessAdminStore):
             raise _not_found()
         self._check_owner(change.new_key.owner)
         self._check_key_is_new(change.new_key)
-        self._replace_key(old.key_id, expires_at=min(old.expires_at, change.grace_ends_at))
+        ends_at = max(change.grace_ends_at, old.created_at + SHORTEST_KEY_LIFE)
+        self._replace_key(old.key_id, expires_at=min(old.expires_at, ends_at))
         self._store_key(change.new_key, stamp.at)
         self._audit(
             stamp,
@@ -506,6 +514,21 @@ class InMemoryAccessAdmin(AccessAdminStore):
             _Target("key", old.key_id),
             {"old_key_id": old.key_id, "new_key_id": change.new_key.key_id},
         )
+
+    def _check_actor(self, change: AccessChange, stamp: _Stamp) -> None:
+        """Refuse an actor whose key or admin grant is gone, as the SQL store does."""
+        key_id = stamp.actor.key_id
+        if key_id is None:
+            return
+        target = ResourceRef(tenant_of(change))
+        if isinstance(change, NewGrant):
+            target = change.grant.target
+        elif isinstance(change, GrantRevocation):
+            stored = self._grant_in(change.tenant_id, change.grant_id)
+            if stored is None:
+                raise _not_found()
+            target = stored.target
+        require_current_admin(stamp.actor, self._loaded_key(key_id), target, stamp.at)
 
     def _check_tenant(self, tenant_id: TenantId) -> None:
         if tenant_id not in self._tenants:

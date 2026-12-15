@@ -199,6 +199,10 @@ class InMemoryAccessStore(InMemoryAccessAdmin, PermissionReader):
         Returns ``None`` for an unknown key and for a key whose owner was deleted.
         """
         self._enter("load_key")
+        return self._loaded_key(key_id)
+
+    def _loaded_key(self, key_id: ApiKeyId) -> LoadedKey | None:
+        """Return the key with its owner's groups and grants, without counting a call."""
         stored = self._keys.get(key_id)
         if stored is None or stored.caller.id in self._deleted_owners:
             return None

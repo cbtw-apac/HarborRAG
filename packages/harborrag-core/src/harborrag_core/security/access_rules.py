@@ -24,6 +24,8 @@ from harborrag_core.security.context import AccessScope, ScopeCoverage
 from harborrag_core.security.grants import ROLE_RANK, Grant, GrantRole, ResourceRef, covers, reaches
 
 NOT_FOUND_MESSAGE = "not found"
+INVALID_KEY_MESSAGE = "invalid API key"
+FORBIDDEN_MESSAGE = "forbidden"
 
 
 class Action(StrEnum):
@@ -128,6 +130,7 @@ class DenyReason(StrEnum):
     NO_COVERING_GRANT = "no_covering_grant"
     NOT_ACTIVE = "not_active"
     UNKNOWN_DOCUMENT = "unknown_document"
+    KEY_NOT_LIVE = "key_not_live"
 
 
 @dataclass(frozen=True)

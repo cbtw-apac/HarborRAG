@@ -188,6 +188,7 @@ async def test_rotate_key_forgets_the_old_keys_cached_context() -> None:
     old_raw = world.raw_keys["hr.user"]
     await world.access.context_for_key(old_raw)
     loads = world.store.calls["load_key"]
+    world.clock.advance(1)
 
     new = await world.admin.rotate_key(
         actor,

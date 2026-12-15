@@ -2,10 +2,10 @@
 
 Under access control an admin can only come from here: every other access change needs an
 existing admin's key. The key's secret is written once, before the commit, to a file the
-operator names, created with ``O_EXCL`` and mode 0600, and never printed. The tenant ID and
-key name are checked, and the management DSN file is read, before that file's directory
-is prepared. When the commit's outcome is unknown the file is kept and the operator is
-told how to check the key.
+operator names, created with ``O_EXCL`` and mode 0600, and never printed. Every option is
+checked, and the management DSN file is read, before that file's directory is prepared and
+before any migration. When the commit's outcome is unknown the file is kept and the
+operator is told how to check the key.
 """
 
 from __future__ import annotations
@@ -40,10 +40,14 @@ from harborrag_app.cli.invoke import ReportedError, release_held_logs, run_stand
 from harborrag_app.cli.project import invocation_path
 from harborrag_app.cli.typer_app import new_typer
 from harborrag_app.operations.errors import ErrorBody
-from harborrag_core.contracts.errors import HarborAlreadyExistsError, HarborValidationError
+from harborrag_core.contracts.errors import (
+    AccessChangeNotAppliedError,
+    HarborAlreadyExistsError,
+    HarborValidationError,
+)
 from harborrag_core.schemas.ids import TenantId
 from harborrag_engine.security import DEFAULT_ADMIN_GROUP, BootstrapRequest
-from harborrag_engine.security.access_admin_inputs import check_key_name, check_tenant_id
+from harborrag_engine.security.access_admin_inputs import check_bootstrap, check_reissue
 
 if TYPE_CHECKING:
     from harborrag_core.security.access_admin import IssuedKey
@@ -64,8 +68,8 @@ async def _deliver_then_commit[T](
 ) -> T:
     """Run ``issue``, which writes the key to ``destination`` before it commits.
 
-    The file is removed only when the store definitively refused the change before it
-    committed. After any other failure the commit's outcome is unknown, so the file stays,
+    The file is removed only when the store definitively refused the change, or failed,
+    before it committed. After any other failure the commit's outcome is unknown, so the file stays,
     the key ID and path are reported, and an interrupt or cancellation is re-raised. A file
     this run did not create is never removed.
 
@@ -78,8 +82,8 @@ async def _deliver_then_commit[T](
         What ``issue`` returns.
 
     Raises:
-        ReportedError: The secret file could not be written and nothing was committed, or
-            the commit's outcome is unknown.
+        ReportedError: The secret file could not be written or the store failed, and
+            nothing was committed; or the commit's outcome is unknown.
     """
     delivered_key_id: str | None = None
 
@@ -87,7 +91,7 @@ async def _deliver_then_commit[T](
         nonlocal delivered_key_id
         try:
             write_secret_file(destination, issued.raw_key)
-        except OSError:
+        except OSError as error:
             raise ReportedError(
                 ErrorBody(
                     500,
@@ -95,7 +99,7 @@ async def _deliver_then_commit[T](
                     "could not write the secret file; nothing was created, "
                     "fix the path and run the command again",
                 )
-            ) from None
+            ) from error
         delivered_key_id = str(issued.key_id)
 
     try:
@@ -104,6 +108,16 @@ async def _deliver_then_commit[T](
         if delivered_key_id is not None:
             _remove_undelivered_file(destination)
         raise
+    except AccessChangeNotAppliedError as error:
+        _remove_undelivered_file(destination)
+        raise ReportedError(
+            ErrorBody(
+                503,
+                "dependency_unavailable",
+                "the control database failed before the key was saved; nothing was created, "
+                "so check the management login and the database, then run the command again",
+            )
+        ) from error
     except BaseException as failure:
         if delivered_key_id is None:
             raise
@@ -119,7 +133,7 @@ async def _deliver_then_commit[T](
                 message,
                 {"key_id": delivered_key_id, "secret_written_to": str(destination)},
             )
-        ) from None
+        ) from failure
 
 
 def _unknown_outcome_message(key_id: str, destination: Path, tenant_id: TenantId) -> str:
@@ -173,6 +187,7 @@ async def _bootstrap(
         "group_id": str(created.group_id),
         "grant_id": str(created.grant_id),
         "key_id": str(created.key.key_id),
+        "environment": settings.env,
         "expires_at": created.key.expires_at.isoformat(),
         "secret_written_to": str(destination),
     }
@@ -193,6 +208,7 @@ async def _reissue(
         "tenant_id": str(request.tenant_id),
         "user_id": str(key.owner.id),
         "key_id": str(key.key_id),
+        "environment": settings.env,
         "expires_at": key.expires_at.isoformat(),
         "secret_written_to": str(destination),
     }
@@ -264,7 +280,8 @@ def bootstrap_admin(  # noqa: PLR0913 - one parameter per documented option, plu
     Without --reissue, creates the admin user, an admin group with an admin grant on the
     whole tenant, and a personal key. With --reissue, gives a new personal key to the user
     named by --email, who must be in a group with an admin grant on the whole tenant. The
-    key's secret goes only to the output file. Prints the IDs, the key's expiry and the file.
+    key's secret goes only to the output file. Prints the IDs, the key's environment and
+    expiry, and the file. The key works only on a server with the same HARBORRAG_ENV.
     """
     if tenant is None:
         raise typer.BadParameter(
@@ -282,10 +299,7 @@ def bootstrap_admin(  # noqa: PLR0913 - one parameter per documented option, plu
     async def call() -> object:
         from harborrag_runtime.security import api_key_operations  # noqa: PLC0415
 
-        check_tenant_id(tenant_id)
-        check_key_name(key_name, field="key_name")
         settings = _settings()  # refuse to start before touching the filesystem
-        check_secret_output(destination)
         request = BootstrapRequest(
             tenant_id=tenant_id,
             email=email,
@@ -295,6 +309,13 @@ def bootstrap_admin(  # noqa: PLR0913 - one parameter per documented option, plu
             lifetime=lifetime,
             group_name=DEFAULT_ADMIN_GROUP if group_name is None else group_name,
         )
+        (check_reissue if reissue else check_bootstrap)(request, settings.env)
+        check_secret_output(destination)
+        if "env" not in settings.model_fields_set:
+            logger.warning(
+                "HARBORRAG_ENV is not set, so the key is for the dev environment; "
+                "a staging or prod server refuses it"
+            )
         if await _guarded(api_key_operations.ensure_key_schema(settings, migrate=migrate)):
             logger.warning("applied the pending control-plane migrations")
         if reissue:

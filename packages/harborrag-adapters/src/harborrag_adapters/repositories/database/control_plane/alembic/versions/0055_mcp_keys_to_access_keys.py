@@ -2,14 +2,19 @@
 
 Each ``mcp_api_keys`` row is copied into ``acl_api_keys`` with its key ID, secret hash,
 dates and revocation unchanged, so a raw key that verified before still verifies. The
-keys of one tenant and owner join the group ``mcp-<owner>``, cut to 128 characters,
-which holds a reader grant on the whole tenant, and ``legacy_owner`` keeps the old
-owner. A check refuses a ``legacy_owner`` that holds a colon, so an old owner can never
-read as a ``user:<id>`` or ``group:<id>`` principal; a key whose owner holds one stops the
+keys of one tenant and owner join the group ``mcp-<owner>``, which holds a reader grant on
+the whole tenant, and ``legacy_owner`` keeps the old owner. A group name longer than 128
+characters is cut and ends in a digest of the owner, so two long owners never share one.
+A check refuses a ``legacy_owner`` that holds a colon, so an old owner can never read as
+a ``user:<id>`` or ``group:<id>`` principal; a key whose owner holds one stops the
 upgrade. Group and grant IDs derive from the tenant and the owner, and each insert skips a
 row whose ID exists, so a second run inserts nothing. Each group, grant and key a run
 inserts gets one audit row by ``system:migration:0055`` that holds IDs only. A group
 name another group of the tenant already holds stops the upgrade, naming both.
+
+``mcp_api_keys`` stays, for the downgrade, but triggers that exist only here, not in the
+models, refuse every write to it. Nothing reads it any more, so a revocation that an older
+release wrote there would report success while the key kept working.
 
 On PostgreSQL the MCP reader role reads ``acl_api_keys`` in place of ``mcp_api_keys``.
 The two table lists are frozen here on purpose: ``control_plane.reader_grants`` keeps the
@@ -23,7 +28,8 @@ Revision ID: 0055
 Revises: 0054
 
 Phase: data
-Reversible: yes, with revocations carried back. For each migrated key whose
+Reversible: yes, with revocations carried back. The downgrade first locks acl_api_keys
+            and drops the triggers on mcp_api_keys. For each migrated key whose
             mcp_api_keys row is unrevoked, the downgrade copies the key's revocation
             back, and it keeps the earlier expiry of the two. It then deletes the
             migrated keys and the grants and groups this revision created, swaps the MCP
@@ -35,24 +41,25 @@ Reversible: yes, with revocations carried back. For each migrated key whose
 Touches: tenants (new rows only), acl_groups, acl_grants, acl_api_keys (new column
          legacy_owner and its check ck_acl_api_keys_legacy_owner_no_colon) and
          acl_audit_log, one row per MCP key and per tenant and owner;
-         mcp_api_keys on downgrade only; SELECT on acl_api_keys and mcp_api_keys for
-         harborrag_mcp_read; the sequence and default privileges of harborrag_search and
-         harborrag_access_read
+         mcp_api_keys (triggers; its rows on downgrade only); SELECT on acl_api_keys and
+         mcp_api_keys for harborrag_mcp_read; the sequence and default privileges of
+         harborrag_search and harborrag_access_read
 Locks: row locks, plus a catalog update for the grants. On PostgreSQL lock_timeout
        5s comes first. Adding legacy_owner, the first change, takes an ACCESS EXCLUSIVE
        lock on acl_api_keys without rewriting it, and the lock is held until 0055
        commits, so every read of acl_api_keys waits for the whole key copy and the grant
-       changes. The legacy_owner check is added NOT VALID after the copy and then
-       validated, under that same lock. The downgrade drops the check and the column
-       last, so it holds that lock only from the drop to its commit.
+       changes. A SHARE ROW EXCLUSIVE lock on mcp_api_keys comes next, so a revocation
+       still open when 0055 starts is waited for and copied. The legacy_owner check is
+       added NOT VALID after the copy and then validated, under the first lock. The
+       downgrade takes the ACCESS EXCLUSIVE lock
+       first, so a revocation still open then is carried back too.
        SQLite adds the column in place, and copies acl_api_keys in batch mode to add the
        check and to drop both.
        Offline (--sql) mode emits the column, its check and the grants but moves no
        key, so a database stamped that way has no migrated key
 Deploy: before the release that repoints the key adapters to acl_api_keys; both ship in
-        the same release. Stop every process of the old release first: a key it creates
-        or revokes after 0055 ran changes only mcp_api_keys, which the new release no
-        longer reads
+        the same release. Stop every process of the old release first: one that connects
+        as the owner still reads mcp_api_keys, where no later revocation arrives
 """
 
 from __future__ import annotations
@@ -77,6 +84,7 @@ _GRANT_ADDED = "grant.added"
 _KEY_ISSUED = "key.issued"
 _READER = "reader"
 _GROUP_NAME_LENGTH = 128
+_GROUP_NAME_DIGEST_LENGTH = 8
 _ID_HEX_LENGTH = 32
 
 _MCP_READER_ROLE = "harborrag_mcp_read"
@@ -103,6 +111,40 @@ $$
 """
 _VALIDATE_OWNER_CHECK = f"ALTER TABLE acl_api_keys VALIDATE CONSTRAINT {_OWNER_CHECK}"
 _DROP_OWNER_CHECK = f"ALTER TABLE acl_api_keys DROP CONSTRAINT IF EXISTS {_OWNER_CHECK}"
+
+_LOCK_OLD_KEYS = "LOCK TABLE mcp_api_keys IN SHARE ROW EXCLUSIVE MODE"
+_LOCK_KEYS = "LOCK TABLE acl_api_keys IN ACCESS EXCLUSIVE MODE"
+_KEYS_MOVED_MESSAGE = (
+    "mcp_api_keys moved to acl_api_keys in HarborRAG 2.1.0: run the command with that release"
+)
+_PG_REFUSE_FUNCTION = f"""
+CREATE OR REPLACE FUNCTION mcp_api_keys_moved() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '{_KEYS_MOVED_MESSAGE}';
+END
+$$
+"""
+_PG_REFUSE_WRITES = (
+    _PG_REFUSE_FUNCTION,
+    "DROP TRIGGER IF EXISTS trg_mcp_api_keys_moved ON mcp_api_keys",
+    "CREATE TRIGGER trg_mcp_api_keys_moved "
+    "BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON mcp_api_keys "
+    "FOR EACH STATEMENT EXECUTE FUNCTION mcp_api_keys_moved()",
+)
+_PG_ALLOW_WRITES = (
+    "DROP TRIGGER IF EXISTS trg_mcp_api_keys_moved ON mcp_api_keys",
+    "DROP FUNCTION IF EXISTS mcp_api_keys_moved()",
+)
+_SQLITE_WRITES = ("insert", "update", "delete")
+_SQLITE_REFUSE_WRITES = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS trg_mcp_api_keys_moved_{write} "
+    f"BEFORE {write.upper()} ON mcp_api_keys "
+    f"BEGIN SELECT RAISE(ABORT, '{_KEYS_MOVED_MESSAGE}'); END"
+    for write in _SQLITE_WRITES
+)
+_SQLITE_ALLOW_WRITES = tuple(
+    f"DROP TRIGGER IF EXISTS trg_mcp_api_keys_moved_{write}" for write in _SQLITE_WRITES
+)
 _KEY_TABLE_ONLY = {"resolve_fks": False}
 """Reflect acl_api_keys alone for a SQLite batch copy, not the tables its keys refer to."""
 
@@ -380,8 +422,17 @@ def _service_group(tenant_id: str, owner: str) -> _ServiceGroup:
         owner=owner,
         group_id=f"grp_{_digest(f'{tenant_id}:{owner}')}",
         grant_id=f"gnt_{_digest(f'{tenant_id}:{owner}:{_READER}')}",
-        name=f"mcp-{owner}"[:_GROUP_NAME_LENGTH],
+        name=_group_name(owner),
     )
+
+
+def _group_name(owner: str) -> str:
+    """Return ``mcp-<owner>``, or its start and a digest of the owner when that is too long."""
+    name = f"mcp-{owner}"
+    if len(name) <= _GROUP_NAME_LENGTH:
+        return name
+    digest = _digest(owner)[:_GROUP_NAME_DIGEST_LENGTH]
+    return f"{name[: _GROUP_NAME_LENGTH - len(digest) - 1]}-{digest}"
 
 
 def _on_postgres() -> bool:
@@ -547,8 +598,8 @@ def _move_keys(connection: sa.Connection) -> None:
         )
 
 
-def _move_keys_back(connection: sa.Connection) -> None:
-    """Carry revocations and earlier expiries back, then delete what the upgrade created.
+def _refuse_foreign_rows(connection: sa.Connection) -> None:
+    """Stop the downgrade while a row of another maker names a group the upgrade created.
 
     Args:
         connection: The revision's connection.
@@ -557,13 +608,17 @@ def _move_keys_back(connection: sa.Connection) -> None:
         RuntimeError: A membership, grant or key the migration did not create names one
             of its groups; nothing has changed.
     """
-    actor = {"actor": _ACTOR}
-    foreign_rows = connection.scalar(_FOREIGN_ROWS_ON_MIGRATED_GROUPS, actor)
+    foreign_rows = connection.scalar(_FOREIGN_ROWS_ON_MIGRATED_GROUPS, {"actor": _ACTOR})
     if foreign_rows:
         raise RuntimeError(
             f"0055 cannot be downgraded: {foreign_rows} memberships, grants or keys it did "
             "not create name the groups it created; remove them, then downgrade again"
         )
+
+
+def _move_keys_back(connection: sa.Connection) -> None:
+    """Carry revocations and earlier expiries back, then delete what the upgrade created."""
+    actor = {"actor": _ACTOR}
     connection.execute(_CARRY_REVOCATIONS_BACK)
     connection.execute(_CARRY_EARLIER_EXPIRY_BACK)
     connection.execute(_DELETE_MIGRATED_KEYS)
@@ -628,17 +683,31 @@ def _drop_legacy_owner() -> None:
         batch.drop_column("legacy_owner")
 
 
+def _set_old_table_writes(*, allowed: bool) -> None:
+    """Drop the triggers that refuse writes to mcp_api_keys, or create them."""
+    allow, refuse = (
+        (_PG_ALLOW_WRITES, _PG_REFUSE_WRITES)
+        if _on_postgres()
+        else (_SQLITE_ALLOW_WRITES, _SQLITE_REFUSE_WRITES)
+    )
+    for statement in allow if allowed else refuse:
+        op.execute(statement)
+
+
 def upgrade() -> None:
     """Copy every MCP key under its owner's group, check the old owners, move the grant."""
     postgres = _on_postgres()
     if postgres:
         op.execute(_LOCK_TIMEOUT)
     _add_legacy_owner()
+    if postgres:
+        op.execute(_LOCK_OLD_KEYS)
     if op.get_context().as_sql:
         op.execute("-- 0055 moves MCP keys only when run against a database")
     else:
         _move_keys(op.get_bind())
     _add_owner_check()
+    _set_old_table_writes(allowed=False)
     if postgres:
         op.execute(_MOVE_MCP_READER_GRANT)
         op.execute(_REVOKE_ACCESS_SEQUENCES)
@@ -650,9 +719,13 @@ def downgrade() -> None:
     postgres = _on_postgres()
     if postgres:
         op.execute(_LOCK_TIMEOUT)
+        op.execute(_LOCK_KEYS)
     if op.get_context().as_sql:
         op.execute("-- 0055 moves MCP keys back only when run against a database")
+        _set_old_table_writes(allowed=True)
     else:
+        _refuse_foreign_rows(op.get_bind())
+        _set_old_table_writes(allowed=True)
         _move_keys_back(op.get_bind())
     if postgres:
         op.execute(_RESTORE_MCP_READER_GRANT)

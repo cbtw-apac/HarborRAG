@@ -76,7 +76,7 @@ These operations have no command.
 
 Create a tenant's first admin, or with --reissue a new key for an existing admin.
 
-Without --reissue, creates the admin user, an admin group with an admin grant on the whole tenant, and a personal key. With --reissue, gives a new personal key to the user named by --email, who must be in a group with an admin grant on the whole tenant. The key's secret goes only to the output file. Prints the IDs, the key's expiry and the file.
+Without --reissue, creates the admin user, an admin group with an admin grant on the whole tenant, and a personal key. With --reissue, gives a new personal key to the user named by --email, who must be in a group with an admin grant on the whole tenant. The key's secret goes only to the output file. Prints the IDs, the key's environment and expiry, and the file. The key works only on a server with the same HARBORRAG_ENV.
 
 ```text
 harborrag auth bootstrap-admin [OPTIONS]
@@ -126,7 +126,7 @@ harborrag auth keys revoke [OPTIONS]
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--reason` | text | required | Recorded in the audit trail. |
+| `--reason` | text | required | Stored with the key, not in the audit log. |
 | `--key-id` | text |  | One key; do not combine with --tenant. |
 | `--owner` | text |  | Every active key of one owner: user:&lt;user_id&gt;, group:&lt;group_id&gt;, or a migrated key's old owner; needs an explicit --tenant. |
 | `--tenant TENANT_ID` | text |  | Required with --owner, and not allowed with --key-id. Never defaults: HARBORRAG_TENANT_ID and the profile are ignored. |

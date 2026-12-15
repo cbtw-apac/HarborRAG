@@ -28,6 +28,7 @@ from harborrag_core.security.grants import Caller, CallerKind
 from .schemas_access import AclApiKeyRow, AclAuditLogRow
 from .session import SessionFactory
 from .store_errors import store_errors
+from .tenant_lock import lock_tenant
 
 CLI_ACTOR = AuditActor.system("cli")
 """The actor of every revocation made through the operator CLI."""
@@ -231,6 +232,9 @@ class SqlApiKeyManager:
     ) -> list[str]:
         """Revoke every active key of one owner in one tenant.
 
+        Waits for an admin change of the tenant that is still open, so a key that a
+        rotation is issuing meanwhile is revoked too.
+
         Args:
             tenant_id: Tenant of the keys.
             owner: ``user:<user_id>``, ``group:<group_id>``, or a migrated key's old owner.
@@ -248,6 +252,7 @@ class SqlApiKeyManager:
         context.require_tenant(tenant_id)
         with _store_errors():
             async with self.sessions.begin() as session:
+                await lock_tenant(session, tenant_id)
                 statement = _revoke_statement(at=at, by=by, reason=reason).where(
                     AclApiKeyRow.tenant_id == tenant_id,
                     _owned_by(tenant_id, owner),

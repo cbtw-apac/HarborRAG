@@ -145,8 +145,13 @@ def write_secret_file(path: Path, secret: str) -> None:
 
 
 def _sync_directory(directory: Path) -> None:
-    """Sync a directory so a file just created in it survives a power loss."""
-    descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    """Sync a directory so a file just created in it survives a power loss.
+
+    Does nothing on Windows, which has no ``O_DIRECTORY`` and cannot open a directory.
+    """
+    if not hasattr(os, "O_DIRECTORY"):
+        return
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(descriptor)
     finally:
@@ -369,7 +374,9 @@ def list_keys(
 @app.command("revoke")
 def revoke(  # noqa: PLR0913 - the selectors plus the global options
     *,
-    reason: Annotated[str, typer.Option("--reason", help="Recorded in the audit trail.")],
+    reason: Annotated[
+        str, typer.Option("--reason", help="Stored with the key, not in the audit log.")
+    ],
     key_id: Annotated[
         str | None, typer.Option("--key-id", help="One key; do not combine with --tenant.")
     ] = None,

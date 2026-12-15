@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -387,10 +388,11 @@ def test_an_mcp_owner_with_a_colon_stops_the_upgrade(previous_database: _Migrate
     assert _revision(database) == PREVIOUS_REVISION
 
 
-def test_long_owner_gets_a_group_name_cut_to_128_characters(previous_database: _Migrated) -> None:
-    """Kills the mutant that keeps ``mcp-`` plus a 128-character owner.
+def test_long_owner_gets_a_group_name_of_128_characters(previous_database: _Migrated) -> None:
+    """The name is cut and ends in a digest of the owner, the same on every run.
 
-    PostgreSQL refuses a 132-character name, and SQLite stores it.
+    Kills the mutant that keeps ``mcp-`` plus a 128-character owner: PostgreSQL refuses a
+    132-character name, and SQLite stores it.
     """
     database, config = previous_database
     owner = "svc-" + "x" * 124
@@ -398,7 +400,10 @@ def test_long_owner_gets_a_group_name_cut_to_128_characters(previous_database: _
 
     command.upgrade(config, REVISION)
 
-    assert _query(database, "SELECT name FROM acl_groups") == [(f"mcp-{owner}"[:128],)]
+    digest = hashlib.sha256(owner.encode()).hexdigest()[:8]
+    ((name,),) = _query(database, "SELECT name FROM acl_groups")
+    assert name == f"mcp-{owner}"[:119] + f"-{digest}"
+    assert len(str(name)) == 128
 
 
 def test_group_name_held_by_another_group_stops_the_upgrade(previous_database: _Migrated) -> None:

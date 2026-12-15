@@ -240,7 +240,9 @@ workloads come with the admin API, in a later release.
    ```
 
    It creates the admin user, an admin group named `tenant-admins` with an
-   admin grant on the whole tenant, and the user's key, and prints their IDs.
+   admin grant on the whole tenant, and the user's key, and prints their IDs
+   and the key's environment. That environment is `HARBORRAG_ENV`, or `dev`
+   when it is not set; a server in another environment refuses the key.
    The secret is written to `~/.harborrag/keys/admin.key`; the directory is
    created with mode `0700` when it is missing. `--key-name` names the key and
    its file, `--group-name` the group, and `--secret-output` picks another new
