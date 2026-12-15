@@ -107,9 +107,9 @@ class EvidenceResultLoader:
 
         Older evidence payloads predate the provenance fields, so those keys are
         always present, empty when absent, to keep the public metadata shape stable.
-        The citation locator keeps only an http or https source page, without its query,
-        fragment or userinfo, so no signature, credential or ``s3://`` link reaches a
-        caller. The page's host and path stay, an object store's too.
+        The citation locator keeps only what ``safe_citation_locator`` lets through, so no
+        signature, credential or ``s3://`` link reaches a caller. The page's host and path
+        stay, an object store's too.
 
         Args:
             candidate: Vector search hit whose payload holds the evidence.

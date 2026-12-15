@@ -60,7 +60,7 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
 ) -> None:
     """Only an http or https page with a host, a valid port and no userinfo survives.
 
-    It comes back without its query or fragment.
+    It comes back without its signature or fragment.
 
     Mutants killed: the query string kept, which lets a presigned signature through; the
     raw 2048-character bound removed, so an oversized query is only stripped; the
@@ -68,6 +68,34 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
     only, which lets a bidi override through; separators and spaces other than the ASCII
     space let through (category ``Z`` unchecked); the port never read, so an out-of-range
     or non-numeric port passes.
+    """
+    assert safe_citation_uri(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (
+            f"{SOURCE_PAGE}Doc.aspx?sourcedoc=%7BA-1%7D&file=Plan.docx&action=edit&sig=abc#p2",
+            f"{SOURCE_PAGE}Doc.aspx?sourcedoc=%7BA-1%7D&file=Plan.docx",
+        ),
+        (
+            f"{SOURCE_PAGE}viewpage.action?pageId=42&token=abc",
+            f"{SOURCE_PAGE}viewpage.action?pageId=42",
+        ),
+        (f"{SOURCE_PAGE}page;jsessionid=ABC123?x=1", f"{SOURCE_PAGE}page"),
+        (f"{SOURCE_PAGE}a;b/page", f"{SOURCE_PAGE}a;b/page"),
+    ],
+    ids=["sharepoint_office_file", "confluence_page", "session_in_path", "plain_semicolon"],
+)
+def test_safe_citation_uri_keeps_what_names_the_page_and_nothing_else(
+    value: str, expected: str
+) -> None:
+    """The link still opens its own page, and carries no signature, token or session.
+
+    Mutants killed: the whole query dropped, so each Office file of a SharePoint site is
+    cited by one link that opens none of them; the whole query kept; and the session ID of a
+    ``;jsessionid=`` path kept.
     """
     assert safe_citation_uri(value) == expected
 

@@ -149,7 +149,7 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-engine
 
-- Citation locators that retrieval returns keep only the web page they link to, never its query, signature or credentials, nor an object-store address. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
+- Citation locators that retrieval returns keep only the web page they link to, never a signature, a session ID, credentials, or an `s3://` or `file://` address. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
 
 ### Known limitations
 
