@@ -251,6 +251,21 @@ def test_gate_names_a_plain_starlette_route(app: FastAPI) -> None:
     assert route_access_violations(app) == ("GET,HEAD /raw (_raw): no access classification",)
 
 
+def test_gate_reads_a_starlette_route_on_an_included_router(docs_less_app: FastAPI) -> None:
+    """Mutant killed: an included plain route read without its path, name and methods.
+
+    A public route at its pinned path would then fail, and a violation would name no route.
+    """
+    router = APIRouter()
+    router.add_route("/docs", _raw, name="swagger_ui_html")
+    router.add_route("/raw", _raw)
+    docs_less_app.include_router(router)
+
+    assert route_access_violations(docs_less_app) == (
+        "GET,HEAD /raw (_raw): no access classification",
+    )
+
+
 def test_gate_names_a_classified_starlette_route_without_the_key_check(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
