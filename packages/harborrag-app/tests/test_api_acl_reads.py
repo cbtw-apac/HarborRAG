@@ -295,18 +295,18 @@ async def test_bypass_picker_on_an_ungranted_or_unknown_project_is_identical_404
     ["p" * 129, "%1C", "-leading-dash"],
     ids=["too_long", "separator", "leading_dash"],
 )
-async def test_picker_refuses_a_project_id_a_search_would_refuse(
+async def test_a_project_id_no_project_can_have_is_not_found_without_a_lookup(
     client: AsyncClient, world: CanarySearchWorld, service: _PickerApp, project_id: str
 ) -> None:
-    """A project ID outside a search's ``project_ids`` rule is a 422 before the access check.
+    """An ID outside a search's ``project_ids`` rule gets the one 404 before the access check.
 
-    Mutant killed: the picker's path taking any string, which passes up to the server's URL
-    limit to the permission store's lookup and answers 404.
+    Mutants killed: the ID passed to the permission store's lookup, up to the server's URL
+    limit; and a 422, which breaks clients of the earlier release that read a 404.
     """
     response = await _picker(client, world, "hr.user", project_id)
 
-    assert response.status_code == 422, response.text
-    assert response.json()["error"]["code"] == "validation_error"
+    assert response.status_code == 404, response.text
+    assert envelope(response) == NOT_FOUND
     assert service.access_requests == []
     assert world.raw_calls == []
 
