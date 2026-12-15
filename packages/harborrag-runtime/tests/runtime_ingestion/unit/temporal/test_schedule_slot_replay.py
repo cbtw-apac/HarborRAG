@@ -2,7 +2,9 @@
 
 ``histories/schedule_slot/`` was recorded with the first version of
 ``harborrag.schedule_slot``: a slot that started and followed its run, a slot that
-waited for a busy connection, and a triggered run followed without a slot.
+waited for a busy connection, and a triggered run followed without a slot. The two
+``failed_start`` histories were recorded before a failed start was settled: the workflow
+ended with the failure, and after a wait it released its waiting place first.
 """
 
 from __future__ import annotations
@@ -19,7 +21,13 @@ from harborrag_runtime.temporal.schedule_slots import ScheduleSlotWorkflow
 pytestmark = pytest.mark.graybox
 
 _HISTORIES = Path(__file__).parent / "histories" / "schedule_slot"
-_RECORDED = ("queued_then_started", "started_then_followed", "triggered_follow")
+_RECORDED = (
+    "failed_start",
+    "failed_start_after_wait",
+    "queued_then_started",
+    "started_then_followed",
+    "triggered_follow",
+)
 
 
 def test_every_recorded_history_is_listed() -> None:

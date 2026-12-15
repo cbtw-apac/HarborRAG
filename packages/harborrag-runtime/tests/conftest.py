@@ -21,20 +21,36 @@ def _isolated_from_shell(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-@pytest.fixture
-def sandbox_runner() -> Callable[[], SandboxedWorkflowRunner]:
-    """Build a Temporal sandbox runner that passes ``beartype`` through.
+@pytest.fixture(autouse=True)
+def _beartype_passes_through_every_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pass ``beartype`` through every Temporal sandbox the suite builds.
 
     The sandbox re-imports a workflow's dependency chain in a restricted
     interpreter. ``beartype`` -- pulled in by ``fastmcp``, which the MCP
-    server's suite imports into the same process -- does not survive that: its
-    ``claw`` submodule is left partially initialized and the re-import fails
-    with a circular ``ImportError``. Nothing about the workflows is at fault,
-    and a Temporal worker never imports fastmcp, so this is an artefact of
-    sharing one interpreter across suites rather than a defect these tests
-    should report. Passing the module through makes the sandbox reuse the copy
-    already imported, which is what passthrough is for.
+    server's suite imports into the same process -- installs an import hook
+    that does not survive that: its ``claw`` submodule is left partially
+    initialized and the re-import fails with a circular ``ImportError``.
+    Nothing about the workflows is at fault, and a Temporal worker never
+    imports fastmcp, so this is an artefact of sharing one interpreter across
+    suites rather than a defect these tests should report. Passing the module
+    through makes the sandbox reuse the copy already imported, which is what
+    passthrough is for.
+
+    Patching the default reaches the production ``workflow_sandbox_runner`` and
+    the workers tests start, not only runners built here. Left to those, a
+    workflow that failed validation was never picked up, and the test awaiting
+    it hung.
     """
 
-    restrictions = SandboxRestrictions.default.with_passthrough_modules("beartype")
-    return lambda: SandboxedWorkflowRunner(restrictions=restrictions)
+    monkeypatch.setattr(
+        SandboxRestrictions,
+        "default",
+        SandboxRestrictions.default.with_passthrough_modules("beartype"),
+    )
+
+
+@pytest.fixture
+def sandbox_runner() -> Callable[[], SandboxedWorkflowRunner]:
+    """Build a Temporal sandbox runner with the suite's default restrictions."""
+
+    return lambda: SandboxedWorkflowRunner(restrictions=SandboxRestrictions.default)
