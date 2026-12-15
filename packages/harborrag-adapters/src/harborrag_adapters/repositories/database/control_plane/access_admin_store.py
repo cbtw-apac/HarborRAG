@@ -86,7 +86,7 @@ from .permission_reader import (
     _key_statement,
     _loaded_key,
 )
-from .schemas import Base, ProjectRow, SourceRow
+from .schemas import Base, JobRow, ProjectRow, SourceRow
 from .schemas_access import (
     AclApiKeyRow,
     AclAuditLogRow,
@@ -640,23 +640,47 @@ class _ChangeWriter:
             raise _unknown("key owner not found in tenant", "owner")
 
     async def _check_grant_target(self, grant: Grant) -> None:
-        """Check the group, then the project, then the source under that project."""
+        """Check the group, then the project, then the source under that project.
+
+        A project or source whose removal is under way takes no new grant, because the
+        grant would keep the row after its data is gone. The source is read ``FOR SHARE``
+        on PostgreSQL: a removal claims it with an update, so either the claim waits and
+        its check then finds this grant, or this read waits and finds the claim.
+        """
         target = grant.target
         await self._check_group(target.tenant_id, grant.group_id)
-        if target.project_id is not None and not await self._exists(
+        if target.project_id is not None:
+            await self._check_grant_project(target.tenant_id, target.project_id)
+        if target.source_id is None:
+            return
+        source = sa.select(SourceRow.status).where(
+            SourceRow.id == target.source_id,
+            SourceRow.project_id == target.project_id,
+            SourceRow.tenant_id == target.tenant_id,
+        )
+        status = await self.session.scalar(source.with_for_update(read=True))
+        if status is None:
+            raise _unknown("source not found in the project of the tenant", "source_id")
+        if status == "deleting":
+            raise _unknown("source is being removed", "source_id")
+
+    async def _check_grant_project(self, tenant_id: TenantId, project_id: ProjectId) -> None:
+        """Check that the project exists and no cascade is removing it."""
+        if not await self._exists(
             sa.select(ProjectRow.id).where(
-                ProjectRow.id == target.project_id, ProjectRow.tenant_id == target.tenant_id
+                ProjectRow.id == project_id, ProjectRow.tenant_id == tenant_id
             )
         ):
             raise _unknown("project not found in tenant", "project_id")
-        if target.source_id is not None and not await self._exists(
-            sa.select(SourceRow.id).where(
-                SourceRow.id == target.source_id,
-                SourceRow.project_id == target.project_id,
-                SourceRow.tenant_id == target.tenant_id,
+        if await self._exists(
+            sa.select(JobRow.id).where(
+                JobRow.project_id == project_id,
+                JobRow.tenant_id == tenant_id,
+                JobRow.job_type == "delete_project",
+                JobRow.status == "running",
             )
         ):
-            raise _unknown("source not found in the project of the tenant", "source_id")
+            raise _unknown("project is being removed", "project_id")
 
     async def _insert_user(self, change: NewUser) -> None:
         values = {

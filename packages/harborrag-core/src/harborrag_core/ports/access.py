@@ -185,7 +185,8 @@ class AccessAdminStore(Protocol):
                 whatever its role, and the tenant admin grant ID for a second tenant bootstrap.
             UnknownReferenceError: A group, user, project, source (or a source not in its
                 project) or key owner is not in the change's tenant, or a change other than a
-                bootstrap names a tenant with no ``tenants`` row. When the store can tell
+                bootstrap names a tenant with no ``tenants`` row. A new grant's project or
+                source that is being removed counts as missing. When the store can tell
                 which reference failed, ``details["field"]`` names it: ``tenant_id``,
                 ``group_id``, ``user_id``, ``project_id``, ``source_id`` or ``owner``. A
                 refusal the store cannot attribute carries no field, such as a concurrent

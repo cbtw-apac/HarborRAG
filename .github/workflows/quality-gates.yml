@@ -65,6 +65,9 @@ jobs:
       - name: File length
         run: uv run make file-length
 
+      - name: Alert rules
+        run: make alert-rules
+
       - name: Import boundaries
         run: uv run make import-boundaries
 
