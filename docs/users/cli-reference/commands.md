@@ -490,7 +490,7 @@ harborrag ingestions start [OPTIONS] REF
 
 Fill missing labels in PostgreSQL, label points and graph records, then verify.
 
-Safe to rerun and to resume. Never embeds and never changes a point ID or a vector. Creates the evidence collection when it is missing. Exits 3 for an unknown tenant.
+Safe to rerun and to resume. Never embeds and never changes a point ID or a vector. Never creates the evidence collection. Exits 3 for an unknown tenant.
 
 ```text
 harborrag labels backfill [OPTIONS]

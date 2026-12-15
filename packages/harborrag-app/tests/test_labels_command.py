@@ -128,6 +128,37 @@ def test_verify_prints_its_report_as_yaml(
     assert yaml.safe_load(result.stdout)["mode"] == "verify"
 
 
+def test_a_dry_run_gives_no_verdict(
+    monkeypatch: pytest.MonkeyPatch, requests: list[LabelBackfillRequest]
+) -> None:
+    """Mutant killed: ``passed: true`` for a dry run, which counts mislabelled points as no gap.
+
+    The upgrade guide opens traffic on ``passed``, while search would return nothing.
+    """
+    _stub(monkeypatch, requests, _report(BackfillMode.DRY_RUN))
+
+    result = CliRunner().invoke(
+        app, ["labels", "backfill", "--tenant", "tenant-a", "--dry-run", "-o", "json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["passed"] is None
+
+
+def test_the_report_is_readable_in_a_terminal(
+    monkeypatch: pytest.MonkeyPatch, requests: list[LabelBackfillRequest]
+) -> None:
+    """Mutant killed: tuples left in the body, which the table view prints as raw Python."""
+    _stub(monkeypatch, requests, _report(BackfillMode.VERIFY))
+
+    result = CliRunner().invoke(app, ["labels", "verify", "--tenant", "tenant-a", "-o", "table"])
+
+    assert result.exit_code == 0, result.output
+    assert "({" not in result.stdout
+    assert "()" not in result.stdout
+    assert "('" not in result.stdout
+
+
 def test_backfill_dry_run_prints_counts_and_exits_zero(
     monkeypatch: pytest.MonkeyPatch, requests: list[LabelBackfillRequest]
 ) -> None:
