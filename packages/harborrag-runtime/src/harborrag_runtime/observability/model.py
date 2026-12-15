@@ -22,6 +22,7 @@ from harborrag_adapters.models.runtime import (
     OpenTelemetryTelemetry,
     TelemetryDispatcher,
 )
+from harborrag_core.observability.log_events import log_event
 from harborrag_engine.retrieval.service.contracts import RetrievalStep
 from harborrag_engine.security import DropReason
 
@@ -160,6 +161,14 @@ class IngestionTelemetry:
             "Stale vector candidates rejected by Postgres active-version validation.",
             registry=self.registry,
         )
+        self._final_check_drops = Counter(
+            "harborrag_access_final_check_dropped_total",
+            "Search candidates the access final check dropped, by reason.",
+            ("reason",),
+            registry=self.registry,
+        )
+        for reason in DropReason:
+            self._final_check_drops.labels(reason=reason.value)
         self._temporal_queue_depth = Gauge(
             "harborrag_temporal_task_queue_depth",
             "Best-effort Temporal backlog depth by task queue.",
@@ -335,11 +344,26 @@ class IngestionTelemetry:
             self._retention_backlog.set(max(0, backlog))
 
     def record_final_check_drops(self, dropped: Mapping[DropReason, int]) -> None:
-        """Count one retrieval's final-check drops; only stale versions are exported so far.
+        """Count one retrieval's final-check drops by reason, and warn of a drifted label.
+
+        The search filter already keeps out what the caller may not read, so an
+        ``OUT_OF_SCOPE`` drop means a stored point's labels disagree with PostgreSQL. The
+        warning holds the count only, because the caller must not learn what was hidden.
 
         Args:
             dropped: Candidates the access final check dropped, per reason.
         """
+        for reason, count in dropped.items():
+            if count > 0:
+                self._final_check_drops.labels(reason=reason.value).inc(count)
+        drifted = dropped.get(DropReason.OUT_OF_SCOPE, 0)
+        if drifted > 0:
+            log_event(
+                logger,
+                "retrieval.final_check_out_of_scope",
+                level=logging.WARNING,
+                dropped_count=drifted,
+            )
         stale = dropped.get(DropReason.NOT_ACTIVE, 0)
         if stale > 0:
             self._stale_rejections.inc(stale)
