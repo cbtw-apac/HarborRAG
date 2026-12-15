@@ -172,6 +172,7 @@ class StorageFailure(StrEnum):
     TIMEOUT = "timed out"
     RATE_LIMITED = "rate limited"
     REJECTED = "request rejected"
+    UNAUTHORIZED = "credentials refused"
 
 
 _FAILURE_ERRORS: dict[StorageFailure, tuple[type[HarborStorageError], bool]] = {
@@ -179,6 +180,7 @@ _FAILURE_ERRORS: dict[StorageFailure, tuple[type[HarborStorageError], bool]] = {
     StorageFailure.TIMEOUT: (HarborStorageTimeoutError, True),
     StorageFailure.RATE_LIMITED: (HarborStorageRateLimitError, True),
     StorageFailure.REJECTED: (HarborStorageValidationError, False),
+    StorageFailure.UNAUTHORIZED: (HarborStorageAuthorizationError, False),
 }
 
 

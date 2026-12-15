@@ -132,7 +132,8 @@ The local HTTP server also answers a small JSON API, used by the status page.
 
 A key reaches only the tenants its grants cover through the two tool endpoints:
 another tenant answers `404 not_found`, like one that does not exist, and a
-`tenant_id` of `*` or longer than 128 characters answers `422`. The owner token
+`tenant_id` of `*`, longer than 128 characters or holding an invisible or control
+character, such as NUL or a zero-width space, answers `422`. The owner token
 may list any tenant's catalog and runs no tool: `POST /api/tools/call` answers
 it `403`. When the permission store cannot be read, a key gets `503`.
 

@@ -108,7 +108,9 @@ the three act in the same tenant unless you pass `--tenant`. An exported
 `HARBORRAG_TENANT_ID`, for example from sourcing the API's env file, therefore outranks
 a profile's `tenant`. The `HARBORRAG_TENANT_ID` line of a checkout's `env/.env.api` is
 the last default before `DEFAULT`: the CLI acts in the stack's tenant without exporting
-anything, and a profile's `tenant` still outranks it.
+anything, and a profile's `tenant` still outranks it. Whichever of them names the tenant,
+a tenant ID that holds whitespace or an invisible or control character, such as NUL or a
+zero-width space, exits 2 before the command runs.
 
 Three options belong to `harborrag` itself and go before the command: `--no-color` turns
 color off (as `NO_COLOR=1` does), `--project DIR` names a project directory (see
@@ -691,12 +693,12 @@ rejects a row, and `6` when the key table is missing, behind or unreachable. `li
 defaults `--tenant` like the resource commands; see [Global options](#global-options).
 `bootstrap-admin` and `revoke` never default it: `bootstrap-admin` needs an explicit
 `--tenant`, so a forgotten tenant cannot mint a live key in the default tenant, and it
-refuses a tenant ID that is blank, holds a space, is longer than 128 characters or is
-`*`. A well-formed but mistyped tenant ID still creates a new tenant, so check it before
-you run the command. `revoke` needs `--key-id` alone, or `--owner` together with an
-explicit `--tenant`, so revoking every key of an owner cannot hit a default tenant by
-accident. Both commands refuse a missing `--tenant` with exit 2. `--secret-output -` is
-refused, because the secret goes only to a file.
+refuses a tenant ID that is blank, holds a space or an invisible or control character, is
+longer than 128 characters or is `*`. A well-formed but mistyped tenant ID still creates
+a new tenant, so check it before you run the command. `revoke` needs `--key-id` alone, or
+`--owner` together with an explicit `--tenant`, so revoking every key of an owner cannot
+hit a default tenant by accident. Both commands refuse a missing `--tenant` with exit 2.
+`--secret-output -` is refused, because the secret goes only to a file.
 
 The operator notices of `bootstrap-admin` and `auth keys` print on stderr only when the
 command succeeds, so a failure's stderr is the error envelope alone. The exception is the

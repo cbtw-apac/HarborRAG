@@ -108,8 +108,13 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
             supports_pagination=True,
         )
 
+    @translate_qdrant_errors
     async def connect(self) -> None:
-        """Open the Qdrant client."""
+        """Open the Qdrant client and check that the server answers.
+
+        A refused or unreachable server raises ``HarborStorageConnectionError``, and one
+        that does not answer within the operation timeout ``HarborStorageTimeoutError``.
+        """
         await self._database.connect()
 
     async def close(self) -> None:

@@ -18,6 +18,7 @@ from harborrag_core.security.access_admin import AuditAction, IssuedKey
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_B
 from harborrag_core.security.grants import Caller, CallerKind
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
+from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
 
 from .admin_world import (
     BOOTSTRAP_EMAIL,
@@ -72,8 +73,34 @@ ENTRIES: dict[str, Entry] = {
 @pytest.mark.parametrize("entry", list(ENTRIES))
 @pytest.mark.parametrize(
     "tenant_id",
-    ["", " CANARY-CBTW", "CANARY-CBTW ", "CANARY CBTW", "*", "T" * (TENANT_ID_LIMIT + 1)],
-    ids=["blank", "leading-space", "trailing-space", "inner-space", "all-tenants", "129-chars"],
+    [
+        "",
+        " CANARY-CBTW",
+        "CANARY-CBTW ",
+        "CANARY CBTW",
+        "*",
+        "T" * (TENANT_ID_LIMIT + 1),
+        "CANARY-CBTW\x00",
+        "CANARY\x7fCBTW",
+        "CANARY-CBTW\u200b",
+        "\ufeffCANARY-CBTW",
+        "CANARY\u00adCBTW",
+        "CANARY-CBTW\ud800",
+    ],
+    ids=[
+        "blank",
+        "leading-space",
+        "trailing-space",
+        "inner-space",
+        "all-tenants",
+        "129-chars",
+        "nul",
+        "delete",
+        "zero-width-space",
+        "byte-order-mark",
+        "soft-hyphen",
+        "lone-surrogate",
+    ],
 )
 async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
     entry: str, tenant_id: str
@@ -86,7 +113,14 @@ async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
     - leading-space and trailing-space: the tenant stripped instead of refused, which
       bootstraps a second admin of ``CANARY-CBTW`` that MCP reads as the real tenant;
     - all-tenants: the ``*`` comparison removed;
-    - 129-chars: the length bound removed, which PostgreSQL refuses only after delivery.
+    - 129-chars: the length bound removed, which PostgreSQL refuses only after delivery;
+    - nul and delete: control characters let through, since only whitespace was refused,
+      so PostgreSQL refuses a NUL only after delivery;
+    - zero-width-space, byte-order-mark and soft-hyphen: format characters let through,
+      which bootstraps a second tenant that prints as ``CANARY-CBTW``;
+    - lone-surrogate: a surrogate let through, which no store can encode.
+
+    Every case answers the one admin text, so a reverted text fails too.
 
     For ``reissue`` the check removed answers 404 instead of 422.
     """
@@ -99,7 +133,8 @@ async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
         await ENTRIES[entry](world, TenantId(tenant_id), deliveries)
 
     assert raised.value.details == {"field": "tenant_id"}
-    assert "CANARY" not in str(raised.value)
+    assert str(raised.value) == TENANT_ID_MESSAGE
+    assert "invisible or control character" in TENANT_ID_MESSAGE
     assert deliveries.keys == []
     assert store_state(world.store) == before
 

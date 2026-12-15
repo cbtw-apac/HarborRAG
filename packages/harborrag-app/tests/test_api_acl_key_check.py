@@ -53,6 +53,7 @@ from harborrag_app.operations.scope import Scope
 from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.domain.project import Project
+from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import (
     ApiKeyId,
     ProjectId,
@@ -490,14 +491,98 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
         assert [entry for entry in names if entry in TENANT_PARAMETERS] == TENANT_PARAMETERS
 
 
-def test_over_long_tenant_query_is_refused(client: TestClient, access: AccessFixture) -> None:
-    """Kills the 128-character limit lost when the query parameter left the signature."""
-    response = client.get(
-        "/v1/me", params={"tenant_id": "T" * 129}, headers=access.headers("hr.user")
+@pytest.mark.parametrize(
+    ("params", "headers", "expected"),
+    [
+        pytest.param(
+            {"tenant_id": "T" * 129},
+            {},
+            ("tenant_id is longer than 128 characters", "tenant_id"),
+            id="over-long-query",
+        ),
+        pytest.param(
+            {"tenant_id": f"{TENANT_B}\x00"},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="nul-in-query",
+        ),
+        pytest.param(
+            {},
+            {"X-Tenant-Id": "\x00"},
+            (TENANT_ID_CHARACTER_MESSAGE, "X-Tenant-Id"),
+            id="nul-in-header",
+        ),
+        pytest.param(
+            {"tenant_id": f"{TENANT_B}\x7f"},
+            {"X-Tenant-Id": f"{TENANT_B}\x7f"},
+            (TENANT_ID_CHARACTER_MESSAGE, "X-Tenant-Id"),
+            id="delete-in-both",
+        ),
+        pytest.param(
+            {"tenant_id": "T" * 129 + "\x00"},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="over-long-with-nul",
+        ),
+        pytest.param(
+            {},
+            {"X-Tenant-Id": "T" * 129},
+            ("X-Tenant-Id is longer than 128 characters", "X-Tenant-Id"),
+            id="over-long-header",
+        ),
+        pytest.param(
+            {},
+            {"X-Tenant-Id": "T" * 129 + "\x00"},
+            (TENANT_ID_CHARACTER_MESSAGE, "X-Tenant-Id"),
+            id="over-long-header-with-nul",
+        ),
+        pytest.param(
+            {"tenant_id": f"{TENANT_B}\u2028"},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="line-separator-in-query",
+        ),
+        pytest.param(
+            {"tenant_id": f"{TENANT_B}\u200b"},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="zero-width-space-in-query",
+        ),
+    ],
+)
+def test_malformed_tenant_is_refused_before_the_access_check(
+    client: TestClient,
+    access: AccessFixture,
+    params: dict[str, str],
+    headers: dict[str, str],
+    expected: tuple[str, str],
+) -> None:
+    """A tenant over 128 characters or holding an invisible character answers 422 unread.
+
+    The key reaches every tenant, so a malformed tenant that got through would be looked
+    up in the permission store, where PostgreSQL cannot hold a NUL.
+
+    Mutants killed: the 128-character limit lost when the query parameter left the
+    signature; a control character, NUL included, passed on as a tenant, which gave 404
+    here and an outage on PostgreSQL; format characters and line separators passed on;
+    the header's length checked before its characters, which answers a NUL with the
+    length text.
+    """
+    access.store.seed_grant(
+        Grant(
+            new_grant_id(),
+            access.store.group_id("Engineering"),
+            ResourceRef(TenantId(CBTW), all_tenants=True),
+            GrantRole.READER,
+        )
     )
 
+    response = client.get("/v1/me", params=params, headers=access.headers("eng.user", **headers))
+
+    error = response.json()["error"]
     assert response.status_code == 422
-    assert response.json()["error"]["details"][0]["field"] == "tenant_id"
+    assert (error["message"], error["details"][0]["field"]) == expected
+    assert access.store.calls["locate"] == 0
 
 
 def test_route_query_subclass_may_not_declare_tenant_id() -> None:

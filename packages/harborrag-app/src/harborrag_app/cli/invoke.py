@@ -34,7 +34,12 @@ from harborrag_app.operations.errors import ErrorBody, error_body
 from harborrag_app.operations.local import LocalOperations
 from harborrag_app.operations.results import Accepted, Saved, Tagged
 from harborrag_app.operations.scope import Scope
-from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
+from harborrag_core.contracts.errors import (
+    HarborConfigurationError,
+    HarborUnavailableError,
+    HarborValidationError,
+)
+from harborrag_core.domain.validation import require_tenant_id
 from harborrag_core.observability.process_logging import (
     LEVEL_ENV_VAR,
     ROOT_LOGGER_NAME,
@@ -179,6 +184,7 @@ def _execute(
         refuse_checkout_write()
     with _held_logs():
         try:
+            _check_tenant(globals.tenant)
             result = asyncio.run(work())
         except KeyboardInterrupt:
             raise typer.Exit(INTERRUPTED) from None
@@ -192,6 +198,26 @@ def _execute(
         if not (isinstance(result, Outcome) and result.body is None):
             _print_result(operation_id, result, globals=globals, trace_id=trace_id)
     raise typer.Exit(result.exit_code if isinstance(result, Outcome) else 0)
+
+
+def _check_tenant(tenant: str) -> None:
+    """Refuse a tenant that fails the core tenant ID rule, before any work runs.
+
+    The tenant may come from ``--tenant``, the environment, a profile or the stack's env
+    file. A NUL from a profile is then the caller's error, reported as a validation error,
+    never a store that reads as down.
+
+    Args:
+        tenant: The invocation's resolved tenant.
+
+    Raises:
+        HarborValidationError: ``tenant`` holds an invisible or control character, or
+            whitespace; ``details["field"]`` is ``tenant_id``.
+    """
+    try:
+        require_tenant_id(tenant)
+    except ValueError as error:
+        raise HarborValidationError(str(error), {"field": "tenant_id"}) from None
 
 
 def _print_result(
