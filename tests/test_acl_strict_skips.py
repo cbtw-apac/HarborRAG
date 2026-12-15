@@ -172,6 +172,23 @@ def test_acl_gates_job_runs_the_acl_group_with_strict_skips() -> None:
     )
 
 
+def test_acl_gates_coverage_reaches_the_coverage_gate() -> None:
+    """Kills the mutants that drop the ACL group's coverage from the 90% gate.
+
+    The PostgreSQL ACL tests run only in ``acl-gates``, so the gate needs its data.
+    """
+    jobs = _jobs()
+    job = jobs["acl-gates"]
+    (run_step,) = (step for step in job["steps"] if "-m acl" in step.get("run", ""))
+    uploads = [
+        step["with"]["name"] for step in job["steps"] if "upload-artifact" in step.get("uses", "")
+    ]
+
+    assert "--cov" in run_step["run"]
+    assert uploads == ["covdata-acl-${{ github.run_id }}"]
+    assert "acl-gates" in _needs(jobs["coverage-gate"])
+
+
 def test_every_needs_entry_names_a_job() -> None:
     """Kills the mutant where a merge leaves ``needs`` naming a renamed job.
 

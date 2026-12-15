@@ -171,18 +171,19 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-packages --all-extras $WITHOUT_DOCLING
 
+      # The first run collects only the integration directories: each of the eight
+      # xdist workers collects what it is given, and the whole tree is ~10,000 tests.
+      # tests/test_integration_job_scope.py keeps every integration test inside one.
       # The MCP key repository tests are unmarked, so the package jobs run them on
-      # SQLite only; the second run adds their PostgreSQL variants. The ACL tests
-      # change server-wide roles, so the third run takes them one at a time (-n 0).
+      # SQLite only; the second run adds their PostgreSQL variants. The ACL tests,
+      # PostgreSQL ones included, run once, in acl-gates.
       - name: Run integration tests with coverage
-        env:
-          HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
         run: |
+          shopt -s globstar
           mkdir -p covdata
-          uv run python -m pytest packages -m "integration and not acl" -q --durations=25 --cov --cov-report= --cov-fail-under=0
+          uv run python -m pytest packages/*/tests/**/integration/ -m "integration and not acl" -q --durations=25 --cov --cov-report= --cov-fail-under=0
           uv run python -m pytest packages/harborrag-adapters/tests/repositories/integration/test_mcp_api_keys_repository.py \
-            -k postgresql -q --cov --cov-append --cov-report= --cov-fail-under=0
-          uv run python -m pytest packages -m "integration and acl" -n 0 -q --cov --cov-append --cov-report= --cov-fail-under=0
+            -k postgresql -n 2 -q --cov --cov-append --cov-report= --cov-fail-under=0
 
       - name: Upload coverage data
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -196,7 +197,7 @@ jobs:
     name: Coverage gate (90%)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [test-packages, test-integration]
+    needs: [test-packages, test-integration, acl-gates]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -305,11 +306,22 @@ jobs:
 
       # -n 0: the PostgreSQL fixtures create server-wide roles, so xdist workers
       # must not run them side by side. Strict mode fails any skipped acl test.
-      - name: Run the ACL group
+      - name: Run the ACL group with coverage
         env:
           HARBORRAG_ACL_STRICT: "1"
           HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://harborrag_ci:harborrag-ci-only@127.0.0.1:5432/harborrag_acl
-        run: uv run python -m pytest packages tests -m acl -n 0 -p no:cacheprovider -v
+          COVERAGE_FILE: covdata/coverage.acl
+        run: |
+          mkdir -p covdata
+          uv run python -m pytest packages tests -m acl -n 0 -p no:cacheprovider -v --cov --cov-report= --cov-fail-under=0
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: covdata-acl-${{ github.run_id }}
+          path: covdata/coverage.acl
+          if-no-files-found: error
+          retention-days: 5
 
   test-summary:
     name: Test Summary
