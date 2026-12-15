@@ -119,7 +119,7 @@ harborrag auth keys list [OPTIONS]
 
 Revoke one key by id, or all active keys of an owner in a tenant (offboarding).
 
-Pass --key-id alone, or --owner together with an explicit --tenant.
+Pass --key-id alone, or --owner together with an explicit --tenant. The HTTP API may accept the key for up to HARBORRAG_ACCESS_CACHE_TTL_SECONDS more, 60 by default.
 
 ```text
 harborrag auth keys revoke [OPTIONS]

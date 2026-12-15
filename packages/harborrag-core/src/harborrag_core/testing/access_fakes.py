@@ -233,6 +233,7 @@ class InMemoryAccessStore(InMemoryAccessAdmin, PermissionReader):
             revoked_at=stored.revoked_at,
             group_ids=group_ids,
             grants=grants,
+            legacy_owner=stored.legacy_owner,
         )
 
     async def caller_grants(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:

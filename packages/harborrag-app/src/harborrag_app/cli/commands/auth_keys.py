@@ -413,7 +413,8 @@ def revoke(  # noqa: PLR0913 - the selectors plus the global options
 ) -> None:
     """Revoke one key by id, or all active keys of an owner in a tenant (offboarding).
 
-    Pass --key-id alone, or --owner together with an explicit --tenant.
+    Pass --key-id alone, or --owner together with an explicit --tenant. The HTTP API may
+    accept the key for up to HARBORRAG_ACCESS_CACHE_TTL_SECONDS more, 60 by default.
     """
     by_id = key_id is not None and tenant is None and owner is None
     by_owner = key_id is None and tenant is not None and owner is not None

@@ -19,10 +19,12 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    ACCESS_MAX_OVERFLOW,
+    ACCESS_POOL_SIZE,
     SqlPermissionReader,
 )
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
-from harborrag_engine.security.access_service import AccessService
+from harborrag_engine.security.access_service import UNVERIFIED_KEY_READS, AccessService
 from harborrag_runtime.application.composition.selection import select_access_resources
 from harborrag_runtime.composition import access as access_composition
 from harborrag_runtime.composition.access import AccessResources, open_access_resources
@@ -260,6 +262,15 @@ def test_postgres_access_url_in_dev_is_not_checked(sqlite_dsn: str) -> None:
     settings = RuntimeSettings(env="dev", control_db_url=sqlite_dsn, access_db_url=ACCESS_DSN)
 
     assert open_access_resources(settings).check_login_is_read_only is False
+
+
+def test_unverified_keys_can_hold_only_part_of_the_access_pool() -> None:
+    """Kills a share of reads for unverified keys that could take every pooled connection.
+
+    Counted twice, because a read abandoned at its deadline keeps its connection while the
+    next one already runs.
+    """
+    assert 2 * UNVERIFIED_KEY_READS < ACCESS_POOL_SIZE + ACCESS_MAX_OVERFLOW
 
 
 def test_select_access_resources_reads_the_environment(
