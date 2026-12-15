@@ -46,6 +46,7 @@ the variables that locate them. Settings an administrator changes at runtime are
 | `HARBORRAG_FALKORDB_PORT` | `6379` | FalkorDB port |
 | `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph name |
 | `HARBORRAG_FALKORDB_MAX_CONNECTIONS` | `32` | FalkorDB connection pool size |
+| `HARBORRAG_FALKORDB_OPERATION_TIMEOUT_SECONDS` | `30` | Seconds allowed for one FalkorDB command, above 0; also the time limit of each graph label read, so raise it for a large tenant. If FalkorDB's `TIMEOUT_MAX` is set, it must be `0` or at least this value in milliseconds |
 | `HARBORRAG_FALKORDB_ALLOW_INSECURE_REMOTE` | `false` | Development-only acknowledgement for FalkorDB without SSL that is not on loopback; ignored outside `dev` |
 | `HARBORRAG_GRAPH_RELATION_REPAIR_CONCURRENCY` | `8` | Concurrent graph relation repairs |
 | `HARBORRAG_RETIRED_VERSION_RETENTION_DAYS` | `30` | Days a retired document version keeps its object-store artifacts after projection cleanup; `0` purges at once, `off` keeps them |

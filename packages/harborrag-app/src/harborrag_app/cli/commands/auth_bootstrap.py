@@ -20,11 +20,11 @@ import typer
 
 from harborrag_app.cli.commands.auth_keys import (
     _guarded,
-    _settings,
     check_secret_output,
     default_secret_output,
     operator_identity,
     parse_duration,
+    runtime_settings,
     write_secret_file,
 )
 from harborrag_app.cli.globals import (
@@ -301,7 +301,7 @@ def bootstrap_admin(  # noqa: PLR0913 - one parameter per documented option, plu
     async def call() -> object:
         from harborrag_runtime.security import api_key_operations  # noqa: PLC0415
 
-        settings = _settings()  # refuse to start before touching the filesystem
+        settings = runtime_settings()  # refuse to start before touching the filesystem
         request = BootstrapRequest(
             tenant_id=tenant_id,
             email=email,

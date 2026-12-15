@@ -1,8 +1,14 @@
+"""Tenant-scoped Qdrant reads, counts and payload merges over repository-owned schemas.
+
+Every operation resolves the collection's spec first, so a missing collection raises
+``HarborStorageNotFoundError`` and never an empty answer.
+"""
+
 from __future__ import annotations
 
 import re
-from collections.abc import MutableMapping, Sequence
-from typing import Any
+from collections.abc import Mapping, MutableMapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from harborrag_adapters.repositories.errors import (
     HarborStorageCapabilityError,
@@ -37,6 +43,9 @@ from harborrag_core.indexing import (
 )
 from harborrag_core.storage import StorageFamily, StorageOperationContext
 from harborrag_core.storage.namespace import tenant_namespace
+
+if TYPE_CHECKING:
+    from qdrant_client.models import QueryResponse
 
 _MAX_HYBRID_CANDIDATES = 1_000
 """Most candidates per lane fusion will hold in memory at once."""
@@ -74,6 +83,7 @@ class QdrantQueryExecutor:
         *,
         context: StorageOperationContext,
     ) -> list[VectorIndexRecord]:
+        """Read points by ID with their payloads and vectors; absent IDs are left out."""
         spec = await self.require_spec(collection, context)
         records = await self._client.raw.retrieve(
             collection_name=self.collection_name(collection, context),
@@ -106,6 +116,7 @@ class QdrantQueryExecutor:
         filters: VectorFilter | None = None,
         context: StorageOperationContext,
     ) -> VectorIndexScanPage:
+        """Read one page of points that match the optional filter."""
         spec = await self.require_spec(collection, context)
         records, next_offset = await self._client.raw.scroll(
             collection_name=self.collection_name(collection, context),
@@ -119,6 +130,39 @@ class QdrantQueryExecutor:
         return VectorIndexScanPage(
             records=points,
             next_cursor=str(next_offset) if next_offset is not None else None,
+        )
+
+    async def count(
+        self,
+        collection: str,
+        filters: VectorFilter,
+        *,
+        context: StorageOperationContext,
+    ) -> int:
+        """Count the matching points exactly, because the answer gates a backfill."""
+        await self.require_spec(collection, context)
+        response = await self._client.raw.count(
+            collection_name=self.collection_name(collection, context),
+            count_filter=QdrantMapper.filter(filters, qm),
+            exact=True,
+        )
+        return int(response.count)
+
+    async def set_payload(
+        self,
+        collection: str,
+        filters: VectorFilter,
+        payload: Mapping[str, str],
+        *,
+        context: StorageOperationContext,
+    ) -> None:
+        """Merge ``payload`` into the points the filter selects and wait for the write."""
+        await self.require_spec(collection, context)
+        await self._client.raw.set_payload(
+            collection_name=self.collection_name(collection, context),
+            payload=dict(payload),
+            points=QdrantMapper.filter(filters, qm),
+            wait=True,
         )
 
     async def distinct_values(
@@ -135,7 +179,6 @@ class QdrantQueryExecutor:
         ``exact`` because the answer is used as a filter: an approximate facet
         could drop a matching value, and with it every point that value names.
         """
-
         await self.require_spec(collection, context)
         response = await self._client.raw.facet(
             collection_name=self.collection_name(collection, context),
@@ -159,7 +202,6 @@ class QdrantQueryExecutor:
         caller that finds a key missing passes ``refresh`` once, so an index an
         operator added since is honoured without a restart.
         """
-
         key = self.spec_key(collection, context)
         if not refresh and key in self._indexed:
             return self._indexed[key]
@@ -175,6 +217,7 @@ class QdrantQueryExecutor:
         *,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
+        """Run a dense similarity search."""
         spec = await self.require_spec(query.index_name, context)
         self.assert_dimension(spec, query.vector)
         # Payload is requested internally for authoritative candidate filtering.
@@ -225,6 +268,7 @@ class QdrantQueryExecutor:
         *,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
+        """Run dense and sparse searches and fuse their results."""
         spec = await self.require_spec(query.index_name, context)
         self.assert_dimension(spec, query.vector)
         if spec.dense_vector_name is None or spec.sparse_vector_name is None:
@@ -300,7 +344,6 @@ class QdrantQueryExecutor:
         of known ids is an exact comparison over those points alone -- no graph
         walk, no payload scan -- so it costs a few vector reads, not a search.
         """
-
         response = await self._client.raw.query_points(
             collection_name=self.collection_name(query.index_name, context),
             query=query.vector,
@@ -321,6 +364,7 @@ class QdrantQueryExecutor:
         *,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
+        """Run a sparse-vector search."""
         spec = await self.require_spec(query.index_name, context)
         if spec.sparse_vector_name is None:
             raise HarborStorageCapabilityError(
@@ -350,6 +394,18 @@ class QdrantQueryExecutor:
         collection: str,
         context: StorageOperationContext,
     ) -> VectorIndexSpec:
+        """Return the collection's spec, reading it from Qdrant once.
+
+        Args:
+            collection: Logical index name.
+            context: Storage context that scopes the call to its tenant.
+
+        Returns:
+            The collection's spec.
+
+        Raises:
+            HarborStorageNotFoundError: The tenant has no such collection.
+        """
         key = self.spec_key(collection, context)
         try:
             return self._specs[key]
@@ -377,9 +433,9 @@ class QdrantQueryExecutor:
         context: StorageOperationContext,
         limit: int,
         offset: int,
-    ) -> Any:
+    ) -> QueryResponse:
         spec = await self.require_spec(query.index_name, context)
-        return await self._client.raw.query_points(
+        response: QueryResponse = await self._client.raw.query_points(
             collection_name=self.collection_name(query.index_name, context),
             query=query.vector,
             using=spec.dense_vector_name,
@@ -389,8 +445,10 @@ class QdrantQueryExecutor:
             with_payload=True,
             with_vectors=query.include_vectors,
         )
+        return response
 
     def assert_dimension(self, spec: VectorIndexSpec, vector: Sequence[float]) -> None:
+        """Reject a dense vector whose length differs from the collection's dimension."""
         if len(vector) != spec.dimension:
             raise HarborVectorDimensionError(
                 f"vector dimension {len(vector)} does not match {spec.dimension}",
@@ -402,6 +460,7 @@ class QdrantQueryExecutor:
         collection: str,
         context: StorageOperationContext,
     ) -> str:
+        """Return the physical collection name of a tenant's logical index."""
         tenant = str(context.tenant_id)
         for label, value in (("tenant", tenant), ("index", collection)):
             if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value) is None:
@@ -420,6 +479,7 @@ class QdrantQueryExecutor:
         collection: str,
         context: StorageOperationContext,
     ) -> tuple[str, str]:
+        """Return the key under which a tenant's index spec is cached."""
         return str(context.tenant_id), collection
 
     def error_context(
@@ -429,6 +489,7 @@ class QdrantQueryExecutor:
         *,
         context: StorageOperationContext | None = None,
     ) -> StorageErrorContext:
+        """Build the context a storage error carries: IDs and names, never content."""
         return StorageErrorContext(
             family=StorageFamily.VECTOR,
             backend="qdrant",
