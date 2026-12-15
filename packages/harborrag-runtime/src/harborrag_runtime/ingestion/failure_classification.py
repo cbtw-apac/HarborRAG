@@ -47,25 +47,13 @@ INFRASTRUCTURE_ERRORS: tuple[type[BaseException], ...] = (
 def ingestion_failure_classifier() -> IngestionFailureClassifier:
     """Classifier that treats storage, database and network faults as transient.
 
-    A pinned PDF parser the worker cannot build is ``parser_unavailable``, the code the
-    Temporal parse activity records, so direct and Temporal runs report it alike. A
-    connector request to a private address the operator has not allowed is
+    A connector request to a private address the operator has not allowed is
     ``destination_blocked`` and is not retried. A request a store rejects, such as a
     Qdrant or S3 400, is ``storage_request_rejected`` and is not retried either.
     """
-    from harborrag_runtime.ingestion.document.run_tools import (  # noqa: PLC0415 - the document package imports this module
-        ParserUnavailableError,
-    )
-
     return IngestionFailureClassifier(
         transient_errors=INFRASTRUCTURE_ERRORS,
         known_failures=(
-            (
-                ParserUnavailableError,
-                FailureCategory.INVALID_CONFIGURATION,
-                True,
-                "parser_unavailable",
-            ),
             (
                 BlockedDestinationError,
                 FailureCategory.INVALID_CONFIGURATION,

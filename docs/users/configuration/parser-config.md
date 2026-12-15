@@ -10,8 +10,9 @@ pictures) through an external OCR server; alternatives stay in it as commented b
 > edit to `config/ingestion/parsers.yaml` reprocesses every connection's documents on
 > its next sync; see
 > [What reprocesses on the next sync](runtime-settings.md#what-reprocesses-on-the-next-sync).
-> To change the PDF engine or OCR per tenant, project or connection, use the `parsing.*`
-> [runtime settings](runtime-settings.md#settings-and-their-levels) instead.
+> The PDF engine and OCR are static choices in this file, not runtime settings: there is
+> no per-tenant, per-project or per-connection override, and no live reload. Changing
+> either needs an edit here plus a rebuild and redeploy of the API and worker images.
 
 ## When the file is checked
 
@@ -19,6 +20,11 @@ The API and the ingestion worker load the file at startup and stop with a
 configuration error if it is invalid. If it is missing, the worker does not start; the
 API starts with a warning but cannot start an ingestion until the file exists.
 `harborrag doctor` runs the same check (`parsers catalog`) without starting either.
+Each process also fixes the file's identity digest at that first read and keeps it for
+its own lifetime: editing the file on a running container's disk without restarting
+that process does not change what it parses with, and must not be relied on to change
+the processing identity either, since the two would drift apart. Only a restart (in
+practice, a redeploy) makes a process pick up the new file for both.
 Loading rejects a field, parser type, backend or setting the format does not have; a
 setting the selected parser or backend does not support; a value a `pdf` or `image`
 parser setting, or a LiteParse or MinerU engine setting, does not accept (Docling and
@@ -128,9 +134,9 @@ Backends: `pymupdf`, `docling`, `liteparse`, `mineru`, `paddleocr`. Backend sett
 are strict, so switching `backend` means replacing its `settings` too. Instead of
 `engines` (not both), a definition can name a built-in `profile`: `liteparse` (the
 default when neither is set: LiteParse, then PyMuPDF), `fast`, `balanced`, `ocr`,
-`ocr_first`, `quality` or `scientific`. To use Docling per tenant, project or
-connection, see the `parsing.pdf_parser`
-[runtime setting](runtime-settings.md#what-reprocesses-on-the-next-sync).
+`ocr_first`, `quality` or `scientific`. Docling is a static choice: enable a
+single-`docling`-engine `parser: pdf` definition in place of `pdf-liteparse` and
+redeploy; see [Use docling for PDFs](../upgrading/2.0.0-reference.md#use-docling-for-pdfs).
 
 ## Images
 

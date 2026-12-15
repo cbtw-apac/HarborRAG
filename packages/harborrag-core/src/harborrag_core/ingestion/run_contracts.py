@@ -80,7 +80,6 @@ class RunSettings:
 
     Attributes:
         settings_revision: Revision label the values were resolved at.
-        pdf_parser: PDF backend override.
         chunk_max_tokens: Cap on every chunking profile's hard maximum.
         document_concurrency: Concurrent documents override.
         activity_timeout_seconds: Document activity start-to-close timeout override.
@@ -88,15 +87,11 @@ class RunSettings:
         batch_size: Documents per batch workflow override.
         max_document_mb: Largest document size in megabytes a capture will fetch.
         file_types: File extensions a capture will fetch.
-        max_pdf_pages: Largest PDF page count a capture will accept.
-        ocr_enabled: Whether OCR runs on scanned PDFs and image documents.
-        ocr_languages: Languages the OCR engine recognizes.
         chunk_overlap_tokens: Tokens repeated between consecutive chunks.
         embedding_batch_size: Chunks embedded per encoding API call.
     """
 
     settings_revision: str
-    pdf_parser: str | None = None
     chunk_max_tokens: int | None = None
     document_concurrency: int | None = None
     activity_timeout_seconds: int | None = None
@@ -104,9 +99,6 @@ class RunSettings:
     batch_size: int | None = None
     max_document_mb: int | None = None
     file_types: tuple[str, ...] | None = None
-    max_pdf_pages: int | None = None
-    ocr_enabled: bool | None = None
-    ocr_languages: tuple[str, ...] | None = None
     chunk_overlap_tokens: int | None = None
     embedding_batch_size: int | None = None
 
@@ -114,7 +106,6 @@ class RunSettings:
         """Return the JSON-safe form stored in task requests and plans."""
         return {
             "settings_revision": self.settings_revision,
-            "pdf_parser": self.pdf_parser,
             "chunk_max_tokens": self.chunk_max_tokens,
             "document_concurrency": self.document_concurrency,
             "activity_timeout_seconds": self.activity_timeout_seconds,
@@ -122,9 +113,6 @@ class RunSettings:
             "batch_size": self.batch_size,
             "max_document_mb": self.max_document_mb,
             "file_types": list(self.file_types) if self.file_types is not None else None,
-            "max_pdf_pages": self.max_pdf_pages,
-            "ocr_enabled": self.ocr_enabled,
-            "ocr_languages": (list(self.ocr_languages) if self.ocr_languages is not None else None),
             "chunk_overlap_tokens": self.chunk_overlap_tokens,
             "embedding_batch_size": self.embedding_batch_size,
         }
@@ -139,7 +127,6 @@ class RunSettings:
         if not isinstance(value, dict):
             return None
         revision = value.get("settings_revision")
-        pdf_parser = value.get("pdf_parser")
         max_tokens = value.get("chunk_max_tokens")
         concurrency = value.get("document_concurrency")
         activity_timeout_seconds = value.get("activity_timeout_seconds")
@@ -147,14 +134,10 @@ class RunSettings:
         batch_size = value.get("batch_size")
         max_document_mb = value.get("max_document_mb")
         file_types = value.get("file_types")
-        max_pdf_pages = value.get("max_pdf_pages")
-        ocr_enabled = value.get("ocr_enabled")
-        ocr_languages = value.get("ocr_languages")
         chunk_overlap_tokens = value.get("chunk_overlap_tokens")
         embedding_batch_size = value.get("embedding_batch_size")
         if (
             not isinstance(revision, str)
-            or not (pdf_parser is None or isinstance(pdf_parser, str))
             or not _is_optional_count(max_tokens)
             or not _is_optional_count(concurrency)
             or not _is_optional_count(activity_timeout_seconds)
@@ -162,16 +145,12 @@ class RunSettings:
             or not _is_optional_count(batch_size)
             or not _is_optional_count(max_document_mb)
             or not (file_types is None or _is_string_list(file_types))
-            or not _is_optional_count(max_pdf_pages)
-            or not (ocr_enabled is None or isinstance(ocr_enabled, bool))
-            or not (ocr_languages is None or _is_string_list(ocr_languages))
             or not _is_optional_count(chunk_overlap_tokens)
             or not _is_optional_count(embedding_batch_size)
         ):
             return None
         return cls(
             revision,
-            pdf_parser,
             max_tokens,
             concurrency,
             activity_timeout_seconds,
@@ -179,9 +158,6 @@ class RunSettings:
             batch_size,
             max_document_mb,
             tuple(file_types) if file_types is not None else None,
-            max_pdf_pages,
-            ocr_enabled,
-            tuple(ocr_languages) if ocr_languages is not None else None,
             chunk_overlap_tokens,
             embedding_batch_size,
         )

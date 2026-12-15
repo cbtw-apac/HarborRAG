@@ -305,7 +305,6 @@ def test_schema_lists_registry_by_group(env: _Env) -> None:
     assert [(group["name"], group["title"]) for group in groups] == [
         ("retrieval", "Retrieval"),
         ("capture", "Capture"),
-        ("parsing", "Parsing"),
         ("chunking", "Chunking"),
         ("embedding", "Embedding"),
         ("ingestion", "Ingestion"),
@@ -325,8 +324,6 @@ def test_schema_lists_registry_by_group(env: _Env) -> None:
         "applies": "next_ingestion",
         "description": entries["chunking.max_tokens"]["description"],
     }
-    assert entries["parsing.pdf_parser"]["enum"] == ["liteparse", "docling"]
-    assert entries["parsing.pdf_parser"]["type"] == "enum"
     assert not {"min", "max"} & set(entries["retrieval.rerank"])
     assert entries["models.embedding"]["type"] == "model_ref"
     assert all(entry["description"] for entry in entries.values())

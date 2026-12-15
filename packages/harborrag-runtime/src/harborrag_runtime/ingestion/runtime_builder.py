@@ -156,7 +156,6 @@ class IngestionRuntimeBuilder:
             parser=parser,
             chunker=boot_chunker,
             chunking=boot_chunking,
-            parsers=parser_catalog,
             build_chunker=lambda config: build_default_chunker(
                 config=config,
                 additional_strategies=self._chunking_strategies,

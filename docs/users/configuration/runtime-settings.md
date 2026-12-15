@@ -21,10 +21,6 @@ harborrag settings schema                                 # list the accepted ke
 | `retrieval.rerank` | boolean | tenant, project | `live` | `false` |
 | `capture.max_document_mb` | integer 1-100 | tenant, project, connection | `next_ingestion` | `20` |
 | `capture.file_types` | list of file types from the shared list | tenant, project, connection | `next_ingestion` | the shared list |
-| `capture.max_pdf_pages` | integer 1-2000 | tenant, project, connection | `next_ingestion` | `200` |
-| `parsing.pdf_parser` | `liteparse` or `docling` | tenant, project, connection | `next_ingestion` | `liteparse` |
-| `parsing.ocr.enabled` | boolean | tenant, project, connection | `next_ingestion` | `true` |
-| `parsing.ocr.languages` | list of language codes | tenant, project, connection | `next_ingestion` | `["en"]` |
 | `chunking.max_tokens` | integer 64-4096 | tenant, project, connection | `next_ingestion` | `1200` |
 | `chunking.overlap_tokens` | integer 0-512, below `chunking.max_tokens` | tenant, project, connection | `next_ingestion` | `null` |
 | `embedding.batch_size` | integer 1-256 | tenant, project | `next_ingestion` | `32` |
@@ -56,12 +52,9 @@ single value matches what runs use today; see
   and case optional). A list sharing no type with the connection's fails the run. As
   with [File type filters](../connections.md#file-type-filters), a full sync removes
   documents of dropped types; an incremental sync leaves them.
-- `capture.max_pdf_pages` replaces `max_pages` of the `parser: pdf` definition in
-  `config/ingestion/parsers.yaml`; a longer PDF is reported as failed.
-- `parsing.pdf_parser` picks the PDF engine; `docling` needs [setup](#what-reprocesses-on-the-next-sync).
-- `parsing.ocr.enabled` and `parsing.ocr.languages` control OCR in the image parser and
-  the `liteparse` and `docling` PDF engines (others keep their own); `liteparse` uses
-  the first language code, `docling` all of them, the image parser joins them with `+`.
+  The PDF page limit and OCR (on/off and languages) are not runtime settings: they come
+  from the `parser: pdf` and image definitions of `config/ingestion/parsers.yaml`,
+  changing only on a rebuild and redeploy of the worker and API images.
 - `chunking.max_tokens` caps `maximum_tokens` of every profile in
   `config/ingestion/chunking.yaml`; route chunks keep their 512-token cap.
 - `chunking.overlap_tokens` sets every profile's overlap, kept below its
@@ -108,9 +101,6 @@ profile or step or is out of range (such as the shipped 12 document attempts).
 | `retrieval.top_k` | `tools.vector_search.defaults.top_k` in `config/mcp/server.yaml` (MCP); `HARBORRAG_CHAT_RETRIEVAL_TOP_K` (chat) |
 | `capture.max_document_mb` | each connection's `max_file_size_bytes` or `max_attachment_size_bytes`, 20 MiB when unset |
 | `capture.file_types` | each connection's `allowed_extensions` |
-| `capture.max_pdf_pages` | `max_pages` of the enabled `parser: pdf` definition in `config/ingestion/parsers.yaml` |
-| `parsing.pdf_parser` | the enabled `parser: pdf` definition of `config/ingestion/parsers.yaml` |
-| `parsing.ocr.enabled`, `parsing.ocr.languages` | the OCR settings of the PDF engines and the image definition in `config/ingestion/parsers.yaml` |
 | `chunking.max_tokens` | `maximum_tokens` of each profile in `config/ingestion/chunking.yaml` |
 | `chunking.overlap_tokens` | `overlap_tokens` of each profile in `config/ingestion/chunking.yaml` |
 | `ingestion.concurrency` | `ingestion.document_concurrency` in `config/temporal.yaml` or `HARBORRAG_TEMPORAL_INGESTION_DOCUMENT_CONCURRENCY` |
@@ -153,28 +143,27 @@ chunked, including the parsing and chunking settings.
 > **Warning:** these changes make the next sync of each affected connection reprocess
 > **all** of its documents:
 >
-> - the first `parsing.*` or `chunking.*` override that changes how its documents are
->   parsed or chunked, and removing that override again;
-> - any edit to `config/ingestion/parsers.yaml`, for every connection, with or without
->   a `parsing.*` override. HarborRAG never edits the shipped `parsers.yaml` and
->   `chunking.yaml`, because their bytes are part of the identity.
+> - the first `chunking.*` override that changes how its documents are chunked, and
+>   removing that override again;
+> - any edit to `config/ingestion/parsers.yaml` or `config/ingestion/chunking.yaml`, for
+>   every connection. HarborRAG never edits the shipped files, because their bytes are
+>   part of the identity.
 
 An override that matches what already applies changes nothing (for example
-`parsing.ocr.enabled: true` while OCR already runs, or `chunking.max_tokens` at or above
-every profile's `maximum_tokens`). `capture.*`, `embedding.*`, `ingestion.*`,
-`retrieval.*` and `schedules.*` keys never change the identity.
+`chunking.max_tokens` at or above every profile's `maximum_tokens`). `capture.*`,
+`embedding.*`, `ingestion.*`, `retrieval.*` and `schedules.*` keys never change the
+identity.
 
-`parsing.pdf_parser: docling` also needs a single-`docling`-engine `parser: pdf`
-definition in `config/ingestion/parsers.yaml` (added by the operator with
-`enabled: false`) and the docling extra in the worker image. Put the same file in the
-API and the worker before you set the override (dev Compose mounts one `config/` into
-both; restart them), or API-started and scheduled runs carry different identities and
-reprocess on alternate syncs. Without the definition, documents fail with
-`document_release_parser_unavailable` (retryable): add it, then call
-`POST /v1/admin/ingestions/{ingestion_id}/retry-failures`, which replays the run's
-pinned parser. Documents published by a retry keep that run's identity, so the first
-sync after the edit reprocesses them once more; see
-[Use docling for PDFs](../upgrading/2.0.0-reference.md#use-docling-for-pdfs).
+Switching the PDF backend to docling needs a single-`docling`-engine `parser: pdf`
+definition in `config/ingestion/parsers.yaml`, enabled in place of `pdf-liteparse`, and
+the docling extra in the worker image. Both the catalog edit and the extra require a
+rebuild and redeploy of the API and worker images: there is no runtime override or live
+reload of `parsers.yaml`. Put the same file in the API and the worker before you
+redeploy (dev Compose mounts one `config/` into both; restart them), or API-started and
+scheduled runs carry different identities and reprocess on alternate syncs. Without the
+extra installed, the worker fails to start rather than failing documents one at a time;
+see [Use docling for PDFs](../upgrading/2.0.0-reference.md#use-docling-for-pdfs) (written
+for 2.0.0; the per-run `parsing.pdf_parser` override it also describes no longer exists).
 
 ## Read and change settings over HTTP
 
@@ -235,7 +224,7 @@ projects:
 connections:
   "demo/docs-folder":
     chunking.max_tokens: 512
-    parsing.ocr.languages: [en, vi]
+    chunking.overlap_tokens: 64
 ```
 
 ## Import and export from the CLI

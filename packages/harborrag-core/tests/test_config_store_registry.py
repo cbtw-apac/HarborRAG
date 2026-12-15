@@ -30,10 +30,9 @@ CAPTURE_FILE_TYPES = [
     ".html",
 ]
 
-NINETEEN_KEYS = (
+FIFTEEN_KEYS = (
     "capture.file_types",
     "capture.max_document_mb",
-    "capture.max_pdf_pages",
     "chunking.max_tokens",
     "chunking.overlap_tokens",
     "embedding.batch_size",
@@ -42,9 +41,6 @@ NINETEEN_KEYS = (
     "ingestion.concurrency",
     "ingestion.max_attempts",
     "models.embedding",
-    "parsing.ocr.enabled",
-    "parsing.ocr.languages",
-    "parsing.pdf_parser",
     "retrieval.rerank",
     "retrieval.top_k",
     "schedules.enabled",
@@ -53,8 +49,8 @@ NINETEEN_KEYS = (
 )
 
 
-def test_registry_holds_exactly_the_nineteen_keys() -> None:
-    assert SettingsRegistry.default().keys() == NINETEEN_KEYS
+def test_registry_holds_exactly_the_fifteen_keys() -> None:
+    assert SettingsRegistry.default().keys() == FIFTEEN_KEYS
 
 
 def test_defaults_match_todays_knobs() -> None:
@@ -65,7 +61,6 @@ def test_defaults_match_todays_knobs() -> None:
     assert defaults == [
         CAPTURE_FILE_TYPES,
         20,
-        200,
         1200,
         None,
         32,
@@ -74,9 +69,6 @@ def test_defaults_match_todays_knobs() -> None:
         8,
         None,
         None,
-        True,
-        ["en"],
-        "liteparse",
         False,
         5,
         True,
@@ -98,7 +90,6 @@ def test_json_schema_groups_hold_every_key_once() -> None:
     assert [(group["name"], group["title"]) for group in groups] == [
         ("retrieval", "Retrieval"),
         ("capture", "Capture"),
-        ("parsing", "Parsing"),
         ("chunking", "Chunking"),
         ("embedding", "Embedding"),
         ("ingestion", "Ingestion"),
@@ -107,7 +98,7 @@ def test_json_schema_groups_hold_every_key_once() -> None:
     ]
     entries = {entry["key"]: entry for group in groups for entry in group["settings"]}
     assert sorted(entry["key"] for group in groups for entry in group["settings"]) == sorted(
-        NINETEEN_KEYS
+        FIFTEEN_KEYS
     )
     assert entries["capture.max_document_mb"] == {
         "key": "capture.max_document_mb",
@@ -122,16 +113,6 @@ def test_json_schema_groups_hold_every_key_once() -> None:
     assert entries["capture.file_types"]["type"] == "array"
     assert entries["capture.file_types"]["default"] == CAPTURE_FILE_TYPES
     assert "min" not in entries["capture.file_types"]
-    assert entries["capture.max_pdf_pages"] == {
-        "key": "capture.max_pdf_pages",
-        "type": "integer",
-        "default": 200,
-        "min": 1,
-        "max": 2000,
-        "levels": ["tenant", "project", "connection"],
-        "applies": "next_ingestion",
-        "description": entries["capture.max_pdf_pages"]["description"],
-    }
     assert entries["chunking.max_tokens"] == {
         "key": "chunking.max_tokens",
         "type": "integer",
@@ -169,22 +150,9 @@ def test_json_schema_groups_hold_every_key_once() -> None:
         "applies": "next_ingestion",
         "description": entries["embedding.batch_size"]["description"],
     }
-    assert entries["parsing.pdf_parser"]["type"] == "enum"
-    assert entries["parsing.pdf_parser"]["enum"] == ["liteparse", "docling"]
-    assert entries["parsing.ocr.enabled"] == {
-        "key": "parsing.ocr.enabled",
-        "type": "boolean",
-        "default": True,
-        "levels": ["tenant", "project", "connection"],
-        "applies": "next_ingestion",
-        "description": entries["parsing.ocr.enabled"]["description"],
-    }
-    assert entries["parsing.ocr.languages"]["type"] == "array"
-    assert entries["parsing.ocr.languages"]["default"] == ["en"]
     assert entries["retrieval.rerank"]["type"] == "boolean"
     assert "min" not in entries["retrieval.rerank"]
     assert "max" not in entries["retrieval.rerank"]
-    assert "min" not in entries["parsing.pdf_parser"]
     assert entries["models.embedding"]["type"] == "model_ref"
     assert all(entry["description"] for entry in entries.values())
 
@@ -225,7 +193,6 @@ def test_unknown_key_is_refused() -> None:
         ("chunking.max_tokens", True),
         ("chunking.max_tokens", 63),
         ("retrieval.top_k", "5"),
-        ("parsing.pdf_parser", "tesseract"),
         ("models.embedding", "no-colon"),
         ("ingestion.activity_timeout", "PT1S"),
         ("ingestion.activity_timeout", "PT2H"),
