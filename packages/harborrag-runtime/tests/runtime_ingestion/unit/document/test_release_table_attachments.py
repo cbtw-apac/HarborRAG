@@ -19,8 +19,9 @@ from harborrag_core.ingestion import (
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
+from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
 
-from ...fixtures.connectors import DeterministicEmbedClient, SourceConnector, TextParser
+from ...fixtures.connectors import SourceConnector, TextParser
 from ...fixtures.release import (
     RELEASE_LABELS,
     ReleaseResources,

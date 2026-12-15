@@ -24,8 +24,9 @@ from harborrag_core.ingestion import (
 )
 from harborrag_engine.ingestion.maintenance.reindex import DocumentReindexService, ReindexRequest
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
+from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
 
-from ...fixtures.connectors import DeterministicEmbedClient, SourceConnector, TextParser
+from ...fixtures.connectors import SourceConnector, TextParser
 from ...fixtures.release import (
     ReleaseResources,
     build_control_plane,

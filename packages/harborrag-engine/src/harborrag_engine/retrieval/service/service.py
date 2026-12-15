@@ -196,6 +196,12 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         before any embedding or store call, so it cannot learn whether an index exists.
         """
         request_id = f"entities-{uuid4().hex}"
+        if readable_scope(request.access) is None:
+            logger.info(
+                "Entity search skipped: the caller's scope reaches nothing",
+                extra={"request_id": request_id},
+            )
+            return EntityFindResponse(request_id, ())
         if self._entities is None or self._summaries is None:
             raise no_entity_index()
         context = self._retrieval_context(
@@ -203,12 +209,6 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             tenant_id=str(request.access.tenant_id),
             access=request.access,
         )
-        if readable_scope(request.access) is None:
-            logger.info(
-                "Entity search skipped: the caller's scope reaches nothing",
-                extra={"request_id": request_id},
-            )
-            return EntityFindResponse(request_id, ())
         dense_vector = await self._result_loader.dense_vector(request.query)
         return await self._entities.find(request, request_id, dense_vector, context)
 

@@ -54,9 +54,9 @@ from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.models import SourceIngestionRequest
 from harborrag_runtime.ingestion import GraphRelationRepairService
 from harborrag_runtime.ingestion.failure_classification import ingestion_failure_classifier
+from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
 
 from .connectors import (
-    DeterministicEmbedClient,
     TextParser,
 )
 from .storage import (
