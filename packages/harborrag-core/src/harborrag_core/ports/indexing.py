@@ -1,7 +1,8 @@
 """Provider-independent persistence ports required by engine indexing.
 
 Records written through these ports can be rebuilt from the canonical store. Every graph
-write carries the writer's labels, so no node or relation is stored without them.
+write carries the writer's labels, so no node or relation is stored without them. Every
+graph read, and every graph double, runs ``require_graph_access`` before its store.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol
 
+from harborrag_core.contracts.errors import HarborAccessFilterRequiredError
 from harborrag_core.ingestion import (
     GraphEdgeRecord,
     GraphNodeRecord,
@@ -17,6 +19,7 @@ from harborrag_core.ingestion import (
     KnowledgeGraphTraversal,
 )
 from harborrag_core.ingestion.label_rules import GraphWriteLabels
+from harborrag_core.retrieval import GraphAccessScope
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import (
     VectorFilter,
@@ -24,6 +27,32 @@ from harborrag_core.schemas.vector import (
     VectorIndexScanPage,
     VectorIndexSpec,
 )
+
+GRAPH_ACCESS_REQUIRED_MESSAGE = "graph read requires the caller's access scope"
+"""Message of the refusal a graph read gives a missing or tenant-shared scope."""
+
+
+def require_graph_access(access_scope: object) -> GraphAccessScope:
+    """Return ``access_scope`` when a graph read may run under it, or refuse.
+
+    The graph store and its test doubles share this rule, so a double cannot accept
+    a scope the store refuses. An empty scope is accepted and reads nothing.
+
+    Args:
+        access_scope: The caller's scope. ``None``, a tenant-shared scope and any other
+            value are refused.
+
+    Returns:
+        ``access_scope`` unchanged.
+
+    Raises:
+        HarborAccessFilterRequiredError: ``access_scope`` is missing or tenant-shared.
+    """
+    match access_scope:
+        case GraphAccessScope(tenant_shared=False) as granted:
+            return granted
+        case _:
+            raise HarborAccessFilterRequiredError(GRAPH_ACCESS_REQUIRED_MESSAGE)
 
 
 class VectorIndexRepositoryPort(Protocol):
@@ -127,16 +156,35 @@ class KnowledgeGraphRepositoryPort(Protocol):
         """Read the staged records back and compare them with what was written."""
         ...
 
-    async def traverse(
+    async def traverse(  # noqa: PLR0913 - the walk's bounds, the caller's scope and the tenant
         self,
         start_node_key: str,
         *,
         max_depth: int,
         max_nodes: int,
         direction: str,
+        access_scope: GraphAccessScope,
         context: StorageOperationContext,
     ) -> KnowledgeGraphTraversal:
-        """Return the bounded neighbourhood of one node."""
+        """Return the bounded neighbourhood of one node, inside the caller's access scope.
+
+        A path is walked only when every node and relation on it is inside
+        ``access_scope``. The scope is checked before any read.
+
+        Args:
+            start_node_key: Node the walk starts from.
+            max_depth: Most relations on one walked path.
+            max_nodes: Most nodes returned; more marks the result truncated.
+            direction: ``outgoing``, ``incoming`` or ``both``.
+            access_scope: The documents and source scopes the caller may read.
+            context: Storage context of the tenant whose graph is read.
+
+        Returns:
+            The walked nodes and relations, and whether ``max_nodes`` cut them.
+
+        Raises:
+            HarborAccessFilterRequiredError: ``access_scope`` is missing or tenant-shared.
+        """
         ...
 
     async def delete_relations(

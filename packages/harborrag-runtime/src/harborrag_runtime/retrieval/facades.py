@@ -35,6 +35,7 @@ from harborrag_core.contracts.reader import (
     SourceListResponse,
 )
 from harborrag_core.indexing import FilterOperator, VectorFilter, VectorFilterCondition
+from harborrag_engine.retrieval.access_guards import refuse_graph_search
 
 if TYPE_CHECKING:
     from harborrag_core.security.context import AccessContext
@@ -94,7 +95,7 @@ class RetrievalFacade:
         )
 
     async def find_entities(self, request: EntityFindRequest) -> EntityFindResponse:
-        """Rank source entities for ``request``."""
+        """Have the service refuse ``request`` with ``GraphSearchClosedError``."""
         service = await self._owner._retrieval_service()
         return await service.find_entities(request)
 
@@ -123,7 +124,10 @@ class RetrievalFacade:
 
 
 class GraphFacade:
-    """Knowledge-graph triplet, path and subgraph search.
+    """Knowledge-graph triplet, path and subgraph search, all refused for now.
+
+    Graph reads do not carry the caller's scope yet, so each search is refused before
+    the retrieval service is opened or any store is called.
 
     Args:
         owner: Runtime that opens the retrieval service on first use.
@@ -136,35 +140,19 @@ class GraphFacade:
         self,
         request: GraphTripletRequest,
     ) -> GraphTripletResponse:
-        """Return the triplets that match ``request``."""
-        service = await self._owner._retrieval_service()
-        result = await service.search_graph_triplets(request.query, access=request.access)
-        return GraphTripletResponse(
-            triplets=result.triplets,
-            diagnostics=asdict(result.diagnostics),
-        )
+        """Refuse a triplet search with ``GraphSearchClosedError``."""
+        refuse_graph_search()
 
     async def find_paths(self, request: GraphPathRequest) -> GraphPathResponse:
-        """Return the graph paths that match ``request``."""
-        service = await self._owner._retrieval_service()
-        result = await service.search_graph_paths(request.query, access=request.access)
-        return GraphPathResponse(
-            paths=result.paths,
-            diagnostics=asdict(result.diagnostics),
-        )
+        """Refuse a path search with ``GraphSearchClosedError``."""
+        refuse_graph_search()
 
     async def expand_subgraph(
         self,
         request: GraphSubgraphRequest,
     ) -> GraphSubgraphResponse:
-        """Return the subgraph around ``request``'s seed nodes."""
-        service = await self._owner._retrieval_service()
-        result = await service.search_graph_subgraph(request.query, access=request.access)
-        return GraphSubgraphResponse(
-            nodes=result.graph.nodes,
-            relations=result.graph.relations,
-            diagnostics=asdict(result.diagnostics),
-        )
+        """Refuse a subgraph search with ``GraphSearchClosedError``."""
+        refuse_graph_search()
 
 
 class KnowledgeFacade:
@@ -178,7 +166,7 @@ class KnowledgeFacade:
         self._owner = owner
 
     async def list_documents(self, request: DocumentListRequest) -> DocumentListResponse:
-        """Return one page of the documents the caller can read."""
+        """Have the service refuse ``request`` with ``ClosedUnderAclError``."""
         service = await self._owner._retrieval_service()
         return await service.list_documents(request)
 
@@ -195,14 +183,14 @@ class KnowledgeFacade:
         return await service.get_document_context(request)
 
     async def list_sources(self, request: SourceListRequest) -> SourceListResponse:
-        """Return one page of the source scopes the caller can read."""
+        """Have the service refuse ``request`` with ``ClosedUnderAclError``."""
         service = await self._owner._retrieval_service()
         return await service.list_readable_sources(request)
 
     async def resolve_graph_nodes(
         self, request: GraphNodeResolveRequest
     ) -> GraphNodeResolveResponse:
-        """Return the graph nodes that ``request``'s selector matches."""
+        """Have the service refuse ``request`` with ``GraphSearchClosedError``."""
         service = await self._owner._retrieval_service()
         return await service.resolve_graph_nodes(request)
 

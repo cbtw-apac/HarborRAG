@@ -20,10 +20,11 @@ from harborrag_core.ingestion import (
 )
 from harborrag_core.ingestion.label_rules import GraphWriteLabels
 from harborrag_core.ingestion.labels import LABEL_TENANT_KEY, SourceLabels
+from harborrag_core.retrieval import GraphAccessScope
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.testing.graph_fakes import FakeKnowledgeGraphRepository
 
-pytestmark = pytest.mark.whitebox
+pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
 
 _CONTEXT = StorageOperationContext.system("tenant-1")
 _SCOPE_1 = SourceLabels("tenant-1", "prj_docs", "src_scope_1")
@@ -94,7 +95,8 @@ async def test_delete_relations_retracts_by_id_and_leaves_every_node() -> None:
     Deleting the far end would mean deciding it from a degree read in one call and
     deleting it in another, while a concurrent projection may have staged that same
     placeholder without its relation yet. An implementation that "tidies up" here is the
-    one this test exists to reject.
+    one this test exists to reject. The node left behind reaches nothing, which is why
+    leaving it is safe.
     """
     graph = await _seeded()
 
@@ -103,9 +105,13 @@ async def test_delete_relations_retracts_by_id_and_leaves_every_node() -> None:
     assert set(graph.relations) == {"holds", "to-other"}
     assert set(graph.nodes) == {"container", "linker", "stub", "other"}
     assert [relation.relation_id for relation in graph.retracted_relations] == ["to-stub"]
-    # And the node it left behind reaches nothing, which is why leaving it is safe.
     traversal = await graph.traverse(
-        "stub", max_depth=2, max_nodes=10, direction="both", context=_CONTEXT
+        "stub",
+        max_depth=2,
+        max_nodes=10,
+        direction="both",
+        access_scope=GraphAccessScope(source_scope_ids=("scope-1",)),
+        context=_CONTEXT,
     )
     assert traversal.nodes == () and traversal.relations == ()
 
@@ -142,13 +148,15 @@ async def test_delete_relations_rejects_another_tenants_relation() -> None:
 
 @pytest.mark.asyncio
 async def test_online_item_cleanup_leaves_unrelated_edgeless_staged_nodes() -> None:
-    """Another document can stage an identity while this item is retired."""
+    """Another document can stage an identity while this item is retired.
+
+    Only the requested item and the links touching it go. Staged orphans stay.
+    """
     graph = await _seeded()
     await graph.delete_relations((_link("to-stub", "linker", "stub"),), context=_CONTEXT)
 
     await graph.delete_source_item("other", context=_CONTEXT)
 
-    # Only the requested item and touching links go; staged orphans are untouched.
     assert set(graph.nodes) == {"container", "linker", "stub"}
     assert set(graph.relations) == {"holds"}
     assert await graph.tenant_projection_counts(context=_CONTEXT) == (3, 1)
@@ -156,7 +164,11 @@ async def test_online_item_cleanup_leaves_unrelated_edgeless_staged_nodes() -> N
 
 @pytest.mark.asyncio
 async def test_removing_a_scope_leaves_a_shared_external_stub_for_pruning() -> None:
-    """Parity with FalkorDB: the stub's scope is only its last declarer's."""
+    """Parity with FalkorDB: the stub's scope is only its last declarer's.
+
+    Removing scope 2 takes its own node and link, and the stub stays while scope 1
+    links to it. Once orphaned, the stub is left for pruning, not deleted by scope.
+    """
     graph = FakeKnowledgeGraphRepository()
     stub = _source_entity("stub", "EXT-1").model_copy(
         update={"source_scope_id": "scope-2", "attributes": {"placeholder": True, "external": True}}
@@ -179,19 +191,16 @@ async def test_removing_a_scope_leaves_a_shared_external_stub_for_pruning() -> N
 
     await graph.delete_source_scope("scope-2", context=_CONTEXT)
 
-    # Scope 2's own node and link go; scope 1 still links to the stub, so it stays.
     assert set(graph.nodes) == {"linker-1", "stub"}
     assert set(graph.relations) == {"from-1"}
 
     await graph.delete_source_scope("scope-1", context=_CONTEXT)
 
-    # Orphaned now, it is left for pruning rather than deleted by scope.
     assert set(graph.nodes) == {"stub"}
     assert await graph.prune_external_stubs(context=_CONTEXT) == 1
     assert graph.nodes == {}
 
 
-@pytest.mark.unit
 @pytest.mark.acl
 @pytest.mark.asyncio
 async def test_write_projection_labels_every_record_or_writes_nothing() -> None:
@@ -230,7 +239,6 @@ async def test_write_projection_labels_every_record_or_writes_nothing() -> None:
     assert set(graph.nodes) == {"linker", "stub"}
 
 
-@pytest.mark.unit
 @pytest.mark.acl
 @pytest.mark.asyncio
 async def test_write_projection_refuses_labels_of_another_tenant() -> None:
@@ -250,7 +258,6 @@ async def test_write_projection_refuses_labels_of_another_tenant() -> None:
     assert graph.nodes == {} and graph.labels_by_key == {}
 
 
-@pytest.mark.unit
 @pytest.mark.acl
 @pytest.mark.asyncio
 async def test_placeholder_written_over_a_concrete_node_keeps_the_nodes_labels() -> None:

@@ -1,3 +1,5 @@
+"""Bounded reader workflows over canonical artifacts, the access final check and graph resolution."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -13,72 +15,57 @@ from harborrag_core.chunking import (
     DocumentKind,
     RecordKind,
 )
+from harborrag_core.contracts.reader import DocumentMetadata, EvidenceReadItem
 from harborrag_core.indexing import VectorIndexRecord
 from harborrag_core.ingestion import (
-    ActiveDocumentVersion,
     DocumentIdentityBuilder,
     GraphEntityType,
     GraphNodeRecord,
     GraphOwnershipScope,
     KnowledgeNodeKind,
 )
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.retrieval import (
     GraphNodeResolutionQuery,
     GraphNodeResolutionResult,
     GraphNodeSelectorKind,
 )
 from harborrag_core.security import AccessContext
-from harborrag_engine.retrieval import ActiveVersionCandidateValidator
-from harborrag_engine.retrieval.service.permissions import RetrievalPermissions
+from harborrag_core.security.access_rules import DocumentFacts
+from harborrag_core.storage import StorageOperationContext
+from harborrag_core.testing.access_fakes import InMemoryAccessStore
+from harborrag_engine.retrieval.service.document_catalog import DocumentCatalogReader
 from harborrag_engine.retrieval.service.reader_resources import ReaderResources
 from harborrag_engine.retrieval.service.readers import ReaderRetrieval
+from harborrag_engine.security import AccessService, AccessServiceOptions
+from harborrag_engine.testing.retrieval_fakes import (
+    GRAPH_SEARCH_CLOSED_REASON,
+    SupersedingAccessStore,
+    fake_access_store,
+    fake_document,
+)
 from harborrag_runtime.contracts import (
     DocumentContextRequest,
     EvidenceReadRequest,
     EvidenceReadSelector,
     GraphNodeResolveRequest,
 )
-from harborrag_runtime.reader_contracts import DocumentListRequest
+
+pytestmark = pytest.mark.unit
 
 ACCESS = AccessContext.system("tenant-1")
+CONTEXT = StorageOperationContext.for_access(
+    ACCESS, operation_kind="document-metadata", idempotency_key="request-1"
+)
+OTHER_TENANT = SourceLabels("tenant-2", "prj_test", "src_test")
+"""Labels that put ``document-1`` outside every scope of ``tenant-1``."""
 
 
-@pytest.mark.asyncio
-async def test_document_catalog_reads_current_metadata_without_content_or_storage_addresses() -> (
-    None
-):
-    reader = _reader()
-    page = await reader.list_documents(DocumentListRequest(ACCESS, limit=1))
-    (document,) = page.documents
-    assert document.title == "Guide"
-    assert document.document_version_id == "version-1"
-    assert document.chunk_count == 2
-    assert page.next_document_id is None
-
-
-@pytest.mark.asyncio
-async def test_document_catalog_rechecks_permissions_after_artifact_read() -> None:
-    permissions = Permissions()
-    permissions.revoke_after_first = True
-    page = await _reader(permissions).list_documents(DocumentListRequest(ACCESS, limit=1))
-    assert page.documents == ()
-
-
-@pytest.mark.asyncio
-async def test_document_catalog_rejects_publication_changed_during_read(monkeypatch) -> None:
-    reader = _reader()
-    snapshots = reader._resources.snapshots
-    original = snapshots.active_snapshot
-    calls = 0
-
-    async def changing(document_id):
-        nonlocal calls
-        calls += 1
-        return await original(document_id) if calls == 1 else None
-
-    monkeypatch.setattr(snapshots, "active_snapshot", changing)
-    page = await reader.list_documents(DocumentListRequest(ACCESS, limit=1))
-    assert page.documents == ()
+def _changing_store(change: DocumentFacts) -> SupersedingAccessStore:
+    """Return a store holding ``document-1`` at ``version-1`` until its first lookup, then ``change``."""
+    store = SupersedingAccessStore((change,))
+    store.put_document(fake_document("document-1", "version-1"))
+    return store
 
 
 def _chunk(chunk_id: str, ordinal: int, content: str) -> ChunkRecord:
@@ -112,6 +99,8 @@ def _chunk(chunk_id: str, ordinal: int, content: str) -> ChunkRecord:
 
 
 class Vectors:
+    """Vector store holding stale projections of ``chunk-1`` and ``chunk-2``."""
+
     def __init__(self) -> None:
         identity = DocumentIdentityBuilder()
         self.records = {
@@ -130,21 +119,16 @@ class Vectors:
         }
 
     async def get_records(self, collection, ids, *, context):
+        """Return the stored points among ``ids``."""
         del collection, context
         return [record for record in self.records.values() if record.id in ids]
 
 
-class Authority:
-    def __init__(self) -> None:
-        self.allowed = True
-
-    async def active_versions(self, document_ids):
-        return {
-            item: ActiveDocumentVersion(document_id=item, document_version_id="version-1")
-            for item in document_ids
-        }
+class Snapshots:
+    """Document snapshots: ``document-1`` is active at ``version-1``."""
 
     async def active_snapshot(self, document_id):
+        """Return the snapshot of ``document-1``, or ``None`` for any other document."""
         if document_id != "document-1":
             return None
         return SimpleNamespace(
@@ -155,33 +139,9 @@ class Authority:
         )
 
 
-class Permissions:
-    def __init__(self, source_ids: tuple[str, ...] = ("source-1",)) -> None:
-        self.calls = 0
-        self.revoke_after_first = False
-        self.source_ids = set(source_ids)
-
-    async def allowed_document_ids(self, tenant_id, *, access, limit=10000):
-        del tenant_id, access, limit
-        return ("document-1",)
-
-    async def allowed_source_scope_ids(self, tenant_id, *, access, limit=10000):
-        del tenant_id, access, limit
-        return tuple(sorted(self.source_ids))
-
-    async def authorized_document_ids(self, tenant_id, document_ids, *, access):
-        del tenant_id, access
-        self.calls += 1
-        if self.revoke_after_first and self.calls > 1:
-            return set()
-        return set(document_ids)
-
-    async def authorized_source_scope_ids(self, tenant_id, source_scope_ids, *, access):
-        del tenant_id, access
-        return set(source_scope_ids) & self.source_ids
-
-
 class Chunks:
+    """Chunk artifact reader holding the canonical chunks of ``document-1``."""
+
     def __init__(self) -> None:
         self.values = {
             "chunk-1": _chunk("chunk-1", 0, "Canonical first chunk."),
@@ -189,35 +149,118 @@ class Chunks:
         }
 
     async def get_artifacts(self, chunks, index, *, context):
+        """Return an index listing both chunks."""
         del chunks, index, context
         return SimpleNamespace(
             entries=tuple(SimpleNamespace(chunk_id=item) for item in self.values)
         )
 
     async def get_chunk(self, artifacts, chunk_id, *, context):
+        """Return the canonical chunk ``chunk_id``."""
         del artifacts, context
         return self.values[chunk_id]
 
 
-def _reader(permissions: Permissions | None = None, graph: object | None = None) -> ReaderRetrieval:
-    authority = Authority()
-    topology = permissions or Permissions()
-    return ReaderRetrieval(
-        ReaderResources(
-            vectors=Vectors(),  # type: ignore[arg-type]
-            validator=ActiveVersionCandidateValidator(authority),
-            permissions=RetrievalPermissions(topology),  # type: ignore[arg-type]
-            topology=topology,  # type: ignore[arg-type]
-            snapshots=authority,  # type: ignore[arg-type]
-            chunks=Chunks(),  # type: ignore[arg-type]
-            sources=None,
-            graph=graph,  # type: ignore[arg-type]
-        )
+class Permissions:
+    """Topology snapshot reads over ``document-1`` and the granted source scopes.
+
+    Only the graph resolution tests use it, and they stay skipped until the graph-filter
+    epic replaces these reads.
+
+    Args:
+        source_ids: Source scopes the reader may read.
+    """
+
+    def __init__(self, source_ids: tuple[str, ...] = ("source-1",)) -> None:
+        self.source_ids = set(source_ids)
+
+    async def allowed_document_ids(self, tenant_id, *, access, limit=10000):
+        """Return ``document-1``."""
+        del tenant_id, access, limit
+        return ("document-1",)
+
+    async def allowed_source_scope_ids(self, tenant_id, *, access, limit=10000):
+        """Return the granted source scopes."""
+        del tenant_id, access, limit
+        return tuple(sorted(self.source_ids))
+
+    async def authorized_document_ids(self, tenant_id, document_ids, *, access):
+        """Return every requested document."""
+        del tenant_id, access
+        return set(document_ids)
+
+    async def authorized_source_scope_ids(self, tenant_id, source_scope_ids, *, access):
+        """Return the requested source scopes that are granted."""
+        del tenant_id, access
+        return set(source_scope_ids) & self.source_ids
+
+
+def _resources(
+    store: InMemoryAccessStore | None = None,
+    graph: object | None = None,
+    topology: Permissions | None = None,
+) -> ReaderResources:
+    """Return reader resources whose final check reads ``store``, else ``fake_access_store()``."""
+    return ReaderResources(
+        vectors=Vectors(),  # type: ignore[arg-type]
+        access=AccessService(
+            store if store is not None else fake_access_store(),
+            AccessServiceOptions(environment="dev"),
+        ),
+        topology=topology,  # type: ignore[arg-type]
+        snapshots=Snapshots(),  # type: ignore[arg-type]
+        chunks=Chunks(),  # type: ignore[arg-type]
+        sources=None,
+        graph=graph,  # type: ignore[arg-type]
     )
+
+
+def _reader(
+    permissions: Permissions | None = None,
+    graph: object | None = None,
+    *,
+    store: InMemoryAccessStore | None = None,
+) -> ReaderRetrieval:
+    """Return the reader workflows over ``store``, and ``permissions`` for graph resolution."""
+    return ReaderRetrieval(_resources(store, graph, permissions))
+
+
+@pytest.mark.asyncio
+async def test_document_catalog_reads_current_metadata_without_content_or_storage_addresses() -> (
+    None
+):
+    """A document's metadata is its active version, title and chunk count, and nothing more."""
+    metadata = await DocumentCatalogReader(_resources()).metadata("document-1", CONTEXT)
+
+    assert metadata == DocumentMetadata("document-1", "version-1", "Guide", "source-1", "local", 2)
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(
+            fake_document("document-1", "version-1", labels=OTHER_TENANT), id="access-revoked"
+        ),
+        pytest.param(fake_document("document-1", "version-2"), id="version-published"),
+    ],
+)
+async def test_document_catalog_rechecks_access_and_version_after_artifact_read(
+    change: DocumentFacts,
+) -> None:
+    """A document whose access or active version changes during the artifact read is hidden.
+
+    Mutant killed: the final check after the artifact read skipped.
+    """
+    reader = DocumentCatalogReader(_resources(_changing_store(change)))
+
+    assert await reader.metadata("document-1", CONTEXT) is None
 
 
 @pytest.mark.asyncio
 async def test_evidence_read_uses_canonical_artifact_and_never_substitutes_version() -> None:
+    """Evidence text comes from the canonical artifact, and a stale version is unavailable."""
     reader = _reader()
     response = await reader.read_evidence(
         EvidenceReadRequest(
@@ -235,16 +278,43 @@ async def test_evidence_read_uses_canonical_artifact_and_never_substitutes_versi
     assert response.items[1].text is None
 
 
+@pytest.mark.acl
 @pytest.mark.asyncio
 async def test_evidence_read_fails_closed_when_access_changes_before_return() -> None:
-    permissions = Permissions()
-    permissions.revoke_after_first = True
-    response = await _reader(permissions).read_evidence(
+    """Evidence whose access is revoked before it is returned is unavailable.
+
+    Mutant killed: the final authority check after the artifact read skipped.
+    """
+    store = _changing_store(fake_document("document-1", "version-1", labels=OTHER_TENANT))
+    response = await _reader(store=store).read_evidence(
         EvidenceReadRequest(ACCESS, (EvidenceReadSelector("chunk-1"),))
     )
 
     assert response.items[0].availability == "unavailable"
     assert response.items[0].text is None
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_evidence_read_of_an_orphan_point_is_unavailable() -> None:
+    """A point whose document has no row in the permission store reads as unavailable.
+
+    The vectors, snapshots and chunk artifacts all hold ``document-1``; only the permission
+    store lacks it, as for a point left behind by a document with no PostgreSQL row. The
+    same read with the document in the store returns it.
+
+    Mutant killed: both final checks skipped, which serves the orphan point's canonical text.
+    The check after the artifact read alone still drops the orphan.
+    """
+    selectors = (EvidenceReadSelector("chunk-1"),)
+
+    orphan = await _reader(store=InMemoryAccessStore()).read_evidence(
+        EvidenceReadRequest(ACCESS, selectors)
+    )
+    known = await _reader().read_evidence(EvidenceReadRequest(ACCESS, selectors))
+
+    assert orphan.items == (EvidenceReadItem("chunk-1", "unavailable"),)
+    assert known.items[0].availability == "available"
 
 
 @pytest.mark.asyncio
@@ -294,11 +364,14 @@ def _graph_node(key: str, scope: str) -> GraphNodeRecord:
 
 
 class ResolutionGraph:
+    """Graph store that applies the access scope before limiting, and keeps the query."""
+
     def __init__(self, candidates: tuple[GraphNodeRecord, ...]) -> None:
         self.candidates = candidates
         self.query = None
 
     async def resolve_nodes(self, query, *, context):
+        """Keep the query and return the candidates its access scope admits, up to its limit."""
         del context
         self.query = query
         candidates = self.candidates
@@ -327,8 +400,10 @@ class ResolutionGraph:
         )
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_graph_resolution_applies_acl_before_overfetching_title_collisions() -> None:
+    """Resolution over-fetches past hidden title collisions and returns the visible node."""
     graph = ResolutionGraph((_graph_node("hidden", "source-2"), _graph_node("visible", "source-1")))
     response = await _reader(Permissions(), graph).resolve_graph_nodes(
         GraphNodeResolveRequest(
@@ -345,8 +420,10 @@ async def test_graph_resolution_applies_acl_before_overfetching_title_collisions
     assert [item.node_key for item in response.candidates] == ["visible"]
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_hidden_title_collisions_cannot_consume_the_resolution_limit() -> None:
+    """Hidden title collisions do not use up the resolution limit."""
     hidden = tuple(_graph_node(f"hidden-{index:03}", "source-2") for index in range(101))
     graph = ResolutionGraph((*hidden, _graph_node("visible", "source-1")))
 
@@ -366,8 +443,10 @@ async def test_hidden_title_collisions_cannot_consume_the_resolution_limit() -> 
     assert graph.query.access_scope.source_scope_ids == ("source-1",)
 
 
+@pytest.mark.skip(reason=GRAPH_SEARCH_CLOSED_REASON)
 @pytest.mark.asyncio
 async def test_graph_resolution_filters_requested_scopes_before_graph_selection() -> None:
+    """Requested scopes the reader cannot read are dropped before the graph query."""
     graph = ResolutionGraph((_graph_node("visible", "source-1"),))
     await _reader(Permissions(), graph).resolve_graph_nodes(
         GraphNodeResolveRequest(

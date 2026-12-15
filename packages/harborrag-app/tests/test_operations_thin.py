@@ -1,4 +1,7 @@
-"""Every operation is a role check, one application-service call and the mapping of its result."""
+"""Every operation is a role check, one application-service call and the mapping of its result.
+
+An operation that narrows the key's scope makes the access check first.
+"""
 
 from __future__ import annotations
 
@@ -39,6 +42,7 @@ from harborrag_core.contracts.reader import RetrievalLane, RetrievalResponse
 from harborrag_core.domain.member import Role
 from harborrag_core.domain.schedule import Schedule
 from harborrag_core.schemas.ids import ApiKeyId, TenantId, UserId
+from harborrag_core.security import AccessContext, AccessScope
 from harborrag_core.security.grants import Caller, CallerAccess, CallerKind
 from harborrag_runtime.application.chat.completion_request import CompletionOutcome
 from harborrag_runtime.application.control_plane.schedule_views import schedule_view
@@ -65,6 +69,12 @@ _KEYED_SCOPE = Scope(
     ),
 )
 """A reader whose key the transport verified, as an operation that searches as the key needs."""
+_KEYED_CONTEXT = AccessContext(
+    principal_id="user:usr_demo",
+    tenant_id=TenantId("acme"),
+    scope=AccessScope.whole_tenant(TenantId("acme")),
+)
+"""What the access check answers for that reader."""
 
 NO_SERVICE_CALL = {
     "list_source_types": "reads the static source-type registry, which is not an application service",
@@ -151,11 +161,20 @@ _COMPLETION = ChatCompletionResponse.model_validate(
 
 @dataclass(frozen=True, slots=True)
 class _Case:
-    """One operation's call, the application-service call it must make and that call's answer."""
+    """One operation's call, the application-service call it must make and that call's answer.
+
+    Attributes:
+        run: Calls the operation.
+        service_call: The one application-service call it makes, or ``None`` for none.
+        answer: What that call answers.
+        access_check: What ``authorize`` answers when the operation narrows the key's scope
+            with it before its call; ``None`` when it does not.
+    """
 
     run: Callable[[LocalOperations], Awaitable[object]]
     service_call: str | None
     answer: object = None
+    access_check: AccessContext | None = None
 
 
 _CASES: dict[str, _Case] = {
@@ -226,9 +245,10 @@ _CASES: dict[str, _Case] = {
         None,
     ),
     "list_searchable_connections": _Case(
-        lambda ops: ops.list_searchable_connections(_SCOPE, "engineering"),
+        lambda ops: ops.list_searchable_connections(_KEYED_SCOPE, "engineering"),
         "connection_service.searchable",
         [],
+        access_check=_KEYED_CONTEXT,
     ),
     "start_ingestion": _Case(
         lambda ops: ops.start_ingestion(
@@ -383,16 +403,21 @@ async def test_every_operation_of_the_port_has_a_case() -> None:
 
 @pytest.mark.parametrize("name", sorted(_CASES))
 async def test_an_operation_makes_exactly_its_one_application_service_call(name: str) -> None:
-    """Kills: an operation that makes no call, or more than its one application-service call."""
+    """Kills: an operation that makes no call, or more than its one application-service call.
+
+    An operation that narrows the key's scope calls ``authorize`` first, and only then.
+    """
     case = _CASES[name]
-    recorder = _Recorder({} if case.service_call is None else {case.service_call: case.answer})
+    answers = {} if case.service_call is None else {case.service_call: case.answer}
+    checks = [] if case.access_check is None else ["authorize"]
+    recorder = _Recorder({**answers, **dict.fromkeys(checks, case.access_check)})
 
     try:
         await case.run(LocalOperations(cast(Any, recorder)))
     except _Unscripted:
         pass
 
-    assert recorder.calls == ([] if case.service_call is None else [case.service_call])
+    assert recorder.calls == [*checks, *answers]
 
 
 async def test_the_cli_new_tenant_guard_is_one_application_service_call() -> None:
@@ -416,6 +441,25 @@ async def test_search_without_a_verified_key_is_refused_before_any_service_call(
     with pytest.raises(HarborAuthError) as refused:
         await LocalOperations(cast(Any, recorder)).search(
             _SCOPE, SearchRequest(query="Explain the release")
+        )
+
+    assert refused.value.forbidden is False
+    assert str(refused.value) == "missing or invalid credentials"
+    assert recorder.calls == []
+
+
+async def test_picker_without_a_verified_key_is_refused_before_any_service_call() -> None:
+    """A scope without caller access lists no connection and reads no store.
+
+    Kills: the picker listing connections for a scope that carries no caller access, with
+    no access check to narrow it.
+    """
+    picker = _CASES["list_searchable_connections"]
+    recorder = _Recorder({"authorize": picker.access_check, "connection_service.searchable": []})
+
+    with pytest.raises(HarborAuthError) as refused:
+        await LocalOperations(cast(Any, recorder)).list_searchable_connections(
+            _SCOPE, "engineering"
         )
 
     assert refused.value.forbidden is False

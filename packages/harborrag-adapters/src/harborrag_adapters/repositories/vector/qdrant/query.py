@@ -1,8 +1,10 @@
 """Tenant-scoped Qdrant reads, counts and payload merges over repository-owned schemas.
 
 A search or facet builds its access filter first, so an unscoped read is refused before any
-Qdrant call. Every operation then resolves the collection's spec, so a missing collection
-raises ``HarborStorageNotFoundError`` and never an empty answer.
+Qdrant call. Reads by ID, scans and counts carry no access filter: a caller that serves their
+points to a reader passes each one through the access final check first. Every
+operation then resolves the collection's spec, so a missing collection raises
+``HarborStorageNotFoundError`` and never an empty answer.
 """
 
 from __future__ import annotations
@@ -85,7 +87,11 @@ class QdrantQueryExecutor:
         *,
         context: StorageOperationContext,
     ) -> list[VectorIndexRecord]:
-        """Read points by ID with their payloads and vectors, leaving absent IDs out."""
+        """Read points by ID with their payloads and vectors, leaving absent IDs out.
+
+        No access filter applies, so a caller that serves the points to a reader passes
+        each one through the access final check before returning anything of it.
+        """
         spec = await self.require_spec(collection, context)
         records = await self._client.raw.retrieve(
             collection_name=self.collection_name(collection, context),

@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any, get_args
 
 from harborrag_app.operations.contract import OPERATIONS
 from harborrag_app.operations.etags import etag, version_from_etag
-from harborrag_app.operations.principal import Principal
 from harborrag_app.operations.results import Saved, Tagged
 from harborrag_app.operations.schemas.connections import (
     ConnectionChipPage,
@@ -25,9 +24,13 @@ from harborrag_app.operations.schemas.connections import (
     SourceTypeName,
     SourceTypePage,
 )
-from harborrag_app.operations.scope import ConnectionRef, Scope
-from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_app.operations.scope import UNAUTHENTICATED, ConnectionRef, Scope
+from harborrag_core.contracts.errors import HarborAuthError, HarborValidationError
 from harborrag_core.domain.connection import ConnectionStatus
+from harborrag_core.schemas.ids import ProjectId, TenantId
+from harborrag_core.security import AccessScope
+from harborrag_core.security.access_rules import Action, Narrowing
+from harborrag_engine.security.access_service import AccessRequest
 from harborrag_runtime.application.control_plane.connection_models import (
     ConnectionWrite,
     WriteOrigin,
@@ -307,35 +310,40 @@ class AdminOps:
     async def list_searchable_connections(
         self, scope: Scope, project_id: str
     ) -> ConnectionChipPage:
-        """List the connections the caller can search in a project, for filter chips.
+        """List the connections in a project whose source the caller's grants cover.
+
+        The access check narrows the caller's scope to the project first, so a project
+        outside the grants, in another tenant or unknown answers the same not found.
 
         Args:
-            scope: Caller and tenant; an API key reads as its owner, as in chat.
+            scope: Caller, grants and tenant; the access comes from the verified key.
             project_id: The project whose connections to list.
 
         Returns:
-            Each connection that is not being deleted and, under ``source_acl``, has a
-            source scope the caller may read, with its document count.
+            Each covered connection that is not being deleted, with its document count.
 
         Raises:
-            HarborNotFoundError: The project does not exist in the tenant.
-            HarborConflictError: The caller may read more source scopes than can be listed.
+            HarborAuthError: The scope has no caller access from a verified key.
+            HarborNotFoundError: The project is unknown or outside the grants.
+            HarborAuthorizationUnavailableError: The permission store could not be read.
         """
+        if scope.access is None:
+            raise HarborAuthError(UNAUTHENTICATED)
         scope.require(OPERATIONS["list_searchable_connections"].role)
+        context = await self._app_service.authorize(
+            scope.access,
+            AccessRequest(
+                Action.SEARCH,
+                TenantId(scope.tenant_id),
+                Narrowing(project_ids=frozenset({ProjectId(project_id)})),
+            ),
+        )
         items = await self._app_service.connection_service.searchable(
-            tenant_id=scope.tenant_id,
+            tenant_id=context.tenant_id,
             project_id=project_id,
-            principal_id=acl_subject(scope.principal),
+            scope=context.scope or AccessScope.nothing(context.tenant_id),
         )
         return ConnectionChipPage.model_validate({"items": items})
-
-
-def acl_subject(principal: Principal) -> str:
-    """Return the subject the picker's document ACLs check: a key's owner, else the subject.
-
-    A key moved from an earlier release checks as its old owner, as MCP does.
-    """
-    return principal.user_id if principal.kind == "api_key" else principal.subject
 
 
 def _category(value: str | None) -> Category | None:

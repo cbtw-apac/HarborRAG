@@ -12,6 +12,7 @@ from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.models.embed import EmbeddingPurpose, HarborEmbedRequest
 from harborrag_core.models.errors import HarborEmbedError
 from harborrag_core.ports.model_clients import AsyncHarborEmbedClientProtocol
+from harborrag_core.security.citation_links import safe_citation_locator
 
 from .contracts import RetrievalPolicy
 from .payload import optional_text, section_path
@@ -23,7 +24,12 @@ logger = logging.getLogger("harborrag.engine.retrieval.service.result_loader")
 
 
 class EvidenceResultLoader:
-    """Materialize bounded evidence results without adding repository authority."""
+    """Materialize bounded evidence results without adding repository authority.
+
+    Args:
+        embed_client: Client that embeds the query text.
+        policy: Retrieval policy naming the embedding model and its dimensions.
+    """
 
     def __init__(
         self,
@@ -101,6 +107,9 @@ class EvidenceResultLoader:
 
         Older evidence payloads predate the provenance fields, so those keys are
         always present, empty when absent, to keep the public metadata shape stable.
+        The citation locator keeps only what ``safe_citation_locator`` lets through, so no
+        signature, credential or ``s3://`` link reaches a caller. The page's host and path
+        stay, an object store's too.
 
         Args:
             candidate: Vector search hit whose payload holds the evidence.
@@ -118,7 +127,7 @@ class EvidenceResultLoader:
             "record_kind": required_text(payload, "record_kind"),
             "chunk_kind": required_text_values(payload, "chunk_kind"),
             "connector_type": required_text(payload, "connector_type"),
-            "citation_locator": payload.get("citation_locator", {}),
+            "citation_locator": safe_citation_locator(payload.get("citation_locator")),
             "quality_score": payload.get("quality_score"),
             "raw_score": candidate.raw_score,
             "retrieval_source": "qdrant-authoritative",

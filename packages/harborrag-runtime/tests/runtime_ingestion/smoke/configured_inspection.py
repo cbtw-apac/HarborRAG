@@ -16,6 +16,8 @@ from harborrag_core.chunking import ConnectorType
 from harborrag_core.ingestion import (
     DocumentIdentityBuilder,
 )
+from harborrag_core.retrieval import GraphAccessScope
+from harborrag_core.retrieval.graph import GraphDocumentAccess
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_engine.ingestion import EVIDENCE_INDEX
 from harborrag_engine.retrieval import RetrievalLane
@@ -85,7 +87,7 @@ async def inspect_configured_source(
             snapshots,
             context,
         )
-        point_report = await _inspect_points(
+        point_report, source_scope_ids = await _inspect_points(
             stores.vectors,
             versions=versions,
             context=context,
@@ -94,6 +96,10 @@ async def inspect_configured_source(
             stores,
             request,
             context,
+            access_scope=GraphAccessScope(
+                source_scope_ids=source_scope_ids,
+                document_access=GraphDocumentAccess.BY_SOURCE_SCOPE,
+            ),
         )
         retrieval = await _inspect_retrieval(
             request.settings,
@@ -122,7 +128,10 @@ async def _inspect_graph(
     stores: ConfiguredStores,
     request: ConfiguredInspectionRequest,
     context: StorageOperationContext,
+    *,
+    access_scope: GraphAccessScope,
 ):
+    """Walk the root document's graph inside ``access_scope`` and require it untruncated."""
     identities = DocumentIdentityBuilder()
     root_document_id = identities.document_id(
         tenant_id=request.tenant_id,
@@ -141,6 +150,7 @@ async def _inspect_graph(
         max_depth=3,
         max_nodes=300,
         direction="both",
+        access_scope=access_scope,
         context=context,
     )
     if traversal.truncated:
@@ -153,10 +163,12 @@ async def _inspect_points(
     *,
     versions: set[str],
     context: StorageOperationContext,
-) -> dict[str, object]:
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    """Return the evidence point report and the source scopes the points belong to."""
     counts: Counter[str] = Counter()
     dimensions: set[int] = set()
     sparse_terms: list[int] = []
+    source_scope_ids: set[str] = set()
     for collection in (EVIDENCE_INDEX,):
         cursor = None
         while True:
@@ -174,12 +186,13 @@ async def _inspect_points(
                 counts[collection] += 1
                 dimensions.add(len(point.vector))
                 sparse_terms.append(len(point.sparse_vector.indices))
+                source_scope_ids.add(str(point.payload["source_scope_id"]))
             cursor = page.next_cursor
             if cursor is None:
                 break
     if not counts[EVIDENCE_INDEX]:
         raise AssertionError("configured smoke requires evidence points")
-    return {
+    report: dict[str, object] = {
         "evidence_points": counts[EVIDENCE_INDEX],
         "dense_dimensions": sorted(dimensions),
         "sparse_term_range": [
@@ -187,6 +200,7 @@ async def _inspect_points(
             max(sparse_terms),
         ],
     }
+    return report, tuple(sorted(source_scope_ids))
 
 
 async def _inspect_retrieval(

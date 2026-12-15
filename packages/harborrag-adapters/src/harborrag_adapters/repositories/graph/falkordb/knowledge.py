@@ -16,6 +16,7 @@ from harborrag_adapters.repositories.graph.falkordb import (
     knowledge_provisioning,
     knowledge_queries,
     knowledge_repair,
+    knowledge_support,
     knowledge_writes,
 )
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
@@ -29,8 +30,10 @@ from harborrag_core.ingestion import (
 )
 from harborrag_core.ingestion.label_rules import GraphWriteLabels
 from harborrag_core.ingestion.labels import SourceLabels
+from harborrag_core.ports.indexing import require_graph_access
 from harborrag_core.ports.labels import GraphLabelSelection
 from harborrag_core.retrieval import (
+    GraphAccessScope,
     GraphNodeResolutionQuery,
     GraphNodeResolutionResult,
     GraphPathQuery,
@@ -166,16 +169,21 @@ class FalkorKnowledgeGraphRepository:
             context=context,
         )
 
-    async def traverse(
+    async def traverse(  # noqa: PLR0913 - mirrors KnowledgeGraphRepositoryPort
         self,
         start_node_key: str,
         *,
         max_depth: int,
         max_nodes: int,
         direction: str,
+        access_scope: GraphAccessScope,
         context: StorageOperationContext,
     ) -> KnowledgeGraphTraversal:
-        """Return the bounded neighbourhood of one node."""
+        """Return the bounded neighbourhood of one node inside the caller's access scope.
+
+        The scope is checked before the tenant's graph client is opened.
+        """
+        access = knowledge_support.access_parameters(access_scope)
         return await knowledge_queries.traverse(
             await self.database_for(context),
             start_node_key,
@@ -184,6 +192,7 @@ class FalkorKnowledgeGraphRepository:
                 max_nodes=max_nodes,
                 direction=direction,
             ),
+            access=access,
             context=context,
         )
 
@@ -193,7 +202,11 @@ class FalkorKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> GraphTripletResult:
-        """Return the subject-predicate-object triplets that match the query."""
+        """Return the subject-predicate-object triplets that match the query.
+
+        The query's scope is checked before the tenant's graph client is opened.
+        """
+        require_graph_access(query.access_scope)
         return await knowledge_queries.search_triplets(
             await self.database_for(context), query, context=context
         )
@@ -204,7 +217,11 @@ class FalkorKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> GraphPathResult:
-        """Return the shortest paths between the query's two nodes."""
+        """Return the shortest paths between the query's two nodes.
+
+        The query's scope is checked before the tenant's graph client is opened.
+        """
+        require_graph_access(query.access_scope)
         return await knowledge_queries.find_paths(
             await self.database_for(context), query, context=context
         )
@@ -215,7 +232,11 @@ class FalkorKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> KnowledgeGraphTraversal:
-        """Return the bounded subgraph around the query's nodes."""
+        """Return the bounded subgraph around the query's nodes.
+
+        The query's scope is checked before the tenant's graph client is opened.
+        """
+        require_graph_access(query.access_scope)
         return await knowledge_queries.expand_subgraph(
             await self.database_for(context), query, context=context
         )
@@ -226,7 +247,11 @@ class FalkorKnowledgeGraphRepository:
         *,
         context: StorageOperationContext,
     ) -> GraphNodeResolutionResult:
-        """Return the nodes a key, identifier or title selects."""
+        """Return the nodes a key, identifier or title selects.
+
+        The query's scope is checked before the tenant's graph client is opened.
+        """
+        require_graph_access(query.access_scope)
         return await knowledge_node_resolution.resolve_knowledge_nodes(
             await self.database_for(context), query, context=context
         )

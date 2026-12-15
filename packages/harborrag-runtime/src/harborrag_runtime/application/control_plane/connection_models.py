@@ -13,7 +13,6 @@ from harborrag_core.contracts.errors import HarborError
 from harborrag_core.domain.connection import Connection
 from harborrag_core.ingestion import IngestionTask
 from harborrag_core.schemas.ids import GrantId, ProjectId, SourceId, TenantId
-from harborrag_core.security import AccessContext
 from harborrag_engine.ingestion.models import IngestionCreateCommand
 
 WriteOrigin = Literal["api", "operator"]
@@ -50,23 +49,6 @@ class ConnectionRuns(Protocol):
         self, *, tenant_id: str, connection_ids: Sequence[str]
     ) -> dict[str, list[str]]:
         """Return the source scopes each connection, by ``source_key``, was ingested under."""
-
-    async def allowed_source_scope_ids(
-        self, tenant_id: str, *, access: AccessContext, limit: int = 10000
-    ) -> tuple[str, ...]:
-        """Return every source scope ``access`` may read in ``tenant_id``.
-
-        Args:
-            tenant_id: Tenant whose source scopes to list.
-            access: Caller whose grants decide what may be read.
-            limit: Most source scopes to enumerate before refusing.
-
-        Returns:
-            The readable source scope IDs.
-
-        Raises:
-            HarborConflictError: The reader may read more than ``limit`` source scopes.
-        """
 
 
 class GrantsNaming(Protocol):

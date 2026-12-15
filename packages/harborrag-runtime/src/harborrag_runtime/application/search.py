@@ -22,6 +22,7 @@ from harborrag_core.topology.search import RetrievalMode
 from harborrag_engine.security.access_service import AccessRequest
 
 if TYPE_CHECKING:
+    from harborrag_core.security import AccessContext
     from harborrag_core.security.grants import CallerAccess
     from harborrag_runtime.sdk import HarborRAG
 
@@ -50,6 +51,27 @@ class SearchClientMixin:
 
     _search_runtime: Callable[[], HarborRAG]
 
+    async def authorize(self, caller: CallerAccess, request: AccessRequest) -> AccessContext:
+        """Decide what ``caller`` may read for ``request``, before any data is read.
+
+        Every read for a verified caller starts here and filters on the returned scope.
+
+        Args:
+            caller: The caller the key check of this request verified.
+            request: The action, tenant and named projects and sources.
+
+        Returns:
+            The caller, the tenant and the scope narrowed to the named items.
+
+        Raises:
+            TenantRequiredError: The caller reaches every tenant and the request names none.
+            HarborNotFoundError: The tenant or a named item is unknown or outside the
+                grants, with one message for every cause.
+            HarborAuthError: The role is too low for the action (``forbidden`` is set).
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        return await self._search_runtime().retrieval.check_request(caller, request)
+
     async def search(
         self, caller: CallerAccess, *, tenant_id: str, query: SearchQuery
     ) -> RetrievalResponse:
@@ -73,11 +95,10 @@ class SearchClientMixin:
             HarborNoIndexedContentError: Nothing is indexed in the tenant yet.
             HarborAuthorizationUnavailableError: The permission store could not be read.
         """
-        retrieval = self._search_runtime().retrieval
-        context = await retrieval.check_request(
+        context = await self.authorize(
             caller, AccessRequest(Action.SEARCH, TenantId(tenant_id), query.narrowing)
         )
-        return await retrieval.search(
+        return await self._search_runtime().retrieval.search(
             RetrievalRequest(
                 access=context,
                 query=query.query,

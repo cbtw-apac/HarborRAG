@@ -69,8 +69,8 @@ def _relation(relation_id: str, source: str, target: str, document_id: str) -> G
 class _SeededGraph(FakeGraphRepository):
     """The result chunk sits in document-1; the memory-seeded node in document-2."""
 
-    async def traverse(self, start_node_key, **kwargs):
-        self.queries.append((start_node_key, kwargs))
+    async def traverse(self, start_node_key, *, access_scope, **kwargs):
+        self.queries.append((start_node_key, {"access_scope": access_scope, **kwargs}))
         if start_node_key == "chunk-1":
             return KnowledgeGraphTraversal(
                 nodes=(

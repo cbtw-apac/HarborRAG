@@ -71,7 +71,10 @@ def _access(scope: VectorAccess, user_filter: VectorFilter | None, models: Modul
 
 
 def test_label_keys_are_the_core_label_constants() -> None:
-    """Pins the payload keys, so a renamed key cannot stop matching what ingestion stamps."""
+    """Pins the payload keys, so a renamed key cannot stop matching what ingestion stamps.
+
+    Mutant killed: Jira's ``project_id`` payload key used in place of ``harbor_project_id``.
+    """
     assert (LABEL_TENANT_KEY, LABEL_PROJECT_KEY, LABEL_SOURCE_KEY) == (
         "harbor_tenant_id",
         "harbor_project_id",
