@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from harborrag_core.contracts.errors import HarborImmutableFieldError, HarborPreconditionFailedError
 from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.domain.activity import ActivityEntry
 from harborrag_core.domain.connection import Connection
@@ -134,6 +136,43 @@ async def test_fake_project_and_source_repositories_cover_crud_and_filters() -> 
     assert (outcome, stored.name, stored.version) == ("overwritten", "Updated", 2)
     await sources.delete(tenant_id="DEFAULT", project_id="p1", connection_id="s1")
     assert await sources.get_by_id(first_source.id, tenant_ids=None) is None
+
+
+@pytest.mark.asyncio
+async def test_fake_connection_repository_hides_deleted_rows_and_guards_removals() -> None:
+    """A deleted row is hidden and revives as itself; a ``deleting`` row is never written over.
+
+    The adapters' contract suite runs the same rules against SQL; this pins them on
+    the fake that the service tests rely on.
+    """
+    sources = FakeConnectionRepository()
+    stored, _ = await sources.put(_source())
+    await sources.set_status(tenant_id="DEFAULT", source_key=stored.source_key, status="deleted")
+
+    hidden = await sources.get_by_id(stored.id, tenant_ids=None)
+    listed, _ = await sources.list(tenant_ids=None)
+    kept, _ = await sources.list(tenant_ids=None, status="deleted")
+    with pytest.raises(HarborImmutableFieldError):
+        await sources.put(replace(_source(), source_type="jira"))
+    revived, outcome = await sources.put(_source())
+    claimed = await sources.set_status(
+        tenant_id="DEFAULT",
+        source_key=stored.source_key,
+        status="deleting",
+        only_from=frozenset({"active"}),
+    )
+    with pytest.raises(HarborPreconditionFailedError):
+        await sources.put(_source(), expected_version=revived.version)
+    await sources.delete(
+        tenant_id="DEFAULT", project_id="p1", connection_id="s1", only_from=frozenset({"active"})
+    )
+    claimed_row = await sources.get_by_id(stored.id, tenant_ids=None)
+
+    assert (hidden, listed) == (None, [])
+    assert [connection.id for connection in kept] == [stored.id]
+    assert (outcome, revived.id, revived.version) == ("created", stored.id, stored.version + 1)
+    assert claimed
+    assert claimed_row is not None and claimed_row.status == "deleting"
 
 
 @pytest.mark.asyncio

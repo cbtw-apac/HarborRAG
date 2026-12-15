@@ -20,6 +20,7 @@ Typical usage example:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -44,7 +45,7 @@ from harborrag_adapters.repositories.database.control_plane.permission_reader im
     SqlPermissionReader,
     create_access_engine,
 )
-from harborrag_core.contracts.errors import HarborConfigurationError
+from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
 from harborrag_core.observability.log_events import log_event
 from harborrag_engine.security.access_admin_service import (
     AccessAdminOptions,
@@ -55,7 +56,6 @@ from harborrag_engine.security.access_service import AccessService, AccessServic
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
 
-    from harborrag_core.ports.access import PermissionReader
     from harborrag_core.schemas.ids import ApiKeyId
     from harborrag_runtime.config.settings import RuntimeSettings
 
@@ -63,8 +63,11 @@ logger = logging.getLogger("harborrag.runtime.composition")
 
 ACCESS_DB_VARIABLE = "HARBORRAG_ACCESS_DB_URL"
 CONTROL_DB_VARIABLE = "HARBORRAG_CONTROL_DB_URL"
+LOGIN_CHECK_TIMEOUT = timedelta(seconds=10)
+"""Longest ``AccessResources.start`` waits for the access login's grants to be read."""
 
 _logged_control_login_fallback = False
+_running_login_checks: set[asyncio.Task[tuple[str, ...]]] = set()
 
 
 @dataclass
@@ -73,14 +76,14 @@ class AccessResources:
 
     Attributes:
         service: Resolves API keys to caller access.
-        reader: Permission store the service reads through ``engine``.
+        reader: Permission store the service reads through ``engine``; closed first.
         engine: Pooled engine on the access login; opens no connection until used.
         check_login_is_read_only: Whether ``start`` verifies the login cannot write to
             or block writes to an access table, nor create in the database or a schema.
     """
 
     service: AccessService
-    reader: PermissionReader
+    reader: SqlPermissionReader
     engine: AsyncEngine
     check_login_is_read_only: bool
 
@@ -92,11 +95,12 @@ class AccessResources:
         Raises:
             HarborConfigurationError: The login can write to or block the tables named,
                 or create in the database or schemas named.
-            HarborUnavailableError: The database cannot be reached or read.
+            HarborUnavailableError: The database cannot be reached or read, or does not
+                answer within ``LOGIN_CHECK_TIMEOUT``.
         """
         if not self.check_login_is_read_only:
             return
-        writable = await acl_tables_writable(self.engine)
+        writable = await _login_grants(self.engine)
         if writable:
             raise HarborConfigurationError(
                 "HARBORRAG_ACCESS_DB_URL names a login that can write to or block writes "
@@ -104,7 +108,8 @@ class AccessResources:
             )
 
     async def aclose(self) -> None:
-        """Close every pooled connection."""
+        """Release the reader's abandoned lookups, then close every pooled connection."""
+        await self.reader.aclose()
         await self.engine.dispose()
 
 
@@ -150,19 +155,22 @@ def open_access_resources(settings: RuntimeSettings) -> AccessResources:
 
 @dataclass
 class AccessAdminResources:
-    """The access admin service and the owner-login engine it shares with its store.
+    """The access admin service, its reader and the owner-login engine they share.
 
     Attributes:
         service: Applies access changes, including a tenant's first admin.
+        reader: Permission store the service re-reads grants from; closed first.
         engine: Pooled engine on the control database owner login; opens no connection
             until used.
     """
 
     service: AccessAdminService
+    reader: SqlPermissionReader
     engine: AsyncEngine
 
     async def aclose(self) -> None:
-        """Close every pooled connection."""
+        """Release the reader's abandoned lookups, then close every pooled connection."""
+        await self.reader.aclose()
         await self.engine.dispose()
 
 
@@ -192,7 +200,38 @@ def open_access_admin(
         AccessAdminOptions(environment=settings.env),
         forget_key=forget_key,
     )
-    return AccessAdminResources(service=service, engine=engine)
+    return AccessAdminResources(service=service, reader=reader, engine=engine)
+
+
+async def _login_grants(engine: AsyncEngine) -> tuple[str, ...]:
+    """Read what the access login may write to or create, within ``LOGIN_CHECK_TIMEOUT``.
+
+    The read runs in its own task, awaited through ``asyncio.shield``. At the deadline
+    the task is cancelled and not awaited, because cancelling a query on a silent peer
+    can block without bound inside asyncpg. PostgreSQL's ``statement_timeout`` cannot
+    bound that case: a silent peer never reports it.
+
+    Raises:
+        HarborUnavailableError: The database cannot be reached or read, or does not
+            answer within the deadline.
+    """
+    check = asyncio.create_task(acl_tables_writable(engine))
+    _running_login_checks.add(check)
+    check.add_done_callback(_forget_login_check)
+    try:
+        async with asyncio.timeout(LOGIN_CHECK_TIMEOUT.total_seconds()):
+            return await asyncio.shield(check)
+    except TimeoutError as exc:
+        raise HarborUnavailableError("the access login's grants cannot be read") from exc
+    finally:
+        check.cancel()
+
+
+def _forget_login_check(check: asyncio.Task[tuple[str, ...]]) -> None:
+    """Drop a finished login check, consuming its outcome."""
+    _running_login_checks.discard(check)
+    if not check.cancelled():
+        check.exception()
 
 
 def _access_dsn(settings: RuntimeSettings) -> tuple[str, str]:

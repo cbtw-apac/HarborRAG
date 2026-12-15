@@ -283,30 +283,47 @@ class VectorProjectionStore:
             mismatched_payload_point_ids=mismatched_payload,
         )
 
-    async def unlabelled_point_count(
+    async def has_unlabelled_points(
         self,
         document_version_id: str,
         labels: SourceLabels,
         *,
         context: StorageOperationContext,
-    ) -> int:
-        """Count a version's stored points whose labels are missing or differ.
+    ) -> bool:
+        """Tell whether any stored point of a version lacks its labels or holds other ones.
+
+        Asks the store for one such point, so the cost does not grow with the version.
 
         Args:
-            document_version_id: Document version whose points are read.
+            document_version_id: Document version whose points are checked.
             labels: Labels every point of the version must carry.
             context: Storage context of the tenant.
 
         Returns:
-            The number of points lacking any label key or holding another value.
+            Whether a point lacks any label key or holds another value for one.
         """
-        expected = labels.payload()
-        records = await self._scan_versions({document_version_id}, context=context)
-        return sum(
-            1
-            for record in records
-            if any(record.payload.get(key) != value for key, value in expected.items())
+        page = await self._repository.scan_records(
+            EVIDENCE_INDEX,
+            limit=1,
+            cursor=None,
+            filters=VectorFilter(
+                must=[
+                    VectorFilterCondition(
+                        field="document_version_id",
+                        operator=FilterOperator.IN,
+                        value=[document_version_id],
+                    )
+                ],
+                should=[
+                    VectorFilterCondition(
+                        field=key, operator=FilterOperator.NOT_EQUALS, value=value
+                    )
+                    for key, value in labels.payload().items()
+                ],
+            ),
+            context=context,
         )
+        return bool(page.records)
 
     async def delete_manifest(
         self,

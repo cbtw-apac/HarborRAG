@@ -2,9 +2,9 @@ name: Container Images
 
 on:
   push:
-    branches: [ main, dev/*, develop, feature/*, feat/*, bugfix/*, fix/*, hotfix/*, release/*, chore/*, patch/* ]
+    branches: [ main, dev/** ]
     paths:
-      - deploy/docker/Dockerfile.mcp
+      - deploy/docker/**
       - packages/**
       - config/**
       - uv.lock
@@ -12,9 +12,8 @@ on:
       - .dockerignore
       - .github/workflows/images.yml
   pull_request:
-    branches: [ main, dev/*, develop, feature/*, feat/*, bugfix/*, release/*, fix/* ]
     paths:
-      - deploy/docker/Dockerfile.mcp
+      - deploy/docker/**
       - packages/**
       - config/**
       - uv.lock
@@ -26,12 +25,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: "images-${{ github.ref }}"
-  cancel-in-progress: true
+  group: images-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   mcp-image:
-    name: Build and check the MCP image
+    name: Build and check the MCP images
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -47,3 +46,46 @@ jobs:
           .
       - name: Run the MCP handshake inside the image
         run: docker run --rm --network none harborrag-mcp:ci --check
+      # The UI image is a layer on the MCP image, so it builds from the one above.
+      - name: Build the MCP UI image
+        run: >-
+          docker build
+          --file deploy/docker/Dockerfile.mcp-ui
+          --build-arg HARBORRAG_MCP_IMAGE=harborrag-mcp:ci
+          --tag harborrag-mcp-ui:ci
+          .
+      # --check, not --help: --help exits before the entrypoint verifies the ui extra.
+      - name: Run the MCP UI check inside the image
+        run: docker run --rm --network none harborrag-mcp-ui:ci --check
+
+  # Build each deployable image and run its code once without a network, so a
+  # missing dependency or a broken entrypoint fails here rather than at deploy.
+  # Dockerfile.temporal-worker.gpu is left out: it downloads CUDA torch, several GB.
+  service-image:
+    name: Build and check the ${{ matrix.image }} image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Not harborrag_app.api.serve: it hands uvicorn the app as a string and
+          # imports neither FastAPI nor the routes.
+          - image: api
+            check: python -c "from harborrag_app.api.app import create_fastapi_app"
+          - image: cli
+            check: --help
+          - image: temporal-worker
+            check: python -c "import harborrag_runtime.temporal.worker"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the ${{ matrix.image }} image
+        run: >-
+          docker build
+          --file deploy/docker/Dockerfile.${{ matrix.image }}
+          --tag harborrag-${{ matrix.image }}:ci
+          .
+      - name: Run the ${{ matrix.image }} image without a network
+        run: docker run --rm --network none harborrag-${{ matrix.image }}:ci ${{ matrix.check }}
