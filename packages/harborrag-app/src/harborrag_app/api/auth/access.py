@@ -1,10 +1,12 @@
-"""The one key check every ``/v1`` route runs before its handler.
+"""The one key check every ``/v1`` route runs before its handler, and the gate that proves it.
 
 The checks run in a fixed order and the first failure decides: a route missing from the
 registry fails closed, a bad key is 401, a malformed tenant is 422, a tenant or item outside
 the grants is 404, a role too low is 403, a closed route is 403, and then the call is charged
 to the caller's rate.
-The raw key never reaches a log line or an error message.
+The raw key never reaches a log line or an error message. ``route_access_violations`` is
+the CI gate: every route the app serves must be classified, and every operation must run
+this check.
 
 Typical usage example:
 
@@ -14,16 +16,26 @@ Typical usage example:
 from __future__ import annotations
 
 import logging
-from collections.abc import Generator, Sequence
+from collections import Counter
+from collections.abc import Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, assert_never
 
-from fastapi import Depends, Request, Security, routing
+from fastapi import Depends, FastAPI, Request, Security, routing
+from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials
-from starlette.routing import BaseRoute, Route
+from starlette.routing import BaseRoute, Mount, Route
 
-from harborrag_app.operations.contract import RouteAccess, RouteClass, TargetCheck, route_access
+from harborrag_app.operations.contract import (
+    OPERATIONS,
+    PUBLIC_ROUTE_PATHS,
+    PUBLIC_ROUTES,
+    RouteAccess,
+    RouteClass,
+    TargetCheck,
+    route_access,
+)
 from harborrag_app.operations.principal import Principal, principal_for
 from harborrag_core.contracts.errors import (
     ClosedUnderAclError,
@@ -42,6 +54,10 @@ from .dependencies import UNAUTHENTICATED, bearer_scheme, get_access_service
 from .tenancy import requested_tenant
 
 logger = logging.getLogger("harborrag.app.api.auth")
+_GUARDED_PREFIX = "/v1"
+"""Path prefix of the routes that need a key, so a public route may not sit under it."""
+_UNCHECKED_SUBTREE = "serves a subtree the gate cannot check"
+"""Why a mounted app or front-end files fail the gate."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,10 +194,153 @@ def api_routes(routes: Sequence[BaseRoute]) -> Generator[Any, None, None]:
     Yields:
         Any: Route-like objects with ``name``, ``path`` and ``methods``.
     """
-    iterate = getattr(routing, "iter_route_contexts", None)
-    if iterate is None:
-        yield from (route for route in routes if isinstance(route, APIRoute))
-        return
-    for context in iterate(routes):
-        if isinstance(context.original_route, APIRoute):
+    for context in _route_contexts(routes):
+        if isinstance(getattr(context, "original_route", context), APIRoute):
             yield context
+
+
+def route_access_violations(app: FastAPI) -> tuple[str, ...]:
+    """List every route the registry or the key check leaves uncovered, one line each.
+
+    Every route the app serves, plain starlette routes included, needs a path and an entry
+    in ``OPERATIONS`` or ``PUBLIC_ROUTES``. An operation must run ``authorize_request``. A
+    public route must serve the path ``PUBLIC_ROUTE_PATHS`` pins, outside ``/v1``. No two
+    routes may share a name, and every ``OPERATIONS`` entry needs a route. A line reads
+    ``"<METHODS> <path> (<name>): <reason>"``.
+
+    A mounted app or front-end files always fail. They serve every path below their own,
+    and a mounted app can replace the key check through its own ``dependency_overrides``.
+
+    The gate reads ``app.routes`` as built. It does not see ``app.dependency_overrides`` or
+    a route that the lifespan adds, so a test checks the started app for both.
+
+    Args:
+        app: The application with all its routes registered.
+
+    Returns:
+        One line per problem: each route's own problem in serving order, then front-end
+        files, shared names and stale registry entries. Empty when every route passes.
+    """
+    served = list(_served_routes(app.routes))
+    name_counts = Counter(route.name for route in served if route.name is not None)
+    violations = [
+        f"{route.label}: {reason}" for route in served if (reason := _violation(route)) is not None
+    ]
+    if _serves_front_end_files(app):
+        violations.append(f"front-end files: {_UNCHECKED_SUBTREE}")
+    violations.extend(
+        f"{route.label}: route name shared with another route"
+        for route in served
+        if route.name is not None and name_counts[route.name] > 1
+    )
+    violations.extend(
+        f"OPERATIONS ({name}): no route serves this entry"
+        for name in OPERATIONS
+        if name not in name_counts
+    )
+    return tuple(violations)
+
+
+@dataclass(frozen=True, slots=True)
+class _ServedRoute:
+    """One route as the app serves it, with every router prefix applied.
+
+    Attributes:
+        path: The full path of the route; ``None`` for a route matched by host, not path.
+        name: The route name; ``None`` for an unnamed mount or host.
+        methods: The HTTP methods; empty for a mount, which takes any.
+        dependant: The dependencies FastAPI runs; ``None`` for a route outside FastAPI.
+        is_mount: Whether it is a mounted app, which serves every path below its own.
+    """
+
+    path: str | None
+    name: str | None
+    methods: frozenset[str]
+    dependant: Dependant | None
+    is_mount: bool
+
+    @property
+    def label(self) -> str:
+        """The route as a gate line names it: methods, path and name."""
+        methods = ",".join(sorted(self.methods)) or "ANY"
+        path = "<no path>" if self.path is None else self.path
+        return f"{methods} {path} ({self.name or 'unnamed'})"
+
+
+def _route_contexts(routes: Sequence[BaseRoute]) -> Iterable[Any]:
+    """Return every route with its routers' prefixes and dependencies applied.
+
+    FastAPI 0.139 keeps an included router lazy in ``routes``, and only
+    ``iter_route_contexts`` opens it. Earlier versions copy each included route into
+    ``routes`` already resolved.
+    """
+    iterate = getattr(routing, "iter_route_contexts", None)
+    return routes if iterate is None else iterate(routes)
+
+
+def _served_routes(routes: Sequence[BaseRoute]) -> Iterator[_ServedRoute]:
+    """Yield every route the app serves, a mounted app as one route.
+
+    A route matched by host has no path. For a starlette route on an included router,
+    FastAPI leaves the path, name and methods empty and sets them, prefix applied, only on
+    its ``starlette_route`` copy.
+    """
+    for context in _route_contexts(routes):
+        original = getattr(context, "original_route", context)
+        is_api_route = isinstance(original, APIRoute)
+        served = context if is_api_route else getattr(context, "starlette_route", context)
+        yield _ServedRoute(
+            path=getattr(served, "path", None),
+            name=getattr(served, "name", None) or None,
+            methods=frozenset(getattr(served, "methods", None) or ()),
+            dependant=getattr(context, "dependant", None),
+            is_mount=isinstance(original, Mount),
+        )
+
+
+def _serves_front_end_files(app: FastAPI) -> bool:
+    """Whether ``app`` or a router it includes serves files through ``frontend()``.
+
+    FastAPI keeps these out of ``routes`` and lists them only in a private method. Versions
+    without ``frontend()`` have no such method and serve none.
+    """
+    front_end_routes = getattr(app.router, "_iter_low_priority_routes", None)
+    return front_end_routes is not None and any(True for _ in front_end_routes())
+
+
+def _violation(route: _ServedRoute) -> str | None:
+    """Return why ``route`` fails the gate, or ``None`` when it passes."""
+    if route.is_mount:
+        return _UNCHECKED_SUBTREE
+    if route.path is None:
+        return "no path to check"
+    if route.name is not None and route.name in PUBLIC_ROUTES:
+        return _public_violation(route.name, route.path)
+    if route.name not in OPERATIONS:
+        return "no access classification"
+    if not _runs_key_check(route.dependant):
+        return "no key check"
+    return None
+
+
+def _public_violation(name: str, path: str) -> str | None:
+    """Return why a public route fails the gate: under ``/v1`` or off its pinned path."""
+    if _is_guarded_path(path):
+        return "public route under /v1"
+    pinned = PUBLIC_ROUTE_PATHS.get(name)
+    return None if path == pinned else f"public route away from its pinned path {pinned}"
+
+
+def _is_guarded_path(path: str) -> bool:
+    """Whether ``path`` lies under the prefix whose routes need a key."""
+    return path == _GUARDED_PREFIX or path.startswith(f"{_GUARDED_PREFIX}/")
+
+
+def _runs_key_check(dependant: Dependant | None) -> bool:
+    """Whether ``authorize_request`` is anywhere in a route's dependency tree."""
+    if dependant is None:
+        return False
+    return any(
+        dependency.call is authorize_request or _runs_key_check(dependency)
+        for dependency in dependant.dependencies
+    )
