@@ -20,7 +20,7 @@ from harborrag_core.contracts.errors import (
     HarborNotFoundError,
     UnknownReferenceError,
 )
-from harborrag_core.ports.access import AccessAdminStore
+from harborrag_core.ports.access import AccessAdminStore, LoadedKey
 from harborrag_core.schemas.ids import (
     ApiKeyId,
     GrantId,
@@ -31,6 +31,7 @@ from harborrag_core.schemas.ids import (
     UserId,
 )
 from harborrag_core.security.access_admin import (
+    SHORTEST_KEY_LIFE,
     AccessChange,
     AdminPage,
     AuditAction,
@@ -49,6 +50,8 @@ from harborrag_core.security.access_admin import (
     NewUser,
     TenantBootstrap,
     UserRecord,
+    require_current_admin,
+    require_reach,
     tenant_of,
 )
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
@@ -135,6 +138,11 @@ def _page[T](
     return AdminPage(items=tuple(window), next_cursor=key(window[-1]) if more else None)
 
 
+def _group(tenant_id: TenantId, group_id: GroupId) -> Caller:
+    """Return a group as the principal a service key of it acts as."""
+    return Caller(CallerKind.SERVICE, group_id, tenant_id)
+
+
 def _not_found() -> HarborNotFoundError:
     return HarborNotFoundError("not found")
 
@@ -174,6 +182,14 @@ class InMemoryAccessAdmin(AccessAdminStore):
     _user_records: dict[UserId, UserRecord]
     _group_records: dict[GroupId, GroupRecord]
 
+    def _loaded_key(self, key_id: ApiKeyId) -> LoadedKey | None:
+        """Return the key with its owner's grants, or ``None``; the subclass holds the data."""
+        raise NotImplementedError
+
+    def _grants_of(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:
+        """Return the caller's groups and their grants; the subclass holds the data."""
+        raise NotImplementedError
+
     def _enter(self, method: str) -> None:
         self.calls[method] += 1
         if self.fail:
@@ -188,6 +204,7 @@ class InMemoryAccessAdmin(AccessAdminStore):
         stamp = _Stamp(actor, at)
         if not isinstance(change, TenantBootstrap):
             self._check_tenant(tenant_of(change))
+            self._check_actor(change, stamp)
         match change:
             case NewUser() | NewGroup() | NewMembership() | MembershipRemoval() | GroupDeletion():
                 self._apply_people(change, stamp)
@@ -512,7 +529,8 @@ class InMemoryAccessAdmin(AccessAdminStore):
             raise _not_found()
         self._check_owner(change.new_key.owner)
         self._check_key_is_new(change.new_key)
-        self._replace_key(old.key_id, expires_at=min(old.expires_at, change.grace_ends_at))
+        ends_at = max(change.grace_ends_at, old.created_at + SHORTEST_KEY_LIFE)
+        self._replace_key(old.key_id, expires_at=min(old.expires_at, ends_at))
         self._store_key(change.new_key, stamp.at)
         self._audit(
             stamp,
@@ -521,6 +539,45 @@ class InMemoryAccessAdmin(AccessAdminStore):
             _Target("key", old.key_id),
             {"old_key_id": old.key_id, "new_key_id": change.new_key.key_id},
         )
+
+    def _check_actor(self, change: AccessChange, stamp: _Stamp) -> None:
+        """Refuse an actor without the key, admin grant or reach it needs, as the SQL store does."""
+        key_id = stamp.actor.key_id
+        if key_id is None:
+            return
+        target, principal = self._named(change)
+        key = self._loaded_key(key_id)
+        actor_grants = require_current_admin(stamp.actor, key, target, stamp.at)
+        if principal is not None:
+            _, held = self._grants_of(principal)
+            require_reach(actor_grants, held)
+
+    def _named(self, change: AccessChange) -> tuple[ResourceRef, Caller | None]:
+        """Return what the actor must administer, and the group or key owner the change names."""
+        tenant_id = tenant_of(change)
+        tenant = ResourceRef(tenant_id)
+        match change:
+            case NewGrant():
+                return change.grant.target, _group(tenant_id, change.grant.group_id)
+            case GrantRevocation():
+                stored = self._grant_in(tenant_id, change.grant_id)
+                if stored is None:
+                    raise _not_found()
+                return stored.target, _group(tenant_id, stored.group_id)
+            case NewMembership() | MembershipRemoval() | GroupDeletion():
+                return tenant, _group(tenant_id, change.group_id)
+            case KeyIssue():
+                return tenant, change.owner
+            case KeyRevocation() | KeyRotation():
+                key_id = change.key_id if isinstance(change, KeyRevocation) else change.old_key_id
+                key = self._key_in(tenant_id, key_id)
+                if key is None:
+                    raise _not_found()
+                return tenant, key.caller
+            case NewUser() | NewGroup() | TenantBootstrap():
+                return tenant, None
+            case _:
+                assert_never(change)
 
     def _check_tenant(self, tenant_id: TenantId) -> None:
         if tenant_id not in self._tenants:

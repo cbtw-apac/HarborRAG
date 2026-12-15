@@ -8,6 +8,7 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import pytest
 import yaml
@@ -17,27 +18,20 @@ pytest_plugins = ["pytester"]
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_WORKFLOW = ROOT / ".github/workflows/test.yml"
-ACL_FAILURE_CONDITION = re.compile(r'needs\.acl-gates\.result\s*}}"\s*!=\s*"success"')
-ACL_OVERALL_STATUS = re.compile(r"needs\.acl-gates\.result\s*==\s*'success'")
+SUMMARY_JOB = "test-summary"
 SKIP_REASON = "no PostgreSQL configured"
-POSTGRES_FIXTURES = frozenset(
-    {
-        "acl_login_url",
-        "acl_postgres_admin_url",
-        "acl_postgres_template",
-        "acl_postgres_url",
-        "empty_database_url",
-        "permission_world",
-        "search_login_url",
-        "world_backend",
-    }
-)
-"""Fixtures of the ACL conftest that reach the test PostgreSQL, directly or by parameter."""
+TEST_FILE_PATTERNS = ("test_*.py", "*_test.py")
+"""``python_files`` in pyproject.toml."""
+POSTGRES_URL_NAMES = frozenset({"ACL_POSTGRES_URL_ENV", "HARBORRAG_ACL_TEST_POSTGRES_URL"})
+"""How a conftest fixture names the test PostgreSQL URL; a fixture that reads it roots the set."""
+KNOWN_POSTGRES_FIXTURES = frozenset({"acl_postgres_admin_url", "permission_world"})
+"""Fixtures the derivation must find, so a walk that stops early cannot pass."""
 KNOWN_POSTGRES_MODULES = frozenset(
     {"test_access_roles_postgres.py", "test_permission_reader_contract.py"}
 )
 """Modules the scan must find, so a wrong root cannot pass with nothing scanned."""
 _FIXTURE_CALLS = frozenset({"usefixtures", "getfixturevalue"})
+_IMPORT_TIME_SKIPS = frozenset({"skip", "importorskip"})
 
 
 def _root_conftest() -> ModuleType:
@@ -47,6 +41,16 @@ def _root_conftest() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _jobs() -> dict[str, Any]:
+    jobs: dict[str, Any] = yaml.safe_load(TEST_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    return jobs
+
+
+def _needs(job: dict[str, Any]) -> set[str]:
+    needs = job.get("needs", [])
+    return {needs} if isinstance(needs, str) else set(needs)
 
 
 def _report(*, when: str, outcome: str = "skipped", xfail: bool = False) -> SimpleNamespace:
@@ -116,15 +120,27 @@ def test_passed_acl_test_untouched_under_strict() -> None:
 def test_strict_hook_fails_a_skipping_acl_test_in_a_real_run(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Kills the mutant where the hook is defined but never registered with pytest."""
+    """Kills the mutants where the hook is never registered or rereads a cleared flag.
+
+    The second acl test clears ``HARBORRAG_ACL_STRICT`` in a fixture before it
+    skips, as a fixture that resets every ``HARBORRAG_*`` variable would.
+    """
     pytester.makeconftest(ROOT.joinpath("conftest.py").read_text(encoding="utf-8"))
     pytester.makeini("[pytest]\nmarkers =\n    acl: group\n")
     pytester.makepyfile(
         """
         import pytest
 
+        @pytest.fixture
+        def cleared_flag(monkeypatch):
+            monkeypatch.delenv("HARBORRAG_ACL_STRICT", raising=False)
+
         @pytest.mark.acl
         def test_needs_a_server():
+            pytest.skip("no server")
+
+        @pytest.mark.acl
+        def test_skips_after_the_flag_is_cleared(cleared_flag):
             pytest.skip("no server")
 
         def test_plain_skip():
@@ -137,115 +153,264 @@ def test_strict_hook_fails_a_skipping_acl_test_in_a_real_run(
     monkeypatch.setenv("HARBORRAG_ACL_STRICT", "1")
     strict = pytester.runpytest_subprocess("-p", "no:cacheprovider")
 
-    strict.assert_outcomes(failed=1, skipped=1)
-    relaxed.assert_outcomes(skipped=2)
+    strict.assert_outcomes(failed=2, skipped=1)
+    relaxed.assert_outcomes(skipped=3)
 
 
 def test_acl_gates_job_runs_the_acl_group_with_strict_skips() -> None:
-    """Kills the mutant where the job is dropped from ``test-summary``."""
-    workflow = yaml.safe_load(TEST_WORKFLOW.read_text(encoding="utf-8"))
-    job = workflow["jobs"]["acl-gates"]
+    """Kills the mutants that drop ``-n 0``, strict mode or the PostgreSQL service."""
+    job = _jobs()["acl-gates"]
     run_steps = [step for step in job["steps"] if "-m acl" in step.get("run", "")]
     images = {service["image"] for service in job["services"].values()}
 
     assert len(run_steps) == 1
     assert "-n 0" in run_steps[0]["run"]
-    assert images == {"postgres:15.19-alpine", "qdrant/qdrant:v1.18.3"}
+    assert images == {"postgres:15.19-alpine"}
     assert run_steps[0]["env"]["HARBORRAG_ACL_STRICT"] == "1"
     assert run_steps[0]["env"]["HARBORRAG_ACL_TEST_POSTGRES_URL"].startswith(
         "postgresql+asyncpg://"
     )
 
 
-def test_test_summary_fails_when_the_acl_gates_job_fails() -> None:
-    """Kills the mutants that leave ``acl-gates`` out of the failure condition or status.
+def test_acl_gates_coverage_reaches_the_coverage_gate() -> None:
+    """Kills the mutants that drop the ACL group's coverage from the 90% gate.
 
-    An ``echo`` of the job result is not enough: the ``if`` comparison and
-    ``overall_status`` must each test it.
+    The PostgreSQL ACL tests run only in ``acl-gates``, so the gate needs its data.
     """
-    summary = yaml.safe_load(TEST_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test-summary"]
+    jobs = _jobs()
+    job = jobs["acl-gates"]
+    (run_step,) = (step for step in job["steps"] if "-m acl" in step.get("run", ""))
+    uploads = [
+        step["with"]["name"] for step in job["steps"] if "upload-artifact" in step.get("uses", "")
+    ]
+
+    assert "--cov" in run_step["run"]
+    assert uploads == ["covdata-acl-${{ github.run_id }}"]
+    assert "acl-gates" in _needs(jobs["coverage-gate"])
+
+
+def test_every_needs_entry_names_a_job() -> None:
+    """Kills the mutant where a merge leaves ``needs`` naming a renamed job.
+
+    GitHub rejects such a workflow file, so none of its jobs run.
+    """
+    jobs = _jobs()
+
+    unknown = {name: missing for name, job in jobs.items() if (missing := _needs(job) - set(jobs))}
+
+    assert unknown == {}
+
+
+def test_test_summary_fails_when_any_job_fails() -> None:
+    """Kills the mutants that leave a job out of ``test-summary``.
+
+    An ``echo`` of a job's result is not enough: ``needs``, the ``if`` comparison
+    and ``overall_status`` must each name every other job.
+    """
+    jobs = _jobs()
+    summary = jobs[SUMMARY_JOB]
     check, status = (step["run"] for step in summary["steps"][:2])
+    gated = set(jobs) - {SUMMARY_JOB}
 
-    assert "acl-gates" in summary["needs"]
-    assert ACL_FAILURE_CONDITION.search(check)
-    assert ACL_OVERALL_STATUS.search(status)
+    assert _needs(summary) == gated
+    for job in sorted(gated):
+        result = rf"needs\.{re.escape(job)}\.result"
+        assert re.search(result + r'\s*}}"\s*!=\s*"success"', check), job
+        assert re.search(result + r"\s*==\s*'success'", status), job
 
 
-def _test_modules() -> Iterator[tuple[Path, ast.Module]]:
-    """Yield each package and root test module that names a PostgreSQL fixture, parsed."""
-    paths = [*ROOT.glob("packages/*/tests/**/test_*.py"), *ROOT.glob("tests/**/test_*.py")]
-    for path in sorted(paths):
+def _test_tree_files(*patterns: str) -> list[Path]:
+    """Return the files under the package and root test trees that match ``patterns``."""
+    roots = [*ROOT.glob("packages/*/tests"), ROOT / "tests"]
+    return sorted({path for root in roots for pattern in patterns for path in root.rglob(pattern)})
+
+
+def _parse(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+def _is_fixture(decorator: ast.expr) -> bool:
+    """Whether ``decorator`` is ``pytest.fixture`` or ``pytest_asyncio.fixture``, called or not."""
+    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+    return isinstance(target, ast.Attribute) and target.attr == "fixture"
+
+
+def _requested_fixtures(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Return the fixtures ``function`` takes as parameters or asks for by name."""
+    arguments = [*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs]
+    by_name = {
+        argument.value
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _FIXTURE_CALLS
+        for argument in node.args
+        if isinstance(argument, ast.Constant) and isinstance(argument.value, str)
+    }
+    return {argument.arg for argument in arguments} | by_name
+
+
+def _reads_postgres_url(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return any(
+        (isinstance(node, ast.Name) and node.id in POSTGRES_URL_NAMES)
+        or (isinstance(node, ast.Constant) and node.value in POSTGRES_URL_NAMES)
+        for node in ast.walk(function)
+    )
+
+
+def _postgres_fixtures() -> frozenset[str]:
+    """Derive, from every conftest, the fixtures that reach the test PostgreSQL."""
+    requested: dict[str, set[str]] = {}
+    reached: set[str] = set()
+    for path in _test_tree_files("conftest.py"):
+        for node in _parse(path).body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(
+                map(_is_fixture, node.decorator_list)
+            ):
+                requested[node.name] = _requested_fixtures(node)
+                if _reads_postgres_url(node):
+                    reached.add(node.name)
+    while grown := {name for name, needs in requested.items() if needs & reached} - reached:
+        reached |= grown
+    return frozenset(reached)
+
+
+def _test_modules(fixtures: frozenset[str]) -> Iterator[tuple[Path, ast.Module]]:
+    """Yield each test module that names one of ``fixtures``, parsed."""
+    for path in _test_tree_files(*TEST_FILE_PATTERNS):
         source = path.read_text(encoding="utf-8")
-        if any(name in source for name in POSTGRES_FIXTURES):
+        if any(name in source for name in fixtures):
             yield path, ast.parse(source, filename=str(path))
 
 
-def _uses_postgres(tree: ast.Module) -> bool:
-    """Whether a function takes a PostgreSQL fixture, or a mark or call names one."""
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
-            if {argument.arg for argument in arguments} & POSTGRES_FIXTURES:
-                return True
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in _FIXTURE_CALLS
-            and any(
-                isinstance(argument, ast.Constant) and argument.value in POSTGRES_FIXTURES
-                for argument in node.args
-            )
-        ):
-            return True
-    return False
-
-
-def _names_acl_mark(node: ast.AST) -> bool:
-    """Whether ``node`` contains ``pytest.mark.acl``."""
+def _uses_postgres(tree: ast.Module, fixtures: frozenset[str]) -> bool:
+    """Whether a function in ``tree`` takes or asks for one of ``fixtures``."""
     return any(
-        isinstance(child, ast.Attribute)
-        and child.attr == "acl"
-        and isinstance(child.value, ast.Attribute)
-        and child.value.attr == "mark"
-        for child in ast.walk(node)
+        isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and _requested_fixtures(node) & fixtures
+        for node in ast.walk(tree)
     )
 
 
-def _tests_outside_acl(tree: ast.Module) -> list[str]:
-    """Return the tests that carry no ``acl`` mark, from the module or their decorators."""
-    module_marked = any(
-        isinstance(statement, ast.Assign)
-        and any(
+def _is_acl_mark(node: ast.expr) -> bool:
+    """Whether ``node`` is ``pytest.mark.acl`` itself; one inside ``pytest.param`` does not count."""
+    target = node.func if isinstance(node, ast.Call) else node
+    return (
+        isinstance(target, ast.Attribute)
+        and target.attr == "acl"
+        and isinstance(target.value, ast.Attribute)
+        and target.value.attr == "mark"
+    )
+
+
+def _pytestmark_has_acl(body: list[ast.stmt]) -> bool:
+    """Whether the last ``pytestmark`` assigned in ``body`` includes the ``acl`` mark."""
+    value: ast.expr | None = None
+    for statement in body:
+        if isinstance(statement, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id == "pytestmark"
             for target in statement.targets
-        )
-        and _names_acl_mark(statement.value)
-        for statement in tree.body
-    )
-    if module_marked:
-        return []
-    return [
-        node.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-        and node.name.startswith("test")
-        and not any(_names_acl_mark(decorator) for decorator in node.decorator_list)
-    ]
+        ):
+            value = statement.value
+        elif (
+            isinstance(statement, ast.AnnAssign)
+            and isinstance(statement.target, ast.Name)
+            and statement.target.id == "pytestmark"
+        ):
+            value = statement.value
+    marks = value.elts if isinstance(value, ast.List | ast.Tuple) else [value] if value else []
+    return any(map(_is_acl_mark, marks))
+
+
+def _tests_outside_acl(body: list[ast.stmt], *, marked: bool = False) -> list[str]:
+    """Return the tests in ``body`` with no ``acl`` mark from module, class or decorator."""
+    marked = marked or _pytestmark_has_acl(body)
+    outside: list[str] = []
+    for statement in body:
+        if isinstance(statement, ast.ClassDef):
+            class_marked = marked or any(map(_is_acl_mark, statement.decorator_list))
+            outside += _tests_outside_acl(statement.body, marked=class_marked)
+        elif (
+            isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)
+            and statement.name.startswith("test")
+            and not marked
+            and not any(map(_is_acl_mark, statement.decorator_list))
+        ):
+            outside.append(statement.name)
+    return outside
+
+
+def test_postgres_fixtures_are_derived_from_the_conftests() -> None:
+    """Kills the mutant where the walk stops at the fixture that reads the URL."""
+    assert _postgres_fixtures() >= KNOWN_POSTGRES_FIXTURES
 
 
 def test_every_module_using_the_acl_postgres_fixtures_is_in_the_acl_group() -> None:
-    """A PostgreSQL test without the ``acl`` mark would run in no CI job.
+    """A PostgreSQL test without the ``acl`` mark is missing from the ACL group.
 
-    ``acl-gates`` selects ``-m acl`` and the package jobs deselect ``integration``, so
-    such a test would be deselected everywhere and stay green. Kills the mutant:
-    ``pytest.mark.acl`` removed from the ``pytestmark`` of one PostgreSQL module.
+    ``acl-gates`` selects ``-m acl``, so such a test never runs under strict mode;
+    ``test-integration`` runs it only as ``integration and not acl``. Kills the
+    mutant: ``pytest.mark.acl`` removed from the ``pytestmark`` of one PostgreSQL module.
     """
-    using = [(path, tree) for path, tree in _test_modules() if _uses_postgres(tree)]
+    fixtures = _postgres_fixtures()
+    using = [
+        (path, tree) for path, tree in _test_modules(fixtures) if _uses_postgres(tree, fixtures)
+    ]
     outside = {
         path.relative_to(ROOT).as_posix(): tests
         for path, tree in using
-        if (tests := _tests_outside_acl(tree))
+        if (tests := _tests_outside_acl(tree.body))
     }
 
     assert {path.name for path, _tree in using} >= KNOWN_POSTGRES_MODULES
     assert outside == {}
+
+
+def _import_time_calls(node: ast.AST) -> Iterator[ast.Call]:
+    """Yield the calls under ``node`` that run on import, skipping function bodies."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            continue
+        if isinstance(child, ast.Call):
+            yield child
+        yield from _import_time_calls(child)
+
+
+def _is_import_time_skip(call: ast.Call) -> bool:
+    """Whether ``call`` is ``pytest.skip`` or ``pytest.importorskip``, not a ``pytest.mark.skip``."""
+    if isinstance(call.func, ast.Name):
+        return call.func.id in _IMPORT_TIME_SKIPS
+    return (
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr in _IMPORT_TIME_SKIPS
+        and not (isinstance(call.func.value, ast.Attribute) and call.func.value.attr == "mark")
+    )
+
+
+def test_no_acl_module_or_its_conftests_skip_on_import() -> None:
+    """Strict mode never sees a skip raised while a module or conftest is imported.
+
+    That skip is a collection report, not a test report, so it would drop the module's
+    tests and stay green. Kills the mutant: ``pytest.importorskip("asyncpg")`` at the
+    top of an acl module.
+    """
+    modules = [
+        path
+        for path in _test_tree_files(*TEST_FILE_PATTERNS)
+        if "mark.acl" in path.read_text(encoding="utf-8")
+    ]
+    conftests = {
+        parent / "conftest.py"
+        for path in modules
+        for parent in path.parents
+        if parent.is_relative_to(ROOT)
+    }
+    checked = [*modules, *(path for path in conftests if path.is_file())]
+    skipping = sorted(
+        path.relative_to(ROOT).as_posix()
+        for path in checked
+        if any(map(_is_import_time_skip, _import_time_calls(_parse(path))))
+    )
+
+    assert {path.name for path in modules} >= KNOWN_POSTGRES_MODULES
+    assert skipping == []

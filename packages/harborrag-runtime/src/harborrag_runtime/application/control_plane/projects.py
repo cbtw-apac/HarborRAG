@@ -26,10 +26,9 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
 )
 from harborrag_core.domain.activity import ActivityEntry
-from harborrag_core.domain.connection import CONNECTION_ID_PATTERN, Connection
+from harborrag_core.domain.connection import CONNECTION_ID_PATTERN, Connection, ConnectionStatus
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
-from harborrag_core.schemas.ids import ProjectId, TenantId
 from harborrag_engine.control_plane.connection_views import project_view, resolve_any_version
 from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.config.connectors.models import ConnectionValidationError, FieldIssue
@@ -37,11 +36,15 @@ from harborrag_runtime.config.connectors.models import ConnectionValidationError
 from .connection_models import ConnectionRuns, GrantsNaming
 from .connections import ConnectionService
 from .effect_recovery import log_activity
+from .grant_guard import refuse_if_granted
+from .removal_hold import RemovalFailure
 
 logger = logging.getLogger("harborrag.runtime.application.control_plane.projects")
 
 _NO_JOB: Final = ""
 """Job ID of a purge that runs inside the delete request, which no job records."""
+_STILL_DELETED: frozenset[ConnectionStatus] = frozenset({"deleted"})
+"""The only status a request purge claims, so a connection revived since it was listed stays."""
 
 
 class ProjectIdTakenError(HarborConflictError):
@@ -191,6 +194,8 @@ class ProjectService:
 
         Connections deleted without purge do not count as in use. They are purged in
         the request when the project has no other connection, else by the cascade.
+        Either way each one is claimed as ``deleting`` first, so it cannot be revived
+        while it is purged.
 
         Args:
             tenant_id: Tenant of the project.
@@ -209,11 +214,12 @@ class ProjectService:
             HarborAuthorizationUnavailableError: The grants could not be read.
             HarborAlreadyRunningError: One of its connections is ingesting.
             HarborUnavailableError: A connection deleted without purge could not be
-                purged; the project is kept, so try again.
+                purged, or a connection appeared meanwhile; the project is kept, so try
+                again.
         """
         control_plane = self._control_plane()
         project = await self._require(tenant_id, project_id)
-        await self._refuse_if_granted(project)
+        await refuse_if_granted(self._grants_naming, project)
         connections = await self._project_connections(project)
         if not connections:
             await self._purge_deleted_connections(project)
@@ -242,13 +248,8 @@ class ProjectService:
                 payload={"project": project_id, "actor": actor},
             )
         )
-        for connection in connections:
-            await control_plane.connections.set_status(
-                tenant_id=tenant_id,
-                source_key=connection.source_key,
-                status="deleting",
-                detail={"job_id": job.id, "purge": True},
-            )
+        for connection in [*await self._deleted_connections(project), *connections]:
+            await self._connections.claim_removal(connection, job_id=job.id, purge=True)
         await self._record(project, "deleted", actor)
         self._connections.spawn(self.finish_deletion(project, job_id=job.id))
         return job.id
@@ -257,9 +258,11 @@ class ProjectService:
         """Remove every connection of the project, then the project itself.
 
         The connections deleted without purge are purged first, then the live ones.
-        While any connection remains, the job stays running with its last error, so
-        the next start's ``resume_deletions`` tries again; it succeeds only once
-        the project row is gone.
+        Each is claimed as ``deleting`` before its pass, so none can be revived or
+        rewritten while it is removed; one that is ingesting, or already ``deleting``
+        for another removal, is left for the next pass. While any connection remains, the job stays running with its last error,
+        so the next start's ``resume_deletions`` tries again; it succeeds only once the
+        project row is gone.
 
         Args:
             project: Project to remove.
@@ -267,6 +270,11 @@ class ProjectService:
         """
         control_plane = self._control_plane()
         for connection in await self._removable_connections(project):
+            if connection.status != "deleting" and await self._connections.connection_busy(
+                project.tenant_id, connection.source_key
+            ):
+                continue
+            await self._connections.claim_removal(connection, job_id=job_id, purge=True)
             await self._connections.finish_deletion(connection, job_id=job_id, purge=True)
         remaining = await self._removable_connections(project)
         job = await control_plane.jobs.get(job_id, tenant_ids=frozenset({project.tenant_id}))
@@ -309,19 +317,6 @@ class ProjectService:
             raise HarborNotFoundError(f"project {project_id!r} not found")
         return project
 
-    async def _refuse_if_granted(self, project: Project) -> None:
-        """Refuse the delete while a grant names the project or any of its sources."""
-        if self._grants_naming is None:
-            return
-        grant_ids = await self._grants_naming(
-            TenantId(project.tenant_id), project_id=ProjectId(project.id)
-        )
-        if grant_ids:
-            raise HarborInUseError(
-                "an access grant still names this project or one of its sources; revoke it first",
-                details={"grant_ids": list(grant_ids)},
-            )
-
     async def _project_connections(self, project: Project) -> list[Connection]:
         """Every connection of the project, except those deleted without purge."""
         connections, _ = await self._control_plane().connections.list(
@@ -344,19 +339,31 @@ class ProjectService:
         ]
 
     async def _purge_deleted_connections(self, project: Project) -> None:
-        """Purge the project's connections deleted without purge, in this request.
+        """Claim and purge the project's connections deleted without purge, in this request.
+
+        Only a row still ``deleted`` is claimed, so a connection revived after the listing,
+        even before its claim, is not purged. One whose purge fails goes back to
+        ``deleted``, so the next delete of the project purges it again. The pass returns
+        it while it still holds the row, so the row never leaves ``deleting`` while
+        another pass, such as recovery on another process, may be removing its data.
 
         Args:
             project: Project about to be deleted.
 
         Raises:
-            HarborUnavailableError: One could not be purged and still holds the project.
+            HarborUnavailableError: One could not be purged, or a connection was revived
+                or created meanwhile; either way it still holds the project.
         """
         for connection in await self._deleted_connections(project):
-            await self._connections.finish_deletion(connection, job_id=_NO_JOB, purge=True)
-        if await self._deleted_connections(project):
+            if await self._connections.claim_removal(
+                connection, job_id=_NO_JOB, purge=True, only_from=_STILL_DELETED
+            ):
+                await self._connections.finish_deletion(
+                    connection, job_id=_NO_JOB, purge=True, failure=RemovalFailure.RESTORE
+                )
+        if await self._removable_connections(project):
             raise HarborUnavailableError(
-                "a deleted connection of the project could not be purged; try again"
+                "a connection of the project could not be removed or was added; try again"
             )
 
     async def _view(self, project: Project) -> dict[str, Any]:

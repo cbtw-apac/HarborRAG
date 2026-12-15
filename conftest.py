@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Generator
-from typing import Any
 
 import pytest
 
@@ -14,6 +13,8 @@ ACL_STRICT_ENV = "HARBORRAG_ACL_STRICT"
 
 _ACL_MARKER = "acl"
 _STRICT_ON = "1"
+_STRICT_KEY = pytest.StashKey[bool]()
+"""Whether ``ACL_STRICT_ENV`` was on when the session was configured."""
 
 
 def _import_langchain_without_transformers() -> None:
@@ -66,12 +67,16 @@ def fail_skipped_acl_test(item: pytest.Item, report: pytest.TestReport, *, stric
     )
 
 
-@pytest.hookimpl(hookwrapper=True)
+def pytest_configure(config: pytest.Config) -> None:
+    """Read ``HARBORRAG_ACL_STRICT`` once, before a fixture can clear it."""
+    config.stash[_STRICT_KEY] = os.environ.get(ACL_STRICT_ENV) == _STRICT_ON
+
+
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(
-    item: pytest.Item, call: pytest.CallInfo[None]
-) -> Generator[None, Any, None]:
+    item: pytest.Item,
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
     """Apply ``fail_skipped_acl_test`` to each report when strict mode is on."""
-    outcome = yield
-    fail_skipped_acl_test(
-        item, outcome.get_result(), strict=os.environ.get(ACL_STRICT_ENV) == _STRICT_ON
-    )
+    report = yield
+    fail_skipped_acl_test(item, report, strict=item.config.stash.get(_STRICT_KEY, False))
+    return report
