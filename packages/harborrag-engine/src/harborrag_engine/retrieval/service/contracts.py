@@ -212,7 +212,8 @@ class RetrievalDiagnostics:
             not know their document.
         malformed_candidates: Candidates dropped because their payload was malformed
             or could not be loaded.
-        search_window: Vector hits the search asked for to fill the page.
+        search_window: Vector hits the first pass of the search asked for. It depends on the
+            request alone, so it never shows that hidden documents matched.
         graph_nodes: Nodes the graph observation found.
         graph_relations: Relations the graph observation found.
         graph_truncated: The graph observation hit its bounds.

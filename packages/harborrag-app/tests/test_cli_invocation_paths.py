@@ -48,7 +48,7 @@ def test_a_relative_secret_output_lands_where_the_user_stood_and_is_reported_abs
     in_project_subdirectory: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     """A relative ``--secret-output`` is written under the directory the user ran from."""
-    from harborrag_app.cli.commands import auth_bootstrap
+    from harborrag_app.cli.commands import auth_bootstrap, auth_keys
 
     admin = Caller(CallerKind.USER, UserId("usr_admin"), TenantId("t"))
     created = BootstrapResult(
@@ -63,6 +63,10 @@ def test_a_relative_secret_output_lands_where_the_user_stood_and_is_reported_abs
             raw_key="hrk_dev_v1_0123456789abcdef01234567." + "a" * 43,
         ),
     )
+    dsn_file = in_project_subdirectory.parent / "management.dsn"
+    dsn_file.write_text("sqlite+aiosqlite:///:memory:\n", encoding="utf-8")
+    dsn_file.chmod(0o600)
+    monkeypatch.setenv(auth_keys.MANAGEMENT_DSN_FILE_ENV, str(dsn_file))
     monkeypatch.setattr(api_key_operations, "ensure_key_schema", AsyncMock(return_value=False))
 
     async def bootstrap(settings: object, request: object, *, deliver) -> BootstrapResult:

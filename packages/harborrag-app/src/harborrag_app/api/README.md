@@ -207,7 +207,10 @@ Each route checks, in order, the key, the tenant and the key's role; a failed ch
 reaches the handler:
 
 - A missing, invalid, expired or revoked key is `401 unauthenticated` with
-  `WWW-Authenticate: Bearer`, and one message whatever check failed.
+  `WWW-Authenticate: Bearer`, and one message whatever check failed. A revoked key can
+  keep working for up to `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60).
+- A tenant over 128 characters, or a header and query that disagree, is
+  `422 validation_error`.
 - A key belongs to one tenant, and a request that names none acts in it. A request names
   a tenant with `X-Tenant-Id` or `?tenant_id=`. Naming another tenant is `404 not_found`
   unless the key's grants span every tenant, and such a key that names none gets
@@ -219,7 +222,9 @@ reaches the handler:
   management routes (`/v1/admin/*`) need a tenant-wide grant of the route's role, so a
   project-scoped ingestor or admin gets `403 forbidden` on them for now.
 - Permissions that cannot be read are `503 dependency_unavailable`; there is no
-  unrestricted fallback.
+  unrestricted fallback. Keys not verified in the last hour share a few lookups at a time,
+  so a flood of invented keys cannot hold every database connection; one that waits over a
+  second for its turn gets the same `503`.
 
 ### `GET /v1/me`
 
