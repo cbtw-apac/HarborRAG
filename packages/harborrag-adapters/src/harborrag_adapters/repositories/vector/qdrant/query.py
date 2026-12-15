@@ -1,7 +1,8 @@
 """Tenant-scoped Qdrant reads, counts and payload merges over repository-owned schemas.
 
-Every operation resolves the collection's spec first, so a missing collection raises
-``HarborStorageNotFoundError`` and never an empty answer.
+A search or facet builds its access filter first, so an unscoped read is refused before any
+Qdrant call. Every operation then resolves the collection's spec, so a missing collection
+raises ``HarborStorageNotFoundError`` and never an empty answer.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from harborrag_adapters.repositories.errors import (
 )
 from harborrag_adapters.repositories.vector.qdrant.client import QdrantDBClient
 from harborrag_adapters.repositories.vector.qdrant.config import QdrantVectorConfig
-from harborrag_adapters.repositories.vector.qdrant.mapping import QdrantMapper
+from harborrag_adapters.repositories.vector.qdrant.mapping import QdrantMapper, SdkValue
 from harborrag_adapters.repositories.vector.qdrant.query_mapping import (
     dense_similarity,
     fused_results,
@@ -34,6 +35,7 @@ from harborrag_adapters.repositories.vector.qdrant.schema_mapping import (
 from harborrag_core.indexing import (
     HybridSearchQuery,
     SparseSearchQuery,
+    VectorAccess,
     VectorFilter,
     VectorIndexRecord,
     VectorIndexScanPage,
@@ -60,7 +62,7 @@ else:
 
 
 class QdrantQueryExecutor:
-    """Executes tenant-scoped Qdrant reads against repository-owned schemas."""
+    """Tenant-scoped Qdrant reads against repository-owned schemas."""
 
     def __init__(
         self,
@@ -83,7 +85,7 @@ class QdrantQueryExecutor:
         *,
         context: StorageOperationContext,
     ) -> list[VectorIndexRecord]:
-        """Read points by ID with their payloads and vectors; absent IDs are left out."""
+        """Read points by ID with their payloads and vectors, leaving absent IDs out."""
         spec = await self.require_spec(collection, context)
         records = await self._client.raw.retrieve(
             collection_name=self.collection_name(collection, context),
@@ -165,25 +167,29 @@ class QdrantQueryExecutor:
             wait=True,
         )
 
-    async def distinct_values(
+    async def distinct_values(  # noqa: PLR0913 - mirrors VectorRepositoryPort
         self,
         collection: str,
         field: str,
         *,
         filters: VectorFilter | None = None,
         limit: int,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> tuple[str, ...]:
-        """Count-free facet over one keyword-indexed field.
+        """Return the distinct values of one keyword-indexed field within ``access``.
 
-        ``exact`` because the answer is used as a filter: an approximate facet
-        could drop a matching value, and with it every point that value names.
+        The facet counts nothing and is exact. Its answer is used as a filter, and an
+        approximate facet could drop a matching value with every point that value names.
         """
+        facet_filter = QdrantMapper.access(
+            access, filters, index_name=collection, tenant_id=context.tenant_id, models=qm
+        )
         await self.require_spec(collection, context)
         response = await self._client.raw.facet(
             collection_name=self.collection_name(collection, context),
             key=field,
-            facet_filter=QdrantMapper.filter(filters, qm),
+            facet_filter=facet_filter,
             limit=limit,
             exact=True,
         )
@@ -196,11 +202,11 @@ class QdrantQueryExecutor:
         refresh: bool = False,
         context: StorageOperationContext,
     ) -> frozenset[str]:
-        """The payload keys this collection has an index for, as Qdrant reports them.
+        """Return the payload keys this collection indexes, as Qdrant reports them.
 
-        Cached per collection because a caller asks on every filtered search; a
-        caller that finds a key missing passes ``refresh`` once, so an index an
-        operator added since is honoured without a restart.
+        The keys are cached per collection, because a caller asks on every filtered search.
+        A caller that finds a key missing passes ``refresh`` once, so an index an operator
+        added since is honoured without a restart.
         """
         key = self.spec_key(collection, context)
         if not refresh and key in self._indexed:
@@ -215,25 +221,36 @@ class QdrantQueryExecutor:
         self,
         query: VectorSearchQuery,
         *,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
-        """Run a dense similarity search."""
+        """Run a dense similarity search within ``access``.
+
+        Points come back with their payload, which authoritative candidate filtering reads.
+        Qdrant compares a threshold with the metric's raw score, while HarborRAG reports
+        normalized scores. A search with a threshold therefore pages through Qdrant's results
+        until the normalized page is full or Qdrant runs out, with no cap that could cut a
+        deep page short. Every page carries the access filter.
+        """
+        query_filter = QdrantMapper.access(
+            access,
+            query.filters,
+            index_name=query.index_name,
+            tenant_id=context.tenant_id,
+            models=qm,
+        )
         spec = await self.require_spec(query.index_name, context)
         self.assert_dimension(spec, query.vector)
-        # Payload is requested internally for authoritative candidate filtering.
         if query.score_threshold is None:
             response = await self._query_points(
                 query,
+                query_filter,
                 context=context,
                 limit=query.top_k,
                 offset=query.offset,
             )
             return [search_result(point, query, spec) for point in response.points]
 
-        # Qdrant thresholds use metric-specific raw scores while HarborRAG exposes
-        # normalized scores. Page through provider results until the requested
-        # normalized page is complete or the provider is exhausted; never apply a
-        # silent heuristic cap that can truncate deep pages.
         output: list[VectorSearchResult] = []
         matching_seen = 0
         provider_offset = 0
@@ -241,6 +258,7 @@ class QdrantQueryExecutor:
         while len(output) < query.top_k:
             response = await self._query_points(
                 query,
+                query_filter,
                 context=context,
                 limit=batch_size,
                 offset=provider_offset,
@@ -266,9 +284,23 @@ class QdrantQueryExecutor:
         self,
         query: HybridSearchQuery,
         *,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
-        """Run dense and sparse searches and fuse their results."""
+        """Run dense and sparse searches within ``access`` and fuse their results.
+
+        Fusion holds both lanes in memory, so the candidates are capped at
+        ``_MAX_HYBRID_CANDIDATES``. A page beyond the cap raises
+        ``HarborStorageCapabilityError``. The empty slice it would otherwise return would
+        read as no more results for a page that was never looked at.
+        """
+        query_filter = QdrantMapper.access(
+            access,
+            query.filters,
+            index_name=query.index_name,
+            tenant_id=context.tenant_id,
+            models=qm,
+        )
         spec = await self.require_spec(query.index_name, context)
         self.assert_dimension(spec, query.vector)
         if spec.dense_vector_name is None or spec.sparse_vector_name is None:
@@ -276,10 +308,6 @@ class QdrantQueryExecutor:
                 f"collection schema {query.index_name!r} has no sparse vector lane",
                 context=self.error_context("hybrid_search", query.index_name, context=context),
             )
-        # Fusion needs both lanes in memory, so the candidate set is capped.
-        # A page beyond that cap cannot be answered: returning the empty slice
-        # it produces would report "no more results" for a page that was never
-        # looked at.
         if query.offset + query.top_k > _MAX_HYBRID_CANDIDATES:
             raise HarborStorageCapabilityError(
                 f"hybrid search cannot page beyond {_MAX_HYBRID_CANDIDATES} candidates; "
@@ -292,7 +320,7 @@ class QdrantQueryExecutor:
         )
         common = {
             "collection_name": self.collection_name(query.index_name, context),
-            "query_filter": QdrantMapper.filter(query.filters, qm),
+            "query_filter": query_filter,
             "limit": candidate_limit,
             "with_payload": True,
             "with_vectors": query.include_vectors,
@@ -321,7 +349,9 @@ class QdrantQueryExecutor:
         unmeasured = [result.id for result in page if result.id not in dense_ids]
         if not unmeasured:
             return page
-        measured = await self._dense_similarity(query, spec, unmeasured, context=context)
+        measured = await self._dense_similarity(
+            query, spec, unmeasured, query_filter, context=context
+        )
         return [
             result.model_copy(update={"relevance": measured[result.id]})
             if result.id in measured
@@ -334,6 +364,7 @@ class QdrantQueryExecutor:
         query: HybridSearchQuery,
         spec: VectorIndexSpec,
         ids: Sequence[str],
+        query_filter: SdkValue | None,
         *,
         context: StorageOperationContext,
     ) -> dict[str, float | None]:
@@ -343,12 +374,14 @@ class QdrantQueryExecutor:
         threshold either drops it blindly or passes it blindly. Scoring a handful
         of known ids is an exact comparison over those points alone -- no graph
         walk, no payload scan -- so it costs a few vector reads, not a search.
+        The search's access filter applies here too, so this read stays in scope.
         """
+        scoped = [query_filter] if query_filter is not None else []
         response = await self._client.raw.query_points(
             collection_name=self.collection_name(query.index_name, context),
             query=query.vector,
             using=spec.dense_vector_name,
-            query_filter=qm.Filter(must=[qm.HasIdCondition(has_id=list(ids))]),
+            query_filter=qm.Filter(must=[qm.HasIdCondition(has_id=list(ids)), *scoped]),
             limit=len(ids),
             with_payload=False,
             with_vectors=False,
@@ -362,9 +395,17 @@ class QdrantQueryExecutor:
         self,
         query: SparseSearchQuery,
         *,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
-        """Run a sparse-vector search."""
+        """Run a sparse-vector search within ``access``."""
+        query_filter = QdrantMapper.access(
+            access,
+            query.filters,
+            index_name=query.index_name,
+            tenant_id=context.tenant_id,
+            models=qm,
+        )
         spec = await self.require_spec(query.index_name, context)
         if spec.sparse_vector_name is None:
             raise HarborStorageCapabilityError(
@@ -378,7 +419,7 @@ class QdrantQueryExecutor:
                 values=query.sparse_vector.values,
             ),
             using=spec.sparse_vector_name,
-            query_filter=QdrantMapper.filter(query.filters, qm),
+            query_filter=query_filter,
             limit=query.top_k,
             offset=query.offset,
             with_payload=True,
@@ -429,17 +470,19 @@ class QdrantQueryExecutor:
     async def _query_points(
         self,
         query: VectorSearchQuery,
+        query_filter: SdkValue | None,
         *,
         context: StorageOperationContext,
         limit: int,
         offset: int,
     ) -> QueryResponse:
+        """Read one page of a dense search under the search's access filter."""
         spec = await self.require_spec(query.index_name, context)
         response: QueryResponse = await self._client.raw.query_points(
             collection_name=self.collection_name(query.index_name, context),
             query=query.vector,
             using=spec.dense_vector_name,
-            query_filter=QdrantMapper.filter(query.filters, qm),
+            query_filter=query_filter,
             limit=limit,
             offset=offset,
             with_payload=True,

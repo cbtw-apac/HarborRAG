@@ -1,3 +1,5 @@
+"""Retrieval composition connects, owns and closes every provider it opens."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -38,6 +40,13 @@ class _Telemetry:
         self.close = AsyncMock()
 
 
+class _AccessResources:
+    def __init__(self) -> None:
+        self.service = object()
+        self.start = AsyncMock()
+        self.aclose = AsyncMock()
+
+
 def _settings() -> RuntimeSettings:
     return RuntimeSettings(
         model_config_path=Path("models.yaml"),
@@ -65,6 +74,7 @@ def _providers(monkeypatch, *, graph_error: Exception | None = None):
     vectors = _Resource()
     graph = _Resource(connect_error=graph_error)
     telemetry = _Telemetry()
+    access = _AccessResources()
     embed_config = SimpleNamespace(default_model="embed-default")
     monkeypatch.setattr(
         retrieval_factory.HarborEmbedClientConfig,
@@ -117,7 +127,8 @@ def _providers(monkeypatch, *, graph_error: Exception | None = None):
         "build_model_telemetry",
         Mock(return_value=object()),
     )
-    return embed, control, objects, vectors, graph, telemetry
+    monkeypatch.setattr(retrieval_factory, "open_access_resources", Mock(return_value=access))
+    return embed, control, objects, vectors, graph, telemetry, access
 
 
 def _with_summarization(tmp_path: Path, *, enabled: bool) -> RuntimeSettings:
@@ -129,8 +140,9 @@ def _with_summarization(tmp_path: Path, *, enabled: bool) -> RuntimeSettings:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("summarization", [True, False])
 async def test_summary_views_are_wired_only_while_summarization_is_on(
-    monkeypatch, tmp_path: Path, summarization: bool
+    monkeypatch, tmp_path: Path, *, summarization: bool
 ) -> None:
+    """The summary views reach retrieval only while summarization is enabled."""
     _, control, *_ = _providers(monkeypatch)
     service_factory = Mock(return_value=object())
     monkeypatch.setattr(retrieval_factory, "RuntimeRetrievalService", service_factory)
@@ -148,7 +160,8 @@ async def test_summary_views_are_wired_only_while_summarization_is_on(
 async def test_retrieval_factory_connects_and_owns_every_provider(
     monkeypatch, tmp_path: Path
 ) -> None:
-    embed, control, objects, vectors, graph, telemetry = _providers(monkeypatch)
+    """Every provider is connected once, handed to retrieval and closed with it."""
+    embed, control, objects, vectors, graph, telemetry, access = _providers(monkeypatch)
     service_factory = Mock(return_value=object())
     monkeypatch.setattr(
         retrieval_factory,
@@ -175,14 +188,19 @@ async def test_retrieval_factory_connects_and_owns_every_provider(
     assert policy.embedding_model == "embed-default"
     assert policy.embedding_dimensions == 32
     assert telemetry.start.await_count == 1
-    assert len(service_factory.call_args.kwargs["close_resources"]) == 6
+    assert resources.access is access.service
+    assert access.start.await_count == 1
+    close_resources = service_factory.call_args.kwargs["close_resources"]
+    assert len(close_resources) == 7
+    assert access.aclose in close_resources
 
 
 @pytest.mark.asyncio
 async def test_retrieval_factory_closes_connected_resources_after_failure(
     monkeypatch,
 ) -> None:
-    embed, control, objects, vectors, graph, telemetry = _providers(
+    """A provider that fails to connect closes every one already connected, access included."""
+    embed, control, objects, vectors, graph, telemetry, access = _providers(
         monkeypatch,
         graph_error=ConnectionError("graph unavailable"),
     )
@@ -196,6 +214,7 @@ async def test_retrieval_factory_closes_connected_resources_after_failure(
     assert control.close.await_count == 1
     assert embed.aclose.await_count == 1
     assert telemetry.close.await_count == 1
+    assert access.aclose.await_count == 1
 
 
 def _rerank_provider(monkeypatch) -> SimpleNamespace:
@@ -214,6 +233,7 @@ def _rerank_provider(monkeypatch) -> SimpleNamespace:
 async def test_retrieval_factory_owns_the_rerank_client_when_configured(
     monkeypatch, tmp_path: Path
 ) -> None:
+    """A configured rerank client is handed to retrieval and closed with it."""
     _providers(monkeypatch)
     rerank = _rerank_provider(monkeypatch)
     service_factory = Mock(return_value=object())
@@ -227,6 +247,7 @@ async def test_retrieval_factory_owns_the_rerank_client_when_configured(
 
 @pytest.mark.asyncio
 async def test_retrieval_factory_closes_the_rerank_client_after_failure(monkeypatch) -> None:
+    """A provider that fails to connect closes the rerank client too."""
     _providers(monkeypatch, graph_error=ConnectionError("graph unavailable"))
     rerank = _rerank_provider(monkeypatch)
 
@@ -240,7 +261,8 @@ async def test_retrieval_factory_closes_the_rerank_client_after_failure(monkeypa
 async def test_reader_bucket_validation_failure_closes_all_connected_resources(
     monkeypatch,
 ) -> None:
-    embed, control, objects, vectors, graph, telemetry = _providers(monkeypatch)
+    """A missing reader bucket closes every connected provider, access included."""
+    embed, control, objects, vectors, graph, telemetry, access = _providers(monkeypatch)
     objects.validate_buckets.side_effect = RuntimeError("required reader bucket unavailable")
 
     with pytest.raises(RuntimeError, match="required reader bucket unavailable"):
@@ -251,3 +273,4 @@ async def test_reader_bucket_validation_failure_closes_all_connected_resources(
         resource.close.assert_awaited_once()
     embed.aclose.assert_awaited_once()
     telemetry.close.assert_awaited_once()
+    access.aclose.assert_awaited_once()

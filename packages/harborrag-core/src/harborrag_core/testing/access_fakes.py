@@ -161,6 +161,10 @@ class InMemoryAccessStore(InMemoryAccessAdmin, PermissionReader):
         """Return the facts of a document by its source key and file name."""
         return self._documents_by_name[(source_key, document_name)]
 
+    def put_document(self, facts: DocumentFacts) -> None:
+        """Add or replace a document, so a test can make ``document_facts`` disagree with a store."""
+        self._documents[facts.document_id] = facts
+
     def revoke_grant(self, group_name: str, source_key: str) -> None:
         """Remove the grants a group holds on one source.
 

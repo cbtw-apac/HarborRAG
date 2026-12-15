@@ -32,6 +32,7 @@ from harborrag_adapters.repositories.vector.qdrant.query import QdrantQueryExecu
 from harborrag_core.indexing import (
     HybridSearchQuery,
     SparseSearchQuery,
+    VectorAccess,
     VectorFilter,
     VectorIndexRecord,
     VectorIndexScanPage,
@@ -58,7 +59,7 @@ _UPSERT_BATCH_POINTS = 128
 
 
 class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
-    """Stores and searches tenant-scoped dense vectors through Qdrant."""
+    """Tenant-scoped dense and sparse vectors stored and searched through Qdrant."""
 
     def __init__(
         self,
@@ -182,7 +183,7 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
             qdrant_points.append(
                 QdrantMapper.point(
                     point,
-                    cast("qm.VectorStruct", vector),
+                    cast("qm.VectorStruct", vector),  # a list or named lanes, both Qdrant shapes
                     qm,
                 )
             )
@@ -215,10 +216,12 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         *,
         context: StorageOperationContext,
     ) -> None:
-        """Delete points by ID; an unknown index raises ``HarborStorageNotFoundError``."""
-        # Every other operation resolves the spec first, which is what turns an
-        # unknown index into HarborStorageNotFoundError instead of a raw
-        # provider 404 crossing the port.
+        """Delete points by ID.
+
+        The index's spec is resolved first, as every other operation does, so an unknown
+        index raises ``HarborStorageNotFoundError`` instead of Qdrant's own 404 crossing the
+        port.
+        """
         await self._queries.require_spec(index_name, context)
         await self._database.raw.delete(
             collection_name=self._queries.collection_name(index_name, context),
@@ -254,18 +257,19 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
 
     @traced_repository_operation("distinct_values")
     @translate_qdrant_errors
-    async def distinct_values(
+    async def distinct_values(  # noqa: PLR0913 - mirrors VectorRepositoryPort
         self,
         index_name: str,
         field: str,
         *,
         filters: VectorFilter | None = None,
         limit: int,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> tuple[str, ...]:
-        """List the distinct values of one keyword-indexed payload field."""
+        """List the distinct values of one keyword-indexed payload field within ``access``."""
         return await self._queries.distinct_values(
-            index_name, field, filters=filters, limit=limit, context=context
+            index_name, field, filters=filters, limit=limit, access=access, context=context
         )
 
     @traced_repository_operation("count_records")
@@ -326,7 +330,7 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         refresh: bool = False,
         context: StorageOperationContext,
     ) -> frozenset[str]:
-        """Payload keys with an index, so a caller can refuse an unindexed filter."""
+        """Return the indexed payload keys, so a caller can refuse an unindexed filter."""
         return await self._queries.indexed_payload_fields(
             index_name, refresh=refresh, context=context
         )
@@ -337,10 +341,11 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         self,
         query: VectorSearchQuery,
         *,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
-        """Run a dense similarity search."""
-        return await self._queries.search(query, context=context)
+        """Run a dense similarity search within ``access``."""
+        return await self._queries.search(query, access=access, context=context)
 
     @traced_repository_operation("sparse_search")
     @translate_qdrant_errors
@@ -348,10 +353,11 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         self,
         query: SparseSearchQuery,
         *,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
-        """Run a sparse-vector search."""
-        return await self._queries.sparse_search(query, context=context)
+        """Run a sparse-vector search within ``access``."""
+        return await self._queries.sparse_search(query, access=access, context=context)
 
     @traced_repository_operation("hybrid_search")
     @translate_qdrant_errors
@@ -359,7 +365,8 @@ class QdrantVectorRepository(QdrantCollectionMixin, HarborVectorRepository):
         self,
         query: HybridSearchQuery,
         *,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
-        """Run dense and sparse searches and fuse their results."""
-        return await self._queries.hybrid_search(query, context=context)
+        """Run dense and sparse searches within ``access`` and fuse their results."""
+        return await self._queries.hybrid_search(query, access=access, context=context)

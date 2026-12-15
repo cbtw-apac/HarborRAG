@@ -5,6 +5,7 @@ Adapters translate these into their backend's types. Nothing here names a backen
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
 from typing import Any
@@ -12,7 +13,12 @@ from typing import Any
 from pydantic import Field, field_validator, model_validator
 
 from harborrag_core.base import StrictModel
+from harborrag_core.contracts.errors import HarborAccessFilterRequiredError
 from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security.context import AccessScope, ScopeCoverage
+
+SYSTEM_READ_INDEXES: frozenset[str] = frozenset({"memories"})
+VECTOR_ACCESS_REQUIRED_MESSAGE = "vector search requires the caller's access scope"
 
 
 def _validate_dense_vector(value: list[float], *, label: str = "") -> list[float]:
@@ -159,6 +165,53 @@ class VectorIndexRecord(StrictModel):
     def validate_vector(cls, value: list[float]) -> list[float]:
         """Reject an empty dense vector or one holding a value that is not finite."""
         return _validate_dense_vector(value)
+
+
+@dataclass(frozen=True, slots=True)
+class SystemIndexRead:
+    """A read of an index whose points carry no source labels, such as memories.
+
+    Attributes:
+        index_name: The index read; it must be in ``SYSTEM_READ_INDEXES``.
+    """
+
+    index_name: str
+
+    def __post_init__(self) -> None:
+        """Reject an index that holds source-labelled points."""
+        if self.index_name not in SYSTEM_READ_INDEXES:
+            raise ValueError("a system index read needs an index in SYSTEM_READ_INDEXES")
+
+
+type VectorAccess = AccessScope | SystemIndexRead
+
+
+def require_vector_access(access: object, *, index_name: str, tenant_id: TenantId) -> VectorAccess:
+    """Return ``access`` when it may read ``index_name`` for ``tenant_id``, or refuse.
+
+    Every vector search runs this before any I/O, so a missing scope never reaches a store.
+
+    Args:
+        access: The caller's scope or a system read; anything else, ``None`` included, is refused.
+        index_name: Index about to be read.
+        tenant_id: Tenant the search runs for.
+
+    Returns:
+        ``access`` unchanged.
+
+    Raises:
+        HarborAccessFilterRequiredError: ``access`` is missing, reaches nothing, names another
+            tenant, or is a system read of another index.
+    """
+    match access:
+        case AccessScope() as scope if (
+            scope.coverage is not ScopeCoverage.NOTHING and scope.tenant_id == tenant_id
+        ):
+            return scope
+        case SystemIndexRead() as read if read.index_name == index_name:
+            return read
+        case _:
+            raise HarborAccessFilterRequiredError(VECTOR_ACCESS_REQUIRED_MESSAGE)
 
 
 class VectorSearchQuery(StrictModel):

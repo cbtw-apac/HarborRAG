@@ -1,4 +1,4 @@
-"""Static gate that keeps production modules from importing testing modules."""
+"""Static gates over shipped source: no testing imports, and no system context on a read path."""
 
 from __future__ import annotations
 
@@ -18,6 +18,27 @@ PACKAGE_PREFIX = "harborrag_"
 MIN_SCANNED_SOURCE_FILES = 100
 """Fewer shipped source files than this means the scan lost its glob."""
 CHECKED_PACKAGE = "harborrag_core.security"
+
+FUTURE_READ_PATH = "packages/harborrag-runtime/src/harborrag_runtime/application/search.py"
+"""The search use case Task 9.7 adds; the gate scans it once it exists."""
+READ_PATHS = (
+    "packages/harborrag-engine/src/harborrag_engine/retrieval",
+    "packages/harborrag-engine/src/harborrag_engine/tools",
+    "packages/harborrag-engine/src/harborrag_engine/chat",
+    "packages/harborrag-runtime/src/harborrag_runtime/retrieval",
+    "packages/harborrag-runtime/src/harborrag_runtime/application/chat",
+    FUTURE_READ_PATH,
+    "packages/harborrag-runtime/src/harborrag_runtime/sdk",
+    "packages/harborrag-runtime/src/harborrag_runtime/composition/readers.py",
+    "packages/harborrag-runtime/src/harborrag_runtime/chat",
+    "packages/harborrag-app/src/harborrag_app",
+    "packages/harborrag-mcp-server/src/harborrag_mcp_server",
+)
+"""Source that serves a caller's reads. Every path must exist, except ``FUTURE_READ_PATH``."""
+SYSTEM_CONTEXT_CLASSES = frozenset({"AccessContext", "StorageOperationContext"})
+MIN_SCANNED_READ_FILES = 210
+"""Fewer read-path files than this means files moved out from under a listed directory."""
+RETRIEVAL_SERVICE = "packages/harborrag-engine/src/harborrag_engine/retrieval/service/service.py"
 
 
 def _src_modules() -> Iterator[Path]:
@@ -97,3 +118,82 @@ def test_the_checker_flags_testing_imports_and_only_those(source: str, *, flagge
     package import testing`` read as the package alone.
     """
     assert bool(list(_testing_imports(source, CHECKED_PACKAGE))) is flagged
+
+
+def _read_path_modules() -> list[Path]:
+    """Return the Python files under ``READ_PATHS``, skipping ``FUTURE_READ_PATH`` until it exists."""
+    modules: list[Path] = []
+    for relative in READ_PATHS:
+        path = ROOT / relative
+        if path.is_dir():
+            modules.extend(sorted(path.rglob("*.py")))
+        elif path.is_file():
+            modules.append(path)
+    return modules
+
+
+def test_every_read_path_exists() -> None:
+    """Each listed read path exists, so a renamed or moved one cannot drop out of the gate.
+
+    Mutant killed: a listed directory renamed, such as ``harborrag_mcp_server``, which the
+    scanned-file floor alone would not notice.
+    """
+    missing = [
+        relative
+        for relative in READ_PATHS
+        if relative != FUTURE_READ_PATH and not (ROOT / relative).exists()
+    ]
+
+    assert missing == []
+
+
+def _system_context_calls(source: str) -> Iterator[int]:
+    """Yield the line of each ``AccessContext.system(`` or ``StorageOperationContext.system(``."""
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        owner = node.func.value
+        name = owner.id if isinstance(owner, ast.Name) else getattr(owner, "attr", None)
+        if node.func.attr == "system" and name in SYSTEM_CONTEXT_CLASSES:
+            yield node.lineno
+
+
+def test_no_system_context_on_the_read_path() -> None:
+    """No module that serves a caller's reads builds a system context.
+
+    A system context is a whole-tenant scope, which the vector filter honours, so one on a
+    read path would search the whole tenant whatever the caller may read.
+
+    Mutant killed: a read path that passes an explicit system context, such as
+    ``StorageOperationContext.system(tenant_id)`` restored in ``_retrieval_context``.
+    """
+    modules = _read_path_modules()
+    offences = [
+        f"{path.relative_to(ROOT)}:{line}"
+        for path in modules
+        for line in _system_context_calls(path.read_text(encoding="utf-8"))
+    ]
+
+    assert len(modules) > MIN_SCANNED_READ_FILES
+    assert ROOT / RETRIEVAL_SERVICE in modules
+    assert offences == []
+
+
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        ("AccessContext.system(tenant)\n", True),
+        ("StorageOperationContext.system(tenant, operation_kind='retrieval')\n", True),
+        ("security.AccessContext.system(tenant)\n", True),
+        ("AccessContext(principal_id='p', tenant_id=tenant)\n", False),
+        ("StorageOperationContext.for_access(access)\n", False),
+        ("platform.system()\n", False),
+    ],
+)
+def test_the_checker_flags_system_contexts_and_only_those(source: str, *, flagged: bool) -> None:
+    """The checker flags a system context built by name or through a module, and nothing else.
+
+    Mutant killed: only bare ``AccessContext.system(`` names checked, so a context built
+    through its module goes unseen.
+    """
+    assert bool(list(_system_context_calls(source))) is flagged

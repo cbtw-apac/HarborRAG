@@ -197,6 +197,29 @@ async def test_final_check_empty_candidates_make_no_lookup(store: InMemoryAccess
 
 
 @pytest.mark.asyncio
+async def test_out_of_scope_beats_not_active_for_the_drop_reason(
+    store: InMemoryAccessStore,
+) -> None:
+    """A hit both outside the scope and superseded counts as out of scope, never as stale.
+
+    ``eng.user`` reaches neither ``cpm`` source, whose canary document has a superseded first
+    version. Out-of-scope drops are drift and alert at a higher severity than routine staleness.
+
+    Mutant killed: the ``_drop_reason`` checks swapped, so the version is compared first and the
+    drift is labelled as routine staleness.
+    """
+    scope = await _scope(store, "eng.user")
+    superseded = _hit(store, "cpm", "canary.md", 1)
+    active = canary_version_id(CanaryDocument("cpm", "canary.md", ""), 2)
+    assert store.document("cpm", "canary.md").active_version_id == active
+
+    result = await _service(store).final_check(scope, [superseded], ref=_ref_of)
+
+    assert result.kept == ()
+    assert dict(result.dropped) == {DropReason.OUT_OF_SCOPE: 1}
+
+
+@pytest.mark.asyncio
 async def test_final_check_store_unavailable_raises_and_returns_nothing(
     store: InMemoryAccessStore,
 ) -> None:

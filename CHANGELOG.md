@@ -68,6 +68,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** `ConnectionRepositoryPort.list` takes `scheduled`, and `LeaseRepositoryPort` gains `release`. Custom implementations must add them. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** Every `ApiKeyReader` and `ApiKeyManager` method takes a `StorageOperationContext`: platform-scoped for `get_by_key_id` and `revoke`, scoped to the key's tenant for the rest. `ApiKeyManager` gains `get_by_key_id` and loses `create`, because the access admin service issues keys, and the new `harborrag_core.ports.known_tenants.KnownTenants` port reports whether a tenant is known. `AccessContext` gains a `boundary` whose `platform` value goes with the reserved tenant `PLATFORM_TENANT_ID`. Custom implementations must accept and check the context. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174) [#177](https://github.com/cbtw-apac/HarborRAG/pull/177) [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - **Breaking.** Graph storage plug-ins must now accept source labels on every write. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
+- **Breaking.** Vector store plug-ins must take the caller's access on every search and refuse a call without it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 
 #### harborrag-engine
 
@@ -84,6 +85,17 @@ server, and give each deployment its own Temporal namespace.
 - Ingestion stamps the tenant, project and source on every document, chunk and graph record, and refuses an invalid source mapping. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - **Breaking.** An ingestion run started before the upgrade fails instead of indexing without labels. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - A new document version is published only when its document and every chunk carry the run's source labels. [#186](https://github.com/cbtw-apac/HarborRAG/pull/186)
+
+#### harborrag-engine
+
+- Every search reads only the projects and sources the caller may read, inside Qdrant's dense, sparse and fused queries, and leaves out a hit whose document is stale or outside the caller's access before anything uses it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- **Breaking.** A search with no access scope returns nothing, where it used to read the whole tenant. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- **Breaking.** Search no longer checks a document's own permission snapshot, in `source_acl` mode either. What the caller's grants cover decides, so do not grant a whole source to someone who may read only some of its documents. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- The new metric `harborrag_access_final_check_dropped_total` counts the search candidates the final access check drops, by reason. A drop for a label that disagrees with PostgreSQL also logs a warning. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+
+#### Deployment
+
+- The development setup now gives the local MCP server a read-only database login for permission checks. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 
 ### Removed
 

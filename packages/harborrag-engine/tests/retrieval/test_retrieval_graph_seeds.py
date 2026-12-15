@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from graph_lane_skips import GRAPH_LANES_CLOSED
 
 from harborrag_core.chunking import RelationType
 from harborrag_core.ingestion import (
@@ -16,13 +17,16 @@ from harborrag_core.ingestion import (
 from harborrag_engine.retrieval.service.contracts import RetrievalOptions
 from harborrag_engine.retrieval.service.graph_observation import _MEMORY_SEED_LIMIT
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
-from harborrag_engine.testing.retrieval_fakes import FakeGraphRepository
+from harborrag_engine.testing.retrieval_fakes import FakeGraphRepository, reader_access
 from harborrag_engine.testing.retrieval_fakes import (
     policy as _policy,
 )
 from harborrag_engine.testing.retrieval_fakes import (
     resources as _resources,
 )
+
+pytestmark = pytest.mark.unit
+
 
 _ENTITY_TYPES = {
     KnowledgeNodeKind.CHUNK: GraphEntityType.CHUNK,
@@ -97,6 +101,7 @@ def _service(graph: FakeGraphRepository) -> RuntimeRetrievalService:
     return RuntimeRetrievalService(resources=_resources(graph=graph), policy=_policy())
 
 
+@GRAPH_LANES_CLOSED
 @pytest.mark.asyncio
 async def test_memory_seeds_widen_the_walk_beyond_the_vector_results() -> None:
     """Both the result chunk and the memory-established entity were walked."""
@@ -105,6 +110,7 @@ async def test_memory_seeds_widen_the_walk_beyond_the_vector_results() -> None:
     report = await _service(graph).retrieve(
         "release",
         tenant_id="tenant-1",
+        access=reader_access(),
         options=RetrievalOptions(observe_graph=True, graph_seeds=("node-atlas",)),
     )
 
@@ -114,13 +120,14 @@ async def test_memory_seeds_widen_the_walk_beyond_the_vector_results() -> None:
     assert report.diagnostics.graph_nodes == 3
 
 
+@GRAPH_LANES_CLOSED
 @pytest.mark.asyncio
 async def test_a_memory_seeded_document_carries_no_related_result() -> None:
     """``result_id`` is contractually a vector result's chunk id, never a memory seed."""
-
     report = await _service(_SeededGraph()).retrieve(
         "release",
         tenant_id="tenant-1",
+        access=reader_access(),
         options=RetrievalOptions(observe_graph=True, graph_seeds=("node-atlas",)),
     )
     documents = {document.document_id: document for document in report.diagnostics.graph_documents}
@@ -130,6 +137,7 @@ async def test_a_memory_seeded_document_carries_no_related_result() -> None:
     assert [item.result_id for item in documents["document-1"].related_results] == ["chunk-1"]
 
 
+@GRAPH_LANES_CLOSED
 @pytest.mark.asyncio
 async def test_seeds_are_deduplicated_against_the_results_blanks_dropped_and_capped() -> None:
     """The result's own chunk is walked once, not twice as a seed."""
@@ -138,6 +146,7 @@ async def test_seeds_are_deduplicated_against_the_results_blanks_dropped_and_cap
     await _service(graph).retrieve(
         "release",
         tenant_id="tenant-1",
+        access=reader_access(),
         options=RetrievalOptions(
             observe_graph=True,
             graph_seeds=(
@@ -158,11 +167,13 @@ async def test_seeds_are_deduplicated_against_the_results_blanks_dropped_and_cap
 
 @pytest.mark.asyncio
 async def test_seeds_are_inert_when_graph_observation_is_off() -> None:
+    """With graph observation off, seeds walk nothing."""
     graph = _SeededGraph()
 
     report = await _service(graph).retrieve(
         "release",
         tenant_id="tenant-1",
+        access=reader_access(),
         options=RetrievalOptions(observe_graph=False, graph_seeds=("node-atlas",)),
     )
 

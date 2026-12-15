@@ -17,6 +17,8 @@ API_COMPOSE = ROOT / "deploy/compose/docker-compose.yml"
 DEV_SCRIPT = ROOT / "scripts/deployment/dev.sh"
 CONNECTORS = ROOT / "config/sources/connectors.yaml"
 
+pytestmark = pytest.mark.unit
+
 
 def test_dev_api_uses_the_temporal_development_network() -> None:
     compose = API_COMPOSE.read_text(encoding="utf-8")
@@ -127,7 +129,6 @@ def _yaml(path: str) -> dict[str, Any]:
     return document
 
 
-@pytest.mark.unit
 def test_monitoring_publishes_only_the_collector_prometheus_and_grafana() -> None:
     monitoring = _yaml("deploy/compose/docker-compose.monitoring.yml")
     services: dict[str, dict[str, Any]] = monitoring["services"]
@@ -151,7 +152,6 @@ def test_monitoring_publishes_only_the_collector_prometheus_and_grafana() -> Non
     }
 
 
-@pytest.mark.unit
 def test_prometheus_scrapes_the_collector_with_exemplars_and_the_exporters() -> None:
     prometheus = _yaml("deploy/compose/docker-compose.monitoring.yml")["services"]["prometheus"]
     jobs = {
@@ -171,7 +171,6 @@ def test_prometheus_scrapes_the_collector_with_exemplars_and_the_exporters() -> 
     assert jobs["otel-collector"]["scrape_protocols"][0] == "OpenMetricsText1.0.0"
 
 
-@pytest.mark.unit
 def test_collector_allow_lists_attributes_before_span_metrics_and_sampling() -> None:
     collector = _yaml("deploy/otel-collector/config.yaml")
     transform = collector["processors"]["transform/allowlist"]
@@ -204,7 +203,6 @@ def test_collector_allow_lists_attributes_before_span_metrics_and_sampling() -> 
     assert collector["exporters"]["prometheus"]["enable_open_metrics"] is True
 
 
-@pytest.mark.unit
 def test_grafana_data_sources_have_fixed_uids_and_link_to_each_other() -> None:
     sources = {
         source["uid"]: source
@@ -229,7 +227,6 @@ def test_grafana_data_sources_have_fixed_uids_and_link_to_each_other() -> None:
     )
 
 
-@pytest.mark.unit
 def test_grafana_deletes_the_retired_postgres_data_source_and_leaves_the_data_network() -> None:
     provisioning = _yaml("deploy/grafana/provisioning/datasources/datasources.yml")
     grafana = _yaml("deploy/compose/docker-compose.monitoring.yml")["services"]["grafana"]
@@ -240,7 +237,6 @@ def test_grafana_deletes_the_retired_postgres_data_source_and_leaves_the_data_ne
     assert not (ROOT / "deploy/compose/postgres/observer-role.sql").exists()
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("compose_file", "service", "env_file"),
     [
@@ -256,7 +252,6 @@ def test_api_and_mcp_containers_receive_their_env_file(
     assert any(path.startswith(env_file) for path in paths)
 
 
-@pytest.mark.unit
 def test_the_worker_receives_the_collector_endpoint_only_when_its_env_file_sets_it() -> None:
     environment = _service("deploy/compose/docker-compose.temporal.yml", "temporal-worker")[
         "environment"
@@ -384,6 +379,32 @@ def test_mcp_compose_does_not_receive_the_secrets_encryption_key() -> None:
 
     assert "HARBORRAG_SECRETS_ENCRYPTION_KEY: ${" not in mcp
     assert "HARBORRAG_SECRETS_ENCRYPTION_KEY: ${HARBORRAG_SECRETS_ENCRYPTION_KEY:?" in api
+
+
+SEARCH_LOGIN_URL = "postgresql+asyncpg://harborrag_search:${POSTGRES_SEARCH_PASSWORD:?"
+"""Start of the access database URL on the read-only ``harborrag_search`` login."""
+
+
+@pytest.mark.acl
+def test_mcp_service_has_the_access_db_url_and_the_api_names_no_other_login() -> None:
+    """The MCP server looks up permissions as ``harborrag_search``; the API names no other login.
+
+    The MCP server's control login cannot read the access tables, so without the variable
+    every search fails closed in dev, and outside dev the server refuses to start. The API
+    reads them with its owner login in dev and takes the URL from its env file elsewhere.
+
+    Mutants killed: the MCP service left without ``HARBORRAG_ACCESS_DB_URL``, its URL on
+    the ``harborrag_mcp`` login or another password variable, and an API URL on another login.
+    """
+    mcp = _service("deploy/compose/docker-compose.mcp.yml", "mcp")["environment"]
+    api = _service("deploy/compose/docker-compose.yml", "api")["environment"]
+
+    access_url = mcp["HARBORRAG_ACCESS_DB_URL"]
+    assert access_url.startswith(SEARCH_LOGIN_URL)
+    assert access_url.endswith(
+        "}@postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in the database environment file}"
+    )
+    assert str(api.get("HARBORRAG_ACCESS_DB_URL", SEARCH_LOGIN_URL)).startswith(SEARCH_LOGIN_URL)
 
 
 def _service(path: str, name: str) -> dict[str, Any]:

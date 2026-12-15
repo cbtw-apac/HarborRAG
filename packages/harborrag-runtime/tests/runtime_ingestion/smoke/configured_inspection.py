@@ -20,12 +20,27 @@ from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_engine.ingestion import EVIDENCE_INDEX
 from harborrag_engine.retrieval import RetrievalLane
 from harborrag_engine.retrieval.service.contracts import RetrievalOptions
+from harborrag_engine.testing.retrieval_fakes import reader_access
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.retrieval.composition import connect_retrieval_service
 
 
 @dataclass(frozen=True, slots=True)
 class ConfiguredInspectionRequest:
+    """What one configured-source smoke run inspects.
+
+    Attributes:
+        settings: Runtime settings of the stores under inspection.
+        task_id: Ingestion task whose documents are inspected.
+        tenant_id: Tenant the source was ingested for.
+        connector_type: Connector of the configured source.
+        connection_id: Connection of the configured source.
+        source_item_id: Root item every lane must retrieve.
+        dense_query: Query for the dense and hybrid lanes.
+        sparse_query: Query for the sparse lane.
+        expected_documents: Documents the task must have produced.
+    """
+
     settings: RuntimeSettings
     task_id: str
     tenant_id: str
@@ -41,7 +56,6 @@ async def inspect_configured_source(
     request: ConfiguredInspectionRequest,
 ) -> dict[str, object]:
     """Assert all stores agree while returning no source body text."""
-
     stores = ConfiguredStores.build(request.settings)
     await stores.connect()
     try:
@@ -195,10 +209,8 @@ async def _inspect_retrieval(
                 query,
                 tenant_id=tenant_id,
                 top_k=5,
-                options=RetrievalOptions(
-                    lane=lane,
-                    observe_graph=True,
-                ),
+                options=RetrievalOptions(lane=lane),
+                access=reader_access(tenant_id),
             )
             selected = [
                 result

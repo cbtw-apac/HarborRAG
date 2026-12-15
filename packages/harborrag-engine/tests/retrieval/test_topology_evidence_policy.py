@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from graph_lane_skips import GRAPH_LANES_CLOSED
 
 from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_core.indexing import VectorSearchResult
-from harborrag_core.security import AccessContext
 from harborrag_core.topology.retrieval_policy import TopologyRetrievalPolicy
 from harborrag_engine.retrieval.service.contracts import RetrievalOptions
 from harborrag_engine.retrieval.service.evidence import select_evidence
@@ -19,14 +19,18 @@ from harborrag_engine.testing.retrieval_fakes import (
     CanonicalTopology,
     TopologyVectors,
     policy,
+    reader_access,
     resources,
     service,
 )
+
+pytestmark = pytest.mark.unit
 
 LOCAL = RetrievalOptions(mode="local_semantic")
 
 
 def test_direct_quota_preserves_four_of_ten_even_when_all_graph_scores_are_higher():
+    """Four of ten slots stay with direct hits even when every graph hit scores higher."""
     ranked = [RetrievalResult(str(i), f"raw passage {i}", 0.9) for i in range(20)]
     direct = tuple(
         VectorSearchResult(id=str(i), score=0.1, raw_score=0.1, payload={"chunk_id": str(i)})
@@ -43,6 +47,7 @@ def test_direct_quota_preserves_four_of_ten_even_when_all_graph_scores_are_highe
 
 
 def test_budget_skips_oversized_whole_passages_without_truncation_and_refills():
+    """A passage over the token budget is skipped whole, and the next one fills its slot."""
     huge = RetrievalResult("huge", "世" * 200, 0.9)
     small = RetrievalResult("small", "unchanged raw evidence", 0.8)
     direct = (
@@ -58,6 +63,7 @@ def test_budget_skips_oversized_whole_passages_without_truncation_and_refills():
 
 
 def test_rrf_constant_is_explicit_and_changes_scores_without_mutating_raw_candidates():
+    """The fusion constant changes fused scores and leaves the raw candidates alone."""
     direct = (VectorSearchResult(id="raw", score=0.9, raw_score=0.9, payload={"chunk_id": "raw"}),)
     semantic = (
         VectorSearchResult(id="graph", score=0.2, raw_score=0.2, payload={"chunk_id": "graph"}),
@@ -68,20 +74,11 @@ def test_rrf_constant_is_explicit_and_changes_scores_without_mutating_raw_candid
     assert fuse_candidates(direct, (), rrf_constant=10) == direct
 
 
-@pytest.mark.asyncio
-async def test_raw_acl_filter_exists_before_vector_ranking_and_missing_permission_denies():
-    class UnknownPermissions(CanonicalTopology):
-        async def allowed_document_ids(self, tenant_id, *, access, limit=10000):
-            return ()
-
-    vectors = TopologyVectors()
-    report = await service(UnknownPermissions(), vectors).retrieve("question", tenant_id="tenant-1")
-    assert report.results == ()
-    assert vectors.hybrid_queries[0][0].filters.must[-1].value == []
-
-
+@GRAPH_LANES_CLOSED
 @pytest.mark.asyncio
 async def test_permission_revocation_after_topology_validation_removes_original_passages():
+    """A permission revoked after topology validation removes the passages it guarded."""
+
     class Revoked(CanonicalTopology):
         revoked = False
 
@@ -93,17 +90,21 @@ async def test_permission_revocation_after_topology_validation_removes_original_
         async def authorized_document_ids(self, tenant_id, document_ids, *, access):
             return set() if self.revoked else set(document_ids)
 
-    report = await service(Revoked()).retrieve("dependencies", tenant_id="tenant-1", options=LOCAL)
+    report = await service(Revoked()).retrieve(
+        "dependencies", tenant_id="tenant-1", options=LOCAL, access=reader_access()
+    )
     assert report.results == ()
     assert report.evidence.original_passages == ()
     assert report.evidence.relevant_assertions == ()
     assert report.evidence.evidence_paths == ()
 
 
+@GRAPH_LANES_CLOSED
 @pytest.mark.asyncio
 async def test_evidence_bundle_keeps_qualified_assertions_paths_and_raw_passages():
+    """The evidence bundle keeps qualified assertions, typed paths and raw passages."""
     report = await service(CanonicalTopology()).retrieve(
-        "dependencies", tenant_id="tenant-1", options=LOCAL
+        "dependencies", tenant_id="tenant-1", options=LOCAL, access=reader_access()
     )
     assert report.evidence.original_passages == report.results
     assert report.evidence.relevant_assertions[0].observation.predicate == "depends_on"
@@ -113,8 +114,10 @@ async def test_evidence_bundle_keeps_qualified_assertions_paths_and_raw_passages
     assert report.diagnostics.topology.policy_version == "bounded-evidence-v2"
 
 
+@GRAPH_LANES_CLOSED
 @pytest.mark.asyncio
 async def test_runtime_budget_is_enforced_after_final_authority_checks():
+    """The context budget is applied after the final authority checks."""
     runtime = RuntimeRetrievalService(
         resources=replace(
             resources(vectors=TopologyVectors(), active_versions=ActiveVersions()),
@@ -123,7 +126,7 @@ async def test_runtime_budget_is_enforced_after_final_authority_checks():
         policy=replace(policy(), topology=TopologyRetrievalPolicy(max_context_tokens=1)),
     )
     report = await runtime.retrieve(
-        "dependencies", tenant_id="tenant-1", options=LOCAL, access=AccessContext.system("tenant-1")
+        "dependencies", tenant_id="tenant-1", options=LOCAL, access=reader_access()
     )
     assert report.results == ()
     assert report.diagnostics.topology.budget_excluded == 2

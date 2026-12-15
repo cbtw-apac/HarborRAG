@@ -24,6 +24,7 @@ from harborrag_engine.retrieval.evidence_filters import SOURCE_FIELD_FILTER_PREF
 
 if TYPE_CHECKING:
     from harborrag_core.ports.storage import VectorRepositoryPort
+    from harborrag_core.security import AccessScope
     from harborrag_core.storage import StorageOperationContext
 
 FIELD_FILTER_PREFIX = SOURCE_FIELD_FILTER_PREFIX
@@ -79,15 +80,17 @@ class SourceFieldTrace:
         self,
         field_filter: VectorFilter | None,
         *,
+        access: AccessScope,
         context: StorageOperationContext,
     ) -> tuple[str, ...]:
-        """Return the source items whose own fields satisfy the filter, already permission-scoped."""
+        """Return the source items within ``access`` whose own fields satisfy the filter."""
         await self._require_indexed(field_filter, context=context)
         items = await self.vectors.distinct_values(
             self.index_name,
             "source_item_id",
             filters=field_filter,
             limit=self.limit + 1,
+            access=access,
             context=context,
         )
         if len(items) > self.limit:

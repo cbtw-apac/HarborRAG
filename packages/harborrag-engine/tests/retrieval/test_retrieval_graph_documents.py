@@ -1,6 +1,9 @@
+"""Graph observation reports the documents around the results and how each was reached."""
+
 from __future__ import annotations
 
 import pytest
+from graph_lane_skips import GRAPH_LANES_CLOSED
 
 from harborrag_core.chunking import RelationType
 from harborrag_core.ingestion import (
@@ -13,13 +16,15 @@ from harborrag_core.ingestion import (
 )
 from harborrag_engine.retrieval.service.contracts import RetrievalOptions
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
-from harborrag_engine.testing.retrieval_fakes import FakeGraphRepository
+from harborrag_engine.testing.retrieval_fakes import FakeGraphRepository, reader_access
 from harborrag_engine.testing.retrieval_fakes import (
     policy as _policy,
 )
 from harborrag_engine.testing.retrieval_fakes import (
     resources as _resources,
 )
+
+pytestmark = [pytest.mark.unit, GRAPH_LANES_CLOSED]
 
 
 def _document_node(node_key: str, node_kind: KnowledgeNodeKind, **overrides) -> GraphNodeRecord:
@@ -59,6 +64,7 @@ class DocumentGraphRepository(FakeGraphRepository):
     """Returns a real 2-hop neighborhood: chunk-1 -SUPPORTS-> structure-1 <-CONTAINS- docversion-1."""
 
     async def traverse(self, start_node_key, **kwargs):
+        """Record the traversal and return the one document's neighborhood."""
         self.queries.append((start_node_key, kwargs))
         chunk = _document_node("chunk-1", KnowledgeNodeKind.CHUNK)
         structure = _document_node(
@@ -89,7 +95,6 @@ class DocumentGraphRepository(FakeGraphRepository):
 @pytest.mark.asyncio
 async def test_graph_documents_reports_the_related_result_and_its_neighborhood() -> None:
     """graph_documents must say which vector result it came from and how, not just what it is."""
-
     graph = DocumentGraphRepository()
     service = RuntimeRetrievalService(
         resources=_resources(graph=graph),
@@ -100,6 +105,7 @@ async def test_graph_documents_reports_the_related_result_and_its_neighborhood()
         "release",
         tenant_id="tenant-1",
         options=RetrievalOptions(observe_graph=True),
+        access=reader_access(),
     )
 
     [document] = report.diagnostics.graph_documents
@@ -124,6 +130,7 @@ class CrossDocumentGraphRepository(FakeGraphRepository):
     """Two documents joined by one cross-document LINKS_TO relation from doc-1's structure."""
 
     async def traverse(self, start_node_key, **kwargs):
+        """Record the traversal and return both documents and their link."""
         self.queries.append((start_node_key, kwargs))
         chunk = _document_node("chunk-1", KnowledgeNodeKind.CHUNK)
         structure = _document_node(
@@ -170,7 +177,6 @@ async def test_graph_documents_preserves_cross_document_connecting_edge() -> Non
     leaving the document reached only through a cross-document link with no way to show
     how the result got there.
     """
-
     graph = CrossDocumentGraphRepository()
     service = RuntimeRetrievalService(
         resources=_resources(graph=graph),
@@ -181,6 +187,7 @@ async def test_graph_documents_preserves_cross_document_connecting_edge() -> Non
         "release",
         tenant_id="tenant-1",
         options=RetrievalOptions(observe_graph=True),
+        access=reader_access(),
     )
 
     documents = {document.document_id: document for document in report.diagnostics.graph_documents}

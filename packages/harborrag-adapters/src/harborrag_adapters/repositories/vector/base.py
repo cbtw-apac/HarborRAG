@@ -1,3 +1,11 @@
+"""Base class of the vector repositories behind ``VectorRepositoryPort``.
+
+Four reads are scoped: ``search``, ``sparse_search``, ``hybrid_search`` and
+``distinct_values`` take the caller's ``access``, and an adapter refuses a missing one
+before any I/O. Reads by ID, scans and counts carry no access filter, so a read path passes
+their results through ``final_check``.
+"""
+
 from __future__ import annotations
 
 from abc import abstractmethod
@@ -7,6 +15,7 @@ from harborrag_adapters.repositories.lifecycle import RepositoryLifecycle
 from harborrag_core.indexing import (
     HybridSearchQuery,
     SparseSearchQuery,
+    VectorAccess,
     VectorFilter,
     VectorIndexRecord,
     VectorIndexScanPage,
@@ -19,7 +28,7 @@ from harborrag_core.storage import StorageOperationContext
 
 
 class HarborVectorRepository(RepositoryLifecycle):
-    """Defines provider-independent vector persistence and retrieval behavior."""
+    """Provider-independent vector persistence and retrieval."""
 
     @property
     @abstractmethod
@@ -96,19 +105,20 @@ class HarborVectorRepository(RepositoryLifecycle):
         """Scan vector points with a provider-independent cursor."""
 
     @abstractmethod
-    async def distinct_values(
+    async def distinct_values(  # noqa: PLR0913 - mirrors VectorRepositoryPort
         self,
         index_name: str,
         field: str,
         *,
         filters: VectorFilter | None = None,
         limit: int,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> tuple[str, ...]:
-        """Distinct values of one indexed payload field among the matching points.
+        """Return the distinct values of one indexed payload field among matching points.
 
-        Answered without loading any point: a caller that needs *which* items
-        match -- not their vectors or text -- should not pay for either.
+        No point is loaded, so a caller that needs only which items match pays for no
+        vectors or text.
         """
 
     @abstractmethod
@@ -116,6 +126,7 @@ class HarborVectorRepository(RepositoryLifecycle):
         self,
         query: VectorSearchQuery,
         *,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
         """Execute normalized dense similarity search."""
@@ -125,6 +136,7 @@ class HarborVectorRepository(RepositoryLifecycle):
         self,
         query: SparseSearchQuery,
         *,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
         """Execute normalized sparse similarity search."""
@@ -134,6 +146,7 @@ class HarborVectorRepository(RepositoryLifecycle):
         self,
         query: HybridSearchQuery,
         *,
+        access: VectorAccess,
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
         """Execute hybrid retrieval when the backend supports it."""

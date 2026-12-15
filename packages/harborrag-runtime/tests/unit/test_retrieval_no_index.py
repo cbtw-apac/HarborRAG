@@ -22,14 +22,16 @@ from harborrag_engine.testing.retrieval_fakes import (
     FakeChunkReader,
     FakeEmbedClient,
     FakeVectorRepository,
+    reader_access,
 )
 from harborrag_engine.testing.retrieval_fakes import policy as _policy
 from harborrag_engine.testing.retrieval_fakes import resources as _resources
 
+pytestmark = pytest.mark.unit
+
 
 def _missing_collection() -> HarborStorageNotFoundError:
     """The error the Qdrant adapter raises before the first ingest creates it."""
-
     return HarborStorageNotFoundError(
         "collection schema 'evidence' does not exist",
         context=StorageErrorContext(
@@ -44,18 +46,22 @@ def _missing_collection() -> HarborStorageNotFoundError:
 class MissingCollectionRepository(FakeVectorRepository):
     """A vector store with no collection for this tenant, as before first ingest."""
 
-    async def search(self, query, *, context):
+    async def search(self, query, *, access, context):
+        """Raise the adapter's missing-collection error."""
         raise _missing_collection()
 
-    async def sparse_search(self, query, *, context):
+    async def sparse_search(self, query, *, access, context):
+        """Raise the adapter's missing-collection error."""
         raise _missing_collection()
 
-    async def hybrid_search(self, query, *, context):
+    async def hybrid_search(self, query, *, access, context):
+        """Raise the adapter's missing-collection error."""
         raise _missing_collection()
 
 
 @pytest.mark.asyncio
 async def test_missing_collection_is_reported_as_no_indexed_content() -> None:
+    """A tenant without a collection is told it has no indexed content."""
     service = RuntimeRetrievalService(
         resources=_resources(
             embed=FakeEmbedClient(),
@@ -71,13 +77,13 @@ async def test_missing_collection_is_reported_as_no_indexed_content() -> None:
             tenant_id="tenant-1",
             top_k=2,
             options=RetrievalOptions(),
+            access=reader_access(),
         )
 
 
 @pytest.mark.asyncio
 async def test_no_indexed_content_message_names_no_credentials_or_paths() -> None:
     """The message reaches the caller, so it carries nothing but the condition."""
-
     service = RuntimeRetrievalService(
         resources=_resources(
             embed=FakeEmbedClient(),
@@ -88,6 +94,8 @@ async def test_no_indexed_content_message_names_no_credentials_or_paths() -> Non
     )
 
     with pytest.raises(HarborNoIndexedContentError) as caught:
-        await service.retrieve("q", tenant_id="tenant-1", top_k=2, options=RetrievalOptions())
+        await service.retrieve(
+            "q", tenant_id="tenant-1", top_k=2, options=RetrievalOptions(), access=reader_access()
+        )
 
     assert "collection schema" not in str(caught.value)
