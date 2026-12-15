@@ -87,6 +87,7 @@ class InMemoryDocumentLabels:
     _versions: list[_Version] = field(default_factory=list)
     _builds: list[tuple[str, str, str]] = field(default_factory=list)
     _sources: dict[tuple[str, str], SourceLabels] = field(default_factory=dict)
+    _scopes: list[tuple[str, str, str]] = field(default_factory=list)
 
     def add_tenant(self, tenant_id: str) -> None:
         """Add the tenant's ``tenants`` row; documents alone never make a tenant exist."""
@@ -95,6 +96,20 @@ class InMemoryDocumentLabels:
     def add_source(self, connection_id: str, labels: SourceLabels) -> None:
         """Add the ``sources`` row that maps a connection to its labels."""
         self._sources[(labels.tenant_id, connection_id)] = labels
+
+    def add_scope(self, tenant_id: str, source_scope_id: str, *, connection_id: str) -> None:
+        """Add the ``source_scopes`` row of a scope the connection was ever ingested under."""
+        self._scopes.append((tenant_id, connection_id, source_scope_id))
+
+    def _scopes_of(self, source_id: str, docs: Sequence[_Document]) -> tuple[str, ...]:
+        """Return the scopes of a source's documents and every scope of its connection."""
+        registered = {
+            scope
+            for tenant_id, connection_id, scope in self._scopes
+            if (labels := self._sources.get((tenant_id, connection_id))) is not None
+            and labels.source_id == source_id
+        }
+        return tuple(sorted(registered | {doc.source_scope_id for doc in docs}))
 
     def add_document(
         self,
@@ -159,7 +174,7 @@ class InMemoryDocumentLabels:
             SourceLabelCount(
                 labels=labels_of_source[source_id],
                 documents=len(docs),
-                source_scope_ids=tuple(sorted({doc.source_scope_id for doc in docs})),
+                source_scope_ids=self._scopes_of(source_id, docs),
             )
             for source_id, docs in sorted(by_source.items())
         )
@@ -496,7 +511,7 @@ class InMemoryGraphLabels:
         if not record.needs_labels:
             return False
         if record.document_id is not None:
-            return record.document_id in selection.document_ids
+            return record.document_version_id in selection.version_ids
         return record.source_scope_id in selection.source_scope_ids
 
     def _mislabelled(

@@ -36,7 +36,7 @@ class InMemoryVectorRepository:
             self.points.get(collection, {}).pop(point_id, None)
 
     async def scan_records(self, collection, *, limit, cursor, filters=None, context):
-        """Return one page of records, filtered by document version when asked."""
+        """Page through the filtered versions' records, ``should`` read as ``NOT_EQUALS``."""
         del context
         records = list(self.points.get(collection, {}).values())
         if filters is not None:
@@ -45,6 +45,13 @@ class InMemoryVectorRepository:
                 record
                 for record in records
                 if record.payload.get("document_version_id") in versions
+                and (
+                    not filters.should
+                    or any(
+                        record.payload.get(condition.field) != condition.value
+                        for condition in filters.should
+                    )
+                )
             ]
         start = int(cursor or 0)
         end = min(len(records), start + limit)

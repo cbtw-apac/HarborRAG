@@ -506,6 +506,38 @@ def test_over_long_tenant_query_is_refused(client: TestClient, access: AccessFix
     assert response.json()["error"]["details"][0]["field"] == "tenant_id"
 
 
+@pytest.mark.parametrize("case", ["missing", "wrong_secret"])
+@pytest.mark.parametrize(
+    ("params", "headers"),
+    [
+        pytest.param({"tenant_id": TENANT_B}, {"X-Tenant-Id": CBTW}, id="disagreeing"),
+        pytest.param({"tenant_id": "T" * 129}, {}, id="long_query"),
+        pytest.param({}, {"X-Tenant-Id": "T" * 129}, id="long_header"),
+    ],
+)
+def test_bad_key_is_401_before_the_tenant_is_read(
+    client: TestClient,
+    access: AccessFixture,
+    case: str,
+    params: dict[str, str],
+    headers: dict[str, str],
+) -> None:
+    """Kills the tenant validated before the key, which answers a caller without one 422."""
+    response = client.get(
+        "/v1/me", params=params, headers={**_bad_credential(case, access), **headers}
+    )
+
+    assert response.status_code == 401
+    assert envelope(response) == UNAUTHENTICATED
+
+
+def test_over_long_tenant_header_is_refused(client: TestClient, access: AccessFixture) -> None:
+    """Kills the header's 128-character limit lost when the key check moved before it."""
+    response = client.get("/v1/me", headers=access.headers("hr.user", **{"X-Tenant-Id": "T" * 129}))
+
+    assert response.status_code == 422
+
+
 def test_route_query_subclass_may_not_declare_tenant_id() -> None:
     """Kills a route query model whose own ``tenant_id`` field the key check would empty."""
     with pytest.raises(TypeError, match="tenant_id"):
@@ -789,19 +821,19 @@ def test_principal_for_service_key_acts_as_its_group() -> None:
     assert principal.subject == principal.user_id == f"group:{group_id}"
 
 
-def test_principal_for_moved_key_acts_as_its_legacy_owner() -> None:
-    """A key moved by migration 0055 owns sessions as its old owner, and acts as its group.
+def test_principal_for_a_moved_key_acts_as_its_old_owner() -> None:
+    """Kills a moved key's sessions keyed by its new group, where its holder cannot reach them.
 
-    Kills the mutant: ``legacy_owner`` ignored by ``principal_for``, which keys the moved
-    key's sessions and replays to its group and loses the old owner's conversations.
+    The subject stays the group, which the rate limit counts by.
     """
     group_id = new_group_id()
     caller = Caller(CallerKind.SERVICE, group_id, TenantId(CBTW))
-    moved = replace(_caller_access(caller, ()), legacy_owner="user-alex")
+    access = replace(_caller_access(caller, ()), legacy_owner="user-alex")
 
-    principal = principal_for(moved, TenantId(CBTW))
+    principal = principal_for(access, TenantId(CBTW))
 
-    assert (principal.subject, principal.user_id) == (f"group:{group_id}", "user-alex")
+    assert principal.user_id == "user-alex"
+    assert principal.subject == f"group:{group_id}"
 
 
 @pytest.mark.parametrize(

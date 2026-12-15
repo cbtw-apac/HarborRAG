@@ -16,6 +16,7 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.access_admin import AuditAction, IssuedKey
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_B
+from harborrag_core.security.context import PLATFORM_TENANT_ID
 from harborrag_core.security.grants import Caller, CallerKind
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 
@@ -72,8 +73,24 @@ ENTRIES: dict[str, Entry] = {
 @pytest.mark.parametrize("entry", list(ENTRIES))
 @pytest.mark.parametrize(
     "tenant_id",
-    ["", " CANARY-CBTW", "CANARY-CBTW ", "CANARY CBTW", "*", "T" * (TENANT_ID_LIMIT + 1)],
-    ids=["blank", "leading-space", "trailing-space", "inner-space", "all-tenants", "129-chars"],
+    [
+        "",
+        " CANARY-CBTW",
+        "CANARY-CBTW ",
+        "CANARY CBTW",
+        "*",
+        PLATFORM_TENANT_ID,
+        "T" * (TENANT_ID_LIMIT + 1),
+    ],
+    ids=[
+        "blank",
+        "leading-space",
+        "trailing-space",
+        "inner-space",
+        "all-tenants",
+        "platform",
+        "129-chars",
+    ],
 )
 async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
     entry: str, tenant_id: str
@@ -86,6 +103,7 @@ async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
     - leading-space and trailing-space: the tenant stripped instead of refused, which
       bootstraps a second admin of ``CANARY-CBTW`` that MCP reads as the real tenant;
     - all-tenants: the ``*`` comparison removed;
+    - platform: the reserved tenant accepted, whose keys no tenant context can serve;
     - 129-chars: the length bound removed, which PostgreSQL refuses only after delivery.
 
     For ``reissue`` the check removed answers 404 instead of 422.

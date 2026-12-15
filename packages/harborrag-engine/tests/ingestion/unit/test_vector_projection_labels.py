@@ -110,31 +110,42 @@ def test_label_keys_are_not_public_filter_keys() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unlabelled_point_count_counts_missing_and_differing_points() -> None:
-    """Kills the mutant that counts only missing keys, or checks only the tenant key."""
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        (LABEL_TENANT_KEY, "tenant-9"),
+        ("harbor_project_id", "project-9"),
+        ("harbor_source_id", "source-9"),
+        (None, None),
+    ],
+    ids=["wrong-tenant", "wrong-project", "wrong-source", "no-labels"],
+)
+async def test_has_unlabelled_points_finds_a_missing_or_differing_label(
+    key: str | None, value: str | None
+) -> None:
+    """Kills the mutant that finds only missing keys, or checks only the tenant key."""
     repository = InMemoryVectorRepository()
     store = _store(repository)
-    await store.stage(
-        _batch("ok", "no-labels", "wrong-source", "wrong-tenant"), labels=LABELS, context=_context()
-    )
+    await store.stage(_batch("ok", "bad"), labels=LABELS, context=_context())
     stored = repository.points[EVIDENCE_INDEX]
-    stored["no-labels"] = _without_labels(stored["no-labels"])
-    stored["wrong-source"] = _with(stored["wrong-source"], "harbor_source_id", "source-9")
-    stored["wrong-tenant"] = _with(stored["wrong-tenant"], LABEL_TENANT_KEY, "tenant-9")
+    stored["bad"] = (
+        _without_labels(stored["bad"])
+        if key is None or value is None
+        else _with(stored["bad"], key, value)
+    )
 
-    count = await store.unlabelled_point_count("version-1", LABELS, context=_context())
-
-    assert count == 3
+    assert await store.has_unlabelled_points("version-1", LABELS, context=_context())
+    assert not await store.has_unlabelled_points("version-2", LABELS, context=_context())
 
 
 @pytest.mark.asyncio
-async def test_unlabelled_point_count_is_zero_for_a_fully_labelled_version() -> None:
+async def test_has_unlabelled_points_is_false_for_a_fully_labelled_version() -> None:
     """A version staged with its labels has no unlabelled point."""
     repository = InMemoryVectorRepository()
     store = _store(repository)
     await store.stage(_batch("a", "b"), labels=LABELS, context=_context())
 
-    assert await store.unlabelled_point_count("version-1", LABELS, context=_context()) == 0
+    assert not await store.has_unlabelled_points("version-1", LABELS, context=_context())
 
 
 def _without_labels(record: VectorIndexRecord) -> VectorIndexRecord:
