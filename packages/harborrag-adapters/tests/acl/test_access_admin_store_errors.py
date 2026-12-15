@@ -31,6 +31,7 @@ from harborrag_adapters.repositories.database.control_plane.schemas_access impor
     TenantRow,
 )
 from harborrag_core.contracts.errors import (
+    AccessChangeNotAppliedError,
     HarborAuthorizationUnavailableError,
     UnknownReferenceError,
 )
@@ -258,3 +259,42 @@ async def test_every_transaction_starts_with_the_lock_wait_and_the_statement_dea
     assert tuple(written[:2]) == DEADLINES
     assert tuple(read[:2]) == DEADLINES
     assert len(read) == len(DEADLINES) + 1
+
+
+async def test_a_failure_before_the_commit_says_nothing_was_changed(
+    revealing_engine: AsyncEngine,
+) -> None:
+    """The caller may then drop a secret it delivered, instead of keeping it as maybe live.
+
+    Kills the mutants: the error raised without saying so, and its cause left out.
+    """
+    async with revealing_engine.begin() as connection:
+        await connection.execute(sa.text("DROP TABLE acl_audit_log"))
+    store = SqlAccessAdminStore(create_session_factory(revealing_engine))
+
+    with pytest.raises(AccessChangeNotAppliedError, match="^access store unavailable$") as info:
+        await store.apply(_bootstrap(CBTW_ID), actor=ACTOR, at=AT)
+
+    assert "acl_audit_log" in str(info.value.__cause__)
+    assert await _row_count(revealing_engine, TenantRow) == 0
+
+
+async def test_a_failure_of_the_commit_leaves_the_outcome_open(
+    revealing_engine: AsyncEngine,
+) -> None:
+    """A connection lost during the commit may have committed, so nothing may be promised.
+
+    Kills the mutant: every store failure reported as nothing changed, after which the
+    bootstrap command deletes the only copy of a live key's secret.
+    """
+
+    def lose_connection(connection: sa.Connection) -> None:
+        raise ConnectionResetError("lost")
+
+    store = SqlAccessAdminStore(create_session_factory(revealing_engine))
+    sa.event.listen(revealing_engine.sync_engine, "commit", lose_connection)
+
+    with pytest.raises(HarborAuthorizationUnavailableError) as info:
+        await store.apply(_bootstrap(CBTW_ID), actor=ACTOR, at=AT)
+
+    assert type(info.value) is HarborAuthorizationUnavailableError

@@ -30,7 +30,9 @@ The ingestion dashboard reads no SQL. Its source panels read the API's
 `harborrag_ingestion_source_last_success_timestamp_seconds` and
 `harborrag_ingestion_source_last_run_status` gauges, and *Documents by outcome per run* reads
 the worker's `ingestion.source_finalized` log lines from Loki. Every API replica reports the
-same source gauges, so each query aggregates them with `max by`. *Source runs* and the *Last
+same source gauges, so each query aggregates them with `max by`. A source is one connection:
+`source_scope_id` is the first scope it ran with, a backfill counts toward the same source,
+and a deleted connection is left out. *Source runs* and the *Last
 status* column turn the status label into a number, 1 (completed) to 7 (pending), and map the
 number back to a named, coloured state; change both together. The dashboards' *Ingestion runs*
 annotation shades the time a source's latest run was running.

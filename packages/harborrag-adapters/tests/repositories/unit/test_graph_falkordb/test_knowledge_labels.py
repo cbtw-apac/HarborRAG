@@ -46,7 +46,7 @@ CONTEXT = StorageOperationContext.system(TENANT)
 LABELS = SourceLabels(TENANT, "prj_marker_7f3a", "src_marker_9c1e")
 KNOWN_SOURCE = "src_known_4b2d"
 SELECTION = GraphLabelSelection(
-    document_ids=("document-marker-1",),
+    version_ids=("version-marker-1",),
     build_ids=("build-marker-1",),
     source_scope_ids=("scope-marker-1",),
 )
@@ -90,16 +90,18 @@ class _CountingClient(FakeFalkorDBClient):
         super().__init__()
         self.answer = answer
         self.read_timeouts: list[int | None] = []
+        self.write_timeouts: list[int | None] = []
 
     def _counted(self) -> FakeQueryResult:
         """Return a count row holding ``answer``."""
         return FakeQueryResult([HeaderItem("records")], [[self.answer]])
 
     async def write(  # type: ignore[override]  # the base fake answers writes with nothing
-        self, statement: str, parameters: dict[str, Any]
+        self, statement: str, parameters: dict[str, Any], *, timeout_ms: int | None = None
     ) -> FakeQueryResult:
-        """Record the write, then answer that it changed ``answer`` records."""
+        """Record the write and its time limit, then answer that it changed ``answer`` records."""
         await super().write(statement, parameters)
+        self.write_timeouts.append(timeout_ms)
         return self._counted()
 
     async def read(  # type: ignore[override]  # the base fake takes no limit and pops answers
@@ -465,6 +467,37 @@ async def test_label_reads_run_one_family_each_under_the_client_operation_timeou
 
 
 @pytest.mark.asyncio
+async def test_label_stamps_run_under_the_client_operation_timeout() -> None:
+    """Kills the mutant that stamps without a limit, so ``TIMEOUT_DEFAULT`` stops the write.
+
+    The operator is told to raise the operation timeout, which would then change nothing.
+    """
+    sent = await _sent()
+
+    limits = {limit for client in sent.clients for limit in client.write_timeouts}
+    assert limits == {OPERATION_TIMEOUT_MS}
+
+
+@pytest.mark.asyncio
+async def test_a_page_of_versions_is_selected_through_the_version_index_alone() -> None:
+    """Kills the mutant that always writes the scope branch beside the version one.
+
+    With an ``OR`` FalkorDB falls back to the tenant index, so every page walks every edge
+    of the tenant and a backfill grows with the square of its documents.
+    """
+    client = _CountingClient()
+    page = GraphLabelSelection(version_ids=SELECTION.version_ids)
+
+    await _repository(client).count_mislabelled(LABELS, page, context=CONTEXT)
+
+    statements = [statement for statement, _ in client.read_calls]
+    assert len(statements) == 1 + len(RELATIONSHIP_TYPES)
+    for statement in statements:
+        assert "document_version_id IN $version_ids" in statement
+        assert "source_scope_id" not in statement
+
+
+@pytest.mark.asyncio
 async def test_label_values_travel_as_parameters() -> None:
     """No label value or selected ID is written into a statement's text.
 
@@ -475,7 +508,7 @@ async def test_label_values_travel_as_parameters() -> None:
 
     values = [
         *LABELS.payload().values(),
-        *SELECTION.document_ids,
+        *SELECTION.version_ids,
         *SELECTION.build_ids,
         *SELECTION.source_scope_ids,
         KNOWN_SOURCE,
@@ -517,7 +550,7 @@ async def test_a_server_query_timeout_is_a_storage_timeout_naming_the_family(
     assert timed_out.value.context.retryable
     assert isinstance(timed_out.value.__cause__, ResponseError)
     assert len(client.read_calls) == 1
-    for value in (TENANT, *LABELS.payload().values(), *SELECTION.document_ids, KNOWN_SOURCE):
+    for value in (TENANT, *LABELS.payload().values(), *SELECTION.version_ids, KNOWN_SOURCE):
         assert value not in message
 
 
@@ -549,7 +582,7 @@ async def test_a_limit_above_timeout_max_is_a_storage_configuration_error(method
     assert "TIMEOUT_MAX" in message
     assert str(OPERATION_TIMEOUT_MS) in message
     assert isinstance(refused.value.__cause__, ResponseError)
-    for value in (TENANT, *LABELS.payload().values(), *SELECTION.document_ids, KNOWN_SOURCE):
+    for value in (TENANT, *LABELS.payload().values(), *SELECTION.version_ids, KNOWN_SOURCE):
         assert value not in message
 
 
@@ -573,7 +606,7 @@ async def test_a_graph_never_written_is_a_storage_not_found(method: str) -> None
     assert not missing.value.context.retryable
     assert isinstance(missing.value.__cause__, ResponseError)
     assert len(client.read_calls) == 1
-    for value in (TENANT, *LABELS.payload().values(), *SELECTION.document_ids, KNOWN_SOURCE):
+    for value in (TENANT, *LABELS.payload().values(), *SELECTION.version_ids, KNOWN_SOURCE):
         assert value not in message
 
 

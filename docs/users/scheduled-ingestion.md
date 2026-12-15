@@ -141,6 +141,7 @@ Each slot's `outcome` and `reason`:
 | `skipped` | `disabled_by_setting` | `schedules.enabled` is `false`. |
 | `skipped` | `connection_deleting` | The connection is being deleted. |
 | `skipped` | `reference_not_found` | The project or the connection no longer exists. |
+| `skipped` | `start_failed` | The run could not be started, for example because the database or Temporal was down. It is recorded once the database answers again, for up to about two hours after the slot came due, and does not count toward `pause_after_failures`. When the run had been registered before the failure, the slot is `started` instead, and the run starts once Temporal is back. |
 | `skipped` | `null` | The run's own checks refused it, for example because the connection's stored settings no longer match its source type. The slot counts as a failed run toward `pause_after_failures`, and the API logs `Schedule slot could not start a run schedule_id=<schedule_id> error_type=<error_type>`. |
 
 A paused schedule fires no slots and records none, and a slot dropped after its catch-up

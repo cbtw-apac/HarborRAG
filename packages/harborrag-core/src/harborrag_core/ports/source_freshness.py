@@ -22,7 +22,8 @@ class SourceFreshness:
 
     Attributes:
         tenant_id: Tenant that owns the source.
-        source_scope_id: The source's scope.
+        source_scope_id: The source's first scope; a backfill of the same connection
+            has another scope but is not another source.
         connector_type: Connector type of the source, such as ``jira``.
         last_success_at: When its latest completed or partial run ended; ``None`` when
             no run ever succeeded.

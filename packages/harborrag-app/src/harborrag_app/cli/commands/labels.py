@@ -109,6 +109,7 @@ class _Progress:
 def _body(report: LabelBackfillReport) -> dict[str, object]:
     """Return the report as a JSON-ready body with its gaps and verdict."""
     body: dict[str, object] = asdict(report)
+    body["mode"] = report.mode.value
     body["gaps"] = list(report.gaps)
     body["passed"] = report.passed
     if report.source_ids:

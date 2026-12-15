@@ -32,6 +32,7 @@ from .observability_types import (
     ChunkMetricKind,
     DocumentMetricOutcome,
     IngestionStage,
+    ScheduleState,
 )
 from .span_failures import record_failure
 from .stage_observation import StageObservation
@@ -208,7 +209,14 @@ class IngestionTelemetry:
             ("schedule_id",),
             registry=self.registry,
         )
+        self._schedule_longest_gap = Gauge(
+            "harborrag_temporal_schedule_longest_gap_seconds",
+            "Longest time between a HarborRAG schedule's upcoming runs.",
+            ("schedule_id",),
+            registry=self.registry,
+        )
         self._schedule_ids: set[str] = set()
+        self._gap_schedule_ids: set[str] = set()
         self._seeded_schedule_ids: set[str] = set()
         self._subprocess_executions = Counter(
             "harborrag_ingestion_subprocess_executions_total",
@@ -438,20 +446,28 @@ class IngestionTelemetry:
 
     def record_schedule_states(
         self,
-        states: Mapping[str, tuple[bool, bool, int]],
+        states: Mapping[str, ScheduleState],
     ) -> None:
-        """Set each schedule's paused, expected-paused and skipped-overlap gauges."""
+        """Set each schedule's gauges and drop those of a schedule that is gone."""
         current_ids = set(states)
+        gaps = {key: state.longest_gap for key, state in states.items() if state.longest_gap}
+        for schedule_id in self._gap_schedule_ids - gaps.keys():
+            self._schedule_longest_gap.remove(schedule_id)
+        for schedule_id, gap in gaps.items():
+            self._schedule_longest_gap.labels(schedule_id=schedule_id).set(gap.total_seconds())
+        self._gap_schedule_ids = set(gaps)
         for schedule_id in self._schedule_ids - current_ids:
             self._schedule_paused.remove(schedule_id)
             self._schedule_expected_paused.remove(schedule_id)
             self._schedule_skipped_overlap.remove(schedule_id)
-        for schedule_id, (paused, expected_paused, skipped_overlap) in states.items():
+        for schedule_id, state in states.items():
             self._seed_scheduled_runs(schedule_id)
-            self._schedule_paused.labels(schedule_id=schedule_id).set(int(paused))
-            self._schedule_expected_paused.labels(schedule_id=schedule_id).set(int(expected_paused))
+            self._schedule_paused.labels(schedule_id=schedule_id).set(int(state.paused))
+            self._schedule_expected_paused.labels(schedule_id=schedule_id).set(
+                int(state.expected_paused)
+            )
             self._schedule_skipped_overlap.labels(schedule_id=schedule_id).set(
-                max(0, skipped_overlap)
+                max(0, state.skipped_overlap)
             )
         self._schedule_ids = current_ids
 

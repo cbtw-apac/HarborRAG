@@ -24,6 +24,7 @@ from harborrag_adapters.repositories.database.ingestion_control.schema import (
     DOCUMENT_VERSIONS,
     DOCUMENTS,
     PROJECTION_MANIFESTS,
+    SOURCE_SCOPES,
 )
 from harborrag_adapters.repositories.database.ingestion_control.topology.policy_schema import (
     BUILD_DOCUMENTS,
@@ -68,6 +69,10 @@ class LabelWorld(Protocol):
 
     async def add_source(self, connection_id: str, labels: SourceLabels) -> None:
         """Add the ``sources`` row that maps a connection to its labels."""
+        ...
+
+    async def add_scope(self, tenant_id: str, source_scope_id: str, *, connection_id: str) -> None:
+        """Register a source scope of the connection."""
         ...
 
     async def add_document(
@@ -137,6 +142,10 @@ class InMemoryLabelWorld:
     async def add_source(self, connection_id: str, labels: SourceLabels) -> None:
         """Add the source row."""
         self._store.add_source(connection_id, labels)
+
+    async def add_scope(self, tenant_id: str, source_scope_id: str, *, connection_id: str) -> None:
+        """Register the scope in the fake."""
+        self._store.add_scope(tenant_id, source_scope_id, connection_id=connection_id)
 
     async def add_document(
         self,
@@ -263,6 +272,20 @@ class SqlLabelWorld:
                 name=connection_id,
                 created_by=SEED_ACTOR,
                 updated_by=SEED_ACTOR,
+                created_at=CANARY_ISSUED_AT,
+                updated_at=CANARY_ISSUED_AT,
+            )
+        )
+
+    async def add_scope(self, tenant_id: str, source_scope_id: str, *, connection_id: str) -> None:
+        """Insert a ``source_scopes`` row."""
+        await self._insert(
+            sa.insert(SOURCE_SCOPES).values(
+                source_scope_id=source_scope_id,
+                tenant_id=tenant_id,
+                connector_type=CONNECTOR_TYPE,
+                connection_id=connection_id,
+                configuration_fingerprint=SEED_ACTOR,
                 created_at=CANARY_ISSUED_AT,
                 updated_at=CANARY_ISSUED_AT,
             )
@@ -522,6 +545,30 @@ async def test_summary_counts_documents_per_source_and_unmapped_per_connection(
         (_labels("tech"), 3, ("scope-tech",)),
     ]
     assert summary.unmapped == (UnmappedConnection("ghost", 1),)
+
+
+async def test_summary_lists_the_earlier_scopes_of_a_connection(label_reader: LabelWorld) -> None:
+    """A scope no document names any more is listed with the source of its connection.
+
+    Re-ingesting a connection with another query moves its documents to a new scope, while
+    the graph keeps the old scope's records. Mutants killed: the scopes read from
+    ``documents`` only, so those records never get labels and the tenant never passes the
+    verify; and another connection's, tenant's or unmapped connection's scope listed.
+    """
+    await _seed(label_reader)
+    await label_reader.add_scope(CBTW, "scope-cpm-a", connection_id="cpm")
+    await label_reader.add_scope(CBTW, "scope-cpm-earlier", connection_id="cpm")
+    await label_reader.add_scope(CBTW, "scope-ghost-earlier", connection_id="ghost")
+    await label_reader.add_scope(TENANT_B, "scope-b-earlier", connection_id="tenantb")
+
+    everything = await label_reader.reader.summary(CBTW)
+    tech = await label_reader.reader.summary(CBTW, source_ids={_labels("tech").source_id})
+
+    assert [s.source_scope_ids for s in everything.sources] == [
+        ("scope-cpm-a", "scope-cpm-b", "scope-cpm-earlier"),
+        ("scope-tech",),
+    ]
+    assert [s.source_scope_ids for s in tech.sources] == [("scope-tech",)]
 
 
 async def test_summary_filters_by_source_ids(label_reader: LabelWorld) -> None:
