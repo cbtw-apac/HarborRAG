@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import time
 import traceback
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    SqlPermissionReader,
+)
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
-from harborrag_core.ports.access import PermissionReader
 from harborrag_engine.security.access_service import AccessService
 from harborrag_runtime.application.composition.selection import select_access_resources
 from harborrag_runtime.composition import access as access_composition
@@ -64,10 +70,32 @@ class _UnreachableEngine:
         raise OSError("connection refused")
 
 
-def _resources(engine: object, *, check: bool = True) -> AccessResources:
+class _SilentConnection:
+    """A connection whose peer never answers, and whose cancel never completes either."""
+
+    async def scalars(self, statement: object) -> Iterator[str]:
+        """Outlast the first cancel, as asyncpg does while it waits on a silent peer."""
+        del statement
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.Event().wait()
+        await asyncio.Event().wait()
+        return iter(())
+
+
+class _SilentEngine:
+    dialect = SimpleNamespace(name="postgresql")
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[_SilentConnection]:
+        yield _SilentConnection()
+
+
+def _resources(
+    engine: object, *, check: bool = True, reader: object | None = None
+) -> AccessResources:
     return AccessResources(
         service=cast(AccessService, object()),
-        reader=cast(PermissionReader, object()),
+        reader=cast(SqlPermissionReader, reader),
         engine=cast(AsyncEngine, engine),
         check_login_is_read_only=check,
     )
@@ -76,6 +104,12 @@ def _resources(engine: object, *, check: bool = True) -> AccessResources:
 @pytest.fixture(autouse=True)
 def _fresh_dev_log(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(access_composition, "_logged_control_login_fallback", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_access_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decide each case from its arguments, never from an exported access URL."""
+    monkeypatch.delenv("HARBORRAG_ACCESS_DB_URL", raising=False)
 
 
 @pytest.mark.parametrize("env", ["staging", "prod"])
@@ -234,7 +268,6 @@ def test_select_access_resources_reads_the_environment(
     """Mutant killed: the API's selection building the service from defaults, not the env."""
     monkeypatch.setenv("HARBORRAG_ENV", "dev")
     monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", sqlite_dsn)
-    monkeypatch.delenv("HARBORRAG_ACCESS_DB_URL", raising=False)
 
     resources = select_access_resources()
 
@@ -271,10 +304,38 @@ async def test_start_reports_unreachable_store_as_unavailable() -> None:
 
 
 @pytest.mark.asyncio
-async def test_aclose_disposes_the_engine() -> None:
-    """Mutant killed: ``aclose`` leaving the pooled connections open."""
-    engine = AsyncMock()
+async def test_start_reports_a_silent_store_as_unavailable_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store that stops answering fails the start at the deadline, cancel included.
 
-    await _resources(engine).aclose()
+    Mutants killed: the grants read awaited without a deadline, and the deadline awaiting
+    the cancelled read, which a silent peer never lets finish.
+    """
+    monkeypatch.setattr(access_composition, "LOGIN_CHECK_TIMEOUT", timedelta(seconds=0.05))
+    started = time.monotonic()
+    try:
+        with pytest.raises(HarborUnavailableError):
+            async with asyncio.timeout(2.0):
+                await _resources(_SilentEngine()).start()
+        elapsed = time.monotonic() - started
+    finally:
+        for stuck in asyncio.all_tasks() - {asyncio.current_task()}:
+            stuck.cancel()
 
-    engine.dispose.assert_awaited_once()
+    assert elapsed < 1.0
+
+
+@pytest.mark.asyncio
+async def test_aclose_closes_the_reader_before_disposing_the_engine() -> None:
+    """Mutants killed: the reader left open, and the engine disposed of first.
+
+    Disposing of the engine does not close a connection an abandoned lookup still holds.
+    """
+    steps = Mock()
+    steps.reader.aclose = AsyncMock()
+    steps.engine.dispose = AsyncMock()
+
+    await _resources(steps.engine, reader=steps.reader).aclose()
+
+    assert steps.mock_calls == [call.reader.aclose(), call.engine.dispose()]
