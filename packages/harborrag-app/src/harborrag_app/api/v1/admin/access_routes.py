@@ -3,7 +3,8 @@
 Each route turns the request into one ``AccessAdminService`` call as the key's caller and
 maps the result with a schema. The service re-checks the caller's key and grants, so a
 route never checks access itself and never catches an error. The tenant is always the
-key's own, and no request body or cursor can name another.
+key's own: no request body or cursor can name another, and ``_own_tenant_only`` refuses a
+request whose header or query does.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from harborrag_app.api.errors import documented_error_responses
 from harborrag_app.api.pagination import MAX_LIMIT, PageDependency
 from harborrag_app.operations.contract import route_kwargs
 from harborrag_app.operations.schemas.access_admin import (
+    ID_PATTERN,
     MAX_ID_CHARACTERS,
     ExplainOut,
     GrantCreatedOut,
@@ -51,13 +53,14 @@ from harborrag_core.schemas.ids import (
 from harborrag_core.security.grants import Caller, CallerKind, ResourceRef
 from harborrag_engine.security.access_admin_service import ADMIN_API_REVOCATION_REASON
 
-IdPath = Annotated[str, Path(min_length=1, max_length=MAX_ID_CHARACTERS)]
-IdQuery = Annotated[str, Query(min_length=1, max_length=MAX_ID_CHARACTERS)]
+IdPath = Annotated[str, Path(min_length=1, max_length=MAX_ID_CHARACTERS, pattern=ID_PATTERN)]
+IdQuery = Annotated[str, Query(min_length=1, max_length=MAX_ID_CHARACTERS, pattern=ID_PATTERN)]
 GroupFilterQuery = Annotated[
     str | None,
     Query(
         min_length=1,
         max_length=MAX_ID_CHARACTERS,
+        pattern=ID_PATTERN,
         description="Only this group's grants; a group outside the tenant is not found",
     ),
 ]
@@ -171,11 +174,36 @@ _REVOKE_KEY_ERRORS = documented_error_responses(
     }
 )
 
-users_router = APIRouter(prefix="/admin/users", tags=["Access administration"])
-groups_router = APIRouter(prefix="/admin/groups", tags=["Access administration"])
-grants_router = APIRouter(prefix="/admin/grants", tags=["Access administration"])
-keys_router = APIRouter(prefix="/admin/keys", tags=["Access administration"])
-explain_router = APIRouter(prefix="/admin/access", tags=["Access administration"])
+
+def _own_tenant_only(authorized: AuthorizedDependency) -> None:
+    """Refuse a request that names another tenant than the key's own.
+
+    The key check lets an admin of every tenant act in any tenant it names, but the
+    service changes only the key's own one. Unrefused, the change would land there.
+
+    Raises:
+        HarborValidationError: ``X-Tenant-Id`` or ``tenant_id`` names another tenant.
+    """
+    if authorized.context.tenant_id != authorized.access.caller.tenant_id:
+        raise HarborValidationError(
+            "access is administered in the key's own tenant only", {"field": "tenant_id"}
+        )
+
+
+def _access_router(prefix: str) -> APIRouter:
+    """Return a router of access administration routes, held to the key's own tenant."""
+    return APIRouter(
+        prefix=prefix,
+        tags=["Access administration"],
+        dependencies=[Depends(_own_tenant_only)],
+    )
+
+
+users_router = _access_router("/admin/users")
+groups_router = _access_router("/admin/groups")
+grants_router = _access_router("/admin/grants")
+keys_router = _access_router("/admin/keys")
+explain_router = _access_router("/admin/access")
 
 
 def _no_store(response: Response) -> None:

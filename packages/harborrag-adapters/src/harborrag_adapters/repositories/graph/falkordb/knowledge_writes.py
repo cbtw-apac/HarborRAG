@@ -395,6 +395,7 @@ def _node_row(node: GraphNodeRecord, *, labels: GraphWriteLabels, tenant_id: str
         ownership_scope=node.ownership_scope,
         source_scope_id=node.source_scope_id,
         placeholder=node.attributes.get("placeholder") is True,
+        external=node.attributes.get("external") is True,
     )
     return {
         "name": _display_name(node, shared=shared),
@@ -447,6 +448,7 @@ def _relation_row(
         ownership_scope=relation.ownership_scope,
         source_scope_id=relation.source_scope_id,
         placeholder=False,
+        external=False,
     )
     return {
         "relation_id": relation.relation_id,

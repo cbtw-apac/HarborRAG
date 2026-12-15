@@ -341,11 +341,46 @@ class ConnectionScheduleService:
             await self._release_queue(key, attempt)
             return await self._refused(schedule, due_at, error)
         await self._release_queue(key, attempt)
-        ingestion_id = str(ingestion["ingestion_id"])
-        await self._record(
-            schedule, ScheduleSlot(due_at=due_at, outcome="started", ingestion_id=ingestion_id)
+        return await self._started(schedule, due_at, str(ingestion["ingestion_id"]))
+
+    async def settle_failed_slot(
+        self, key: ScheduleKey, *, due_at: datetime, attempt: SlotAttempt
+    ) -> SlotStart:
+        """Record a slot whose ``run_slot`` failed, as after an outage; safe to repeat.
+
+        The start can fail after it registered its run, which recovery then starts, so
+        such a run is recorded as the slot's own. Without one the slot is skipped with
+        ``start_failed``, which does not count toward ``pause_after_failures``, because
+        an outage says nothing about the connection.
+
+        Args:
+            key: The schedule whose slot came due.
+            due_at: When the slot came due.
+            attempt: The attempt that failed.
+
+        Returns:
+            What the slot turned out to have done.
+        """
+        schedule = await self._schedules().get(tenant_id=key.tenant_id, schedule_id=key.schedule_id)
+        if schedule is None:
+            await self._release_queue(key, attempt)
+            return SlotStart("ignored")
+        recent = await self._schedules().recent_slots(
+            tenant_id=key.tenant_id, schedule_ids=[key.schedule_id], limit=RECENT_SLOT_LIMIT
         )
-        return SlotStart("started", ingestion_id)
+        slots = recent.get(key.schedule_id, [])
+        start = _recorded_start(slots, due_at)
+        if start is None:
+            run_id = await self._run_since(schedule, due_at)
+            if run_id in {slot.ingestion_id for slot in slots}:
+                run_id = None
+            start = (
+                await self._skip(schedule, due_at, "start_failed", None)
+                if run_id is None
+                else await self._started(schedule, due_at, run_id)
+            )
+        await self._release_queue(key, attempt)
+        return start
 
     async def refresh_next_run(self, key: ScheduleKey) -> None:
         """Store when the schedule's next slot fires, as its timer reports it."""
@@ -427,6 +462,30 @@ class ConnectionScheduleService:
             item_refs=(),
             updated_after=None,
         )
+
+    async def _started(self, schedule: Schedule, due_at: datetime, run_id: str) -> SlotStart:
+        """Record a slot that started ``run_id``."""
+        await self._record(
+            schedule, ScheduleSlot(due_at=due_at, outcome="started", ingestion_id=run_id)
+        )
+        return SlotStart("started", run_id)
+
+    async def _run_since(self, schedule: Schedule, due_at: datetime) -> str | None:
+        """Return the connection's latest run when this schedule submitted it since ``due_at``."""
+        connection = await self._control_plane().connections.get(
+            tenant_id=schedule.tenant_id,
+            project_id=schedule.project_id,
+            connection_id=schedule.connection_id,
+        )
+        if connection is None:
+            return None
+        run = await (await self._runs()).latest_for_connection(
+            tenant_id=schedule.tenant_id, connection_id=connection.source_key
+        )
+        if run is None or run.submitted_at is None or run.submitted_at < due_at:
+            return None
+        starter = (run.request.get("actor_type"), run.request.get("actor"))
+        return run.task_id if starter == (SCHEDULE_ACTOR_TYPE, schedule.schedule_id) else None
 
     async def _busy(
         self, schedule: Schedule, due_at: datetime, blocking: str | None, attempt: SlotAttempt
@@ -768,3 +827,11 @@ def _error_category(task: IngestionTask) -> str:
     summary = task.summary
     category = summary.get("error_code") if isinstance(summary, dict) else None
     return str(category) if category else "unknown"
+
+
+def _recorded_start(slots: Sequence[ScheduleSlot], due_at: datetime) -> SlotStart | None:
+    """Return what the slot due at ``due_at`` is already recorded as, once it stopped waiting."""
+    for slot in slots:
+        if slot.due_at == due_at and not slot.manual and slot.outcome != "queued":
+            return SlotStart(slot.outcome, slot.ingestion_id)
+    return None
