@@ -119,20 +119,33 @@ async def test_graph_fake_stamps_only_selected_rule_gl_records_once() -> None:
     """
     graph = InMemoryGraphLabels()
     own = GraphOwnershipScope.DOCUMENT_VERSION
-    graph.add_knowledge_record(TENANT, "n1", ownership_scope=own, document_id="d1")
     graph.add_knowledge_record(
-        TENANT, "n2", ownership_scope=own, document_id="d1", placeholder=True
+        TENANT, "n1", ownership_scope=own, document_id="d1", document_version_id="v-d1"
     )
     graph.add_knowledge_record(
-        TENANT, "n3", ownership_scope=GraphOwnershipScope.TENANT, document_id="d1"
+        TENANT,
+        "n2",
+        ownership_scope=own,
+        document_id="d1",
+        document_version_id="v-d1",
+        placeholder=True,
+    )
+    graph.add_knowledge_record(
+        TENANT,
+        "n3",
+        ownership_scope=GraphOwnershipScope.TENANT,
+        document_id="d1",
+        document_version_id="v-d1",
     )
     graph.add_knowledge_record(
         TENANT, "n4", ownership_scope=GraphOwnershipScope.SOURCE_SCOPE, source_scope_id="scope-1"
     )
-    graph.add_knowledge_record(TENANT, "n5", ownership_scope=own, document_id="d9")
+    graph.add_knowledge_record(
+        TENANT, "n5", ownership_scope=own, document_id="d9", document_version_id="v-d9"
+    )
     graph.add_topology_record(TENANT, "t1", build_id="b1")
     selection = GraphLabelSelection(
-        document_ids=("d1",), build_ids=("b1",), source_scope_ids=("scope-1",)
+        version_ids=("v-d1",), build_ids=("b1",), source_scope_ids=("scope-1",)
     )
 
     assert await graph.count_mislabelled(LABELS, selection, context=CONTEXT) == 3
@@ -201,9 +214,13 @@ async def test_graph_fake_ignores_other_tenants_graphs() -> None:
     """Kills the mutant where the fake ignores the context tenant and counts or stamps all."""
     graph = InMemoryGraphLabels()
     own = GraphOwnershipScope.DOCUMENT_VERSION
-    graph.add_knowledge_record(TENANT, "n1", ownership_scope=own, document_id="d1")
-    graph.add_knowledge_record(OTHER_TENANT, "n1", ownership_scope=own, document_id="d1")
-    selection = GraphLabelSelection(document_ids=("d1",))
+    graph.add_knowledge_record(
+        TENANT, "n1", ownership_scope=own, document_id="d1", document_version_id="v-d1"
+    )
+    graph.add_knowledge_record(
+        OTHER_TENANT, "n1", ownership_scope=own, document_id="d1", document_version_id="v-d1"
+    )
+    selection = GraphLabelSelection(version_ids=("v-d1",))
 
     assert await graph.count_mislabelled(LABELS, selection, context=CONTEXT) == 1
     assert await graph.stamp(LABELS, selection, context=CONTEXT) == 1

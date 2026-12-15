@@ -135,7 +135,11 @@ class ScheduleSlotOut(BaseModel):
     outcome: Literal["started", "skipped", "queued"]
     reason: (
         Literal[
-            "already_running", "disabled_by_setting", "connection_deleting", "reference_not_found"
+            "already_running",
+            "disabled_by_setting",
+            "connection_deleting",
+            "reference_not_found",
+            "start_failed",
         ]
         | None
     ) = Field(

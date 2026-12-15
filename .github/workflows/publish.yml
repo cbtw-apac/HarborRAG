@@ -1,8 +1,10 @@
 name: Publish Packages to PyPI
 
+# "published", not "created": saving a draft release fires "created" too, and only a
+# published release should reach PyPI.
 on:
   release:
-    types: [created]
+    types: [published]
 
 # Set minimal permissions for the workflow
 permissions:

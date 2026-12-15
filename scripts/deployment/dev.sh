@@ -103,9 +103,23 @@ ensure_metrics_scrape_token() {
     ensure_generated_value "${API_ENV_FILE}" HARBORRAG_METRICS_SCRAPE_TOKEN
 }
 
+# The API may already sign in as harborrag_search with a password an operator set in
+# HARBORRAG_ACCESS_DB_URL. Generating another one here would lock it out at the next
+# 'mcp-access', so the operator copies that password first.
+require_known_search_password() {
+    [[ -z "$(env_file_value "${DATABASE_ENV_FILE}" POSTGRES_SEARCH_PASSWORD)" ]] || return 0
+    [[ -f "${ROOT_DIR}/${API_ENV_FILE}" ]] || return 0
+    case "$(env_file_value "${API_ENV_FILE}" HARBORRAG_ACCESS_DB_URL)" in
+        *://harborrag_search:*)
+            fail "HARBORRAG_ACCESS_DB_URL in ${API_ENV_FILE} already holds the harborrag_search password. Set POSTGRES_SEARCH_PASSWORD in ${DATABASE_ENV_FILE} to the same password, then run this command again."
+            ;;
+    esac
+}
+
 # The MCP server's Compose file needs every password for every command, even one that
 # opens no database, so bootstrap writes them before any account exists.
 ensure_mcp_store_passwords() {
+    require_known_search_password
     ensure_generated_value "${DATABASE_ENV_FILE}" POSTGRES_MCP_PASSWORD
     ensure_generated_value "${DATABASE_ENV_FILE}" POSTGRES_SEARCH_PASSWORD
     ensure_generated_value "${DATABASE_ENV_FILE}" MINIO_MCP_PASSWORD

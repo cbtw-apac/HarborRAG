@@ -16,7 +16,7 @@ from typing import Protocol
 from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
 from harborrag_adapters.repositories.database.ingestion_control import UnresolvedSourceRelation
 from harborrag_core.chunking import ChunkRecord
-from harborrag_core.contracts.errors import StorageNotFoundError
+from harborrag_core.contracts.errors import SourceLabelsInvalidError, StorageNotFoundError
 from harborrag_core.domain.document import Document
 from harborrag_core.ingestion import (
     ActiveSourceDocument,
@@ -357,6 +357,10 @@ class GraphRelationRepairService:
         ingestion for it would be wrong. A skip is not "unresolved": nothing says any of its
         links lack a target.
 
+        Skips a document whose row holds no labels too, because its links could only be
+        written unlabelled. An unchanged document keeps such a row run after run, so failing
+        here would fail every run of its connection.
+
         Replaces the owning version's whole link set, including an empty set. That handles
         reverse links and targets that moved after a prior repair, which reconstructing the
         initial guessed endpoints cannot name.
@@ -376,8 +380,6 @@ class GraphRelationRepairService:
         Raises:
             RuntimeError: The active document lacks canonical graph inputs.
             ValueError: The repaired projection fails verification.
-            SourceLabelsInvalidError: The document has links but its row holds no labels.
-                Nothing is written.
         """
         snapshot = await self._control.document_versions.active_snapshot(document_id)
         if snapshot is None:
@@ -449,7 +451,19 @@ class GraphRelationRepairService:
             for node_key in (relation.source_node_key, relation.target_node_key)
         }
         nodes = tuple(node for node in graph.nodes if node.node_key in endpoint_keys)
-        stored = await stored_document_labels(self._control.document_versions, document_id)
+        try:
+            stored = await stored_document_labels(self._control.document_versions, document_id)
+        except SourceLabelsInvalidError as error:
+            log_failure(
+                logger,
+                "ingestion.relation_repair_skipped",
+                error,
+                FailureKind.EXPECTED,
+                document_id=document_id,
+                document_version_id=str(snapshot.document_version_id),
+                reason="document_unlabelled",
+            )
+            return (0, 0, 0)
         labels = GraphWriteLabels(stored, chunks[0].source_scope_id)
         await self._graph.replace_source_relations(
             str(snapshot.document_version_id),
