@@ -107,11 +107,18 @@ class _Progress:
 
 
 def _body(report: LabelBackfillReport) -> dict[str, object]:
-    """Return the report as a JSON-ready body with its gaps and verdict."""
-    body: dict[str, object] = asdict(report)
-    body["mode"] = report.mode.value
+    """Return the report as a JSON-ready body with its gaps and verdict.
+
+    A dry run has no verdict: it lists what is mislabelled in its counts, not as gaps, so a
+    ``true`` would read as a tenant that is ready for traffic.
+    """
+    fields = {
+        key: list(value) if isinstance(value, tuple) else value
+        for key, value in asdict(report).items()
+    }
+    body: dict[str, object] = {**fields, "mode": report.mode.value}
     body["gaps"] = list(report.gaps)
-    body["passed"] = report.passed
+    body["passed"] = None if report.mode is BackfillMode.DRY_RUN else report.passed
     if report.source_ids:
         body["note"] = (
             "limited to the named sources: the tenant-wide counts are not computed, so this "
@@ -179,7 +186,7 @@ def backfill(  # noqa: PLR0913 - the command's options plus the global options
     """Fill missing labels in PostgreSQL, label points and graph records, then verify.
 
     Safe to rerun and to resume. Never embeds and never changes a point ID or a vector.
-    Creates the evidence collection when it is missing. Exits 3 for an unknown tenant.
+    Never creates the evidence collection. Exits 3 for an unknown tenant.
     """
     sources = tuple(source or ())
     if after_document is not None and len(sources) != 1:
