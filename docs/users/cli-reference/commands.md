@@ -42,6 +42,7 @@ These commands call no HTTP operation; where an HTTP route does the same job, th
 
 | Command | Why it has no HTTP route |
 | --- | --- |
+| [`harborrag acl canary-reset`](#harborrag-acl-canary-reset) | Development-stack test data; no HTTP route |
 | [`harborrag auth bootstrap-admin`](#harborrag-auth-bootstrap-admin) | A tenant's first admin comes only from an operator command |
 | [`harborrag auth keys list`](#harborrag-auth-keys-list) | The CLI lists keys from the local control database; over HTTP use GET /v1/admin/keys |
 | [`harborrag auth keys revoke`](#harborrag-auth-keys-revoke) | The CLI revokes keys in the local control database; over HTTP use DELETE /v1/admin/keys/{key_id} |
@@ -91,6 +92,24 @@ These operations have no command.
 | `search` | `POST /v1/search` | Searches as the presented key; the CLI chats instead |
 | `stream_ingestion` | `GET /v1/admin/ingestions/{ingestion_id}/events` | Server-sent events for the web console; `ingestions get --watch` polls |
 | `trigger_schedule` | `POST /v1/admin/schedules/{schedule_id}/trigger` | Schedules are managed over HTTP; no `schedules` command yet |
+
+## harborrag acl canary-reset
+
+Reset the ACL test tenants of the dev stack and write their new keys to a file.
+
+--yes is required: the reset revokes every key of the test tenants. HARBORRAG_ENV must name dev, exported or in env/.env.api. Users and groups a test added stay. Prints the tenants, the counts, the keys file and the snapshot digest. The raw keys go only to the keys file. Ctrl-C exits 130 and writes no keys file.
+
+```text
+harborrag acl canary-reset [OPTIONS]
+```
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--keys-out PATH` | path |  | File the new raw keys go to, mode 0600, replacing it; default .harborrag/acl-canary/keys.json under the checkout. |
+| `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
+| `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag auth bootstrap-admin
 

@@ -1,4 +1,4 @@
-"""Old ``source`` and ``ingest`` names fail with a hint; ``retrieve`` and ``topology`` are gone."""
+"""Old ``source`` and ``ingest`` names print a hint, and removed names are gone."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ _COMMANDS_IN_HELP = (
     "doctor",
     "auth",
     "labels",
+    "acl",
 )
 
 

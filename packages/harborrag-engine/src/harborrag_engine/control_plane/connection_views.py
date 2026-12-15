@@ -1,4 +1,4 @@
-"""Presenters for connections, projects and ingestion runs in the HTTP API's shapes.
+"""Presenters that give connections, projects and runs the HTTP API's shapes.
 
 Secrets leave only as their ``SecretStatus``, never as values. Run counters keep
 ``processed + skipped + failed`` within ``discovered``, because progress events
@@ -39,7 +39,7 @@ INGESTION_STATES = {
 
 
 def resolve_any_version(expected: int | None, current: int | None) -> int | None:
-    """Turn ``If-Match: *`` into the current version, so it matches any version that exists."""
+    """Turn ``If-Match: *`` into the current version, so any stored version matches."""
     if expected == ANY_VERSION and current is not None:
         return current
     return expected
@@ -55,6 +55,7 @@ def connection_view(
 ) -> dict[str, Any]:
     """Return the spec's ``Connection`` object, with secrets reduced to their status.
 
+    ``source_id`` is the stored row's ID, the one access grants name.
     ``stats.errors`` is the failed-document count of ``last_ingestion`` in
     ``progress``, the same source as ``Ingestion.counters.failed``. It is 0
     without a run. ``next_run_at`` is the next slot among the connection's active
@@ -66,6 +67,7 @@ def connection_view(
         "connection_id": connection.connection_id,
         "source_type": connection.source_type,
         "connection_ref": connection.ref,
+        "source_id": connection.id,
         "name": connection.name,
         "credentials": credentials_view(connection.credentials),
         "config": dict(connection.config),
@@ -129,33 +131,45 @@ class IngestionLinks:
         return {"temporal": temporal, "grafana": grafana, "langfuse": ""}
 
 
-def ingestion_view(  # noqa: PLR0913 - keyword-only view inputs the callers supply
+@dataclass(frozen=True)
+class IngestionViewOptions:
+    """What a caller knows about a run beyond its durable task.
+
+    Attributes:
+        progress: Result counts by status from the run registry; ``None`` for none.
+        failure_stages: Failed-document counts by internal failure step; ``None`` for none.
+        triggered_by: Principal ID, when the caller knows it.
+        principal_type: Principal type, when the caller knows it.
+        mode: Run mode, when the caller knows it.
+        links: Operator UI addresses. Without them every link is empty.
+    """
+
+    progress: Mapping[str, int] | None = None
+    failure_stages: Mapping[str, int] | None = None
+    triggered_by: str | None = None
+    principal_type: str | None = None
+    mode: str | None = None
+    links: IngestionLinks | None = None
+
+
+def ingestion_view(
     task: IngestionTask,
     *,
     connection: Connection | None,
-    progress: Mapping[str, int] | None = None,
-    failure_stages: Mapping[str, int] | None = None,
-    triggered_by: str | None = None,
-    principal_type: str | None = None,
-    mode: str | None = None,
-    links: IngestionLinks | None = None,
+    options: IngestionViewOptions = IngestionViewOptions(),
 ) -> dict[str, Any]:
     """Return the spec's ``Ingestion`` object for a durable task.
 
     Args:
         task: The durable run.
-        connection: Its connection; ``None`` when deleted, then ids come from the stored source key.
-        progress: Result counts by status from the run registry.
-        failure_stages: Failed-document counts by internal failure step; ``None`` for none.
-        triggered_by: Principal id, when the caller knows it.
-        principal_type: Principal type, when the caller knows it.
-        mode: Run mode, when the caller knows it.
-        links: Operator UI addresses. Without them every link is empty.
+        connection: Its connection. ``None`` when deleted, then IDs come from the stored
+            source key.
+        options: Counts, principal, mode and links the caller knows about the run.
 
     Returns:
         The ``Ingestion`` object, ready to serialize.
     """
-    counts = dict(progress or {})
+    counts = dict(options.progress or {})
     summary = task.summary
     request = task.request
     if connection is not None:
@@ -175,18 +189,19 @@ def ingestion_view(  # noqa: PLR0913 - keyword-only view inputs the callers supp
         "tenant_id": tenant_id,
         "project_id": project_id,
         "connection_id": connection_id,
-        "mode": mode or ("force" if request.get("force_reprocess") else "incremental"),
+        "mode": options.mode or ("force" if request.get("force_reprocess") else "incremental"),
         "status": ingestion_status(task.status),
         "counters": counters,
         "stages": stage_progress(
             total=counters["discovered"] - counters["skipped"],
             published=counters["processed"],
-            failures=failure_stages or {},
+            failures=options.failure_stages or {},
         ),
         "error_category": summary.get("error_code") if isinstance(summary, Mapping) else None,
         "triggered_by": {
-            "principal_type": principal_type or str(request.get("actor_type") or "user"),
-            "principal_id": triggered_by or str(request.get("actor") or summary.get("actor") or ""),
+            "principal_type": options.principal_type or str(request.get("actor_type") or "user"),
+            "principal_id": options.triggered_by
+            or str(request.get("actor") or summary.get("actor") or ""),
         },
         "settings_revision": str(
             request.get("settings_revision") or request.get("configuration_fingerprint") or ""
@@ -194,7 +209,9 @@ def ingestion_view(  # noqa: PLR0913 - keyword-only view inputs the callers supp
         "workflow_id": workflow_id,
         "run_id": task.task_id,
         "trace_id": "",
-        "links": (links or IngestionLinks(None, "", None)).for_run(workflow_id, task.task_id),
+        "links": (options.links or IngestionLinks(None, "", None)).for_run(
+            workflow_id, task.task_id
+        ),
         "created_at": task.submitted_at,
         "finished_at": task.completed_at,
     }
@@ -218,7 +235,7 @@ def ingestion_status(state: IngestionTaskState) -> str:
 
 
 def ingestion_counters(task: IngestionTask, progress: Mapping[str, int]) -> dict[str, int]:
-    """Return the spec's ``Ingestion`` counters of a durable task from its result counts.
+    """Return a durable task's ``Ingestion`` counters from its result counts.
 
     Items skipped at discovery count in ``discovered`` as well as ``skipped``.
     The total is then right from the first progress event, and
@@ -261,7 +278,7 @@ class ConnectionViewRuns(Protocol):
     async def latest_for_connection(
         self, *, tenant_id: str, connection_id: str
     ) -> IngestionTask | None:
-        """Return the connection's most recently submitted run, or ``None`` when it has none."""
+        """Return the connection's latest submitted run, or ``None`` when it has none."""
 
     async def progress(self, task_id: str) -> dict[str, int]:
         """Return the run's document counts by result status."""
@@ -280,7 +297,7 @@ async def read_connection_views(
     batch: bool,
     next_runs: Mapping[tuple[str, str], datetime] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return the ``Connection`` view of each connection with its latest run and counts.
+    """Return each connection's ``Connection`` view with its latest run and counts.
 
     Args:
         runs: Run registry the latest runs, their result counts and document counts come from.

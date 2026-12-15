@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from harborrag_adapters.connectors.descriptors import ConnectorDocumentDescriptor
-from harborrag_core.domain.element import DocumentElement
-from harborrag_core.domain.parser import ParsedDocument
 from harborrag_core.domain.raw_document import RawDocument
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import AdmissionSnapshot, SourceObjectVersion
 from harborrag_runtime.testing.deterministic_embedder import (
     DeterministicEmbedClient as DeterministicEmbedClient,
 )
+from harborrag_runtime.testing.release_doubles import ParagraphTextParser
+
+TextParser = ParagraphTextParser
+"""The release path's parser double, under the name the ingestion tests import."""
 
 
 class SourceConnector:
@@ -160,27 +162,4 @@ class LinkedDocumentsConnector(SourceConnector):
             content=raw.content,
             content_type=raw.content_type,
             metadata={**raw.metadata, **record.metadata},
-        )
-
-
-class TextParser:
-    """Parser double that turns raw text into one paragraph and counts its calls."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def parse(self, raw: RawDocument) -> ParsedDocument:
-        """Count the call and return the text as one paragraph element."""
-        self.calls += 1
-        return ParsedDocument(
-            content=raw.text(),
-            parser_name="text",
-            parser_version="1",
-            elements=[
-                DocumentElement(
-                    id="paragraph-1",
-                    type="paragraph",
-                    content=raw.text(),
-                )
-            ],
         )

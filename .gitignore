@@ -258,3 +258,6 @@ scripts/deployment/dev-mac.sh
 # Deployment config files; each ships as an .example.yaml beside it
 /config/sources/schedules.yaml
 /config/mcp/keys.yaml
+
+# Canary corpus files the ACL canary reset writes under LOCAL_SOURCE_PATH
+**/.harborrag-acl-canary/

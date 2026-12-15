@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import secrets
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -56,8 +55,9 @@ from harborrag_engine.security import (
     ApiKeyVerificationService,
     VerifiedKey,
 )
+from harborrag_runtime.testing.acl_postgres import enable_login
 
-from .conftest import SQL_WORLD_BACKENDS, WorldBackend, _run_outside_transaction
+from .conftest import SQL_WORLD_BACKENDS, WorldBackend
 from .sql_world import SqlCanaryWorld
 from .sync_database import SyncDatabase
 from .test_access_backfill_migration import _insert
@@ -394,15 +394,6 @@ async def test_mcp_verifier_accepts_acl_key_and_refuses_revoked_one(key_world: _
     assert refused is None
 
 
-async def _mcp_login_url(admin_url: sa.URL, database_url: sa.URL) -> sa.URL:
-    """Give the MCP login a fresh password and return its URL on ``database_url``."""
-    password = secrets.token_urlsafe(16)
-    await _run_outside_transaction(
-        admin_url, f"ALTER ROLE \"{MCP_READER_LOGIN}\" LOGIN PASSWORD '{password}'"
-    )
-    return database_url.set(username=MCP_READER_LOGIN, password=password)
-
-
 async def _verify_as_mcp(login_url: sa.URL, raw_key: str) -> VerifiedKey | None:
     """Verify ``raw_key`` through the repointed key reader on the MCP login."""
     engine = create_control_plane_engine(
@@ -417,9 +408,7 @@ async def _verify_as_mcp(login_url: sa.URL, raw_key: str) -> VerifiedKey | None:
 
 @pytest.mark.integration
 @pytest.mark.xdist_group("acl_postgres")
-def test_mcp_login_verifies_a_migrated_key_end_to_end(
-    acl_postgres_admin_url: sa.URL, empty_database_url: sa.URL
-) -> None:
+def test_mcp_login_verifies_a_migrated_key_end_to_end(empty_database_url: sa.URL) -> None:
     """The MCP login reads a key 0055 moved through the repointed reader, as its old owner.
 
     The key is issued at 0054, the database upgraded to head, and the key verified
@@ -454,7 +443,8 @@ def test_mcp_login_verifies_a_migrated_key_end_to_end(
     finally:
         database.close()
 
-    login_url = asyncio.run(_mcp_login_url(acl_postgres_admin_url, empty_database_url))
+    owner_url = empty_database_url.render_as_string(hide_password=False)
+    login_url = sa.make_url(asyncio.run(enable_login(owner_url, MCP_READER_LOGIN)))
     verified = asyncio.run(_verify_as_mcp(login_url, issued.raw_key))
 
     assert verified is not None

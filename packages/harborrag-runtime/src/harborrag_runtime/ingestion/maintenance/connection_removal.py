@@ -68,6 +68,10 @@ class ConnectionRemovalService:
     ) -> ConnectionRemovalSummary:
         """Remove the connection's documents; safe to run again after a failure.
 
+        The cleanup runs for every document of the connection, not only the ones this pass
+        retires. A pass after a failed one therefore runs the cleanup the failed pass left,
+        before it purges anything.
+
         Args:
             tenant_id: Tenant that owns the connection.
             source_key: The connection's key in ingestion records.
@@ -84,7 +88,8 @@ class ConnectionRemovalService:
             tenant_id=tenant_id, connection_id=source_key
         )
         await self._retire(document_ids)
-        completed = await self._drain_cleanup(tenant_id, document_ids)
+        every_document = await records.document_ids(tenant_id=tenant_id, connection_id=source_key)
+        completed = await self._drain_cleanup(tenant_id, every_document)
         scopes = await records.source_scope_ids(tenant_id=tenant_id, connection_id=source_key)
         context = StorageOperationContext.system(tenant_id, operation_kind="delete_connection")
         for scope in scopes:

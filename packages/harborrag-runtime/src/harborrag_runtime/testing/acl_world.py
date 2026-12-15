@@ -14,18 +14,15 @@ Typical usage example:
 
 from __future__ import annotations
 
-import secrets
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 
 from harborrag_adapters.repositories.vector.qdrant import (
-    QdrantDBClient,
     QdrantDeployment,
-    QdrantVectorConfig,
     QdrantVectorRepository,
 )
 from harborrag_core.chunking import (
@@ -53,7 +50,7 @@ from harborrag_core.ingestion import (
     SparseEncoderProfile,
 )
 from harborrag_core.ingestion.labels import SourceLabels
-from harborrag_core.models.embed import EmbeddingPurpose, HarborEmbedRequest
+from harborrag_core.models.embed import EmbeddingPurpose, EmbeddingValue, HarborEmbedRequest
 from harborrag_core.ports.access import PermissionReader
 from harborrag_core.schemas.ids import ChunkId, DocumentId, TenantId
 from harborrag_core.security.access_rules import Action, Narrowing
@@ -66,7 +63,11 @@ from harborrag_core.security.canary_corpus import (
     canary_project_id,
     canary_source_id,
     canary_source_scope_id,
+    canary_superseded_text,
     canary_version_id,
+)
+from harborrag_core.security.canary_corpus import (
+    STALE_CPM_TOKEN as STALE_CPM_TOKEN,
 )
 from harborrag_core.security.grants import CallerAccess
 from harborrag_core.storage import StorageOperationContext
@@ -81,12 +82,9 @@ from harborrag_engine.ingestion import (
 from harborrag_engine.retrieval import RetrievalLane
 from harborrag_engine.retrieval.service.contracts import (
     RetrievalOptions,
-    RetrievalPolicy,
-    RetrievalStep,
     RuntimeRetrievalReport,
 )
 from harborrag_engine.retrieval.service.document_catalog import DocumentCatalogReader
-from harborrag_engine.retrieval.service.reader_resources import ReaderResources
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
 from harborrag_engine.security import (
     AccessRequest,
@@ -95,20 +93,27 @@ from harborrag_engine.security import (
     DropReason,
 )
 from harborrag_engine.testing.retrieval_fakes import resources
-from harborrag_runtime.retrieval.facades import KnowledgeFacade, RetrievalFacade
+from harborrag_runtime.retrieval.facades import KnowledgeFacade
+from harborrag_runtime.testing.canary_retrieval import (
+    RecordingQdrantClient,
+    RecordingTelemetry,
+    canary_retrieval,
+    canary_runtime,
+    canary_vector_config,
+    delete_canary_collections,
+)
 from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
 from harborrag_runtime.testing.chat_service_double import FakeConnectionCatalog
-from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
+from harborrag_runtime.testing.deterministic_embedder import (
+    EMBEDDING_DIMENSIONS,
+    DeterministicEmbedClient,
+)
 
-STALE_CPM_TOKEN = "CANARY-CPM-SUPERSEDED"
-"""Found only in version 1 of the CPM source's ``canary.md``, which version 2 superseded."""
 DRIFT_TOKEN = "CANARY-DRIFT"
 """Found only in the drift point, which a world opened with ``drift=True`` holds."""
 
 KEY_ENVIRONMENT = "dev"
 """Environment of the corpus keys, and so of the world's access service."""
-EMBEDDING_DIMENSIONS = 3
-"""Width of the deterministic embedder's vectors."""
 SPARSE_PROFILE = SparseEncoderProfile(profile_id="bm25-v1")
 """Sparse encoder profile of both the loaded points and the queries."""
 
@@ -123,13 +128,6 @@ _DRIFT_TEXT = (
 The deterministic embedder then ranks it last in the dense lane, so every other point keeps
 its dense rank, and with it its fused score, whether the drift point is there or not.
 """
-_RECORDED_CALLS = frozenset(
-    {"query_points", "query_batch_points", "facet", "retrieve", "scroll", "count"}
-)
-"""Raw Qdrant calls that read points: searches, facets, reads by ID, scans and counts.
-
-Recording every one keeps a new read path from bypassing ``raw_calls``.
-"""
 _ARTIFACT_BUCKET = "canary-artifacts"
 _JSONL_MEDIA_TYPE = "application/x-ndjson"
 _INDEX_MEDIA_TYPE = "application/json"
@@ -142,91 +140,6 @@ class _CanaryPoint:
     tenant_id: TenantId
     text: str
     payload: Mapping[str, object]
-
-
-class _RecordingRaw:
-    """A raw Qdrant client that records the keyword arguments of every call that reads points.
-
-    Args:
-        raw: The connected raw client.
-        calls: List that receives each call's keyword arguments.
-    """
-
-    def __init__(self, raw: object, calls: list[dict[str, object]]) -> None:
-        self._raw = raw
-        self._calls = calls
-
-    def __getattr__(self, name: str) -> object:
-        """Return the raw client's attribute, recording the call when it is a search or facet."""
-        attribute = getattr(self._raw, name)
-        if name not in _RECORDED_CALLS:
-            return attribute
-
-        async def recorded(**kwargs: object) -> object:
-            self._calls.append(dict(kwargs))
-            return await attribute(**kwargs)
-
-        return recorded
-
-
-class _RecordingClient(QdrantDBClient):
-    """A Qdrant database client whose raw client records every call that reads points.
-
-    Args:
-        config: Configuration of the Qdrant to connect to.
-        calls: List that receives each recorded call's keyword arguments.
-    """
-
-    def __init__(self, config: QdrantVectorConfig, calls: list[dict[str, object]]) -> None:
-        super().__init__(
-            deployment=config.deployment,
-            url=config.url,
-            path=config.path,
-            api_key=None,
-            prefer_grpc=config.prefer_grpc,
-            operation_timeout_seconds=config.operation_timeout_seconds,
-        )
-        self._calls = calls
-
-    @property
-    def raw(self) -> _RecordingRaw:
-        """The connected raw client, wrapped so every point read is recorded."""
-        return _RecordingRaw(super().raw, self._calls)
-
-
-class _RecordingTelemetry:
-    """Retrieval telemetry that keeps every final-check drop count and traces nothing.
-
-    Args:
-        drops: List that receives each mapping ``record_final_check_drops`` gets.
-    """
-
-    def __init__(self, drops: list[Mapping[DropReason, int]]) -> None:
-        self._drops = drops
-
-    def record_final_check_drops(self, dropped: Mapping[DropReason, int]) -> None:
-        """Keep the mapping exactly as the retrieval service passed it."""
-        self._drops.append(dropped)
-
-    def retrieval_step(self, step: RetrievalStep) -> AbstractContextManager[object]:
-        """Return a context that traces nothing."""
-        del step
-        return nullcontext()
-
-
-class _RetrievalOwner:
-    """The owner a ``RetrievalFacade`` opens its retrieval service through.
-
-    Args:
-        service: The world's retrieval service.
-    """
-
-    def __init__(self, service: RuntimeRetrievalService) -> None:
-        self._service = service
-
-    async def _retrieval_service(self) -> RuntimeRetrievalService:
-        """Return the world's retrieval service."""
-        return self._service
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,6 +340,20 @@ class CanarySearchWorld:
     drops: list[Mapping[DropReason, int]]
     embed_requests: list[HarborEmbedRequest]
 
+    def reset_recorders(self) -> None:
+        """Empty the recorders, as each test of a world shared by several tests needs.
+
+        Empties ``raw_calls``, ``drops`` and ``embed_requests``, and the call counts of
+        ``artifacts`` and ``store``. The points, the permission store's data and the access
+        service's cache stay as they are, so only tests that change none of them may share
+        a world.
+        """
+        self.raw_calls.clear()
+        self.drops.clear()
+        self.embed_requests.clear()
+        self.artifacts.calls.clear()
+        self.store.calls.clear()
+
     async def caller(self, key_name: str) -> CallerAccess:
         """Return the caller behind a corpus key, as the key check of a request finds it.
 
@@ -486,9 +413,7 @@ class CanarySearchWorld:
             A ``FakeRuntime`` whose ``retrieval`` is a real ``RetrievalFacade`` over
             ``retrieval``, and whose ``knowledge`` is ``knowledge``.
         """
-        return FakeRuntime(
-            chat, RetrievalFacade(_RetrievalOwner(self.retrieval)), knowledge=self.knowledge
-        )
+        return canary_runtime(self.retrieval, self.knowledge, chat)
 
 
 @asynccontextmanager
@@ -527,18 +452,18 @@ async def canary_search_world(  # noqa: PLR0913 - each keyword picks one part of
     access = AccessService(
         reader, AccessServiceOptions(environment=KEY_ENVIRONMENT), monotonic=monotonic
     )
-    config = _vector_config(qdrant_url)
+    config = canary_vector_config(qdrant_url)
     raw_calls: list[dict[str, object]] = []
     drops: list[Mapping[DropReason, int]] = []
-    repository = QdrantVectorRepository(config, client=_RecordingClient(config, raw_calls))
+    repository = QdrantVectorRepository(config, client=RecordingQdrantClient(config, raw_calls))
     encoder = BM25SparseEncoder(SPARSE_PROFILE)
     embed = DeterministicEmbedClient()
     artifacts = CanaryArtifacts(corpus)
     await repository.connect()
     try:
         await _load(repository, corpus, encoder, drift=drift)
-        retrieval = RuntimeRetrievalService(
-            resources=replace(
+        assembled = canary_retrieval(
+            replace(
                 resources(
                     embed=embed,
                     vectors=repository,
@@ -550,21 +475,17 @@ async def canary_search_world(  # noqa: PLR0913 - each keyword picks one part of
                 document_snapshots=artifacts,
                 source_catalog=CorpusSourceCatalog(corpus),
             ),
-            policy=RetrievalPolicy(
-                embedding_model="canary-embed",
-                embedding_dimensions=EMBEDDING_DIMENSIONS,
-                over_fetch_factor=over_fetch_factor,
-            ),
-            telemetry=_RecordingTelemetry(drops),
+            telemetry=RecordingTelemetry(drops),
+            over_fetch_factor=over_fetch_factor,
         )
         raw_calls.clear()
         yield CanarySearchWorld(
             store=store,
             keys=keys,
             access=access,
-            retrieval=retrieval,
-            knowledge=KnowledgeFacade(_RetrievalOwner(retrieval)),
-            catalog=_document_catalog(repository, access, artifacts),
+            retrieval=assembled.retrieval,
+            knowledge=assembled.knowledge,
+            catalog=assembled.catalog,
             artifacts=artifacts,
             raw_calls=raw_calls,
             drops=drops,
@@ -573,7 +494,7 @@ async def canary_search_world(  # noqa: PLR0913 - each keyword picks one part of
     finally:
         try:
             if config.deployment is QdrantDeployment.REMOTE:
-                await _delete_collections(repository, corpus)
+                await delete_canary_collections(repository, corpus)
         finally:
             await repository.close()
 
@@ -613,17 +534,6 @@ def canary_connection_catalog(corpus: CanaryCorpus = CANARY_CORPUS) -> FakeConne
             documents=sum(document.source_key == source.key for document in corpus.documents),
         )
     return catalog
-
-
-def _vector_config(qdrant_url: str | None) -> QdrantVectorConfig:
-    """Return an embedded in-memory Qdrant, or the server under a random namespace."""
-    if qdrant_url is None:
-        return QdrantVectorConfig(deployment=QdrantDeployment.EMBEDDED)
-    return QdrantVectorConfig(
-        url=qdrant_url,
-        prefer_grpc=False,
-        namespace_prefix=f"acl_{secrets.token_hex(6)}",
-    )
 
 
 async def _load(
@@ -670,7 +580,7 @@ async def _records(
         VectorIndexRecord(
             id=identity.point_id(chunk_id=str(point.payload["chunk_id"])),
             tenant_id=point.tenant_id,
-            vector=list(embedding.value),
+            vector=_dense(embedding.value),
             sparse_vector=encoder.encode(point.text).vector,
             payload=dict(point.payload),
         )
@@ -678,12 +588,19 @@ async def _records(
     ]
 
 
+def _dense(value: EmbeddingValue) -> list[float]:
+    """Return an embedding as floats, refusing one encoded as text."""
+    if isinstance(value, str):
+        raise TypeError("the embedder returned an encoded vector")
+    return list(value)
+
+
 def _corpus_versions(corpus: CanaryCorpus) -> Iterator[tuple[CanaryDocument, int, str]]:
     """Yield every version of every corpus document, oldest first, with its number and text."""
     for document in corpus.documents:
         active = _active_version_number(document)
         for number in range(1, active):
-            yield document, number, _superseded_text(document, number)
+            yield document, number, canary_superseded_text(document, number)
         yield document, active, document.text
 
 
@@ -698,14 +615,6 @@ def _corpus_points(corpus: CanaryCorpus) -> list[_CanaryPoint]:
         _point(corpus, document, number, text)
         for document, number, text in _corpus_versions(corpus)
     ]
-
-
-def _superseded_text(document: CanaryDocument, number: int) -> str:
-    """Return the text of a superseded version: it holds ``STALE_CPM_TOKEN`` only."""
-    return (
-        f"Superseded version {number} of {document.name} of source {document.source_key}: "
-        f"{STALE_CPM_TOKEN}."
-    )
 
 
 def _drift_points(corpus: CanaryCorpus) -> list[_CanaryPoint]:
@@ -845,44 +754,3 @@ def _artifact_reference(key: str, content: bytes, media_type: str) -> ArtifactRe
         byte_size=len(content),
         media_type=media_type,
     )
-
-
-def _document_catalog(
-    repository: QdrantVectorRepository, access: AccessService, artifacts: CanaryArtifacts
-) -> DocumentCatalogReader:
-    """Return the document metadata reader over the world's Qdrant, access and artifacts."""
-    return DocumentCatalogReader(
-        ReaderResources(
-            vectors=repository,
-            access=access,
-            topology=None,
-            snapshots=artifacts,
-            chunks=artifacts,
-            sources=None,
-            graph=None,
-        )
-    )
-
-
-async def _delete_collections(repository: QdrantVectorRepository, corpus: CanaryCorpus) -> None:
-    """Delete every tenant's evidence collection, trying each one whatever the others do.
-
-    A missing collection is skipped.
-
-    Args:
-        repository: The world's vector repository.
-        corpus: Corpus whose tenants own the collections.
-
-    Raises:
-        ExceptionGroup: One or more deletes failed; each failure is in the group.
-    """
-    failures: list[Exception] = []
-    for tenant in corpus.tenants:
-        try:
-            await repository.delete_index(
-                EVIDENCE_INDEX, context=StorageOperationContext.system(tenant.tenant_id)
-            )
-        except Exception as error:  # noqa: BLE001 - every tenant is tried; failures are re-raised as a group
-            failures.append(error)
-    if failures:
-        raise ExceptionGroup("canary collection cleanup failed", failures)

@@ -134,6 +134,10 @@ class InMemoryAccessStore(InMemoryAccessAdmin, PermissionReader):
         """Add a project of ``tenant_id`` without a ``tenants`` row for the tenant."""
         self._projects[project_id] = tenant_id
 
+    def put_source(self, tenant_id: TenantId, project_id: ProjectId, source_id: SourceId) -> None:
+        """Add or replace a source of a project of ``tenant_id``, so a grant can name it."""
+        self._sources[source_id] = ResourceRef(tenant_id, project_id, source_id)
+
     def row_counts(self) -> Mapping[str, int]:
         """Return the number of rows of each access table, without counting as a call."""
         return {
@@ -163,7 +167,7 @@ class InMemoryAccessStore(InMemoryAccessAdmin, PermissionReader):
         return self._documents_by_name[(source_key, document_name)]
 
     def put_document(self, facts: DocumentFacts) -> None:
-        """Add or replace a document, so a test can make ``document_facts`` disagree with a store."""
+        """Add or replace a document, so ``document_facts`` can disagree with a store."""
         self._documents[facts.document_id] = facts
 
     def revoke_grant(self, group_name: str, source_key: str) -> None:
@@ -188,7 +192,7 @@ class InMemoryAccessStore(InMemoryAccessAdmin, PermissionReader):
         self._grants = kept
 
     def remove_member(self, key_name: str, group_name: str) -> None:
-        """Remove a user from a group, as ``MembershipRemoval`` does but without an audit row.
+        """Remove a user from a group like ``MembershipRemoval``, but with no audit row.
 
         Args:
             key_name: Name of the personal key whose user leaves the group.
