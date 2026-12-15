@@ -10,7 +10,7 @@
 // step 1 with the revoked token, step 5 with the valid token. Steps run in order and share one run state file, so run
 // with one worker. A step whose earlier step did not succeed is skipped.
 //
-// Data: one page, "CONF-1367 auth failure test data" (312017009, space AIKH), labelled auto-e2e-confluence-harborrag-1367.
+// Data: one page, "CONF-1367 auth failure test data" (312017009, test space), labelled auto-e2e-confluence-harborrag-1367.
 // It holds the keyword Cormorant-Eta-2208 and the table row "Graph edge QA - rich page" with Row-Falcon-4003. Record in
 // docs/confluence-labels.md.
 //
@@ -18,7 +18,7 @@
 //   HARBORRAG_V2_CONFLUENCE_URL             site with the /wiki context, must be https://<site>.atlassian.net/wiki
 //   HARBORRAG_V2_ATLASSIAN_EMAIL, HARBORRAG_V2_ATLASSIAN_API_TOKEN   Confluence access; the API token is the valid token
 //   HARBORRAG_E2E_CONF_REVOKED_TOKEN        a token revoked in Atlassian: step 1 (the run must fail on it)
-//   HARBORRAG_V2_CONFLUENCE_SPACE_KEY       must be AIKH for this run
+//   HARBORRAG_V2_CONFLUENCE_SPACE_KEY       must be the test space for this run
 //   TEMPORAL_UI_URL, HARBORRAG_TEMPORAL_NAMESPACE   Temporal status checks (steps 1 to 6 skip without them)
 //   HARBORRAG_MCP_URL, HARBORRAG_MCP_READER_KEY     the retrieval checks skip without them
 //   HARBORRAG_E2E_RESTART_COMMAND           step 5: command that restarts the server and the Temporal worker. Unset: step 5 skips locally and fails on CI

@@ -6,7 +6,7 @@
 //
 // Steps run in order and share one run state (one tenant per run). Step 1 finds the 7 pages of the run by label and
 // stores their IDs, so the later steps act on those pages only. It searches Confluence with CQL
-// `label = "auto-e2e-confluence-harborrag-1365" and space = "AIKH" and type = page` and fails unless exactly 7 pages
+// `label = "auto-e2e-confluence-harborrag-1365" and space = "<test space>" and type = page` and fails unless exactly 7 pages
 // come back. Then it finds the pages the spec edits or comments on by their exact titles (each title must match one
 // page). A page left with the label by an earlier run makes step 1 fail, so the label must be removed or the page deleted.
 //
@@ -18,7 +18,7 @@
 // Environment (names only; values stay in .env):
 //   HARBORRAG_V2_CONFLUENCE_URL             site with the /wiki context, must be https://<site>.atlassian.net/wiki
 //   HARBORRAG_V2_ATLASSIAN_EMAIL, HARBORRAG_V2_ATLASSIAN_API_TOKEN   Confluence read and write access
-//   HARBORRAG_V2_CONFLUENCE_SPACE_KEY       must be AIKH for this run (the ticket says AHI; see docs/confluence-labels.md)
+//   HARBORRAG_V2_CONFLUENCE_SPACE_KEY       must be the test space for this run (the ticket says AHI; see docs/confluence-labels.md)
 //   HARBORRAG_MCP_URL, HARBORRAG_MCP_READER_KEY     the retrieval checks skip without them
 //   CI                                      when set, a missing setting fails the run instead of skipping
 //
@@ -63,7 +63,7 @@ const SSO_TITLE = 'SSO login timeout (CONF-1365)';
 const COMMENTS_TITLE = 'Report export failure (CONF-1365)';
 /** The page that carries the PDF attachment (added by hand before the run). */
 const PDF_PAGE_TITLE = 'CONF-1365 scope page 3';
-// Parent of the page created in step 5: the QA Knowledge page the run pages sit under (page 288555019 in AIKH).
+// Parent of the page created in step 5: the QA Knowledge page the run pages sit under (page 288555019 in the test space).
 const PARENT_TITLE = 'QA Knowledge - Harborrag data test';
 const NEW_PAGE_TITLE = 'Marlin page (CONF-1365)';
 const OLD_SENTENCE = 'login timeout when SSO token expires';
@@ -171,7 +171,7 @@ async function runStep(request: APIRequestContext, step: string, mode: 'incremen
 /** Skips the test unless the run of an earlier step exists (the steps are in order). */
 const requireRun = (step: string): void => test.skip(!state.runs[step], `step ${step} must succeed first`);
 
-/** Ref of one page of this run (confluence://AIKH/<page id>). */
+/** Ref of one page of this run (confluence://<space>/<page id>). */
 const pageRef = (pageId: string): string => confluencePageRef(CONFLUENCE_SPACE, pageId);
 
 /** Hits of one page of this run (not of its attachments). */

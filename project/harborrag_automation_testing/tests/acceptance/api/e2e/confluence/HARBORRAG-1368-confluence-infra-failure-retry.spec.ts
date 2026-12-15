@@ -21,7 +21,7 @@
 //   HARBORRAG_V2_CONFLUENCE_URL             site with the /wiki context, must be https://<site>.atlassian.net/wiki
 //   HARBORRAG_V2_ATLASSIAN_EMAIL, HARBORRAG_V2_ATLASSIAN_API_TOKEN   Confluence access; the API token is the valid token
 //   HARBORRAG_E2E_CONF_REVOKED_TOKEN        a token revoked in Atlassian: run D (step 1)
-//   HARBORRAG_V2_CONFLUENCE_SPACE_KEY       must be AIKH for this run
+//   HARBORRAG_V2_CONFLUENCE_SPACE_KEY       must be the test space for this run
 //   HARBORRAG_E2E_WORKER_CONTAINER          the Temporal worker container: must be running at the start (not stopped here)
 //   HARBORRAG_E2E_TEMPORAL_SERVER_CONTAINER step 3-4: docker stop/start of the Temporal server. Unset: those steps skip locally and fail on CI
 //   HARBORRAG_E2E_QDRANT_CONTAINER          steps 5, 8: docker stop/start of Qdrant. Unset: those steps skip locally and fail on CI

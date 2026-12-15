@@ -15,14 +15,14 @@
 // Environment (names only; values stay in .env):
 //   HARBORRAG_V2_CONFLUENCE_URL             site with the /wiki context, must be https://<site>.atlassian.net/wiki
 //   HARBORRAG_V2_ATLASSIAN_EMAIL, HARBORRAG_V2_ATLASSIAN_API_TOKEN   Confluence read and write access
-//   HARBORRAG_V2_CONFLUENCE_SPACE_KEY       must be AIKH for this run
+//   HARBORRAG_V2_CONFLUENCE_SPACE_KEY       must be the test space for this run
 //   TEMPORAL_UI_URL, HARBORRAG_TEMPORAL_NAMESPACE   Temporal status checks (steps 2 to 17 skip without them)
 //   HARBORRAG_MCP_URL, HARBORRAG_MCP_READER_KEY     the retrieval checks skip without them
 //   HARBORRAG_E2E_RESTART_COMMAND           step 5: command that restarts the server and the Temporal worker. Unset: step 5 skips locally and fails on CI
 //   HARBORRAG_E2E_WORKER_CONTAINER          step 9: name of the Temporal worker container (docker stop/start). Unset: step 9 skips locally and fails on CI
 //   CI                                      when set, a missing setting fails the run instead of skipping
 //
-// The 26 run pages "CONF-1366 scope page 01" to "26" are in AIKH under "QA Knowledge - Harborrag data test" (page
+// The 26 run pages "CONF-1366 scope page 01" to "26" are in the test space under "QA Knowledge - Harborrag data test" (page
 // 288555019), carry the label auto-e2e-confluence-harborrag-1366, and each has the keyword Keyword-PNN-CONF-1366. They are
 // created by hand before the run (no attachments: 26 documents). Step 12 adds "Changed-Falcon-7001" to pages 01, 02 and
 // 03; the spec restores their bodies at the end. Each run sets the tenant's document concurrency to 1, so a run lasts
