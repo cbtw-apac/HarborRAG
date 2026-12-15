@@ -196,6 +196,32 @@ async def test_retrieval_factory_connects_and_owns_every_provider(
 
 
 @pytest.mark.asyncio
+@pytest.mark.acl
+async def test_retrieval_composition_passes_the_access_service_and_factor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The built service checks with the started access service and the configured factor.
+
+    Mutants killed: the service handed an access service other than the one composition
+    started and closes (the resources wrapper, or a second ``open_access_resources``
+    call), and the policy built without ``over_fetch_factor`` (the default 3 instead of 5).
+    """
+    monkeypatch.setenv("HARBORRAG_RETRIEVAL_OVER_FETCH_FACTOR", "5")
+    *_, access = _providers(monkeypatch)
+    built = Mock(wraps=retrieval_factory.RuntimeRetrievalService)
+    monkeypatch.setattr(retrieval_factory, "RuntimeRetrievalService", built)
+
+    service = await retrieval_factory.connect_retrieval_service(
+        _with_summarization(tmp_path, enabled=False)
+    )
+
+    retrieval_factory.open_access_resources.assert_called_once()
+    access.start.assert_awaited_once()
+    assert service.access_service is access.service
+    assert built.call_args.kwargs["policy"].over_fetch_factor == 5
+
+
+@pytest.mark.asyncio
 async def test_retrieval_factory_closes_connected_resources_after_failure(
     monkeypatch,
 ) -> None:

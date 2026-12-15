@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,7 @@ from harborrag_core.indexing import (
     VectorSearchResult,
 )
 from harborrag_core.ingestion.labels import SourceLabels
+from harborrag_core.models.rerank import HarborRerankRequest
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId, ProjectId, TenantId
 from harborrag_core.security import AccessContext, AccessScope, ScopeCoverage
 from harborrag_core.security.access_rules import CandidateRef, DocumentFacts
@@ -222,6 +224,29 @@ class RecordingTelemetry:
         return nullcontext()
 
 
+class RecordingRerankClient:
+    """A rerank client that keeps the order it is given and records each passage it sees.
+
+    Attributes:
+        seen: Text of every passage sent to the model.
+    """
+
+    seen: list[str]
+
+    def __init__(self) -> None:
+        self.seen = []
+
+    async def arerank(self, *, request: HarborRerankRequest) -> SimpleNamespace:
+        """Record the passages and score them in the order given."""
+        self.seen.extend(str(document.content) for document in request.documents)
+        return SimpleNamespace(
+            results=tuple(
+                SimpleNamespace(index=index, relevance_score=0.9 - 0.01 * index)
+                for index in range(len(request.documents))
+            )
+        )
+
+
 def _service(
     vectors: FakeVectorRepository,
     store: InMemoryAccessStore,
@@ -246,6 +271,26 @@ def _visible(report: RuntimeRetrievalReport) -> dict[str, object]:
     return {"results": report.results, "diagnostics": diagnostics}
 
 
+@pytest.mark.asyncio
+async def test_top_k_full_when_drops_below_margin() -> None:
+    """Five superseded hits among 50 still leave a full page from one over-fetched query.
+
+    Mutant killed: a hard-coded oversample of 3, which queries 30 instead of 50.
+    """
+    vectors = RankedVectors(_hit(index) for index in range(50))
+    store = _store(50, superseded=range(5))
+    service = _service(vectors, store, retrieval_policy=replace(policy(), over_fetch_factor=5))
+
+    report = await service.retrieve("timeouts", tenant_id="tenant-1", top_k=10, access=ACCESS)
+
+    assert [
+        (result.metadata["document_id"], result.metadata["document_version_id"])
+        for result in report.results
+    ] == [(f"document-{index}", f"version-{index}") for index in range(5, 15)]
+    assert vectors.window_sizes() == [50]
+    assert store.calls["document_facts"] == 2
+
+
 @pytest.mark.parametrize(
     ("factor", "expectation"),
     [
@@ -266,6 +311,39 @@ def test_over_fetch_factor_bounds(factor: int, expectation: AbstractContextManag
     """
     with expectation:
         assert replace(policy(), over_fetch_factor=factor).over_fetch_factor == factor
+
+
+@pytest.mark.asyncio
+async def test_reranker_sees_only_checked_candidates() -> None:
+    """A version superseded after the search is dropped before the reranker sees it.
+
+    Mutants killed: the post-load check deleted; the post-load check placed after the rerank.
+    """
+    store = SupersedingAccessStore([fake_document("document-0", "version-0-next")])
+    _put_documents(store, 3, superseded=())
+    client = RecordingRerankClient()
+    service = RuntimeRetrievalService(
+        resources=replace(
+            resources(
+                vectors=RankedVectors(_hit(index) for index in range(3)),
+                access=AccessService(store, AccessServiceOptions(environment="dev")),
+            ),
+            rerank_client=client,
+        ),
+        policy=policy(),
+    )
+
+    report = await service.retrieve(
+        "timeouts",
+        tenant_id="tenant-1",
+        top_k=3,
+        options=RetrievalOptions(rerank=True),
+        access=ACCESS,
+    )
+
+    assert client.seen == [_text(1), _text(2)]
+    assert [result.id for result in report.results] == ["chunk-1", "chunk-2"]
+    assert store.calls["document_facts"] == 2
 
 
 @pytest.mark.asyncio
