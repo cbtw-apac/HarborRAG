@@ -5,6 +5,8 @@ gate that CI runs, and the access the OpenAPI document publishes. Each gate test
 mutant it kills.
 """
 
+from pathlib import Path
+
 import pytest
 from app_test_fixtures import MockAppService
 from fastapi import APIRouter, Depends, FastAPI
@@ -249,6 +251,21 @@ def test_gate_names_a_plain_starlette_route(app: FastAPI) -> None:
     assert route_access_violations(app) == ("GET,HEAD /raw (_raw): no access classification",)
 
 
+def test_gate_reads_a_starlette_route_on_an_included_router(docs_less_app: FastAPI) -> None:
+    """Mutant killed: an included plain route read without its path, name and methods.
+
+    A public route at its pinned path would then fail, and a violation would name no route.
+    """
+    router = APIRouter()
+    router.add_route("/docs", _raw, name="swagger_ui_html")
+    router.add_route("/raw", _raw)
+    docs_less_app.include_router(router)
+
+    assert route_access_violations(docs_less_app) == (
+        "GET,HEAD /raw (_raw): no access classification",
+    )
+
+
 def test_gate_names_a_classified_starlette_route_without_the_key_check(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -334,18 +351,50 @@ def test_gate_names_a_stale_registry_entry(app: FastAPI, monkeypatch: pytest.Mon
     assert route_access_violations(app) == ("OPERATIONS (ghost): no route serves this entry",)
 
 
-def test_gate_opens_mounted_apps(app: FastAPI) -> None:
-    """Mutant killed: a gate that stops at a mount, so a mounted app's routes skip the checks."""
-    router = APIRouter()
-    router.add_api_route("/inner", _handler, name="inner")
+def test_gate_refuses_mounted_apps(app: FastAPI) -> None:
+    """Mutant killed: a gate that trusts a mounted app, which can override its own key check."""
     inner = FastAPI(openapi_url=None)
-    inner.include_router(router)
+    inner.add_api_route("/inner", _handler, name="inner", dependencies=[Depends(authorize_request)])
+    inner.dependency_overrides[authorize_request] = lambda: None
     app.mount("/v1/sub", inner)
     app.mount("/files", _opaque_app, name="files")
 
     assert route_access_violations(app) == (
-        "GET /v1/sub/inner (inner): no access classification",
-        "ANY /files (files): no access classification",
+        "ANY /v1/sub (unnamed): serves a subtree the gate cannot check",
+        "ANY /files (files): serves a subtree the gate cannot check",
+    )
+
+
+def test_gate_refuses_a_mount_on_an_included_router(docs_less_app: FastAPI) -> None:
+    """Mutant killed: a mount read without its router's prefix, so ``/v1/docs`` looks public."""
+    inner = FastAPI(openapi_url=None)
+    inner.add_api_route("/docs", _handler, name="swagger_ui_html")
+    router = APIRouter()
+    router.mount("", inner)
+    docs_less_app.include_router(router, prefix="/v1")
+
+    assert route_access_violations(docs_less_app) == (
+        "ANY /v1 (unnamed): serves a subtree the gate cannot check",
+    )
+
+
+def test_gate_refuses_a_mount_at_a_public_path(docs_less_app: FastAPI) -> None:
+    """Mutant killed: a mount accepted as a public route, which opens every path below it."""
+    docs_less_app.mount("/docs", _opaque_app, name="swagger_ui_html")
+
+    assert route_access_violations(docs_less_app) == (
+        "ANY /docs (swagger_ui_html): serves a subtree the gate cannot check",
+    )
+
+
+def test_gate_refuses_front_end_files(app: FastAPI, tmp_path: Path) -> None:
+    """Mutant killed: a gate that reads only ``app.routes``, which omits front-end files."""
+    router = APIRouter()
+    router.frontend("/ui", directory=tmp_path)
+    app.include_router(router, prefix="/v1")
+
+    assert route_access_violations(app) == (
+        "front-end files: serves a subtree the gate cannot check",
     )
 
 

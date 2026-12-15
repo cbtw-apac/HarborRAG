@@ -4,7 +4,8 @@
 the read-only role. Migrations never import them: a revision that changes those grants
 lists its own tables and columns, and a test keeps the two equal. ``acl_users`` and
 ``acl_audit_log`` never join the reader's tables. The check also counts a login that
-may create in the database or in a schema, where it could shadow the access tables.
+may create in the database, in its temporary schema or in another schema, where it could
+shadow the access tables.
 """
 
 from __future__ import annotations
@@ -144,6 +145,7 @@ _WRITABLE_TABLES = sa.text(
           AND EXISTS (
               SELECT FROM member_roles AS r
               WHERE has_database_privilege(r.oid, d.oid, 'CREATE')
+                 OR has_database_privilege(r.oid, d.oid, 'TEMPORARY')
           )
         UNION ALL
         SELECT 2, 'schema ' || n.nspname
@@ -194,8 +196,10 @@ async def acl_tables_writable(engine: AsyncEngine) -> tuple[str, ...]:
 
     The login must also create nothing. With CREATE on the current database it could
     create a schema named after itself, and its default ``search_path`` would read that
-    schema's tables before the ones in ``public``. CREATE on any schema but the
-    ``pg_`` ones and ``information_schema`` counts as well.
+    schema's tables before the ones in ``public``. With TEMPORARY it could create a
+    temporary ``acl_grants``, which every lookup by an unqualified name reads first on
+    that pooled connection; PUBLIC holds TEMPORARY unless migration 0053 revoked it.
+    CREATE on any schema but the ``pg_`` ones and ``information_schema`` counts as well.
 
     SQLite has no grants, so the answer there is empty without connecting. Any other
     dialect is read as Postgres.
@@ -206,8 +210,8 @@ async def acl_tables_writable(engine: AsyncEngine) -> tuple[str, ...]:
 
     Returns:
         The table names in alphabetical order, then ``database <name>`` when the login
-        may create in the current database, then ``schema <name>`` for each schema it
-        may create in. Empty when the login can neither write to nor block writes to
+        may create in the current database or its temporary schema, then
+        ``schema <name>`` for each schema it may create in. Empty when the login can neither write to nor block writes to
         any table, and can create nothing.
 
     Raises:

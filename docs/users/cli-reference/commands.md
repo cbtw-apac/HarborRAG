@@ -77,7 +77,7 @@ These operations have no command.
 
 Create a tenant's first admin, or with --reissue a new key for an existing admin.
 
-Without --reissue, creates the admin user, an admin group with an admin grant on the whole tenant, and a personal key. With --reissue, gives a new personal key to the user named by --email, who must be in a group with an admin grant on the whole tenant. The key's secret goes only to the output file. Prints the IDs, the key's expiry and the file.
+Without --reissue, creates the admin user, an admin group with an admin grant on the whole tenant, and a personal key. With --reissue, gives a new personal key to the user named by --email, who must be in a group with an admin grant on the whole tenant. The key's secret goes only to the output file. Prints the IDs, the key's environment and expiry, and the file. The key works only on a server with the same HARBORRAG_ENV.
 
 ```text
 harborrag auth bootstrap-admin [OPTIONS]
@@ -90,7 +90,7 @@ harborrag auth bootstrap-admin [OPTIONS]
 | `--name` | text |  | The admin's display name; required unless --reissue. |
 | `--key-name` | text | `admin` | Name of the admin's key. |
 | `--group-name` | text |  | Name of the admin group; default tenant-admins. Not with --reissue. |
-| `--reissue` | boolean | `false` | Issue a new key to the existing admin named by --email, for a tenant whose admin keys expired or were revoked; creates no user, group or grant. |
+| `--reissue` | boolean | `false` | Issue a new key to the existing admin named by --email, whose key expired, was revoked or was lost. Revokes no key and creates no user, group or grant. |
 | `--secret-output` | path |  | New file to receive the key (mode 0600); default ~/.harborrag/keys/&lt;key-name&gt;.key. |
 | `--migrate` | boolean | `false` | Apply pending control-plane migrations if the control database is behind. |
 | `--tenant TENANT_ID` | text |  | Tenant to bootstrap; required. Never defaults: HARBORRAG_TENANT_ID and the profile are ignored. |
@@ -119,7 +119,7 @@ harborrag auth keys list [OPTIONS]
 
 Revoke one key by id, or all active keys of an owner in a tenant (offboarding).
 
-Pass --key-id alone, or --owner together with an explicit --tenant.
+Pass --key-id alone, or --owner together with an explicit --tenant. The HTTP API may accept the key for up to HARBORRAG_ACCESS_CACHE_TTL_SECONDS more, 60 by default.
 
 ```text
 harborrag auth keys revoke [OPTIONS]
@@ -127,7 +127,7 @@ harborrag auth keys revoke [OPTIONS]
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--reason` | text | required | Recorded in the audit trail. |
+| `--reason` | text | required | Stored with the key, not in the audit log. |
 | `--key-id` | text |  | One key; do not combine with --tenant. |
 | `--owner` | text |  | Every active key of one owner: user:&lt;user_id&gt;, group:&lt;group_id&gt;, or a migrated key's old owner; needs an explicit --tenant. |
 | `--tenant TENANT_ID` | text |  | Required with --owner, and not allowed with --key-id. Never defaults: HARBORRAG_TENANT_ID and the profile are ignored. |

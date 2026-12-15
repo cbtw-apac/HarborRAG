@@ -1,7 +1,8 @@
 """The in-memory permission store's own test controls.
 
 The port behaviour it shares with the SQL reader is pinned by the contract suite in
-``packages/harborrag-adapters/tests/acl/test_permission_reader_contract.py``.
+``packages/harborrag-adapters/tests/acl/test_permission_reader_contract.py``. Three of
+those cases are repeated here, so the core suite alone catches a broken fake.
 """
 
 from __future__ import annotations
@@ -261,3 +262,43 @@ def test_remove_member_of_a_non_member_is_a_key_error() -> None:
 
     with pytest.raises(KeyError):
         store.remove_member("eng.user", "Recruitment")
+
+
+@pytest.mark.asyncio
+async def test_fake_caller_grants_are_ordered_by_grant_id() -> None:
+    """Kills the mutant that returns grants in corpus order, which is descending by ID."""
+    store, raw_keys = build()
+    loaded = await store.load_key(key_id_of(raw_keys["hr.user"]))
+    assert loaded is not None
+
+    _, grants = await store.caller_grants(loaded.caller)
+
+    assert len(grants) > 1
+    assert [grant.grant_id for grant in grants] == sorted(grant.grant_id for grant in grants)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key_name", ["hr.user", "workflow.service"])
+async def test_fake_caller_named_with_another_tenant_has_no_groups_or_grants(
+    key_name: str,
+) -> None:
+    """Kills the mutant that ignores ``caller.tenant_id`` and returns the groups anyway."""
+    store, raw_keys = build()
+    loaded = await store.load_key(key_id_of(raw_keys[key_name]))
+    assert loaded is not None
+    assert loaded.group_ids
+    elsewhere = Caller(loaded.caller.kind, loaded.caller.id, TenantId("CANARY-TENANT-B"))
+
+    assert await store.caller_grants(elsewhere) == (frozenset(), ())
+
+
+@pytest.mark.asyncio
+async def test_fake_document_facts_of_no_ids_skips_the_store() -> None:
+    """Kills the mutants that count the call or check ``fail`` before checking for no IDs."""
+    store, _ = build()
+    store.fail = True
+
+    facts = await store.document_facts([])
+
+    assert dict(facts) == {}
+    assert store.calls["document_facts"] == 0
