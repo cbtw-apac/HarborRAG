@@ -158,18 +158,26 @@ def test_strict_hook_fails_a_skipping_acl_test_in_a_real_run(
 
 
 def test_acl_gates_job_runs_the_acl_group_with_strict_skips() -> None:
-    """Kills the mutants that drop ``-n 0``, strict mode or the PostgreSQL service."""
+    """Kills the mutants that drop ``-n 0``, strict mode or one of the three stores.
+
+    Without the FalkorDB service and its URL, the live graph-label test fails under CI.
+    """
     job = _jobs()["acl-gates"]
     run_steps = [step for step in job["steps"] if "-m acl" in step.get("run", "")]
     images = {service["image"] for service in job["services"].values()}
 
     assert len(run_steps) == 1
     assert "-n 0" in run_steps[0]["run"]
-    assert images == {"postgres:15.19-alpine"}
+    assert images == {
+        "postgres:15.19-alpine",
+        "qdrant/qdrant:v1.18.3",
+        "falkordb/falkordb:v4.20.1",
+    }
     assert run_steps[0]["env"]["HARBORRAG_ACL_STRICT"] == "1"
     assert run_steps[0]["env"]["HARBORRAG_ACL_TEST_POSTGRES_URL"].startswith(
         "postgresql+asyncpg://"
     )
+    assert run_steps[0]["env"]["HARBORRAG_ACL_TEST_FALKORDB_URL"] == "redis://127.0.0.1:6379"
 
 
 def test_acl_gates_coverage_reaches_the_coverage_gate() -> None:

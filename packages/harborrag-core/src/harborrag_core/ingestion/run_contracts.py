@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TypeGuard
 
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.limits import (
     MAX_RETRY_DOCUMENT_IDS,
     validate_discovery_concurrency,
@@ -221,6 +222,8 @@ class PreparedSourceSubmission:
         continue_after_batches: Batches a source workflow completes before it
             continues as new, from 1 to 100.
         run_settings: Settings pinned for the run, or ``None`` for the boot values.
+        labels: Access labels of the connection, in ``tenant_id``. ``None`` only on a
+            run submitted before labels existed.
     """
 
     task_id: str
@@ -240,9 +243,10 @@ class PreparedSourceSubmission:
     batch_size: int = 200
     continue_after_batches: int = 25
     run_settings: RunSettings | None = None
+    labels: SourceLabels | None = None
 
     def __post_init__(self) -> None:
-        """Reject blank identities, oversized task ids and out-of-range limits."""
+        """Reject blank identities, oversized task ids, out-of-range limits and foreign labels."""
         identities = (
             self.task_id,
             self.tenant_id,
@@ -264,6 +268,8 @@ class PreparedSourceSubmission:
         validate_discovery_concurrency(self.discovery_concurrency)
         if self.missing_threshold < 1:
             raise ValueError("missing_threshold must be positive")
+        if self.labels is not None and self.labels.tenant_id != self.tenant_id:
+            raise ValueError("source labels must belong to the run's tenant")
 
 
 @dataclass(frozen=True, slots=True)

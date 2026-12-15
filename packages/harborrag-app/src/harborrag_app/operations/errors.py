@@ -52,6 +52,7 @@ CATALOG: Mapping[str, int] = {
     "reference_not_found": 422,
     "mode_unavailable": 422,
     "connection_out_of_scope": 422,
+    "source_mapping_invalid": 422,
     "rate_limited": 429,
     "internal_error": 500,
     "access_filter_required": 500,

@@ -9,7 +9,11 @@ from temporalio import activity
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 
-from harborrag_core.contracts.errors import HarborConflictError, HarborValidationError
+from harborrag_core.contracts.errors import (
+    HarborConflictError,
+    HarborValidationError,
+    SourceMappingError,
+)
 from harborrag_core.ingestion import DocumentIngestionOutcome
 from harborrag_core.ingestion.run_contracts import SourceSubmission
 from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
@@ -94,8 +98,9 @@ class IngestionActivities(RetryActivitiesMixin, SourceActivitiesMixin):
 
         Raises:
             ApplicationError: Non-retryable when the worker lacks settings or a
-                connection store, or the connection is removed, being deleted or
-                invalid, since none of these heal on retry.
+                connection store, or the connection is removed, being deleted, invalid
+                or maps to no project of its tenant, since none of these heal on retry.
+                An unmapped connection fails with type ``source_mapping_invalid``.
         """
         settings = self._settings
         temporal_config = self._temporal_config
@@ -122,6 +127,10 @@ class IngestionActivities(RetryActivitiesMixin, SourceActivitiesMixin):
                 ),
                 connection=connection,
             )
+        except SourceMappingError as error:
+            raise ApplicationError(
+                "source mapping is invalid", type=error.error_code, non_retryable=True
+            ) from error
         except (ValueError, HarborValidationError, HarborConflictError) as error:
             raise ApplicationError(
                 str(error), type=type(error).__name__, non_retryable=True

@@ -79,6 +79,7 @@ class SourceDescriptorMapper:
                             configuration_fingerprint=request.configuration_fingerprint,
                             force_reprocess=request.force_reprocess,
                             run_settings=request.run_settings,
+                            labels=request.labels,
                         ),
                         document_id=document_id,
                     ),

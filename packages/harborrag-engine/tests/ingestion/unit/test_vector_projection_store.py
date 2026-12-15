@@ -1,9 +1,12 @@
+"""Staging, provisioning and verification of evidence points in an in-memory vector index."""
+
 from __future__ import annotations
 
 import pytest
 
 from harborrag_core.chunking import ChunkKind, CitationLocator, ConnectorType, RecordKind
 from harborrag_core.ingestion import VectorEvidenceRecord, VectorPayload, VectorProjectionBatch
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import SparseVector, VectorIndexRecord, VectorIndexScanPage
 from harborrag_engine.ingestion import (
@@ -13,6 +16,8 @@ from harborrag_engine.ingestion import (
 )
 
 pytestmark = pytest.mark.unit
+
+LABELS = SourceLabels(tenant_id="tenant-1", project_id="project-1", source_id="source-1")
 
 
 class InMemoryVectorRepository:
@@ -71,6 +76,7 @@ class InMemoryVectorRepository:
 def point(
     point_id: str,
 ) -> VectorEvidenceRecord:
+    """Return one evidence point of ``document-1`` version ``version-1``."""
     return VectorEvidenceRecord(
         point_id=point_id,
         tenant_id="tenant-1",
@@ -95,6 +101,7 @@ def point(
 
 @pytest.mark.asyncio
 async def test_store_provisions_stages_and_verifies_named_hybrid_collections() -> None:
+    """Staging twice stores one point per ID in a named dense and sparse collection."""
     repository = InMemoryVectorRepository()
     store = VectorProjectionStore(
         repository,  # type: ignore[arg-type]
@@ -106,8 +113,8 @@ async def test_store_provisions_stages_and_verifies_named_hybrid_collections() -
     )
 
     await store.provision(context=context)
-    await store.stage(batch, context=context)
-    await store.stage(batch, context=context)
+    await store.stage(batch, labels=LABELS, context=context)
+    await store.stage(batch, labels=LABELS, context=context)
     verification = await store.verify(batch, context=context)
 
     assert {spec.index_name for spec in repository.specs} == {EVIDENCE_INDEX}
@@ -121,6 +128,7 @@ async def test_store_provisions_stages_and_verifies_named_hybrid_collections() -
 
 @pytest.mark.asyncio
 async def test_store_verification_rejects_missing_and_mismatched_points() -> None:
+    """Verification names the point that is missing and the one whose payload differs."""
     repository = InMemoryVectorRepository()
     store = VectorProjectionStore(
         repository,  # type: ignore[arg-type]
@@ -131,7 +139,7 @@ async def test_store_verification_rejects_missing_and_mismatched_points() -> Non
         evidence_records=(point("evidence-1"), point("evidence-2")),
     )
     await store.provision(context=context)
-    await store.stage(batch, context=context)
+    await store.stage(batch, labels=LABELS, context=context)
     stored = repository.points[EVIDENCE_INDEX]["evidence-1"]
     repository.points[EVIDENCE_INDEX]["evidence-1"] = stored.model_copy(
         update={
@@ -152,6 +160,7 @@ async def test_store_verification_rejects_missing_and_mismatched_points() -> Non
 
 @pytest.mark.asyncio
 async def test_store_restage_removes_stale_points_for_same_document_version() -> None:
+    """Re-staging a smaller batch deletes the version's points it no longer has."""
     repository = InMemoryVectorRepository()
     store = VectorProjectionStore(
         repository,  # type: ignore[arg-type]
@@ -163,8 +172,8 @@ async def test_store_restage_removes_stale_points_for_same_document_version() ->
     )
     replacement = VectorProjectionBatch.assemble(evidence_records=(point("evidence-1"),))
 
-    await store.stage(first, context=context)
-    await store.stage(replacement, context=context)
+    await store.stage(first, labels=LABELS, context=context)
+    await store.stage(replacement, labels=LABELS, context=context)
     verification = await store.verify(replacement, context=context)
 
     assert verification.valid is True

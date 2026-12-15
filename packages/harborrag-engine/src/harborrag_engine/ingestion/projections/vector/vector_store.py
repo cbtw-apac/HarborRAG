@@ -24,6 +24,8 @@ from harborrag_core.ingestion import (
     VectorProjectionBatch,
     VectorProjectionVerification,
 )
+from harborrag_core.ingestion.label_rules import require_tenant_labels
+from harborrag_core.ingestion.labels import LABEL_PAYLOAD_KEYS, LABEL_TENANT_KEY, SourceLabels
 from harborrag_core.ports.indexing import VectorIndexRepositoryPort
 from harborrag_core.storage import StorageOperationContext
 
@@ -71,6 +73,12 @@ both indexed, because tracing a parent filter to its attachments looks up both.
 ``graph_source_node_key`` joins the graph to its evidence. Times, people,
 labels and components are the source's own descriptors that results are
 narrowed on.
+"""
+SOURCE_LABEL_INDEXES: tuple[str, ...] = LABEL_PAYLOAD_KEYS
+"""Payload keys that carry a point's tenant, project and source labels.
+
+They are indexed so access filters stay fast, and kept out of
+``EVIDENCE_PAYLOAD_INDEXES`` so callers can never filter on them.
 """
 _MAXIMUM_FILTERED_SCAN_PAGES = 10_000
 _SCAN_PAGE_SIZE = 256
@@ -129,7 +137,8 @@ class VectorProjectionPolicy:
                 too, or ``None`` for the shared payload indexes only.
 
         Returns:
-            The spec, with numeric field paths indexed for ranges.
+            The spec, with numeric field paths indexed for ranges and the
+            tenant label named as the tenant index.
         """
         declared = self.field_indexes.get(tenant_id, ()) if tenant_id is not None else ()
         paths = sorted({item.path for item in declared} - set(EVIDENCE_PAYLOAD_INDEXES))
@@ -140,10 +149,11 @@ class VectorProjectionPolicy:
             dense_vector_name=self.dense_vector_name,
             sparse_vector_name=self.sparse_vector_name,
             sparse_idf=True,
-            metadata_indexes=[*EVIDENCE_PAYLOAD_INDEXES, *paths],
+            metadata_indexes=[*EVIDENCE_PAYLOAD_INDEXES, *SOURCE_LABEL_INDEXES, *paths],
             float_metadata_indexes=sorted(
                 {item.path for item in declared if item.numeric} & set(paths)
             ),
+            tenant_index=LABEL_TENANT_KEY,
         )
 
 
@@ -178,18 +188,26 @@ class VectorProjectionStore:
         self,
         batch: VectorProjectionBatch,
         *,
+        labels: SourceLabels,
         context: StorageOperationContext,
     ) -> None:
-        """Write one document version's evidence points.
+        """Write one document version's evidence points, stamped with its labels.
 
         Stored points of the same version that the batch no longer has are
         deleted before the batch is upserted.
 
         Args:
             batch: Evidence points of one document version.
+            labels: Tenant, project and source of the document, merged into
+                every point's payload.
             context: Storage context of the tenant.
+
+        Raises:
+            SourceLabelsInvalidError: The labels belong to another tenant than
+                the context. Nothing is read or written.
         """
-        evidence_points = self._points(batch.evidence_records)
+        require_tenant_labels(labels, str(context.tenant_id))
+        evidence_points = self._labelled(self._points(batch.evidence_records), labels)
         stale_ids = await self._stale_version_point_ids(evidence_points, context=context)
         if stale_ids:
             await self._repository.delete_records(EVIDENCE_INDEX, stale_ids, context=context)
@@ -265,6 +283,31 @@ class VectorProjectionStore:
             mismatched_payload_point_ids=mismatched_payload,
         )
 
+    async def unlabelled_point_count(
+        self,
+        document_version_id: str,
+        labels: SourceLabels,
+        *,
+        context: StorageOperationContext,
+    ) -> int:
+        """Count a version's stored points whose labels are missing or differ.
+
+        Args:
+            document_version_id: Document version whose points are read.
+            labels: Labels every point of the version must carry.
+            context: Storage context of the tenant.
+
+        Returns:
+            The number of points lacking any label key or holding another value.
+        """
+        expected = labels.payload()
+        records = await self._scan_versions({document_version_id}, context=context)
+        return sum(
+            1
+            for record in records
+            if any(record.payload.get(key) != value for key, value in expected.items())
+        )
+
     async def delete_manifest(
         self,
         manifest: ProjectionManifest,
@@ -313,6 +356,15 @@ class VectorProjectionStore:
         }
         if not versions:
             return await self._get(EVIDENCE_INDEX, expected, context=context)
+        return await self._scan_versions(versions, context=context)
+
+    async def _scan_versions(
+        self,
+        versions: set[str],
+        *,
+        context: StorageOperationContext,
+    ) -> list[VectorIndexRecord]:
+        """Return every stored point of the given document versions."""
         records: list[VectorIndexRecord] = []
         cursor: str | None = None
         seen_cursors: set[str] = set()
@@ -366,6 +418,17 @@ class VectorProjectionStore:
         Extra stored keys are allowed.
         """
         return all(actual.get(key) == value for key, value in expected.items())
+
+    @staticmethod
+    def _labelled(
+        points: Sequence[VectorIndexRecord],
+        labels: SourceLabels,
+    ) -> tuple[VectorIndexRecord, ...]:
+        """Return the points with the label payload merged in."""
+        return tuple(
+            point.model_copy(update={"payload": {**point.payload, **labels.payload()}})
+            for point in points
+        )
 
     @staticmethod
     def _points(

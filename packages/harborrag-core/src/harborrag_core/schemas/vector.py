@@ -1,3 +1,8 @@
+"""Backend-independent vector index, record and search schemas.
+
+Adapters translate these into their backend's types. Nothing here names a backend.
+"""
+
 from __future__ import annotations
 
 from enum import StrEnum
@@ -11,6 +16,7 @@ from harborrag_core.schemas.ids import TenantId
 
 
 def _validate_dense_vector(value: list[float], *, label: str = "") -> list[float]:
+    """Reject an empty dense vector or one holding a value that is not finite."""
     prefix = f"{label} " if label else ""
     if not value:
         raise ValueError(f"{prefix}vector must not be empty")
@@ -43,7 +49,7 @@ class FilterOperator(StrEnum):
 
 
 class VectorFilterCondition(StrictModel):
-    """Provides field condition behavior."""
+    """One condition on a payload field."""
 
     field: str = Field(min_length=1)
     operator: FilterOperator = FilterOperator.EQUALS
@@ -51,7 +57,7 @@ class VectorFilterCondition(StrictModel):
 
 
 class VectorFilter(StrictModel):
-    """Provides vector filter behavior."""
+    """Payload conditions a point must, should and must not match."""
 
     must: list[VectorFilterCondition] = Field(default_factory=list)
     should: list[VectorFilterCondition] = Field(default_factory=list)
@@ -59,13 +65,14 @@ class VectorFilter(StrictModel):
 
 
 class SparseVector(StrictModel):
-    """Provides sparse vector behavior."""
+    """A sparse vector as sorted, unique indices and their positive values."""
 
     indices: list[int]
     values: list[float]
 
     @model_validator(mode="after")
     def validate_lengths(self) -> SparseVector:
+        """Reject unpaired, negative, unsorted or repeated indices and non-positive values."""
         if len(self.indices) != len(self.values):
             raise ValueError("sparse indices and values must have equal lengths")
         if any(index < 0 for index in self.indices):
@@ -80,29 +87,52 @@ class SparseVector(StrictModel):
 
 
 class VectorIndexSpec(StrictModel):
-    """Describes one logical vector index independently of its backend."""
+    """Describes one logical vector index independently of its backend.
+
+    Attributes:
+        index_name: Logical index name.
+        dimension: Length of each dense vector.
+        distance: Similarity measure of the dense vectors.
+        tenant_scoped: Every point belongs to one tenant.
+        metadata_indexes: Payload fields indexed for filtering.
+        float_metadata_indexes: The members of ``metadata_indexes`` that hold numbers and
+            are range-filtered. A backend cannot infer that from an empty collection, and
+            a keyword index on a number leaves every range filter on it scanning all points.
+        dense_vector_name: Name of the dense vector, or ``None`` for an unnamed one.
+        sparse_vector_name: Name of the sparse vector, or ``None`` when there is none.
+        sparse_idf: The backend weights sparse terms by inverse document frequency.
+        tenant_index: The member of ``metadata_indexes`` that holds the tenant label, which
+            a backend may use to store each tenant's points together. ``None`` for none.
+    """
 
     index_name: str = Field(min_length=1)
     dimension: int = Field(ge=1)
     distance: VectorDistance = VectorDistance.COSINE
     tenant_scoped: bool = True
     metadata_indexes: list[str] = Field(default_factory=list)
-    # The members of ``metadata_indexes`` that hold numbers and are range-filtered.
-    # A backend cannot infer that from an empty collection, and a keyword index on
-    # a number leaves every ``gte``/``lte`` filter on it scanning all points.
     float_metadata_indexes: list[str] = Field(default_factory=list)
     dense_vector_name: str | None = None
     sparse_vector_name: str | None = None
     sparse_idf: bool = True
+    tenant_index: str | None = None
 
     @model_validator(mode="after")
     def validate_float_indexes(self) -> VectorIndexSpec:
+        """Reject a float index that is not also a metadata index."""
         if not set(self.float_metadata_indexes) <= set(self.metadata_indexes):
             raise ValueError("float metadata indexes must also be metadata indexes")
         return self
 
     @model_validator(mode="after")
+    def validate_tenant_index(self) -> VectorIndexSpec:
+        """Reject a tenant index that is not also a metadata index."""
+        if self.tenant_index is not None and self.tenant_index not in self.metadata_indexes:
+            raise ValueError("the tenant index must also be a metadata index")
+        return self
+
+    @model_validator(mode="after")
     def validate_vector_names(self) -> VectorIndexSpec:
+        """Reject a sparse vector without a named dense vector, or two vectors of one name."""
         if self.sparse_vector_name is not None and self.dense_vector_name is None:
             raise ValueError("a sparse vector collection requires a named dense vector")
         if (
@@ -127,6 +157,7 @@ class VectorIndexRecord(StrictModel):
     @field_validator("vector")
     @classmethod
     def validate_vector(cls, value: list[float]) -> list[float]:
+        """Reject an empty dense vector or one holding a value that is not finite."""
         return _validate_dense_vector(value)
 
 
@@ -145,6 +176,7 @@ class VectorSearchQuery(StrictModel):
     @field_validator("vector")
     @classmethod
     def validate_vector(cls, value: list[float]) -> list[float]:
+        """Reject an empty query vector or one holding a value that is not finite."""
         return _validate_dense_vector(value, label="query")
 
 
@@ -169,27 +201,31 @@ class HybridSearchQuery(VectorSearchQuery):
 
 
 class VectorSearchResult(StrictModel):
-    """Represents vector search result data shared across HarborRAG layers."""
+    """One point a vector search returned, with its scores.
+
+    Attributes:
+        id: Point ID.
+        score: Rank score from 0 to 1. On the hybrid lane it is a reciprocal-rank fusion
+            value rescaled into that range, so the top hit sits near 1.0 whether or not
+            anything matched.
+        raw_score: Score as the backend returned it.
+        relevance: The point's measured dense similarity to the query (cosine, clamped at
+            zero, 0 to 1), the only number here a caller may threshold on. ``None`` when
+            the lane cannot say, such as a point scored only by unbounded sparse BM25.
+        payload: Stored payload of the point.
+        vector: Dense vector, when the query asked for vectors.
+    """
 
     id: str
     score: float = Field(ge=0, le=1)
     raw_score: float
-    # How similar this point actually is to the query, normalized to 0..1, or
-    # ``None`` when the lane cannot say. Distinct from ``score``: on the
-    # hybrid lane ``score`` is a reciprocal-rank fusion value rescaled into a
-    # 0..1 shape, so its top hit sits near 1.0 whether or not anything matched.
-    # ``relevance`` is the point's measured dense similarity to the query (cosine,
-    # clamped at zero), the only number here a caller may threshold on. A sparse
-    # BM25 score is unbounded and not comparable across queries, so a point the
-    # backend can only score that way reports ``None`` rather than a squashed
-    # keyword score dressed up as similarity.
     relevance: float | None = Field(default=None, ge=0, le=1)
     payload: dict[str, Any] = Field(default_factory=dict)
     vector: list[float] | None = None
 
 
 class VectorIndexScanPage(StrictModel):
-    """Represents vector scan page data shared across HarborRAG layers."""
+    """One page of index records and the cursor of the next page."""
 
     records: list[VectorIndexRecord]
     next_cursor: str | None = None

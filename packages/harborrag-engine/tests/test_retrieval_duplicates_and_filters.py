@@ -15,6 +15,7 @@ from harborrag_engine.ingestion.projections.vector import (
     SourceFieldIndex,
     VectorProjectionPolicy,
 )
+from harborrag_engine.ingestion.projections.vector.vector_store import SOURCE_LABEL_INDEXES
 from harborrag_engine.retrieval import (
     ActiveVersionCandidateValidator,
     AuthoritativeProjectionSearch,
@@ -52,6 +53,7 @@ def _search(evidence: list[VectorSearchResult]) -> AuthoritativeProjectionSearch
 
 
 def test_collapse_keeps_the_best_ranked_copy_and_never_merges_unhashed_hits() -> None:
+    """Only the first of several hits with one hash stays; hits without a hash all stay."""
     items = [("a", "h1"), ("b", "h1"), ("c", None), ("d", None), ("e", "h2"), ("f", "h1")]
 
     kept, collapsed = collapse_duplicates(items, lambda item: item[1])
@@ -61,6 +63,7 @@ def test_collapse_keeps_the_best_ranked_copy_and_never_merges_unhashed_hits() ->
 
 
 def test_duplicates_past_the_page_are_not_counted_as_collapsed() -> None:
+    """A duplicate beyond the page limit is never reached, so it is not counted."""
     items = [("a", "h1"), ("b", "h2"), ("c", "h1")]
 
     _, collapsed = collapse_duplicates(items, lambda item: item[1], limit=2)
@@ -71,7 +74,6 @@ def test_duplicates_past_the_page_are_not_counted_as_collapsed() -> None:
 @pytest.mark.asyncio
 async def test_a_page_of_one_repeated_comment_is_backfilled_with_distinct_hits() -> None:
     """Five copies of one file attached to one issue become one hit plus four others."""
-
     evidence = [
         *(_hit(index, "bounced", subject="jira://ENG/ENG-1") for index in range(5)),
         *(_hit(index, f"distinct-{index}") for index in range(5, 20)),
@@ -93,8 +95,7 @@ async def test_a_page_of_one_repeated_comment_is_backfilled_with_distinct_hits()
 
 
 def test_the_same_text_on_different_subjects_is_different_evidence() -> None:
-    """ "Approved by Example Corp" on two different issues says two things."""
-
+    """The same approval text on two different issues says two things."""
     issue_a = {"content_hash": "passed", "source_item_id": "jira://ENG/ENG-1"}
     attachment_a = {"content_hash": "passed", "parent_source_item_id": "jira://ENG/ENG-1"}
     issue_b = {"content_hash": "passed", "source_item_id": "jira://ENG/ENG-2"}
@@ -108,6 +109,7 @@ def test_the_same_text_on_different_subjects_is_different_evidence() -> None:
 
 @pytest.mark.asyncio
 async def test_the_window_widens_when_it_holds_too_few_distinct_hits() -> None:
+    """A window full of copies is searched again with a wider window."""
     evidence = [
         *(_hit(index, "same", subject="jira://ENG/ENG-1") for index in range(30)),
         *(_hit(index, f"distinct-{index}") for index in range(30, 40)),
@@ -135,6 +137,7 @@ async def test_the_window_widens_when_it_holds_too_few_distinct_hits() -> None:
 
 
 def test_indexed_keys_and_prefixed_families_are_accepted() -> None:
+    """Indexed keys and the ``fields.`` and ``facet.`` families pass key validation."""
     validate_evidence_filter_keys(
         ["issue_key", "status", "labels", "fields.skill_set", "facet.years_experience"]
     )
@@ -144,6 +147,7 @@ def test_indexed_keys_and_prefixed_families_are_accepted() -> None:
     "key", ["document_title", "content", "fields.Skill Set", "fields.", "tenant_id"]
 )
 def test_an_unindexed_key_is_rejected_with_the_supported_list(key: str) -> None:
+    """An unindexed key is named in the error, which lists the supported keys."""
     with pytest.raises(HarborValidationError, match="unsupported evidence filter") as caught:
         validate_evidence_filter_keys([key])
 
@@ -152,6 +156,7 @@ def test_an_unindexed_key_is_rejected_with_the_supported_list(key: str) -> None:
 
 
 def test_a_range_on_an_exact_match_key_is_refused() -> None:
+    """A range condition on a keyword key is rejected."""
     with pytest.raises(HarborValidationError, match="exact-match only"):
         validate_evidence_filter(
             VectorFilter(
@@ -167,6 +172,7 @@ def test_a_range_on_an_exact_match_key_is_refused() -> None:
 
 
 def test_the_filters_schema_is_rendered_from_the_provisioned_indexes() -> None:
+    """The schema's key enum is the evidence payload indexes and nothing else."""
     schema = evidence_filters_schema()
     names = schema["propertyNames"]["anyOf"]  # type: ignore[index]
 
@@ -179,6 +185,7 @@ def test_the_filters_schema_is_rendered_from_the_provisioned_indexes() -> None:
 
 
 def test_the_filters_schema_accepts_indexed_and_prefixed_keys_only() -> None:
+    """The JSON schema validates indexed and prefixed keys and refuses any other."""
     validator = Draft202012Validator(evidence_filters_schema())
 
     assert validator.is_valid({"status": "Done", "labels": ["a", "b"]})
@@ -189,6 +196,7 @@ def test_the_filters_schema_accepts_indexed_and_prefixed_keys_only() -> None:
 
 
 def test_provisioning_indexes_the_tenants_declared_source_fields() -> None:
+    """A tenant's declared paths follow the shared and label indexes; other tenants get none."""
     policy = VectorProjectionPolicy(
         dimension=3,
         field_indexes={
@@ -203,9 +211,10 @@ def test_provisioning_indexes_the_tenants_declared_source_fields() -> None:
     other = policy.index("evidence", tenant_id="OTHER")
 
     assert spec.metadata_indexes[: len(EVIDENCE_PAYLOAD_INDEXES)] == list(EVIDENCE_PAYLOAD_INDEXES)
-    assert spec.metadata_indexes[len(EVIDENCE_PAYLOAD_INDEXES) :] == [
+    shared = [*EVIDENCE_PAYLOAD_INDEXES, *SOURCE_LABEL_INDEXES]
+    assert spec.metadata_indexes[len(shared) :] == [
         "fields.skill_set",
         "fields.years_of_experience",
     ]
     assert spec.float_metadata_indexes == ["fields.years_of_experience"]
-    assert other.metadata_indexes == list(EVIDENCE_PAYLOAD_INDEXES)
+    assert other.metadata_indexes == shared

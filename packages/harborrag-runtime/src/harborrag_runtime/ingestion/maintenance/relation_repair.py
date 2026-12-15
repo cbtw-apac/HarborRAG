@@ -16,13 +16,14 @@ from typing import Protocol
 from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
 from harborrag_adapters.repositories.database.ingestion_control import UnresolvedSourceRelation
 from harborrag_core.chunking import ChunkRecord
-from harborrag_core.contracts.errors import StorageNotFoundError
+from harborrag_core.contracts.errors import SourceLabelsInvalidError, StorageNotFoundError
 from harborrag_core.domain.document import Document
 from harborrag_core.ingestion import (
     ActiveSourceDocument,
     ChangeFingerprintBuilder,
     ProcessingProfile,
 )
+from harborrag_core.ingestion.label_rules import GraphWriteLabels
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.ports import KnowledgeGraphRepositoryPort
 from harborrag_core.ports.artifacts import CanonicalDocumentArtifactPort, ChunkArtifactReaderPort
@@ -35,7 +36,10 @@ from harborrag_engine.ingestion import (
     target_connector_type,
 )
 from harborrag_engine.ingestion.maintenance.relation_supersession import document_relations
-from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
+from harborrag_engine.ingestion.release.models import (
+    DocumentReleaseRequest,
+    stored_document_labels,
+)
 
 logger = logging.getLogger("harborrag.runtime.ingestion.relation_repair")
 
@@ -353,6 +357,10 @@ class GraphRelationRepairService:
         ingestion for it would be wrong. A skip is not "unresolved": nothing says any of its
         links lack a target.
 
+        Skips a document whose row holds no labels too, because its links could only be
+        written unlabelled. An unchanged document keeps such a row run after run, so failing
+        here would fail every run of its connection.
+
         Replaces the owning version's whole link set, including an empty set. That handles
         reverse links and targets that moved after a prior repair, which reconstructing the
         initial guessed endpoints cannot name.
@@ -443,10 +451,25 @@ class GraphRelationRepairService:
             for node_key in (relation.source_node_key, relation.target_node_key)
         }
         nodes = tuple(node for node in graph.nodes if node.node_key in endpoint_keys)
+        try:
+            stored = await stored_document_labels(self._control.document_versions, document_id)
+        except SourceLabelsInvalidError as error:
+            log_failure(
+                logger,
+                "ingestion.relation_repair_skipped",
+                error,
+                FailureKind.EXPECTED,
+                document_id=document_id,
+                document_version_id=str(snapshot.document_version_id),
+                reason="document_unlabelled",
+            )
+            return (0, 0, 0)
+        labels = GraphWriteLabels(stored, chunks[0].source_scope_id)
         await self._graph.replace_source_relations(
             str(snapshot.document_version_id),
             nodes,
             relations,
+            labels=labels,
             context=context,
         )
         verification = await self._graph.verify_projection(

@@ -1,9 +1,14 @@
-"""Semantic-v6 writer/verifier for unified structural and semantic topology."""
+"""Semantic-v6 writer/verifier for unified structural and semantic topology.
+
+Entity nodes and edges carry the labels of the build's document, and verify reads them
+back with every other property.
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology import DocumentTopologyBuild
 from harborrag_core.topology.extraction import digest
@@ -14,14 +19,31 @@ from .unified_topology_builder import UnifiedTopologyBuilder
 
 
 class UnifiedTopologyProjection:
+    """Write and verify a semantic-v3 to v6 build over the structural knowledge graph.
+
+    Args:
+        database: Graph of the build's tenant.
+    """
+
     def __init__(self, database: FalkorDBClient) -> None:
         self._database = database
         self._builder = UnifiedTopologyBuilder()
 
     async def write(
-        self, build: DocumentTopologyBuild, *, context: StorageOperationContext
+        self,
+        build: DocumentTopologyBuild,
+        *,
+        labels: SourceLabels,
+        context: StorageOperationContext,
     ) -> None:
-        rows = self._builder.build(build, str(context.tenant_id))
+        """Describe the build's chunks, then merge its labelled entities and edges.
+
+        Args:
+            build: The accepted build.
+            labels: Labels of the build's document.
+            context: Storage context of the tenant that owns the build.
+        """
+        rows = self._builder.build(build, str(context.tenant_id), labels=labels)
         await self._remove_legacy_semantic_rows(build, str(context.tenant_id))
         await self._write_chunks(rows.chunks)
         await self._write_supported_structures(build, str(context.tenant_id))
@@ -111,9 +133,23 @@ class UnifiedTopologyProjection:
         )
 
     async def verify(
-        self, build: DocumentTopologyBuild, *, context: StorageOperationContext
+        self,
+        build: DocumentTopologyBuild,
+        *,
+        labels: SourceLabels,
+        context: StorageOperationContext,
     ) -> bool:
-        rows = self._builder.build(build, str(context.tenant_id))
+        """Report whether the stored chunks, entities and edges match the labelled build.
+
+        Args:
+            build: The build that was written.
+            labels: Labels of the build's document.
+            context: Storage context of the tenant that owns the build.
+
+        Returns:
+            ``True`` when the store holds exactly the build's rows.
+        """
+        rows = self._builder.build(build, str(context.tenant_id), labels=labels)
         params = {"tenant_id": str(context.tenant_id), "build_id": build.build_id}
         chunks = await read_rows(
             self._database,

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from runtime_ingestion.fixtures.release import (
+    FixedLabelResolver,
     build_control_plane,
     build_release_resources,
     build_release_service,
@@ -22,6 +23,7 @@ from temporalio.testing import ActivityEnvironment
 from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
 from harborrag_core.contracts.errors import HarborConnectionError
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission
 from harborrag_runtime.application.ingestion.service import IngestionApplicationService
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -40,6 +42,9 @@ from ..application_fixtures import (
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+LABELS = SourceLabels("ACME", "default", "src_0000000000000000000000000000ac3e")
+"""Labels of the ``harborrag-workspace`` connection the public command names."""
 
 
 class _RacingRegistry(IngestionTaskRegistry):
@@ -108,6 +113,7 @@ async def _queue_unstarted(
 async def test_recovery_that_listed_a_run_before_its_cancel_does_not_start_it(
     tmp_path: Path,
 ) -> None:
+    """A run cancelled after recovery listed it is not started by that recovery."""
     async with build_control_plane(tmp_path) as control:
         temporal = FakeTemporalClient()
         registry = _RacingRegistry(control)
@@ -126,6 +132,7 @@ async def test_recovery_that_listed_a_run_before_its_cancel_does_not_start_it(
 async def test_recovery_while_a_cancel_holds_the_claim_does_not_start_the_run(
     tmp_path: Path,
 ) -> None:
+    """A recovery that runs while a cancel holds the run's claim starts nothing."""
     async with build_control_plane(tmp_path) as control:
         temporal = FakeTemporalClient()
         registry = _RacingRegistry(control)
@@ -183,6 +190,7 @@ def _activities(service: SourceIngestionService) -> IngestionActivities:
         source_plans=_NoPlans(),
         connector=connector_for_run,
         connection_health=ConnectionHealth(None),
+        source_labels=FixedLabelResolver(LABELS),
     )
     return IngestionActivities(cast(Any, runtime))
 
@@ -200,6 +208,7 @@ def _environment() -> ActivityEnvironment:
 async def test_a_workflow_a_submit_starts_after_the_cancel_stops_at_its_first_activity(
     tmp_path: Path,
 ) -> None:
+    """A workflow started after its run was cancelled stops quietly at discovery."""
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     async with control, resources.store:
@@ -214,7 +223,8 @@ async def test_a_workflow_a_submit_starts_after_the_cancel_stops_at_its_first_ac
         (started,) = temporal.started
         with pytest.raises(ApplicationError) as refused:
             await _environment().run(
-                _activities(sources).discover_source_items, to_temporal_source(started)
+                _activities(sources).discover_source_items,
+                replace(to_temporal_source(started), labels=LABELS),
             )
 
         task = await control.tasks.get(started.task_id)

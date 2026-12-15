@@ -43,6 +43,7 @@ def to_source_request(source: PreparedSourceSubmission) -> SourceIngestionReques
         document_concurrency=source.document_concurrency,
         missing_threshold=source.missing_threshold,
         run_settings=source.run_settings,
+        labels=source.labels,
     )
 
 

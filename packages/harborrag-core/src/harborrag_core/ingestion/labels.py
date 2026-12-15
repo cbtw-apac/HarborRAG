@@ -1,16 +1,19 @@
 """Labels that tie every stored document and chunk to one tenant, project and source.
 
 The keys are never user-filterable and never enter artifacts, fingerprints or point IDs.
+The Temporal workflow sandbox imports this module, so it imports the standard library only.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 LABEL_TENANT_KEY = "harbor_tenant_id"
 LABEL_PROJECT_KEY = "harbor_project_id"
 LABEL_SOURCE_KEY = "harbor_source_id"
 LABEL_PAYLOAD_KEYS = (LABEL_TENANT_KEY, LABEL_PROJECT_KEY, LABEL_SOURCE_KEY)
+_STORED_LABEL_FIELDS = ("tenant_id", "project_id", "source_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,3 +43,29 @@ class SourceLabels:
             LABEL_PROJECT_KEY: self.project_id,
             LABEL_SOURCE_KEY: self.source_id,
         }
+
+
+def labels_to_json(labels: SourceLabels) -> dict[str, str]:
+    """Return labels as the JSON object a task row or a dispatch plan stores."""
+    return {name: getattr(labels, name) for name in _STORED_LABEL_FIELDS}
+
+
+def labels_from_json(stored: object) -> SourceLabels:
+    """Rebuild labels from the JSON object ``labels_to_json`` wrote.
+
+    Args:
+        stored: The value read back from JSON.
+
+    Returns:
+        The labels it holds.
+
+    Raises:
+        ValueError: ``stored`` is not an object holding three non-blank strings.
+    """
+    if not isinstance(stored, Mapping):
+        raise ValueError("stored source labels are not an object")
+    values = tuple(stored.get(name) for name in _STORED_LABEL_FIELDS)
+    texts = tuple(value for value in values if isinstance(value, str) and value.strip())
+    if len(texts) != len(_STORED_LABEL_FIELDS):
+        raise ValueError("stored source labels are incomplete")
+    return SourceLabels(*texts)
