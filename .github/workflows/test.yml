@@ -171,18 +171,19 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-packages --all-extras $WITHOUT_DOCLING
 
+      # The first run collects only the integration directories: each of the eight
+      # xdist workers collects what it is given, and the whole tree is ~10,000 tests.
+      # tests/test_integration_job_scope.py keeps every integration test inside one.
       # The MCP key repository tests are unmarked, so the package jobs run them on
-      # SQLite only; the second run adds their PostgreSQL variants. The ACL tests
-      # change server-wide roles, so the third run takes them one at a time (-n 0).
+      # SQLite only; the second run adds their PostgreSQL variants. The ACL tests,
+      # PostgreSQL ones included, run once, in acl-gates.
       - name: Run integration tests with coverage
-        env:
-          HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
         run: |
+          shopt -s globstar
           mkdir -p covdata
-          uv run python -m pytest packages -m "integration and not acl" -q --durations=25 --cov --cov-report= --cov-fail-under=0
+          uv run python -m pytest packages/*/tests/**/integration/ -m "integration and not acl" -q --durations=25 --cov --cov-report= --cov-fail-under=0
           uv run python -m pytest packages/harborrag-adapters/tests/repositories/integration/test_mcp_api_keys_repository.py \
-            -k postgresql -q --cov --cov-append --cov-report= --cov-fail-under=0
-          uv run python -m pytest packages -m "integration and acl" -n 0 -q --cov --cov-append --cov-report= --cov-fail-under=0
+            -k postgresql -n 2 -q --cov --cov-append --cov-report= --cov-fail-under=0
 
       - name: Upload coverage data
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -196,7 +197,7 @@ jobs:
     name: Coverage gate (90%)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [test-packages, test-integration]
+    needs: [test-packages, test-integration, acl-gates]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -269,11 +270,64 @@ jobs:
             coverage-website.xml
           retention-days: 30
 
+  acl-gates:
+    name: ACL gates (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      # Throwaway credentials for a service container that lives for this job only.
+      postgres:
+        image: postgres:15.19-alpine
+        env:
+          POSTGRES_USER: harborrag_ci
+          POSTGRES_PASSWORD: harborrag-ci-only
+          POSTGRES_DB: harborrag_acl
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U harborrag_ci -d harborrag_acl"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
+        with:
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install dependencies
+        run: uv sync --all-packages --all-extras $WITHOUT_DOCLING
+
+      # -n 0: the PostgreSQL fixtures create server-wide roles, so xdist workers
+      # must not run them side by side. Strict mode fails any skipped acl test.
+      - name: Run the ACL group with coverage
+        env:
+          HARBORRAG_ACL_STRICT: "1"
+          HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://harborrag_ci:harborrag-ci-only@127.0.0.1:5432/harborrag_acl
+          COVERAGE_FILE: covdata/coverage.acl
+        run: |
+          mkdir -p covdata
+          uv run python -m pytest packages tests -m acl -n 0 -p no:cacheprovider -v --cov --cov-report= --cov-fail-under=0
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: covdata-acl-${{ github.run_id }}
+          path: covdata/coverage.acl
+          if-no-files-found: error
+          retention-days: 5
+
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [test-packages, test-integration, coverage-gate, test-website, build-wheels]
+    needs: [test-packages, test-integration, coverage-gate, test-website, build-wheels, acl-gates]
     if: always()
     steps:
       - name: Check test results
@@ -284,8 +338,9 @@ jobs:
           echo "Coverage Gate: ${{ needs.coverage-gate.result }}"
           echo "Website Build Tests: ${{ needs.test-website.result }}"
           echo "Installed Wheel Tests: ${{ needs.build-wheels.result }}"
+          echo "ACL Gates: ${{ needs.acl-gates.result }}"
 
-          if [ "${{ needs.test-packages.result }}" != "success" ] || [ "${{ needs.test-integration.result }}" != "success" ] || [ "${{ needs.coverage-gate.result }}" != "success" ] || [ "${{ needs.test-website.result }}" != "success" ] || [ "${{ needs.build-wheels.result }}" != "success" ]; then
+          if [ "${{ needs.test-packages.result }}" != "success" ] || [ "${{ needs.test-integration.result }}" != "success" ] || [ "${{ needs.coverage-gate.result }}" != "success" ] || [ "${{ needs.test-website.result }}" != "success" ] || [ "${{ needs.build-wheels.result }}" != "success" ] || [ "${{ needs.acl-gates.result }}" != "success" ]; then
             echo "❌ Some tests failed"
             exit 1
           else
@@ -303,7 +358,8 @@ jobs:
             "coverage_status": "${{ needs.coverage-gate.result }}",
             "website_status": "${{ needs.test-website.result }}",
             "installed_wheels_status": "${{ needs.build-wheels.result }}",
-            "overall_status": "${{ (needs.test-packages.result == 'success' && needs.test-integration.result == 'success' && needs.coverage-gate.result == 'success' && needs.test-website.result == 'success' && needs.build-wheels.result == 'success') && 'success' || 'failure' }}",
+            "acl_gates_status": "${{ needs.acl-gates.result }}",
+            "overall_status": "${{ (needs.test-packages.result == 'success' && needs.test-integration.result == 'success' && needs.coverage-gate.result == 'success' && needs.test-website.result == 'success' && needs.build-wheels.result == 'success' && needs.acl-gates.result == 'success') && 'success' || 'failure' }}",
             "run_id": "${{ github.run_id }}",
             "commit_sha": "${{ github.sha }}",
             "branch": "${{ github.ref_name }}",
