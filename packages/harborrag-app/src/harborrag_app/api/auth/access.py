@@ -56,6 +56,8 @@ from .tenancy import requested_tenant
 logger = logging.getLogger("harborrag.app.api.auth")
 _GUARDED_PREFIX = "/v1"
 """Path prefix of the routes that need a key, so a public route may not sit under it."""
+_UNCHECKED_SUBTREE = "serves a subtree the gate cannot check"
+"""Why a mounted app or front-end files fail the gate."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,11 +202,14 @@ def api_routes(routes: Sequence[BaseRoute]) -> Generator[Any, None, None]:
 def route_access_violations(app: FastAPI) -> tuple[str, ...]:
     """List every route the registry or the key check leaves uncovered, one line each.
 
-    Every route the app serves, plain starlette routes and mounted apps included, needs a
-    path and an entry in ``OPERATIONS`` or ``PUBLIC_ROUTES``. An operation must run
-    ``authorize_request``. A public route must serve the path ``PUBLIC_ROUTE_PATHS`` pins,
-    outside ``/v1``. No two routes may share a name, and every ``OPERATIONS`` entry needs a
-    route. A line reads ``"<METHODS> <path> (<name>): <reason>"``.
+    Every route the app serves, plain starlette routes included, needs a path and an entry
+    in ``OPERATIONS`` or ``PUBLIC_ROUTES``. An operation must run ``authorize_request``. A
+    public route must serve the path ``PUBLIC_ROUTE_PATHS`` pins, outside ``/v1``. No two
+    routes may share a name, and every ``OPERATIONS`` entry needs a route. A line reads
+    ``"<METHODS> <path> (<name>): <reason>"``.
+
+    A mounted app or front-end files always fail. They serve every path below their own,
+    and a mounted app can replace the key check through its own ``dependency_overrides``.
 
     The gate reads ``app.routes`` as built. It does not see ``app.dependency_overrides`` or
     a route that the lifespan adds, so a test checks the started app for both.
@@ -213,14 +218,16 @@ def route_access_violations(app: FastAPI) -> tuple[str, ...]:
         app: The application with all its routes registered.
 
     Returns:
-        One line per problem: each route's own problem in serving order, then shared
-        names, then stale registry entries. Empty when every route passes.
+        One line per problem: each route's own problem in serving order, then front-end
+        files, shared names and stale registry entries. Empty when every route passes.
     """
     served = list(_served_routes(app.routes))
     name_counts = Counter(route.name for route in served if route.name is not None)
     violations = [
         f"{route.label}: {reason}" for route in served if (reason := _violation(route)) is not None
     ]
+    if _serves_front_end_files(app):
+        violations.append(f"front-end files: {_UNCHECKED_SUBTREE}")
     violations.extend(
         f"{route.label}: route name shared with another route"
         for route in served
@@ -236,19 +243,21 @@ def route_access_violations(app: FastAPI) -> tuple[str, ...]:
 
 @dataclass(frozen=True, slots=True)
 class _ServedRoute:
-    """One route as the app serves it, with every router and mount prefix applied.
+    """One route as the app serves it, with every router prefix applied.
 
     Attributes:
         path: The full path of the route; ``None`` for a route matched by host, not path.
         name: The route name; ``None`` for an unnamed mount or host.
         methods: The HTTP methods; empty for a mount, which takes any.
         dependant: The dependencies FastAPI runs; ``None`` for a route outside FastAPI.
+        is_mount: Whether it is a mounted app, which serves every path below its own.
     """
 
     path: str | None
     name: str | None
     methods: frozenset[str]
     dependant: Dependant | None
+    is_mount: bool
 
     @property
     def label(self) -> str:
@@ -269,28 +278,38 @@ def _route_contexts(routes: Sequence[BaseRoute]) -> Iterable[Any]:
     return routes if iterate is None else iterate(routes)
 
 
-def _served_routes(routes: Sequence[BaseRoute], prefix: str = "") -> Iterator[_ServedRoute]:
-    """Yield every route the app serves, opening each mounted app that lists its routes.
+def _served_routes(routes: Sequence[BaseRoute]) -> Iterator[_ServedRoute]:
+    """Yield every route the app serves, a mounted app as one route.
 
-    A mounted app that lists none, such as a static file server, is yielded as one route.
-    A route matched by host has no path and is yielded unopened.
+    A route matched by host has no path. FastAPI leaves the path of a mount on an included
+    router empty and applies the router's prefix only to its ``starlette_route`` copy.
     """
     for context in _route_contexts(routes):
-        route = getattr(context, "original_route", context)
-        if isinstance(route, Mount) and route.routes:
-            yield from _served_routes(route.routes, prefix + route.path)
-            continue
-        path = getattr(context, "path", None)
+        is_mount = isinstance(getattr(context, "original_route", context), Mount)
+        located = getattr(context, "starlette_route", context) if is_mount else context
         yield _ServedRoute(
-            path=None if path is None else prefix + path,
-            name=getattr(context, "name", None),
+            path=getattr(located, "path", None),
+            name=getattr(context, "name", None) or None,
             methods=frozenset(getattr(context, "methods", None) or ()),
             dependant=getattr(context, "dependant", None),
+            is_mount=is_mount,
         )
+
+
+def _serves_front_end_files(app: FastAPI) -> bool:
+    """Whether ``app`` or a router it includes serves files through ``frontend()``.
+
+    FastAPI keeps these out of ``routes`` and lists them only in a private method. Versions
+    without ``frontend()`` have no such method and serve none.
+    """
+    front_end_routes = getattr(app.router, "_iter_low_priority_routes", None)
+    return front_end_routes is not None and any(True for _ in front_end_routes())
 
 
 def _violation(route: _ServedRoute) -> str | None:
     """Return why ``route`` fails the gate, or ``None`` when it passes."""
+    if route.is_mount:
+        return _UNCHECKED_SUBTREE
     if route.path is None:
         return "no path to check"
     if route.name is not None and route.name in PUBLIC_ROUTES:
