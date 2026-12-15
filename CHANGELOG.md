@@ -150,10 +150,12 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-mcp-server
 
 - An MCP call refused during a permission outage before its tool runs now counts as a tool-call error, even when the audit trail cannot be written. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- Tenant IDs with an invisible or control character are refused the same way on HTTP, MCP, the CLI and `bootstrap-admin`, instead of answering as an outage or running in a stripped tenant. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
 
 #### harborrag-adapters
 
 - Purging a connection also deletes its finished cleanup jobs, their manifests and its summary state. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- Starting against a Qdrant server that refuses, does not answer or rejects the API key now fails with HarborRAG's storage error instead of the Qdrant client's own. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
 
 ### Security
 

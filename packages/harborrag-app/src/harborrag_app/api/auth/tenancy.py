@@ -4,7 +4,9 @@ Naming no tenant means the key's own. Whether the caller may act in the named te
 the key check's decision, never this module's. ``?tenant_id`` is read from the request,
 not declared as a parameter: a second query parameter would stop FastAPI from expanding a
 route's query model into its fields. ``openapi.py`` documents it on every ``/v1``
-operation instead, with ``tenant_query_parameter``.
+operation instead, with ``tenant_query_parameter``. Both values are checked here, their
+characters before their length, so the header's 128-character limit is documented but
+not enforced by FastAPI.
 """
 
 from __future__ import annotations
@@ -12,21 +14,25 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import Header, Request
+from pydantic import WithJsonSchema
 
 from harborrag_app.operations.schemas.common import TENANT_QUERY_PARAMETER
 from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE, has_invisible_character
 from harborrag_core.schemas.ids import TenantId
 
 MAX_TENANT_ID_LENGTH = 128
+TENANT_HEADER = "X-Tenant-Id"
 _TENANT_QUERY_DESCRIPTION = "Tenant to act in, as X-Tenant-Id; both must agree when both are sent"
 
+_DocumentedTenant = Annotated[
+    str, WithJsonSchema({"type": "string", "maxLength": MAX_TENANT_ID_LENGTH})
+]
+"""A tenant string whose schema shows the limit that ``requested_tenant`` checks."""
+
 TenantHeader = Annotated[
-    str | None,
-    Header(
-        alias="X-Tenant-Id",
-        description="Tenant to act in; the key's own tenant when absent",
-        max_length=MAX_TENANT_ID_LENGTH,
-    ),
+    _DocumentedTenant | None,
+    Header(alias=TENANT_HEADER, description="Tenant to act in; the key's own tenant when absent"),
 ]
 
 
@@ -34,26 +40,32 @@ def requested_tenant(request: Request, x_tenant_id: TenantHeader = None) -> Tena
     """Return the tenant the request names, or ``None`` when it names none.
 
     An empty value names nothing. A repeated ``tenant_id`` counts with its last value,
-    as FastAPI reads a declared parameter.
+    as FastAPI reads a declared parameter. An invisible or control character, which
+    ``has_invisible_character`` finds, is refused first, with the text MCP uses, then a
+    value over 128 characters; PostgreSQL would fail a NUL's lookup as an outage.
 
     Args:
         request: The request, whose ``tenant_id`` query parameter is read.
         x_tenant_id: The ``X-Tenant-Id`` header.
 
     Returns:
-        The named tenant, unchecked.
+        The named tenant, otherwise unchecked.
 
     Raises:
-        HarborValidationError: ``tenant_id`` is over 128 characters, or the header and the
-            query parameter name different tenants.
+        HarborValidationError: The header or the query parameter holds an invisible or
+            control character or is over 128 characters, or they name different tenants.
     """
     header = x_tenant_id or None
     query = request.query_params.get(TENANT_QUERY_PARAMETER) or None
-    if query is not None and len(query) > MAX_TENANT_ID_LENGTH:
-        raise HarborValidationError(
-            f"tenant_id is longer than {MAX_TENANT_ID_LENGTH} characters",
-            {"field": TENANT_QUERY_PARAMETER},
-        )
+    named_by = ((TENANT_HEADER, header), (TENANT_QUERY_PARAMETER, query))
+    for field, value in named_by:
+        if value is not None and has_invisible_character(value):
+            raise HarborValidationError(TENANT_ID_CHARACTER_MESSAGE, {"field": field})
+    for field, value in named_by:
+        if value is not None and len(value) > MAX_TENANT_ID_LENGTH:
+            raise HarborValidationError(
+                f"{field} is longer than {MAX_TENANT_ID_LENGTH} characters", {"field": field}
+            )
     if header is not None and query is not None and header != query:
         raise HarborValidationError(
             "X-Tenant-Id and tenant_id disagree", {"field": TENANT_QUERY_PARAMETER}

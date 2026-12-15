@@ -42,6 +42,7 @@ from harborrag_core.contracts.errors import (
     HarborNotFoundError,
     TenantRequiredError,
 )
+from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import SourceId, TenantId, new_grant_id
 from harborrag_core.security import AccessContext
 from harborrag_core.security.canary_corpus import (
@@ -765,21 +766,40 @@ async def test_wildcard_tenant_is_refused_as_invalid_before_the_access_check(ten
     assert recording.contexts == []
 
 
-async def test_tenant_argument_is_capped_at_128_characters() -> None:
-    """The tenant schema advertises the 128 character cap the access request enforces.
+@pytest.mark.parametrize(
+    ("tenant", "message"),
+    [
+        pytest.param("t" * 129, "tenant_id must be at most 128 characters", id="over-long"),
+        pytest.param(f"{TENANT_B}\x00", TENANT_ID_CHARACTER_MESSAGE, id="nul"),
+        pytest.param(f"{TENANT_B}\n", TENANT_ID_CHARACTER_MESSAGE, id="trailing-newline"),
+        pytest.param("t" * 129 + "\x00", TENANT_ID_CHARACTER_MESSAGE, id="over-long-with-nul"),
+        pytest.param(f"{TENANT_B}\u2028", TENANT_ID_CHARACTER_MESSAGE, id="line-separator"),
+        pytest.param(f"{TENANT_B}\u200b", TENANT_ID_CHARACTER_MESSAGE, id="zero-width-space"),
+    ],
+)
+async def test_tenant_argument_is_capped_and_free_of_control_characters(
+    tenant: str, message: str
+) -> None:
+    """A tenant over the advertised 128 characters, or with a control character, is refused.
 
-    Kills: ``maxLength`` dropped from the schema, and a longer tenant reaching the access check.
+    The key reaches every tenant, so a tenant that got through would be looked up.
+
+    Kills: ``maxLength`` dropped from the schema; a longer tenant, or one holding a NUL
+    that PostgreSQL answers as an outage, reaching the access check; a trailing control
+    character or line separator stripped away instead of refused, as HTTP refuses it; a
+    format character such as a zero-width space let through.
     """
     access = canary_access()
+    _seed_all_tenants_grant(access, "HR")
     app, _, recording = _recording_app(access)
 
     async with app.router.lifespan_context(app):  # type: ignore[attr-defined]
         async with mcp_client(app, _bearer(access.keys["hr.user"])) as client:
             with pytest.raises(ToolError) as raised:
-                await client.call_tool(RECORDING_PROBE, {"tenant_id": "t" * 129})
+                await client.call_tool(RECORDING_PROBE, {"tenant_id": tenant})
 
     assert TENANT_PROPERTY["maxLength"] == 128
-    assert str(raised.value) == "tenant_id must be at most 128 characters"
+    assert str(raised.value) == message
     assert access.store.calls["locate"] == 0
     assert recording.contexts == []
 

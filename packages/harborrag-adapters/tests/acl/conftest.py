@@ -34,10 +34,18 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
 from harborrag_core.ports.access import AccessAdminStore, PermissionReader
-from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GroupId, ProjectId, TenantId, UserId
+from harborrag_core.schemas.ids import (
+    ApiKeyId,
+    DocumentId,
+    GroupId,
+    ProjectId,
+    TenantId,
+    UserId,
+    new_grant_id,
+)
 from harborrag_core.security.access_rules import DocumentFacts
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT
-from harborrag_core.security.grants import Grant
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT, CBTW
+from harborrag_core.security.grants import Grant, GrantRole, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_runtime.testing.acl_postgres import database_from_template, enable_login
 
@@ -132,6 +140,10 @@ class PermissionWorld(Protocol):
         """Store a project of ``tenant_id`` without a ``tenants`` row for the tenant."""
         ...
 
+    async def grant_every_tenant(self, group_name: str) -> None:
+        """Give the group ``group_name`` a reader grant over every tenant, past the admin checks."""
+        ...
+
     def round_trips(self) -> int:
         """Return how many store round trips the reader made since the world was built."""
         ...
@@ -206,6 +218,18 @@ class InMemoryWorld:
     async def add_project(self, tenant_id: TenantId, project_id: ProjectId) -> None:
         """Add a project without a ``tenants`` row for its tenant."""
         self._store.add_project(tenant_id, project_id)
+
+    async def grant_every_tenant(self, group_name: str) -> None:
+        """Seed a reader grant over every tenant for ``group_name``."""
+        group_id = self._store.group_id(group_name)
+        self._store.seed_grant(
+            Grant(
+                new_grant_id(),
+                group_id,
+                ResourceRef(TenantId(CBTW), all_tenants=True),
+                GrantRole.READER,
+            )
+        )
 
     def round_trips(self) -> int:
         """Return how many reader methods were called."""

@@ -176,7 +176,8 @@ the server settings: `HARBORRAG_TENANT_ID` (`DEFAULT` when unset) and the
 tenants that `config/mcp/server.yaml` overrides. If the database does not
 answer within two seconds, the list holds the settings tenants only and the
 server logs a warning. A tenant outside a key's grants answers `404`, like one
-that does not exist, and a `tenant_id` of `*` or longer than 128 characters
+that does not exist, and a `tenant_id` of `*`, longer than 128 characters or
+holding an invisible or control character, such as NUL or a zero-width space,
 answers `422`.
 
 The page loads that tenant's effective catalog and builds argument controls
@@ -228,9 +229,10 @@ Inside your repository checkout, create the tenant's first admin, who gets
 the first key. `auth bootstrap-admin` requires `--tenant`, `--email`,
 `--name` (the admin's display name) and `--expires-in`. `--tenant` names the
 tenant the key may read and never defaults. A tenant ID that is blank, holds
-a space, is longer than 128 characters or is `*` is refused with exit code 2
-before anything is written. A well-formed but mistyped tenant ID creates a
-new tenant with a live admin key, so check the ID before you run the command:
+a space or an invisible or control character, is longer than 128 characters or
+is `*` is refused with exit code 2 before anything is written. A well-formed
+but mistyped tenant ID creates a new tenant with a live admin key, so check the
+ID before you run the command:
 
 ```bash
 uv run harborrag auth bootstrap-admin \

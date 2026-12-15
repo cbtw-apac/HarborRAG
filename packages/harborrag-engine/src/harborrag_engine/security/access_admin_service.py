@@ -137,7 +137,8 @@ class BootstrapRequest:
     """What a tenant's first admin is made of, or which admin gets a recovery key.
 
     Attributes:
-        tenant_id: Tenant to bootstrap: 1 to 128 characters, no whitespace, not ``*``.
+        tenant_id: Tenant to bootstrap: 1 to 128 characters, no whitespace, no invisible
+            or control character, not ``*``.
         email: Admin's email in any case; stored lowercase.
         display_name: Admin's name in listings, 1 to 256 characters once stripped. Not
             used by ``reissue_admin_key``.

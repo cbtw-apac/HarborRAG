@@ -28,6 +28,7 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
 )
 from harborrag_core.contracts.tools import BaseTool, ToolInvocationContext, ToolSpec
+from harborrag_core.domain.validation import has_invisible_character
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.security import AccessContext
 from harborrag_engine.security import Transport, access_decision, note_caller, note_refusal
@@ -709,10 +710,14 @@ def _refused(exc: BaseException) -> bool:
 
 
 def _stripped_tenant(arguments: Mapping[str, object] | None) -> dict[str, object]:
-    """Copy the arguments with a string ``tenant_id`` stripped, so every check sees one value."""
+    """Copy the arguments with a string ``tenant_id`` stripped, so every check sees one value.
+
+    A tenant that holds an invisible or control character is kept as sent, so the access
+    request refuses it instead of stripping a trailing line break or separator away.
+    """
     payload = dict(arguments or {})
     tenant = payload.get(_TENANT_ARGUMENT)
-    if isinstance(tenant, str):
+    if isinstance(tenant, str) and not has_invisible_character(tenant):
         payload[_TENANT_ARGUMENT] = tenant.strip()
     return payload
 

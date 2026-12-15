@@ -1,14 +1,14 @@
 """Translate Qdrant client errors, over HTTP and gRPC, into HarborRAG storage errors.
 
-Only outages, timeouts, rate limits and rejected requests are translated. Any other
-client error, and every HarborRAG error, passes through unchanged.
+Only outages, timeouts, rate limits, rejected requests and refused credentials are
+translated. Any other client error, and every HarborRAG error, passes through unchanged.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from functools import wraps
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from harborrag_adapters.repositories.errors import (
     HarborStorageError,
@@ -16,6 +16,7 @@ from harborrag_adapters.repositories.errors import (
     StorageFailure,
     storage_failure_error,
 )
+from harborrag_core.storage import StorageOperationContext
 
 _ResponseHandlingException: Any
 _UnexpectedResponse: Any
@@ -42,6 +43,8 @@ _VENDOR_ERRORS: tuple[type[Exception], ...] = tuple(
 )
 _HTTP_FAILURES = {
     400: StorageFailure.REJECTED,
+    401: StorageFailure.UNAUTHORIZED,
+    403: StorageFailure.UNAUTHORIZED,
     422: StorageFailure.REJECTED,
     429: StorageFailure.RATE_LIMITED,
     500: StorageFailure.UNAVAILABLE,
@@ -53,6 +56,8 @@ _GRPC_FAILURES = {
     "UNAVAILABLE": StorageFailure.UNAVAILABLE,
     "DEADLINE_EXCEEDED": StorageFailure.TIMEOUT,
     "INVALID_ARGUMENT": StorageFailure.REJECTED,
+    "UNAUTHENTICATED": StorageFailure.UNAUTHORIZED,
+    "PERMISSION_DENIED": StorageFailure.UNAUTHORIZED,
 }
 
 
@@ -94,20 +99,45 @@ def _grpc_code(error: Exception) -> str | None:
     return name if isinstance(name, str) else None
 
 
+class _ErrorContexts(Protocol):
+    """Builds the context a storage error carries, as the Qdrant query executor does."""
+
+    def error_context(
+        self, operation: str, *, context: StorageOperationContext | None = None
+    ) -> StorageErrorContext:
+        """Return the context of a failed ``operation``, naming the tenant when known."""
+        ...
+
+
+class _TranslatedRepository(Protocol):
+    """A repository whose operations ``translate_qdrant_errors`` wraps.
+
+    Its ``_queries`` builds the context of each translated error.
+    """
+
+    _queries: _ErrorContexts
+
+
 def translate_qdrant_errors[Operation: Callable[..., Awaitable[Any]]](
     operation: Operation,
 ) -> Operation:
     """Translate the Qdrant client errors a repository operation raises.
 
-    The decorated method's instance must have ``_queries`` and take a keyword ``context``.
+    The decorated method's instance must have ``_queries``. A keyword ``context`` names the
+    tenant in the translated error; an operation without one, such as ``connect``, names
+    none.
     """
 
     @wraps(operation)
-    async def translated(self: Any, *args: Any, **kwargs: Any) -> Any:
+    async def translated(self: _TranslatedRepository, *args: object, **kwargs: object) -> object:
         try:
             return await operation(self, *args, **kwargs)
         except _VENDOR_ERRORS as error:
-            context = self._queries.error_context(operation.__name__, context=kwargs.get("context"))
+            given = kwargs.get("context")
+            context = self._queries.error_context(
+                operation.__name__,
+                context=given if isinstance(given, StorageOperationContext) else None,
+            )
             storage_error = qdrant_storage_error(error, context)
             if storage_error is None:
                 raise

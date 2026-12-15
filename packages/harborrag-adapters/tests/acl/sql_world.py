@@ -40,6 +40,7 @@ from harborrag_core.schemas.ids import (
     ProjectId,
     TenantId,
     UserId,
+    new_grant_id,
     new_group_id,
     new_user_id,
 )
@@ -56,7 +57,7 @@ from harborrag_core.security.canary_corpus import (
     canary_version_id,
     grant_target,
 )
-from harborrag_core.security.grants import CallerKind
+from harborrag_core.security.grants import CallerKind, GrantRole
 from harborrag_core.testing.access_fakes import KEY_LIFETIME, descending_grant_ids
 
 SEED_ACTOR = "acl-canary-seed"
@@ -254,6 +255,27 @@ class SqlCanaryWorld:
                     collection=f"collection_{project_id}",
                     created_at=self._issued_at,
                     updated_at=self._issued_at,
+                )
+            )
+
+    async def grant_every_tenant(self, group_name: str) -> None:
+        """Insert a reader grant over every tenant for ``group_name``, in its own tenant."""
+        group_id = self._seeded.groups[group_name]
+        async with self._owner.begin() as connection:
+            tenant_id = await connection.scalar(
+                sa.select(AclGroupRow.tenant_id).where(AclGroupRow.group_id == group_id)
+            )
+            await connection.execute(
+                sa.insert(AclGrantRow).values(
+                    grant_id=new_grant_id(),
+                    group_id=group_id,
+                    tenant_id=tenant_id,
+                    project_id=None,
+                    source_id=None,
+                    all_tenants=True,
+                    role=GrantRole.READER.value,
+                    created_at=self._issued_at,
+                    created_by=SEED_ACTOR,
                 )
             )
 

@@ -27,7 +27,10 @@ from .api_key_service import KEY_NAME_RE
 
 ALL_TENANT_GRANT_MESSAGE = "all-tenant grants cannot be created"
 OTHER_TENANT_GRANT_MESSAGE = "grants on another tenant cannot be created"
-TENANT_ID_MESSAGE = "tenant_id must be 1 to 128 characters without whitespace, and not '*'"
+TENANT_ID_MESSAGE = (
+    "tenant_id must be 1 to 128 characters with no whitespace and no invisible or control "
+    "character, and not '*'"
+)
 MAX_REASON_LENGTH = 256
 MAX_DISPLAY_NAME_LENGTH = 256
 MAX_OPERATOR_LENGTH = 143
@@ -52,9 +55,9 @@ def invalid(field: str, message: str) -> HarborValidationError:
 def check_tenant_id(tenant_id: TenantId) -> None:
     """Refuse a tenant ID that the rest of HarborRAG would not accept as one tenant.
 
-    The ID must be 1 to 128 characters with no whitespace anywhere, as every tenant
-    column and domain record requires, and must not be ``*``, which reads as every
-    tenant. A padded ID is refused rather than stripped, so it never names a second
+    The ID must be 1 to 128 characters with no whitespace and no invisible or control
+    character anywhere, as every tenant column and domain record requires, and must not be
+    ``*``, which reads as every tenant. A padded ID is refused rather than stripped, so it never names a second
     tenant that looks like the first.
 
     Args:
