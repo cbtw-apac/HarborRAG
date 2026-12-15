@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from harborrag_core.chunking import ChunkRecord
-from harborrag_core.contracts.errors import HarborCapabilityError
+from harborrag_core.contracts.errors import HarborCapabilityError, StorageNotFoundError
 from harborrag_core.contracts.reader import EvidenceReadItem, EvidenceReadRequest
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.ingestion import DocumentIdentityBuilder
@@ -24,6 +24,7 @@ from harborrag_engine.retrieval.candidate_refs import candidate_ref, kept_by_id
 from .reader_resources import ReaderResources
 
 _CONTENT_BUDGET_BYTES = 60 * 1024
+"""Text one batch returns at most. A chunk read alone is returned whole, as search returns it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +91,7 @@ class ImmutableEvidenceReader:
             if canonical is None:
                 continue
             size = len(canonical.content.encode("utf-8"))
-            if used_bytes + size > _CONTENT_BUDGET_BYTES:
+            if len(request.items) > 1 and used_bytes + size > _CONTENT_BUDGET_BYTES:
                 output[item.requested_index] = EvidenceReadItem(selector.chunk_id, "output_limit")
                 continue
             used_bytes += size
@@ -101,9 +102,13 @@ class ImmutableEvidenceReader:
     async def _locate(
         self, request: EvidenceReadRequest, context: StorageOperationContext
     ) -> tuple[_LocatedEvidence, ...]:
+        """Find the points of the requested chunks; a tenant never ingested has none."""
         identity = DocumentIdentityBuilder()
         point_ids = tuple(identity.point_id(chunk_id=item.chunk_id) for item in request.items)
-        records = await self._vectors.get_records("evidence", point_ids, context=context)
+        try:
+            records = await self._vectors.get_records("evidence", point_ids, context=context)
+        except StorageNotFoundError:
+            return ()
         by_id = {record.id: record for record in records}
         output = []
         for index, selector in enumerate(request.items):

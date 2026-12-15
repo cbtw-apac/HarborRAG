@@ -75,14 +75,14 @@ async def test_partial_and_unmatched_messages_do_not_displace_completed_exchange
 
 
 @pytest.mark.asyncio
-async def test_answers_made_under_other_access_are_left_out_and_questions_stay() -> None:
+async def test_exchanges_answered_under_other_access_are_left_out_whole() -> None:
     """An answer stored under another fingerprint, or under none, never enters the context.
 
-    The questions of those exchanges stay, and so does the answer stored under the reader's
-    fingerprint.
+    Its question goes with it, and the exchange stored under the reader's fingerprint stays.
 
     Mutants killed: the window read without the fingerprint check; a missing fingerprint
-    treated as a match.
+    treated as a match; the question kept alone, which models that need alternating turns
+    refuse on every later turn of the session.
     """
     memory = InMemoryConversationMemory()
     await memory.create(IDENTITY.conversation())
@@ -100,8 +100,6 @@ async def test_answers_made_under_other_access_are_left_out_and_questions_stay()
     context = await recent_memory_context(memory, IDENTITY, "now", reader_fingerprint=FINGERPRINT)
 
     assert [message.content for message in context.messages] == [
-        "before access control",
-        "before the change",
         "after the change",
         "current answer",
     ]

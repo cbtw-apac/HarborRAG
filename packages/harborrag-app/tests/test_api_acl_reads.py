@@ -549,11 +549,11 @@ async def test_new_turn_prompt_leaves_out_answers_made_before_a_grant_change(
 
     hr.user's first answer quotes the CPM canary. HR then loses its CPM grant, the access
     cache expires, and hr.user asks again in classic mode. Neither the scope check nor the
-    answer prompt holds the earlier answer or the canary; both still hold the earlier
-    question.
+    answer prompt holds the earlier answer or the canary. The answer prompt leaves the
+    earlier question out too, because a question alone breaks the order of turns.
 
-    Mutant killed: the history read without the fingerprint check, which replays the
-    earlier answer, CPM text included, to the model.
+    Mutants killed: the history read without the fingerprint check, which replays the
+    earlier answer, CPM text included, to the model; and the question sent without it.
     """
     service.chat.answer = QUOTING_ANSWER
     session_id = await _session(client, world, "hr.user")
@@ -567,8 +567,8 @@ async def test_new_turn_prompt_leaves_out_answers_made_before_a_grant_change(
     for prompt in (gate_prompt, answer_prompt):
         assert CPM_CANARY not in prompt
         assert first["answer"] not in prompt
-        assert QUESTION in prompt
         assert FOLLOW_UP in prompt
+    assert QUESTION not in answer_prompt
     assert RHR_CANARY in answer_prompt
 
 
@@ -602,8 +602,7 @@ async def test_new_turn_prompt_leaves_out_answers_written_before_acl(
 ) -> None:
     """An answer stored with no fingerprint never reaches the model in a later turn.
 
-    The answer stored after it under hr.user's current fingerprint does, and so do both
-    questions.
+    The exchange stored after it under hr.user's current fingerprint does.
 
     Mutant killed: a missing fingerprint treated as a match, which replays every answer
     written before access control to the model.
@@ -626,11 +625,12 @@ async def test_new_turn_prompt_leaves_out_answers_written_before_acl(
 
     await _follow_up(client, world, session_id)
 
-    for prompt in _last_prompts(service):
+    gate_prompt, answer_prompt = _last_prompts(service)
+    for prompt in (gate_prompt, answer_prompt):
         assert PRE_ACL_ANSWER not in prompt
         assert CURRENT_ANSWER in prompt
-        assert QUESTION in prompt
         assert SECOND_QUESTION in prompt
+    assert QUESTION not in answer_prompt
 
 
 async def _evidence(
@@ -938,7 +938,7 @@ def test_evidence_openapi_documents_every_error() -> None:
     assert (operation["x-access"], operation["x-action"]) == ("protected", "read_document")
     assert operation["x-min-role"] == "reader"
     responses = operation["responses"]
-    for status in ("401", "404", "422", "503"):
+    for status in ("401", "404", "422", "503", "504"):
         assert responses[status]["content"]["application/json"]["schema"] == {
             "$ref": "#/components/schemas/Error"
         }, status

@@ -345,11 +345,14 @@ async def acl_postgres_url(
     """Yield the owner's URL on a fresh copy of the template, dropped after the test.
 
     A copy per test replaces row cleanup, because the triggers refuse DELETE and
-    TRUNCATE on the audit log.
+    TRUNCATE on the audit log. A copy does not keep the template's database grants, so
+    the revoke of PUBLIC's TEMPORARY that migration 0053 made is applied again.
     """
     name = f"harborrag_acl_{uuid4().hex}"
     await _run_outside_transaction(
-        acl_postgres_admin_url, f'CREATE DATABASE "{name}" TEMPLATE "{acl_postgres_template}"'
+        acl_postgres_admin_url,
+        f'CREATE DATABASE "{name}" TEMPLATE "{acl_postgres_template}"',
+        f'REVOKE TEMPORARY ON DATABASE "{name}" FROM PUBLIC',
     )
     try:
         yield acl_postgres_admin_url.set(database=name)
@@ -507,12 +510,12 @@ class AdminWorld(Protocol):
         """Return the row count of each of the seven access tables; works after ``break_store``."""
         ...
 
-    async def break_store(self) -> None:
-        """Make every later store call fail as an unreachable store."""
+    async def seed_grant(self, grant: Grant) -> None:
+        """Store a grant that the admin store refuses to create, such as an ALL grant."""
         ...
 
-    async def seed_grant(self, grant: Grant) -> None:
-        """Store ``grant`` as it is, without ``apply`` or an audit row, such as an ALL grant."""
+    async def break_store(self) -> None:
+        """Make every later store call fail as an unreachable store."""
         ...
 
 
@@ -576,13 +579,13 @@ class InMemoryAdminWorld:
         """Return the row count of each access table."""
         return self._memory.row_counts()
 
+    async def seed_grant(self, grant: Grant) -> None:
+        """Store a grant without the checks and the audit entry of a change."""
+        self._memory.seed_grant(grant)
+
     async def break_store(self) -> None:
         """Make every later call raise ``HarborAuthorizationUnavailableError``."""
         self._memory.fail = True
-
-    async def seed_grant(self, grant: Grant) -> None:
-        """Store ``grant`` as it is, without ``apply`` or an audit row."""
-        self._memory.seed_grant(grant)
 
 
 @asynccontextmanager

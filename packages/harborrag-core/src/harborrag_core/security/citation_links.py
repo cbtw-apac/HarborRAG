@@ -2,12 +2,14 @@
 
 Every evidence output, from search, chat, by-ID reads and document context, takes its
 source link from this module and nowhere else. Only an http or https page survives, without
-its query, fragment or userinfo, so no presigned signature, credential, ``s3://`` or
-``file://`` link reaches a caller. The page's host and path stay, an object store's too.
+its fragment, userinfo or path parameters, and with only the query parameters that name the
+page. So no presigned signature, session ID, credential, ``s3://`` or ``file://`` link
+reaches a caller. The page's host and path stay, an object store's too.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from unicodedata import category
 from urllib.parse import SplitResult, urlsplit, urlunsplit
@@ -15,7 +17,15 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 MAX_RAW_URI_LENGTH = 2048
 """The longest stored URI considered at all, query included."""
 MAX_CITATION_URI_LENGTH = 1024
-"""The longest URI a citation shows, once its query and fragment are dropped."""
+"""The longest URI a citation shows, once everything a caller may not see is dropped."""
+PAGE_QUERY_KEYS = frozenset({"sourcedoc", "file", "pageid"})
+"""Query parameters, in lower case, that say which page a link opens.
+
+SharePoint opens every Office file at one ``Doc.aspx`` and names the file in ``sourcedoc``
+and ``file``; Confluence names a page in ``pageId``. Without them the link opens another page.
+"""
+_PATH_PARAMETER = re.compile(r";[^/;=]+=[^/;]*")
+"""A ``;name=value`` in a path, where ``;jsessionid=...`` carries a session."""
 _WEB_SCHEMES = frozenset({"https", "http"})
 _URI_KEY = "uri"
 _ELEMENT_IDS_KEY = "source_element_ids"
@@ -27,20 +37,21 @@ CITATION_LOCATOR_KEYS = frozenset({_URI_KEY, _ELEMENT_IDS_KEY, *_RANGE_KEYS})
 
 
 def safe_citation_uri(value: object) -> str | None:
-    """Return the source page ``value`` names, without its query or fragment, when it is safe.
+    """Return the source page ``value`` names, without anything secret, when it is safe.
 
     A safe page is text of at most ``MAX_RAW_URI_LENGTH`` characters with an http or https
     scheme, a host, a valid port if any, and no userinfo. It holds no character of Unicode
     category C, which covers control, format (such as a bidi override), private-use and
     unassigned characters, and no line or paragraph separator or space other than the ASCII
-    space. Its query and fragment, where a presigned signature sits, are dropped, and the
-    rest must be at most ``MAX_CITATION_URI_LENGTH`` characters.
+    space. Its fragment, its path parameters and its query, where a presigned signature
+    sits, are dropped, except for the ``PAGE_QUERY_KEYS``. The rest must be at most
+    ``MAX_CITATION_URI_LENGTH`` characters.
 
     Args:
         value: The ``uri`` a citation locator holds, of any type.
 
     Returns:
-        The page without query or fragment, or ``None`` when ``value`` is not a safe page.
+        The page's link, or ``None`` when ``value`` is not a safe page.
     """
     if (
         not isinstance(value, str)
@@ -57,7 +68,8 @@ def safe_citation_uri(value: object) -> str | None:
         or parsed.password is not None
     ):
         return None
-    uri = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    path = _PATH_PARAMETER.sub("", parsed.path)
+    uri = urlunsplit((parsed.scheme, parsed.netloc, path, _page_query(parsed.query), ""))
     return uri if len(uri) <= MAX_CITATION_URI_LENGTH else None
 
 
@@ -89,6 +101,15 @@ def _is_refused_character(character: str) -> bool:
     """Whether ``character`` is in Unicode category C, or a separator other than the ASCII space."""
     kind = category(character)
     return kind.startswith("C") or (kind.startswith("Z") and character != " ")
+
+
+def _page_query(query: str) -> str:
+    """Return ``query`` with only the parameters that name the page, as they were written."""
+    return "&".join(
+        parameter
+        for parameter in query.split("&")
+        if parameter.partition("=")[0].lower() in PAGE_QUERY_KEYS
+    )
 
 
 def _split(value: str) -> SplitResult | None:

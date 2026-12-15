@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,7 @@ from harborrag_core.chunking import (
     DocumentKind,
     RecordKind,
 )
+from harborrag_core.contracts.errors import HarborDeadlineExceeded, StorageNotFoundError
 from harborrag_core.contracts.reader import DocumentMetadata, EvidenceReadItem
 from harborrag_core.indexing import VectorIndexRecord
 from harborrag_core.ingestion import (
@@ -34,6 +36,7 @@ from harborrag_core.security import AccessContext
 from harborrag_core.security.access_rules import DocumentFacts
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
+from harborrag_engine.retrieval.service import readers
 from harborrag_engine.retrieval.service.document_catalog import DocumentCatalogReader
 from harborrag_engine.retrieval.service.reader_resources import ReaderResources
 from harborrag_engine.retrieval.service.readers import ReaderRetrieval
@@ -276,6 +279,63 @@ async def test_evidence_read_uses_canonical_artifact_and_never_substitutes_versi
     assert response.items[0].availability == "available"
     assert response.items[1].availability == "unavailable"
     assert response.items[1].text is None
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_read_alone_is_returned_whole_and_a_batch_keeps_its_budget() -> None:
+    """Mutant killed: the batch budget applied to one chunk, which then reads as missing."""
+    resources = _resources()
+    resources.chunks.values["chunk-1"] = _chunk("chunk-1", 0, "x" * 70_000)  # type: ignore[attr-defined]
+    reader = ReaderRetrieval(resources)
+    large, small = EvidenceReadSelector("chunk-1"), EvidenceReadSelector("chunk-2")
+
+    alone = await reader.read_evidence(EvidenceReadRequest(ACCESS, (large,)))
+    batch = await reader.read_evidence(EvidenceReadRequest(ACCESS, (large, small)))
+
+    assert (alone.items[0].availability, len(alone.items[0].text or "")) == ("available", 70_000)
+    assert [item.availability for item in batch.items] == ["output_limit", "available"]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_evidence_of_a_tenant_never_ingested_reads_like_an_unknown_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no collection the item is unavailable, after the same permission lookup.
+
+    Mutant killed: the store's not-found error passed on, which HTTP answers with a 500.
+    """
+    store = fake_access_store()
+    resources = _resources(store)
+
+    async def no_collection(*_args: object, **_kwargs: object) -> None:
+        raise StorageNotFoundError("no evidence collection")
+
+    monkeypatch.setattr(resources.vectors, "get_records", no_collection)
+
+    response = await ReaderRetrieval(resources).read_evidence(
+        EvidenceReadRequest(ACCESS, (EvidenceReadSelector("chunk-1"),))
+    )
+
+    assert response.items == (EvidenceReadItem("chunk-1", "unavailable"),)
+    assert store.calls["document_facts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_slow_store_is_reported_as_a_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutant killed: a bare ``TimeoutError``, which HTTP answers with a 500."""
+    monkeypatch.setattr(readers, "_READ_DEADLINE_SECONDS", 0.01)
+    resources = _resources()
+
+    async def stalled(*_args: object, **_kwargs: object) -> None:
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(resources.vectors, "get_records", stalled)
+
+    with pytest.raises(HarborDeadlineExceeded):
+        await ReaderRetrieval(resources).read_evidence(
+            EvidenceReadRequest(ACCESS, (EvidenceReadSelector("chunk-1"),))
+        )
 
 
 @pytest.mark.acl
