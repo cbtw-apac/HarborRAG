@@ -31,6 +31,8 @@ from harborrag_core.ingestion import (
     SourceAdmissionDecision,
 )
 from harborrag_core.ingestion.labels import LABEL_TENANT_KEY
+from harborrag_core.schemas.object_store import ObjectReference, PutObjectRequest
+from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.ingestion.maintenance.reindex import DocumentReindexService, ReindexRequest
 from harborrag_engine.ingestion.release.dependencies import DocumentReleaseDependencies
 from harborrag_engine.ingestion.release.models import (
@@ -450,7 +452,9 @@ class _PutCountingStore(MemoryObjectStore):
         super().__init__()
         self.put_keys: list[str] = []
 
-    async def put(self, request, *, context):  # type: ignore[no-untyped-def]
+    async def put(
+        self, request: PutObjectRequest, *, context: StorageOperationContext
+    ) -> ObjectReference:
         self.put_keys.append(request.key)
         return await super().put(request, context=context)
 
@@ -524,12 +528,13 @@ async def test_retried_publish_of_an_already_active_version_is_a_replay(
         retried = await DocumentStagePipeline(
             build_dependencies(resources)
         ).projections.publish_version(
+            release_request(source_version="1"),
             PreparedDocumentStage(
                 document_id=str(snapshot.document_id),
                 document_version_id=first.document_version_id,
                 decision=SourceAdmissionDecision.NEW,
                 canonical_reference=snapshot.canonical_artifact,
-            )
+            ),
         )
 
         assert retried.publication is not None
@@ -555,7 +560,6 @@ async def test_release_adopts_an_unrecorded_canonical_left_by_an_earlier_attempt
         ImmutableArtifactReader,
         ImmutableArtifactWriter,
     )
-    from harborrag_core.storage import StorageOperationContext
 
     probe_control = build_control_plane(tmp_path / "probe")
     probe_store = MemoryObjectStore()

@@ -449,6 +449,31 @@ async def test_graph_projection_retry_does_not_replay_the_vector_write(
 
 @pytest.mark.acl
 @pytest.mark.asyncio
+async def test_publish_activity_passes_the_plan_request_to_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The publish activity hands the publication gate the request its plan entry holds.
+
+    The gate checks that request's labels, so it must be the plan's own request.
+
+    Mutant killed: the activity calling ``publish_version`` without the plan's request,
+    or with a copy of it rebuilt without its labels.
+    """
+    monkeypatch.setattr(activity_module, "to_prepared_stage", lambda request: "prepared-stage")
+    activities, _, projections, *_ = _build_activities()
+    document = DocumentIngestionInput("task-1", "tenant-1", "jira-main", _artifact(), 0)
+
+    await activities.publish_version(PreparedDocument(document, "doc-1", "version-1", "NEW"))
+
+    planned = cast(FixedDocumentResolver, activities._documents).planned
+    (publish_args,) = [args for name, args, _ in projections.calls if name == "publish_version"]
+    assert len(publish_args) == 2
+    assert publish_args[0] is planned.request
+    assert publish_args[1] == "prepared-stage"
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
 async def test_scheduled_preparation_with_invalid_mapping_is_non_retryable() -> None:
     """A scheduled firing whose connection maps to no project fails once, with its code.
 

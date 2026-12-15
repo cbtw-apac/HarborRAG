@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -23,19 +23,17 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.source_query import ProcessingProfileInput
 from harborrag_core.schemas.storage import StorageOperationContext
-from harborrag_core.testing.control_plane_fakes import (
-    FakeConnectionRepository,
-    FakeProjectRepository,
-)
 from harborrag_runtime.ingestion import SourceIngestionService, SourcePlanRepository
-from harborrag_runtime.ingestion.connections import ConnectionHealth, SourceLabelResolver
+from harborrag_runtime.ingestion.connections import ConnectionHealth
 from harborrag_runtime.temporal.conversion import to_artifact_reference
 from harborrag_runtime.temporal.ingestion_activities import IngestionActivities
 from harborrag_runtime.temporal.schemas import SourceIngestionInput
-from runtime_ingestion.connection_support import (
-    CountingLabelResolver,
-    connection_row,
-    project_row,
+from runtime_ingestion.discovery_support import (
+    OTHER_TENANT,
+    SOURCE_KEY,
+    TENANT,
+    RecordingRun,
+    stored_mapping,
 )
 
 from ...fixtures.connectors import DescriptorConnector
@@ -45,51 +43,8 @@ from ...fixtures.release import (
     build_release_service,
     processing_profile,
 )
-from .test_ingestion_activities import RecordingObservability, RecordingOperations
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
-
-TENANT = "default"
-OTHER_TENANT = "tenant-b"
-SOURCE_KEY = "local-docs"
-DEFAULT_PROJECT = "default"
-
-
-@dataclass(frozen=True)
-class StoredMapping:
-    """The ``local-docs`` connection, its project, and the labels a run was submitted with.
-
-    Attributes:
-        resolver: The worker's label resolver over the stored rows.
-        projects: The stored projects, which a test may move to another tenant.
-        submitted: The labels the connection mapped to at submission.
-    """
-
-    resolver: CountingLabelResolver
-    projects: FakeProjectRepository
-    submitted: SourceLabels
-
-    def move_project_to(self, tenant_id: str) -> None:
-        """Store the connection's project under ``tenant_id`` after the run was submitted."""
-        self.projects.projects[DEFAULT_PROJECT] = project_row(tenant_id=tenant_id)
-
-
-async def _mapping() -> StoredMapping:
-    """Store the connection and its project, and submit a run, counting no lookup yet."""
-    connections = FakeConnectionRepository()
-    await connections.put(
-        connection_row(
-            "local",
-            tenant_id=TENANT,
-            connection_id=SOURCE_KEY,
-            config={"source_path": "/data/sources"},
-        )
-    )
-    projects = FakeProjectRepository({DEFAULT_PROJECT: project_row(tenant_id=TENANT)})
-    resolver = CountingLabelResolver(connections, projects)
-    submitted = await resolver.resolve(tenant_id=TENANT, source_key=SOURCE_KEY)
-    resolver.lookups = 0
-    return StoredMapping(resolver, projects, submitted)
 
 
 def _source(labels: SourceLabels | None, *, task_id: str = "task-labels") -> SourceIngestionInput:
@@ -115,57 +70,6 @@ def _source(labels: SourceLabels | None, *, task_id: str = "task-labels") -> Sou
     )
 
 
-class PlanProbe:
-    """Source plan store that records a lookup and fails the run that made it."""
-
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-
-    async def find(self, **kwargs: object) -> None:
-        """Record the lookup, then fail: a refused run must not reach its plan."""
-        del kwargs
-        self.calls.append("find")
-        raise AssertionError("discovery looked up the source plan")
-
-
-class RecordingRun:
-    """Activities over a runtime that records every call discovery makes.
-
-    Reaching the plan store or the connector fails the run with an ``AssertionError``.
-
-    Args:
-        labels: The label resolver the worker holds, or ``None`` for a worker without one.
-        observed: Pass errors through unchanged when ``False``; translate them at the
-            real Temporal boundary when ``True``.
-    """
-
-    def __init__(self, labels: SourceLabelResolver | None, *, observed: bool = False) -> None:
-        self.connector_calls: list[dict[str, object]] = []
-        self.plans = PlanProbe()
-        self.sources = RecordingOperations()
-        runtime = SimpleNamespace(
-            source_labels=labels,
-            source_plans=self.plans,
-            sources=self.sources,
-            connector=self._connector,
-            connection_health=ConnectionHealth(None),
-        )
-        self.activities = IngestionActivities(cast(Any, runtime))
-        if not observed:
-            self.activities._observability = cast(Any, RecordingObservability())
-
-    async def _connector(self, **kwargs: object) -> object:
-        """Record that the run's connector was built, then fail the run."""
-        self.connector_calls.append(kwargs)
-        raise AssertionError("discovery built the run's connector")
-
-    def assert_untouched(self) -> None:
-        """Assert discovery built no connector, read no plan and recorded nothing."""
-        assert self.connector_calls == []
-        assert self.plans.calls == []
-        assert self.sources.calls == []
-
-
 @pytest.mark.asyncio
 async def test_discovery_with_changed_mapping_fails_before_the_connector_is_built() -> None:
     """A connection mapped elsewhere since submission stops the run before any side effect.
@@ -173,7 +77,7 @@ async def test_discovery_with_changed_mapping_fails_before_the_connector_is_buil
     Mutants killed: the check placed after the connector is built or after the plan
     lookup; the check removed.
     """
-    mapping = await _mapping()
+    mapping = await stored_mapping()
     run = RecordingRun(mapping.resolver)
 
     with pytest.raises(SourceMappingError) as raised:
@@ -193,7 +97,7 @@ async def test_discovery_with_cross_tenant_mapping_fails_before_fetch() -> None:
     Mutant killed: the resolver's ``SourceMappingError`` caught and the submitted
     labels used instead.
     """
-    mapping = await _mapping()
+    mapping = await stored_mapping()
     mapping.move_project_to(OTHER_TENANT)
     run = RecordingRun(mapping.resolver)
 
@@ -211,7 +115,7 @@ async def test_discovery_of_an_unlabelled_in_flight_run_fails_with_source_labels
     Mutant killed: the resolver stamps the run's labels instead of failing it. Default 8
     says an in-flight run fails, and ``retry-failures`` restamps its documents.
     """
-    mapping = await _mapping()
+    mapping = await stored_mapping()
     run = RecordingRun(mapping.resolver)
 
     with pytest.raises(SourceLabelsInvalidError) as raised:
@@ -231,7 +135,7 @@ async def test_discovery_on_a_worker_without_a_connection_store_is_non_retryable
     run = RecordingRun(None)
 
     with pytest.raises(ApplicationError, match="no connection store") as raised:
-        await run.activities.discover_source_items(_source((await _mapping()).submitted))
+        await run.activities.discover_source_items(_source((await stored_mapping()).submitted))
 
     assert raised.value.non_retryable is True
     run.assert_untouched()
@@ -253,7 +157,7 @@ async def test_discovery_refusals_reach_temporal_as_non_retryable_codes(
     Mutant killed: either error classified as retryable, which retries a run that
     cannot succeed until an operator fixes the connection.
     """
-    mapping = await _mapping()
+    mapping = await stored_mapping()
     mapping.move_project_to(OTHER_TENANT)
     run = RecordingRun(mapping.resolver, observed=True)
 
@@ -272,7 +176,7 @@ async def test_discovery_writes_the_run_labels_into_every_plan_entry(tmp_path: P
     Mutant killed: ``SourceDescriptorMapper`` builds the release request without the
     run's labels.
     """
-    mapping = await _mapping()
+    mapping = await stored_mapping()
     labels = mapping.submitted
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
