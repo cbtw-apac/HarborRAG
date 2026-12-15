@@ -16,8 +16,8 @@ imports an app or MCP-server module.
 | --- | --- |
 | `chat/` | Grounded chat completions: scope, retrieval, prompting, citations and the answer events a JSON or streamed response is built from; the completion request's mode and filter refusals; `Idempotency-Key` replay |
 | `memory/` | Conversation sessions, the last three exchanges a chat turn replays, the configured memory plugins, and the service methods that forward to the conversation directory and memory administration; messages, titles, erasure, the conversation directory, administration, usage records, turn locks and presenters live in `harborrag_runtime.memory`, and `MemoryIdentity` in `harborrag_core.domain.identity` |
-| `retrieval/` | The corpus access mode that chat retrieval reads |
-| `search.py` | Passage search as a verified caller, behind `POST /v1/search`: the access check of the caller and the projects and sources it names, then one filtered search |
+| `retrieval/` | A tenant's corpus access mode, which `harborrag doctor` reports; chat and search do not read it |
+| `search.py` | Passage search as a verified caller, behind `POST /v1/search`: the access check of the caller and the projects and sources it names, then one filtered search. Also one passage by ID, behind `GET /v1/evidence/{evidence_id}`: the access check, then a read through the final access check, where anything the key may not read answers not found |
 | `ingestion/` | Ingestion ports, recovery, run-progress events and inline execution; presentation and the failure inbox live in `harborrag_engine.ingestion`; starting a run (`starter.py`) and following its events (`follower.py`); durable submission goes through the ingestion application service |
 | `scheduling/` | Reconciling the declared schedules of `config/sources/schedules.yaml` into the schedule engine |
 | `control_plane/` | Projects, connections, active runs, runtime settings (the level and role rules, the PATCH refusals, import and export), the schedule use cases behind `/v1/admin/schedules` and the slots they fire (`schedules.py`, with the timetable rules, views and models beside it), tenant data checks, and recovery of control-plane side effects |

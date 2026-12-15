@@ -38,7 +38,7 @@ from harborrag_app.operations.schemas.ingestions import (
 from harborrag_app.operations.schemas.schedules import ScheduleListQuery, ScheduleWriteRequest
 from harborrag_app.operations.schemas.search import SearchRequest
 from harborrag_core.contracts.errors import HarborAuthError
-from harborrag_core.contracts.reader import RetrievalLane, RetrievalResponse
+from harborrag_core.contracts.reader import EvidenceReadItem, RetrievalLane, RetrievalResponse
 from harborrag_core.domain.member import Role
 from harborrag_core.domain.schedule import Schedule
 from harborrag_core.schemas.ids import ApiKeyId, TenantId, UserId
@@ -129,7 +129,7 @@ def _wire(sample: str) -> dict[str, Any]:
     """The response model of a CLI sample, as the dict an application service returns."""
     model = SAMPLES[sample]
     body = model.body if hasattr(model, "body") else model
-    return cast(dict[str, Any], body.model_dump(by_alias=True))  # type: ignore[attr-defined]
+    return cast(dict[str, Any], body.model_dump(by_alias=True))  # type: ignore[attr-defined]  # every sample is a model
 
 
 _CONNECTION = _wire("get_connection")
@@ -155,7 +155,7 @@ _SESSION = {
     "updated_at": _NOW,
 }
 _COMPLETION = ChatCompletionResponse.model_validate(
-    SAMPLES["create_chat_completion"].body.model_dump()  # type: ignore[attr-defined]
+    SAMPLES["create_chat_completion"].body.model_dump()  # type: ignore[attr-defined]  # the sample is a ChatCompletion
 )
 
 
@@ -218,7 +218,7 @@ _CASES: dict[str, _Case] = {
     "test_connection": _Case(
         lambda ops: ops.test_connection(_SCOPE, _REF, None),
         "connection_service.test",
-        SAMPLES["test_connection"].model_dump(by_alias=True),  # type: ignore[attr-defined]
+        SAMPLES["test_connection"].model_dump(by_alias=True),  # type: ignore[attr-defined]  # the sample is a model
     ),
     "list_projects": _Case(
         lambda ops: ops.list_projects(_SCOPE, q=None, limit=20, cursor=None),
@@ -377,7 +377,7 @@ _CASES: dict[str, _Case] = {
         AppResponse(ok=True, data={"items": [], "next_cursor": None}),
     ),
     "list_conversation_messages": _Case(
-        lambda ops: ops.list_conversation_messages(_SCOPE, "ses_1", cursor=None, limit=20),
+        lambda ops: ops.list_conversation_messages(_KEYED_SCOPE, "ses_1", cursor=None, limit=20),
         "conversation_messages",
         AppResponse(ok=True, data={"items": [], "next_cursor": None}),
     ),
@@ -385,6 +385,17 @@ _CASES: dict[str, _Case] = {
         lambda ops: ops.search(_KEYED_SCOPE, SearchRequest(query="Explain the release")),
         "search",
         RetrievalResponse("retrieval-1", RetrievalLane.HYBRID, results=(), diagnostics={}),
+    ),
+    "read_evidence": _Case(
+        lambda ops: ops.read_evidence(_KEYED_SCOPE, "chk_1"),
+        "read_evidence",
+        EvidenceReadItem(
+            "chk_1",
+            "available",
+            text="Release notes",
+            document_id="doc_1",
+            document_version_id="ver_1",
+        ),
     ),
 }
 
@@ -461,6 +472,22 @@ async def test_picker_without_a_verified_key_is_refused_before_any_service_call(
         await LocalOperations(cast(Any, recorder)).list_searchable_connections(
             _SCOPE, "engineering"
         )
+
+    assert refused.value.forbidden is False
+    assert str(refused.value) == "missing or invalid credentials"
+    assert recorder.calls == []
+
+
+async def test_evidence_read_without_a_verified_key_is_refused_before_any_service_call() -> None:
+    """A scope without caller access reads no evidence and reaches no store.
+
+    Kills: an evidence read run for a scope that carries no caller access, which no
+    access check could narrow.
+    """
+    recorder = _Recorder({"read_evidence": _CASES["read_evidence"].answer})
+
+    with pytest.raises(HarborAuthError) as refused:
+        await LocalOperations(cast(Any, recorder)).read_evidence(_SCOPE, "chk_1")
 
     assert refused.value.forbidden is False
     assert str(refused.value) == "missing or invalid credentials"

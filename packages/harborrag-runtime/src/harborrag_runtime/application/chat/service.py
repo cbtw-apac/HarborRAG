@@ -34,7 +34,7 @@ from harborrag_core.schemas.ids import ProjectId, TenantId
 from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE, Action, Narrowing
 from harborrag_core.security.context import AccessContext
 from harborrag_core.security.grants import CallerAccess
-from harborrag_engine.chat.scope import ConnectionCatalog, RetrievalScope, resolve_scope
+from harborrag_engine.chat.scope import ConnectionCatalog, resolve_scope
 from harborrag_engine.security.access_admin_reach import invalid_credentials
 from harborrag_engine.security.access_service import AccessRequest
 from harborrag_runtime.application.errors import failure_response
@@ -42,7 +42,11 @@ from harborrag_runtime.application.schemas import AppResponse
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory.access import MemoryAccess
 from harborrag_runtime.memory.locks import SessionLocks
-from harborrag_runtime.memory.messages import ExchangeRecord, record_exchange
+from harborrag_runtime.memory.messages import (
+    ExchangeRecord,
+    caller_scope_fingerprint,
+    record_exchange,
+)
 from harborrag_runtime.memory.projects import require_project
 from harborrag_runtime.memory.titles import conversation_title
 from harborrag_runtime.memory.usage import ModelCall, record_model_usage
@@ -62,7 +66,13 @@ from .completion import (
     TurnEvent,
 )
 from .options import ChatExecutionOptions
-from .preparation import ChatTurnResources, PreparedTurn, RuntimeProvider, prepare_turn
+from .preparation import (
+    ChatTurnResources,
+    PreparedTurn,
+    RuntimeProvider,
+    TurnScope,
+    prepare_turn,
+)
 from .query_scope import ScopeCheck, ScopeHistory, check_query_scope, scope_history
 
 if TYPE_CHECKING:
@@ -283,7 +293,7 @@ class ChatApplicationService:
         identity, scope = await self._admit(tenant_id, principal_id, options)
         async with self._turn(identity):
             prepared = await prepare_turn(self._resources, query, identity, options, scope=scope)
-            history = await self._scope_history(identity, options)
+            history = await self._scope_history(identity, options, scope.fingerprint)
             yield RetrievalFound(prepared.results)
             check = await self._check_scope(query, identity, options, history)
             refusal = check.refusal if check is not None else None
@@ -314,20 +324,23 @@ class ChatApplicationService:
             if validate is not None:
                 validate(completion)
             answer_tokens = response.usage.completion_tokens if response is not None else None
-            await self._remember(query, identity, completion, answer_tokens)
+            await self._remember(query, identity, completion, answer_tokens, scope.fingerprint)
             yield TurnCompleted(completion)
 
     async def _admit(
         self, tenant_id: str, principal_id: str, options: ChatExecutionOptions
-    ) -> tuple[MemoryIdentity, RetrievalScope]:
-        """Find the session and the scope it reads, refusing before any model call.
+    ) -> tuple[MemoryIdentity, TurnScope]:
+        """Find the session and what the turn may read, refusing before any model call.
 
         A turn without a caller is refused before anything is read. The turn's projects,
         those of its connections included, are narrowed into the caller's grants before any
-        connection is looked up.
+        connection is looked up. The scope also carries ``caller_scope_fingerprint`` of the
+        caller, which the turn's answer is stored under and its replayed history matched
+        against.
         """
         if options.access is None:
             raise invalid_credentials()
+        fingerprint = caller_scope_fingerprint(options.access, tenant_id)
         await self.validate_model(options.model, tenant_id=tenant_id)
         if options.session_id is None:
             projects = tuple(dict.fromkeys(options.project_ids))
@@ -348,7 +361,7 @@ class ChatApplicationService:
             user_id=options.user_id,
             project_id=scope.project_id,
         )
-        return identity, scope
+        return identity, TurnScope(scope, fingerprint)
 
     async def _narrowed(
         self, caller: CallerAccess, tenant_id: str, projects: Sequence[str]
@@ -394,15 +407,18 @@ class ChatApplicationService:
             yield
 
     async def _scope_history(
-        self, identity: MemoryIdentity, options: ChatExecutionOptions
+        self, identity: MemoryIdentity, options: ChatExecutionOptions, fingerprint: str
     ) -> ScopeHistory | None:
         """Read the history the classic scope check reads, before any model call.
 
-        Other modes run no scope check and get ``None``.
+        Answers made under another fingerprint than ``fingerprint`` are sent empty. Other
+        modes run no scope check and get ``None``.
         """
         if options.mode != "classic":
             return None
-        return await scope_history(self._resources, _access(identity))
+        return await scope_history(
+            self._resources, _access(identity), reader_fingerprint=fingerprint
+        )
 
     async def _check_scope(
         self,
@@ -448,8 +464,13 @@ class ChatApplicationService:
         identity: MemoryIdentity,
         completion: Completion,
         answer_tokens: int | None,
+        access_fingerprint: str,
     ) -> None:
-        """Store a session's exchange under the completion's id, with the answer's own tokens."""
+        """Store a session's exchange under the completion's id, with the answer's own tokens.
+
+        The answer is stored with ``access_fingerprint``, so history shows it only while
+        the reader's scope keeps that fingerprint.
+        """
         if identity.session_id is None:
             return
         owner = identity.conversation()
@@ -465,6 +486,7 @@ class ChatApplicationService:
                     citations=completion.citations,
                     completion_tokens=answer_tokens,
                     answer_id=completion.completion_id,
+                    access_fingerprint=access_fingerprint,
                 ),
             )
         except HarborError:

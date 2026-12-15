@@ -218,6 +218,22 @@ async def test_chat_operations_refuse_a_scope_no_key_check_built(name: str) -> N
     assert str(refused.value) == "missing or invalid credentials"
 
 
+async def test_message_history_refuses_a_scope_no_key_check_built() -> None:
+    """Reading a session's messages needs the caller a key check verified, before any read.
+
+    Kills the mutant: history read for a scope without a verified caller, whose scope
+    fingerprint nothing could compute.
+    """
+    scope = replace(_scope(), access=None)
+
+    with pytest.raises(HarborAuthError) as refused:
+        await LocalOperations(_Untouchable()).list_conversation_messages(
+            scope, "ses_1", cursor=None, limit=20
+        )
+
+    assert str(refused.value) == "missing or invalid credentials"
+
+
 async def test_the_operations_table_names_every_port_method() -> None:
     """The port's methods are exactly the registry entries served through it."""
     methods = {name for name in dir(Operations) if not name.startswith("_")}

@@ -5,10 +5,9 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, Callable
 
 from harborrag_core.contracts.errors import HarborConnectionError
-from harborrag_core.schemas.ids import TenantId
-from harborrag_core.security.access_rules import scope_for
 from harborrag_core.security.grants import CallerAccess
 from harborrag_runtime.memory.access import MemoryAccess
+from harborrag_runtime.memory.messages import caller_scope_fingerprint
 
 from ..memory import ConversationSessionService
 from ..schemas import AppResponse
@@ -139,13 +138,12 @@ class ChatClientMixin:
             HarborConnectionError: The turn ended without its answer.
         """
         options = chat_options(request, user_id=caller.user_id, access=caller.access)
-        scope = scope_for(caller.access.grants, TenantId(caller.tenant_id))
         attempt = CompletionAttempt(
             self._sessions,
             caller.tenant_id,
             caller.user_id or caller.principal_id,
             replay.key,
-            replay.claim_hash(scope.fingerprint()),
+            replay.claim_hash(caller_scope_fingerprint(caller.access, caller.tenant_id)),
         )
         stored = await attempt.claim()
         if stored is not None:

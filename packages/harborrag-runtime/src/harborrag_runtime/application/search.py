@@ -1,4 +1,4 @@
-"""Passage search as a verified caller: the access check, then one filtered search.
+"""Passage search and evidence reads by ID as a verified caller, each behind the access check.
 
 The scope comes only from the caller's grants and the projects and sources the query
 names. A transport passes the caller its key check verified and never a scope of its own,
@@ -15,9 +15,17 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from harborrag_core.contracts.reader import RetrievalLane, RetrievalRequest, RetrievalResponse
+from harborrag_core.contracts.errors import HarborNotFoundError
+from harborrag_core.contracts.reader import (
+    EvidenceReadItem,
+    EvidenceReadRequest,
+    EvidenceReadSelector,
+    RetrievalLane,
+    RetrievalRequest,
+    RetrievalResponse,
+)
 from harborrag_core.schemas.ids import TenantId
-from harborrag_core.security.access_rules import Action, Narrowing
+from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE, Action, Narrowing
 from harborrag_core.topology.search import RetrievalMode
 from harborrag_engine.security.access_service import AccessRequest
 
@@ -47,7 +55,7 @@ class SearchQuery:
 
 
 class SearchClientMixin:
-    """Search passages as a verified caller through the runtime's retrieval facade."""
+    """Search passages, and read one by ID, as a verified caller through the runtime's facades."""
 
     _search_runtime: Callable[[], HarborRAG]
 
@@ -108,3 +116,36 @@ class SearchClientMixin:
                 mode=RetrievalMode.FLAT,
             )
         )
+
+    async def read_evidence(
+        self, caller: CallerAccess, *, tenant_id: str, evidence_id: str
+    ) -> EvidenceReadItem:
+        """Return the active chunk ``evidence_id`` when ``caller`` may read it.
+
+        The read goes through the access final check. A chunk outside the grants, in
+        another tenant, of a superseded version or unknown fails alike, after the same one
+        permission store lookup.
+
+        Args:
+            caller: The caller the key check of this request verified.
+            tenant_id: Tenant the key check chose for the request.
+            evidence_id: The chunk ID, as a search hit's ``evidence_id``; must not be blank.
+
+        Returns:
+            The available chunk, with its document version and safe citation locator.
+
+        Raises:
+            HarborNotFoundError: The chunk is unknown or ``caller`` may not read it, with one
+                message for every cause.
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        context = await self.authorize(
+            caller, AccessRequest(Action.READ_DOCUMENT, TenantId(tenant_id))
+        )
+        response = await self._search_runtime().knowledge.read_evidence(
+            EvidenceReadRequest(access=context, items=(EvidenceReadSelector(chunk_id=evidence_id),))
+        )
+        [item] = response.items
+        if item.availability != "available":
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
+        return item

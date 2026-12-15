@@ -38,8 +38,13 @@ from harborrag_core.security.grants import (
 )
 from harborrag_engine.security.access_service import AccessRequest
 from harborrag_runtime.chat import ChatPrompt
-from harborrag_runtime.contracts import RetrievalResponse
-from harborrag_runtime.retrieval.facades import RetrievalFacade
+from harborrag_runtime.contracts import (
+    EvidenceReadItem,
+    EvidenceReadRequest,
+    EvidenceReadResponse,
+    RetrievalResponse,
+)
+from harborrag_runtime.retrieval.facades import KnowledgeFacade, RetrievalFacade
 from harborrag_runtime.sdk import RetrievalLane
 
 
@@ -311,11 +316,39 @@ def fake_runtime_config(
     )
 
 
-class FakeRuntime:
-    """The runtime handle chat reads: a chat facade, a retrieval facade and optional extras.
+class FakeKnowledgeFacade:
+    """A knowledge facade that finds no chunk and records each evidence read.
 
-    The retrieval facade is a ``FakeRetrievalFacade`` unless a test passes one, such as the
-    real facade the canary search world builds.
+    ACL tests use the real facade of ``CanarySearchWorld.runtime`` instead.
+
+    Attributes:
+        requests: Every evidence read, in order.
+    """
+
+    requests: list[EvidenceReadRequest]
+
+    def __init__(self) -> None:
+        self.requests = []
+
+    async def read_evidence(self, request: EvidenceReadRequest) -> EvidenceReadResponse:
+        """Remember the request and answer every chunk it names unavailable."""
+        self.requests.append(request)
+        return EvidenceReadResponse(
+            request_id="evidence-1",
+            items=tuple(EvidenceReadItem(item.chunk_id, "unavailable") for item in request.items),
+        )
+
+
+class FakeRuntime:
+    """The runtime handle chat reads: a chat facade, retrieval and knowledge facades, a config.
+
+    Args:
+        chat: Chat model double.
+        retrieval: Retrieval facade; a ``FakeRetrievalFacade`` when ``None``. A test passes
+            another, such as the real facade the canary search world builds.
+        knowledge: Knowledge facade for evidence reads by ID; a ``FakeKnowledgeFacade`` when
+            ``None``.
+        config: The settings slice chat reads; ``fake_runtime_config()`` when ``None``.
     """
 
     def __init__(
@@ -323,10 +356,12 @@ class FakeRuntime:
         chat: FakeChatFacade,
         retrieval: FakeRetrievalFacade | RetrievalFacade | None = None,
         *,
+        knowledge: FakeKnowledgeFacade | KnowledgeFacade | None = None,
         config: SimpleNamespace | None = None,
     ) -> None:
         self.chat = chat
         self.retrieval = retrieval or FakeRetrievalFacade()
+        self.knowledge = knowledge or FakeKnowledgeFacade()
         self.config = config or fake_runtime_config()
 
     async def aclose(self) -> None:

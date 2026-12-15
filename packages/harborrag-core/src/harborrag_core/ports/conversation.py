@@ -33,7 +33,6 @@ MAX_CONVERSATION_PAGE_LIMIT = 100
 
 def normalize_conversation_title(title: str | None) -> str | None:
     """Trim a caller-supplied title and bound it; blank becomes ``None``."""
-
     if title is None:
         return None
     trimmed = title.strip()
@@ -48,7 +47,6 @@ CONVERSATION_CURSOR_ERROR = "unknown conversation cursor"
 
 def encode_conversation_cursor(session_id: str) -> str:
     """Encode a session id as the opaque cursor of a conversation listing."""
-
     return base64.urlsafe_b64encode(session_id.encode()).decode().rstrip("=")
 
 
@@ -59,7 +57,6 @@ def decode_conversation_cursor(cursor: str) -> str:
     fails the same way it does for the ``messages_after`` message-id cursor,
     rather than silently paging from the start of the listing.
     """
-
     padded = cursor + "=" * (-len(cursor) % 4)
     try:
         decoded = base64.urlsafe_b64decode(padded.encode()).decode()
@@ -72,13 +69,11 @@ def decode_conversation_cursor(cursor: str) -> str:
 
 def new_session_id() -> str:
     """Generate one API-safe opaque conversation session identifier."""
-
     return f"ses_{uuid4().hex}"
 
 
 def new_message_id() -> str:
     """Generate one API-safe opaque conversation message identifier."""
-
     return f"msg_{uuid4().hex}"
 
 
@@ -98,12 +93,13 @@ class ConversationIdentity:
     user_id: str
 
     def __post_init__(self) -> None:
-        # The three isolation keys must be present: an empty one is an upstream
-        # bug that would otherwise pool every such caller into a shared ""
-        # bucket, which ``MemoryOwner`` has refused all along. ``principal_id``
-        # is deliberately exempt -- it is audit provenance, excluded from
-        # comparison, and callers legitimately leave it blank when building an
-        # identity purely as a lookup key.
+        """Refuse an empty tenant, session or user.
+
+        An empty key is an upstream bug that would pool every such caller into one
+        shared ``""`` bucket, which ``MemoryOwner`` refuses too. ``principal_id`` may
+        be blank: it is audit provenance, left out of comparison, and a caller that
+        builds an identity only as a lookup key leaves it empty.
+        """
         require_identity_fields(
             tenant_id=self.tenant_id,
             session_id=self.session_id,
@@ -117,6 +113,8 @@ class ConversationTurn:
 
     user_content: str
     assistant_content: str
+    access_fingerprint: str | None = None
+    """The answer's ``ConversationMessage.access_fingerprint``; ``None`` before access control."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,8 +146,16 @@ class ConversationMessage:
     """The trace of the completion that wrote an assistant answer."""
     feedback: str | None = None
     """The reader's ``up`` or ``down`` on an assistant answer; ``None`` until given."""
+    access_fingerprint: str | None = None
+    """``AccessScope.fingerprint()`` of the tenant scope an assistant answer was made under.
+
+    A reader whose scope has another fingerprint now gets the answer redacted. ``None``
+    on user messages and on answers stored before access control, which always read
+    redacted.
+    """
 
     def __post_init__(self) -> None:
+        """Refuse an empty ID, a naive ``created_at`` or a negative token count."""
         if not self.message_id.strip():
             raise ValueError("conversation message id must be non-empty")
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
@@ -165,9 +171,8 @@ def turns_from_messages(messages: Iterable[ConversationMessage]) -> tuple[Conver
     Partial and blank answers are skipped, as are system messages; a user
     message with no completed assistant reply yet (or displaced by a later
     user message) does not form a turn, and an assistant message without a
-    preceding user message is ignored.
+    preceding user message is ignored. Each turn keeps its answer's access fingerprint.
     """
-
     turns: list[ConversationTurn] = []
     pending_user: str | None = None
     for message in messages:
@@ -176,7 +181,9 @@ def turns_from_messages(messages: Iterable[ConversationMessage]) -> tuple[Conver
                 message.content if message.content.strip() and not message.partial else None
             )
         elif pending_user is not None and is_complete_reply(message):
-            turns.append(ConversationTurn(pending_user, message.content))
+            turns.append(
+                ConversationTurn(pending_user, message.content, message.access_fingerprint)
+            )
             pending_user = None
     return tuple(turns)
 
@@ -190,7 +197,6 @@ def complete_message_pairs(
     A later user message displaces an unanswered question. The returned pairs
     are oldest-first so they can be inserted directly into a model prompt.
     """
-
     if limit < 1:
         raise ValueError("conversation memory limit must be positive")
     pairs: list[tuple[ConversationMessage, ConversationMessage]] = []
@@ -206,7 +212,6 @@ def complete_message_pairs(
 
 def is_complete_reply(message: ConversationMessage) -> bool:
     """Whether a message is a completed assistant answer suitable for history."""
-
     return bool(message.role == "assistant" and not message.partial and message.content.strip())
 
 
@@ -218,15 +223,21 @@ class ConversationMemory(Protocol):
         identity: ConversationIdentity,
         *,
         limit: int = 2,
-    ) -> tuple[ConversationTurn, ...]: ...
+    ) -> tuple[ConversationTurn, ...]:
+        """Return the newest ``limit`` completed turns, oldest first."""
+        ...
 
     async def append(
         self,
         identity: ConversationIdentity,
         turn: ConversationTurn,
-    ) -> None: ...
+    ) -> None:
+        """Store one completed turn as a question and its answer."""
+        ...
 
-    async def clear(self, identity: ConversationIdentity) -> None: ...
+    async def clear(self, identity: ConversationIdentity) -> None:
+        """Remove every message of the session, keeping the session."""
+        ...
 
 
 class ConversationMessageStore(Protocol):
@@ -286,7 +297,9 @@ class ConversationMessageStore(Protocol):
         """
         ...
 
-    async def clear_messages(self, identity: ConversationIdentity) -> None: ...
+    async def clear_messages(self, identity: ConversationIdentity) -> None:
+        """Remove every message of the session, keeping the session."""
+        ...
 
 
 class ConversationSessions(Protocol):

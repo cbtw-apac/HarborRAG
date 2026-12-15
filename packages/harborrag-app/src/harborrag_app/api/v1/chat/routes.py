@@ -73,7 +73,8 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
             openapi_examples={
                 "question": {
                     "summary": "Ask a one-off question",
-                    "description": "Answered over the whole tenant and not stored.",
+                    "description": "Answered from everything the key's grants cover in the "
+                    "tenant, and not stored.",
                     "value": {"message": "What changed in the release policy?", "stream": False},
                 },
                 "session_question": {

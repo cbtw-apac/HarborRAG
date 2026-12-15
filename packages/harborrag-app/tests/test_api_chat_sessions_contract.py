@@ -7,13 +7,22 @@ from datetime import datetime
 
 import pytest
 from app_test_access import AccessFixture
-from app_test_conversations import ALICE, BOB, CONVERSATIONS, auth, chat_app, identity, message
+from app_test_conversations import (
+    ALICE,
+    BOB,
+    CONVERSATIONS,
+    DEFAULT_READER_FINGERPRINT,
+    auth,
+    chat_app,
+    identity,
+    message,
+)
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
 from harborrag_runtime.memory.messages import CitationRecord, ExchangeRecord, record_exchange
 
-pytestmark = [pytest.mark.blackbox, pytest.mark.usefixtures("open_closed_routes")]
+pytestmark = pytest.mark.blackbox
 
 SESSION_FIELDS = {
     "session_id",
@@ -34,6 +43,7 @@ MESSAGE_FIELDS = {
     "trace_id",
     "feedback",
     "created_at",
+    "redacted",
 }
 CITATION = CitationRecord(
     n=1,
@@ -89,6 +99,7 @@ async def _two_turns(
             mode="classic",
             trace_id="0af7651916cd43dd8448eb211c80319c",
             citations=(CITATION,),
+            access_fingerprint=DEFAULT_READER_FINGERPRINT,
         ),
     )
     second = await record_exchange(
@@ -100,6 +111,7 @@ async def _two_turns(
             mode="instant",
             trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
             citations=(CITATION,),
+            access_fingerprint=DEFAULT_READER_FINGERPRINT,
         ),
     )
     return first[1].message_id, second[1].message_id
@@ -213,6 +225,7 @@ async def test_history_after_two_turns_is_newest_first_with_citations(
     assert newest["mode"] == "instant"
     assert newest["trace_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"
     assert newest["feedback"] is None
+    assert newest["redacted"] is False
     assert newest["citations"] == [
         {
             "n": 1,
@@ -273,10 +286,14 @@ def test_the_history_page_limit_is_bounded(
 
 
 @pytest.mark.asyncio
-async def test_a_stored_session_from_before_the_contract_stays_readable(
+async def test_a_stored_session_from_before_access_control_reads_back_redacted(
     client: TestClient, service: MockAppService, access: AccessFixture
 ) -> None:
-    """A session stored before the current contract can still be read through the API."""
+    """A session stored before access control stays listed, and its question reads back.
+
+    Its answer, stored with no scope fingerprint and citations in the pre-contract shape,
+    reads back redacted: no text, no citations and ``redacted`` true.
+    """
     legacy = identity(access, "session-0b9c1f2e3d4a5b6c7d8e9f0a1b2c3d4e")
     await service.conversations.create(legacy)
     await service.conversations.append_messages(
@@ -303,17 +320,10 @@ async def test_a_stored_session_from_before_the_contract_stays_readable(
     assert items[0]["session_id"] == "session-0b9c1f2e3d4a5b6c7d8e9f0a1b2c3d4e"
     assert items[0]["mode"] is None
     assert items[0]["trace_id"] is None
-    assert items[0]["citations"] == [
-        {
-            "n": 1,
-            "chunk_id": "chunk-1",
-            "document_id": "doc-1",
-            "title": "Runbook",
-            "snippet": "",
-            "url": None,
-            "page": None,
-        }
-    ]
+    assert (items[0]["content"], items[0]["citations"], items[0]["redacted"]) == ("", [], True)
+    assert (items[1]["content"], items[1]["redacted"]) == ("Where is the runbook?", False)
+    assert "doc-1" not in response.text
+    assert "Setup" not in response.text
     listed = client.get(CONVERSATIONS, headers=auth(access)).json()["items"]
     assert [row["session_id"] for row in listed] == [legacy.session_id]
     assert listed[0]["title"] == ""

@@ -17,12 +17,20 @@ from harborrag_core.ports.conversation import (
     ConversationIdentity,
     ConversationMessage,
 )
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security.context import AccessScope
 
 CONVERSATIONS = "/v1/chat/sessions"
 ALICE = "DEFAULT.reader"
 """Key of one caller; a key's user owns the conversations it creates."""
 BOB = "DEFAULT.ingestor"
 """Key of a second caller in the same tenant."""
+DEFAULT_READER_FINGERPRINT = AccessScope.whole_tenant(TenantId("DEFAULT")).fingerprint()
+"""The scope fingerprint of every DEFAULT role key: each one reads the whole tenant.
+
+An answer stored under it reads back whole to ``ALICE`` and ``BOB``; one stored without
+a fingerprint reads back redacted.
+"""
 
 
 def auth(access: AccessFixture, caller: str = ALICE) -> dict[str, str]:
@@ -51,16 +59,18 @@ def message(  # noqa: PLR0913 - one stored message field per argument
     token_count: int | None = None,
     citations_json: str | None = None,
     partial: bool = False,
+    access_fingerprint: str | None = None,
 ) -> ConversationMessage:
     """One stored conversation message."""
     return ConversationMessage(
         message_id=message_id,
-        role=role,  # type: ignore[arg-type]
+        role=role,  # type: ignore[arg-type]  # tests pass the two roles as plain strings
         content=content,
         created_at=utc_now(),
         token_count=token_count,
         citations_json=citations_json,
         partial=partial,
+        access_fingerprint=access_fingerprint,
     )
 
 

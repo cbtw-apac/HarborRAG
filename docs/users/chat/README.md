@@ -15,9 +15,10 @@ through the [MCP tools](../detailed-guides/mcp-server/README.md) instead.
 
 Chat reads only what the key's grants cover. A grant on the tenant, a project or one
 source lets chat read it, and a project or connection outside the grants answers
-`404 not_found`, the same as one that does not exist. Reading a session's history over
-HTTP is still closed: `GET /v1/chat/sessions/{session_id}/messages` answers
-`403 closed_under_acl` to every valid key until access control covers it.
+`404 not_found`, the same as one that does not exist. A session's history shows an
+answer only while the key may read exactly what it could read in the tenant when the
+answer was made; any other answer comes back redacted, as
+[Browse sessions and history](memory.md#browse-sessions-and-history) describes.
 
 ## Before you start
 
@@ -131,7 +132,8 @@ What a turn may read:
 
 - `completion_id` is the `message_id` the answer is stored under in the
   session's history, which returns the same `content`, `citations` and
-  `trace_id`. A one-off question has `session_id: null` and is not stored.
+  `trace_id` while the key's access in the tenant stays the same. A one-off
+  question has `session_id: null` and is not stored.
 - `trace_id` is the request's trace ID (`X-Trace-Id`); the turn's model calls
   carry it into telemetry.
 - `answer` cites sources as `[n]`, one number per bracket. Citations are
@@ -284,7 +286,7 @@ paths. See [Chat models](models.md) for the catalog and per-tenant models.
 | --- | --- | --- |
 | POST | `/v1/chat/sessions` | Create a session, optionally titled and scoped to one project |
 | GET | `/v1/chat/sessions` | List your chat sessions, newest first; `q` searches titles |
-| GET | `/v1/chat/sessions/{session_id}/messages` | Read a session's history, newest first; closed for now, so every valid key gets `403 closed_under_acl` |
+| GET | `/v1/chat/sessions/{session_id}/messages` | Read a session's history, newest first; an answer made under other access than the key has now comes back redacted |
 
 The session routes take the key's own tenant, or the one `X-Tenant-Id` names when the
 key's grants span every tenant. Create a session scoped to a project:
@@ -378,7 +380,8 @@ from trusted ownership records, or start fresh sessions. Do not make the old
 shared namespace visible to every authenticated user.
 
 Existing control databases must apply migrations `0033` (conversation
-sequencing, title state and turn leases), `0034` (completion replay claims)
-and `0047` (a session's `project_id`, an answer's `mode`, `trace_id` and
-`feedback`) before serving these requests. The control-plane startup runs
+sequencing, title state and turn leases), `0034` (completion replay claims),
+`0047` (a session's `project_id`, an answer's `mode`, `trace_id` and
+`feedback`) and `0056` (the access an answer was made under, which decides when
+history redacts it) before serving these requests. The control-plane startup runs
 migrations; check during deployment that it reaches the current schema.

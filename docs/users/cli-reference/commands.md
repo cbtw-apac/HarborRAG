@@ -82,6 +82,7 @@ These operations have no command.
 | `me` | `GET /v1/me` | Describes the presented API key; the CLI acts as the local operator |
 | `pause_schedule` | `POST /v1/admin/schedules/{schedule_id}/pause` | Schedules are managed over HTTP; no `schedules` command yet |
 | `put_schedule` | `PUT /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
+| `read_evidence` | `GET /v1/evidence/{evidence_id}` | Reads a search hit's passage as the presented key; the CLI chats instead |
 | `readyz` | `GET /readyz` | Readiness probe for the orchestrator; `doctor` runs the same checks locally |
 | `remove_member` | `DELETE /v1/admin/groups/{group_id}/members/{user_id}` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `resume_schedule` | `POST /v1/admin/schedules/{schedule_id}/resume` | Schedules are managed over HTTP; no `schedules` command yet |

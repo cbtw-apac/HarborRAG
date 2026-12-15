@@ -52,11 +52,14 @@ class CanarySource:
         key: Source key.
         project_key: Project that owns the source.
         canary: Token found only in this source's canary document.
+        citation_uri: Link every chunk of the source's documents cites, as stored; ``None``
+            for a synthetic page of each document.
     """
 
     key: str
     project_key: str
     canary: str
+    citation_uri: str | None = None
 
 
 @dataclass(frozen=True)

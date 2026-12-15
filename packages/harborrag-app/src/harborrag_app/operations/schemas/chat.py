@@ -96,10 +96,18 @@ class Message(ApiModel):
     trace_id: str | None
     feedback: Literal["up", "down"] | None
     created_at: datetime
+    redacted: bool = Field(
+        default=False,
+        description="true for an answer made under other access than the key has in the "
+        "tenant now, or before access control; its content is empty and it has no citations",
+    )
 
 
+PROJECT_REF_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+MAX_PROJECT_REF_LENGTH = 128
 ProjectRef = Annotated[
-    str, StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+    str,
+    StringConstraints(min_length=1, max_length=MAX_PROJECT_REF_LENGTH, pattern=PROJECT_REF_PATTERN),
 ]
 ConnectionRef = Annotated[
     str,

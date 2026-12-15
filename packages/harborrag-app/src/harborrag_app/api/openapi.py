@@ -24,7 +24,7 @@ _ERROR_REF = {"$ref": "#/components/schemas/Error"}
 _STANDARD_ERRORS: dict[int, str] = {
     400: "tenant_required",
     401: "Missing or invalid key (unauthenticated)",
-    403: "Role too low (forbidden) or closed under ACL (closed_under_acl)",
+    403: "Role too low (forbidden)",
     404: "Outside the caller's grants or missing (not_found)",
     429: "Over the rate limit (rate_limited); see Retry-After",
     500: "Unhandled error (internal_error)",

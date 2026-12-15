@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from .messages import answer_withheld
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -96,22 +98,35 @@ def _citations(raw: str | None) -> list[dict[str, object]]:
 
 
 def conversation_message_data(
-    message: ConversationMessage, *, session_id: str
+    message: ConversationMessage, *, session_id: str, reader_fingerprint: str
 ) -> dict[str, object]:
     """Project one stored message as the explorer ``Message``.
 
     Only an assistant answer carries ``mode``, ``citations``, ``trace_id`` and
-    ``feedback``; a user message reads ``None``, ``[]``, ``None`` and ``None``.
+    ``feedback``; a user message reads ``None``, ``[]``, ``None`` and ``None``. An
+    answer stored under another scope fingerprint than the reader's, or under none,
+    is redacted: its ``content`` is empty, it has no citations and ``redacted`` is
+    true. The user's own questions are never redacted.
+
+    Args:
+        message: The stored message.
+        session_id: The session it belongs to.
+        reader_fingerprint: ``caller_scope_fingerprint`` of the reader now.
+
+    Returns:
+        The message's fields, ``redacted`` included.
     """
     answer = message.role == "assistant"
+    redacted = answer_withheld(message, reader_fingerprint)
     return {
         "message_id": message.message_id,
         "session_id": session_id,
         "role": message.role,
-        "content": message.content,
+        "content": "" if redacted else message.content,
         "mode": message.mode if answer else None,
-        "citations": _citations(message.citations_json) if answer else [],
+        "citations": _citations(message.citations_json) if answer and not redacted else [],
         "trace_id": message.trace_id if answer else None,
         "feedback": message.feedback if answer else None,
         "created_at": message.created_at.isoformat(),
+        "redacted": redacted,
     }

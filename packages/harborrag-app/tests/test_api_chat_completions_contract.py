@@ -20,7 +20,7 @@ from harborrag_core.models.errors import HarborChatConnectionError
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.testing.chat_service_double import ANSWER
 
-pytestmark = [pytest.mark.blackbox, pytest.mark.usefixtures("open_closed_routes")]
+pytestmark = pytest.mark.blackbox
 
 COMPLETIONS = "/v1/chat/completions"
 COMPLETION_FIELDS = {

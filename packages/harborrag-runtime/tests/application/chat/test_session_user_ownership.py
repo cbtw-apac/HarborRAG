@@ -45,7 +45,7 @@ def _service(runtime: object) -> AppService:
     return AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]
+            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]  # a FakeRuntime stands in for the SDK
         ),
     )
 
@@ -162,19 +162,22 @@ async def test_renaming_and_reading_a_session_go_through_the_owner_identity() ->
     )
 
     renamed = await service.rename_conversation(_access(session_id=session_id), title="Greetings")
-    messages = await service.conversation_messages(_access(session_id=session_id))
+    messages = await service.conversation_messages(
+        _access(session_id=session_id), caller=READER_ACCESS
+    )
 
     assert renamed.data == {"session_id": session_id, "title": "Greetings"}
     rows = messages.data["items"]
     assert isinstance(rows, list)
     assert [row["role"] for row in rows] == ["assistant", "user"]
+    assert [row["redacted"] for row in rows] == [False, False]
 
 
 @pytest.mark.asyncio
 async def test_a_session_is_scoped_only_to_a_project_of_its_tenant() -> None:
     """A session can be scoped only to a project of its own tenant."""
     composition = FakeComposition({"runtime": {"ready": True}})
-    composition.control_plane = SimpleNamespace(  # type: ignore[assignment]
+    composition.control_plane = SimpleNamespace(  # type: ignore[assignment]  # only projects is read
         projects=FakeProjectRepository(
             {
                 "demo": Project(id="demo", name="demo", collection="c-demo", tenant_id=TENANT),
@@ -187,7 +190,7 @@ async def test_a_session_is_scoped_only_to_a_project_of_its_tenant() -> None:
     service = AppService(
         composition,
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: FakeRuntime(  # type: ignore[arg-type]
+            retrieval_runtime=lambda _settings: FakeRuntime(  # type: ignore[arg-type]  # a FakeRuntime stands in for the SDK
                 FakeChatFacade(), FakeRetrievalFacade()
             ),
         ),

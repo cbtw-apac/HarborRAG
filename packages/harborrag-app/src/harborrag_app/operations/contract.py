@@ -50,6 +50,7 @@ from harborrag_app.operations.schemas.connections import (
     ProjectPage,
     SourceTypePage,
 )
+from harborrag_app.operations.schemas.evidence import EvidenceOut
 from harborrag_app.operations.schemas.ingestions import (
     FailurePage,
     FailureRetryAccepted,
@@ -76,7 +77,6 @@ class RouteClass(StrEnum):
 
     PROTECTED = "protected"
     ADMIN = "admin"
-    CLOSED = "closed"
     PUBLIC = "public"
 
 
@@ -91,8 +91,7 @@ class TargetCheck(StrEnum):
 class RouteAccess:
     """The class and action the key check applies to one route.
 
-    A ``PROTECTED`` route needs the reader role; an ``ADMIN`` route needs a higher one. A
-    ``CLOSED`` route is refused under ACL whatever the role.
+    A ``PROTECTED`` route needs the reader role; an ``ADMIN`` route needs a higher one.
 
     Attributes:
         route_class: How the key check treats the route.
@@ -153,11 +152,6 @@ def admin(action: Action, target: TargetCheck = TargetCheck.TENANT) -> RouteAcce
     return RouteAccess(RouteClass.ADMIN, action, target)
 
 
-def closed(action: Action, *, bucket: RateBucket = "default") -> RouteAccess:
-    """Return the access of a route refused under ACL until a later change opens it."""
-    return RouteAccess(RouteClass.CLOSED, action, bucket=bucket)
-
-
 def _spec(
     access: RouteAccess,
     response_model: object = None,
@@ -181,6 +175,7 @@ _USE_CASE = TargetCheck.USE_CASE
 OPERATIONS: Mapping[str, OperationSpec] = {
     "me": _spec(protected(Action.SEARCH), MeOut, port=False),
     "search": _spec(protected(Action.SEARCH), SearchResponse),
+    "read_evidence": _spec(protected(Action.READ_DOCUMENT), EvidenceOut),
     "create_user": _spec(admin(_ACCESS), UserCreatedOut, status_code=201, port=False),
     "list_users": _spec(admin(_ACCESS), UserPage, port=False),
     "create_group": _spec(admin(_ACCESS), GroupCreatedOut, status_code=201, port=False),
@@ -206,7 +201,7 @@ OPERATIONS: Mapping[str, OperationSpec] = {
     "get_project": _spec(admin(_SETTINGS), ProjectOut),
     "put_project": _spec(admin(_SETTINGS), ProjectOut),
     "delete_project": _spec(admin(_SETTINGS), status_code=204),
-    "list_searchable_connections": _spec(closed(Action.SEARCH), ConnectionChipPage),
+    "list_searchable_connections": _spec(protected(Action.SEARCH), ConnectionChipPage),
     "start_ingestion": _spec(admin(_INGEST), IngestionOut, status_code=202),
     "list_ingestions": _spec(admin(_INGEST), IngestionPage),
     "get_ingestion": _spec(admin(_INGEST), IngestionOut),
@@ -233,7 +228,7 @@ OPERATIONS: Mapping[str, OperationSpec] = {
     ),
     "create_chat_session": _spec(protected(Action.SEARCH), Session, status_code=201),
     "list_chat_sessions": _spec(protected(Action.SEARCH), SessionList),
-    "list_conversation_messages": _spec(closed(Action.SEARCH), MessageList),
+    "list_conversation_messages": _spec(protected(Action.SEARCH), MessageList),
 }
 
 

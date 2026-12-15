@@ -14,7 +14,7 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.auth.access import api_routes
 from harborrag_app.api.settings import ApiSettings
-from harborrag_app.operations.contract import OPERATIONS, RouteClass, TargetCheck
+from harborrag_app.operations.contract import OPERATIONS, TargetCheck
 from harborrag_core.config_store import SettingsRegistry
 from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.domain.member import ROLE_ORDER
@@ -37,6 +37,7 @@ _PATH_VALUES = {
     "user_id": "usr_" + "0" * 32,
     "grant_id": "gnt_" + "0" * 32,
     "key_id": "0" * 24,
+    "evidence_id": "chk_1",
 }
 
 
@@ -147,10 +148,7 @@ def test_a_role_below_the_routes_minimum_is_forbidden(
             params={"tenant_id": "acme", "level": "connection:demo/demo-tickets"},
             json={"tenant_id": "acme", "prompt": "hello", "connection_id": "demo-tickets"},
         )
-        if spec.access.route_class is RouteClass.CLOSED:
-            assert response.status_code == 403, (method, path)
-            assert response.json()["error"]["code"] == "closed_under_acl", (method, path)
-        elif ROLE_ORDER[role] < ROLE_ORDER[spec.role]:  # type: ignore[index]
+        if ROLE_ORDER[role] < ROLE_ORDER[spec.role]:  # type: ignore[index]
             assert response.status_code == 403, (method, path)
             assert response.json()["error"]["code"] == "forbidden", (method, path)
         else:

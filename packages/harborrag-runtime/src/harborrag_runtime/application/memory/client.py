@@ -12,12 +12,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from harborrag_runtime.memory.messages import caller_scope_fingerprint
 from harborrag_runtime.memory.presenters import memory_data
 
 from ..schemas import AppResponse
 
 if TYPE_CHECKING:
     from harborrag_core.ports.memory import MemoryScope
+    from harborrag_core.security.grants import CallerAccess
     from harborrag_runtime.memory.access import MemoryAccess
     from harborrag_runtime.memory.administration import MemoryAdministrationService
     from harborrag_runtime.memory.directory import ConversationDirectoryService
@@ -42,7 +44,7 @@ class MemoryAdminClientMixin:
             scopes=() if scope is None else (scope,),
             limit=limit,
         )
-        return AppResponse(True, {"memories": [memory_data(memory) for memory in memories]})
+        return AppResponse(ok=True, data={"memories": [memory_data(memory) for memory in memories]})
 
     async def delete_memory(
         self,
@@ -55,7 +57,7 @@ class MemoryAdminClientMixin:
         await self._memory_admin.delete_memory(
             access.owner(), memory_id, shared_scopes=shared_scopes
         )
-        return AppResponse(True, {"memory_id": memory_id, "deleted": True})
+        return AppResponse(ok=True, data={"memory_id": memory_id, "deleted": True})
 
     async def erase_memory_session(self, access: MemoryAccess) -> AppResponse:
         """Erase one session's memories and report what was removed."""
@@ -63,7 +65,7 @@ class MemoryAdminClientMixin:
             access.owner(),
             actor=access.principal_id,
         )
-        return AppResponse(True, {"session_id": access.session_id, **report.as_dict()})
+        return AppResponse(ok=True, data={"session_id": access.session_id, **report.as_dict()})
 
     async def erase_memory_user(self, access: MemoryAccess, user_id: str) -> AppResponse:
         """Erase every memory of ``user_id`` and report what was removed."""
@@ -71,7 +73,7 @@ class MemoryAdminClientMixin:
             access.target(user_id),
             actor=access.principal_id,
         )
-        return AppResponse(True, {"user_id": user_id, **report.as_dict()})
+        return AppResponse(ok=True, data={"user_id": user_id, **report.as_dict()})
 
     async def list_conversations(
         self,
@@ -83,8 +85,8 @@ class MemoryAdminClientMixin:
     ) -> AppResponse:
         """Return one page of the caller's own sessions, newest activity first."""
         return AppResponse(
-            True,
-            await self._conversation_directory.list_conversations(
+            ok=True,
+            data=await self._conversation_directory.list_conversations(
                 access,
                 cursor=cursor,
                 limit=limit,
@@ -98,17 +100,42 @@ class MemoryAdminClientMixin:
         *,
         cursor: str | None = None,
         limit: int = 20,
+        caller: CallerAccess,
     ) -> AppResponse:
-        """Return one page of one session's history, newest first."""
+        """Return one page of one session's history, newest first.
+
+        An answer made under another scope than the caller's scope in the tenant now is
+        redacted: no text, no citations and ``redacted`` true.
+
+        Args:
+            access: The caller's own conversation key, with its session.
+            cursor: ``next_cursor`` of the previous page.
+            limit: Page size.
+            caller: The caller and grants the request's key resolved to.
+
+        Returns:
+            ``items`` of messages and ``next_cursor``.
+
+        Raises:
+            HarborNotFoundError: The session does not exist or is not the caller's.
+            HarborValidationError: The cursor is malformed or not from this session.
+        """
         return AppResponse(
-            True,
-            await self._conversation_directory.messages(access, cursor=cursor, limit=limit),
+            ok=True,
+            data=await self._conversation_directory.messages(
+                access,
+                cursor=cursor,
+                limit=limit,
+                reader_fingerprint=caller_scope_fingerprint(caller, access.tenant_id),
+            ),
         )
 
     async def rename_conversation(self, access: MemoryAccess, *, title: str) -> AppResponse:
         """Retitle one of the caller's conversations; blank clears the title."""
-        return AppResponse(True, await self._conversation_directory.rename(access, title=title))
+        return AppResponse(
+            ok=True, data=await self._conversation_directory.rename(access, title=title)
+        )
 
     async def delete_conversation(self, access: MemoryAccess) -> AppResponse:
         """Erase one conversation, its memories and their vector points."""
-        return AppResponse(True, await self._conversation_directory.delete(access))
+        return AppResponse(ok=True, data=await self._conversation_directory.delete(access))

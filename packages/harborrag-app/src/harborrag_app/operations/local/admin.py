@@ -5,11 +5,13 @@ The transport chooses status codes and headers.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any, get_args
 
 from harborrag_app.operations.contract import OPERATIONS
 from harborrag_app.operations.etags import etag, version_from_etag
 from harborrag_app.operations.results import Saved, Tagged
+from harborrag_app.operations.schemas.chat import MAX_PROJECT_REF_LENGTH, PROJECT_REF_PATTERN
 from harborrag_app.operations.schemas.connections import (
     ConnectionChipPage,
     ConnectionOut,
@@ -25,11 +27,15 @@ from harborrag_app.operations.schemas.connections import (
     SourceTypePage,
 )
 from harborrag_app.operations.scope import UNAUTHENTICATED, ConnectionRef, Scope
-from harborrag_core.contracts.errors import HarborAuthError, HarborValidationError
+from harborrag_core.contracts.errors import (
+    HarborAuthError,
+    HarborNotFoundError,
+    HarborValidationError,
+)
 from harborrag_core.domain.connection import ConnectionStatus
 from harborrag_core.schemas.ids import ProjectId, TenantId
 from harborrag_core.security import AccessScope
-from harborrag_core.security.access_rules import Action, Narrowing
+from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE, Action, Narrowing
 from harborrag_engine.security.access_service import AccessRequest
 from harborrag_runtime.application.control_plane.connection_models import (
     ConnectionWrite,
@@ -313,7 +319,8 @@ class AdminOps:
         """List the connections in a project whose source the caller's grants cover.
 
         The access check narrows the caller's scope to the project first, so a project
-        outside the grants, in another tenant or unknown answers the same not found.
+        outside the grants, in another tenant or unknown answers the same not found. So does
+        an ID no project can have, which is never looked up.
 
         Args:
             scope: Caller, grants and tenant; the access comes from the verified key.
@@ -330,6 +337,10 @@ class AdminOps:
         if scope.access is None:
             raise HarborAuthError(UNAUTHENTICATED)
         scope.require(OPERATIONS["list_searchable_connections"].role)
+        if len(project_id) > MAX_PROJECT_REF_LENGTH or not re.fullmatch(
+            PROJECT_REF_PATTERN, project_id
+        ):
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         context = await self._app_service.authorize(
             scope.access,
             AccessRequest(
