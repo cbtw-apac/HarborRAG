@@ -204,9 +204,11 @@ async def test_retrieval_composition_passes_the_access_service_and_factor(
 
     Mutants killed: the service handed an access service other than the one composition
     started and closes (the resources wrapper, or a second ``open_access_resources``
-    call), and the policy built without ``over_fetch_factor`` (the default 3 instead of 5).
+    call), and the policy built without ``over_fetch_factor`` (the default 3 instead of 5)
+    or without the object store's host, whose links citations would then show.
     """
     monkeypatch.setenv("HARBORRAG_RETRIEVAL_OVER_FETCH_FACTOR", "5")
+    monkeypatch.setenv("HARBORRAG_OBJECT_STORE_ENDPOINT_URL", "https://minio.example.test:9000")
     *_, access = _providers(monkeypatch)
     built = Mock(wraps=retrieval_factory.RuntimeRetrievalService)
     monkeypatch.setattr(retrieval_factory, "RuntimeRetrievalService", built)
@@ -218,7 +220,9 @@ async def test_retrieval_composition_passes_the_access_service_and_factor(
     retrieval_factory.open_access_resources.assert_called_once()
     access.start.assert_awaited_once()
     assert service.access_service is access.service
-    assert built.call_args.kwargs["policy"].over_fetch_factor == 5
+    built_policy = built.call_args.kwargs["policy"]
+    assert built_policy.over_fetch_factor == 5
+    assert built_policy.object_store_hosts == {"minio.example.test"}
 
 
 @pytest.mark.asyncio

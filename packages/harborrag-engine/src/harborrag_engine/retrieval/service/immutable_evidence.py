@@ -49,6 +49,7 @@ class ImmutableEvidenceReader:
         self._access = resources.access
         self._snapshots = resources.snapshots
         self._chunks = resources.chunks
+        self._storage_hosts = resources.object_store_hosts
 
     async def read(
         self, request: EvidenceReadRequest, context: StorageOperationContext
@@ -95,7 +96,7 @@ class ImmutableEvidenceReader:
                 output[item.requested_index] = EvidenceReadItem(selector.chunk_id, "output_limit")
                 continue
             used_bytes += size
-            output[item.requested_index] = _available_item(canonical)
+            output[item.requested_index] = _available_item(canonical, self._storage_hosts)
         await self._final_authority_check(located, output, request, scope)
         return tuple(output)
 
@@ -193,7 +194,7 @@ class ImmutableEvidenceReader:
                 )
 
 
-def _available_item(chunk: ChunkRecord) -> EvidenceReadItem:
+def _available_item(chunk: ChunkRecord, storage_hosts: frozenset[str]) -> EvidenceReadItem:
     return EvidenceReadItem(
         chunk_id=str(chunk.chunk_id),
         availability="available",
@@ -207,7 +208,7 @@ def _available_item(chunk: ChunkRecord) -> EvidenceReadItem:
         ordinal=chunk.ordinal,
         section_path=chunk.hierarchy.section_path,
         citation_locator=safe_citation_locator(
-            chunk.citation_locator.model_dump(exclude_none=True)
+            chunk.citation_locator.model_dump(exclude_none=True), storage_hosts=storage_hosts
         ),
     )
 

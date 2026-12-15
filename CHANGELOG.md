@@ -157,7 +157,7 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-app
 
-- Citation links in search results, passages read by ID and chat answers keep only the web page they point to, never its query, signature or credentials. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
+- Citation links in search results, passages read by ID and chat answers keep only the web page they point to, never a signature or credentials, and a link to an object store is left out. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
 
 ### Known limitations
 

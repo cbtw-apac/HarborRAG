@@ -106,8 +106,6 @@ LEAK_TOKENS = frozenset({*(source.canary for source in CANARY_CORPUS.sources), S
 """Every canary token and the superseded CPM version's token."""
 SIGNED_URI = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
 """A presigned object-store link, as an ingested locator could hold one."""
-UNSIGNED_URI = "https://minio.example.test/artifacts/k"
-"""``SIGNED_URI`` without its query, which is what a citation may show."""
 S3_URI = "s3://canary-artifacts/chunks/tech.jsonl"
 """An object-store address, which a citation never shows."""
 OBJECT_STORE_MARKERS = ("X-Amz-Signature", "X-Amz-Credential", "s3://", "file://")
@@ -683,7 +681,7 @@ async def test_bypass_evidence_by_id_outside_grants_matches_unknown(
 async def test_evidence_by_id_inside_grants_returns_text_and_a_safe_locator(
     linked_client: AsyncClient, linked_world: CanarySearchWorld
 ) -> None:
-    """hr.user reads the CPM canary chunk whole, and its presigned link comes back without query.
+    """hr.user reads the CPM canary chunk whole, and its presigned link is left out.
 
     Mutants killed: both sanitizing layers removed, the engine reader's and the response
     schema's, which returns the signature; the final check dropping a chunk the key may read.
@@ -702,10 +700,9 @@ async def test_evidence_by_id_inside_grants_returns_text_and_a_safe_locator(
         "text": document.text,
         "document_title": CANARY_DOCUMENT_NAME,
         "section_path": [CANARY_DOCUMENT_NAME],
-        "citation_locator": {"uri": UNSIGNED_URI, "source_element_ids": []},
+        "citation_locator": {"source_element_ids": []},
     }
     assert CPM_CANARY in response.json()["text"]
-    assert "?" not in response.json()["citation_locator"]["uri"]
 
 
 @pytest.mark.asyncio
@@ -864,8 +861,7 @@ async def test_bypass_no_object_storage_url_in_any_response(
 
     The CPM chunks cite a presigned link and the TECH chunks an ``s3://`` address. Search,
     evidence by ID, chat and a session's history show each link as an http or https page
-    without query or fragment, or not at all. A key that may not read CPM never sees the
-    object-store host. Search and evidence by ID still show the canary text the key may
+    without query or fragment, or not at all, and never the object-store host. Search and evidence by ID still show the canary text the key may
     read.
 
     Mutant killed: one route mapping the raw locator, such as the evidence route.
@@ -878,10 +874,7 @@ async def test_bypass_no_object_storage_url_in_any_response(
 
     assert {marker for marker in OBJECT_STORE_MARKERS if marker in text} == set()
     assert {link for link in links if not _is_bare_web_page(link)} == set()
-    if CPM_CANARY in readable:
-        assert {link for link in links if "minio" in link} <= {UNSIGNED_URI}
-    else:
-        assert "minio" not in text
+    assert "minio" not in text
     if route in {"search", "evidence"}:
         assert {
             token for token in readable & {CPM_CANARY, TECH_CANARY} if token not in text

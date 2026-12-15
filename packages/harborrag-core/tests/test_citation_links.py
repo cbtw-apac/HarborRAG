@@ -7,6 +7,7 @@ import pytest
 from harborrag_core.chunking import CitationLocator
 from harborrag_core.security.citation_links import (
     CITATION_LOCATOR_KEYS,
+    object_store_hosts,
     safe_citation_locator,
     safe_citation_uri,
 )
@@ -23,7 +24,10 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
     [
         ("s3://artifacts/k", None),
         ("file:///srv/x", None),
-        (SIGNED_URI, UNSIGNED_URI),
+        (SIGNED_URI, None),
+        ("https://storage.example.test/b/k?X-Goog-Signature=abc", None),
+        ("https://s3.amazonaws.com/artifacts/k", None),
+        ("https://artifacts.s3.eu-west-1.amazonaws.com/k", None),
         ("https://u:p@docs.example.test/x", None),
         ("javascript:alert(1)", None),
         ("https://docs.example.test/x\x07y", None),
@@ -41,6 +45,9 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
         "object_storage",
         "local_file",
         "signed_url",
+        "signed_google_url",
+        "amazon_s3",
+        "amazon_s3_bucket_host",
         "userinfo",
         "javascript",
         "control_character",
@@ -60,9 +67,8 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
 ) -> None:
     """Only an http or https page with a host, a valid port and no userinfo survives.
 
-    It comes back without its signature or fragment.
-
-    Mutants killed: the query string kept, which lets a presigned signature through; the
+    Mutants killed: a presigned link shown without its signature, which still names the
+    internal host, the bucket and the key; Amazon S3's own hosts let through; the
     raw 2048-character bound removed, so an oversized query is only stripped; the
     1024-character bound on the rebuilt URI removed; control characters checked as ``Cc``
     only, which lets a bidi override through; separators and spaces other than the ASCII
@@ -70,6 +76,38 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
     or non-numeric port passes.
     """
     assert safe_citation_uri(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (UNSIGNED_URI, False),
+        ("https://MINIO.example.test:9000/artifacts/k", False),
+        ("https://minio.example.test./artifacts/k", False),
+        ("https://artifacts.minio.example.test/k", False),
+        ("https://notminio.example.test/page", True),
+        (f"{SOURCE_PAGE}page", True),
+    ],
+    ids=["endpoint", "other_port", "trailing_dot", "bucket_host", "other_host", "source_page"],
+)
+def test_a_link_to_the_configured_object_store_is_never_shown(value: str, *, shown: bool) -> None:
+    """An unsigned link names the internal host and key, and an open bucket serves the file.
+
+    Mutants killed: ``storage_hosts`` ignored; the port compared; a bucket's own host let
+    through; and any host that only ends in the same text refused.
+    """
+    hosts = object_store_hosts("https://minio.example.test:9000")
+
+    assert safe_citation_uri(value, storage_hosts=hosts) == (value if shown else None)
+    assert safe_citation_locator({"uri": value}, storage_hosts=hosts) == (
+        {"uri": value} if shown else {}
+    )
+
+
+def test_a_deployment_without_an_endpoint_has_no_object_store_host() -> None:
+    """Mutant killed: an empty host in the set, which every link's host would end with."""
+    assert object_store_hosts(None) == frozenset()
+    assert object_store_hosts("") == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -125,7 +163,7 @@ def test_safe_citation_uri_keeps_a_plain_source_page(value: str) -> None:
         ),
         (
             {"uri": SIGNED_URI, "start_line": 4, "end_line": 9, "source_element_ids": ["p1"]},
-            {"uri": UNSIGNED_URI, "start_line": 4, "end_line": 9, "source_element_ids": ["p1"]},
+            {"start_line": 4, "end_line": 9, "source_element_ids": ["p1"]},
         ),
         ({"start_offset": 0, "end_offset": 12}, {"start_offset": 0, "end_offset": 12}),
         ("https://docs.example.test/x", {}),

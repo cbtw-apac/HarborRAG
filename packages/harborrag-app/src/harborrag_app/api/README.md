@@ -128,8 +128,9 @@ key check also reads.
 | `POST` | `/v1/chat/completions` | `protected`, `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off, reading only what the key's grants cover and never the knowledge graph; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE. A project or connection outside the grants is `404 not_found`, and a `facet.*` filter `403 graph_search_closed` |
 
 A search hit's `citation.locator`, a passage's `citation_locator` and a chat citation's
-`url` keep a source link only when it is a plain `http` or `https` page, without its query
-or fragment; any other link is left out. A locator holds only that `uri`, the
+`url` keep a source link only when it is a plain `http` or `https` page, without a signature
+or fragment. Any other link is left out, and so is a link to the host of
+`HARBORRAG_OBJECT_STORE_ENDPOINT_URL`, to Amazon S3, or with an object-store signature. A locator holds only that `uri`, the
 `source_element_ids` and the line, offset or page ranges.
 
 The calls of the users, groups, grants and keys routes are in

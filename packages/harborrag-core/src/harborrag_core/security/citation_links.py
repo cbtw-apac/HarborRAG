@@ -4,7 +4,8 @@ Every evidence output, from search, chat, by-ID reads and document context, take
 source link from this module and nowhere else. Only an http or https page survives, without
 its fragment, userinfo or path parameters, and with only the query parameters that name the
 page. So no presigned signature, session ID, credential, ``s3://`` or ``file://`` link
-reaches a caller. The page's host and path stay, an object store's too.
+reaches a caller. A link to an object store is refused whole, because its host and key are
+internal, and a reachable bucket would serve the file past the access check.
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ and ``file``; Confluence names a page in ``pageId``. Without them the link opens
 """
 _PATH_PARAMETER = re.compile(r";[^/;=]+=[^/;]*")
 """A ``;name=value`` in a path, where ``;jsessionid=...`` carries a session."""
+_SIGNED_STORAGE_KEYS = ("x-amz-", "x-goog-", "awsaccesskeyid")
+"""How the query parameters of a presigned object-store link start, in lower case."""
+_AMAZON_S3_HOST = re.compile(r"(?:^|\.)s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com(?:\.cn)?$")
 _WEB_SCHEMES = frozenset({"https", "http"})
 _URI_KEY = "uri"
 _ELEMENT_IDS_KEY = "source_element_ids"
@@ -36,7 +40,21 @@ CITATION_LOCATOR_KEYS = frozenset({_URI_KEY, _ELEMENT_IDS_KEY, *_RANGE_KEYS})
 """Every key a citation locator may show a caller: the fields of ``CitationLocator``."""
 
 
-def safe_citation_uri(value: object) -> str | None:
+def object_store_hosts(endpoint_url: str | None) -> frozenset[str]:
+    """Return the hosts whose links no citation may show, for a configured object store.
+
+    Args:
+        endpoint_url: The object store's endpoint, or ``None`` when it has none, as for
+            Amazon S3, whose hosts are always refused.
+
+    Returns:
+        The endpoint's host in lower case, without its port, or nothing.
+    """
+    parsed = _split(endpoint_url) if endpoint_url else None
+    return frozenset({parsed.hostname}) if parsed is not None and parsed.hostname else frozenset()
+
+
+def safe_citation_uri(value: object, *, storage_hosts: frozenset[str] = frozenset()) -> str | None:
     """Return the source page ``value`` names, without anything secret, when it is safe.
 
     A safe page is text of at most ``MAX_RAW_URI_LENGTH`` characters with an http or https
@@ -45,10 +63,12 @@ def safe_citation_uri(value: object) -> str | None:
     unassigned characters, and no line or paragraph separator or space other than the ASCII
     space. Its fragment, its path parameters and its query, where a presigned signature
     sits, are dropped, except for the ``PAGE_QUERY_KEYS``. The rest must be at most
-    ``MAX_CITATION_URI_LENGTH`` characters.
+    ``MAX_CITATION_URI_LENGTH`` characters. A presigned object-store link, a link to Amazon
+    S3 and a link to one of ``storage_hosts`` are not safe pages.
 
     Args:
         value: The ``uri`` a citation locator holds, of any type.
+        storage_hosts: ``object_store_hosts`` of the deployment.
 
     Returns:
         The page's link, or ``None`` when ``value`` is not a safe page.
@@ -66,6 +86,7 @@ def safe_citation_uri(value: object) -> str | None:
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
+        or _is_object_store_link(parsed, storage_hosts)
     ):
         return None
     path = _PATH_PARAMETER.sub("", parsed.path)
@@ -73,7 +94,9 @@ def safe_citation_uri(value: object) -> str | None:
     return uri if len(uri) <= MAX_CITATION_URI_LENGTH else None
 
 
-def safe_citation_locator(locator: object) -> dict[str, object]:
+def safe_citation_locator(
+    locator: object, *, storage_hosts: frozenset[str] = frozenset()
+) -> dict[str, object]:
     """Return the locator fields a caller may see, with only a safe ``uri``.
 
     Only ``CITATION_LOCATOR_KEYS`` survive, each only with its own type: an integer range
@@ -83,6 +106,7 @@ def safe_citation_locator(locator: object) -> dict[str, object]:
 
     Args:
         locator: A citation locator as a payload or chunk holds it, of any type.
+        storage_hosts: ``object_store_hosts`` of the deployment.
 
     Returns:
         The surviving entries, in their original order.
@@ -91,7 +115,7 @@ def safe_citation_locator(locator: object) -> dict[str, object]:
         return {}
     safe: dict[str, object] = {}
     for key, value in locator.items():
-        kept = _safe_locator_value(key, value)
+        kept = _safe_locator_value(key, value, storage_hosts)
         if kept is not None:
             safe[key] = kept
     return safe
@@ -101,6 +125,19 @@ def _is_refused_character(character: str) -> bool:
     """Whether ``character`` is in Unicode category C, or a separator other than the ASCII space."""
     kind = category(character)
     return kind.startswith("C") or (kind.startswith("Z") and character != " ")
+
+
+def _is_object_store_link(parsed: SplitResult, storage_hosts: frozenset[str]) -> bool:
+    """Whether a link is presigned, or its host is an object store's or a bucket's under it."""
+    host = (parsed.hostname or "").rstrip(".")
+    return (
+        any(
+            parameter.lower().startswith(_SIGNED_STORAGE_KEYS)
+            for parameter in parsed.query.split("&")
+        )
+        or _AMAZON_S3_HOST.search(host) is not None
+        or any(host == store or host.endswith(f".{store}") for store in storage_hosts)
+    )
 
 
 def _page_query(query: str) -> str:
@@ -125,10 +162,10 @@ def _split(value: str) -> SplitResult | None:
     return parsed
 
 
-def _safe_locator_value(key: object, value: object) -> object | None:
+def _safe_locator_value(key: object, value: object, storage_hosts: frozenset[str]) -> object | None:
     """Return ``value`` when ``key`` is a locator field and ``value`` has its type."""
     if key == _URI_KEY:
-        return safe_citation_uri(value)
+        return safe_citation_uri(value, storage_hosts=storage_hosts)
     if key in _RANGE_KEYS:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
     if key == _ELEMENT_IDS_KEY and isinstance(value, list | tuple):
