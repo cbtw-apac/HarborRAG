@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 from unittest.mock import Mock
@@ -23,10 +25,13 @@ from harborrag_runtime.ingestion.observability import (
     IngestionStage,
     IngestionTelemetry,
 )
+from harborrag_runtime.observability.observability_types import ScheduleState
 from harborrag_runtime.observability.stage_observation import StageObservation
 from harborrag_runtime.temporal.activity_observability import (
     ActivityObservability,
 )
+
+RUNNING_SCHEDULE = ScheduleState(paused=False, expected_paused=False, skipped_overlap=0)
 
 
 class RecordingSpan:
@@ -106,7 +111,9 @@ def test_schedule_metrics_record_runs_latency_and_pause_state() -> None:
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
     telemetry.record_scheduled_run("daily-sync", "started", schedule_to_start_seconds=2.5)
     telemetry.record_scheduled_run("daily-sync", "failed")
-    telemetry.record_schedule_states({"daily-sync": (True, False, 3)})
+    telemetry.record_schedule_states(
+        {"daily-sync": ScheduleState(paused=True, expected_paused=False, skipped_overlap=3)}
+    )
 
     output = generate_latest(telemetry.registry).decode()
 
@@ -381,7 +388,7 @@ def test_an_activity_failure_line_keeps_every_field_and_no_error_text(
 
 def test_schedule_states_seed_outcome_series_so_the_first_failure_alerts() -> None:
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
-    telemetry.record_schedule_states({"daily-sync": (False, False, 0)})
+    telemetry.record_schedule_states({"daily-sync": RUNNING_SCHEDULE})
 
     output = generate_latest(telemetry.registry).decode()
 
@@ -389,6 +396,26 @@ def test_schedule_states_seed_outcome_series_so_the_first_failure_alerts() -> No
         'harborrag_temporal_scheduled_runs_total{outcome="failed",schedule_id="daily-sync"} 0.0'
         in output
     )
+
+
+def test_the_longest_gap_is_reported_while_it_is_known() -> None:
+    """The stale-schedule rule picks each schedule's window from this gauge.
+
+    Kills the mutants: an unknown gap reported as 0, which makes every schedule look
+    daily; and a gap kept after its schedule is gone or has no more runs.
+    """
+    telemetry = IngestionTelemetry(registry=CollectorRegistry())
+    series = "harborrag_temporal_schedule_longest_gap_seconds{"
+    weekly = replace(RUNNING_SCHEDULE, longest_gap=timedelta(days=7))
+
+    telemetry.record_schedule_states({"weekly": weekly, "ending": weekly, "once": RUNNING_SCHEDULE})
+    first = generate_latest(telemetry.registry).decode()
+    telemetry.record_schedule_states({"ending": RUNNING_SCHEDULE})
+    second = generate_latest(telemetry.registry).decode()
+
+    assert f'{series}schedule_id="weekly"}} 604800.0' in first
+    assert f'{series}schedule_id="once"}}' not in first
+    assert series not in second
 
 
 def test_first_recorded_run_seeds_every_outcome_series() -> None:

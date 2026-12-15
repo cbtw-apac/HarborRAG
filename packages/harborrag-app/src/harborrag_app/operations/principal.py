@@ -81,7 +81,8 @@ def principal_for(access: CallerAccess, tenant_id: TenantId) -> Principal:
     The role is the highest one among the grants that cover the whole tenant, on the
     legacy ladder. Project and source grants do not count, so a caller with none of
     those tenant-wide grants is a reader. A personal key's user is its user ID, and a
-    service key acts as its group.
+    service key acts as its group. A key moved from an earlier release acts for its old
+    owner, as it does over MCP, so it still reaches the sessions it started.
 
     Args:
         access: The caller and grants the key resolved to.
@@ -109,5 +110,5 @@ def principal_for(access: CallerAccess, tenant_id: TenantId) -> Principal:
         role=LEGACY_ROLE[role],
         tenant_ids=frozenset({tenant_id}),
         token_kind="api_key",
-        user_id=user_id,
+        user_id=access.legacy_owner or user_id,
     )

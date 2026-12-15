@@ -127,8 +127,14 @@ def _user_caller(world: AdminWorld, name: str) -> Caller:
     return Caller(CallerKind.USER, world.user_id(name), CBTW_ID)
 
 
-async def _apply(world: AdminWorld, change: AccessChange, *, at: datetime = AT) -> bool:
-    return await world.store.apply(change, actor=_actor(world), at=at)
+async def _apply(
+    world: AdminWorld,
+    change: AccessChange,
+    *,
+    at: datetime = AT,
+    actor: AuditActor | None = None,
+) -> bool:
+    return await world.store.apply(change, actor=actor or _actor(world), at=at)
 
 
 async def _group_grants(world: AdminWorld, group_name: str) -> tuple[Grant, ...]:
@@ -139,13 +145,13 @@ async def _group_grants(world: AdminWorld, group_name: str) -> tuple[Grant, ...]
 
 
 async def _assert_changes_nothing[E: Exception](
-    world: AdminWorld, change: AccessChange, error: type[E]
+    world: AdminWorld, change: AccessChange, error: type[E], *, actor: AuditActor | None = None
 ) -> E:
     """Apply ``change``, expect ``error``, and check no row and no audit entry was written."""
     counts = await world.row_counts()
     audit = await world.audit_rows(CBTW_ID)
     with pytest.raises(error) as info:
-        await _apply(world, change)
+        await _apply(world, change, actor=actor)
     assert await world.row_counts() == counts
     assert await world.audit_rows(CBTW_ID) == audit
     return info.value
@@ -190,7 +196,7 @@ async def test_same_group_name_in_another_tenant_is_allowed(admin_world: AdminWo
     """Kills the mutant that makes group names unique across tenants."""
     change = NewGroup(TENANT_B_ID, new_group_id(), "HR")
 
-    assert await _apply(admin_world, change) is True
+    assert await _apply(admin_world, change, actor=BOOTSTRAP_ACTOR) is True
 
 
 @pytest.mark.parametrize("kind", ["user", "group", "grant", "key"])
@@ -403,7 +409,7 @@ async def test_delete_unknown_or_foreign_group_is_not_found(
         else GroupDeletion(CBTW_ID, new_group_id())
     )
 
-    await _assert_changes_nothing(admin_world, change, HarborNotFoundError)
+    await _assert_changes_nothing(admin_world, change, HarborNotFoundError, actor=BOOTSTRAP_ACTOR)
 
 
 async def test_delete_unused_group_writes_one_audit_row(admin_world: AdminWorld) -> None:
@@ -522,7 +528,8 @@ async def test_rotate_revoked_or_expired_key_is_not_found(
     audit = await admin_world.audit_rows(CBTW_ID)
 
     with pytest.raises(HarborNotFoundError):
-        await _apply(admin_world, KeyRotation(CBTW_ID, old_id, new_key, at), at=at)
+        rotation = KeyRotation(CBTW_ID, old_id, new_key, at)
+        await _apply(admin_world, rotation, at=at, actor=BOOTSTRAP_ACTOR)
 
     assert await admin_world.row_counts() == counts
     assert await admin_world.audit_rows(CBTW_ID) == audit
@@ -876,7 +883,7 @@ async def test_grants_naming_lists_project_and_source_grants(admin_world: AdminW
         ResourceRef(TENANT_B_ID, canary_project_id(PROJECT_B)),
         GrantRole.READER,
     )
-    await _apply(admin_world, NewGrant(b_grant))
+    await _apply(admin_world, NewGrant(b_grant), actor=BOOTSTRAP_ACTOR)
 
     rhr = await store.grants_naming(
         CBTW_ID, project_id=project_a, source_id=canary_source_id("rhr")

@@ -34,6 +34,8 @@ from harborrag_adapters.repositories.database.control_plane.schemas_access impor
     TenantRow,
 )
 from harborrag_core.schemas.ids import ApiKeyId, GroupId, TenantId, UserId
+from harborrag_core.security.canary_corpus import CANARY_ISSUED_AT
+from harborrag_core.security.grants import Grant
 
 from .sql_world import BROKEN_STORE_DSN, SqlCanaryWorld
 
@@ -134,6 +136,23 @@ class SqlAdminWorld:
         async with self._owner.connect() as connection:
             row = (await connection.execute(sa.select(*counts))).mappings().one()
         return dict(row)
+
+    async def seed_grant(self, grant: Grant) -> None:
+        """Store a grant without the checks and the audit row of a change."""
+        async with self._owner.begin() as connection:
+            await connection.execute(
+                sa.insert(AclGrantRow).values(
+                    grant_id=grant.grant_id,
+                    group_id=grant.group_id,
+                    tenant_id=grant.target.tenant_id,
+                    project_id=grant.target.project_id,
+                    source_id=grant.target.source_id,
+                    all_tenants=grant.target.all_tenants,
+                    role=grant.role.value,
+                    created_at=CANARY_ISSUED_AT,
+                    created_by="seed",
+                )
+            )
 
     async def break_store(self) -> None:
         """Point the store at a database of the same dialect that refuses every connection."""

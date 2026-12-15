@@ -47,6 +47,8 @@ class LoadedKey:
         revoked_at: When the key was revoked, timezone-aware UTC, or ``None`` while it is not.
         group_ids: Groups the caller belongs to.
         grants: Grants held by those groups, ordered by grant ID.
+        legacy_owner: Old owner, such as ``user-alex``, of a key moved from an earlier
+            release; ``None`` for every other key.
     """
 
     key_id: ApiKeyId
@@ -57,6 +59,7 @@ class LoadedKey:
     revoked_at: datetime | None
     group_ids: frozenset[GroupId]
     grants: tuple[Grant, ...]
+    legacy_owner: str | None = None
 
 
 @runtime_checkable
@@ -157,6 +160,14 @@ class AccessAdminStore(Protocol):
         with IDs and the grant role only: never an email, a display name, a secret hash or a
         revocation reason.
 
+        Changes of one tenant take turns. An actor with a key is checked again in the same
+        transaction: its key must still be live and its own, and one of its admin grants
+        must still cover the new grant's target, the revoked grant's target, or for any
+        other change the whole tenant. Only an admin of all tenants may change or issue a
+        key to a group or user that holds an ALL grant. Access that an earlier change took
+        away therefore always stops this one. A system actor, which has no key, is not
+        checked.
+
         Args:
             change: What to change.
             actor: Who makes the change.
@@ -168,23 +179,29 @@ class AccessAdminStore(Protocol):
             key.
 
         Raises:
+            HarborAuthError: The actor's key is gone, revoked, expired or not the actor's;
+                or, with ``forbidden`` set, its admin grant no longer covers the change.
             HarborAlreadyExistsError: A duplicate. ``existing_id`` is the existing user ID
                 for an email in any case, the group ID for a group name, ``"<group_id>:<user_id>"``
                 for a membership, the grant ID for a grant on the same group and target
                 whatever its role, and the tenant admin grant ID for a second tenant bootstrap.
             UnknownReferenceError: A group, user, project, source (or a source not in its
                 project) or key owner is not in the change's tenant, or a change other than a
-                bootstrap names a tenant with no ``tenants`` row. When the store can tell
+                bootstrap names a tenant with no ``tenants`` row. A new grant's project or
+                source that is being removed counts as missing. When the store can tell
                 which reference failed, ``details["field"]`` names it: ``tenant_id``,
                 ``group_id``, ``user_id``, ``project_id``, ``source_id`` or ``owner``. A
                 refusal the store cannot attribute carries no field, such as a concurrent
                 change that removed a reference after the checks, or a database check on a
                 value the admin service never sends. The tenant is checked before anything
                 else. A bootstrap creates the ``tenants`` row if it is missing.
-            HarborNotFoundError: A grant, membership, group or key is missing from the tenant.
+            HarborNotFoundError: A grant, membership, group or key is missing from the tenant,
+                or its group or owner holds an ALL grant out of the actor's reach.
             HarborInUseError: A group still has grants, members or any key row; ``details``
                 holds ``grant_ids``, ``member_user_ids`` and ``key_ids``.
-            HarborAuthorizationUnavailableError: The store could not be read or written.
+            AccessChangeNotAppliedError: The store failed before the commit; nothing changed.
+            HarborAuthorizationUnavailableError: The store failed during the commit, so it is
+                unknown whether the change was made.
         """
         ...
 

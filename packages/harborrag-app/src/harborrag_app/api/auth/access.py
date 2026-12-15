@@ -1,8 +1,9 @@
 """The one key check every ``/v1`` route runs before its handler, and the gate that proves it.
 
 The checks run in a fixed order and the first failure decides: a route missing from the
-registry fails closed, a bad key is 401, a tenant or item outside the grants is 404, a role
-too low is 403, a closed route is 403, and then the call is charged to the caller's rate.
+registry fails closed, a bad key is 401, a malformed tenant is 422, a tenant or item outside
+the grants is 404, a role too low is 403, a closed route is 403, and then the call is charged
+to the caller's rate.
 The raw key never reaches a log line or an error message. ``route_access_violations`` is
 the CI gate: every route the app serves must be classified, and every operation must run
 this check.
@@ -55,6 +56,8 @@ from .tenancy import requested_tenant
 logger = logging.getLogger("harborrag.app.api.auth")
 _GUARDED_PREFIX = "/v1"
 """Path prefix of the routes that need a key, so a public route may not sit under it."""
+_UNCHECKED_SUBTREE = "serves a subtree the gate cannot check"
+"""Why a mounted app or front-end files fail the gate."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,40 +75,63 @@ class AuthorizedRequest:
     principal: Principal
 
 
-async def authorize_request(
+async def authenticate_caller(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)],
+    service: Annotated[AccessService, Depends(get_access_service)],
+) -> CallerAccess:
+    """Resolve the request's key, before anything else of the request is read.
+
+    Args:
+        request: The request being served.
+        credentials: The ``Authorization: Bearer`` credential, if any.
+        service: Resolves keys.
+
+    Returns:
+        The caller, its groups and their grants.
+
+    Raises:
+        HarborConfigurationError: The route has no entry in the registry (opaque 500).
+        HarborAuthError: The key is missing or invalid (401).
+        HarborAuthorizationUnavailableError: The permission store could not be read.
+    """
+    _registered_access(request)
+    if credentials is None:
+        raise HarborAuthError(UNAUTHENTICATED)
+    return await _caller_access(service, credentials.credentials)
+
+
+async def authorize_request(
+    request: Request,
+    access: Annotated[CallerAccess, Depends(authenticate_caller)],
     tenant: Annotated[TenantId | None, Depends(requested_tenant)],
     service: Annotated[AccessService, Depends(get_access_service)],
 ) -> AuthorizedRequest:
     """Check the request's key against its route's entry in the registry.
 
-    FastAPI runs this once per request, however many dependencies ask for it.
+    FastAPI runs this once per request, however many dependencies ask for it. It resolves
+    the parameters in order, so ``access`` must come before ``tenant``: a bad key is then
+    refused before the tenant is validated.
 
     Args:
         request: The request being served.
-        credentials: The ``Authorization: Bearer`` credential, if any.
+        access: The caller the key resolved to.
         tenant: The tenant the request names, or ``None`` for the key's own.
-        service: Resolves keys and decides what the caller may do.
+        service: Decides what the caller may do.
 
     Returns:
         The caller's access, the decision and the principal for the role checks.
 
     Raises:
         HarborConfigurationError: The route has no entry in the registry (opaque 500).
-        HarborAuthError: The key is missing or invalid (401), or the role is too low (403).
+        HarborAuthError: The role is too low (403).
         TenantRequiredError: A caller who reaches every tenant named none.
         HarborNotFoundError: The tenant lies outside the caller's grants.
         ClosedUnderAclError: The route is closed to every caller for now.
         HarborAuthorizationUnavailableError: The permission store could not be read.
         HarborRateLimitError: The caller's rate window is full.
     """
-    route = route_access(_route_name(request))
-    if route is None:
-        raise HarborConfigurationError("route has no access classification")
-    if credentials is None:
-        raise HarborAuthError(UNAUTHENTICATED)
-    access = await _caller_access(service, credentials.credentials)
+    route = _registered_access(request)
     context = await service.check_request(
         access, AccessRequest(_checked_action(route), tenant_id=tenant)
     )
@@ -117,6 +143,14 @@ async def authorize_request(
 
 
 AuthorizedDependency = Annotated[AuthorizedRequest, Depends(authorize_request)]
+
+
+def _registered_access(request: Request) -> RouteAccess:
+    """Return the registry's entry of the matched route, or fail closed without one."""
+    route = route_access(_route_name(request))
+    if route is None:
+        raise HarborConfigurationError("route has no access classification")
+    return route
 
 
 def _route_name(request: Request) -> str:
@@ -168,11 +202,14 @@ def api_routes(routes: Sequence[BaseRoute]) -> Generator[Any, None, None]:
 def route_access_violations(app: FastAPI) -> tuple[str, ...]:
     """List every route the registry or the key check leaves uncovered, one line each.
 
-    Every route the app serves, plain starlette routes and mounted apps included, needs a
-    path and an entry in ``OPERATIONS`` or ``PUBLIC_ROUTES``. An operation must run
-    ``authorize_request``. A public route must serve the path ``PUBLIC_ROUTE_PATHS`` pins,
-    outside ``/v1``. No two routes may share a name, and every ``OPERATIONS`` entry needs a
-    route. A line reads ``"<METHODS> <path> (<name>): <reason>"``.
+    Every route the app serves, plain starlette routes included, needs a path and an entry
+    in ``OPERATIONS`` or ``PUBLIC_ROUTES``. An operation must run ``authorize_request``. A
+    public route must serve the path ``PUBLIC_ROUTE_PATHS`` pins, outside ``/v1``. No two
+    routes may share a name, and every ``OPERATIONS`` entry needs a route. A line reads
+    ``"<METHODS> <path> (<name>): <reason>"``.
+
+    A mounted app or front-end files always fail. They serve every path below their own,
+    and a mounted app can replace the key check through its own ``dependency_overrides``.
 
     The gate reads ``app.routes`` as built. It does not see ``app.dependency_overrides`` or
     a route that the lifespan adds, so a test checks the started app for both.
@@ -181,14 +218,16 @@ def route_access_violations(app: FastAPI) -> tuple[str, ...]:
         app: The application with all its routes registered.
 
     Returns:
-        One line per problem: each route's own problem in serving order, then shared
-        names, then stale registry entries. Empty when every route passes.
+        One line per problem: each route's own problem in serving order, then front-end
+        files, shared names and stale registry entries. Empty when every route passes.
     """
     served = list(_served_routes(app.routes))
     name_counts = Counter(route.name for route in served if route.name is not None)
     violations = [
         f"{route.label}: {reason}" for route in served if (reason := _violation(route)) is not None
     ]
+    if _serves_front_end_files(app):
+        violations.append(f"front-end files: {_UNCHECKED_SUBTREE}")
     violations.extend(
         f"{route.label}: route name shared with another route"
         for route in served
@@ -204,19 +243,21 @@ def route_access_violations(app: FastAPI) -> tuple[str, ...]:
 
 @dataclass(frozen=True, slots=True)
 class _ServedRoute:
-    """One route as the app serves it, with every router and mount prefix applied.
+    """One route as the app serves it, with every router prefix applied.
 
     Attributes:
         path: The full path of the route; ``None`` for a route matched by host, not path.
         name: The route name; ``None`` for an unnamed mount or host.
         methods: The HTTP methods; empty for a mount, which takes any.
         dependant: The dependencies FastAPI runs; ``None`` for a route outside FastAPI.
+        is_mount: Whether it is a mounted app, which serves every path below its own.
     """
 
     path: str | None
     name: str | None
     methods: frozenset[str]
     dependant: Dependant | None
+    is_mount: bool
 
     @property
     def label(self) -> str:
@@ -237,28 +278,38 @@ def _route_contexts(routes: Sequence[BaseRoute]) -> Iterable[Any]:
     return routes if iterate is None else iterate(routes)
 
 
-def _served_routes(routes: Sequence[BaseRoute], prefix: str = "") -> Iterator[_ServedRoute]:
-    """Yield every route the app serves, opening each mounted app that lists its routes.
+def _served_routes(routes: Sequence[BaseRoute]) -> Iterator[_ServedRoute]:
+    """Yield every route the app serves, a mounted app as one route.
 
-    A mounted app that lists none, such as a static file server, is yielded as one route.
-    A route matched by host has no path and is yielded unopened.
+    A route matched by host has no path. FastAPI leaves the path of a mount on an included
+    router empty and applies the router's prefix only to its ``starlette_route`` copy.
     """
     for context in _route_contexts(routes):
-        route = getattr(context, "original_route", context)
-        if isinstance(route, Mount) and route.routes:
-            yield from _served_routes(route.routes, prefix + route.path)
-            continue
-        path = getattr(context, "path", None)
+        is_mount = isinstance(getattr(context, "original_route", context), Mount)
+        located = getattr(context, "starlette_route", context) if is_mount else context
         yield _ServedRoute(
-            path=None if path is None else prefix + path,
-            name=getattr(context, "name", None),
+            path=getattr(located, "path", None),
+            name=getattr(context, "name", None) or None,
             methods=frozenset(getattr(context, "methods", None) or ()),
             dependant=getattr(context, "dependant", None),
+            is_mount=is_mount,
         )
+
+
+def _serves_front_end_files(app: FastAPI) -> bool:
+    """Whether ``app`` or a router it includes serves files through ``frontend()``.
+
+    FastAPI keeps these out of ``routes`` and lists them only in a private method. Versions
+    without ``frontend()`` have no such method and serve none.
+    """
+    front_end_routes = getattr(app.router, "_iter_low_priority_routes", None)
+    return front_end_routes is not None and any(True for _ in front_end_routes())
 
 
 def _violation(route: _ServedRoute) -> str | None:
     """Return why ``route`` fails the gate, or ``None`` when it passes."""
+    if route.is_mount:
+        return _UNCHECKED_SUBTREE
     if route.path is None:
         return "no path to check"
     if route.name is not None and route.name in PUBLIC_ROUTES:

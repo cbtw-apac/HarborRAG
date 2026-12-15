@@ -100,6 +100,14 @@ class HarborAuthorizationUnavailableError(HarborUnavailableError):
     """The server could not verify the current reader authorization decision."""
 
 
+class AccessChangeNotAppliedError(HarborAuthorizationUnavailableError):
+    """The access store failed before it committed the change, so nothing was changed.
+
+    After a plain ``HarborAuthorizationUnavailableError`` from a change, the commit's
+    outcome is unknown.
+    """
+
+
 class HarborValidationError(HarborError):
     """Request payload failed domain validation."""
 
