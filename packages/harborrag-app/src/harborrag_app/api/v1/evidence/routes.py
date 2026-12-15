@@ -60,6 +60,7 @@ RESPONSES: dict[int | str, dict[str, Any]] = {
             "both (not_found)",
             422: "The ID is blank or longer than 256 characters (validation_error)",
             503: "Permissions unreadable or a store down (dependency_unavailable)",
+            504: "A store was too slow (deadline_exceeded)",
         }
     ),
     200: {
