@@ -435,7 +435,7 @@ class SourceLabelBackfill:
     async def _page(self, run: _Run, labels: SourceLabels, page: LabelPage) -> _Counts:
         """Label or count one page's points and graph records."""
         points_mislabelled, points_updated = await self._label_points(run, labels, page)
-        selection = GraphLabelSelection(document_ids=page.document_ids, build_ids=page.build_ids)
+        selection = GraphLabelSelection(version_ids=page.version_ids, build_ids=page.build_ids)
         graph_mislabelled, graph_updated = await self._label_graph(run, labels, selection)
         expected = labelled = 0
         if run.verifies:

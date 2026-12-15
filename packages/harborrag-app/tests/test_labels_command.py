@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from harborrag_adapters.repositories.errors import (
@@ -112,6 +113,19 @@ def _graph_context(operation: str) -> StorageErrorContext:
         instance_name="knowledge_graph",
         operation=operation,
     )
+
+
+@pytest.mark.parametrize(("gaps", "code"), [(False, 0), (True, 4)], ids=["passed", "gaps"])
+def test_verify_prints_its_report_as_yaml(
+    monkeypatch: pytest.MonkeyPatch, requests: list[LabelBackfillRequest], gaps: bool, code: int
+) -> None:
+    """Mutant killed: the mode left as an enum, which YAML refuses, so a pass exits 1."""
+    _stub(monkeypatch, requests, _report(BackfillMode.VERIFY, gaps=gaps))
+
+    result = CliRunner().invoke(app, ["labels", "verify", "--tenant", "tenant-a", "-o", "yaml"])
+
+    assert result.exit_code == code, result.output
+    assert yaml.safe_load(result.stdout)["mode"] == "verify"
 
 
 def test_backfill_dry_run_prints_counts_and_exits_zero(
