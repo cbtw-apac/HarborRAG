@@ -35,6 +35,10 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
         (f"{SOURCE_PAGE}viewer.html?file=https%3A%2F%2Fminio.example.test%2Fa%2Fk", None),
         (f"{SOURCE_PAGE}viewer.html?file=s3://artifacts/k", None),
         (f"{SOURCE_PAGE}viewer.html?file=%252F%252Fminio.example.test%252Fk", None),
+        (f"{SOURCE_PAGE}viewer?file=+%2F%2Fminio.example.test%2Fk%3FX-Amz-Signature%3Dabc", None),
+        (f"{SOURCE_PAGE}viewer?file=%20%2F%2Fminio.example.test%2Fk", None),
+        (f"{SOURCE_PAGE}viewer?file=%5C%5Cminio.example.test%5Ck", None),
+        (f"{SOURCE_PAGE}viewer?file=https:minio.example.test/k", None),
         ("https://s3.amazonaws.com/artifacts/k", None),
         ("https://artifacts.s3.eu-west-1.amazonaws.com/k", None),
         ("https://u:p@docs.example.test/x", None),
@@ -64,6 +68,10 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
         "page_naming_a_storage_link",
         "page_naming_an_s3_address",
         "page_naming_an_escaped_address",
+        "page_naming_an_address_after_a_plus",
+        "page_naming_an_address_after_a_space",
+        "page_naming_an_address_with_backslashes",
+        "page_naming_an_address_without_slashes",
         "amazon_s3",
         "amazon_s3_bucket_host",
         "userinfo",
@@ -142,6 +150,20 @@ def test_a_link_to_the_configured_object_store_is_never_shown(
     )
 
 
+@pytest.mark.parametrize(
+    "endpoint", ["https://minio.b\u00fccher.test", "https://minio.xn--bcher-kva.test"]
+)
+@pytest.mark.parametrize("host", ["minio.b\u00fccher.test", "minio.xn--bcher-kva.test"])
+def test_an_object_store_host_is_refused_in_either_of_its_spellings(
+    endpoint: str, host: str
+) -> None:
+    """Mutant killed: the hosts compared as written, when a browser reads both as one."""
+    hosts = object_store_hosts(endpoint)
+
+    assert safe_citation_uri(f"https://{host}/artifacts/k", storage_hosts=hosts) is None
+    assert safe_citation_uri("https://wiki.b\u00fccher.test/page", storage_hosts=hosts) is not None
+
+
 def test_a_deployment_without_an_endpoint_has_no_object_store_host() -> None:
     """Mutant killed: an empty host in the set, which every link's host would end with."""
     assert object_store_hosts(None) == frozenset()
@@ -159,10 +181,20 @@ def test_a_deployment_without_an_endpoint_has_no_object_store_host() -> None:
             f"{SOURCE_PAGE}viewpage.action?pageId=42&token=abc",
             f"{SOURCE_PAGE}viewpage.action?pageId=42",
         ),
+        (
+            f"{SOURCE_PAGE}Doc.aspx?file=Q3%20plan%20%28100%25%29%2C%20v2.docx",
+            f"{SOURCE_PAGE}Doc.aspx?file=Q3%20plan%20%28100%25%29%2C%20v2.docx",
+        ),
         (f"{SOURCE_PAGE}page;jsessionid=ABC123?x=1", f"{SOURCE_PAGE}page"),
         (f"{SOURCE_PAGE}a;b/page", f"{SOURCE_PAGE}a;b/page"),
     ],
-    ids=["sharepoint_office_file", "confluence_page", "session_in_path", "plain_semicolon"],
+    ids=[
+        "sharepoint_office_file",
+        "confluence_page",
+        "file_name_with_marks",
+        "session_in_path",
+        "plain_semicolon",
+    ],
 )
 def test_safe_citation_uri_keeps_what_names_the_page_and_nothing_else(
     value: str, expected: str
