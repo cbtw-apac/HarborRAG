@@ -311,9 +311,44 @@ async def test_a_bad_tenant_from_a_valid_key_is_not_recorded_as_an_outage(
 
     assert response.status_code == 422, response.text
     record = _only_record(recording)
-    assert record.decision is not AccessDecision.UNAVAILABLE
+    assert record.decision is AccessDecision.INVALID_REQUEST
     assert record.key_id == world.store.key_id("hr.user")
     assert record.tenant_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "status", "decision"),
+    [
+        ({"message": "q", "session_id": "ses_unknown"}, 404, AccessDecision.ALLOWED),
+        ({"message": ""}, 422, AccessDecision.INVALID_REQUEST),
+        (
+            {"message": "q", "filters": {"or": [{"field": "source", "op": "eq", "value": "x"}]}},
+            422,
+            AccessDecision.INVALID_REQUEST,
+        ),
+    ],
+    ids=["unknown_session", "bad_body", "unsupported_filter"],
+)
+async def test_a_wrong_id_or_argument_is_no_access_refusal(  # noqa: PLR0913 - fixtures and case
+    client: AsyncClient,
+    world: CanarySearchWorld,
+    recording: RecordingAccessTelemetry,
+    body: dict[str, Any],
+    status: int,
+    decision: AccessDecision,
+) -> None:
+    """A chat the access check let through is never recorded as an access ``not_found``.
+
+    Kills: an unknown session ID counted as a refusal, and a request refused for its body
+    counted as ``allowed``.
+    """
+    response = await _post(client, world, "hr.user", CHAT_PATH, body)
+
+    assert response.status_code == status, response.text
+    record = _only_record(recording)
+    assert record.decision is decision
+    assert record.key_id == world.store.key_id("hr.user")
 
 
 @pytest.mark.asyncio

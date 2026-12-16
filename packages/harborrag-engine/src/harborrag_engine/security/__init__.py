@@ -39,8 +39,10 @@ from .decision import (
     current_operation,
     name_operation,
     note_caller,
+    note_check_refusal,
     note_context,
     note_final_check,
+    note_invalid_request,
     note_refusal,
 )
 
@@ -74,7 +76,9 @@ __all__ = [
     "current_operation",
     "name_operation",
     "note_caller",
+    "note_check_refusal",
     "note_context",
     "note_final_check",
+    "note_invalid_request",
     "note_refusal",
 ]

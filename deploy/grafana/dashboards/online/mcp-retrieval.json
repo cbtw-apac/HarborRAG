@@ -2255,7 +2255,7 @@
     {
       "type": "timeseries",
       "title": "Access decisions",
-      "description": "MCP tool calls per interval, by how the access check ended. not_found, forbidden, unauthenticated and tenant_required are refusals the caller sees; unavailable means the permission store could not answer. The tenant filter does not apply: these series carry no tenant label.",
+      "description": "MCP tool calls per interval, by how the access check ended. not_found, forbidden, unauthenticated and tenant_required are refusals the caller sees; invalid_request is a call refused for its arguments or for a disabled tool; unavailable means the permission store could not answer. The tenant filter does not apply: these series carry no tenant label.",
       "datasource": {
         "type": "prometheus",
         "uid": "harborrag-prometheus"

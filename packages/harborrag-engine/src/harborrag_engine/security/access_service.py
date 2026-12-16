@@ -53,6 +53,7 @@ from harborrag_engine.security.decision import (
     AccessTelemetry,
     ContextCache,
     note_caller,
+    note_check_refusal,
     note_context,
     report_context_lookup,
 )
@@ -291,6 +292,14 @@ class AccessService:
             HarborAuthorizationUnavailableError: The permission store could not be read.
         """
         note_caller(access)
+        try:
+            return await self._decide(access, request)
+        except Exception as error:
+            note_check_refusal(error)
+            raise
+
+    async def _decide(self, access: CallerAccess, request: AccessRequest) -> AccessContext:
+        """Build the context ``check_request`` allows, or raise its refusal."""
         tenant = _chosen_tenant(access, request)
         scope = scope_for(access.grants, tenant)
         narrowing = request.narrowing

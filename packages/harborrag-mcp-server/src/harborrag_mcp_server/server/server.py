@@ -30,7 +30,13 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.contracts.tools import BaseTool, ToolInvocationContext, ToolSpec
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.security import AccessContext
-from harborrag_engine.security import Transport, access_decision, note_caller, note_refusal
+from harborrag_engine.security import (
+    Transport,
+    access_decision,
+    note_caller,
+    note_invalid_request,
+    note_refusal,
+)
 from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
 from harborrag_engine.tools.access_arguments import (
     CALLER_ONLY_TOOLS,
@@ -41,6 +47,7 @@ from harborrag_engine.tools.access_arguments import (
 from harborrag_engine.tools.budgets import ToolBudget
 from harborrag_engine.tools.catalog import CLOSED_UNDER_ACL, build_reader_tool_catalog
 from harborrag_engine.tools.dispatcher import ToolInvoker
+from harborrag_engine.tools.failures import ToolErrorCode
 from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_mcp_server.audit import DEFAULT_AUDIT_PATH, McpAuditLog
 from harborrag_mcp_server.policy import McpToolPolicy
@@ -534,6 +541,7 @@ class McpServer(BaseMcpServer):
             request = access_request(name, payload)
         except HarborValidationError as exc:
             refusal = _caller_correctable(ValueError(str(exc)))
+            note_invalid_request()
             await asyncio.to_thread(
                 self.audit_refusal, name, payload, refusal, principal_id=principal_id
             )
@@ -571,8 +579,9 @@ class McpServer(BaseMcpServer):
     ) -> dict[str, object]:
         """Run one admitted tool under configuration, policy and audit, as ``call_tool`` says.
 
-        A refusal the tool raises is noted on the call's decision record before its audit
-        line is closed, so an audit write that fails never records it as allowed.
+        A refusal the tool raises, arguments it refuses and a tool that is turned off are
+        noted on the call's decision record before its audit line is closed, so an audit write
+        that fails never records the call as allowed.
         """
         name = spec.name
         principal_id = context.access.principal_id
@@ -591,6 +600,7 @@ class McpServer(BaseMcpServer):
                 )
             except (ValueError, TypeError, PermissionError) as exc:
                 _caller_correctable(exc)
+                note_invalid_request()
                 raise
             invoker = self.invoker
             if invoker is None:
@@ -604,6 +614,8 @@ class McpServer(BaseMcpServer):
                 defaults=defaults,
             )
             reported_error = tool_reported_error(result)
+            if result.get("error_code") == ToolErrorCode.INVALID_REQUEST:
+                note_invalid_request()
             await asyncio.to_thread(
                 self.audit.finish,
                 invocation_id,

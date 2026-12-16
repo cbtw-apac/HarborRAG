@@ -217,12 +217,17 @@ A record's Loki line has these fields:
 | `tenant_id` | The tenant the access check let the request reach, else absent |
 | `project_id` | The one project the request named, if any |
 | `transport_kind`, `operation` | `http` or `mcp`, and the route or tool name |
-| `decision_code` | `allowed`, `unauthenticated`, `not_found`, `forbidden`, `tenant_required` or `unavailable` |
+| `decision_code` | `allowed`, `unauthenticated`, `not_found`, `forbidden`, `tenant_required`, `unavailable` or `invalid_request` |
 | `grants_count` | The number of grants the caller holds |
 | `candidates_before_count` | The checked candidates: those the final check kept plus those it dropped |
 | `candidates_after_count` | The candidates the final check kept |
 | `dropped_count`, `dropped_reason` | The candidates it dropped, and sorted `reason:count` pairs |
 | `duration_ms` | How long the request ran, from its start to its record |
+
+`invalid_request` is a request refused for its arguments, or for a tool that is turned off.
+`not_found` means the access check refused a tenant, project or source. Something else the
+request did not find, such as a chat session or a passage read by ID, stays `allowed`, because
+the access check had let the request through.
 
 The line is logged at WARNING when the permission store could not answer, and at INFO
 otherwise.

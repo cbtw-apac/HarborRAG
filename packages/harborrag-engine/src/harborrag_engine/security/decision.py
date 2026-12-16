@@ -35,9 +35,6 @@ from harborrag_core.security.grants import CallerAccess, CallerKind
 if TYPE_CHECKING:
     from harborrag_engine.security.access_service import DropReason
 
-AccessDecision = AccessOutcome
-"""How the access check of a request ended, in the values HTTP and MCP refuse with."""
-
 NO_OPERATION = "none"
 """Operation label of telemetry about work that ran outside a named operation."""
 
@@ -45,6 +42,22 @@ TELEMETRY_FAILED_EVENT = "access.telemetry_failed"
 """Event logged when a note or telemetry call fails; the access answer is unchanged."""
 
 logger = logging.getLogger("harborrag.engine.security.decision")
+
+
+class AccessDecision(StrEnum):
+    """How a protected request was decided: an ``AccessOutcome``, or an invalid request.
+
+    ``INVALID_REQUEST`` is a request refused for its arguments, or for a tool that is turned
+    off. The caller's access was not the reason, and the request was not served either.
+    """
+
+    ALLOWED = AccessOutcome.ALLOWED.value
+    UNAUTHENTICATED = AccessOutcome.UNAUTHENTICATED.value
+    NOT_FOUND = AccessOutcome.NOT_FOUND.value
+    FORBIDDEN = AccessOutcome.FORBIDDEN.value
+    UNAVAILABLE = AccessOutcome.UNAVAILABLE.value
+    TENANT_REQUIRED = AccessOutcome.TENANT_REQUIRED.value
+    INVALID_REQUEST = "invalid_request"
 
 
 class Transport(StrEnum):
@@ -69,7 +82,7 @@ class DecisionRecord:
     Attributes:
         transport: How the request arrived.
         operation: The operation the request ran.
-        decision: How the access check ended.
+        decision: How the request was decided.
         key_id: The key that was verified, or ``None`` when none was.
         caller_kind: Whether the key acts for a person or a service group.
         caller_id: The user, or the service group, the key acts for.
@@ -335,17 +348,53 @@ def report_context_lookup(
 def note_refusal(error: BaseException) -> None:
     """Note ``error`` as the request's refusal when it is an access error.
 
-    The first refusal noted decides. Any other error leaves the decision as it is. Does
-    nothing outside a scope, and never raises, so the request's own error always propagates.
+    The first refusal noted decides. Any other error leaves the decision as it is. So does a
+    not-found error once an access check let the request through: it names something the
+    request looked for, such as a chat session, and the access check notes its own with
+    ``note_check_refusal``. Does nothing outside a scope, and never raises, so the request's
+    own error always propagates.
 
     Args:
         error: The error the request failed with.
     """
     notes = _open_notes.get()
-    if notes is None or notes.refusal is not None:
+    if notes is None:
         return
     with _failures_logged(_Recording.REFUSAL):
-        notes.refusal = access_outcome(error)
+        outcome = access_outcome(error)
+        if outcome is not AccessOutcome.NOT_FOUND or notes.tenant_id is None:
+            _refuse(notes, outcome)
+
+
+def note_check_refusal(error: BaseException) -> None:
+    """Note the refusal of an access check itself, a later and narrower one included.
+
+    Does nothing outside a scope, and never raises.
+
+    Args:
+        error: The error the access check raised.
+    """
+    notes = _open_notes.get()
+    if notes is None:
+        return
+    with _failures_logged(_Recording.REFUSAL):
+        _refuse(notes, access_outcome(error))
+
+
+def note_invalid_request() -> None:
+    """Note that the request was refused for its arguments, or for a tool that is turned off.
+
+    An access refusal noted before it stands. Does nothing outside a scope.
+    """
+    notes = _open_notes.get()
+    if notes is not None and notes.refusal is None:
+        notes.refusal = AccessDecision.INVALID_REQUEST
+
+
+def _refuse(notes: _Notes, outcome: AccessOutcome | None) -> None:
+    """Keep ``outcome`` as the request's refusal, unless one was noted before."""
+    if outcome is not None and notes.refusal is None:
+        notes.refusal = AccessDecision(outcome.value)
 
 
 def current_operation() -> str | None:
