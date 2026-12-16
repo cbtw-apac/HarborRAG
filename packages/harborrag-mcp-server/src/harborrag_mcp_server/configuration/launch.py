@@ -243,8 +243,9 @@ def _file_values(
 ) -> dict[str, str]:
     """Read the values of ``path`` that an env file may give this run.
 
-    The checkout's database file gives only ``DATABASE_FILE_NAMES``. On an HTTP run no
-    file gives ``HARBORRAG_MCP_API_KEY``, which only a stdio server acts with.
+    The checkout's database file gives only ``DATABASE_FILE_NAMES``, however its path is
+    written. On an HTTP run no file gives ``HARBORRAG_MCP_API_KEY``, which only a stdio
+    server acts with.
 
     Args:
         path: The env file to read.
@@ -255,7 +256,7 @@ def _file_values(
         The values to merge, by name.
     """
     values = read_compose_env_file(path)
-    if path == database_file:
+    if database_file is not None and path.resolve() == database_file.resolve():
         values = {name: value for name, value in values.items() if name in DATABASE_FILE_NAMES}
     if transport == "http":
         values.pop(API_KEY_VARIABLE, None)

@@ -30,7 +30,12 @@ from harborrag_core.contracts.tools import BaseTool, ToolInvocationContext, Tool
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.security import AccessContext
 from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
-from harborrag_engine.tools.access_arguments import CALLER_ONLY_TOOLS, access_request
+from harborrag_engine.tools.access_arguments import (
+    CALLER_ONLY_TOOLS,
+    NARROWING_PROPERTIES,
+    NARROWING_TOOLS,
+    access_request,
+)
 from harborrag_engine.tools.budgets import ToolBudget
 from harborrag_engine.tools.catalog import CLOSED_UNDER_ACL, build_reader_tool_catalog
 from harborrag_engine.tools.dispatcher import ToolInvoker
@@ -66,6 +71,7 @@ _CALLER_CORRECTABLE = "_harborrag_caller_correctable"
 _default_audit_log: McpAuditLog | None = None
 _TOP_K_KEY = "retrieval.top_k"
 _VECTOR_SEARCH = "vector_search"
+_CURSOR_ARGUMENT = "cursor"
 _TENANT_ARGUMENT = "tenant_id"
 _READ_CAPABILITY = "read"
 _COUNTED_REFUSALS = {
@@ -354,7 +360,8 @@ class McpServer(BaseMcpServer):
 
         Raises:
             ValueError: No served tool has the name, which a tool closed under ACL is
-                refused as too.
+                refused as too. Or the call has a trusted context and names projects or
+                sources, which only a caller's access check applies.
             HarborAuthError: There is neither a caller nor a context.
         """
         tool = self._served_tool(name)
@@ -376,6 +383,14 @@ class McpServer(BaseMcpServer):
                 )
                 raise refusal
             context = await self._open_context(name, payload, caller)
+        elif name in NARROWING_TOOLS and not payload.keys().isdisjoint(NARROWING_PROPERTIES):
+            unapplied = _caller_correctable(
+                ValueError("project_ids and source_ids need a key; narrow the context's scope")
+            )
+            await asyncio.to_thread(
+                self.audit_refusal, name, payload, unapplied, principal_id=_principal(None, context)
+            )
+            raise unapplied
         if _declares_tenant(tool.spec):
             payload[_TENANT_ARGUMENT] = str(context.access.tenant_id)
         return tool, context
@@ -543,6 +558,9 @@ class McpServer(BaseMcpServer):
         on the same inputs, so they cannot disagree; anything raised after this point
         comes from the tool itself and stays masked.
 
+        A call with a cursor gets no configured defaults. The cursor holds the values of the
+        page before it, and a default would read as the caller asking for other ones.
+
         ``top_k_default`` replaces the configured ``top_k`` default, still clamped by the
         tool's ``top_k`` limit and the policy ceiling.
         """
@@ -556,6 +574,8 @@ class McpServer(BaseMcpServer):
             defaults = configured.defaults
             spec = self.configuration.tool_spec(spec, tenant_id)
             policy = self.configuration.policy()
+            if payload.get(_CURSOR_ARGUMENT):
+                defaults = {}
             if top_k_default is not None:
                 defaults = {**defaults, "top_k": _clamped(top_k_default, policy, configured.limits)}
         invoker = self.invoker
