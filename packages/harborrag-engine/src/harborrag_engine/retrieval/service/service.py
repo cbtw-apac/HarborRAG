@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Mapping
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import replace
 from time import perf_counter
 from types import MappingProxyType
@@ -510,19 +510,20 @@ def _count_drops(telemetry: RetrievalTelemetry, drops: Mapping[DropReason, int])
     """Count one retrieval's final-check drops, logging a failed count by its error type only.
 
     Catches every ``Exception`` (BLE001) because a telemetry sink can fail in any way, and a
-    failed count must never change the search's answer. The error's message is never logged,
-    because it can carry content.
+    failed count must never change the search's answer, nor must a log handler that raises.
+    The error's message is never logged, because it can carry content.
     """
     try:
         telemetry.record_final_check_drops(drops)
     except Exception as error:  # noqa: BLE001
-        log_event(
-            logger,
-            TELEMETRY_FAILED_EVENT,
-            level=logging.WARNING,
-            recording_kind=_DROP_COUNT_RECORDING,
-            error_type=type(error).__name__,
-        )
+        with suppress(Exception):
+            log_event(
+                logger,
+                TELEMETRY_FAILED_EVENT,
+                level=logging.WARNING,
+                recording_kind=_DROP_COUNT_RECORDING,
+                error_type=type(error).__name__,
+            )
 
 
 def _request_drops(*checks: Mapping[DropReason, int]) -> Mapping[DropReason, int]:

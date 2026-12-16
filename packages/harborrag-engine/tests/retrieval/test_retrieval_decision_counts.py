@@ -275,3 +275,26 @@ async def test_failing_drop_counter_leaves_the_answer_and_the_record_counts(
         ("WARNING", "CounterDownError")
     ]
     assert COUNTER_MESSAGE not in caplog.text
+
+
+class _RaisingHandler(logging.Handler):
+    """A host's log handler that lets its own failure out."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Fail to write the record."""
+        raise CounterDownError(COUNTER_MESSAGE)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_drop_counter_and_log_handler_leave_the_answer() -> None:
+    """Kills: the warning about a failed count unguarded, so its handler aborts the search."""
+    _, _, service = _widening_search(FailingDropCounter())
+    logger = logging.getLogger(RETRIEVAL_LOGGER)
+    handler = _RaisingHandler(level=logging.WARNING)
+    logger.addHandler(handler)
+    try:
+        report = await service.retrieve("timeouts", tenant_id="tenant-1", top_k=10, access=ACCESS)
+    finally:
+        logger.removeHandler(handler)
+
+    assert len(report.results) == 10

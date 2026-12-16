@@ -31,6 +31,7 @@ from harborrag_core.security.access_rules import (
 )
 from harborrag_core.security.context import AccessContext, AccessScope
 from harborrag_core.security.grants import ResourceRef
+from harborrag_engine.security.decision import note_check_refusal
 
 SOURCE_SCOPE_FILTER = "source_scope_id"
 
@@ -242,7 +243,10 @@ async def _named_connections(
 def _narrowed_to_sources(
     access: AccessContext, selected: Sequence[ConnectionSources]
 ) -> AccessContext:
-    """Return ``access`` narrowed to the sources of ``selected``; one not-found if any is outside."""
+    """Return ``access`` narrowed to the sources of ``selected``; one not-found if any is outside.
+
+    This is an access check of its own, so it notes its refusal on the request's decision.
+    """
     tenant = access.tenant_id
     scope = access.scope or AccessScope.nothing(tenant)
     located = LocatedResources(
@@ -253,7 +257,11 @@ def _narrowed_to_sources(
         },
     )
     sources = frozenset(connection.source_id for connection in selected)
-    narrowed = narrow(scope, Narrowing(source_ids=sources), located)
+    try:
+        narrowed = narrow(scope, Narrowing(source_ids=sources), located)
+    except HarborNotFoundError as error:
+        note_check_refusal(error)
+        raise
     return access.model_copy(update={"scope": narrowed})
 
 

@@ -35,7 +35,7 @@ from harborrag_app.api.middleware import AccessDecisionMiddleware
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.base import utc_now
 from harborrag_core.models.errors import HarborChatConnectionError
-from harborrag_core.security.canary_corpus import CBTW, canary_source_id
+from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, canary_source_id
 from harborrag_core.security.grants import CallerKind
 from harborrag_engine.security import (
     AccessDecision,
@@ -314,6 +314,25 @@ async def test_a_bad_tenant_from_a_valid_key_is_not_recorded_as_an_outage(
     assert record.decision is AccessDecision.INVALID_REQUEST
     assert record.key_id == world.store.key_id("hr.user")
     assert record.tenant_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_chat_connection_outside_the_grants_is_an_access_refusal(
+    client: AsyncClient, world: CanarySearchWorld, recording: RecordingAccessTelemetry
+) -> None:
+    """eng.user may read part of the project, but not the source of the connection it names.
+
+    Kills: the connection's own narrowing check, which runs after the project's, recorded
+    as ``allowed``.
+    """
+    body = {"message": "q", "mode": "instant", "connections": [f"{PROJECT_A}/cpm"]}
+
+    response = await _post(client, world, "eng.user", CHAT_PATH, body)
+
+    assert response.status_code == 404, response.text
+    record = _only_record(recording)
+    assert record.decision is AccessDecision.NOT_FOUND
+    assert record.key_id == world.store.key_id("eng.user")
 
 
 @pytest.mark.asyncio

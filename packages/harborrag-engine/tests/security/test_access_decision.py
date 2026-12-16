@@ -17,7 +17,7 @@ from harborrag_core.contracts.errors import (
     TenantRequiredError,
 )
 from harborrag_core.schemas.ids import ApiKeyId, ProjectId
-from harborrag_core.security.access_rules import Action, Narrowing
+from harborrag_core.security.access_rules import Action, ActionOutcome, Narrowing
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, PROJECT_A, canary_project_id
 from harborrag_core.security.context import AccessContext
 from harborrag_core.security.grants import CallerAccess, Grant, ResourceRef
@@ -41,6 +41,7 @@ from harborrag_engine.security import (
     note_invalid_request,
     note_refusal,
 )
+from harborrag_engine.security.access_admin_reach import raise_unless_allowed
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -322,6 +323,21 @@ async def test_a_narrower_check_refused_after_an_allowed_one_is_recorded(
         async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
             await service.check_request(access, AccessRequest(Action.SEARCH))
             await service.check_request(access, AccessRequest(Action.SEARCH, narrowing=outside))
+
+    assert [record.decision for record in telemetry.records] == [AccessDecision.NOT_FOUND]
+
+
+@pytest.mark.asyncio
+async def test_an_admin_out_of_reach_is_recorded_as_an_access_refusal(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """Kills: the admin service's own reach check left to the generic note, which skips it."""
+    context = _context(await _caller(store, "hr.user"))
+
+    with pytest.raises(HarborNotFoundError):
+        async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+            note_context(context, Narrowing())
+            raise_unless_allowed(ActionOutcome.NOT_FOUND)
 
     assert [record.decision for record in telemetry.records] == [AccessDecision.NOT_FOUND]
 
