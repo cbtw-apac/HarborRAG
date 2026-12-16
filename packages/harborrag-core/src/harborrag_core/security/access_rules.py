@@ -24,6 +24,8 @@ from harborrag_core.security.context import AccessScope, ScopeCoverage
 from harborrag_core.security.grants import ROLE_RANK, Grant, GrantRole, ResourceRef, covers, reaches
 
 NOT_FOUND_MESSAGE = "not found"
+INVALID_KEY_MESSAGE = "invalid API key"
+FORBIDDEN_MESSAGE = "forbidden"
 ABSENT_DOCUMENT_ID = DocumentId(f"document:{'z' * 64}")
 """A document ID that no document can have, checked when a read by ID finds no document.
 
@@ -70,8 +72,10 @@ def action_outcome(grants: Sequence[Grant], action: Action, target: ResourceRef)
     """Decide whether the grants let a caller perform ``action`` on ``target``.
 
     A target no grant reaches is ``NOT_FOUND``, the same as a missing one. A reader action
-    is allowed once a grant reaches the target. Any other action needs a grant that covers
-    the target with a high enough role.
+    is allowed once a grant reaches the target, even one below it: a source grant makes its
+    project and tenant visible. That ``ALLOWED`` never means the whole target may be read, so
+    a reader action must still limit its data with ``scope_for`` and ``narrow``. Any other
+    action needs a grant that covers the target with a high enough role.
 
     Args:
         grants: Grants of the caller's groups.
@@ -134,6 +138,7 @@ class DenyReason(StrEnum):
     NO_COVERING_GRANT = "no_covering_grant"
     NOT_ACTIVE = "not_active"
     UNKNOWN_DOCUMENT = "unknown_document"
+    KEY_NOT_LIVE = "key_not_live"
 
 
 @dataclass(frozen=True)
@@ -169,14 +174,13 @@ def read_decision(
 ) -> ReadDecision:
     """Decide whether ``version_id`` of a document may be read.
 
-    Checks that the document is known, that the version is its ACTIVE one, and that a grant
-    of any role covers it. The deciding grant is the most specific: source, project,
-    tenant, then ALL, then the lowest grant ID.
+    Checks that the document is known, that a grant of any role covers it, and only then
+    that the version is its ACTIVE one, so a caller with no covering grant learns nothing
+    about the document's versions. The deciding grant is the most specific: source,
+    project, tenant, then ALL, then the lowest grant ID.
     """
     if facts is None:
         return ReadDecision(allowed=False, grant_id=None, reason=DenyReason.UNKNOWN_DOCUMENT)
-    if facts.active_version_id != version_id:
-        return ReadDecision(allowed=False, grant_id=None, reason=DenyReason.NOT_ACTIVE)
     resource = ResourceRef(
         TenantId(facts.labels.tenant_id),
         ProjectId(facts.labels.project_id),
@@ -185,6 +189,8 @@ def read_decision(
     covering = [grant for grant in grants if covers(grant.target, resource)]
     if not covering:
         return ReadDecision(allowed=False, grant_id=None, reason=DenyReason.NO_COVERING_GRANT)
+    if facts.active_version_id != version_id:
+        return ReadDecision(allowed=False, grant_id=None, reason=DenyReason.NOT_ACTIVE)
     return ReadDecision(
         allowed=True, grant_id=min(covering, key=_specificity).grant_id, reason=None
     )

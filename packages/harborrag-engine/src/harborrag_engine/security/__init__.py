@@ -25,6 +25,7 @@ from .api_key_service import (
     ApiKeyManagementService,
     ApiKeyPolicyError,
     ApiKeyVerificationService,
+    KeyNotFound,
     VerifiedKey,
 )
 from .decision import (
@@ -66,6 +67,7 @@ __all__ = [
     "DecisionRecord",
     "DropReason",
     "FinalCheck",
+    "KeyNotFound",
     "Transport",
     "VerifiedKey",
     "access_decision",

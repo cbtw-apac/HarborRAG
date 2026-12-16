@@ -101,4 +101,8 @@ def _matches(source: ReadableSource, request: SourceCatalogQuery) -> bool:
     if request.connector_types and source.connector_type not in request.connector_types:
         return False
     after = request.after_source_scope_id
-    return after is None or source.source_scope_id > after
+    if after is None:
+        return True
+    if request.after_labels is None:
+        return source.source_scope_id > after
+    return _listing_order(source) > (after, *request.after_labels)

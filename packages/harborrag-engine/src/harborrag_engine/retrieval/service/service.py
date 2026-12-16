@@ -148,6 +148,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 sources=resources.source_catalog,
                 graph=resources.graph_repository,
                 summaries=resources.summary_repository,
+                object_store_hosts=policy.object_store_hosts,
             )
         )
         self._topology = TopologyRetrieval(

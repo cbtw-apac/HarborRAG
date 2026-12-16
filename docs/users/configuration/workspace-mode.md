@@ -175,10 +175,11 @@ sessions. A key moved from an earlier release keeps its old owner, such as `user
 so it still reaches the sessions it started. Reading a session's messages redacts each
 answer made under other access than the key has in the tenant now.
 
-Order of failure: a missing, invalid, expired or revoked key returns `401`; a target
-outside the grants returns `404`, hiding whether it exists; a role too low returns `403`;
-permissions that cannot be read return `503`. An invalid tenant shape returns `422`
-before work starts.
+Order of failure: a missing, invalid, expired or revoked key returns `401`; an invalid
+tenant shape returns `422`; a target outside the grants returns `404`, hiding whether it
+exists; a role too low returns `403`. Permissions that cannot be read return `503`. A key
+revoked with `harborrag auth keys revoke` can keep working on `/v1` for up to
+`HARBORRAG_ACCESS_CACHE_TTL_SECONDS`, 60 by default.
 
 ### MCP tools
 

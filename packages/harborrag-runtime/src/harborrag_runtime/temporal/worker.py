@@ -38,6 +38,7 @@ from harborrag_runtime.observability.export import (
     configure_telemetry_export,
 )
 from harborrag_runtime.observability.model import IngestionTelemetry
+from harborrag_runtime.observability.observability_types import ScheduleState
 from harborrag_runtime.topology.derived_models import RequestEmbedder
 from harborrag_runtime.topology.summary_factory import SummaryRuntimeFactory
 from harborrag_runtime.topology.summary_worker import serve_summaries
@@ -347,7 +348,7 @@ async def _schedule_metrics_loop(
     *,
     interval: float = SCHEDULE_METRICS_INTERVAL_SECONDS,
 ) -> None:
-    """Record every schedule's pause state each interval until the worker stops.
+    """Record every schedule's pause state and longest gap each interval until the worker stops.
 
     A failed round is logged and waits for the next.
     """
@@ -356,10 +357,11 @@ async def _schedule_metrics_loop(
             views = await TemporalScheduleBackend(client, config).list_all()
             telemetry.record_schedule_states(
                 {
-                    view.definition.schedule_id: (
-                        view.definition.paused,
-                        view.desired_paused,
-                        view.num_actions_skipped_overlap,
+                    view.definition.schedule_id: ScheduleState(
+                        paused=view.definition.paused,
+                        expected_paused=view.desired_paused,
+                        skipped_overlap=view.num_actions_skipped_overlap,
+                        longest_gap=view.longest_gap,
                     )
                     for view in views
                 }

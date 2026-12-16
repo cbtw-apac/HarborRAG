@@ -2,7 +2,10 @@
 
 Records IDs, counts, codes and durations only, never grants, group IDs, queries, document
 text, a raw key or an exception's text. Instruments come from the global OpenTelemetry
-meter, so they record nothing until export is configured. The collector turns an OTel name
+meter, so they record nothing until export is configured. Drops are counted on the
+Prometheus counter ``FINAL_CHECK_DROPS`` as well, which the API serves on ``/metrics``, so
+the drift alert works without a collector. Prometheus drops the API's copy that comes
+through the collector, so no drop counts twice. The collector turns an OTel name
 into a Prometheus name by replacing ``.`` with ``_``, adding ``_seconds`` for unit ``s``
 and ``_total`` to a counter, which gives the series the dashboards and alerts query:
 
@@ -31,8 +34,10 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from functools import cache
+from typing import Final
 
 from opentelemetry import metrics, trace
+from prometheus_client import Counter
 
 from harborrag_core.observability.log_events import log_event
 from harborrag_core.schemas.ids import ApiKeyId
@@ -46,6 +51,14 @@ DECISION_EVENT = "access.decision"
 
 KEY_ID_ATTRIBUTE = "harborrag.access.key_id"
 """Span attribute that carries the verified key's ID, the only access detail on a span."""
+
+FINAL_CHECK_DROPS: Final = Counter(
+    "harborrag_access_final_check_dropped_total",
+    "Search candidates the access final check dropped, by reason and operation.",
+    ("reason", "operation"),
+    registry=None,
+)
+"""The process's drop counter. It belongs to no registry: whatever serves ``/metrics`` adds it."""
 
 _CONTEXT_DURATION_BUCKETS_SECONDS = (
     0.0005,
@@ -156,6 +169,7 @@ class RuntimeAccessTelemetry:
         """
         for reason, count in _occurred(dropped).items():
             self._dropped.add(count, {"reason": reason.value, "operation": operation})
+            FINAL_CHECK_DROPS.labels(reason=reason.value, operation=operation).inc(count)
 
 
 @cache

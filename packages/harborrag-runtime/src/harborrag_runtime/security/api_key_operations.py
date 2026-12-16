@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, assert_never
 
-from harborrag_engine.security import ApiKeyManagementService
+from harborrag_engine.security import ApiKeyManagementService, KeyNotFound
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -22,8 +22,10 @@ if TYPE_CHECKING:
 
 KEY_TABLE = "acl_api_keys"
 """The table every API key lives in."""
+KEYS_MOVED_REVISION = "0055"
+"""The migration that moved every key into ``KEY_TABLE``."""
 MOVED_KEYS_COLUMN = "legacy_owner"
-"""The column of ``KEY_TABLE`` added by the migration that moved every key into it."""
+"""The column of ``KEY_TABLE`` that migration added; SQLite keeps it when the move failed."""
 UPGRADE_HINT = "start the API once (it applies the control-plane migrations)"
 """How an operator brings the control database up to this release."""
 MIGRATE_HINT = f"{UPGRADE_HINT} or re-run with --migrate"
@@ -177,15 +179,20 @@ def _key_table_columns(sync_connection: Connection) -> frozenset[str] | None:
     return frozenset(column["name"] for column in inspector.get_columns(KEY_TABLE))
 
 
-def _meets(need: KeySchemaNeed, columns: frozenset[str], *, behind: bool) -> bool:
-    """Whether a database with ``columns`` in ``KEY_TABLE`` meets ``need``."""
-    match need:
-        case KeySchemaNeed.HEAD:
-            return not behind
-        case KeySchemaNeed.KEYS_MOVED:
-            return not behind or MOVED_KEYS_COLUMN in columns
-        case _:
-            assert_never(need)
+def _keys_moved(dsn: str, current: str | None, columns: frozenset[str]) -> bool:
+    """Whether the migration that moved the keys finished on a database stamped ``current``.
+
+    A revision this release does not ship is newer, or older than every release it can
+    upgrade; only the newer one has the column.
+    """
+    from harborrag_adapters.repositories.database.control_plane.migrations import (
+        includes_revision,
+    )
+
+    if current is None:
+        return False
+    moved = includes_revision(dsn, current, KEYS_MOVED_REVISION)
+    return MOVED_KEYS_COLUMN in columns if moved is None else moved
 
 
 async def ensure_key_schema(
@@ -198,8 +205,8 @@ async def ensure_key_schema(
 
     ``list`` and ``revoke`` need ``KeySchemaNeed.KEYS_MOVED``: they read and update
     only columns that every release since migration 0055 has, so a database that is
-    merely behind keeps working for them. Before 0055 the keys are still in the old
-    table, so such a database is behind for every command. Migrations are the API's job
+    merely behind keeps working for them. Until 0055 has finished, the keys are still in
+    the old table, so such a database is behind for every command. Migrations are the API's job
     in normal operation; ``--migrate`` is the operator's shortcut, run with the same
     owner credentials the API would use. A refusal tells the operator how to upgrade,
     naming ``--migrate`` only for the command that has it.
@@ -244,16 +251,20 @@ async def ensure_key_schema(
         return behind
     if columns is None:
         raise ApiKeySchemaMissing(describe_target(dsn), remedy=need.remedy)
-    if not _meets(need, columns, behind=behind):
+    met = not behind or (need is KeySchemaNeed.KEYS_MOVED and _keys_moved(dsn, current, columns))
+    if not met:
         raise ApiKeySchemaBehind(describe_target(dsn), current, head, remedy=need.remedy)
     return False
 
 
-async def list_keys(settings: RuntimeSettings, tenant_id: str) -> list[dict[str, Any]]:
+async def list_keys(
+    settings: RuntimeSettings, *, operator: str, tenant_id: str
+) -> list[dict[str, Any]]:
     """Return the safe view of every key of one tenant, newest first.
 
     Args:
         settings: Runtime settings naming the control database.
+        operator: Who lists the keys.
         tenant_id: Tenant of the keys.
 
     Returns:
@@ -261,7 +272,8 @@ async def list_keys(settings: RuntimeSettings, tenant_id: str) -> list[dict[str,
     """
     service, engine = await _service(settings)
     try:
-        return [describe(record) for record in await service.list_keys(tenant_id)]
+        records = await service.list_keys(operator=operator, tenant_id=tenant_id)
+        return [describe(record) for record in records]
     finally:
         await engine.dispose()
 
@@ -281,21 +293,14 @@ async def revoke_key(
         ``revoked`` when revoked now, ``already_revoked``, or ``not_found`` for an
         unknown key ID.
     """
-    from harborrag_adapters.repositories.database.control_plane.engine import (
-        create_session_factory,
-    )
-    from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
-        SqlApiKeyReader,
-    )
-
     service, engine = await _service(settings)
     try:
-        if await service.revoke_key(operator=operator, key_id=key_id, reason=reason):
-            return "revoked"
-        known = await SqlApiKeyReader(create_session_factory(engine)).get_by_key_id(key_id)
-        return "not_found" if known is None else "already_revoked"
+        revoked = await service.revoke_key(operator=operator, key_id=key_id, reason=reason)
+    except KeyNotFound:
+        return "not_found"
     finally:
         await engine.dispose()
+    return "revoked" if revoked else "already_revoked"
 
 
 async def revoke_owner(

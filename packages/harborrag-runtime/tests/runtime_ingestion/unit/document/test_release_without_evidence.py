@@ -13,8 +13,9 @@ from harborrag_adapters.repositories.object_store import MemoryObjectStore
 from harborrag_core.ingestion import DocumentIngestionOutcome, SourceAdmissionDecision
 from harborrag_engine.ingestion.release.models import DocumentReleaseOutcome
 from harborrag_runtime.ingestion.source.documents import SourceDocumentService
+from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
 
-from ...fixtures.connectors import DeterministicEmbedClient, SourceConnector, TextParser
+from ...fixtures.connectors import SourceConnector, TextParser
 from ...fixtures.release import ReleaseResources, build_control_plane, build_release_service
 from ...fixtures.release import release_request as _release_request
 from ...fixtures.storage import InMemoryKnowledgeGraph, InMemoryVectorRepository

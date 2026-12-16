@@ -1,8 +1,8 @@
 """Compose the stores and run the label backfill of one tenant.
 
 Only the Qdrant and FalkorDB providers can label in place. A tenant with no ``tenants``
-row is refused before any store is provisioned or read, and only APPLY ever creates an
-evidence collection. Every store opened here is closed when the run ends, whether it
+row is refused before any store is provisioned or read, and no mode creates an evidence
+collection. Every store opened here is closed when the run ends, whether it
 passed or failed. Progress carries IDs and counts only.
 
 Typical usage example:
@@ -14,9 +14,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import TYPE_CHECKING, assert_never, cast
+from typing import TYPE_CHECKING, cast
 
-from harborrag_core.contracts.errors import HarborCapabilityError, HarborNotFoundError
+from harborrag_adapters.repositories.errors import HarborStorageValidationError
+from harborrag_core.contracts.errors import (
+    HarborCapabilityError,
+    HarborConfigurationError,
+    HarborNotFoundError,
+)
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.ingestion import VectorProjectionPolicy, VectorProjectionStore
 from harborrag_engine.ingestion.maintenance import (
@@ -52,10 +57,9 @@ async def run_label_backfill(
 ) -> LabelBackfillReport:
     """Count, label or verify one tenant's evidence points and graph records.
 
-    The tenant must have a ``tenants`` row. APPLY then provisions the evidence collection,
-    creating it when it is missing, so it carries the label indexes. VERIFY adds the
-    indexes only to a collection that exists, and a dry run provisions nothing. Neither
-    creates a collection: for a tenant without one they raise ``StorageNotFoundError``.
+    The tenant must have a ``tenants`` row. APPLY and VERIFY then give its evidence
+    collection the label indexes, and a dry run provisions nothing. No mode creates a
+    collection: for a tenant without one each raises ``StorageNotFoundError``.
 
     The provider check makes the vector store Qdrant and the graph FalkorDB, which
     implement the payload and graph label ports. The composition types cannot show that,
@@ -71,6 +75,7 @@ async def run_label_backfill(
 
     Raises:
         HarborCapabilityError: The vector store is not Qdrant or the graph is not FalkorDB.
+        HarborConfigurationError: The embedding settings do not match the collection.
         HarborNotFoundError: The tenant has no ``tenants`` row. Nothing was provisioned or
             read.
     """
@@ -98,21 +103,32 @@ async def run_label_backfill(
 async def _provision(
     settings: RuntimeSettings, vectors: VectorRepositoryPort, request: LabelBackfillRequest
 ) -> None:
-    """Give the evidence collection its label indexes: always in APPLY, if it exists in VERIFY."""
+    """Give an existing evidence collection its label indexes, but never create one.
+
+    An empty collection would hide that the tenant's points were lost, or leave a stray one
+    for a tenant that was never ingested. A dry run changes nothing.
+
+    Raises:
+        HarborConfigurationError: The embedding settings do not match the collection.
+    """
     context = StorageOperationContext.system(request.tenant_id)
-    match request.mode:
-        case BackfillMode.DRY_RUN:
-            return
-        case BackfillMode.VERIFY:
-            if not await vectors.index_exists(EVIDENCE_INDEX, context=context):
-                return
-        case BackfillMode.APPLY:
-            pass
-        case _:
-            assert_never(request.mode)
-    await VectorProjectionStore(
-        vectors, VectorProjectionPolicy(dimension=evidence_dimension(settings))
-    ).provision(context=context)
+    if request.mode is BackfillMode.DRY_RUN:
+        return
+    if not await vectors.index_exists(EVIDENCE_INDEX, context=context):
+        return
+    dimension = evidence_dimension(settings)
+    try:
+        await VectorProjectionStore(vectors, VectorProjectionPolicy(dimension=dimension)).provision(
+            context=context
+        )
+    except HarborStorageValidationError as error:
+        existing = error.context.metadata.get("existing_dimension")
+        if existing is None or existing == dimension:
+            raise
+        raise HarborConfigurationError(
+            f"the evidence collection has {existing} dimensions, but this command's embedding "
+            f"settings give {dimension}; run it with the workers' HARBORRAG_EMBEDDING_* settings"
+        ) from error
 
 
 def _require_supported_providers(settings: RuntimeSettings) -> None:

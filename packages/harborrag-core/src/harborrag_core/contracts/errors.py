@@ -100,6 +100,21 @@ class HarborAuthorizationUnavailableError(HarborUnavailableError):
     """The server could not verify the current reader authorization decision."""
 
 
+class KeyChecksBusyError(HarborAuthorizationUnavailableError):
+    """Too many keys nobody verified lately wait to be checked, so this one was not.
+
+    Nothing is known about the key, which may be invented, so it must open no session.
+    """
+
+
+class AccessChangeNotAppliedError(HarborAuthorizationUnavailableError):
+    """The access store failed before it committed the change, so nothing was changed.
+
+    After a plain ``HarborAuthorizationUnavailableError`` from a change, the commit's
+    outcome is unknown.
+    """
+
+
 class HarborValidationError(HarborError):
     """Request payload failed domain validation."""
 

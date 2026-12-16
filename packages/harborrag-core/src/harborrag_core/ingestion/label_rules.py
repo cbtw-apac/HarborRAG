@@ -10,6 +10,7 @@ Typical usage example:
         ownership_scope=node.ownership_scope,
         source_scope_id=node.source_scope_id,
         placeholder=False,
+        external=False,
     )
 """
 
@@ -84,16 +85,20 @@ class GraphWriteLabels:
         ownership_scope: GraphOwnershipScope,
         source_scope_id: str | None,
         placeholder: bool,
+        external: bool,
     ) -> dict[str, str]:
         """Return the label properties one graph node or relation is written with.
 
-        A tenant-owned record and a placeholder for another scope's item get the tenant
-        label only. A record of the writer's own scope gets all three labels.
+        A tenant-owned record, an external stub and a placeholder for another scope's item
+        get the tenant label only. Any other record of the writer's own scope gets all three
+        labels.
 
         Args:
             ownership_scope: Lifecycle owner of the record.
             source_scope_id: Scope the record belongs to, ``None`` only when tenant-owned.
             placeholder: The record stands in for an item another scope has not written yet.
+            external: The record is a stub that every scope linking to its item writes and
+                shares, so it belongs to no single project, whatever scope it records.
 
         Returns:
             Label payload keys and values to store on the record.
@@ -106,6 +111,8 @@ class GraphWriteLabels:
             return {LABEL_TENANT_KEY: self.labels.tenant_id}
         if source_scope_id is None:
             raise SourceLabelsInvalidError(LabelGap.GRAPH_UNLABELLED)
+        if external:
+            return {LABEL_TENANT_KEY: self.labels.tenant_id}
         if source_scope_id == self.source_scope_id:
             return self.labels.payload()
         if placeholder:

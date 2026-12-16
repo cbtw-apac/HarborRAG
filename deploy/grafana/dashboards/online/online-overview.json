@@ -1154,7 +1154,7 @@
             "type": "prometheus",
             "uid": "harborrag-prometheus"
           },
-          "expr": "sum by (reason) (increase(harborrag_access_final_check_dropped_total{deployment_environment=~\"$env\"}[$__interval]))",
+          "expr": "sum by (reason) (increase(harborrag_access_final_check_dropped_total{deployment_environment=~\"$env|\"}[$__interval]))",
           "refId": "A",
           "legendFormat": "{{reason}}",
           "exemplar": false
