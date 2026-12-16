@@ -365,6 +365,9 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             loaded_check = await self._access.final_check(
                 scope, tuple(candidate for candidate, _ in loaded), ref=candidate_ref
             )
+            drops = _request_drops(search.drops, loaded_check.dropped)
+            note_final_check(kept=len(loaded_check.kept), dropped=drops)
+            _count_drops(self._telemetry, drops)
             kept_ids = {str(candidate.id) for candidate in loaded_check.kept}
             distinct, late_duplicates = collapse_duplicates(
                 [result for candidate, result in loaded if str(candidate.id) in kept_ids],
@@ -386,14 +389,11 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             observation = GraphObservation()
         duration_ms = (perf_counter() - started) * 1_000
         diagnostics = search.diagnostics
-        drops = _request_drops(search.drops, loaded_check.dropped)
         stale_count, unpublished_count, malformed_drops = public_drop_counts(drops)
         malformed_count = malformed_drops + load_failures
         candidate_hits = len(search.candidates) - loaded_check.dropped.get(
             DropReason.OUT_OF_SCOPE, 0
         )
-        note_final_check(kept=len(loaded_check.kept), dropped=drops)
-        _count_drops(self._telemetry, drops)
         logger.info(
             "Completed authoritative retrieval",
             extra={

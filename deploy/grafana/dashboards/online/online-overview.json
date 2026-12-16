@@ -1011,7 +1011,7 @@
             "type": "prometheus",
             "uid": "harborrag-prometheus"
           },
-          "expr": "sum by (decision) (increase(harborrag_access_decisions_total{deployment_environment=~\"$env\"}[$__interval]))",
+          "expr": "sum by (decision) (rate(harborrag_access_decisions_total{deployment_environment=~\"$env\"}[$__rate_interval])) * $__interval_ms / 1000",
           "refId": "A",
           "legendFormat": "{{decision}}",
           "exemplar": false
@@ -1154,7 +1154,7 @@
             "type": "prometheus",
             "uid": "harborrag-prometheus"
           },
-          "expr": "sum by (reason) (increase(harborrag_access_final_check_dropped_total{deployment_environment=~\"$env|\"}[$__interval]))",
+          "expr": "sum by (reason) (rate(harborrag_access_final_check_dropped_total{deployment_environment=~\"$env|\"}[$__rate_interval])) * $__interval_ms / 1000",
           "refId": "A",
           "legendFormat": "{{reason}}",
           "exemplar": false

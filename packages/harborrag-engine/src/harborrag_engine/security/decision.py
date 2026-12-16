@@ -18,7 +18,7 @@ import logging
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator, Mapping
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -228,18 +228,20 @@ def _failures_logged(recording: _Recording) -> Iterator[None]:
     """Log a failure to record by its error type only, then let the request carry on.
 
     Catches every ``Exception`` (BLE001) because a sink can fail in any way, and a failed
-    recording must never change an access answer.
+    recording must never change an access answer. The log itself may be the sink that
+    failed, through a handler that raises, so a failure to log is dropped.
     """
     try:
         yield
     except Exception as error:  # noqa: BLE001
-        log_event(
-            logger,
-            TELEMETRY_FAILED_EVENT,
-            level=logging.WARNING,
-            recording_kind=recording.value,
-            error_type=type(error).__name__,
-        )
+        with suppress(Exception):
+            log_event(
+                logger,
+                TELEMETRY_FAILED_EVENT,
+                level=logging.WARNING,
+                recording_kind=recording.value,
+                error_type=type(error).__name__,
+            )
 
 
 def name_operation(operation: str) -> None:
