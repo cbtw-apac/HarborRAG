@@ -115,8 +115,21 @@ class EnvironmentSecretResolver:
             EnvSecretUnavailableError: The variable is unset or empty.
         """
         value = self.environ.get(ref.target)
-        if not value:
-            raise EnvSecretUnavailableError(f"environment variable {ref.target} is not set")
+        if value is None or not value.strip():
+            # The activity boundary keeps error text out of logs and Temporal history, so
+            # this event is where an operator learns which variable the worker lacks.
+            reason = "unset" if value is None else "empty"
+            log_event(
+                logger,
+                "connections.env_secret_unavailable",
+                level=logging.WARNING,
+                hint="Set the variable in the worker's environment, then recreate the worker",
+                env_var=ref.target,
+                reason=reason,
+            )
+            raise EnvSecretUnavailableError(
+                f"environment variable {ref.target} is not set ({reason})"
+            )
         return value
 
 

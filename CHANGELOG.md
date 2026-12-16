@@ -55,6 +55,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-runtime
 
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- An `env:NAME` secret reference that the worker cannot resolve fails the run at once as an invalid configuration with code `env_secret_unavailable`, instead of being retried until discovery gives up. The worker logs `connections.env_secret_unavailable` with the variable's name and whether it is unset or empty, never its value. Update alert rules that match on `envsecretunavailableerror`.
 
 ### Security
 

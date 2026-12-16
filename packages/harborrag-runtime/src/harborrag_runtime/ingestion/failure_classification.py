@@ -53,6 +53,10 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
     ``destination_blocked`` and is not retried. A request a store rejects, such as a
     Qdrant or S3 400, is ``storage_request_rejected`` and is not retried either.
     """
+    from harborrag_runtime.connections.secrets import (  # noqa: PLC0415 - keep import local like ParserUnavailableError
+        EnvSecretUnavailableError,
+        SecretUnavailableError,
+    )
     from harborrag_runtime.ingestion.document.run_tools import (  # noqa: PLC0415 - the document package imports this module
         ParserUnavailableError,
     )
@@ -60,6 +64,20 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
     return IngestionFailureClassifier(
         transient_errors=INFRASTRUCTURE_ERRORS,
         known_failures=(
+            # A worker without the variable stays without it until it is restarted with
+            # a new environment: retrying the activity only delays the failure.
+            (
+                EnvSecretUnavailableError,
+                FailureCategory.INVALID_CONFIGURATION,
+                False,
+                "env_secret_unavailable",
+            ),
+            (
+                SecretUnavailableError,
+                FailureCategory.INVALID_CONFIGURATION,
+                False,
+                "secret_unavailable",
+            ),
             (
                 ParserUnavailableError,
                 FailureCategory.INVALID_CONFIGURATION,
