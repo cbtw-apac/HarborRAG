@@ -324,21 +324,19 @@ async def test_a_log_handler_that_raises_changes_no_answer(refusal: Exception | 
     """Kills: the fallback log unguarded, so its failure replaces the answer or the refusal."""
     logger = logging.getLogger(DECISION_LOGGER)
     handler = _RaisingHandler()
+    telemetry = FailingAccessTelemetry(failing=frozenset({"record_decision"}))
     logger.addHandler(handler)
     answered = False
     try:
         if refusal is None:
-            async with access_decision(
-                FailingAccessTelemetry(), transport=Transport.SDK, operation=OPERATION
-            ):
+            async with access_decision(telemetry, transport=Transport.SDK, operation=OPERATION):
                 answered = True
         else:
             with pytest.raises(HarborNotFoundError):
-                async with access_decision(
-                    FailingAccessTelemetry(), transport=Transport.SDK, operation=OPERATION
-                ):
+                async with access_decision(telemetry, transport=Transport.SDK, operation=OPERATION):
                     raise refusal
     finally:
         logger.removeHandler(handler)
 
     assert answered is (refusal is None)
+    assert telemetry.raised == ["record_decision"]
