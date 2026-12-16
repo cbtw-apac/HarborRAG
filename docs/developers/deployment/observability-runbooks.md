@@ -197,13 +197,14 @@ for the API and the MCP server.
 
 Each protected HTTP request that reaches its key check writes one decision record, and so
 does each call of a served MCP tool. A record holds IDs, counts and durations only. A request
-that runs several searches still writes one record, whose counts add up all of them. These
-requests write none:
+that runs several searches still writes one record, whose counts add up all of them. An MCP
+Explorer call that names no tenant and is refused while its tenant is found writes one record
+too, named after the Explorer tool, with the key when the caller was resolved, and counts as
+a call of the `unknown` tool. These requests write none:
 
 - An HTTP request that fails validation before its key is checked, such as one whose
   `X-Tenant-Id` header and `tenant_id` query parameter name different tenants.
-- A call refused before its key could be resolved, on the Tool Playground, or on the MCP
-  Explorer when the call names no tenant.
+- A call refused before its key could be resolved on the Tool Playground.
 - An MCP call refused before any tool runs, because its key's rate window is full or its
   bearer token is rejected. `harborrag_mcp_auth_failures_total` counts the rejected tokens.
 

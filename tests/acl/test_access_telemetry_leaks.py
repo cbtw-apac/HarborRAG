@@ -16,12 +16,12 @@ import logging
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import NoReturn
 
 import httpx
 import pytest
-from acl_support import BASE_URL, ManualClock, mcp_client, served_world
+from acl_support import BASE_URL, CanaryWorld, ManualClock, mcp_client, served_world
 from app_test_access import bearer, canary_client
 from opentelemetry import trace
 from opentelemetry.metrics import Meter
@@ -52,11 +52,11 @@ from harborrag_runtime.observability import http_tracing
 from harborrag_runtime.observability.access_telemetry import RuntimeAccessTelemetry
 from harborrag_runtime.observability.export import TracebackFreeFilter
 from harborrag_runtime.observability.mcp_telemetry import McpTelemetry, shared_mcp_telemetry
-from harborrag_runtime.testing.acl_world import (
-    KEY_ENVIRONMENT,
-    STALE_CPM_TOKEN,
-    CanarySearchWorld,
-)
+from harborrag_runtime.retrieval.facades import KnowledgeFacade
+from harborrag_runtime.testing.acl_world import KEY_ENVIRONMENT, STALE_CPM_TOKEN
+from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
+
+from .parity_worlds import InProcessWorld
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
@@ -158,19 +158,41 @@ class _Capture:
     spans: InMemorySpanExporter
 
 
+@dataclass(frozen=True)
+class _Guarded:
+    """A canary world served through another access service, with the world's own readers.
+
+    Attributes:
+        world: The world whose readers and final check are served.
+        access: The access service of the key check and the access check.
+    """
+
+    world: CanaryWorld
+    access: AccessService
+
+    @property
+    def knowledge(self) -> KnowledgeFacade:
+        """The world's knowledge facade."""
+        return self.world.knowledge
+
+    def runtime(self, chat: FakeChatFacade) -> FakeRuntime:
+        """Return the world's runtime handle."""
+        return self.world.runtime(chat)
+
+
 @dataclass
 class _Surfaces:
     """One canary world served over HTTP and over MCP, and the playground's answers.
 
     Attributes:
-        world: The served world, whose key check reports to the capture.
-        http: A client of the app over ``world``.
-        mcp_app: The MCP server over ``world``, with the playground beside it.
+        keys: The raw key of each corpus key; left out of the repr.
+        http: A client of the app over the world.
+        mcp_app: The MCP server over the world, with the playground beside it.
         capture: Where both transports write their telemetry.
         statuses: The HTTP status of every playground call, in order.
     """
 
-    world: CanarySearchWorld
+    keys: Mapping[str, str] = field(repr=False)
     http: httpx.AsyncClient
     mcp_app: Starlette
     capture: _Capture
@@ -178,13 +200,11 @@ class _Surfaces:
 
     async def search(self, key_name: str, body: Mapping[str, object]) -> None:
         """Search over ``POST /v1/search`` as ``key_name``."""
-        await self.http.post(
-            SEARCH_PATH, json=dict(body), headers=bearer(self.world.keys[key_name])
-        )
+        await self.http.post(SEARCH_PATH, json=dict(body), headers=bearer(self.keys[key_name]))
 
     async def tool(self, key_name: str, name: str, arguments: Mapping[str, object]) -> None:
         """Call one MCP tool as ``key_name`` in a session of its own."""
-        async with mcp_client(self.mcp_app, f"Bearer {self.world.keys[key_name]}") as session:
+        async with mcp_client(self.mcp_app, f"Bearer {self.keys[key_name]}") as session:
             await session.call_tool(name, dict(arguments), raise_on_error=False)
 
     async def playground(self, token: str, name: str, arguments: Mapping[str, object]) -> None:
@@ -266,40 +286,35 @@ def _capture(traced: _Tracing) -> _Capture:
 
 
 @asynccontextmanager
-async def _surfaces(
-    world: CanarySearchWorld,
-    reader: PermissionReader,
-    clock: ManualClock,
-    capture: _Capture,
-) -> AsyncIterator[_Surfaces]:
+async def _surfaces(world: InProcessWorld, capture: _Capture) -> AsyncIterator[_Surfaces]:
     """Serve ``world`` over HTTP and MCP, with a key check that reports to ``capture``.
 
+    The key check reads the world's permission store on the world's cache clock, so a
+    test that breaks the store or advances the clock reaches it too.
+
     Args:
-        world: The canary search world.
-        reader: The permission store the world reads.
-        clock: The clock of the key check's cache.
+        world: The in-process canary world.
         capture: Where both transports and the key check write their telemetry.
 
     Yields:
         _Surfaces: The HTTP client and the MCP app, both started.
     """
     guard = AccessService(
-        reader,
+        world.reader,
         AccessServiceOptions(environment=KEY_ENVIRONMENT),
-        monotonic=clock.monotonic,
+        monotonic=world.clock.monotonic,
         telemetry=capture.access,
     )
-    served = replace(world, access=guard)
+    served = _Guarded(world.world, guard)
     mcp_app, _ = served_world(
         served,
-        clock,
         owner_token=OWNER_TOKEN,
         access_telemetry=capture.access,
         telemetry=capture.mcp,
     )
-    async with canary_client(served, telemetry=capture.access) as http:
+    async with canary_client(served, admin=world.admin, telemetry=capture.access) as http:
         async with mcp_app.router.lifespan_context(mcp_app):
-            yield _Surfaces(served, http, mcp_app, capture)
+            yield _Surfaces(world.keys, http, mcp_app, capture)
 
 
 @contextmanager
@@ -347,7 +362,7 @@ async def _decisions_with_the_store_up(
 async def _every_key_searches_every_canary(surfaces: _Surfaces) -> None:
     """Have every corpus key search every canary token on both surfaces and ask who it is."""
     for key_name in KEY_NAMES:
-        raw_key = surfaces.world.keys[key_name]
+        raw_key = surfaces.keys[key_name]
         for token in CANARY_TOKENS:
             await surfaces.search(key_name, {"query": token})
         await surfaces.http.get(ME_PATH, headers=bearer(raw_key))
@@ -369,22 +384,20 @@ async def _decisions_with_the_store_down(
         http = await surfaces.decided(surfaces.search("hr.user", {"query": "CANARY-RHR"}))
         clock.advance(MAX_CACHE_TTL.total_seconds() + 1)
         mcp = await surfaces.decided(surfaces.tool("hr.user", SEARCH_TOOL, {"query": "CANARY-RHR"}))
-        await surfaces.playground(
-            surfaces.world.keys["hr.user"], SEARCH_TOOL, {"query": "CANARY-RHR"}
-        )
+        await surfaces.playground(surfaces.keys["hr.user"], SEARCH_TOOL, {"query": "CANARY-RHR"})
     return {
         (Transport.HTTP, AccessDecision.UNAVAILABLE): http,
         (Transport.MCP, AccessDecision.UNAVAILABLE): mcp,
     }
 
 
-def _needles(world: CanarySearchWorld) -> dict[str, str]:
+def _needles(keys: Mapping[str, str]) -> dict[str, str]:
     """Return every value telemetry must never hold, by a label that is safe to print."""
     needles = {
         f"canary {token}": token
         for token in (*CANARY_TOKENS, STALE_CPM_TOKEN, TYPED_TOOL, OUTAGE_DETAIL)
     }
-    for name, raw_key in world.keys.items():
+    for name, raw_key in keys.items():
         needles[f"raw key of {name}"] = raw_key
         needles[f"secret of {name}'s key"] = raw_key.rpartition(".")[2]
     needles["owner token"] = OWNER_TOKEN
@@ -441,9 +454,7 @@ def _leaked(needles: Mapping[str, str], texts: Sequence[str]) -> list[str]:
 
 
 async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
-    world: CanarySearchWorld,
-    world_reader: PermissionReader,
-    clock: ManualClock,
+    world: InProcessWorld,
     harborrag_logs: list[logging.LogRecord],
     traced: _Tracing,
 ) -> None:
@@ -462,7 +473,7 @@ async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
     """
     capture = _capture(traced)
 
-    async with _surfaces(world, world_reader, clock, capture) as surfaces:
+    async with _surfaces(world, capture) as surfaces:
         decided = await _decisions_with_the_store_up(surfaces)
         await _every_key_searches_every_canary(surfaces)
         stale = await surfaces.decided(surfaces.search("hr.user", {"query": STALE_CPM_TOKEN}))
@@ -470,7 +481,7 @@ async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
             surfaces.tool("hr.user", SEARCH_TOOL, {"query": STALE_CPM_TOKEN})
         )
         await surfaces.playground(OWNER_TOKEN, TYPED_TOOL, {"query": "CANARY-CPM"})
-        decided |= await _decisions_with_the_store_down(surfaces, world_reader, clock)
+        decided |= await _decisions_with_the_store_down(surfaces, world.reader, world.clock)
 
     logs = _log_texts(harborrag_logs)
     spans = _span_texts(capture.spans.get_finished_spans())
@@ -481,7 +492,7 @@ async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
     } == {name: [name] for name in decided}
     assert [record.dropped for record in stale] == [{DropReason.NOT_ACTIVE: 1}] * 2
     assert surfaces.statuses == [403, 503]
-    needles = _needles(world)
+    needles = _needles(world.keys)
     assert {
         "logs": _leaked(needles, logs),
         "spans": _leaked(needles, spans),

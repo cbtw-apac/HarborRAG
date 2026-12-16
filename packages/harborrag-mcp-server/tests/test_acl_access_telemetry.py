@@ -18,7 +18,6 @@ import pytest
 from acl_support import (
     BASE_URL,
     CanaryAccess,
-    ManualClock,
     RecordingAccessTelemetry,
     RecordingRetrieval,
     canary_access,
@@ -434,18 +433,8 @@ async def test_an_audit_that_cannot_be_written_still_counts_the_outage(route: st
 class _UnclosableAudit(McpAuditLog):
     """An audit trail that records each attempt but fails to record how it ended."""
 
-    def finish(  # noqa: PLR0913 - mirrors McpAuditLog.finish
-        self,
-        invocation_id: str,
-        tool: str,
-        *,
-        principal_id: str,
-        outcome: str,
-        error_type: str | None = None,
-        tenant_id: str | None = None,
-    ) -> None:
-        """Fail to record how the attempt ended."""
-        del invocation_id, tool, principal_id, outcome, error_type, tenant_id
+    def finish(self, *_: object, **__: object) -> None:
+        """Fail to record how the attempt ended, whatever ``McpAuditLog.finish`` is given."""
         raise _AuditDownError
 
 
@@ -704,14 +693,13 @@ async def test_key_id_lands_on_the_tool_span() -> None:
 
 async def _world_record(
     world: CanarySearchWorld,
-    clock: ManualClock,
     key_name: str,
     tool: str,
     arguments: Mapping[str, object],
 ) -> DecisionRecord:
     """Call ``tool`` once as ``key_name`` over the canary world and return its one record."""
     records = RecordingAccessTelemetry()
-    app, _ = served_world(world, clock, access_telemetry=records)
+    app, _ = served_world(world, access_telemetry=records)
     async with app.router.lifespan_context(app):  # type: ignore[attr-defined]
         async with mcp_client(app, _bearer(world.keys[key_name])) as client:
             await client.call_tool(tool, dict(arguments))
@@ -719,22 +707,20 @@ async def _world_record(
     return record
 
 
-async def test_search_drops_reach_the_mcp_record(
-    world: CanarySearchWorld, clock: ManualClock
-) -> None:
+async def test_search_drops_reach_the_mcp_record(world: CanarySearchWorld) -> None:
     """hr.user's search for the superseded CPM text leaves its one drop on the call's record.
 
     Kills: the tool run outside the call's scope, so the search's final check notes its
     drops on no record.
     """
-    record = await _world_record(world, clock, "hr.user", SEARCH_TOOL, {"query": STALE_CPM_TOKEN})
+    record = await _world_record(world, "hr.user", SEARCH_TOOL, {"query": STALE_CPM_TOKEN})
 
     assert record.decision is AccessDecision.ALLOWED
     assert record.dropped == {DropReason.NOT_ACTIVE: 1}
 
 
 async def test_a_read_by_id_outside_the_grants_is_allowed_and_drops_nothing(
-    world: CanarySearchWorld, clock: ManualClock
+    world: CanarySearchWorld,
 ) -> None:
     """eng.user reading the CPM chunk by ID leaves an allowed record with no drop counted.
 
@@ -745,7 +731,7 @@ async def test_a_read_by_id_outside_the_grants_is_allowed_and_drops_nothing(
     any caller raise the drift alert by asking for a foreign chunk ID.
     """
     record = await _world_record(
-        world, clock, "eng.user", EVIDENCE_TOOL, {"items": [{"chunk_id": CPM_CHUNK_ID}]}
+        world, "eng.user", EVIDENCE_TOOL, {"items": [{"chunk_id": CPM_CHUNK_ID}]}
     )
 
     assert record.decision is AccessDecision.ALLOWED

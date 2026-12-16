@@ -305,22 +305,40 @@ class McpServer(BaseMcpServer):
     ) -> None:
         """Note, count and audit a call refused while its caller was resolved.
 
-        The call is counted under the tool's name, or ``unknown`` when no served tool has
-        it, a permission outage as an error and any other refusal as refused, as
-        ``call_tool`` counts its own refusals. It is counted before it is audited under the
-        unauthenticated principal, so an audit write that fails, which propagates, never
-        hides an outage from the error alert. The refusal decides the open access decision
-        record, if any.
+        It is ``refuse_before_tool`` under the unauthenticated principal, because no caller
+        stands behind the call.
 
         Args:
             name: The tool the call named.
             arguments: The call's arguments, recorded only as a hash.
             error: The access refusal.
         """
+        await self.refuse_before_tool(
+            name, arguments, error, principal_id=UNAUTHENTICATED_PRINCIPAL
+        )
+
+    async def refuse_before_tool(
+        self, name: str, arguments: Mapping[str, object], error: Exception, *, principal_id: str
+    ) -> None:
+        """Note, count and audit a call that a transport refused before any tool ran.
+
+        The call is counted under the tool's name, or ``unknown`` when no served tool has
+        it, a permission outage as an error and any other refusal as refused, as
+        ``call_tool`` counts its own refusals. It is counted before it is audited, so an
+        audit write that fails, which propagates, never hides an outage from the error
+        alert. The refusal decides the open access decision record, if any.
+
+        Args:
+            name: The tool the call named.
+            arguments: The call's arguments, recorded only as a hash.
+            error: The access refusal.
+            principal_id: Who called: the resolved caller's principal, or
+                ``UNAUTHENTICATED_PRINCIPAL`` when nobody was resolved.
+        """
         note_refusal(error)
         self._count_refused_call(self._tool_label(name), None, error)
         await asyncio.to_thread(
-            self.audit_refusal, name, arguments, error, principal_id=UNAUTHENTICATED_PRINCIPAL
+            self.audit_refusal, name, arguments, error, principal_id=principal_id
         )
 
     def audit_refusal(
