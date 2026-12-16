@@ -194,7 +194,7 @@ corpus themselves. Its dependencies, FastMCP Apps and Prefab, come from the
 
 | Tool | Visible to | Purpose |
 | --- | --- | --- |
-| `open_explorer` | Model | Opens the UI; `query` pre-runs an evidence search, `tenant_id` preselects a tenant the key's grants reach |
+| `open_explorer` | Model | Opens the UI; `query` pre-runs an evidence search, `tenant_id` preselects the tenant the UI searches, and each search checks it against the key's grants |
 | `explorer_search` | App only | Evidence search |
 | `explorer_read` | App only | One evidence chunk with its reading window, or a window of a document |
 | `explorer_browse` | App only | Pages of the sources the key's grants reach |
@@ -219,7 +219,10 @@ tool. The UI has these tabs:
 Every Explorer tool calls the same handlers the reader server registers, for
 the caller of the same HarborRAG key, with the same configuration file, access
 check, budgets, output-schema checks and audit trail. A call that names no
-tenant runs in the key's own tenant, and the owner token runs no search. A tab
+tenant runs in the key's own tenant, and the owner token runs no search. A key
+whose grants reach every tenant must name one, even to open the Explorer: as on
+the reader server, a call that names none is refused with
+`tenant_required: tenant_id is required`. A tab
 exists only while its reader tool is enabled, and the server refuses to start
 when none is.
 

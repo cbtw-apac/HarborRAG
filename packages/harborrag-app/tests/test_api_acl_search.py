@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from app_test_access import NOT_FOUND, bearer, canary_client, envelope
+from app_test_access import NOT_FOUND, bearer, canary_admin, canary_client, envelope
 from app_test_fixtures import MockAppService
 from httpx import AsyncClient, Response
 
@@ -100,7 +100,7 @@ def service() -> MockAppService:
 @pytest_asyncio.fixture
 async def client(world: CanarySearchWorld, service: MockAppService) -> AsyncIterator[AsyncClient]:
     """Yield a client of the app started over ``world``."""
-    async with canary_client(world, service) as opened:
+    async with canary_client(world, service, admin=canary_admin(world)) as opened:
         yield opened
 
 
@@ -457,7 +457,7 @@ async def test_bypass_identity_in_search_body_is_refused(
 async def test_bypass_search_facet_filter_is_403_graph_search_closed(
     client: AsyncClient, world: CanarySearchWorld
 ) -> None:
-    """A ``facet.*`` filter needs graph search, which is closed: 403 before any store call (P1).
+    """A ``facet.*`` filter needs graph search, which is closed: 403 before any store call.
 
     The world has no graph store, so the refusal is shown by the absence of every read: no
     query embedding and no Qdrant search or facet call.

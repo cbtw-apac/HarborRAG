@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, TypedDict, Unpack
 
 import httpx
 from fastmcp import Client, FastMCP
@@ -75,7 +75,8 @@ if TYPE_CHECKING:
     from starlette.applications import Starlette
 
     from harborrag_core.ports.reader import ReaderServices
-    from harborrag_runtime.testing.acl_world import CanarySearchWorld
+    from harborrag_runtime.retrieval.facades import KnowledgeFacade
+    from harborrag_runtime.testing.chat_fakes import FakeRuntime
 
 MCP_PATH = "/mcp"
 BASE_URL = "http://testserver"
@@ -205,14 +206,29 @@ def verified_app(access: CanaryAccess) -> Starlette:
     return app
 
 
-def served_app(  # noqa: PLR0913 - each keyword replaces one part of the served registry
-    access: CanaryAccess,
-    *,
-    tools: list[BaseTool] | None = None,
-    owner_token: str | None = None,
-    configuration: McpConfiguration | None = None,
-    access_telemetry: AccessTelemetry | None = None,
-    telemetry: McpTelemetry | None = None,
+class ServedParts(TypedDict, total=False):
+    """The parts of a served registry a test may replace; each one omitted keeps its default.
+
+    Attributes:
+        tools: The catalog to serve; the reader catalog over no runtime when omitted.
+        owner_token: A static owner token accepted beside the keys; keys only when omitted.
+        configuration: The tool configuration in force when the tools are registered; the
+            empty one when omitted.
+        access_telemetry: Takes the registry's access decision records; the process's
+            shared access telemetry when omitted.
+        telemetry: Traces and counts the registry's tool calls; the process's shared MCP
+            telemetry when omitted. The key verifier always counts into the shared one.
+    """
+
+    tools: list[BaseTool]
+    owner_token: str
+    configuration: McpConfiguration
+    access_telemetry: AccessTelemetry
+    telemetry: McpTelemetry
+
+
+def served_app(
+    access: CanaryAccess | AccessService, **parts: Unpack[ServedParts]
 ) -> tuple[Starlette, McpServer]:
     """Serve a registry that opens every call through ``access``, as ``verified_app`` serves it.
 
@@ -220,36 +236,34 @@ def served_app(  # noqa: PLR0913 - each keyword replaces one part of the served 
     in a second; ``test_request_limits.py`` covers the limits.
 
     Args:
-        access: The permission store and access service the verifier and the registry read.
-        tools: The catalog to serve; the reader catalog over no runtime when omitted.
-        owner_token: A static owner token accepted beside the keys, or ``None`` for keys only.
-        configuration: The tool configuration in force when the tools are registered; the
-            empty one when omitted.
-        access_telemetry: Takes the registry's access decision records; the process's
-            shared access telemetry when omitted.
-        telemetry: Traces and counts the registry's tool calls; the process's shared MCP
-            telemetry when omitted. The key verifier always counts into the shared one.
+        access: The access service the verifier and the registry read, or the canary access
+            that holds it.
+        **parts: The parts of the registry to replace, as ``ServedParts`` names them.
 
     Returns:
         The ASGI app, and the registry it serves. Enter the app's lifespan once per test.
     """
+    owner_token = parts.get("owner_token")
+    telemetry = parts.get("telemetry")
+    access_telemetry = parts.get("access_telemetry")
+    service = access if isinstance(access, AccessService) else access.service
     audit = McpAuditLog()
     registry = McpServer(
-        tools=tools,
+        tools=parts.get("tools"),
         audit=audit,
-        access=access.service,
+        access=service,
         telemetry=telemetry or shared_mcp_telemetry(),
         access_telemetry=access_telemetry or shared_access_telemetry(),
     )
     store = McpConfigurationStore(
         path=UNUSED_CONFIGURATION_PATH,
-        configuration=configuration or McpConfiguration(),
+        configuration=parts.get("configuration") or McpConfiguration(),
         specs=registry.catalog_specs(),
         audit=audit,
         environment={},
     )
     registry.configuration = store
-    keys = create_access_key_verifier(access.service)
+    keys = create_access_key_verifier(service)
     accepted = (
         keys
         if owner_token is None
@@ -272,29 +286,31 @@ def served_app(  # noqa: PLR0913 - each keyword replaces one part of the served 
     return app, registry
 
 
-def world_access(world: CanarySearchWorld, clock: ManualClock) -> CanaryAccess:
-    """Return the canary world's permission store, keys and access service as one ``CanaryAccess``.
+class CanaryWorld(Protocol):
+    """A canary world MCP serves: the embedded search world or the live one."""
 
-    The world's access service reads its wall time from the real clock. Its key cache
-    follows ``clock`` only when the world was opened with ``monotonic=clock.monotonic``.
+    @property
+    def access(self) -> AccessService:
+        """The access service the world's key check, access check and final check use."""
+        ...
 
-    Args:
-        world: The canary search world.
-        clock: The clock the world's key cache reads.
+    @property
+    def knowledge(self) -> KnowledgeFacade:
+        """The world's knowledge facade, for reads by ID."""
+        ...
 
-    Returns:
-        The world's store, keys and service, with ``clock``.
-    """
-    return CanaryAccess(store=world.store, keys=world.keys, clock=clock, service=world.access)
+    def runtime(self, chat: FakeChatFacade) -> FakeRuntime:
+        """Return a runtime handle whose retrieval and knowledge facades read the world."""
+        ...
 
 
-def world_reader_services(world: CanarySearchWorld) -> ReaderServices:
+def world_reader_services(world: CanaryWorld) -> ReaderServices:
     """Return the canary world's real retrieval and knowledge facades as reader services.
 
     ``graph`` is ``None``: every graph tool is closed under ACL, so no served tool reads it.
 
     Args:
-        world: The canary search world.
+        world: The canary world, embedded or live.
 
     Returns:
         The reader services a tool catalog is built over.
@@ -303,26 +319,24 @@ def world_reader_services(world: CanarySearchWorld) -> ReaderServices:
     return SimpleNamespace(retrieval=runtime.retrieval, knowledge=world.knowledge, graph=None)
 
 
-def served_world(
-    world: CanarySearchWorld, clock: ManualClock, **kwargs: object
-) -> tuple[Starlette, McpServer]:
-    """Serve the reader catalog over the canary world, as ``served_app`` serves a catalog.
+def served_world(world: CanaryWorld, **parts: Unpack[ServedParts]) -> tuple[Starlette, McpServer]:
+    """Serve the reader catalog over a canary world, as ``served_app`` serves a catalog.
 
     Every served tool reads the world's real readers, and the key check, the access check
-    and the final check all use the world's permission store.
+    and the final check all use the world's access service. A world opened over a manual
+    monotonic clock expires its key cache only when that clock is advanced.
 
     Args:
-        world: The canary search world.
-        clock: The clock the world's key cache reads.
-        **kwargs: Further ``served_app`` arguments, such as ``configuration``.
+        world: The canary world, embedded or live.
+        **parts: Further parts of the registry to replace, such as ``configuration``.
 
     Returns:
         The ASGI app, and the registry it serves. Enter the app's lifespan once per test.
     """
     return served_app(
-        world_access(world, clock),
+        world.access,
         tools=build_reader_tool_catalog(world_reader_services(world), KnowledgeReferenceStore()),
-        **kwargs,  # type: ignore[arg-type]  # served_app's own signature types each keyword
+        **parts,
     )
 
 

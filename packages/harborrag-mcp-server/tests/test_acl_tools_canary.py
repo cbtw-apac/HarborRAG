@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 
 import pytest
-from acl_support import ManualClock, mcp_client, served_world
+from acl_support import mcp_client, served_world
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
@@ -286,9 +286,7 @@ def _server_log(records: Sequence[logging.LogRecord], echoed: str) -> list[tuple
 
 
 @asynccontextmanager
-async def _session(
-    world: CanarySearchWorld, clock: ManualClock, key_name: str
-) -> AsyncIterator[_Session]:
+async def _session(world: CanarySearchWorld, key_name: str) -> AsyncIterator[_Session]:
     """Open an MCP session as ``key_name`` on the reader catalog served over ``world``.
 
     The client lists the tools first, as a client does on connecting, so its first call
@@ -296,13 +294,12 @@ async def _session(
 
     Args:
         world: The canary search world to serve.
-        clock: The clock the world's key cache reads.
         key_name: The canary key that calls.
 
     Yields:
         _Session: The connected client and the served registry's audit trail.
     """
-    app, registry = served_world(world, clock)
+    app, registry = served_world(world)
     async with app.router.lifespan_context(app):
         async with mcp_client(app, f"Bearer {world.keys[key_name]}") as client:
             await client.list_tools()
@@ -384,7 +381,6 @@ def _renamed(value: object, tool: str) -> str:
 
 async def _searches(
     world: CanarySearchWorld,
-    clock: ManualClock,
     key_name: str,
     *calls: Mapping[str, object],
 ) -> list[dict[str, object]]:
@@ -392,19 +388,18 @@ async def _searches(
 
     Args:
         world: The canary search world to serve.
-        clock: The clock the world's key cache reads.
         key_name: The canary key that calls.
         *calls: The arguments of each call, in order.
 
     Returns:
         The structured result of each call, in order.
     """
-    async with _session(world, clock, key_name) as session:
+    async with _session(world, key_name) as session:
         return [_result(await _call(session, SEARCH_TOOL, arguments)) for arguments in calls]
 
 
 async def test_eng_user_retrieval_finds_only_technical_and_internal_docs(
-    world: CanarySearchWorld, clock: ManualClock
+    world: CanarySearchWorld,
 ) -> None:
     """eng.user searching each canary token finds the technical and internal sources only.
 
@@ -415,7 +410,7 @@ async def test_eng_user_retrieval_finds_only_technical_and_internal_docs(
     tokens = sorted(ALL_CANARIES)
     calls = [{"query": token, "top_k": 20, "lane": "hybrid"} for token in tokens]
 
-    results = await _searches(world, clock, "eng.user", *calls)
+    results = await _searches(world, "eng.user", *calls)
 
     readable = _documents_of("tech", "arch")
     for token, result in zip(tokens, results, strict=True):
@@ -425,9 +420,7 @@ async def test_eng_user_retrieval_finds_only_technical_and_internal_docs(
         assert _tokens(result) & expected.never_find == set(), token
 
 
-async def test_user_filter_on_an_ungranted_source_returns_empty(
-    world: CanarySearchWorld, clock: ManualClock
-) -> None:
+async def test_user_filter_on_an_ungranted_source_returns_empty(world: CanarySearchWorld) -> None:
     """eng.user filtering on the CPM source scope gets no passage, and the filter still works.
 
     The same filter on the technical source scope returns that source's documents only.
@@ -437,7 +430,6 @@ async def test_user_filter_on_an_ungranted_source_returns_empty(
     """
     cpm, tech = await _searches(
         world,
-        clock,
         "eng.user",
         {"query": "CANARY-CPM", "top_k": 20, "filters": _source_scope_filter("cpm")},
         {"query": "CANARY-TECH", "top_k": 20, "filters": _source_scope_filter("tech")},
@@ -449,7 +441,7 @@ async def test_user_filter_on_an_ungranted_source_returns_empty(
 
 
 async def test_nogroup_user_retrieval_is_empty_without_a_store_call(
-    world: CanarySearchWorld, clock: ManualClock
+    world: CanarySearchWorld,
 ) -> None:
     """A key without groups gets no passage, before any query embedding or Qdrant call.
 
@@ -458,10 +450,10 @@ async def test_nogroup_user_retrieval_is_empty_without_a_store_call(
     Kills: the empty-scope short-circuit bypassed on the MCP path, such as a registry
     that searches the whole tenant for a caller whose scope reaches nothing.
     """
-    (nothing,) = await _searches(world, clock, "nogroup.user", {"query": "CANARY-TECH"})
+    (nothing,) = await _searches(world, "nogroup.user", {"query": "CANARY-TECH"})
     raw_calls = list(world.raw_calls)
     embed_requests = list(world.embed_requests)
-    (control,) = await _searches(world, clock, "workflow.service", {"query": "CANARY-TECH"})
+    (control,) = await _searches(world, "workflow.service", {"query": "CANARY-TECH"})
 
     assert nothing["ok"] is True
     assert nothing["results"] == []
@@ -471,9 +463,7 @@ async def test_nogroup_user_retrieval_is_empty_without_a_store_call(
     assert world.raw_calls != []
 
 
-async def test_hr_user_narrowed_to_cpm_finds_only_cpm_passages(
-    world: CanarySearchWorld, clock: ManualClock
-) -> None:
+async def test_hr_user_narrowed_to_cpm_finds_only_cpm_passages(world: CanarySearchWorld) -> None:
     """hr.user naming the CPM source gets CPM passages only, from the real engine.
 
     Its grants also reach the RHR source, which the narrowing leaves out, so a search for
@@ -487,7 +477,7 @@ async def test_hr_user_narrowed_to_cpm_finds_only_cpm_passages(
         for token in ("CANARY-CPM", "CANARY-RHR")
     ]
 
-    cpm, rhr = await _searches(world, clock, "hr.user", *calls)
+    cpm, rhr = await _searches(world, "hr.user", *calls)
 
     for result in (cpm, rhr):
         assert result["ok"] is True
@@ -496,14 +486,12 @@ async def test_hr_user_narrowed_to_cpm_finds_only_cpm_passages(
     assert "CANARY-CPM" in _tokens(cpm)
 
 
-async def test_eng_user_naming_cpm_is_not_found(
-    world: CanarySearchWorld, clock: ManualClock
-) -> None:
+async def test_eng_user_naming_cpm_is_not_found(world: CanarySearchWorld) -> None:
     """eng.user naming the CPM source is answered not found, before any embedding or search.
 
     Kills: the narrowing dropped, which searches eng.user's whole scope and answers ok.
     """
-    async with _session(world, clock, "eng.user") as eng:
+    async with _session(world, "eng.user") as eng:
         with pytest.raises(ToolError) as raised:
             await eng.client.call_tool(
                 SEARCH_TOOL, {"query": CPM_CANARY, "source_ids": [CPM_SOURCE]}
@@ -515,7 +503,7 @@ async def test_eng_user_naming_cpm_is_not_found(
 
 
 async def test_fetch_evidence_known_cpm_chunk_and_random_chunk_are_identical(
-    world: CanarySearchWorld, clock: ManualClock, logs: pytest.LogCaptureFixture
+    world: CanarySearchWorld, logs: pytest.LogCaptureFixture
 ) -> None:
     """eng.user fetching the CPM canary chunk gets exactly the answer to a chunk that is missing.
 
@@ -534,9 +522,9 @@ async def test_fetch_evidence_known_cpm_chunk_and_random_chunk_are_identical(
     """
     random_chunk_id = canary_chunk_id(_unknown_cpm_document(), CPM_ACTIVE_VERSION)
 
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         granted = await _call(hr, EVIDENCE_TOOL, _evidence(CPM_CHUNK_ID))
-    async with _session(world, clock, "eng.user") as eng:
+    async with _session(world, "eng.user") as eng:
         hidden = await _observed_call(world, eng, logs, EVIDENCE_TOOL, _evidence(CPM_CHUNK_ID))
         missing = await _observed_call(world, eng, logs, EVIDENCE_TOOL, _evidence(random_chunk_id))
 
@@ -560,7 +548,7 @@ async def test_fetch_evidence_known_cpm_chunk_and_random_chunk_are_identical(
 
 
 async def test_document_context_known_cpm_document_and_random_document_are_identical(
-    world: CanarySearchWorld, clock: ManualClock, logs: pytest.LogCaptureFixture
+    world: CanarySearchWorld, logs: pytest.LogCaptureFixture
 ) -> None:
     """eng.user reading the CPM canary document gets exactly the answer to a missing document.
 
@@ -576,9 +564,9 @@ async def test_document_context_known_cpm_document_and_random_document_are_ident
     """
     random_document_id = str(canary_document_id(_unknown_cpm_document()))
 
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         granted = await _call(hr, DOCUMENT_CONTEXT_TOOL, _document(CPM_DOCUMENT_ID))
-    async with _session(world, clock, "eng.user") as eng:
+    async with _session(world, "eng.user") as eng:
         hidden = await _observed_call(
             world, eng, logs, DOCUMENT_CONTEXT_TOOL, _document(CPM_DOCUMENT_ID)
         )
@@ -606,7 +594,7 @@ async def test_document_context_known_cpm_document_and_random_document_are_ident
 
 
 async def test_superseded_cpm_chunk_by_id_is_unavailable_for_hr_user(
-    world: CanarySearchWorld, clock: ManualClock
+    world: CanarySearchWorld,
 ) -> None:
     """hr.user fetching version 1 of the CPM canary gets it unavailable, before any snapshot read.
 
@@ -617,7 +605,7 @@ async def test_superseded_cpm_chunk_by_id_is_unavailable_for_hr_user(
     snapshot read is what shows the check let the chunk through. Also kills a text block that
     carries the superseded chunk's text.
     """
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         superseded = await _call(
             hr, EVIDENCE_TOOL, _evidence(canary_chunk_id(CPM_DOCUMENT, CPM_SUPERSEDED_VERSION))
         )
@@ -632,7 +620,7 @@ async def test_superseded_cpm_chunk_by_id_is_unavailable_for_hr_user(
 
 
 async def test_final_check_outage_fails_the_whole_call_as_unavailable(
-    world: CanarySearchWorld, clock: ManualClock
+    world: CanarySearchWorld,
 ) -> None:
     """A permission outage during a read by ID fails the call as ``unavailable``.
 
@@ -649,7 +637,7 @@ async def test_final_check_outage_fails_the_whole_call_as_unavailable(
     refusals: list[str] = []
     fact_lookups: list[int] = []
 
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         granted = await _call(hr, EVIDENCE_TOOL, _evidence(CPM_CHUNK_ID))
         key_lookups = world.store.calls["load_key"]
         world.store.fail = True
@@ -666,7 +654,7 @@ async def test_final_check_outage_fails_the_whole_call_as_unavailable(
     assert world.store.calls["load_key"] == key_lookups
 
 
-async def test_hr_user_lists_only_cpm_and_rhr(world: CanarySearchWorld, clock: ManualClock) -> None:
+async def test_hr_user_lists_only_cpm_and_rhr(world: CanarySearchWorld) -> None:
     """hr.user lists exactly the CPM and RHR sources over MCP, each with its labels.
 
     The call runs the real reader over the corpus catalog, and the whole listing is pinned.
@@ -676,7 +664,7 @@ async def test_hr_user_lists_only_cpm_and_rhr(world: CanarySearchWorld, clock: M
     such as a catalog that lists every source of the tenant; and the listing left closed,
     which answers ``forbidden``.
     """
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         answer = await _call(hr, LIST_SOURCES_TOOL, {})
 
     result = _result(answer)
@@ -698,12 +686,12 @@ async def test_hr_user_lists_only_cpm_and_rhr(world: CanarySearchWorld, clock: M
             assert canary_source_scope_id(source.key) not in serialized, source.key
 
 
-async def test_nogroup_user_lists_nothing(world: CanarySearchWorld, clock: ManualClock) -> None:
+async def test_nogroup_user_lists_nothing(world: CanarySearchWorld) -> None:
     """A key without groups lists no source, and no further page.
 
     Kills: a scope that reaches nothing read as the whole tenant.
     """
-    async with _session(world, clock, "nogroup.user") as nobody:
+    async with _session(world, "nogroup.user") as nobody:
         result = _result(await _call(nobody, LIST_SOURCES_TOOL, {}))
 
     assert _sources(result) == []
@@ -711,7 +699,7 @@ async def test_nogroup_user_lists_nothing(world: CanarySearchWorld, clock: Manua
 
 
 async def test_list_documents_stays_closed(
-    world: CanarySearchWorld, clock: ManualClock, logs: pytest.LogCaptureFixture
+    world: CanarySearchWorld, logs: pytest.LogCaptureFixture
 ) -> None:
     """``list_documents`` is not listed, and a call answers, logs and audits as an unknown tool's.
 
@@ -723,7 +711,7 @@ async def test_list_documents_stays_closed(
     it and answers its call as ``forbidden``; a closed tool refused, logged or audited
     differently from an unknown one.
     """
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         listed = [tool.name for tool in await hr.client.list_tools()]
         store_reads = sum(world.store.calls.values())
         closed = await _observed_call(world, hr, logs, LIST_DOCUMENTS_TOOL, {})
@@ -743,9 +731,7 @@ async def test_list_documents_stays_closed(
     assert unread
 
 
-async def test_a_listed_source_narrows_retrieval(
-    world: CanarySearchWorld, clock: ManualClock
-) -> None:
+async def test_a_listed_source_narrows_retrieval(world: CanarySearchWorld) -> None:
     """hr.user's listed CPM source, passed by its ``labels.source_id``, narrows a search to CPM.
 
     The CPM item is found by its ``source_id``, the source scope, and its labels name the
@@ -755,7 +741,7 @@ async def test_a_listed_source_narrows_retrieval(
     ``vector_search`` input, such as ``labels.source_id`` carrying the source scope, which
     answers the search not found.
     """
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         listing = _result(await _call(hr, LIST_SOURCES_TOOL, {}))
         cpm = next(
             item for item in _sources(listing) if item["source_id"] == canary_source_scope_id("cpm")
