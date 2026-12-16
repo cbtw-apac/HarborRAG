@@ -16,6 +16,7 @@ from harborrag_core.ingestion import (
     KnowledgeNodeKind,
     ReadableSource,
 )
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.source_catalog import SourceEntityFacet
 from harborrag_engine.tools.reader_catalog import (
     FETCH_EVIDENCE_SPEC,
@@ -135,6 +136,7 @@ class FakeReaderKnowledge:
                 else ()
             ),
             entity_summaries="idle" if page == 1 else "disabled",
+            labels=SourceLabels("tenant-1", "prj_1", f"src_{page}"),
         )
         return SourceListResponse(f"sources-{page}", (value,), has_more=page == 1)
 
@@ -304,7 +306,10 @@ async def test_document_cursor_is_owner_bound_and_keeps_one_version() -> None:
 
 @pytest.mark.asyncio
 async def test_source_pagination_is_explicit() -> None:
-    """Sources page with a cursor, and each shows the facet vocabulary of its entities."""
+    """Sources page with a cursor, and each shows the facet vocabulary of its entities.
+
+    Mutant killed: a cursor that keeps the scope alone, which skips its other sources.
+    """
     runtime = FakeRuntime()
     server = McpServer(runtime=runtime)  # type: ignore[arg-type]
     sources = await server.call_tool(
@@ -318,6 +323,8 @@ async def test_source_pagination_is_explicit() -> None:
 
     assert [item["source_id"] for item in sources["sources"]] == ["source-1"]
     assert [item["source_id"] for item in next_sources["sources"]] == ["source-2"]
+    resumed = runtime.knowledge.source_requests[-1]
+    assert (resumed.after_source_scope_id, resumed.after_labels) == ("source-1", ("prj_1", "src_1"))
     assert sources["sources"][0]["entity_facets"] == [
         {"name": "skill_set", "type": "text", "field": "Skill Set"}
     ]

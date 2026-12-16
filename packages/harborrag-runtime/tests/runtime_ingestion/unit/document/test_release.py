@@ -43,9 +43,9 @@ from harborrag_engine.ingestion.release.pipeline import DocumentStagePipeline
 from harborrag_engine.ingestion.release.preparation import DocumentPreparationStages
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.release.stage_models import PreparedDocumentStage
+from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
 
 from ...fixtures.connectors import (
-    DeterministicEmbedClient,
     SourceConnector,
     TextParser,
 )

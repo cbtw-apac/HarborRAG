@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from pydantic import ValidationError
-from sqlalchemy import Select, Subquery, and_, func, select
+from sqlalchemy import Select, Subquery, and_, func, literal, select, tuple_
 from sqlalchemy.engine import RowMapping
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
@@ -151,8 +151,15 @@ def _filtered[RowT: tuple[object, ...]](
         statement = statement.where(publication.c.source_scope_id.in_(request.source_scope_ids))
     if request.connector_types:
         statement = statement.where(publication.c.connector_type.in_(request.connector_types))
-    if request.after_source_scope_id is not None:
+    if request.after_source_scope_id is not None and request.after_labels is None:
         statement = statement.where(publication.c.source_scope_id > request.after_source_scope_id)
+    elif request.after_source_scope_id is not None and request.after_labels is not None:
+        position = tuple_(
+            publication.c.source_scope_id, publication.c.project_id, publication.c.source_id
+        )
+        statement = statement.where(
+            position > tuple_(*map(literal, (request.after_source_scope_id, *request.after_labels)))
+        )
     return statement
 
 

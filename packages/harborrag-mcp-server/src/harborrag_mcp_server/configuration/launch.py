@@ -176,9 +176,15 @@ def _set_reader_object_store(environ: MutableMapping[str, str], *, check: bool) 
 
 
 def _checkout_defaults(root: Path, environ: MutableMapping[str, str], *, check: bool) -> None:
-    """Fill the local stack's backend addresses and read-only accounts, unless set."""
-    _set_reader_database(environ, check=check)
-    _set_access_database(environ, check=check)
+    """Fill the local stack's backend addresses and read-only accounts, unless set.
+
+    The access login is filled in only together with the control database. A control
+    database of the operator's own holds the keys of its own users, so checking them in the
+    local stack would refuse every valid key.
+    """
+    if CONTROL_DB_URL not in environ:
+        _set_reader_database(environ, check=check)
+        _set_access_database(environ, check=check)
     _set_default(
         environ,
         "HARBORRAG_OBJECT_STORE_ENDPOINT_URL",
@@ -208,8 +214,8 @@ def _anchor_paths_at_checkout(root: Path, environ: MutableMapping[str, str]) -> 
             environ[name] = str(_from_root(root, value))
 
 
-def _resolve_control_db_line(environ: MutableMapping[str, str], *, check: bool) -> None:
-    """Interpolate a file-supplied HARBORRAG_CONTROL_DB_URL against the merged values.
+def _resolve_db_line(variable: str, environ: MutableMapping[str, str], *, check: bool) -> None:
+    """Interpolate the file-supplied database URL ``variable`` against the merged values.
 
     env/.env.mcp or an ``--env-file`` may carry a line written with ``${NAME}``
     references, and serving the literal template would fail at connect time. Of the
@@ -218,18 +224,18 @@ def _resolve_control_db_line(environ: MutableMapping[str, str], *, check: bool) 
     derived read-only URL. A reference that cannot be resolved stops serving with its name,
     while a catalog check, which never opens the database, drops the line.
     """
-    if CONTROL_DB_URL not in environ:
+    if variable not in environ:
         return
     try:
-        url = resolve_compose_references(environ[CONTROL_DB_URL], environ, label=CONTROL_DB_URL)
+        url = resolve_compose_references(environ[variable], environ, label=variable)
     except ValueError:
         if not check:
             raise
         url = ""
     if url.strip():
-        environ[CONTROL_DB_URL] = url
+        environ[variable] = url
     else:
-        del environ[CONTROL_DB_URL]
+        del environ[variable]
 
 
 def _file_values(
@@ -305,8 +311,9 @@ def load_launch_environment(
     for path in files:
         values = _file_values(path, database_file=database_file, transport=transport)
         pending.update((name, value) for name, value in values.items() if name not in protected)
-    if CONTROL_DB_URL not in protected:
-        _resolve_control_db_line(pending, check=check)
+    for variable in (CONTROL_DB_URL, ACCESS_DB_URL):
+        if variable not in protected:
+            _resolve_db_line(variable, pending, check=check)
     if root is not None:
         _checkout_defaults(root, pending, check=check)
     target.update(pending)

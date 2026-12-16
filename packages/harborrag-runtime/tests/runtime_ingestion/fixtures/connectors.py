@@ -8,9 +8,6 @@ from harborrag_core.domain.parser import ParsedDocument
 from harborrag_core.domain.raw_document import RawDocument
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import AdmissionSnapshot, SourceObjectVersion
-from harborrag_runtime.testing.deterministic_embedder import (
-    DeterministicEmbedClient as DeterministicEmbedClient,
-)
 
 
 class SourceConnector:

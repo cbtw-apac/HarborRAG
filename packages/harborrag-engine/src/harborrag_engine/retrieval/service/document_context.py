@@ -68,6 +68,7 @@ class DocumentContextReader:
         self._access = resources.access
         self._snapshots = resources.snapshots
         self._chunks = resources.chunks
+        self._storage_hosts = resources.object_store_hosts
 
     async def read(
         self,
@@ -185,7 +186,7 @@ class DocumentContextReader:
                 covered = tuple(section_paths[: after_last_chunk - start])
                 return _Window(tuple(chunks), covered, after_last_chunk, "ok", title)
             used_bytes += size
-            chunks.append(_context_chunk(chunk))
+            chunks.append(_context_chunk(chunk, self._storage_hosts))
             after_last_chunk = index + 1
         return _Window(tuple(chunks), tuple(section_paths), None, "ok", title)
 
@@ -236,7 +237,7 @@ class DocumentContextReader:
             raise _ContextUnavailableError
 
 
-def _context_chunk(chunk: ChunkRecord) -> DocumentContextChunk:
+def _context_chunk(chunk: ChunkRecord, storage_hosts: frozenset[str]) -> DocumentContextChunk:
     return DocumentContextChunk(
         chunk_id=str(chunk.chunk_id),
         ordinal=chunk.ordinal,
@@ -245,6 +246,6 @@ def _context_chunk(chunk: ChunkRecord) -> DocumentContextChunk:
         chunk_kind=tuple(kind.value for kind in chunk.chunk_kinds),
         section_path=chunk.hierarchy.section_path,
         citation_locator=safe_citation_locator(
-            chunk.citation_locator.model_dump(exclude_none=True)
+            chunk.citation_locator.model_dump(exclude_none=True), storage_hosts=storage_hosts
         ),
     )

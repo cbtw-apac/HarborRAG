@@ -205,8 +205,8 @@ def _http_auth(
 
     Both modes accept HarborRAG keys, resolved through ``access``. ``local`` also needs
     the static owner token and stays on loopback. ``api_key`` accepts the owner token
-    beside the keys when it is set, so the status UI can still edit configuration. The
-    owner token reads no data in either mode.
+    beside the keys only with ``HARBORRAG_MCP_ALLOW_OWNER_TOKEN=true``, so the status UI can
+    still edit configuration. The owner token reads no data in either mode.
 
     Args:
         parser: Reports a refused setting and exits with status 2.
@@ -235,6 +235,7 @@ def _http_auth(
             )
             owner = create_api_key_owner_verifier(
                 bearer_token=os.environ.get("HARBORRAG_MCP_BEARER_TOKEN"),
+                acknowledgement=os.environ.get("HARBORRAG_MCP_ALLOW_OWNER_TOKEN"),
             )
             if owner is None:
                 return keys
