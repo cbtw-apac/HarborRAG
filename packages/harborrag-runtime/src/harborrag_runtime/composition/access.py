@@ -53,6 +53,7 @@ from harborrag_engine.security.access_admin_service import (
 )
 from harborrag_engine.security.access_service import AccessService, AccessServiceOptions
 from harborrag_runtime.config.settings import CONTROL_DB_POOL_RECYCLE_SECONDS
+from harborrag_runtime.observability.access_telemetry import shared_access_telemetry
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -119,7 +120,8 @@ def open_access_resources(settings: RuntimeSettings) -> AccessResources:
 
     In dev with no ``access_db_url`` the control database login is used and the
     read-only check is off. The check runs only for an explicit PostgreSQL URL outside
-    dev. Errors name the setting at fault, never its URL.
+    dev. Errors name the setting at fault, never its URL. The service reports to the
+    process's shared access telemetry.
 
     Args:
         settings: Runtime settings; ``access_*`` fields and ``env`` decide the wiring.
@@ -148,6 +150,7 @@ def open_access_resources(settings: RuntimeSettings) -> AccessResources:
             environment=settings.env,
             cache_ttl=timedelta(seconds=settings.access_cache_ttl_seconds),
         ),
+        telemetry=shared_access_telemetry(),
     )
     return AccessResources(
         service=service, reader=reader, engine=engine, check_login_is_read_only=check

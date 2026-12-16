@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
@@ -51,7 +50,7 @@ from harborrag_mcp_server.server.request_limits import (
     limit_mcp_requests,
     limit_requests,
 )
-from harborrag_mcp_server.server.server import UNAUTHENTICATED_PRINCIPAL, is_caller_correctable
+from harborrag_mcp_server.server.server import is_caller_correctable
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -522,7 +521,8 @@ def _call_tool_handler(
     The call runs for the caller of the verified key, exactly as on the MCP transport. A
     token without a caller, such as the owner token, gets 403, and a key whose
     permissions cannot be read gets 503. Both refusals are audited under the
-    unauthenticated principal, as the MCP transport audits them. An access refusal, one
+    unauthenticated principal and counted as calls of the named tool, as the MCP
+    transport audits and counts them. An access refusal, one
     inside an exception group included, is answered with its own status and its outcome
     text, so an outage never reads as not found. A malformed request and a refusal
     ``call_tool`` raises before the tool runs are the caller's to correct, so they are
@@ -544,9 +544,7 @@ def _call_tool_handler(
         except Exception as exc:
             if access_outcome(exc) is None:
                 raise
-            await asyncio.to_thread(
-                registry.audit_refusal, name, arguments, exc, principal_id=UNAUTHENTICATED_PRINCIPAL
-            )
+            await registry.refuse_unresolved_caller(name, arguments, exc)
             if isinstance(exc, HarborAuthError):
                 return error_response(_NO_CALLER_MESSAGE, status_code=403)
             return error_response(refusal_text(exc), status_code=refusal_status(exc))

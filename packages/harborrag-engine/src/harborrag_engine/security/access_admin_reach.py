@@ -34,6 +34,8 @@ from harborrag_core.security.grants import (
     covers,
 )
 
+from .decision import note_check_refusal
+
 INVALID_CREDENTIALS_MESSAGE = "missing or invalid credentials"
 """The 401 message of an actor whose key is revoked, expired, gone or not its own."""
 
@@ -97,12 +99,14 @@ def manage_outcome(grants: Sequence[Grant], target: ResourceRef) -> ActionOutcom
 
 
 def raise_unless_allowed(outcome: ActionOutcome) -> None:
-    """Raise the error for an outcome that is not ``ALLOWED``."""
+    """Raise the error for an outcome that is not ``ALLOWED``, noted on the request's decision."""
     match outcome:
         case ActionOutcome.ALLOWED:
             return
         case ActionOutcome.NOT_FOUND:
-            raise not_found()
+            refusal = not_found()
+            note_check_refusal(refusal)
+            raise refusal
         case ActionOutcome.FORBIDDEN:
             raise forbidden()
         case _:

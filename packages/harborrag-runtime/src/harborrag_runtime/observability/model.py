@@ -1,7 +1,8 @@
 """Ingestion and retrieval telemetry owned by one worker or reader process.
 
 Metric labels stay low-cardinality (stage, outcome, connector type, parser family), and
-nothing recorded here carries document content, titles or file names.
+nothing recorded here carries document content, titles or file names. Retrieval's
+final-check drops are counted by the process's access telemetry, not in this registry.
 """
 
 from __future__ import annotations
@@ -24,8 +25,13 @@ from harborrag_adapters.models.runtime import (
 )
 from harborrag_core.observability.log_events import log_event
 from harborrag_engine.retrieval.service.contracts import RetrievalStep
-from harborrag_engine.security import DropReason
+from harborrag_engine.security import NO_OPERATION, DropReason, current_operation
 
+from .access_telemetry import (
+    FINAL_CHECK_DROPS,
+    RuntimeAccessTelemetry,
+    shared_access_telemetry,
+)
 from .connector_metrics import connector_metric_label
 from .discovery_metrics import DiscoveryMetrics
 from .observability_types import (
@@ -59,6 +65,8 @@ class IngestionTelemetry:
         metrics_bind_address: Address the metrics server binds to.
         registry: Registry the metrics live in. A new one when omitted.
         tracer: Tracer for stage spans. The global ``harborrag.ingestion`` tracer when omitted.
+        access: Counts retrieval's final-check drops. The process's shared access
+            telemetry when omitted.
     """
 
     def __init__(
@@ -68,9 +76,11 @@ class IngestionTelemetry:
         metrics_bind_address: str = "0.0.0.0",
         registry: CollectorRegistry | None = None,
         tracer: trace.Tracer | None = None,
+        access: RuntimeAccessTelemetry | None = None,
     ) -> None:
         self.registry = registry or CollectorRegistry(auto_describe=True)
         self._tracer = tracer or trace.get_tracer("harborrag.ingestion")
+        self._access = access if access is not None else shared_access_telemetry()
         self._retrieval_tracer = trace.get_tracer("harborrag.retrieval")
         self._metrics_port = metrics_port
         self._metrics_bind_address = metrics_bind_address
@@ -156,19 +166,7 @@ class IngestionTelemetry:
             "Retired versions still eligible for purging when the latest sweep stopped.",
             registry=self.registry,
         )
-        self._stale_rejections = Counter(
-            "harborrag_retrieval_stale_candidates_rejected_total",
-            "Stale vector candidates rejected by Postgres active-version validation.",
-            registry=self.registry,
-        )
-        self._final_check_drops = Counter(
-            "harborrag_access_final_check_dropped_total",
-            "Search candidates the access final check dropped, by reason.",
-            ("reason",),
-            registry=self.registry,
-        )
-        for reason in DropReason:
-            self._final_check_drops.labels(reason=reason.value)
+        self.registry.register(FINAL_CHECK_DROPS)
         self._temporal_queue_depth = Gauge(
             "harborrag_temporal_task_queue_depth",
             "Best-effort Temporal backlog depth by task queue.",
@@ -346,16 +344,18 @@ class IngestionTelemetry:
     def record_final_check_drops(self, dropped: Mapping[DropReason, int]) -> None:
         """Count one retrieval's final-check drops by reason, and warn of a drifted label.
 
-        The search filter already keeps out what the caller may not read, so an
-        ``OUT_OF_SCOPE`` drop means a stored point's labels disagree with PostgreSQL. The
-        warning holds the count only, because the caller must not learn what was hidden.
+        The drops are labelled with the operation of the access decision scope open in the
+        caller's context, or ``none`` outside one. The search filter already keeps out what
+        the caller may not read, so an ``OUT_OF_SCOPE`` drop means a stored point's labels
+        disagree with PostgreSQL. The warning holds the count only, because the caller must
+        not learn what was hidden.
 
         Args:
             dropped: Candidates the access final check dropped, per reason.
         """
-        for reason, count in dropped.items():
-            if count > 0:
-                self._final_check_drops.labels(reason=reason.value).inc(count)
+        self._access.record_final_check_drops(
+            dropped, operation=current_operation() or NO_OPERATION
+        )
         drifted = dropped.get(DropReason.OUT_OF_SCOPE, 0)
         if drifted > 0:
             log_event(
@@ -364,9 +364,6 @@ class IngestionTelemetry:
                 level=logging.WARNING,
                 dropped_count=drifted,
             )
-        stale = dropped.get(DropReason.NOT_ACTIVE, 0)
-        if stale > 0:
-            self._stale_rejections.inc(stale)
 
     def retrieval_step(self, step: RetrievalStep) -> AbstractContextManager[object]:
         """Trace one retrieval step as the ``retrieval.<step>`` span.

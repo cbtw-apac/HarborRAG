@@ -357,6 +357,25 @@ uv run harborrag auth bootstrap-admin --reissue \
   `key.revoked` by `system:cli`, with the operator who ran the command; the
   reason stays on the key. Nothing rotates keys automatically.
 
+### Watch access decisions
+
+With [telemetry export on](../../../developers/deployment/README.md#turn-telemetry-export-on),
+the server and the MCP Explorer (`harborrag-mcp-ui`) record the access decision of each
+call of a served tool, as the API does for each protected request that reaches its key
+check. A few calls record none, such as one refused before its key could be resolved.
+[Check access telemetry end to end](../../../developers/deployment/observability-runbooks.md#check-access-telemetry-end-to-end)
+lists them, with the fields of a record and a check that the data arrives. A decision
+counts in `harborrag_access_decisions_total` and writes one `access.decision` log event.
+The final check counts the candidates it drops in
+`harborrag_access_final_check_dropped_total`. Both hold IDs, counts, codes and durations
+only, never a key, a query or document text. Two alerts watch the drops:
+[`HarborRAGAccessDriftOutOfGrant`](../../../developers/deployment/observability-runbooks.md#access-drift-out-of-grant)
+and
+[`HarborRAGFinalCheckDropped`](../../../developers/deployment/observability-runbooks.md#final-check-dropped).
+The log's OTLP exporter strips exception text and tracebacks, so they never reach Loki.
+Console tracebacks can still print exception text: a deployment that ships container
+stdout to a log store should treat that stream as sensitive.
+
 ### Where the CLI stores keys
 
 `harborrag auth bootstrap-admin` and `harborrag auth keys` write to the same

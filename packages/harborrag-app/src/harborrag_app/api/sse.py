@@ -1,8 +1,12 @@
 """HTTP stream deadline, heartbeat and key re-check for Server-Sent Events responses.
 
 Owns the server-side wall-clock budget, keep-alive pings and the periodic key check of a
-streamed response; the event framing itself lives in ``harborrag_app.operations.sse``. A
+streamed response. The event framing itself lives in ``harborrag_app.operations.sse``. A
 stream ends with exactly one in-band ``error`` frame, never a truncated body.
+
+Typical usage example:
+
+    body = rechecked_frames(completion.events, recheck=recheck)
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from harborrag_app.operations.errors import error_body
 from harborrag_app.operations.sse import sse_frame
 from harborrag_core.contracts.errors import HarborError
 from harborrag_core.observability.log_events import FailureKind, log_failure
+from harborrag_engine.security.decision import note_refusal
 
 logger = logging.getLogger("harborrag.app.api.sse")
 
@@ -44,8 +49,16 @@ async def rechecked_frames(
 
     The check runs on a timer, so a quiet stream is checked too, and a due check always
     runs before the next frame is sent. A failed check, whatever its cause, ends the
-    stream with one ``error`` frame in the HTTP error shape. One pending ``anext`` is kept
-    across checks, because cancelling it would finalize the source generator.
+    stream with one ``error`` frame in the HTTP error shape. An access error that fails
+    the check is noted as the request's refusal. One pending ``anext`` is kept across
+    checks, because cancelling it would finalize the source generator.
+
+    Args:
+        frames: The stream's encoded frames.
+        recheck: How the stream re-runs its key check, and how often.
+
+    Yields:
+        bytes: Each frame of ``frames``, or the ``error`` frame of a failed check last.
     """
     loop = asyncio.get_running_loop()
     due = recheck.checked_at + recheck.interval_seconds
@@ -79,10 +92,11 @@ async def rechecked_frames(
 
 
 async def _refusal(recheck: StreamRecheck) -> bytes | None:
-    """Run the key check; return the stream's last ``error`` frame when it fails, else ``None``."""
+    """Run the key check, and return the stream's last ``error`` frame when it fails."""
     try:
         await recheck.check()
     except Exception as exc:  # noqa: BLE001 - any failed check ends the stream closed, with its error
+        note_refusal(exc)
         kind = FailureKind.CLASSIFIED if isinstance(exc, HarborError) else FailureKind.UNEXPECTED
         log_failure(logger, "api.stream_access_ended", exc, kind)
         body = error_body(exc)
@@ -103,15 +117,24 @@ async def bounded_sse_frames(
     HTTP status is fixed once the first frame is on the wire, so a stream that
     outlives its budget must end with exactly one in-band terminal ``error``
     frame rather than a truncated body. The timeout wraps each ``__anext__``
-    individually (not the ``yield``): ``asyncio.timeout`` converts its
-    cancellation into ``TimeoutError`` only when the cancellation lands inside
-    the guarded block, and while this generator is suspended at ``yield`` the
-    task is awaiting the transport's ``send`` instead. Time spent there still
-    counts against the deadline through the remaining-time check.
+    on its own, never the ``yield``. ``asyncio.timeout`` turns its cancellation
+    into ``TimeoutError`` only inside the guarded block, and while this generator
+    is suspended at ``yield`` the task is awaiting the transport's ``send``. Time
+    spent there still counts against the deadline through the remaining-time check.
 
     A declared terminal event ends iteration immediately after its frame is
     delivered. Backpressure while sending that final frame must not turn an
     already completed response into a second timeout error.
+
+    Args:
+        frames: The stream's encoded frames.
+        timeout_seconds: The stream's wall-clock budget.
+        error_message: Message of the ``error`` frame sent when the budget runs out.
+        error_event: Event name of that frame.
+        terminal_events: Event names after which the stream ends.
+
+    Yields:
+        bytes: Each frame of ``frames``, or the deadline's ``error`` frame last.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
@@ -142,10 +165,18 @@ async def bounded_sse_frames(
 async def with_heartbeat(
     frames: AsyncIterator[bytes], *, interval_seconds: float
 ) -> AsyncIterator[bytes]:
-    """Relay ``frames``, adding a ``: ping`` comment whenever none arrived for ``interval_seconds``.
+    """Relay ``frames``, and send a ``: ping`` comment on each quiet interval.
 
-    One pending ``anext`` is kept across timeouts, because cancelling it would finalize the
-    source generator.
+    A ping goes out whenever no frame arrived for ``interval_seconds``. One pending
+    ``anext`` is kept across timeouts, because cancelling it would finalize the source
+    generator.
+
+    Args:
+        frames: The stream's encoded frames.
+        interval_seconds: Longest quiet time before a ping.
+
+    Yields:
+        bytes: Each frame of ``frames``, with pings between them.
     """
     pending: asyncio.Future[bytes] | None = None
     try:
