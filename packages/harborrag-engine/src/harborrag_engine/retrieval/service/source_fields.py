@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.indexing import FilterOperator, VectorFilter, VectorFilterCondition
+from harborrag_core.security import ScopeCoverage
 from harborrag_engine.retrieval.evidence_filters import SOURCE_FIELD_FILTER_PREFIX
 
 if TYPE_CHECKING:
@@ -84,7 +85,7 @@ class SourceFieldTrace:
         context: StorageOperationContext,
     ) -> tuple[str, ...]:
         """Return the source items within ``access`` whose own fields satisfy the filter."""
-        await self._require_indexed(field_filter, context=context)
+        await self._require_indexed(field_filter, access=access, context=context)
         items = await self.vectors.distinct_values(
             self.index_name,
             "source_item_id",
@@ -104,6 +105,7 @@ class SourceFieldTrace:
         self,
         field_filter: VectorFilter | None,
         *,
+        access: AccessScope,
         context: StorageOperationContext,
     ) -> None:
         """Refuse a ``fields.*`` filter the collection has no payload index for.
@@ -114,6 +116,9 @@ class SourceFieldTrace:
         full 30 s request deadline and then failed anyway. Failing at once, naming
         what is indexed, is the useful answer. The cached index list is refreshed
         once before refusing, so an index added since is honoured.
+
+        Field names belong to the whole tenant's sources, so only a caller who reads the
+        whole tenant is told which ones are indexed.
         """
         if field_filter is None or not isinstance(self.vectors, PayloadIndexCatalog):
             return
@@ -132,13 +137,17 @@ class SourceFieldTrace:
         missing = sorted(wanted - indexed)
         if not missing:
             return
-        available = sorted(name for name in indexed if name.startswith(FIELD_FILTER_PREFIX))
-        raise HarborValidationError(
+        refusal = (
             f"source field filter(s) {', '.join(missing)} have no payload index, so they "
             "would scan every point; declare the field as a facet of its source scope "
             "in config/graph/build.yaml (indexed on the next ingestion run) or ask an operator "
-            "to create the index. Indexed source fields: "
-            f"{', '.join(available) if available else 'none'}",
+            "to create the index."
+        )
+        if access.coverage is not ScopeCoverage.TENANT:
+            raise HarborValidationError(refusal, details={"unindexed": missing})
+        available = sorted(name for name in indexed if name.startswith(FIELD_FILTER_PREFIX))
+        raise HarborValidationError(
+            f"{refusal} Indexed source fields: {', '.join(available) if available else 'none'}",
             details={"unindexed": missing, "indexed": available},
         )
 

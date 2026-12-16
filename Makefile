@@ -2,8 +2,9 @@ SHELL := /bin/bash
 PYTHON ?= python
 PYTEST ?= pytest
 PACKAGE ?=
+PROMETHEUS_IMAGE = $(shell sed -n 's|^ *image: \(prom/prometheus:.*\)|\1|p' deploy/compose/docker-compose.monitoring.yml)
 
-.PHONY: help bootstrap install-dev test test-package coverage coverage-html openapi cli-reference lint complexity file-length import-boundaries format typecheck compile doctor deps-check clean hooks
+.PHONY: help bootstrap install-dev test test-package coverage coverage-html openapi cli-reference lint complexity file-length alert-rules import-boundaries format typecheck compile doctor deps-check clean hooks
 
 help:
 	@echo "HarborRAG development targets"
@@ -22,6 +23,7 @@ help:
 	@echo "  make lint             Run Ruff lint checks"
 	@echo "  make complexity       Enforce the Ruff complexity ratchet"
 	@echo "  make file-length      Require every Python file to stay at most 1000 lines"
+	@echo "  make alert-rules      Test the Prometheus alert rules with promtool (needs Docker)"
 	@echo "  make import-boundaries Run import-linter architecture contracts"
 	@echo "  make format           Format and fix imports with Ruff"
 	@echo "  make typecheck        Run mypy across packages and release tooling"
@@ -74,6 +76,10 @@ lint:
 
 complexity:
 	$(PYTHON) scripts/check_ruff_complexity.py
+
+alert-rules:
+	docker run --rm --entrypoint promtool -v "$(CURDIR)/deploy/prometheus:/rules:ro" $(PROMETHEUS_IMAGE) \
+		test rules /rules/harborrag_alerts_test.yml
 
 file-length:
 	$(PYTHON) scripts/check_python_file_length.py

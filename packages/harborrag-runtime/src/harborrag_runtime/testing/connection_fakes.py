@@ -234,7 +234,17 @@ def running_task(
 
 @dataclass
 class ConnectionWorld:
-    """A ``ConnectionService`` over fakes, with the doubles it was built from."""
+    """A ``ConnectionService`` over fakes, with the doubles it was built from.
+
+    Args:
+        service: The service under test.
+        control_plane: Its in-memory repositories.
+        secrets: Its secret store.
+        runs: Its run registry.
+        submitter: What it starts ingestions with.
+        removal: What it removes a connection's data with.
+        schedule_removals: The connections whose schedules it removed, in order.
+    """
 
     service: ConnectionService
     control_plane: ControlPlaneRepositories
@@ -242,6 +252,7 @@ class ConnectionWorld:
     runs: Runs
     submitter: Submitter
     removal: Removal
+    schedule_removals: list[ConnectionKey] = field(default_factory=list)
 
     @property
     def operations(self) -> IngestionOperations:
@@ -298,9 +309,13 @@ def connection_world(
     removal = Removal()
     submitter = Submitter(runs)
     control_plane = fake_control_plane(projects, secrets)
+    schedule_removals: list[ConnectionKey] = []
 
     async def provide_runs() -> Runs:
         return runs
+
+    async def remove_schedules(key: ConnectionKey) -> None:
+        schedule_removals.append(key)
 
     service = ConnectionService(
         control_plane=lambda: control_plane,
@@ -311,5 +326,8 @@ def connection_world(
         instance_id="test",
         settings=settings or RuntimeSettings(),
         grants_naming=grants_naming,
+        schedule_removal=remove_schedules,
     )
-    return ConnectionWorld(service, control_plane, secrets, runs, submitter, removal)
+    return ConnectionWorld(
+        service, control_plane, secrets, runs, submitter, removal, schedule_removals
+    )

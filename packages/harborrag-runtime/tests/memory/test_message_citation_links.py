@@ -35,7 +35,7 @@ def _answer_citing(*urls: str) -> ConversationMessage:
 
 
 def test_history_citation_links_pass_the_safe_link_rule_on_read() -> None:
-    """A stored signed, ``s3://`` or ``file://`` link reads back stripped or left out.
+    """A stored signed, ``s3://`` or ``file://`` link is left out.
 
     Rows written since safe citation links are already clean, so this guards a row its
     writer did not sanitize. A safe page reads back unchanged.
@@ -52,7 +52,7 @@ def test_history_citation_links_pass_the_safe_link_rule_on_read() -> None:
     citations = data["citations"]
     assert isinstance(citations, list)
     assert [citation["url"] for citation in citations] == [
-        "https://minio.example.test/artifacts/k",
+        None,
         None,
         None,
         SAFE_URL,

@@ -16,6 +16,7 @@ from harborrag_adapters.repositories.object_store import (
 )
 from harborrag_core.ingestion import SparseEncoderProfile
 from harborrag_core.observability.log_events import log_event
+from harborrag_core.security.citation_links import object_store_hosts
 from harborrag_engine.ingestion import BM25SparseEncoder
 from harborrag_engine.retrieval.service.contextual import ContextualEvidenceSearch
 from harborrag_engine.retrieval.service.contracts import RetrievalPolicy, RetrievalResources
@@ -143,6 +144,11 @@ async def connect_retrieval_service(
             semantic_weight=settings.topology_retrieval_policy.semantic_weight,
             topology=settings.topology_retrieval_policy,
             over_fetch_factor=settings.retrieval_over_fetch_factor,
+            object_store_hosts=object_store_hosts(
+                settings.object_store_endpoint_url
+                if settings.object_store_provider == "s3"
+                else None
+            ),
         ),
         close_resources=(
             control.close,

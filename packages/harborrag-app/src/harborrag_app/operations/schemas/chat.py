@@ -103,8 +103,11 @@ class Message(ApiModel):
     )
 
 
+PROJECT_REF_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+MAX_PROJECT_REF_LENGTH = 128
 ProjectRef = Annotated[
-    str, StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+    str,
+    StringConstraints(min_length=1, max_length=MAX_PROJECT_REF_LENGTH, pattern=PROJECT_REF_PATTERN),
 ]
 ConnectionRef = Annotated[
     str,

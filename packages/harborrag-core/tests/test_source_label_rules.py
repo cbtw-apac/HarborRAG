@@ -91,6 +91,7 @@ class _Record:
     ownership_scope: GraphOwnershipScope
     source_scope_id: str | None
     placeholder: bool = False
+    external: bool = False
 
 
 def _rule_gl_outcome(record: _Record) -> dict[str, str] | LabelGap:
@@ -99,6 +100,7 @@ def _rule_gl_outcome(record: _Record) -> dict[str, str] | LabelGap:
             ownership_scope=record.ownership_scope,
             source_scope_id=record.source_scope_id,
             placeholder=record.placeholder,
+            external=record.external,
         )
     except SourceLabelsInvalidError as error:
         return error.gap
@@ -219,6 +221,11 @@ def test_label_error_messages_carry_no_ids(gap: MappingGap | LabelGap, message: 
         (_Record(GraphOwnershipScope.DOCUMENT_VERSION, TECH_SCOPE), ALL_THREE),
         (_Record(GraphOwnershipScope.SOURCE_SCOPE, TECH_SCOPE), ALL_THREE),
         (_Record(GraphOwnershipScope.SOURCE_SCOPE, CPM_SCOPE, placeholder=True), TENANT_ONLY),
+        (
+            _Record(GraphOwnershipScope.SOURCE_SCOPE, TECH_SCOPE, placeholder=True, external=True),
+            TENANT_ONLY,
+        ),
+        (_Record(GraphOwnershipScope.SOURCE_SCOPE, TECH_SCOPE, placeholder=True), ALL_THREE),
         (_Record(GraphOwnershipScope.SOURCE_SCOPE, CPM_SCOPE), LabelGap.GRAPH_UNLABELLED),
         (
             _Record(GraphOwnershipScope.SOURCE_SCOPE, None, placeholder=True),
@@ -236,6 +243,8 @@ def test_label_error_messages_carry_no_ids(gap: MappingGap | LabelGap, message: 
         "own-scope-version-owned",
         "own-scope-scope-owned",
         "other-scope-placeholder",
+        "own-scope-external-stub",
+        "own-scope-placeholder",
         "other-scope-non-placeholder",
         "non-tenant-without-scope",
         "scope-differing-only-in-case",
@@ -251,7 +260,8 @@ def test_graph_write_labels_follow_rule_gl(
     A TECH document's stand-in for a CPM item would then carry TECH's source. Also kills the
     ``source_scope_id is None`` refusal removed, which lets an unscoped placeholder through,
     and the own scope matched case-insensitively or by substring, which gives another
-    scope's record all three labels.
+    scope's record all three labels. Also kills an external stub labelled as the writer's:
+    every project that links the item writes the same stub, so the last one would own it.
     """
     assert _rule_gl_outcome(record) == expected
 

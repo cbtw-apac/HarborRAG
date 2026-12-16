@@ -418,7 +418,7 @@ def test_mcp_compose_reads_permissions_with_the_search_login() -> None:
     Kills: the MCP reading permissions as ``harborrag_mcp``, which cannot read the ACL
     tables and would answer ``unavailable`` everywhere, an image that still points at
     the removed key file, and the client's key written into the service's environment,
-    where the detached HTTP server would keep it.
+    where the detached HTTP server would keep it, or reaching it from the env file.
     """
     compose = (ROOT / "deploy/compose/docker-compose.mcp.yml").read_text(encoding="utf-8")
     image = (ROOT / "deploy/docker/Dockerfile.mcp").read_text(encoding="utf-8")
@@ -426,7 +426,7 @@ def test_mcp_compose_reads_permissions_with_the_search_login() -> None:
 
     assert "HARBORRAG_ACCESS_DB_URL: postgresql+asyncpg://harborrag_search:" in compose
     assert "HARBORRAG_MCP_KEYS_PATH" not in image
-    assert "HARBORRAG_MCP_API_KEY" not in mcp
+    assert mcp["HARBORRAG_MCP_API_KEY"] == ""
 
 
 def _service(path: str, name: str) -> dict[str, Any]:

@@ -19,6 +19,7 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.ports.access import PermissionReader
 from harborrag_core.schemas.ids import GroupId, TenantId
 from harborrag_core.security.access_rules import (
+    FORBIDDEN_MESSAGE,
     NOT_FOUND_MESSAGE,
     Action,
     ActionOutcome,
@@ -32,8 +33,6 @@ from harborrag_core.security.grants import (
     ResourceRef,
     covers,
 )
-
-from .access_service import FORBIDDEN_MESSAGE
 
 INVALID_CREDENTIALS_MESSAGE = "missing or invalid credentials"
 """The 401 message of an actor whose key is revoked, expired, gone or not its own."""
