@@ -295,6 +295,28 @@ async def test_missing_key_is_one_unauthenticated_record_without_a_key_id(
 
 
 @pytest.mark.asyncio
+async def test_a_bad_tenant_from_a_valid_key_is_not_recorded_as_an_outage(
+    client: AsyncClient, world: CanarySearchWorld, recording: RecordingAccessTelemetry
+) -> None:
+    """A verified key whose request names two tenants leaves a record of that key.
+
+    Mutant killed: the caller noted only by the access check, which the 422 comes before, so
+    any client raises the outage series while the permission store is healthy.
+    """
+    response = await client.get(
+        "/v1/me",
+        params={"tenant_id": "tenant-b"},
+        headers={**bearer(world.keys["hr.user"]), "X-Tenant-Id": "tenant-a"},
+    )
+
+    assert response.status_code == 422, response.text
+    record = _only_record(recording)
+    assert record.decision is not AccessDecision.UNAVAILABLE
+    assert record.key_id == world.store.key_id("hr.user")
+    assert record.tenant_id is None
+
+
+@pytest.mark.asyncio
 async def test_public_routes_leave_no_record(
     client: AsyncClient, recording: RecordingAccessTelemetry
 ) -> None:

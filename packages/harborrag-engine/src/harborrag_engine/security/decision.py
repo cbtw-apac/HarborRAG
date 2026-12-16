@@ -278,6 +278,9 @@ def note_caller(access: CallerAccess) -> None:
 def note_context(context: AccessContext, narrowing: Narrowing) -> None:
     """Note the tenant and project an access check let the request reach.
 
+    A check that names no project keeps the one noted before, because an open stream checks
+    its key again without the request's own narrowing.
+
     Does nothing outside a scope, and never raises.
 
     Args:
@@ -289,7 +292,8 @@ def note_context(context: AccessContext, narrowing: Narrowing) -> None:
         return
     with _failures_logged(_Recording.CONTEXT):
         notes.tenant_id = context.tenant_id
-        notes.project_id = _single_project(narrowing)
+        if narrowing.project_ids:
+            notes.project_id = _single_project(narrowing)
 
 
 def note_final_check(*, kept: int, dropped: Mapping[DropReason, int]) -> None:

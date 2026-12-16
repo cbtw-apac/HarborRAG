@@ -38,7 +38,10 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from harborrag_core.contracts.errors import GraphSearchClosedError
+from harborrag_core.contracts.errors import (
+    GraphSearchClosedError,
+    HarborAuthorizationUnavailableError,
+)
 from harborrag_core.schemas.ids import ApiKeyId
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
@@ -577,6 +580,27 @@ async def test_unknown_and_closed_tools_leave_no_record() -> None:
     assert statuses == [422, 422]
     assert records.records == []
     assert _tool_calls(metrics) == {(UNKNOWN_TOOL, "refused"): 4}
+
+
+@pytest.mark.unit
+async def test_a_caller_refused_outside_a_scope_leaves_one_record() -> None:
+    """The playground route opens no scope, and its refusal is recorded all the same.
+
+    Kills: the refusal noted on no scope, so a permission outage there leaves no record.
+    """
+    records = RecordingAccessTelemetry()
+    registry = McpServer(
+        tools=[VectorSearchTool(reader=RecordingRetrieval())],
+        audit=McpAuditLog(),
+        access_telemetry=records,
+    )
+
+    await registry.refuse_unresolved_caller(
+        SEARCH_TOOL, SEARCH, HarborAuthorizationUnavailableError("down")
+    )
+
+    [record] = records.records
+    assert (record.operation, record.decision) == (SEARCH_TOOL, AccessDecision.UNAVAILABLE)
 
 
 @pytest.mark.unit

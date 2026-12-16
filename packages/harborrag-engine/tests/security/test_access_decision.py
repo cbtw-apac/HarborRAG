@@ -356,6 +356,20 @@ async def test_tenant_is_recorded_only_after_the_decision_reached_it(
 
 
 @pytest.mark.asyncio
+async def test_a_later_check_without_a_project_keeps_the_one_noted(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """Kills: the timed key check of an open stream clearing the project the request named."""
+    context = _context(await _caller(store, "hr.user"))
+    async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+        note_context(context, ONE_PROJECT)
+        note_context(context, Narrowing())
+
+    [record] = telemetry.records
+    assert record.project_id == canary_project_id(PROJECT_A)
+
+
+@pytest.mark.asyncio
 async def test_counts_add_up_across_retrievals(telemetry: RecordingAccessTelemetry) -> None:
     """Each final check adds its kept and dropped candidates to the one record."""
     async with access_decision(telemetry, transport=Transport.SDK, operation=OPERATION):
