@@ -158,15 +158,26 @@ def _is_object_store_link(parsed: SplitResult, storage_hosts: frozenset[str]) ->
 
 
 def _comparable_host(parsed: SplitResult) -> str:
-    """Return the host as a browser resolves it: lower case, plain dots, none at the end."""
-    host = normalize("NFKC", parsed.hostname or "").lower()
-    return host.replace("\u3002", ".").rstrip(".")
+    """Return the host as a browser resolves it: ASCII, lower case, plain dots, none at the end.
+
+    A name in another script and its ``xn--`` form are one host, so both become the latter.
+    """
+    host = normalize("NFKC", parsed.hostname or "").lower().replace("\u3002", ".").rstrip(".")
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
 
 
 def _names_another_address(query: str) -> bool:
-    """Whether a kept parameter's value is itself a link, which would carry past every check."""
-    decoded = unquote(unquote(query))
-    return "://" in decoded or "=//" in decoded
+    """Whether a kept parameter's value may be a link, which would carry past every check.
+
+    A file name or page ID holds no ``:``, ``?``, backslash or ``//``, and every form of a
+    link that a browser follows to another host holds one of them.
+    """
+    values = [parameter.partition("=")[2] for parameter in query.split("&")]
+    decoded = [unquote(unquote(unquote(value))) for value in values]
+    return any(mark in value for value in decoded for mark in (":", "?", "\\", "//"))
 
 
 def _page_query(query: str) -> str:
