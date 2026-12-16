@@ -153,6 +153,8 @@ server, and give each deployment its own Temporal namespace.
 
 - An MCP call refused during a permission outage before its tool runs now counts as a tool-call error, even when the audit trail cannot be written. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
 - Tenant IDs with an invisible or control character are refused the same way on HTTP, MCP, the CLI and `bootstrap-admin`, instead of answering as an outage or running in a stripped tenant. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
+- The Explorer refuses a call that names no tenant from a key whose grants reach every tenant, as the reader server does, instead of searching the key's own tenant. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- An Explorer call refused while its tenant is found now counts as a tool call and leaves an access decision record, so a permission outage there reaches the error alert. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 
 #### harborrag-adapters
 
