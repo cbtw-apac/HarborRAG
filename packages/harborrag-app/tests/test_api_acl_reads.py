@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import replace
 from typing import Any
 
@@ -106,10 +106,10 @@ LEAK_TOKENS = frozenset({*(source.canary for source in CANARY_CORPUS.sources), S
 """Every canary token and the superseded CPM version's token."""
 SIGNED_URI = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
 """A presigned object-store link, as an ingested locator could hold one."""
-UNSIGNED_URI = "https://minio.example.test/artifacts/k"
-"""``SIGNED_URI`` without its query, which is what a citation may show."""
 S3_URI = "s3://canary-artifacts/chunks/tech.jsonl"
 """An object-store address, which a citation never shows."""
+OBJECT_STORE_MARKERS = ("X-Amz-Signature", "X-Amz-Credential", "s3://", "file://")
+"""Text that only an object-store address or a presigned link holds."""
 LINKED_CORPUS = replace(
     CANARY_CORPUS,
     sources=tuple(
@@ -681,7 +681,7 @@ async def test_bypass_evidence_by_id_outside_grants_matches_unknown(
 async def test_evidence_by_id_inside_grants_returns_text_and_a_safe_locator(
     linked_client: AsyncClient, linked_world: CanarySearchWorld
 ) -> None:
-    """hr.user reads the CPM canary chunk whole, and its presigned link comes back without query.
+    """hr.user reads the CPM canary chunk whole, and its presigned link is left out.
 
     Mutants killed: both sanitizing layers removed, the engine reader's and the response
     schema's, which returns the signature; the final check dropping a chunk the key may read.
@@ -700,10 +700,9 @@ async def test_evidence_by_id_inside_grants_returns_text_and_a_safe_locator(
         "text": document.text,
         "document_title": CANARY_DOCUMENT_NAME,
         "section_path": [CANARY_DOCUMENT_NAME],
-        "citation_locator": {"uri": UNSIGNED_URI, "source_element_ids": []},
+        "citation_locator": {"source_element_ids": []},
     }
     assert CPM_CANARY in response.json()["text"]
-    assert "?" not in response.json()["citation_locator"]["uri"]
 
 
 @pytest.mark.asyncio
@@ -751,6 +750,8 @@ async def test_blank_evidence_id_is_refused_before_any_read(
     assert world.raw_calls == []
 
 
+URL_QUESTION = "CANARY-CPM CANARY-TECH"
+"""A query and question that reach the CPM and TECH canaries for every key that may read them."""
 TECH_CANARY = "CANARY-TECH"
 
 
@@ -759,6 +760,129 @@ def _readable(key_name: str) -> frozenset[str]:
     return next(
         expected.must_find for expected in CANARY_CORPUS.expected if expected.key_name == key_name
     )
+
+
+async def _search_reads(
+    client: AsyncClient, world: CanarySearchWorld, key_name: str
+) -> list[Response]:
+    """Search for ``URL_QUESTION`` with room for every passage of the key."""
+    return [
+        await client.post(
+            SEARCH_PATH,
+            json={"query": URL_QUESTION, "top_k": 20},
+            headers=bearer(world.keys[key_name]),
+        )
+    ]
+
+
+async def _evidence_reads(
+    client: AsyncClient, world: CanarySearchWorld, key_name: str
+) -> list[Response]:
+    """Read the CPM and the TECH canary chunks by ID."""
+    return [
+        await _evidence(client, world, key_name, _canary_chunk("cpm")),
+        await _evidence(client, world, key_name, _canary_chunk("tech")),
+    ]
+
+
+async def _chat_reads(
+    client: AsyncClient, world: CanarySearchWorld, key_name: str
+) -> list[Response]:
+    """Ask ``URL_QUESTION`` once, outside any session."""
+    return [
+        await client.post(
+            CHAT_PATH,
+            json={"message": URL_QUESTION, "mode": "instant"},
+            headers=bearer(world.keys[key_name]),
+        )
+    ]
+
+
+async def _history_reads(
+    client: AsyncClient, world: CanarySearchWorld, key_name: str
+) -> list[Response]:
+    """Ask ``URL_QUESTION`` in a new session, then read the session's messages back."""
+    headers = bearer(world.keys[key_name])
+    created = await client.post(SESSIONS_PATH, json={}, headers=headers)
+    assert created.status_code == 201, created.text
+    session_id = str(created.json()["session_id"])
+    asked = await client.post(
+        CHAT_PATH,
+        json={"session_id": session_id, "message": URL_QUESTION, "mode": "instant"},
+        headers=headers,
+    )
+    history = await client.get(f"{SESSIONS_PATH}/{session_id}/messages", headers=headers)
+    return [asked, history]
+
+
+URL_READS: dict[str, Callable[[AsyncClient, CanarySearchWorld, str], Awaitable[list[Response]]]] = {
+    "search": _search_reads,
+    "evidence": _evidence_reads,
+    "chat_completion": _chat_reads,
+    "session_messages": _history_reads,
+}
+"""How each reading route is called: ``POST /v1/search``, ``GET /v1/evidence/{id}``,
+``POST /v1/chat/completions`` and ``GET /v1/chat/sessions/{id}/messages``."""
+
+
+def _links(body: object) -> Iterator[str]:
+    """Yield every ``uri`` and ``url`` text a JSON body holds, at any depth."""
+    if isinstance(body, dict):
+        for key, value in body.items():
+            if key in {"uri", "url"} and isinstance(value, str):
+                yield value
+            else:
+                yield from _links(value)
+    elif isinstance(body, list):
+        for value in body:
+            yield from _links(value)
+
+
+def _is_bare_web_page(link: str) -> bool:
+    """Whether ``link`` is an http or https page without query or fragment."""
+    return link.startswith(("https://", "http://")) and "?" not in link and "#" not in link
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key_name", CANARY_KEYS)
+@pytest.mark.parametrize("route", list(URL_READS))
+async def test_bypass_no_object_storage_url_in_any_response(
+    linked_client: AsyncClient,
+    linked_world: CanarySearchWorld,
+    service: _PickerApp,
+    route: str,
+    key_name: str,
+) -> None:
+    """No reading route shows an object-store address or a presigned link to any key.
+
+    The CPM chunks cite a presigned link and the TECH chunks an ``s3://`` address. Search,
+    evidence by ID, chat and a session's history show each link as an http or https page
+    without query or fragment, or not at all, and never the object-store host.
+
+    Each response still shows the canary text the key may read, cited or whole, so a failed
+    request or an answer without citations does not pass. Only an evidence read of a source
+    the key may not read is refused.
+
+    Mutant killed: one route mapping the raw locator, such as the evidence route.
+    """
+    service.chat.answer = CITE_EVERY_PASSAGE
+    responses = await URL_READS[route](linked_client, linked_world, key_name)
+    text = "\n".join(response.text for response in responses)
+    links = [link for response in responses for link in _links(response.json())]
+    expected = _readable(key_name) & {CPM_CANARY, TECH_CANARY}
+
+    if route == "evidence":
+        assert [response.status_code for response in responses] == [
+            200 if token in expected else 404 for token in (CPM_CANARY, TECH_CANARY)
+        ]
+    else:
+        assert {response.status_code for response in responses} == {200}
+        for response in responses:
+            assert {token for token in expected if token not in response.text} == set()
+    assert {token for token in expected if token not in text} == set()
+    assert {marker for marker in OBJECT_STORE_MARKERS if marker in text} == set()
+    assert {link for link in links if not _is_bare_web_page(link)} == set()
+    assert "minio" not in text
 
 
 @pytest.mark.asyncio

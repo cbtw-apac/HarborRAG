@@ -79,7 +79,7 @@ class EvidenceResultLoader:
 
         async def load(candidate: VectorSearchResult) -> RetrievalResult:
             async with load_limit:
-                return self.result(candidate)
+                return self.result(candidate, storage_hosts=self._policy.object_store_hosts)
 
         loaded = await asyncio.gather(
             *(load(candidate) for candidate in candidates),
@@ -102,17 +102,19 @@ class EvidenceResultLoader:
         return results, failures
 
     @staticmethod
-    def result(candidate: VectorSearchResult) -> RetrievalResult:
+    def result(
+        candidate: VectorSearchResult, *, storage_hosts: frozenset[str] = frozenset()
+    ) -> RetrievalResult:
         """Build a retrieval result from a candidate's payload.
 
         Older evidence payloads predate the provenance fields, so those keys are
         always present, empty when absent, to keep the public metadata shape stable.
         The citation locator keeps only what ``safe_citation_locator`` lets through, so no
-        signature, credential or ``s3://`` link reaches a caller. The page's host and path
-        stay, an object store's too.
+        signature, credential or object-store link reaches a caller.
 
         Args:
             candidate: Vector search hit whose payload holds the evidence.
+            storage_hosts: Hosts whose links no citation may show.
 
         Returns:
             The evidence text, scores and public metadata.
@@ -127,7 +129,9 @@ class EvidenceResultLoader:
             "record_kind": required_text(payload, "record_kind"),
             "chunk_kind": required_text_values(payload, "chunk_kind"),
             "connector_type": required_text(payload, "connector_type"),
-            "citation_locator": safe_citation_locator(payload.get("citation_locator")),
+            "citation_locator": safe_citation_locator(
+                payload.get("citation_locator"), storage_hosts=storage_hosts
+            ),
             "quality_score": payload.get("quality_score"),
             "raw_score": candidate.raw_score,
             "retrieval_source": "qdrant-authoritative",

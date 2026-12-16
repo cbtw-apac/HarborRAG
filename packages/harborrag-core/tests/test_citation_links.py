@@ -7,6 +7,7 @@ import pytest
 from harborrag_core.chunking import CitationLocator
 from harborrag_core.security.citation_links import (
     CITATION_LOCATOR_KEYS,
+    object_store_hosts,
     safe_citation_locator,
     safe_citation_uri,
 )
@@ -23,7 +24,23 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
     [
         ("s3://artifacts/k", None),
         ("file:///srv/x", None),
-        (SIGNED_URI, UNSIGNED_URI),
+        (SIGNED_URI, None),
+        ("https://storage.example.test/b/k?X-Goog-Signature=abc", None),
+        ("https://storage.example.test/b/k?GoogleAccessId=svc&Signature=abc", None),
+        ("https://storage.example.test/c/k?sv=2024-01-01&sig=abc", None),
+        ("https://storage.example.test/b/k?X%2DAmz%2DSignature=abc", None),
+        ("https://storage.googleapis.com/bucket/k", None),
+        ("https://account.blob.core.windows.net/c/k", None),
+        ("https://b--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com/k", None),
+        (f"{SOURCE_PAGE}viewer.html?file=https%3A%2F%2Fminio.example.test%2Fa%2Fk", None),
+        (f"{SOURCE_PAGE}viewer.html?file=s3://artifacts/k", None),
+        (f"{SOURCE_PAGE}viewer.html?file=%252F%252Fminio.example.test%252Fk", None),
+        (f"{SOURCE_PAGE}viewer?file=+%2F%2Fminio.example.test%2Fk%3FX-Amz-Signature%3Dabc", None),
+        (f"{SOURCE_PAGE}viewer?file=%20%2F%2Fminio.example.test%2Fk", None),
+        (f"{SOURCE_PAGE}viewer?file=%5C%5Cminio.example.test%5Ck", None),
+        (f"{SOURCE_PAGE}viewer?file=https:minio.example.test/k", None),
+        ("https://s3.amazonaws.com/artifacts/k", None),
+        ("https://artifacts.s3.eu-west-1.amazonaws.com/k", None),
         ("https://u:p@docs.example.test/x", None),
         ("javascript:alert(1)", None),
         ("https://docs.example.test/x\x07y", None),
@@ -41,6 +58,22 @@ UNSIGNED_URI = "https://minio.example.test/artifacts/k"
         "object_storage",
         "local_file",
         "signed_url",
+        "signed_google_url",
+        "signed_google_v2_url",
+        "signed_azure_url",
+        "signed_url_with_escaped_key",
+        "google_storage",
+        "azure_storage",
+        "amazon_s3_express",
+        "page_naming_a_storage_link",
+        "page_naming_an_s3_address",
+        "page_naming_an_escaped_address",
+        "page_naming_an_address_after_a_plus",
+        "page_naming_an_address_after_a_space",
+        "page_naming_an_address_with_backslashes",
+        "page_naming_an_address_without_slashes",
+        "amazon_s3",
+        "amazon_s3_bucket_host",
         "userinfo",
         "javascript",
         "control_character",
@@ -60,9 +93,9 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
 ) -> None:
     """Only an http or https page with a host, a valid port and no userinfo survives.
 
-    It comes back without its signature or fragment.
-
-    Mutants killed: the query string kept, which lets a presigned signature through; the
+    Mutants killed: a presigned link shown without its signature, which still names the
+    internal host, the bucket and the key; the public cloud stores' hosts let through; a
+    link carried inside a ``file`` parameter, signature included; the
     raw 2048-character bound removed, so an oversized query is only stripped; the
     1024-character bound on the rebuilt URI removed; control characters checked as ``Cc``
     only, which lets a bidi override through; separators and spaces other than the ASCII
@@ -70,6 +103,71 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
     or non-numeric port passes.
     """
     assert safe_citation_uri(value) == expected
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["https://minio.example.test:9000", "https://MINIO.example.test.:9000"]
+)
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (UNSIGNED_URI, False),
+        ("https://MINIO.example.test:9000/artifacts/k", False),
+        ("https://minio.example.test./artifacts/k", False),
+        ("https://artifacts.minio.example.test/k", False),
+        ("https://minio%2Eexample.test/artifacts/k", False),
+        ("https://minio\uff0eexample.test/artifacts/k", False),
+        ("https://minio\u3002example.test/artifacts/k", False),
+        ("https://notminio.example.test/page", True),
+        (f"{SOURCE_PAGE}page", True),
+    ],
+    ids=[
+        "endpoint",
+        "other_port",
+        "trailing_dot",
+        "bucket_host",
+        "escaped_dot",
+        "full_width_dot",
+        "ideographic_dot",
+        "other_host",
+        "source_page",
+    ],
+)
+def test_a_link_to_the_configured_object_store_is_never_shown(
+    endpoint: str, value: str, *, shown: bool
+) -> None:
+    """An unsigned link names the internal host and key, and an open bucket serves the file.
+
+    Mutants killed: ``storage_hosts`` ignored; the port compared; a bucket's own host let
+    through; a host compared as written, when a browser reads it as the store's; and any
+    host that only ends in the same text refused.
+    """
+    hosts = object_store_hosts(endpoint)
+
+    assert safe_citation_uri(value, storage_hosts=hosts) == (value if shown else None)
+    assert safe_citation_locator({"uri": value}, storage_hosts=hosts) == (
+        {"uri": value} if shown else {}
+    )
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["https://minio.b\u00fccher.test", "https://minio.xn--bcher-kva.test"]
+)
+@pytest.mark.parametrize("host", ["minio.b\u00fccher.test", "minio.xn--bcher-kva.test"])
+def test_an_object_store_host_is_refused_in_either_of_its_spellings(
+    endpoint: str, host: str
+) -> None:
+    """Mutant killed: the hosts compared as written, when a browser reads both as one."""
+    hosts = object_store_hosts(endpoint)
+
+    assert safe_citation_uri(f"https://{host}/artifacts/k", storage_hosts=hosts) is None
+    assert safe_citation_uri("https://wiki.b\u00fccher.test/page", storage_hosts=hosts) is not None
+
+
+def test_a_deployment_without_an_endpoint_has_no_object_store_host() -> None:
+    """Mutant killed: an empty host in the set, which every link's host would end with."""
+    assert object_store_hosts(None) == frozenset()
+    assert object_store_hosts("") == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -83,10 +181,20 @@ def test_safe_citation_uri_drops_object_storage_and_signed_urls(
             f"{SOURCE_PAGE}viewpage.action?pageId=42&token=abc",
             f"{SOURCE_PAGE}viewpage.action?pageId=42",
         ),
+        (
+            f"{SOURCE_PAGE}Doc.aspx?file=Q3%20plan%20%28100%25%29%2C%20v2.docx",
+            f"{SOURCE_PAGE}Doc.aspx?file=Q3%20plan%20%28100%25%29%2C%20v2.docx",
+        ),
         (f"{SOURCE_PAGE}page;jsessionid=ABC123?x=1", f"{SOURCE_PAGE}page"),
         (f"{SOURCE_PAGE}a;b/page", f"{SOURCE_PAGE}a;b/page"),
     ],
-    ids=["sharepoint_office_file", "confluence_page", "session_in_path", "plain_semicolon"],
+    ids=[
+        "sharepoint_office_file",
+        "confluence_page",
+        "file_name_with_marks",
+        "session_in_path",
+        "plain_semicolon",
+    ],
 )
 def test_safe_citation_uri_keeps_what_names_the_page_and_nothing_else(
     value: str, expected: str
@@ -125,7 +233,7 @@ def test_safe_citation_uri_keeps_a_plain_source_page(value: str) -> None:
         ),
         (
             {"uri": SIGNED_URI, "start_line": 4, "end_line": 9, "source_element_ids": ["p1"]},
-            {"uri": UNSIGNED_URI, "start_line": 4, "end_line": 9, "source_element_ids": ["p1"]},
+            {"start_line": 4, "end_line": 9, "source_element_ids": ["p1"]},
         ),
         ({"start_offset": 0, "end_offset": 12}, {"start_offset": 0, "end_offset": 12}),
         ("https://docs.example.test/x", {}),
