@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from harborrag_core.chunking import ChunkRecord
 from harborrag_core.contracts.errors import HarborCapabilityError
 from harborrag_core.contracts.reader import EvidenceReadItem, EvidenceReadRequest
+from harborrag_core.domain.document_ref import draft_from_payload
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.ingestion import DocumentIdentityBuilder
 from harborrag_core.storage import StorageOperationContext
 
+from .document_refs import DocumentRefResolver
 from .reader_resources import ReaderResources
 
 _CONTENT_BUDGET_BYTES = 60 * 1024
@@ -31,6 +33,7 @@ class ImmutableEvidenceReader:
         self._permissions = resources.permissions
         self._snapshots = resources.snapshots
         self._chunks = resources.chunks
+        self._document_refs = resources.document_refs or DocumentRefResolver(None)
 
     async def read(
         self, request: EvidenceReadRequest, context: StorageOperationContext
@@ -69,7 +72,25 @@ class ImmutableEvidenceReader:
             used_bytes += size
             output[item.requested_index] = _available_item(canonical)
         await self._final_authority_check(located, output, request, context)
+        await self._attach_documents(located, output, request)
         return tuple(output)
+
+    async def _attach_documents(
+        self,
+        located: tuple[_LocatedEvidence, ...],
+        output: list[EvidenceReadItem],
+        request: EvidenceReadRequest,
+    ) -> None:
+        """Give each available chunk its document, with one lookup for the whole read."""
+        available = [
+            item for item in located if output[item.requested_index].availability == "available"
+        ]
+        documents = await self._document_refs.resolve(
+            str(request.access.tenant_id),
+            [draft_from_payload(item.candidate.payload) for item in available],
+        )
+        for item, document in zip(available, documents, strict=True):
+            output[item.requested_index] = replace(output[item.requested_index], document=document)
 
     async def _locate(
         self, request: EvidenceReadRequest, context: StorageOperationContext
