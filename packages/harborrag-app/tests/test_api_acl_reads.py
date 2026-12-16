@@ -801,14 +801,10 @@ async def _chat_reads(
 async def _history_reads(
     client: AsyncClient, world: CanarySearchWorld, key_name: str
 ) -> list[Response]:
-    """Ask ``URL_QUESTION`` in a new session, then read the session's messages back.
-
-    A key the session route refuses gets only that refusal.
-    """
+    """Ask ``URL_QUESTION`` in a new session, then read the session's messages back."""
     headers = bearer(world.keys[key_name])
     created = await client.post(SESSIONS_PATH, json={}, headers=headers)
-    if created.status_code != 201:
-        return [created]
+    assert created.status_code == 201, created.text
     session_id = str(created.json()["session_id"])
     asked = await client.post(
         CHAT_PATH,
@@ -816,7 +812,7 @@ async def _history_reads(
         headers=headers,
     )
     history = await client.get(f"{SESSIONS_PATH}/{session_id}/messages", headers=headers)
-    return [created, asked, history]
+    return [asked, history]
 
 
 URL_READS: dict[str, Callable[[AsyncClient, CanarySearchWorld, str], Awaitable[list[Response]]]] = {
@@ -861,8 +857,11 @@ async def test_bypass_no_object_storage_url_in_any_response(
 
     The CPM chunks cite a presigned link and the TECH chunks an ``s3://`` address. Search,
     evidence by ID, chat and a session's history show each link as an http or https page
-    without query or fragment, or not at all, and never the object-store host. Search and evidence by ID still show the canary text the key may
-    read.
+    without query or fragment, or not at all, and never the object-store host.
+
+    Each response still shows the canary text the key may read, cited or whole, so a failed
+    request or an answer without citations does not pass. Only an evidence read of a source
+    the key may not read is refused.
 
     Mutant killed: one route mapping the raw locator, such as the evidence route.
     """
@@ -870,15 +869,20 @@ async def test_bypass_no_object_storage_url_in_any_response(
     responses = await URL_READS[route](linked_client, linked_world, key_name)
     text = "\n".join(response.text for response in responses)
     links = [link for response in responses for link in _links(response.json())]
-    readable = _readable(key_name)
+    expected = _readable(key_name) & {CPM_CANARY, TECH_CANARY}
 
+    if route == "evidence":
+        assert [response.status_code for response in responses] == [
+            200 if token in expected else 404 for token in (CPM_CANARY, TECH_CANARY)
+        ]
+    else:
+        assert {response.status_code for response in responses} == {200}
+        for response in responses:
+            assert {token for token in expected if token not in response.text} == set()
+    assert {token for token in expected if token not in text} == set()
     assert {marker for marker in OBJECT_STORE_MARKERS if marker in text} == set()
     assert {link for link in links if not _is_bare_web_page(link)} == set()
     assert "minio" not in text
-    if route in {"search", "evidence"}:
-        assert {
-            token for token in readable & {CPM_CANARY, TECH_CANARY} if token not in text
-        } == set()
 
 
 @pytest.mark.asyncio
