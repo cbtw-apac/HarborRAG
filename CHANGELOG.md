@@ -25,6 +25,8 @@ server, and give each deployment its own Temporal namespace.
 - Read one passage over HTTP by the ID a search returned; a passage your key may not read answers not found, like an unknown ID. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
 - `harborrag acl canary-reset` resets a development stack's ACL test tenants to the canary corpus and writes their new keys to a private file. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 - Connection reads, saves and lists show `source_id`, the ID a grant on one source names. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- Every HTTP route is now checked with every test key for the status it answers, the sources its results come from and the document text the key must not see. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
+- The access-control demo, permission-store and vector-store outages, and the log and trace checks now run end to end over HTTP, in process or against a deployed stack. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
 
 #### harborrag-adapters
 
