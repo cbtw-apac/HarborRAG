@@ -198,6 +198,11 @@ def canary_source_id(source_key: str) -> SourceId:
     return SourceId(f"src_canary_{source_key}")
 
 
+def canary_source_scope_id(source_key: str) -> str:
+    """Derive the source scope every document of the canary source ``source_key`` belongs to."""
+    return f"canary-{source_key}"
+
+
 def canary_document_id(document: CanaryDocument) -> DocumentId:
     """Derive the document ID of a canary document."""
     return DocumentId(f"doc_canary_{document.source_key}_{document.name}")

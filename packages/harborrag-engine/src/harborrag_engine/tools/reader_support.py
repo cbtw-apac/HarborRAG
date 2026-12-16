@@ -9,6 +9,7 @@ from typing import Any
 from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.contracts.reader import EvidenceReadItem, EvidenceReadSelector
 from harborrag_core.ingestion import GraphNodeRecord, ReadableSource
+from harborrag_core.ingestion.labels import labels_to_json
 
 from .reader_catalog import CONTRACT_REVISION
 from .retrieval_inputs import optional_text, text
@@ -44,7 +45,7 @@ def evidence_item(item: EvidenceReadItem) -> dict[str, object]:
 
 
 def source(item: ReadableSource) -> dict[str, object]:
-    """Serialize one readable source for the ``list_sources`` output."""
+    """Serialize one readable source for the ``list_sources`` output, labels included."""
     return {
         "source_id": item.source_scope_id,
         "name": item.display_name,
@@ -59,6 +60,7 @@ def source(item: ReadableSource) -> dict[str, object]:
             for facet in item.entity_facets
         ],
         "entity_summaries": item.entity_summaries,
+        "labels": None if item.labels is None else labels_to_json(item.labels),
     }
 
 

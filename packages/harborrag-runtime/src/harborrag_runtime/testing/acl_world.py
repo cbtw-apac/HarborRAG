@@ -1,9 +1,10 @@
 """The canary search world: the real retrieval engine over a real Qdrant and the canary corpus.
 
 Test support only: nothing in production imports this module. Every vector read, access check
-and final check runs production code. Only the embedding model, the permission store and the
-document version artifacts are doubles, and the artifacts serve every version to any caller.
-People and documents are synthetic.
+and final check runs production code. Only the embedding model, the permission store (unless
+the world is opened over another one), the source catalog and the document version artifacts
+are doubles, and the artifacts serve every version to any caller. People and documents are
+synthetic.
 
 Typical usage example:
 
@@ -18,7 +19,7 @@ import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 
 from harborrag_adapters.repositories.vector.qdrant import (
@@ -53,6 +54,7 @@ from harborrag_core.ingestion import (
 )
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.models.embed import EmbeddingPurpose, HarborEmbedRequest
+from harborrag_core.ports.access import PermissionReader
 from harborrag_core.schemas.ids import ChunkId, DocumentId, TenantId
 from harborrag_core.security.access_rules import Action, Narrowing
 from harborrag_core.security.canary_corpus import (
@@ -63,11 +65,13 @@ from harborrag_core.security.canary_corpus import (
     canary_document_id,
     canary_project_id,
     canary_source_id,
+    canary_source_scope_id,
     canary_version_id,
 )
 from harborrag_core.security.grants import CallerAccess
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
+from harborrag_core.testing.source_catalog_fakes import CorpusSourceCatalog
 from harborrag_engine.ingestion import (
     EVIDENCE_INDEX,
     BM25SparseEncoder,
@@ -375,16 +379,32 @@ class CanaryArtifacts:
 
 
 @dataclass(frozen=True)
+class CanaryPermissions:
+    """The corpus in a permission store other than the world's own, with its raw keys.
+
+    Attributes:
+        reader: Permission store holding the corpus's tenants, grants, keys and documents.
+        keys: Raw API key of each corpus key in ``reader``, by key name; left out of the repr.
+    """
+
+    reader: PermissionReader
+    keys: Mapping[str, str] = field(repr=False)
+
+
+@dataclass(frozen=True)
 class CanarySearchWorld:
     """The canary corpus loaded into Qdrant, its permission store and a real retrieval engine.
 
     Attributes:
-        store: Permission store seeded from the corpus.
-        keys: Raw API key of each corpus key, by key name.
-        access: Access service over ``store``; the retrieval engine's final check uses it too.
-        retrieval: Real retrieval engine over the world's Qdrant, ``store`` and ``artifacts``.
+        store: Permission store seeded from the corpus. The world reads it unless it was
+            opened over other ``CanaryPermissions``, and then its controls and counts touch
+            nothing the world reads.
+        keys: Raw API key of each corpus key, by key name, in the store the world reads.
+        access: Access service over the store the world reads; the retrieval engine's
+            final check uses it too.
+        retrieval: Real retrieval engine over the world's Qdrant, ``access`` and ``artifacts``.
         knowledge: Real knowledge facade over ``retrieval``, for evidence and document context
-            reads by ID.
+            reads by ID, and for the source listing over the corpus catalog.
         catalog: Real document metadata reader over the same Qdrant, ``access`` and
             ``artifacts``. No transport serves document metadata yet.
         artifacts: Snapshots and chunk artifacts of every corpus document version.
@@ -472,19 +492,21 @@ class CanarySearchWorld:
 
 
 @asynccontextmanager
-async def canary_search_world(
+async def canary_search_world(  # noqa: PLR0913 - each keyword picks one part of the world
     *,
     corpus: CanaryCorpus = CANARY_CORPUS,
     qdrant_url: str | None = None,
     monotonic: Callable[[], float] = time.monotonic,
     over_fetch_factor: int = 3,
     drift: bool = False,
+    permissions: CanaryPermissions | None = None,
 ) -> AsyncIterator[CanarySearchWorld]:
     """Load the corpus into one evidence collection per tenant and open the world on it.
 
     Every document version becomes one point: the active version holds the document's text,
     and each superseded one holds ``STALE_CPM_TOKEN``. On a server the collections live
-    under a random namespace and are deleted on exit.
+    under a random namespace and are deleted on exit. The key check, the access check and
+    the final check all read one permission store.
 
     Args:
         corpus: Tenants, grants, keys and documents to load.
@@ -492,13 +514,18 @@ async def canary_search_world(
         monotonic: Clock of the access service's cache, replaceable to expire it.
         over_fetch_factor: Hits the first search pass reads per wanted passage, from 1 to 10.
         drift: Also load a point labelled with the TECH source that names a CPM note.
+        permissions: The same corpus in another permission store, such as PostgreSQL, for
+            the world to read instead of its in-memory store; its keys replace the world's.
 
     Yields:
         CanarySearchWorld: The world, with no Qdrant call or query embedding recorded yet.
     """
     store, keys = InMemoryAccessStore.from_corpus(corpus, environment=KEY_ENVIRONMENT)
+    reader: PermissionReader = store
+    if permissions is not None:
+        reader, keys = permissions.reader, permissions.keys
     access = AccessService(
-        store, AccessServiceOptions(environment=KEY_ENVIRONMENT), monotonic=monotonic
+        reader, AccessServiceOptions(environment=KEY_ENVIRONMENT), monotonic=monotonic
     )
     config = _vector_config(qdrant_url)
     raw_calls: list[dict[str, object]] = []
@@ -521,6 +548,7 @@ async def canary_search_world(
                 ),
                 sparse_encoder=encoder,
                 document_snapshots=artifacts,
+                source_catalog=CorpusSourceCatalog(corpus),
             ),
             policy=RetrievalPolicy(
                 embedding_model="canary-embed",
@@ -548,11 +576,6 @@ async def canary_search_world(
                 await _delete_collections(repository, corpus)
         finally:
             await repository.close()
-
-
-def canary_source_scope_id(source_key: str) -> str:
-    """Return the source scope every point of the canary source ``source_key`` carries."""
-    return f"canary-{source_key}"
 
 
 def canary_chunk_id(document: CanaryDocument, number: int) -> str:

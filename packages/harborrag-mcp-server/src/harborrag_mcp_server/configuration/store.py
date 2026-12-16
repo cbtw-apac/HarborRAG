@@ -21,7 +21,7 @@ from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.policy import McpToolPolicy
 
 from .models import McpConfiguration, ToolConfiguration
-from .validation import clamp_to_safety_maxima, validate_tools
+from .validation import fit_to_release, validate_tools
 
 _RESULT_LIMIT_FIELDS = frozenset({"top_k", "limit", "max_paths", "max_nodes", "max_hops"})
 _REFUSED_WRITE_ERRORS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
@@ -109,8 +109,9 @@ class McpConfigurationStore:
     ) -> McpConfigurationStore:
         """Build a store from the configuration file at ``path``.
 
-        A value above a tool's safety maximum is lowered and logged at WARNING, so
-        a file written for an older, looser maximum still starts the server.
+        A value above a tool's safety maximum is lowered, and a default this release no
+        longer takes is dropped, each logged at WARNING, so a file written for an earlier
+        release still starts the server.
         ``replace`` stays strict.
 
         Args:
@@ -124,7 +125,7 @@ class McpConfigurationStore:
             The store holding the loaded configuration.
         """
         source = Path(path)
-        configuration = clamp_to_safety_maxima(
+        configuration = fit_to_release(
             _read_configuration(source), {spec.name: spec for spec in specs}
         )
         return cls(
@@ -235,8 +236,8 @@ class McpConfigurationStore:
         """Read the configuration file again and adopt it, then describe it.
 
         The file is read under the lock that ``replace`` holds, so a reload cannot
-        overwrite a replacement that was persisted while it ran. Values above a
-        safety maximum are lowered as in ``load``.
+        overwrite a replacement that was persisted while it ran. The file is
+        fitted to this release as in ``load``.
 
         Args:
             principal_id: Who asks for the reload, for the audit log.
@@ -246,7 +247,7 @@ class McpConfigurationStore:
         """
         with self._lock:
             loaded = self._validate_and_copy(
-                clamp_to_safety_maxima(_read_configuration(self.path), self._specs)
+                fit_to_release(_read_configuration(self.path), self._specs)
             )
             previous_revision = _revision(self._configuration)
             self._configuration = loaded

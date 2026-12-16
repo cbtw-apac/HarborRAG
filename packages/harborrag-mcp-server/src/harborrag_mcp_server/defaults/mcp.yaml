@@ -28,6 +28,9 @@ tools:
       limit: 20
     limits:
       limit: 20
+  # Closed under ACL until the graph filter lands. The server neither lists nor runs
+  # the seven tools from describe_graph to find_entities, whatever enabled says; their
+  # settings here apply once they reopen.
   describe_graph:
     enabled: true
   graph_triplet_search:

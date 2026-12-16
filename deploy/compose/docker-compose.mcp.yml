@@ -16,8 +16,9 @@ services:
         required: false
     environment:
       HARBORRAG_ENV: ${HARBORRAG_ENV:-dev}
-      # The launcher passes HARBORRAG_MCP_API_KEY to the stdio container alone. Blank here,
-      # so a key written in the env file never reaches the HTTP server.
+      # Blank here, so a key written into env/.env.mcp never reaches the HTTP server or
+      # its preflight. The launcher's stdio run sets it with -e from the MCP client's
+      # environment, which wins over this value.
       HARBORRAG_MCP_API_KEY: ""
       # The container listens on every interface of its own network, which the
       # server accepts only when acknowledged in a dev environment. Docker publishes

@@ -18,6 +18,13 @@ GROUP_ID_PREFIX = "grp_"
 GRANT_ID_PREFIX = "gnt_"
 LOCAL_OPERATOR_GROUP = f"{GROUP_ID_PREFIX}{'0' * 32}"
 """The group the in-process CLI operator acts as. No generated group ID is all zeros."""
+RESOURCE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+"""The shape of a project or source ID a caller names: ASCII letters, digits, ``.``, ``_``,
+``:`` or ``-``, starting with a letter or digit.
+
+The HTTP API and the MCP tools both refuse any other ID before it reaches the permission
+store. Match it whole (``re.fullmatch``), so a trailing newline cannot pass ``$``.
+"""
 
 
 class HarborId(str):

@@ -23,9 +23,10 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
-from harborrag_mcp_server.server.access_refusals import ACCESS_REFUSALS, refusal_text
+from harborrag_core.contracts.access import access_outcome
+from harborrag_mcp_server.server.access_refusals import refusal_text
 from harborrag_mcp_server.server.explorer import views
-from harborrag_mcp_server.server.explorer.ui import ExplorerLayout, explorer_view
+from harborrag_mcp_server.server.explorer.ui import ExplorerLayout, explorer_view, opening_tab
 from harborrag_mcp_server.server.server import UNAUTHENTICATED_PRINCIPAL
 
 if TYPE_CHECKING:
@@ -36,18 +37,20 @@ if TYPE_CHECKING:
     from harborrag_mcp_server.server.server import McpServer
 
 type ToolHandler = Callable[..., Awaitable[dict[str, object]]]
-type SearchMode = Literal["evidence", "entities"]
+type SearchMode = Literal["evidence"]
+"""The search modes a client may choose. Entity search stays out while its tool is closed."""
 type SearchLane = Literal["hybrid", "dense", "sparse"]
-type BrowseKind = Literal["documents", "sources"]
+type BrowseKind = Literal["sources"]
+"""The listings a client may choose. The document listing stays out while its tool is closed."""
 type GraphAction = Literal["resolve", "expand"]
 type SelectorKind = Literal["exact_title", "provider_id", "node_key"]
 
 EXPLORER_APP_NAME = "HarborRAG Explorer"
 EXPLORER_ENTRY_TOOL = "open_explorer"
 EXPLORER_INSTRUCTIONS = (
-    "Call open_explorer when the user wants to search, read or trace the HarborRAG "
-    "corpus themselves. It shows them an interactive UI; evidence they choose comes "
-    "back as a chat message citing evidence IDs."
+    "Call open_explorer when the user wants to search or read the HarborRAG corpus "
+    "themselves. It shows them an interactive UI; evidence they choose comes back as a "
+    "chat message citing evidence IDs."
 )
 
 _BACKENDS: dict[str, dict[str, str]] = {
@@ -98,12 +101,12 @@ def _tool_names_for(modes: dict[str, dict[str, str]]) -> list[str]:
 
 
 def explorer_modes(registry: "McpServer") -> dict[str, dict[str, str]]:
-    """The enabled modes of every backend, each mapped to the reader tool it calls."""
+    """Return the enabled modes of every backend, each mapped to the reader tool it calls."""
     return _modes_for({spec.name for spec in registry.list_tools()})
 
 
 def explorer_tool_names(registry: "McpServer") -> list[str]:
-    """The tool names the explorer registers for this registry, in order."""
+    """Return the tool names the explorer registers for this registry, in order."""
     return _tool_names_for(explorer_modes(registry))
 
 
@@ -159,7 +162,9 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
         """Return the call's tenant; a caller that cannot be resolved is audited and refused."""
         try:
             return await _bound_tenant(tenant_id, callers)
-        except ACCESS_REFUSALS as exc:
+        except Exception as exc:
+            if access_outcome(exc) is None:
+                raise
             await asyncio.to_thread(
                 registry.audit_refusal, tool, {}, exc, principal_id=UNAUTHENTICATED_PRINCIPAL
             )
@@ -179,7 +184,7 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
         reader = reader_for("explorer_search", mode)
         tenant = await tenant_for(tenant_id, "explorer_search")
         size = max(1, min(int(top_k), _tenant_maximum(registry, tenant, reader)))
-        if mode == "entities":
+        if reader == "find_entities":
             result = await handler(reader)(query=text, tenant_id=tenant, limit=size)
             rows = views.entity_rows(result)
             return _search_result(
@@ -256,10 +261,10 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
 
     async def explorer_browse(
         tenant_id: str = "",
-        kind: BrowseKind = "documents",
+        kind: BrowseKind = "sources",
         cursor: str = "",
     ) -> dict[str, Any]:
-        """Page through the tenant's documents or sources."""
+        """Page through the sources of the tenant that the caller may read."""
         reader = reader_for("explorer_browse", kind)
         arguments: dict[str, Any] = {"tenant_id": await tenant_for(tenant_id, "explorer_browse")}
         if cursor.strip():
@@ -318,11 +323,10 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
         name=EXPLORER_ENTRY_TOOL,
         title="HarborRAG Explorer",
         description=(
-            "Open the interactive HarborRAG Explorer for the user: search evidence "
-            "or entities, read evidence in its document, browse documents "
-            "and sources, and trace the knowledge graph. Call it when the user wants to "
-            "explore the corpus themselves; it returns a UI, not citable evidence. Pass "
-            "query (and optionally mode) to open with that search already run."
+            "Open the interactive HarborRAG Explorer for the user: search evidence, read "
+            "evidence in its document, and browse the sources their key may read. Call it "
+            "when the user wants to explore the corpus themselves; it returns a UI, not "
+            "citable evidence. Pass query to open with that search already run."
         ),
         annotations=ToolAnnotations(
             read_only_hint=True,
@@ -356,7 +360,7 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
                 "mode": start_mode,
                 "top_k": 5,
                 "lane": "hybrid",
-                "tab": "search" if search is not None else "documents",
+                "tab": opening_tab(layout),
                 "search": initial,
                 "reader": dict(_EMPTY_READER),
                 "documents": dict(empty_page),

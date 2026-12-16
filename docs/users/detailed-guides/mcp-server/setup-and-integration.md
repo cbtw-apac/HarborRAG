@@ -76,13 +76,17 @@ To stop the HTTP server, run `scripts/deployment/mcp.sh down`.
 
 ## Verify your connection
 
-1. Open your client's MCP tool list and find `harborrag`. The default catalog
-   contains twelve tools, including `whoami` and `vector_search`.
+1. Open your client's MCP tool list and find `harborrag`. It lists five tools:
+   `vector_search`, `fetch_evidence`, `get_document_context`, `list_sources` and
+   `whoami`.
 2. Ask the assistant to run HarborRAG's `whoami`. A successful connection
    returns your key's `principal_id`, `tenant_id`, `group_ids` and `grants`.
-   Check that a grant covers the source you ingested. The answer
-   `unauthenticated: invalid API key` means the client sent no usable key.
-3. Ask a question about that source and request citations. If you ingested the
+   The answer `unauthenticated: invalid API key` means the client sent no usable
+   key.
+3. Ask it to run `list_sources`. It lists the sources your grants reach that
+   hold labelled published documents, so the source you ingested should be
+   there.
+4. Ask a question about that source and request citations. If you ingested the
    HarborRAG docs, try “How do I ingest a local folder?” The assistant can use
    `vector_search` to find matches and `fetch_evidence` to read them.
 
@@ -94,7 +98,7 @@ If the client cannot list tools, try the [connection checks](clients.md#troubles
 | --- | --- |
 | Set up my specific app or IDE | [Connect an MCP client](clients.md) |
 | Look up tool arguments and responses | [MCP tool reference](README.md) |
-| Use filters, entity search, or the Explorer app | [Search with MCP and HarborRAG Explorer](search-and-explorer.md) |
+| Use filters or the Explorer app | [Search with MCP and HarborRAG Explorer](search-and-explorer.md) |
 | Diagnose startup, issue HarborRAG keys, or manage the container | [Operate the MCP server](server-operations.md) |
 | Set tool limits, see the management API, or use Python | [Configure MCP tools](tool-configuration.md) |
 

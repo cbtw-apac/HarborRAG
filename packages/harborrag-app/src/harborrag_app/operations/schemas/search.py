@@ -13,13 +13,14 @@ from pydantic import ConfigDict, Field, StringConstraints, field_validator
 from harborrag_app.operations.schemas.chat import Filter, ProjectRef
 from harborrag_app.operations.schemas.common import ApiModel, VerbatimText
 from harborrag_core.domain.retrieval import RetrievalResult
+from harborrag_core.schemas.ids import RESOURCE_ID_PATTERN
 from harborrag_core.security.citation_links import safe_citation_locator
 
 MAX_NARROWING_IDS = 20
 """The most projects, and the most sources, one search may name."""
 
 SourceRef = Annotated[
-    str, StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+    str, StringConstraints(min_length=1, max_length=128, pattern=RESOURCE_ID_PATTERN)
 ]
 """A source ID, as ``sources.id`` holds it."""
 

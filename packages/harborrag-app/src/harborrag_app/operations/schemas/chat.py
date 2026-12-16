@@ -109,6 +109,7 @@ ProjectRef = Annotated[
     str,
     StringConstraints(min_length=1, max_length=MAX_PROJECT_REF_LENGTH, pattern=PROJECT_REF_PATTERN),
 ]
+"""A project ID, as ``projects.id`` holds it."""
 ConnectionRef = Annotated[
     str,
     StringConstraints(

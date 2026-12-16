@@ -18,9 +18,27 @@ UI_COMPOSE = ROOT / "deploy/compose/docker-compose.mcp-ui.yml"
 READER_COMPOSE = ROOT / "deploy/compose/docker-compose.mcp.yml"
 UI_DOCKERFILE = ROOT / "deploy/docker/Dockerfile.mcp-ui"
 READER_DOCKERFILE = ROOT / "deploy/docker/Dockerfile.mcp"
+SERVED_READER_TOOLS = [
+    "vector_search",
+    "fetch_evidence",
+    "get_document_context",
+    "list_sources",
+    "whoami",
+]
+"""The tools ``harborrag-mcp --check`` lists, in order; no Explorer tool is among them."""
+
+pytestmark = pytest.mark.unit
 
 
 def _ui_project(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """Copy the UI launcher into a project whose ``docker`` only logs its arguments.
+
+    Args:
+        tmp_path: The directory the project is written under.
+
+    Returns:
+        The launcher, the Docker call log and the environment that puts the fake first.
+    """
     project = tmp_path / "project"
     script = project / "scripts/deployment/mcp-ui.sh"
     script.parent.mkdir(parents=True)
@@ -58,6 +76,7 @@ esac
 
 
 def _run(script: Path, env: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
+    """Run ``script`` with ``arguments`` and no stdin, capturing its output."""
     return subprocess.run(
         ["bash", str(script), *arguments],
         env=env,
@@ -135,6 +154,7 @@ def test_ui_entrypoint_drives_its_own_compose_service(
 
 
 def test_ui_entrypoint_requires_bootstrapped_environment(tmp_path: Path) -> None:
+    """Without ``env/.env.mcp`` the launcher stops, names the bootstrap and runs no Docker."""
     script, docker_log, env = _ui_project(tmp_path)
     (script.parents[2] / "env/.env.mcp").unlink()
 
@@ -158,6 +178,7 @@ def test_the_reader_deployment_does_not_depend_on_the_ui() -> None:
 
 
 def test_the_ui_image_layers_the_optional_extra_over_the_reader_image() -> None:
+    """The Explorer image adds the locked ``ui`` extra over the reader image, as non-root."""
     dockerfile = UI_DOCKERFILE.read_text(encoding="utf-8")
     compose = UI_COMPOSE.read_text(encoding="utf-8")
 
@@ -192,6 +213,13 @@ except SystemExit as exc:
 
 
 def test_the_reader_server_works_without_the_optional_ui_extra(tmp_path: Path) -> None:
+    """``harborrag-mcp --check`` lists the five served tools without the ``ui`` extra.
+
+    ``harborrag-mcp-ui`` refuses to start without it and names the extra to install.
+
+    Kills: a reader server that needs the ``ui`` extra to start, and a ``--check`` listing
+    that names a tool closed under ACL or an Explorer tool.
+    """
     result = subprocess.run(
         [sys.executable, "-c", _WITHOUT_UI_EXTRA],
         cwd=tmp_path,
@@ -204,7 +232,6 @@ def test_the_reader_server_works_without_the_optional_ui_extra(tmp_path: Path) -
 
     lines = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
     assert lines[0]["code"] == 0, result.stderr
-    assert len(lines[0]["tools"]) == 12
-    assert "explorer_search" not in lines[0]["tools"]
+    assert lines[0]["tools"] == SERVED_READER_TOOLS
     assert lines[1] == {"ui_exit": 2}
     assert "harborrag-mcp-server[ui]" in result.stderr

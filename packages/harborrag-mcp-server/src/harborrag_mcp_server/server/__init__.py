@@ -15,10 +15,11 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from harborrag_core.contracts.access import access_outcome
 from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.contracts.tools import ToolSpec
 from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
-from harborrag_mcp_server.server.access_refusals import ACCESS_REFUSALS, refusal_text
+from harborrag_mcp_server.server.access_refusals import refusal_text
 from harborrag_mcp_server.server.base import BaseMcpServer, tool_reported_error
 from harborrag_mcp_server.server.callers import CallerSource, request_caller
 from harborrag_mcp_server.server.server import (
@@ -38,20 +39,16 @@ if TYPE_CHECKING:
 type _Lifespan = Callable[[object], AbstractAsyncContextManager[None]]
 
 _SERVER_INSTRUCTIONS = (
-    "Use list_sources when corpus scope is unclear. Find candidates with vector_search for "
-    "natural-language questions (mode=local_semantic adds bounded graph expansion; "
-    "include_content=false returns compact hits), or with find_entities when the question "
-    "asks which issues, pages or other entities match, optionally by facet. Read and cite "
-    "with fetch_evidence for chosen chunk IDs, including the evidence IDs find_entities "
-    "returns, or get_document_context for an ordered, version-bound window of one "
-    "document; list_documents pages the document inventory. To navigate relations, call "
-    "resolve_graph_nodes when a provider ID or title may be ambiguous, then "
-    "graph_triplet_search for exact relations, graph_subgraph_search for a neighborhood "
-    "or graph_path_search between two nodes; describe_graph explains the graph model if "
-    "you need orientation, and is never a required first call. Cite only evidence chunks "
-    "returned with their text; graph records are navigation, not evidence. Preserve "
-    "stored direction and report bounded completion reasons."
+    "Find candidates with vector_search for natural-language questions "
+    "(include_content=false returns compact hits). Read and cite with fetch_evidence for "
+    "chosen chunk IDs, or get_document_context for an ordered, version-bound window of one "
+    "document. Use list_sources when corpus scope is unclear, and whoami to see your "
+    "tenant, groups and grants. Every call reads only what your key's grants reach. Cite "
+    "only evidence chunks returned with their text. A refused call's error starts with its "
+    "code (unauthenticated, not_found, forbidden, tenant_required or unavailable), and only "
+    "unavailable is worth retrying unchanged."
 )
+"""What the reader server tells a client model about its tools, sent once per session."""
 _REPORTED_FAILURE_FALLBACK = "tool execution failed"
 _TRANSPORT_RELEASE_DELAY_S = 0.25
 
@@ -117,8 +114,9 @@ def create_mcp_server(  # noqa: PLR0913 - each transport option is independent a
     Tools are registered once, from the global configuration, because FastMCP
     builds its tool table at startup. A tool one tenant disables is still
     listed and is refused at call time with a message naming it. A tool
-    disabled globally is not registered. Each call runs for the caller ``callers``
-    resolves; without one, every tool call is refused as unauthenticated.
+    disabled globally, or closed under ACL, is not registered. Each call runs
+    for the caller ``callers`` resolves; without one, every tool call is
+    refused as unauthenticated.
 
     Args:
         registry: Registry to serve; a default one is built over ``runtime``.
@@ -331,8 +329,8 @@ def _tool_handler(server: McpServer, tool_name: str, callers: CallerSource | Non
 
     ``callers`` resolves the caller: the request's verified key on HTTP, the configured
     key on stdio. A caller that cannot be resolved is audited under the unauthenticated
-    principal and refused. Every access refusal reaches the client as its outcome and a
-    fixed message, never the error's own text.
+    principal and refused. Every access refusal, one inside an exception group included,
+    reaches the client as its outcome and a fixed message, never the error's own text.
     """
 
     async def invoke(**arguments: object) -> dict[str, object]:
@@ -340,7 +338,9 @@ def _tool_handler(server: McpServer, tool_name: str, callers: CallerSource | Non
 
         try:
             caller = await _resolved_caller(callers)
-        except ACCESS_REFUSALS as exc:
+        except Exception as exc:
+            if access_outcome(exc) is None:
+                raise
             await asyncio.to_thread(
                 server.audit_refusal,
                 tool_name,
@@ -351,9 +351,9 @@ def _tool_handler(server: McpServer, tool_name: str, callers: CallerSource | Non
             raise ToolError(refusal_text(exc)) from exc
         try:
             result = await server.call_tool(tool_name, arguments, caller=caller)
-        except ACCESS_REFUSALS as exc:
-            raise ToolError(refusal_text(exc)) from exc
-        except (ValueError, TypeError, PermissionError) as exc:
+        except Exception as exc:
+            if access_outcome(exc) is not None:
+                raise ToolError(refusal_text(exc)) from exc
             if is_caller_correctable(exc):
                 raise _caller_error(exc) from exc
             raise

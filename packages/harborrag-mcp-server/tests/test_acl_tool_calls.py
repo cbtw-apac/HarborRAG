@@ -17,6 +17,7 @@ import httpx
 import pytest
 from acl_support import (
     BASE_URL,
+    KEY_ENVIRONMENT,
     MCP_PATH,
     RECORDING_PROBE,
     CanaryAccess,
@@ -34,6 +35,7 @@ from fastmcp.exceptions import ToolError
 import harborrag_mcp_server.server.server as server_module
 from harborrag_core.contracts.access import CallerSummary
 from harborrag_core.contracts.errors import (
+    ClosedUnderAclError,
     GraphSearchClosedError,
     HarborAuthError,
     HarborAuthorizationUnavailableError,
@@ -52,6 +54,7 @@ from harborrag_core.security.canary_corpus import (
 )
 from harborrag_core.security.context import AccessScope, ScopeCoverage
 from harborrag_core.security.grants import CallerAccess, CallerKind, Grant, GrantRole, ResourceRef
+from harborrag_engine.security import AccessRequest, AccessService, AccessServiceOptions
 from harborrag_engine.tools.access_arguments import CALLER_ONLY_TOOLS
 from harborrag_engine.tools.retrieval_inputs import TENANT_PROPERTY
 from harborrag_engine.tools.vector_search import VectorSearchTool
@@ -69,6 +72,7 @@ UNKNOWN_TENANT = "CANARY-NOPE"
 OWNER_TOKEN = "owner-token-for-tests-at-least-32-bytes-long"
 PAST_CACHE_TTL = 61
 CALL_ROUTE = "/api/tools/call"
+CATALOG_ROUTE = "/api/tools"
 WORKFLOW_KEY = "workflow.service"
 WORKFLOW_GROUP = "Workflow-Service"
 SECOND_SERVICE_KEY = "workflow.second"
@@ -314,7 +318,7 @@ async def test_forged_tenant_never_reaches_the_mismatch_message() -> None:
                 result = await client.call_tool(name, {"tenant_id": TENANT_B}, raise_on_error=False)
                 texts[name] = result.content[0].text  # type: ignore[union-attr]
 
-    assert len(data_tools) >= 8
+    assert len(data_tools) >= 4
     assert all("does not match" not in text for text in texts.values())
     assert texts == dict.fromkeys(data_tools, NOT_FOUND_TEXT)
 
@@ -602,6 +606,13 @@ async def test_whoami_needs_no_tenant_for_any_caller() -> None:
             400,
             id="tenant_required",
         ),
+        pytest.param(ClosedUnderAclError(), "forbidden: forbidden", 403, id="closed_under_acl"),
+        pytest.param(
+            ExceptionGroup("task group", [HarborNotFoundError("CANARY-TENANT-B secret")]),
+            NOT_FOUND_TEXT,
+            404,
+            id="in_a_group",
+        ),
     ],
 )
 async def test_refusal_text_never_carries_the_error_message(
@@ -614,6 +625,117 @@ async def test_refusal_text_never_carries_the_error_message(
     assert refusal_text(error) == text
     assert "CANARY" not in refusal_text(error)
     assert refusal_status(error) == status
+
+
+@pytest.mark.parametrize(
+    ("failure", "text", "status"),
+    [
+        pytest.param(
+            ExceptionGroup("task group", [HarborNotFoundError("CANARY-TENANT-B secret")]),
+            NOT_FOUND_TEXT,
+            404,
+            id="in_a_group",
+        ),
+        pytest.param(ClosedUnderAclError(), "forbidden: forbidden", 403, id="closed_under_acl"),
+    ],
+)
+async def test_access_refusal_raised_inside_a_tool_reaches_clients_as_its_refusal(
+    failure: Exception, text: str, status: int
+) -> None:
+    """A refusal raised inside a tool answers as that refusal over MCP and in the playground.
+
+    Kills: a transport that classifies refusals by an exception type tuple, which misses a
+    refusal inside a ``TaskGroup``'s group and answers it as an internal error; and a
+    closed listing reported as ``backend_unavailable`` or as an internal error.
+    """
+    access = canary_access()
+    retrieval = RecordingRetrieval()
+    retrieval.failure = failure
+    app, _ = served_app(access, tools=[VectorSearchTool(reader=retrieval)])
+
+    async with app.router.lifespan_context(app):  # type: ignore[attr-defined]
+        async with mcp_client(app, _bearer(access.keys["hr.user"])) as client:
+            with pytest.raises(ToolError) as raised:
+                await client.call_tool("vector_search", {"query": "q"})
+        playground = await _playground(app, access.keys["hr.user"], "vector_search", {"query": "q"})
+
+    assert str(raised.value) == text
+    assert (playground.status_code, playground.json()) == (status, {"error": text})
+    assert len(retrieval.requests) == 2
+
+
+async def test_a_refusal_group_raised_while_resolving_the_caller_is_refused_and_audited() -> None:
+    """A group holding an access error from the caller source answers as its refusal.
+
+    Kills: a transport that classifies the caller's refusal by an exception type tuple,
+    which lets the group escape unaudited as an internal error.
+    """
+    access = canary_access()
+    recording = RecordingTool()
+    registry = McpServer(tools=[recording], audit=McpAuditLog(), access=access.service)
+
+    async def callers() -> CallerAccess:
+        raise ExceptionGroup(
+            "task group", [HarborAuthorizationUnavailableError("CANARY-TENANT-B secret")]
+        )
+
+    with pytest.raises(ToolError) as raised:
+        await _tool_handler(registry, RECORDING_PROBE, callers)()
+
+    assert str(raised.value) == UNAVAILABLE_TEXT
+    last = registry.audit.entries[-1]
+    assert (last["principal_id"], last["error_type"]) == ("unauthenticated", "ExceptionGroup")
+    assert recording.contexts == []
+
+
+class _GroupedRefusals(AccessService):
+    """An access service whose request check raises its not-found refusal inside a group."""
+
+    async def check_request(self, access: CallerAccess, request: AccessRequest) -> AccessContext:
+        """Refuse every request with a group that holds a not-found refusal."""
+        del access, request
+        raise ExceptionGroup("task group", [HarborNotFoundError("CANARY-TENANT-B secret")])
+
+
+async def test_a_refusal_group_from_the_access_check_is_refused_and_audited() -> None:
+    """A group holding the access check's refusal answers and is audited as that refusal.
+
+    Kills: the registry or the catalog route classifying the access check's refusal by an
+    exception type tuple, which leaves a refused tool call out of the audit trail and
+    answers the catalog with an internal error.
+    """
+    base = canary_access()
+    access = dataclasses.replace(
+        base,
+        service=_GroupedRefusals(
+            base.store,
+            AccessServiceOptions(environment=KEY_ENVIRONMENT),
+            clock=base.clock.wall,
+            monotonic=base.clock.monotonic,
+        ),
+    )
+    app, registry, recording = _recording_app(access)
+    key = access.keys["hr.user"]
+
+    async with app.router.lifespan_context(app):  # type: ignore[attr-defined]
+        async with mcp_client(app, _bearer(key)) as client:
+            with pytest.raises(ToolError) as raised:
+                await client.call_tool(RECORDING_PROBE, {})
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url=BASE_URL,
+        ) as http:
+            catalog = await http.get(CATALOG_ROUTE, headers={"Authorization": _bearer(key)})
+
+    hr = await _caller(access, "hr.user")
+    assert str(raised.value) == NOT_FOUND_TEXT
+    assert (catalog.status_code, catalog.json()) == (404, {"error": NOT_FOUND_TEXT})
+    assert [
+        entry["principal_id"]
+        for entry in registry.audit.entries
+        if entry.get("error_type") == "ExceptionGroup"
+    ] == [hr.caller.principal_id]
+    assert recording.contexts == []
 
 
 @pytest.mark.parametrize("tenant", ["*", " * "])

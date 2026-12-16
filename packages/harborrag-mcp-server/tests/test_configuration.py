@@ -16,6 +16,7 @@ from acl_support import reader_callers, tenant_reader
 
 import harborrag_mcp_server.configuration.store as store_module
 from harborrag_engine.tools.base import BaseTool, ToolSpec
+from harborrag_engine.tools.vector_search import VectorSearchTool
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import (
     ConfigurationReadOnlyError,
@@ -283,11 +284,42 @@ def test_loaded_file_above_a_safety_maximum_is_clamped_with_a_warning(tmp_path, 
         )
 
 
+def test_a_file_with_closed_graph_defaults_still_loads_with_a_warning(tmp_path, caplog) -> None:
+    """Defaults of the closed graph options are dropped from the file, globally and per tenant.
+
+    Mutants killed: the server refusing to start after the upgrade over a default the
+    earlier release accepted; and a default this release still takes dropped with them.
+    """
+    config_path = tmp_path / "mcp.yaml"
+    config_path.write_text(
+        "version: 1\ntools:\n  vector_search:\n"
+        "    defaults: {top_k: 7, mode: local_semantic, observe_graph: false}\n"
+        "tenants:\n  acme:\n    tools:\n      vector_search:\n"
+        "        defaults: {mode: flat, observe_graph: true}\n",
+        encoding="utf-8",
+    )
+
+    with caplog.at_level(logging.WARNING, logger="harborrag.mcp.configuration"):
+        store = McpConfigurationStore.load(
+            path=config_path,
+            specs=[VectorSearchTool.spec],
+            audit=McpAuditLog(path=tmp_path / "audit.jsonl"),
+            environment={},
+        )
+
+    assert store.snapshot().tools["vector_search"].defaults == {"top_k": 7}
+    assert store.snapshot().tenants["acme"].tools["vector_search"].defaults == {"mode": "flat"}
+    warnings = [record.getMessage() for record in caplog.records]
+    assert len(warnings) == 3
+    assert any("'acme' vector_search.observe_graph default" in warning for warning in warnings)
+
+
 def test_alpha1_shipped_configuration_loads_against_the_current_catalog(tmp_path) -> None:
     """The alpha1 server configuration still loads, clamped to the current graph caps.
 
     It allowed graph ``max_depth`` 8 and ``max_paths`` 20; the graph tools now cap them at
-    4 and 5.
+    4 and 5. It is checked against the whole catalog, so it loads while the graph tools are
+    closed under ACL.
     """
     config_path = tmp_path / "mcp.yaml"
     config_path.write_text(
@@ -303,7 +335,7 @@ def test_alpha1_shipped_configuration_loads_against_the_current_catalog(tmp_path
     registry = McpServer(audit=McpAuditLog(path=tmp_path / "audit.jsonl"))
 
     store = McpConfigurationStore.load(
-        path=config_path, specs=registry.list_tools(), audit=registry.audit, environment={}
+        path=config_path, specs=registry.catalog_specs(), audit=registry.audit, environment={}
     )
 
     path = store.resolve("graph_path_search", None)

@@ -4,9 +4,10 @@ A key without a payload index makes Qdrant scan every point's payload, so the
 accepted keys are exactly ``EVIDENCE_PAYLOAD_INDEXES`` plus two prefixed
 families. ``fields.<key>`` filters a source item's own typed field and reaches
 its attachments, and whether that path is indexed is checked against the live
-collection at query time. ``facet.<name>`` filters source-entity summary cards.
-The schema and the validation are both rendered from the one list, so the
-advertised and the enforced vocabularies cannot drift apart.
+collection at query time. ``facet.<name>`` keys pass this vocabulary, but evidence
+search refuses them while graph search is closed. The schema and the validation are
+both rendered from the one list, so the advertised and the enforced vocabularies cannot
+drift apart.
 """
 
 from __future__ import annotations
@@ -19,13 +20,16 @@ from harborrag_core.indexing import FilterOperator, VectorFilter
 from harborrag_engine.ingestion.projections.vector import EVIDENCE_PAYLOAD_INDEXES
 
 SOURCE_FIELD_FILTER_PREFIX = "fields."
+"""The prefix of a filter key on a source item's own typed field."""
 FACET_FILTER_PREFIX = "facet."
+"""The prefix of a filter key on a source-entity facet."""
 _SOURCE_FIELD_PATTERN = r"^fields\.[a-z0-9][a-z0-9_]{0,127}$"
 """Key shape a connector writes under ``VectorPayload.fields``."""
 _FACET_PATTERN = r"^facet\.[a-z][a-z0-9_]{0,63}$"
 """Facet name shape a source scope declares, as ``FACET_NAME_PATTERN`` allows."""
 _PREFIXED = (re.compile(_SOURCE_FIELD_PATTERN), re.compile(_FACET_PATTERN))
 EVIDENCE_FILTER_KEYS = frozenset(EVIDENCE_PAYLOAD_INDEXES)
+"""The unprefixed filter keys, each backed by a payload index."""
 _RANGE_OPERATORS = frozenset(
     {
         FilterOperator.GREATER_THAN,
@@ -69,10 +73,11 @@ def evidence_filters_schema() -> dict[str, object]:
             "Narrow evidence by indexed payload fields; all conditions must hold. A "
             "string matches exactly and a list matches any member; created_at and "
             "last_modified are exact ISO-8601 strings, not ranges. 'fields.<key>' "
-            "filters a source item's own typed field (e.g. fields.skill_set) and reaches its attachments; "
-            "only fields a source scope declares as a facet (see list_sources) are "
-            'indexed, and number-typed ones also take a range such as {"gte": 5}. '
-            "'facet.<name>' filters source-entity cards. Other keys are rejected."
+            "filters a source item's own typed field (e.g. fields.skill_set) and "
+            "reaches its attachments; only fields a source scope declares as a facet "
+            "(see list_sources) are indexed, and number-typed ones also take a range "
+            "such as {\"gte\": 5}. A 'facet.<name>' key is refused while graph search "
+            "is closed. Other keys are rejected."
         ),
         "propertyNames": {
             "anyOf": [

@@ -5,7 +5,7 @@ and logs the cause once. The message is the error's own text only for HarborRAG 
 for callers (a bad argument, a feature not turned on, an empty index) and for the tool's own
 argument parsing. Anything else, a pydantic ``ValidationError`` from a stored artifact
 included, shows a generic message, so stored content and provider internals never reach a
-caller.
+caller. An access decision is never a payload: it is raised again for the transport.
 
 Typical usage example:
 
@@ -125,7 +125,8 @@ def tool_failure(
         The failure payload, with the error's code.
 
     Raises:
-        Exception: ``error`` itself, when ``access_outcome`` reads a refusal off it.
+        Exception: ``error`` itself when ``access_outcome`` maps it, so the transport
+            reports one refusal vocabulary.
     """
     if access_outcome(error) is not None:
         raise error

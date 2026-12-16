@@ -1,7 +1,7 @@
 # harborrag-mcp-server
 
 The HarborRAG MCP server. It gives MCP clients, such as Claude Desktop, Cursor or VS Code,
-twelve read-only tools that search and read your indexed content, and checks and audits
+five read-only tools that search and read your indexed content, and checks and audits
 every call. Each call runs for the HarborRAG key the client presents and reads only what
 that key's grants cover. An MCP client is the application that calls the tools.
 
@@ -32,10 +32,10 @@ Check that the server starts and lists its tools, without connecting to any prov
 uv run harborrag-mcp --check
 ```
 
-You should see the twelve tool names:
+You should see the five tool names:
 
 ```text
-["vector_search", "fetch_evidence", "get_document_context", "list_sources", "describe_graph", "graph_triplet_search", "graph_subgraph_search", "graph_path_search", "resolve_graph_nodes", "list_documents", "find_entities", "whoami"]
+["vector_search", "fetch_evidence", "get_document_context", "list_sources", "whoami"]
 ```
 
 `scripts/deployment/mcp.sh --check` runs the same check in the container.
@@ -65,11 +65,11 @@ networking for this. Restart your MCP client after changing its MCP configuratio
 - **`harborrag-mcp-ui`**: the optional HarborRAG Explorer, an MCP App with a search UI,
   served as a second server. It needs the `ui` extra; see
   [Explorer MCP UI server](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/detailed-guides/mcp-server/search-and-explorer.md#explorer-mcp-ui-server).
-- **The twelve reader tools**: search, evidence fetch and document context, source and
-  document listing, graph description, bounded graph search and node resolution, entity
-  ranking, and `whoami`, which describes the caller of the presented key. In this
-  release the listing, graph search and entity tools refuse every call. What each one
-  takes and returns is in
+- **The five reader tools**: search, evidence fetch, document context, the list of
+  sources the key's grants reach, and `whoami`, which describes the caller of the
+  presented key. The graph, entity and document-listing tools of earlier releases are
+  hidden in this release, because they cannot yet limit their reads to a key's grants.
+  What each tool takes and returns is in
   [MCP Tools](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/detailed-guides/mcp-server/README.md).
   Chat is not an MCP tool; it is the HTTP API's `POST /v1/chat/completions`.
 - **Tool configuration** in `config/mcp/server.yaml`: enabled tools, defaults and limits,

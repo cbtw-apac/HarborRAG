@@ -2,8 +2,6 @@
 
 Each façade turns a transport-independent reader request into one
 ``RuntimeRetrievalService`` call and its response; no retrieval logic lives here.
-
-Start from: RetrievalFacade, KnowledgeFacade, GraphFacade.
 """
 
 from __future__ import annotations
@@ -45,6 +43,8 @@ if TYPE_CHECKING:
 
 
 class _ReaderOwner(Protocol):
+    """The runtime that opens the retrieval service the façades call."""
+
     async def _retrieval_service(self) -> RuntimeRetrievalService: ...
 
 
@@ -183,7 +183,7 @@ class KnowledgeFacade:
         return await service.get_document_context(request)
 
     async def list_sources(self, request: SourceListRequest) -> SourceListResponse:
-        """Have the service refuse ``request`` with ``ClosedUnderAclError``."""
+        """List the source scopes the caller's scope reaches."""
         service = await self._owner._retrieval_service()
         return await service.list_readable_sources(request)
 
@@ -201,6 +201,7 @@ _RANGE_OPERATORS = {
     "lte": FilterOperator.LESS_THAN_OR_EQUAL,
     "lt": FilterOperator.LESS_THAN,
 }
+"""The range bounds a filter may name, and the operator each becomes."""
 
 
 def _build_vector_filter(filters: dict[str, object]) -> VectorFilter | None:
@@ -221,6 +222,7 @@ def _build_vector_filter(filters: dict[str, object]) -> VectorFilter | None:
 
 
 def _conditions(name: str, value: object) -> list[VectorFilterCondition]:
+    """Return the conditions of one filter, refusing a range without valid number bounds."""
     if isinstance(value, Mapping):
         conditions = []
         for bound, raw in value.items():

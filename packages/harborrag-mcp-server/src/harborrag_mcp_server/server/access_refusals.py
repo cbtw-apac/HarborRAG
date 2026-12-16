@@ -2,7 +2,8 @@
 
 The text is ``"<outcome>: <fixed message>"`` and never the error's own message, which may
 name a tenant or a store. Each outcome keeps its own playground status, so an outage is
-never hidden behind not found.
+never hidden behind not found. A transport tells a refusal apart with ``access_outcome``,
+never with a tuple of error types, which would miss a refusal inside an exception group.
 """
 
 from __future__ import annotations
@@ -10,23 +11,7 @@ from __future__ import annotations
 from types import MappingProxyType
 
 from harborrag_core.contracts.access import AccessOutcome, access_outcome
-from harborrag_core.contracts.errors import (
-    GraphSearchClosedError,
-    HarborAuthError,
-    HarborAuthorizationUnavailableError,
-    HarborNotFoundError,
-    TenantRequiredError,
-)
 from harborrag_core.invariants import HarborInvariantError
-
-ACCESS_REFUSALS: tuple[type[Exception], ...] = (
-    HarborAuthError,
-    HarborNotFoundError,
-    HarborAuthorizationUnavailableError,
-    TenantRequiredError,
-    GraphSearchClosedError,
-)
-"""The error types ``access_outcome`` maps to a refusal."""
 
 _MESSAGES = MappingProxyType(
     {
@@ -52,7 +37,7 @@ def refusal_text(error: Exception) -> str:
     """Return the text a client gets for an access refusal.
 
     Args:
-        error: One of ``ACCESS_REFUSALS``.
+        error: An error ``access_outcome`` reads a refusal off.
 
     Returns:
         ``"<outcome>: <fixed message>"``.
@@ -65,7 +50,7 @@ def refusal_status(error: Exception) -> int:
     """Return the playground's HTTP status for an access refusal.
 
     Args:
-        error: One of ``ACCESS_REFUSALS``.
+        error: An error ``access_outcome`` reads a refusal off.
 
     Returns:
         401, 404, 403, 503 or 400.

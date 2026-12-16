@@ -240,8 +240,9 @@ services:
       HARBORRAG_CORPUS_SHARED_TENANT_ID: ${HARBORRAG_CORPUS_SHARED_TENANT_ID:-}
       HARBORRAG_SUMMARY_PROCESSING_ALLOWED: "${HARBORRAG_SUMMARY_PROCESSING_ALLOWED:-false}"
       # Publish each accepted source-entity card as a searchable point carrying its
-      # facets, so `facet.*` filters and `find_entities` have something to hit. The
-      # worker lends its own vector and embed clients; one embedding per entity.
+      # facets. No MCP tool of this release searches those points, and vector_search
+      # refuses `facet.*` filters. The worker lends its own vector and embed clients;
+      # one embedding per entity.
       HARBORRAG_SUMMARY_ENTITY_INDEX_ENABLED: "${HARBORRAG_SUMMARY_ENTITY_INDEX_ENABLED:-false}"
       # The source entity is the level that spans documents -- issue, comments and
       # attachments -- so it gets a dossier budget; section and document cards stay at 60.

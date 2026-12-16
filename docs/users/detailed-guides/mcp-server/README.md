@@ -5,7 +5,7 @@ each one takes and returns, and the order to call them in. The
 [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) is an open
 standard that lets such a client discover and call tools on a server. The
 HarborRAG MCP server, `harborrag-mcp` from the `harborrag-mcp-server` package,
-exposes twelve read-only tools that search and read your indexed content. Every
+exposes five read-only tools that search and read your indexed content. Every
 call runs for the HarborRAG key the client presents, reads only what that key's
 grants cover, passes the same policy checks and is written to an audit log.
 
@@ -17,33 +17,24 @@ Start with the [MCP quick start](setup-and-integration.md), or go straight to
 
 A few terms used below:
 
-- A **tenant** is an isolated workspace. Every tool except `whoami` and
-  `describe_graph` reads one tenant: the one its optional `tenant_id` names, or
-  else the key's own tenant. A key whose grants reach every tenant must name
-  one. `tenant_id` holds at most 128 characters and is never `*`.
+- A **tenant** is an isolated workspace. Every tool except `whoami` reads one
+  tenant: the one its optional `tenant_id` names, or else the key's own tenant.
+  A key whose grants reach every tenant must name one. `tenant_id` holds at
+  most 128 characters and is never `*`.
 - A **chunk** is one indexed passage of a document; its `chunk_id` is what
   you pass to `fetch_evidence` to read and cite it.
-- **Evidence** is source text you may cite. Graph records only help you
-  navigate between documents and entities.
+- **Evidence** is source text you may cite.
 
 The ranges below are the effective values of the shipped
 `config/mcp/server.yaml`; a deployment can lower them per tool or per tenant.
-Every tool except `whoami` and `describe_graph` also takes the optional
-`tenant_id` described above.
+Every tool except `whoami` also takes the optional `tenant_id` described above.
 
 | Tool | Required arguments | Optional arguments | Returns |
 | --- | --- | --- | --- |
-| `vector_search` | `query` | `top_k` (1–20, default 5), `lane` (`dense`/`sparse`/`hybrid`, default `hybrid`), `filters`, `include_content` (default true), `score_threshold` (0.0–1.0); `mode` other than `flat`, `observe_graph` and `facet.*` filters are refused ([below](#graph-options-are-refused)) | Matching chunks the key may read, retrieval diagnostics and cost availability |
+| `vector_search` | `query` | `project_ids` and `source_ids` (1–20 IDs each, [below](#narrow-a-search-to-projects-and-sources)), `top_k` (1–20, default 5), `lane` (`dense`/`sparse`/`hybrid`, default `hybrid`), `filters`, `include_content` (default true), `score_threshold` (0.0–1.0), `mode` (`flat` only); a `facet.*` filter is refused ([below](#graph-options-are-refused)) | Matching chunks the key may read, retrieval diagnostics and cost availability |
 | `fetch_evidence` | `items[].chunk_id` (1–10 items) | Expected document and version IDs per item | Canonical text, a citation locator, and `available`/`unavailable`/`output_limit` per item; a chunk outside the key's grants is `unavailable`, like an unknown one |
 | `get_document_context` | `document_id` | Expected version, one anchor (chunk or section path), `cursor`, `limit` (1–10), `include_outline` | `document_title`, ordered chunks, and a cursor bound to the tenant, principal and version |
-| `list_sources` | None | Source IDs, connector types, `cursor`, `limit` (1–20) | Refused in this release |
-| `describe_graph` | None | None | `ok`, `versions`, `layers` and `properties` of the graph model |
-| `graph_triplet_search` | At least one of `subject`, `predicate`, `object` | `limit` (1–20, default 10) | Refused with `forbidden: forbidden` |
-| `graph_subgraph_search` | `start_node` | Relation types, depth (1–4), nodes (1–20), direction | Refused with `forbidden: forbidden` |
-| `graph_path_search` | `start_node`, `end_node` | Relation types, depth (1–4), paths (1–5), direction | Refused with `forbidden: forbidden` |
-| `resolve_graph_nodes` | `selector` | Source IDs, entity types, `limit` (1–10) | Refused with `forbidden: forbidden` |
-| `list_documents` | None | `cursor`, `limit` (1–20) | Refused in this release |
-| `find_entities` | `query` | `facets`, `source_ids`, `limit` (1–20, default 10) | Refused with `forbidden: forbidden` |
+| `list_sources` | None | Source-scope IDs (`source_ids`), connector types, `cursor`, `limit` (1–20) | The sources the key's grants reach that hold labelled published documents, with connector and freshness metadata and their `labels` |
 | `whoami` | None | None | The key's caller, the same body `GET /v1/me` returns: `principal_id`, `caller_kind`, `user_id`, `key_id`, `tenant_id`, `group_ids`, `grants`, `role` and `legacy_owner`, the old owner of a key moved from an earlier release or else `null`. IDs only, never names or emails |
 
 What the catalog leaves out:
@@ -54,11 +45,55 @@ What the catalog leaves out:
   through MCP.
 - A separate server, `harborrag-mcp-ui`, offers the interactive
   [Explorer](search-and-explorer.md#explorer-mcp-ui-server): a UI that helps
-  people search, read and trace the corpus, rather than an evidence source for
+  people search and read the corpus, rather than an evidence source for
   models.
 
 The server also sends clients that show server-level `instructions` a short
 guide to which tool fits which question.
+
+### Hidden graph, entity and document-listing tools
+
+Seven tools of earlier releases cannot yet limit what they read to a key's
+grants: `describe_graph`, `graph_triplet_search`, `graph_subgraph_search`,
+`graph_path_search`, `resolve_graph_nodes`, `find_entities` and
+`list_documents`. The server neither lists nor runs them. A call to one answers
+exactly like a call to a tool that does not exist, for example
+`Unknown tool: 'find_entities'`. A configuration file may still name them; see
+[Tool configuration](tool-configuration.md#per-tool-controls).
+
+### Narrow a search to projects and sources
+
+Each source that `list_sources` returns carries `labels`, the IDs of the tenant,
+project and source its documents belong to:
+
+```json
+{
+  "source_id": "jira-main",
+  "name": "Jira DEMO",
+  "connector_type": "jira",
+  "labels": {"tenant_id": "engineering", "project_id": "prj-demo", "source_id": "src-demo-jira"}
+}
+```
+
+The excerpt leaves out the other fields, and its values are examples. To search
+only some projects or sources, pass `labels.project_id` values in
+`vector_search`'s `project_ids` and `labels.source_id` values in its
+`source_ids`:
+
+- Each list takes 1 to 20 unique IDs of up to 128 ASCII letters, digits, `.`,
+  `_`, `:` or `-`, starting with a letter or digit. Leave a list out to search
+  everything the key may read; an empty list is refused.
+- The search covers every named project and source together. A project the
+  key's grants cover only in part gives the sources of it the key may read.
+- A project or source outside the grants answers `not_found: not found`, the
+  same as one that does not exist.
+- A malformed list is refused before any search, with a message such as
+  `project_ids must be a list of 1 to 20 unique IDs, each 1 to 128 ASCII letters, digits, '.', '_', ':' or '-', starting with a letter or digit`.
+
+Two similar names hold other IDs. `filters.project_id` is a connector's own
+project field, such as a Jira project. The `source_id` that `list_sources`
+returns is the source-scope ID, which the `source_scope_id` filter and the
+`source_ids` argument of `list_sources` itself take.
 
 ## When a tool call fails
 
@@ -71,29 +106,32 @@ code as `error_code`.
 | `error_code` | Meaning | What to do |
 | --- | --- | --- |
 | `invalid_request` | An argument is wrong; the message says which. | Fix the argument and call again. |
-| `query_too_broad` | A graph query outlived the store's deadline, and the tool's arguments can narrow it. | Narrow it as the message suggests. |
-| `not_enabled` | The deployment has not turned this feature on, such as entity search. | Use another tool, or ask the operator. |
+| `not_enabled` | The deployment has not turned this feature on. | Use another tool, or ask the operator. |
 | `no_indexed_content` | Nothing has been ingested for this tenant yet. | Ingest a source, then search again. |
 | `not_configured` | The server has no backend for this tool. | Ask the operator; retrying does not help. |
 | `backend_unavailable` | A store or model the tool needs failed or timed out. | Retry later; the operator sees the cause in the server logs. |
 
 The message never contains stored content, store names or provider details. A
 call refused before the tool runs because an argument breaks the tool's schema
-carries no code; its message says what to fix. Only `not_configured` and
-`backend_unavailable` count toward the server's error rate.
+carries no code; its message says what to fix. Of the codes above, only
+`not_configured` and `backend_unavailable` count toward the server's error
+rate. A call that fails without a code counts too: an `unavailable:`
+permission outage from the [access refusals](#access-refusals) below, or an
+unexpected server error. A refusal the caller can fix, such as a schema
+refusal or any other access refusal, does not count.
 
 ### Access refusals
 
 The access check runs before the tool. Its refusal reaches an MCP client as an
 error result whose text is the outcome and a fixed message, and never says more,
-so a tenant or document outside your grants reads exactly like one that does not
-exist:
+so a tenant, project, source or document outside your grants reads exactly like
+one that does not exist:
 
 | Text | Meaning | What to do |
 | --- | --- | --- |
 | `unauthenticated: invalid API key` | The call has no HarborRAG key, or its key is malformed, unknown, wrong, revoked or expired. The owner token gets this answer too, because it reads no data. | Present a valid key. |
-| `not_found: not found` | The tenant the call names lies outside the key's grants, or does not exist. | Name a tenant your grants reach, or leave `tenant_id` out. |
-| `forbidden: forbidden` | The key's role is too low for the tool, or the tool reads the knowledge graph, which is closed in this release. | Use another tool, or ask an admin for a higher role. |
+| `not_found: not found` | The tenant, project or source the call names lies outside the key's grants, or does not exist. | Name one your grants reach, or leave the argument out. |
+| `forbidden: forbidden` | The key's role is too low for the tool, or a `vector_search` filter on a `facet.*` field asks for the knowledge graph, which is closed in this release. | Drop the `facet.*` filter, or ask an admin for a higher role. |
 | `unavailable: permissions could not be read; retry later` | The server could not read the permission store. | Retry later; the operator sees the cause in the server logs. |
 | `tenant_required: tenant_id is required` | The key's grants reach every tenant, and the call names none. | Pass `tenant_id`. |
 
@@ -106,15 +144,14 @@ key or a changed grant takes effect within that time.
 Each deployment sets tool defaults and limits in
 [`config/mcp/server.yaml`](../../../../config/mcp/server.yaml); see
 [Tool configuration](tool-configuration.md#tool-configuration). The shipped
-file sets `vector_search` `top_k` to 5 and leaves `observe_graph` off. To see
-the values a tenant actually gets, read `GET /api/tools?tenant_id=<tenant>` on
-the server's HTTP transport.
+file sets `vector_search` `top_k` to 5. To see the values a tenant actually
+gets, read `GET /api/tools?tenant_id=<tenant>` on the server's HTTP transport.
 
 - For compact discovery, call `vector_search` with `include_content: false`,
   then fetch the chunks you choose with `fetch_evidence`.
 - `vector_search` reports `cost.status: unavailable` until embedding and
   reranking cost telemetry is available; an unknown charge is never reported
-  as zero. Document, evidence and graph reads claim no model charges.
+  as zero. Document, evidence and source reads claim no model charges.
 - Every metadata and content read checks publication and permissions again
   after reading.
 - Cursors are scoped to the tenant and principal and live in process memory,
@@ -132,69 +169,50 @@ by default; a request over a limit is refused before any tool runs. See
 
 ## Evidence workflow
 
-1. Call `whoami` when you do not know which tenant and sources your key reads.
-2. Call `vector_search` to find candidate chunks for a question.
-3. Call `fetch_evidence` on the chunk IDs you want to cite. It checks
+1. Call `whoami` when you do not know which tenant your key reads and which
+   grants it holds.
+2. Call `list_sources` to see the sources those grants reach, and the
+   `labels` IDs that [narrow a search](#narrow-a-search-to-projects-and-sources).
+3. Call `vector_search` to find candidate chunks for a question, with
+   `project_ids` or `source_ids` when only some projects or sources matter.
+4. Call `fetch_evidence` on the chunk IDs you want to cite. It checks
    publication, permissions and any expected document or version again, so it
    also verifies a citation.
-4. Call `get_document_context` when you need the ordered text around a chunk,
+5. Call `get_document_context` when you need the ordered text around a chunk,
    or the document title.
-
-The graph tools navigate between documents and entities; they never replace
-source evidence. In this release they, `find_entities` and the listing tools
-refuse every call, and `describe_graph` still explains the graph model. The
-rest of this section describes the graph tools for when they reopen.
-
-Graph selectors take three exact forms:
-
-- a `node_key`
-- a `provider_id`
-- an exact, complete title (`exact_title`), matched case-insensitively and never partially;
-  chunk nodes have no title
-
-In practice, pass a `chunk_id` from `vector_search`, which is also its `Chunk`
-node key, or call `resolve_graph_nodes` and pass a returned `node_key`.
-Duplicate titles stay explicitly ambiguous.
-
-`graph_triplet_search` also accepts `predicate` alone. A predicate is a
-relation type, not a node, so you can list every relationship of one type
-without holding a node.
-
-## Graph contract discovery
-
-`describe_graph({})` returns a static description of the graph model:
-
-- `ok`: always `true`.
-- `versions`: the structural, semantic and ontology schema versions.
-- `layers`: the node kinds and projected relation types.
-- `properties`: property names for common nodes, document-owned nodes,
-  `Chunk`, `Entity` and `RELATES`.
-
-It does not query a tenant or return live graph statistics. Semantic and
-ontology properties describe the declared contract, not a promise that every
-node or relation stores them. Selector rules, traversal limits and defaults
-belong to each tool's input schema. The tool takes no arguments.
 
 <a name="observe_graph-returns-an-empty-observation" id="observe_graph-returns-an-empty-observation"></a>
 
 ## Graph options are refused
 
-The knowledge graph is closed in this release. `vector_search` refuses
-`mode: local_semantic`, `observe_graph: true` and any filter on a `facet.*`
-field with `forbidden: forbidden`, before any search runs. Leave them out:
-`mode: flat` and the other filters search the passages your key may read.
+The knowledge graph is closed in this release, so `vector_search` searches
+passages only:
+
+- `mode` accepts only `flat`, and `observe_graph` is no longer an argument. A
+  call with another `mode`, or with `observe_graph` at all, even `false`, fails
+  the tool's schema with a message that starts
+  `MCP arguments do not match the tool schema.`
+- A filter on a `facet.*` field answers `forbidden: forbidden` before any
+  search runs.
+
+Leave them out: the other filters and arguments search the passages your key
+may read.
 
 ## Policy and audit status
 
 `McpServer` records every call attempt and its outcome, validates each declared
-JSON schema, and enforces argument, result-count and output-size budgets.
-Every call passes these steps in order:
+JSON schema, and enforces argument, result-count and output-size budgets. A
+call to a tool the server does not have, a hidden one included, is refused
+first as an unknown tool. A tool the configuration disables is not listed
+either, but it is refused later, at the capability check. Every other call
+passes these steps in order:
 
 1. **Caller**: the call's caller comes from its HarborRAG key, never from the
    arguments. A call without a usable key is refused as `unauthenticated`.
 2. **Access check**: a `tenant_id` of `*` or longer than 128 characters is
-   refused. Then the key's grants decide the tenant, which replaces the
-   `tenant_id` argument, and the projects and sources the call may read.
+   refused, and so is a malformed `project_ids` or `source_ids`. Then the key's
+   grants decide the tenant, which replaces the `tenant_id` argument, and the
+   projects and sources the call may read, narrowed to the ones it names.
 3. **Capability check**: a tool the configuration disables is refused, and
    every tool declares `read`; nothing else is registered. The separate
    Explorer server calls the reader tools through this same pipeline.

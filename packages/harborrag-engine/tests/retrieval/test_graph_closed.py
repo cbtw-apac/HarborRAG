@@ -1,4 +1,4 @@
-"""Graph surfaces and the listing readers refuse before any store is touched."""
+"""Graph surfaces and the document listing refuse before any store is touched."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from harborrag_core.contracts.reader import (
     DocumentListRequest,
     EntityFindRequest,
     GraphNodeResolveRequest,
-    SourceListRequest,
 )
 from harborrag_core.retrieval import (
     GraphNodeResolutionQuery,
@@ -67,11 +66,11 @@ def _world() -> ClosedWorld:
     service = RuntimeRetrievalService(
         resources=replace(
             resources(embed=embed, graph=graph),
-            topology_repository=topology,
-            summary_repository=summaries,
-            entity_summary_search=entities,
-            source_catalog=sources,
-            document_snapshots=snapshots,
+            topology_repository=topology,  # type: ignore[arg-type]  # records any port method
+            summary_repository=summaries,  # type: ignore[arg-type]  # records any port method
+            entity_summary_search=entities,  # type: ignore[arg-type]  # records any port method
+            source_catalog=sources,  # type: ignore[arg-type]  # records any port method
+            document_snapshots=snapshots,  # type: ignore[arg-type]  # records any port method
         ),
         policy=policy(),
     )
@@ -145,26 +144,9 @@ async def test_graph_surfaces_refused_before_the_store(
     assert world.embed.requests == []
 
 
-def _list_documents(service: RuntimeRetrievalService) -> Awaitable[object]:
-    return service.list_documents(DocumentListRequest(access=reader_access(), limit=5))
-
-
-def _list_sources(service: RuntimeRetrievalService) -> Awaitable[object]:
-    return service.list_readable_sources(SourceListRequest(access=reader_access()))
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "surface",
-    [
-        pytest.param(_list_documents, id="list_documents"),
-        pytest.param(_list_sources, id="list_sources"),
-    ],
-)
-async def test_listing_readers_closed_before_any_store(
-    surface: Callable[[RuntimeRetrievalService], Awaitable[object]],
-) -> None:
-    """Listing documents or sources is refused for a whole-tenant reader before any read.
+async def test_document_listing_closed_before_any_store() -> None:
+    """Listing documents is refused for a whole-tenant reader before any read.
 
     Mutant killed: the ``ClosedUnderAclError`` raised after the source catalog or
     topology call.
@@ -172,7 +154,7 @@ async def test_listing_readers_closed_before_any_store(
     world = _world()
 
     with pytest.raises(ClosedUnderAclError):
-        await surface(world.service)
+        await world.service.list_documents(DocumentListRequest(access=reader_access(), limit=5))
 
     assert world.sources.calls == []
     assert world.topology.calls == []

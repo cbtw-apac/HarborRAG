@@ -1,4 +1,4 @@
-"""Shared harness for the MCP access-control tests: the canary permission store and served apps.
+"""Shared harness for the MCP access-control tests: canary permissions, worlds and served apps.
 
 Helpers only, no tests. Every key is synthetic and lives in memory; never print one.
 """
@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import httpx
@@ -41,6 +42,8 @@ from harborrag_core.security.canary_corpus import (
 from harborrag_core.security.grants import CallerKind, Grant, GrantRole, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security import AccessService, AccessServiceOptions
+from harborrag_engine.tools.catalog import build_reader_tool_catalog
+from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_engine.tools.retrieval_inputs import TENANT_PROPERTY
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import McpConfiguration, McpConfigurationStore
@@ -59,9 +62,13 @@ from harborrag_mcp_server.server.http import (
 from harborrag_mcp_server.server.http_auth import McpAuthRefusalCounter
 from harborrag_mcp_server.server.request_limits import CredentialLimiter, RequestLimits
 from harborrag_runtime.observability.mcp_telemetry import shared_mcp_telemetry
+from harborrag_runtime.testing.chat_fakes import FakeChatFacade
 
 if TYPE_CHECKING:
     from starlette.applications import Starlette
+
+    from harborrag_core.ports.reader import ReaderServices
+    from harborrag_runtime.testing.acl_world import CanarySearchWorld
 
 MCP_PATH = "/mcp"
 BASE_URL = "http://testserver"
@@ -196,6 +203,7 @@ def served_app(
     *,
     tools: list[BaseTool] | None = None,
     owner_token: str | None = None,
+    configuration: McpConfiguration | None = None,
 ) -> tuple[Starlette, McpServer]:
     """Serve a registry that opens every call through ``access``, as ``verified_app`` serves it.
 
@@ -206,20 +214,22 @@ def served_app(
         access: The permission store and access service the verifier and the registry read.
         tools: The catalog to serve; the reader catalog over no runtime when omitted.
         owner_token: A static owner token accepted beside the keys, or ``None`` for keys only.
+        configuration: The tool configuration in force when the tools are registered; the
+            empty one when omitted.
 
     Returns:
         The ASGI app, and the registry it serves. Enter the app's lifespan once per test.
     """
     audit = McpAuditLog()
     registry = McpServer(tools=tools, audit=audit, access=access.service)
-    configuration = McpConfigurationStore(
+    store = McpConfigurationStore(
         path=UNUSED_CONFIGURATION_PATH,
-        configuration=McpConfiguration(),
-        specs=registry.list_tools(),
+        configuration=configuration or McpConfiguration(),
+        specs=registry.catalog_specs(),
         audit=audit,
         environment={},
     )
-    registry.configuration = configuration
+    registry.configuration = store
     keys = create_access_key_verifier(access.service)
     accepted = (
         keys
@@ -234,13 +244,67 @@ def served_app(
         server,
         mcp_path=MCP_PATH,
         registry=registry,
-        configuration=configuration,
+        configuration=store,
         access=RouteAccess(verifier, limiter=CredentialLimiter(_NO_LIMITS)),
     )
     app = server.http_app(
         path=MCP_PATH, middleware=[Middleware(McpAuthRefusalCounter, path=MCP_PATH)]
     )
     return app, registry
+
+
+def world_access(world: CanarySearchWorld, clock: ManualClock) -> CanaryAccess:
+    """Return the canary world's permission store, keys and access service as one ``CanaryAccess``.
+
+    The world's access service reads its wall time from the real clock. Its key cache
+    follows ``clock`` only when the world was opened with ``monotonic=clock.monotonic``.
+
+    Args:
+        world: The canary search world.
+        clock: The clock the world's key cache reads.
+
+    Returns:
+        The world's store, keys and service, with ``clock``.
+    """
+    return CanaryAccess(store=world.store, keys=world.keys, clock=clock, service=world.access)
+
+
+def world_reader_services(world: CanarySearchWorld) -> ReaderServices:
+    """Return the canary world's real retrieval and knowledge facades as reader services.
+
+    ``graph`` is ``None``: every graph tool is closed under ACL, so no served tool reads it.
+
+    Args:
+        world: The canary search world.
+
+    Returns:
+        The reader services a tool catalog is built over.
+    """
+    runtime = world.runtime(FakeChatFacade())
+    return SimpleNamespace(retrieval=runtime.retrieval, knowledge=world.knowledge, graph=None)
+
+
+def served_world(
+    world: CanarySearchWorld, clock: ManualClock, **kwargs: object
+) -> tuple[Starlette, McpServer]:
+    """Serve the reader catalog over the canary world, as ``served_app`` serves a catalog.
+
+    Every served tool reads the world's real readers, and the key check, the access check
+    and the final check all use the world's permission store.
+
+    Args:
+        world: The canary search world.
+        clock: The clock the world's key cache reads.
+        **kwargs: Further ``served_app`` arguments, such as ``configuration``.
+
+    Returns:
+        The ASGI app, and the registry it serves. Enter the app's lifespan once per test.
+    """
+    return served_app(
+        world_access(world, clock),
+        tools=build_reader_tool_catalog(world_reader_services(world), KnowledgeReferenceStore()),
+        **kwargs,  # type: ignore[arg-type]  # served_app's own signature types each keyword
+    )
 
 
 @asynccontextmanager
@@ -328,14 +392,20 @@ class RecordingTool(BaseTool):
 
 
 class RecordingRetrieval:
-    """A retrieval reader that finds nothing and keeps each request in ``requests``, in order."""
+    """A retrieval reader that finds nothing and keeps each request in ``requests``, in order.
+
+    A test sets ``failure`` to have every later search raise it, after recording the request.
+    """
 
     def __init__(self) -> None:
         self.requests: list[RetrievalRequest | EntityFindRequest] = []
+        self.failure: Exception | None = None
 
     async def search(self, request: RetrievalRequest) -> RetrievalResponse:
-        """Record ``request`` and answer with no passages."""
+        """Record ``request`` and answer with no passages, or raise ``failure`` when set."""
         self.requests.append(request)
+        if self.failure is not None:
+            raise self.failure
         return RetrievalResponse("search-1", request.lane, (), dict(_EMPTY_DIAGNOSTICS))
 
     async def find_entities(self, request: EntityFindRequest) -> EntityFindResponse:

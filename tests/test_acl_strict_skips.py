@@ -266,11 +266,18 @@ def _reads_postgres_url(function: ast.FunctionDef | ast.AsyncFunctionDef) -> boo
     )
 
 
-def _postgres_fixtures() -> frozenset[str]:
-    """Derive, from every conftest, the fixtures that reach the test PostgreSQL."""
+def _postgres_fixtures(test_path: Path | None = None) -> frozenset[str]:
+    """Derive, from the conftests, the fixtures that reach the test PostgreSQL.
+
+    Args:
+        test_path: A test file, to read only the conftests pytest gives it, which are those
+            in its own and its parent directories. ``None`` reads every conftest.
+    """
     requested: dict[str, set[str]] = {}
     reached: set[str] = set()
     for path in _test_tree_files("conftest.py"):
+        if test_path is not None and not test_path.is_relative_to(path.parent):
+            continue
         for node in _parse(path).body:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(
                 map(_is_fixture, node.decorator_list)
@@ -360,9 +367,10 @@ def test_every_module_using_the_acl_postgres_fixtures_is_in_the_acl_group() -> N
     ``test-integration`` runs it only as ``integration and not acl``. Kills the
     mutant: ``pytest.mark.acl`` removed from the ``pytestmark`` of one PostgreSQL module.
     """
-    fixtures = _postgres_fixtures()
     using = [
-        (path, tree) for path, tree in _test_modules(fixtures) if _uses_postgres(tree, fixtures)
+        (path, tree)
+        for path, tree in _test_modules(_postgres_fixtures())
+        if _uses_postgres(tree, _postgres_fixtures(path))
     ]
     outside = {
         path.relative_to(ROOT).as_posix(): tests

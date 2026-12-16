@@ -1,15 +1,18 @@
-"""What a key says about its caller, as HTTP ``/v1/me`` and the MCP ``whoami`` tool return it.
+"""Access refusals, and the caller summary HTTP ``/v1/me`` and MCP ``whoami`` return.
 
-Both transports return ``CallerSummary`` unchanged. It carries IDs only: no name, email, key
-secret or hash.
+``access_outcome`` reads one vocabulary of refusals off an error, for HTTP, MCP and the
+decision record. Both transports return ``CallerSummary`` unchanged. It carries IDs only: no
+name, email, key secret or hash.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from enum import StrEnum
 
 from harborrag_core.base import StrictModel
 from harborrag_core.contracts.errors import (
+    ClosedUnderAclError,
     GraphSearchClosedError,
     HarborAuthError,
     HarborAuthorizationUnavailableError,
@@ -39,18 +42,40 @@ class AccessOutcome(StrEnum):
     TENANT_REQUIRED = "tenant_required"
 
 
+_MOST_RESTRICTIVE_FIRST = (
+    AccessOutcome.UNAUTHENTICATED,
+    AccessOutcome.UNAVAILABLE,
+    AccessOutcome.NOT_FOUND,
+    AccessOutcome.FORBIDDEN,
+    AccessOutcome.TENANT_REQUIRED,
+)
+"""Refusals from the one that denies most to the one that denies least.
+
+An unidentified caller comes first, since nothing else was decided for it. A permission
+store that could not answer comes next, so an outage is never hidden behind not found. Not
+found beats forbidden, as in the role check, so nobody learns that an item outside their
+grants exists. A missing tenant is the caller's to fix, so it comes last.
+"""
+
+
 def access_outcome(error: BaseException) -> AccessOutcome | None:
     """Read an access refusal off ``error``.
+
+    A route closed to every caller is forbidden. A group of errors, such as a ``TaskGroup``
+    raises, gives the most restrictive refusal among its members, nested groups included.
 
     Args:
         error: Error raised while resolving or checking a caller.
 
     Returns:
-        The outcome, or ``None`` when ``error`` is not an access error. That includes the base
-        ``HarborUnavailableError``, so a backend outage is not reported as a permission outage.
+        The outcome, or ``None`` when ``error`` is not an access error and, for a group, when
+        no member is one. That includes the base ``HarborUnavailableError``, so a backend
+        outage is not reported as a permission outage.
     """
     match error:
-        case HarborAuthError(forbidden=True) | GraphSearchClosedError():
+        case BaseExceptionGroup():
+            return _most_restrictive(access_outcome(member) for member in error.exceptions)
+        case HarborAuthError(forbidden=True) | GraphSearchClosedError() | ClosedUnderAclError():
             return AccessOutcome.FORBIDDEN
         case HarborAuthError():
             return AccessOutcome.UNAUTHENTICATED
@@ -62,6 +87,12 @@ def access_outcome(error: BaseException) -> AccessOutcome | None:
             return AccessOutcome.TENANT_REQUIRED
         case _:
             return None
+
+
+def _most_restrictive(outcomes: Iterable[AccessOutcome | None]) -> AccessOutcome | None:
+    """Return the refusal ranked first in ``_MOST_RESTRICTIVE_FIRST``, or ``None`` without one."""
+    refusals = [outcome for outcome in outcomes if outcome is not None]
+    return min(refusals, key=_MOST_RESTRICTIVE_FIRST.index, default=None)
 
 
 class GrantSummary(StrictModel):

@@ -89,7 +89,13 @@ def _results(
 
 @dataclass(slots=True)
 class VectorSearchTool(BaseTool):
-    """Vector search with explicit lane, filters, graph observation, and threshold."""
+    """Flat vector search with an explicit lane, filters and relevance threshold.
+
+    Attributes:
+        runtime: Reader services whose retrieval reader is searched when ``reader`` is unset.
+        reader: The retrieval reader to search.
+        spec: The tool's name, schemas and behaviour.
+    """
 
     runtime: ReaderServices | None = None
     reader: RetrievalReader | None = None
@@ -159,7 +165,6 @@ class VectorSearchTool(BaseTool):
                 filters=filters,
                 lane=lane,
                 mode=RetrievalMode(str(arguments.get("mode", RetrievalMode.FLAT.value))),
-                observe_graph=boolean(arguments, "observe_graph", default=False),
             )
             include_content = boolean(arguments, "include_content", default=True)
         except (HarborValidationError, ValueError) as exc:

@@ -2,11 +2,11 @@
 
 Everything built here only reads. Over Postgres the application refuses to start
 when the MCP login can read a table outside the MCP allow-list, write to any table, or
-create objects. The key check and the tool registry share this application's access
-service, which reads permissions on the access database login. In dev without
-``HARBORRAG_ACCESS_DB_URL`` it reads on the control database login instead, which in
-the MCP server is the MCP login. The retrieval service opens a second access service,
-with its own connection pool, for its final check.
+create objects. The key check, the tool registry and the retrieval service share this
+application's one access service and its one connection pool, which reads permissions
+on the access database login. In dev without ``HARBORRAG_ACCESS_DB_URL`` it reads on
+the control database login instead, which in the MCP server is the MCP login. Open no
+second access service here.
 """
 
 from __future__ import annotations
@@ -47,10 +47,10 @@ class ReaderApplication:
         config_provider: Tenant-level settings over Postgres, or None on SQLite.
         tenant_directory: Finds the tenants that hold content, or None on SQLite.
             It crosses tenants, so reader tools never receive it.
-        access: Resolves each caller's key and checks each request for the key check
-            and the tool registry, which share its cache. It reads through
-            ``HARBORRAG_ACCESS_DB_URL``, or in dev without it ``HARBORRAG_CONTROL_DB_URL``.
-            The retrieval service's final check does not use it.
+        access: Resolves each caller's key and checks each request for the key check,
+            the tool registry and the retrieval service's final check, which share its
+            cache and pool. It reads through ``HARBORRAG_ACCESS_DB_URL``, or in dev without
+            it ``HARBORRAG_CONTROL_DB_URL``.
     """
 
     settings: RuntimeSettings
@@ -82,12 +82,15 @@ class ReaderApplication:
         self._build_control_database_readers()
 
     async def _retrieval_service(self) -> RuntimeRetrievalService:
-        """Connect the retrieval backends on first use and reuse them afterwards."""
+        """Connect the retrieval backends on first use and reuse them afterwards.
+
+        Retrieval checks with this application's access service and never closes it.
+        """
         async with self._lock:
             if self._service is None:
                 from harborrag_runtime.retrieval.composition import connect_retrieval_service
 
-                self._service = await connect_retrieval_service(self.settings)
+                self._service = await connect_retrieval_service(self.settings, access=self.access)
             return self._service
 
     async def start(self) -> None:
@@ -136,12 +139,32 @@ class ReaderApplication:
         self.tenant_directory = SqlTenantDirectory(self._config_engine)
 
     async def aclose(self) -> None:
-        """Stop the settings provider and release every connection this application opened."""
-        if self.config_provider is not None:
-            await self.config_provider.aclose()
-        if self._config_engine is not None:
-            await self._config_engine.dispose()
-        await self._access_resources.aclose()
+        """Stop the settings provider and release every connection this application opened.
+
+        The settings provider closes first, then its connection pool, then retrieval, then
+        the access pool retrieval checks with. Each one closes even when an earlier close
+        fails, and the failure still propagates. When several fail, the last failure
+        propagates with the earlier one as its context.
+        """
+        try:
+            await self._close_settings_readers()
+        finally:
+            try:
+                await self._close_retrieval()
+            finally:
+                await self._access_resources.aclose()
+
+    async def _close_settings_readers(self) -> None:
+        """Stop the settings provider, then dispose of its pool even when the stop fails."""
+        try:
+            if self.config_provider is not None:
+                await self.config_provider.aclose()
+        finally:
+            if self._config_engine is not None:
+                await self._config_engine.dispose()
+
+    async def _close_retrieval(self) -> None:
+        """Close the retrieval service once, if it was connected."""
         async with self._lock:
             if self._service is not None:
                 service, self._service = self._service, None

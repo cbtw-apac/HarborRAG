@@ -51,6 +51,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-mcp-server
 
 - Ask the `whoami` tool which key, groups and grants your MCP calls run with. [#196](https://github.com/cbtw-apac/HarborRAG/pull/196)
+- Narrow `vector_search` to the projects or sources you name. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 
 ### Changed
 
@@ -118,6 +119,10 @@ server, and give each deployment its own Temporal namespace.
 
 - **Breaking.** Every MCP tool call runs for a HarborRAG key and reads only what its grants cover: stdio needs a key, the owner token reads nothing, the key file is gone, and refusals read as one short outcome. [#196](https://github.com/cbtw-apac/HarborRAG/pull/196)
 - A stdio MCP server refuses to start with a key issued for another environment, instead of failing every call. [#196](https://github.com/cbtw-apac/HarborRAG/pull/196)
+- **Breaking.** The MCP server serves five tools; the graph, entity and document-listing tools are hidden until they can respect a key's grants, and a call to one answers as an unknown tool. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- **Breaking.** `vector_search` searches passages only: its graph mode and graph observation option are gone. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- **Breaking.** The source list over MCP shows only the sources your key may read that have labelled documents, and gives the project and source IDs a search can narrow to. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- **Breaking.** The Explorer offers evidence search, reading and the source list only. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 
 ### Removed
 
@@ -148,6 +153,7 @@ server, and give each deployment its own Temporal namespace.
 - A removal that loses its database connection waits for its current step to stop before another process can take over. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - A scheduled slot that cannot start its run because the database or Temporal is down is recorded, with the new reason `start_failed`, instead of disappearing. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- The MCP server closes all its connections at shutdown even when an earlier one fails to close. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 
 #### Deployment
 

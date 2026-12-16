@@ -1,7 +1,8 @@
 """Bounded, publication-safe reader workflows for MCP clients.
 
-Document listing, source listing and graph node resolution do not filter on the
-caller's scope yet, so each is refused before any store call.
+Document listing and graph node resolution do not filter on the caller's scope yet, so
+each is refused before any store call. Source listing reads the catalog only for a caller
+whose scope reaches something.
 """
 
 from __future__ import annotations
@@ -11,7 +12,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
-from harborrag_core.contracts.errors import ClosedUnderAclError, HarborDeadlineExceeded
+from harborrag_core.contracts.errors import (
+    ClosedUnderAclError,
+    HarborCapabilityError,
+    HarborDeadlineExceeded,
+)
 from harborrag_core.contracts.reader import (
     DocumentContextRequest,
     DocumentContextResponse,
@@ -24,7 +29,9 @@ from harborrag_core.contracts.reader import (
     SourceListRequest,
     SourceListResponse,
 )
+from harborrag_core.ingestion import SourceCatalogQuery
 from harborrag_core.security import AccessContext
+from harborrag_core.security.context import ScopeCoverage
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.retrieval.access_guards import refuse_graph_search
 
@@ -58,6 +65,7 @@ class ReaderRetrieval:
     def __init__(self, resources: ReaderResources) -> None:
         self._evidence = ImmutableEvidenceReader(resources)
         self._documents = DocumentContextReader(resources)
+        self._sources = resources.sources
 
     async def list_documents(self, request: DocumentListRequest) -> DocumentListResponse:
         """Refuse a document listing before any store call.
@@ -97,18 +105,41 @@ class ReaderRetrieval:
             return await self._documents.read(request, request_id, context)
 
     async def list_sources(self, request: SourceListRequest) -> SourceListResponse:
-        """Refuse a source listing before any store call.
+        """List one page of the source scopes the caller's scope reaches.
+
+        A caller whose scope reaches nothing gets an empty page without a catalog read.
+        Otherwise the catalog is read once, within the read deadline, for one row past
+        the page, which only tells that more follow.
 
         Args:
-            request: The listing asked for; never read.
+            request: The caller, filters, cursor and page size.
 
         Returns:
-            Never returns.
+            The page, and whether more scopes follow it.
 
         Raises:
-            ClosedUnderAclError: Always, until the listing filters on the caller's scope.
+            HarborCapabilityError: No source catalog is configured.
+            HarborDeadlineExceeded: The catalog was too slow.
         """
-        raise ClosedUnderAclError()
+        request_id = f"sources-{uuid4().hex}"
+        scope = request.access.scope
+        if scope is None or scope.coverage is ScopeCoverage.NOTHING:
+            return SourceListResponse(request_id, ())
+        if self._sources is None:
+            raise HarborCapabilityError("source catalog is not configured")
+        async with _read_deadline():
+            rows = await self._sources.list_readable_sources(
+                SourceCatalogQuery(
+                    tenant_id=str(request.access.tenant_id),
+                    access=request.access,
+                    source_scope_ids=request.source_scope_ids,
+                    connector_types=request.connector_types,
+                    after_source_scope_id=request.after_source_scope_id,
+                    after_labels=request.after_labels,
+                    limit=request.limit + 1,
+                )
+            )
+        return SourceListResponse(request_id, rows[: request.limit], len(rows) > request.limit)
 
     async def resolve_graph_nodes(
         self, request: GraphNodeResolveRequest

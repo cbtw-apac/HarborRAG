@@ -38,7 +38,7 @@ class RuntimeReaderRetrievalMixin:
         return await self._reader.document_context(request)
 
     async def list_readable_sources(self, request: SourceListRequest) -> SourceListResponse:
-        """Refuse a source listing with ``ClosedUnderAclError``."""
+        """List the source scopes the caller's scope reaches."""
         return await self._reader.list_sources(request)
 
     async def resolve_graph_nodes(

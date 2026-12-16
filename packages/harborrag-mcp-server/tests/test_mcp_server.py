@@ -173,33 +173,34 @@ async def test_factory_registers_tools_on_real_fastmcp_transport() -> None:
     assert [tool.name for tool in tools] == EXPECTED_READER_TOOLS
     assert tools[0].input_schema["required"] == ["query"]
 
-    path = next(tool for tool in tools if tool.name == "graph_path_search")
-    assert path.input_schema["additionalProperties"] is False
-    assert set(path.input_schema["properties"]) == {
-        "start_node",
-        "end_node",
-        "relationship_types",
-        "direction",
-        "max_depth",
-        "max_paths",
+    context = next(tool for tool in tools if tool.name == "get_document_context")
+    assert context.input_schema["additionalProperties"] is False
+    assert set(context.input_schema["properties"]) == {
+        "document_id",
+        "expected_document_version_id",
+        "anchor_chunk_id",
+        "anchor_section_path",
+        "cursor",
+        "limit",
+        "include_outline",
         "tenant_id",
     }
-    assert path.annotations is not None
-    assert path.annotations.read_only_hint is True
-    assert path.annotations.destructive_hint is False
-    assert path.annotations.idempotent_hint is True
-    assert path.annotations.open_world_hint is False
-    assert path.output_schema is not None
+    assert context.annotations is not None
+    assert context.annotations.read_only_hint is True
+    assert context.annotations.destructive_hint is False
+    assert context.annotations.idempotent_hint is True
+    assert context.annotations.open_world_hint is False
+    assert context.output_schema is not None
 
-    describe = next(tool for tool in tools if tool.name == "describe_graph")
-    assert describe.input_schema["additionalProperties"] is False
-    assert set(describe.input_schema["properties"]) == set()
-    assert describe.annotations is not None
-    assert describe.annotations.read_only_hint is True
-    assert describe.annotations.destructive_hint is False
-    assert describe.annotations.idempotent_hint is True
-    assert describe.annotations.open_world_hint is False
-    assert describe.output_schema is not None
+    whoami = next(tool for tool in tools if tool.name == "whoami")
+    assert whoami.input_schema["additionalProperties"] is False
+    assert set(whoami.input_schema["properties"]) == set()
+    assert whoami.annotations is not None
+    assert whoami.annotations.read_only_hint is True
+    assert whoami.annotations.destructive_hint is False
+    assert whoami.annotations.idempotent_hint is True
+    assert whoami.annotations.open_world_hint is False
+    assert whoami.output_schema is not None
 
 
 class BrokenTool(BaseTool):
@@ -450,7 +451,7 @@ async def test_tool_calls_need_a_key_token(monkeypatch) -> None:
     )
     guest = SimpleNamespace(claims={"sub": "guest-1", "role": "guest"}, client_id="client")
     server = McpServer(audit=McpAuditLog())
-    handler = _tool_handler(server, "describe_graph", request_caller)
+    handler = _tool_handler(server, "whoami", request_caller)
 
     texts = []
     for token in (owner, guest, None):
@@ -512,8 +513,8 @@ def test_the_transport_masks_details_of_an_unexpected_failure() -> None:
 async def test_a_refused_request_is_audited_before_it_is_rejected() -> None:
     """A key probing another tenant is exactly what the trail exists to show.
 
-    The test uses the tenant-scoped ``list_sources``, because ``describe_graph``
-    declares no tenant and cannot express this refusal. The refusal arrives as a
+    The test uses the tenant-scoped ``list_sources``, because ``whoami`` declares no
+    tenant and cannot express this refusal. The refusal arrives as a
     ToolError so the masked transport still names it.
 
     Kills: a refusal raised before the trail records it.
@@ -543,16 +544,16 @@ async def test_a_refused_request_is_audited_before_it_is_rejected() -> None:
 
 @pytest.mark.acl
 @pytest.mark.asyncio
-async def test_describe_graph_needs_no_tenant_on_the_default_transports() -> None:
-    """The one data-free tool that declares no tenant must not be refused for lacking one.
+async def test_whoami_needs_no_tenant_on_the_default_transports() -> None:
+    """The data-free tool that declares no tenant must not be refused for lacking one.
 
-    ``describe_graph`` is advertised as the call to make first, with no
-    arguments, and its schema forbids a ``tenant_id`` -- so a client could not
-    supply one even to work around a demand for it. A caller over its own tenant
-    and a caller over every tenant, who must name a tenant for data, both get it.
+    The schema of ``whoami`` forbids a ``tenant_id``, so a client could not supply one
+    even to work around a demand for it. A caller over its own tenant and a caller over
+    every tenant, who must name a tenant for data, both get their summary through the
+    transport's handler.
 
-    Kills: ``describe_graph`` put behind the access check, which refuses a caller over
-    every tenant for naming none.
+    Kills: ``whoami`` put behind the access check, which refuses a caller over every
+    tenant for naming none.
     """
     from harborrag_mcp_server.audit import McpAuditLog
     from harborrag_mcp_server.server import _tool_handler
@@ -562,8 +563,8 @@ async def test_describe_graph_needs_no_tenant_on_the_default_transports() -> Non
 
     for reader in (own, every):
         server = McpServer(audit=McpAuditLog(), access=reader.service)
-        handler = _tool_handler(server, "describe_graph", reader_callers(reader))
-        assert (await handler())["versions"]
+        handler = _tool_handler(server, "whoami", reader_callers(reader))
+        assert (await handler())["tenant_id"] == "demo"
 
 
 @pytest.mark.acl
@@ -579,7 +580,7 @@ async def test_a_tenant_free_tool_still_refuses_a_call_without_a_caller() -> Non
     from harborrag_mcp_server.server import _tool_handler
 
     server = McpServer(audit=McpAuditLog())
-    handler = _tool_handler(server, "describe_graph", None)
+    handler = _tool_handler(server, "whoami", None)
 
     with pytest.raises(ToolError, match="unauthenticated: invalid API key"):
         await handler()
@@ -593,9 +594,9 @@ async def test_the_audit_records_which_tenant_a_call_touched() -> None:
     """The first question asked of a trail, and it could not answer it.
 
     The ``vector_search`` call is rejected for its missing query; the point is
-    that the attempt is recorded against the tenant it aimed at. ``describe_graph``
-    takes no tenant, and ``vector_search`` records the canonical stripped value
-    that drove policy and validation.
+    that the attempt is recorded against the tenant it aimed at. ``whoami`` takes no
+    tenant, and ``vector_search`` records the canonical stripped value that drove
+    policy and validation.
     """
     from harborrag_mcp_server.audit import McpAuditLog
 
@@ -604,7 +605,7 @@ async def test_the_audit_records_which_tenant_a_call_touched() -> None:
     server = McpServer(audit=log, access=reader.service)
     caller = await reader_callers(reader)()
 
-    await server.call_tool("describe_graph", {}, caller=caller)
+    await server.call_tool("whoami", {}, caller=caller)
     with contextlib.suppress(Exception):
         await server.call_tool("vector_search", {"tenant_id": "  ACME  "}, caller=caller)
 

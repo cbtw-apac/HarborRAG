@@ -28,6 +28,13 @@ tools:
       top_k: 10
 ```
 
+The seven tools the server hides in this release, listed in
+[Hidden graph, entity and document-listing tools](README.md#hidden-graph-entity-and-document-listing-tools),
+may stay in the file. Their settings are still validated, and `GET /api/config`
+and the configuration editor still show them, but the server neither lists nor
+runs them, whatever `enabled` says. The shipped file keeps them, under a
+comment, for when they reopen.
+
 ### Tenant overrides
 
 Settings under a tenant ID in the `tenants:` map merge over the global values.
@@ -42,7 +49,7 @@ tenants:
           top_k: 8
   restricted:
     tools:
-      graph_subgraph_search:
+      list_sources:
         enabled: false
 ```
 
@@ -89,6 +96,10 @@ The configuration fails closed. It rejects:
 - unknown tools or fields
 - invalid types
 - defaults for required or tenant identity fields
+- defaults for `vector_search`'s `project_ids` and `source_ids`, which
+  [narrow a search](README.md#narrow-a-search-to-projects-and-sources); a
+  default for the `source_ids` of `list_sources`, which names source scopes,
+  still applies
 - stale revisions
 - limits above compiled safety ceilings
 
@@ -151,7 +162,7 @@ asyncio.run(main())
 ### Run in process
 
 An application or test can run the server in process. The module-level
-`list_tools()` returns the tool catalog as plain dictionaries, with no backend
+`list_tools()` returns the served tools as plain dictionaries, with no backend
 connection:
 
 ```python
@@ -201,4 +212,5 @@ asyncio.run(main())
 ```
 
 `server.list_tools()` returns `ToolSpec` objects with `.name` and
-`.input_schema`. An unknown tool name raises `ValueError`.
+`.input_schema`. Calling an unknown tool name, or a hidden one, raises
+`ValueError` with `Unknown MCP tool: <name>`.

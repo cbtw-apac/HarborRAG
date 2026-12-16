@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from acl_support import reader_callers, reader_context, tenant_reader
-from catalog_support import EXPECTED_READER_TOOLS
+from catalog_support import CLOSED_ON_MCP, EXPECTED_READER_TOOLS
 
 from harborrag_core.ingestion import (
     GraphEntityType,
@@ -16,12 +17,15 @@ from harborrag_core.ingestion import (
     KnowledgeNodeKind,
     ReadableSource,
 )
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.source_catalog import SourceEntityFacet
 from harborrag_engine.tools.reader_catalog import (
     FETCH_EVIDENCE_SPEC,
     GET_DOCUMENT_CONTEXT_SPEC,
     LIST_SOURCES_SPEC,
 )
+from harborrag_mcp_server.audit import McpAuditLog
+from harborrag_mcp_server.configuration import McpConfigurationStore
 from harborrag_mcp_server.server import McpServer, create_mcp_server
 from harborrag_runtime.reader_contracts import (
     DOCUMENT_CONTEXT_LIMIT,
@@ -135,6 +139,7 @@ class FakeReaderKnowledge:
                 else ()
             ),
             entity_summaries="idle" if page == 1 else "disabled",
+            labels=SourceLabels("tenant-1", "prj_1", f"src_{page}"),
         )
         return SourceListResponse(f"sources-{page}", (value,), has_more=page == 1)
 
@@ -181,17 +186,19 @@ class FakeRuntime:
 
 
 @pytest.mark.asyncio
-async def test_default_catalog_contains_all_shared_reader_and_graph_tools() -> None:
-    """The default catalog lists every reader and graph tool, describe_graph argument-free."""
+async def test_default_catalog_lists_the_served_reader_tools() -> None:
+    """The default catalog lists the served reader tools, ``whoami`` argument-free."""
     server = McpServer(runtime=FakeRuntime())  # type: ignore[arg-type]
-    assert [spec.name for spec in server.list_tools()] == EXPECTED_READER_TOOLS
-    assert server.list_tools()[4].input_schema == {
+    specs = {spec.name: spec for spec in server.list_tools()}
+    assert list(specs) == EXPECTED_READER_TOOLS
+    assert specs["whoami"].input_schema == {
         "type": "object",
         "properties": {},
         "additionalProperties": False,
     }
 
 
+@CLOSED_ON_MCP
 @pytest.mark.asyncio
 async def test_document_inventory_cursor_is_bound_to_tenant_and_principal() -> None:
     """A document list cursor works only for the tenant and principal it was made for."""
@@ -301,8 +308,11 @@ async def test_document_cursor_is_owner_bound_and_keeps_one_version() -> None:
 
 
 @pytest.mark.asyncio
-async def test_source_pagination_and_graph_resolution_are_explicit() -> None:
-    """The facet vocabulary find_entities filters by is discoverable per source."""
+async def test_source_pagination_is_explicit() -> None:
+    """Sources page with a cursor, and each shows the facet vocabulary of its entities.
+
+    Mutant killed: a cursor that keeps the scope alone, which skips its other sources.
+    """
     runtime = FakeRuntime()
     server = McpServer(runtime=runtime)  # type: ignore[arg-type]
     sources = await server.call_tool(
@@ -313,6 +323,73 @@ async def test_source_pagination_and_graph_resolution_are_explicit() -> None:
         {"tenant_id": "tenant-1", "limit": 1, "cursor": sources["next_cursor"]},
         context=reader_context("tenant-1"),
     )
+
+    assert [item["source_id"] for item in sources["sources"]] == ["source-1"]
+    assert [item["source_id"] for item in next_sources["sources"]] == ["source-2"]
+    resumed = runtime.knowledge.source_requests[-1]
+    assert (resumed.after_source_scope_id, resumed.after_labels) == ("source-1", ("prj_1", "src_1"))
+    assert sources["sources"][0]["entity_facets"] == [
+        {"name": "skill_set", "type": "text", "field": "Skill Set"}
+    ]
+    assert sources["sources"][0]["entity_summaries"] == "idle"
+    assert next_sources["sources"][0]["entity_facets"] == []
+    assert next_sources["sources"][0]["entity_summaries"] == "disabled"
+    jsonschema = pytest.importorskip("jsonschema")
+    jsonschema.validate(sources, LIST_SOURCES_SPEC.output_schema)
+    jsonschema.validate(next_sources, LIST_SOURCES_SPEC.output_schema)
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_alone_continues_a_page_of_another_size(tmp_path: Path) -> None:
+    """With the shipped defaults, a cursor is enough to read on from a page the caller sized.
+
+    Mutant killed: the configured default page size sent along with the cursor, which reads
+    as another request and is refused.
+    """
+    runtime = FakeRuntime()
+    server = McpServer(runtime=runtime)  # type: ignore[arg-type]
+    server.configuration = McpConfigurationStore.load(
+        path=Path(__file__).resolve().parents[3] / "config/mcp/server.yaml",
+        specs=[tool.spec for tool in server.tools or ()],
+        audit=McpAuditLog(path=tmp_path / "audit.jsonl"),
+        environment={},
+    )
+    context = reader_context("tenant-1")
+    sources = await server.call_tool("list_sources", {"limit": 1}, context=context)
+    document = {"document_id": "document-1"}
+    window = await server.call_tool(
+        "get_document_context", {**document, "limit": 1, "include_outline": True}, context=context
+    )
+
+    more_sources = await server.call_tool(
+        "list_sources", {"cursor": sources["next_cursor"]}, context=context
+    )
+    more_text = await server.call_tool(
+        "get_document_context", {**document, "cursor": window["next_cursor"]}, context=context
+    )
+
+    assert [item["source_id"] for item in more_sources["sources"]] == ["source-2"]
+    assert [item["chunk_id"] for item in more_text["chunks"]] == ["chunk-2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["project_ids", "source_ids"])
+async def test_a_trusted_context_refuses_narrowing_it_would_not_apply(field: str) -> None:
+    """Mutant killed: the lists ignored, so the call searches everything the context reaches."""
+    server = McpServer(runtime=FakeRuntime())  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="need a key"):
+        await server.call_tool(
+            "vector_search", {"query": "q", field: ["one"]}, context=reader_context("tenant-1")
+        )
+
+
+@CLOSED_ON_MCP
+@pytest.mark.asyncio
+async def test_graph_resolution_is_explicit() -> None:
+    """An ambiguous title resolves to every candidate node, with content not yet known."""
+    runtime = FakeRuntime()
+    server = McpServer(runtime=runtime)  # type: ignore[arg-type]
     resolved = await server.call_tool(
         "resolve_graph_nodes",
         {
@@ -323,17 +400,6 @@ async def test_source_pagination_and_graph_resolution_are_explicit() -> None:
         context=reader_context("tenant-1"),
     )
 
-    assert [item["source_id"] for item in sources["sources"]] == ["source-1"]
-    assert [item["source_id"] for item in next_sources["sources"]] == ["source-2"]
-    assert sources["sources"][0]["entity_facets"] == [
-        {"name": "skill_set", "type": "text", "field": "Skill Set"}
-    ]
-    assert sources["sources"][0]["entity_summaries"] == "idle"
-    assert next_sources["sources"][0]["entity_facets"] == []
-    assert next_sources["sources"][0]["entity_summaries"] == "disabled"
-    jsonschema = pytest.importorskip("jsonschema")
-    jsonschema.validate(sources, LIST_SOURCES_SPEC.output_schema)
-    jsonschema.validate(next_sources, LIST_SOURCES_SPEC.output_schema)
     assert resolved["resolution"] == "ambiguous"
     assert [item["node_key"] for item in resolved["candidates"]] == ["node-1", "node-2"]
     assert all(item["content_availability"] == "unknown" for item in resolved["candidates"])

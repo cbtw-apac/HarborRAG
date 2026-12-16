@@ -7,16 +7,22 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from catalog_support import EXPECTED_READER_TOOLS
 
 from harborrag_mcp_server.configuration.launch import load_launch_environment
 
+if TYPE_CHECKING:
+    from harborrag_mcp_server.configuration import McpConfigurationStore
+    from harborrag_mcp_server.server import McpServer
+
 pytestmark = pytest.mark.unit
 
 
 def _checkout(root: Path) -> None:
+    """Write a checkout with owner, read-only and model values, and an MCP file."""
     (root / "env").mkdir()
     (root / "env/.env.database").write_text(
         "POSTGRES_USER=owner\nPOSTGRES_PASSWORD=owner-secret\nPOSTGRES_DB=harbor\n"
@@ -82,18 +88,17 @@ def test_control_db_line_in_the_mcp_file_is_interpolated(tmp_path: Path) -> None
     """A control database URL in the MCP file is interpolated from the other values."""
     _checkout(tmp_path)
     mcp = tmp_path / "env/.env.mcp"
-    mcp.write_text(
-        mcp.read_text()
-        + 'HARBORRAG_CONTROL_DB_URL="postgresql+asyncpg://${POSTGRES_USER}@127.0.0.1:'
-        '${POSTGRES_PORT:-5432}/${POSTGRES_DB}"\n',
-        encoding="utf-8",
+    line = (
+        'HARBORRAG_CONTROL_DB_URL="postgresql+asyncpg://harborrag_mcp@127.0.0.1:'
+        '${POSTGRES_PORT:-5432}/${POSTGRES_DB}"\n'
     )
+    mcp.write_text(mcp.read_text() + line, encoding="utf-8")
     environment = {"POSTGRES_DB": "process-db"}
 
     load_launch_environment(checkout_root=tmp_path, environ=environment)
 
     assert environment["HARBORRAG_CONTROL_DB_URL"] == (
-        "postgresql+asyncpg://owner@127.0.0.1:5432/process-db"
+        "postgresql+asyncpg://harborrag_mcp@127.0.0.1:5432/process-db"
     )
 
 
@@ -219,10 +224,10 @@ def test_audit_path_from_env_file_reaches_the_launched_registry(
     env_file = tmp_path / "mcp.env"
     env_file.write_text(f"HARBORRAG_MCP_AUDIT_PATH={audit_path}\n", encoding="utf-8")
     monkeypatch.delenv("HARBORRAG_MCP_AUDIT_PATH")
-    configured = []
+    configured: list[McpServer] = []
     original = cli._configure_registry
 
-    def spy(registry, path):
+    def spy(registry: McpServer, path: str) -> McpConfigurationStore:
         configured.append(registry)
         return original(registry, path)
 

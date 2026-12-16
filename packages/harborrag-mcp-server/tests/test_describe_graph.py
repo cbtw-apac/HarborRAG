@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from acl_support import reader_context
+from catalog_support import CLOSED_ON_MCP
 from jsonschema.validators import validator_for
 
 from harborrag_core.chunking import (
@@ -21,6 +22,8 @@ from harborrag_core.ingestion.projection_contracts import (
     SEMANTIC_SCHEMA_VERSION,
 )
 from harborrag_engine.tools.describe_graph import DescribeGraphTool
+
+pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
@@ -149,6 +152,7 @@ async def test_describe_graph_payload_mutations_do_not_affect_later_calls() -> N
     assert await tool.call({}, principal_id="in-process") == original
 
 
+@CLOSED_ON_MCP
 @pytest.mark.asyncio
 @pytest.mark.parametrize("arguments", [{"query": "anything"}, {"for_tool": "vector_search"}])
 async def test_describe_graph_never_accepts_extra_arguments(arguments) -> None:
@@ -160,6 +164,7 @@ async def test_describe_graph_never_accepts_extra_arguments(arguments) -> None:
         await server.call_tool("describe_graph", arguments, context=reader_context("tenant-1"))
 
 
+@CLOSED_ON_MCP
 @pytest.mark.asyncio
 async def test_describe_graph_can_be_disabled_through_configuration(tmp_path) -> None:
     """Disabled in the configuration, the tool is unlisted and refused."""
