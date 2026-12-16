@@ -290,6 +290,38 @@ expires. Both are UTC. Its shape:
 }
 ```
 
+### The HTTP end-to-end suites
+
+`packages/harborrag-app/tests/acl_e2e/` sends a request to every HTTP route the API serves,
+with every canary key. Each answer must have its expected status, and no body may hold a
+canary token the key must never find. A 404 must read exactly as the answer to the same
+request naming unknown IDs. Every passage, citation or listed connection must name exactly
+one source, a source the key reads, and the one source or project the request names when it
+names one. A passage that names no source fails, whatever the other passages hold. The same
+folder holds the access-control demo, one test per step, the outage tests and the check
+that logs and traces hold no document text or key. The expected status of each route and
+key is in `e2e_expected.py`, and the one request the matrix sends to each route is in
+`MATRIX_REQUESTS` in `e2e_target.py`. A new route needs an entry in both, or
+`test_http_matrix_tables.py` fails.
+
+Apart from the checks in `test_http_matrix_tables.py`, these tests carry the `e2e` and `acl`
+markers, so a plain package run leaves them out and the `acl-gates` job runs them. They
+serve the app in the test process over the canary corpus, reset into a copy of the
+disposable PostgreSQL's template and into the disposable Qdrant, behind proxies the outage
+tests cut. Every other service the app could reach is a closed port. To run them alone:
+
+```bash
+HARBORRAG_ACL_STRICT=1 \
+HARBORRAG_ACL_TEST_POSTGRES_URL=postgresql+asyncpg://<user>:<password>@127.0.0.1:5432/harborrag_acl \
+HARBORRAG_ACL_TEST_QDRANT_URL=http://127.0.0.1:6333 \
+  .venv/bin/python -m pytest packages/harborrag-app/tests/acl_e2e -m "e2e and acl" -n 0 -p no:cacheprovider
+```
+
+One canary world serves the whole run. A test that changes access, such as one that revokes
+a grant, puts it back before it ends. Two records stay, because no route deletes them: one
+fixed demo user, `demo.hr@example.com`, which every run reuses, and one chat session of
+`hr.user` holding a question and its cited answer, which later runs also reuse.
+
 ## Quality and documentation checks
 
 The full local quality set is listed in
