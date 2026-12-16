@@ -97,6 +97,57 @@ def test_control_db_line_in_the_mcp_file_is_interpolated(tmp_path: Path) -> None
     )
 
 
+@pytest.mark.acl
+@pytest.mark.parametrize(
+    "control_url", ["postgresql+asyncpg://me@elsewhere:5432/mine", "sqlite+aiosqlite:///mine.db"]
+)
+def test_keys_of_another_control_database_are_not_checked_in_the_local_stack(
+    tmp_path: Path, control_url: str
+) -> None:
+    """With a control database of its own, the server keeps no access login of the local stack.
+
+    Kills: the local login filled in beside it, which refuses every valid key, and a start
+    refused because the local stack's search password is missing.
+    """
+    _checkout(tmp_path)
+    database = tmp_path / "env/.env.database"
+    database.write_text(
+        database.read_text().replace("POSTGRES_SEARCH_PASSWORD=search@pass\n", ""), encoding="utf-8"
+    )
+    environment = {"HARBORRAG_CONTROL_DB_URL": control_url}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+
+    assert environment["HARBORRAG_CONTROL_DB_URL"] == control_url
+    assert "HARBORRAG_ACCESS_DB_URL" not in environment
+
+
+@pytest.mark.acl
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (
+            "postgresql+asyncpg://harborrag_search:pw@127.0.0.1:5432/${POSTGRES_DB}",
+            "postgresql+asyncpg://harborrag_search:pw@127.0.0.1:5432/harbor",
+        ),
+        ("", "postgresql+asyncpg://harborrag_search:search%40pass@localhost:5432/harbor"),
+    ],
+    ids=["reference", "blank"],
+)
+def test_access_db_line_in_the_mcp_file_is_interpolated(
+    tmp_path: Path, line: str, expected: str
+) -> None:
+    """Kills: a reference used as the literal password, and a blank line kept as the URL."""
+    _checkout(tmp_path)
+    mcp = tmp_path / "env/.env.mcp"
+    mcp.write_text(mcp.read_text() + f"HARBORRAG_ACCESS_DB_URL={line}\n", encoding="utf-8")
+    environment: dict[str, str] = {}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+
+    assert environment["HARBORRAG_ACCESS_DB_URL"] == expected
+
+
 def test_unresolved_control_db_line_names_the_variable_not_secrets(tmp_path: Path) -> None:
     """An unresolved reference names its variable and quotes no secret."""
     _checkout(tmp_path)

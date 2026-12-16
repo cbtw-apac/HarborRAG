@@ -7,7 +7,11 @@ from datetime import timedelta
 
 import pytest
 
-from harborrag_core.contracts.errors import HarborAuthError, HarborAuthorizationUnavailableError
+from harborrag_core.contracts.errors import (
+    HarborAuthError,
+    HarborAuthorizationUnavailableError,
+    KeyChecksBusyError,
+)
 from harborrag_core.ports.access import LoadedKey
 from harborrag_core.schemas.ids import ApiKeyId, TenantId
 from harborrag_core.security.access_admin import AuditActor, KeyIssue
@@ -487,7 +491,7 @@ async def test_unverified_key_is_unavailable_when_no_read_frees_up_in_time(
     try:
         await asyncio.sleep(0.01)
         reads_before = store.calls["load_key"]
-        with pytest.raises(HarborAuthorizationUnavailableError):
+        with pytest.raises(KeyChecksBusyError):
             await asyncio.wait_for(service.context_for_key(raw_keys["hr.user"]), timeout=0.5)
         reads_after = store.calls["load_key"]
     finally:
