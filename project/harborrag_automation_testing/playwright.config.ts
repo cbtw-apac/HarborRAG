@@ -30,7 +30,9 @@ export default defineConfig({
           tms: { urlTemplate: `${jiraBaseUrl}/browse/%s` }
         }
       }
-    ]
+    ],
+    // Writes test-runner-ui/results.json, which the Test Runner UI and its dashboard read.
+    ['./src/config/runnerResultsReporter.ts']
   ],
   use: {
     baseURL: config.baseUrl,

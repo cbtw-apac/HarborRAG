@@ -19,22 +19,19 @@
 //   QDRANT_URL                               without it the Qdrant checks of steps 1, 2, 3, 5, 7, 8 are left out (noted in the report)
 //   CI                                       when set, a missing setting fails the run instead of skipping
 //
-// Fixture data (keywords, texts, issue types) is fixed by ticket HARBORRAG-1353. The issue keys are read from the seed label. Change it only together with the ticket.
+// Fixture data (keywords, texts, issue types) is fixed by ticket HARBORRAG-1353. The issue keys are fixed by the ticket (AIKH-2559, AIKH-2560, AIKH-2561); the pre-condition checks that the seed label is on exactly these. Change it only together with the ticket.
 // Run with one worker. Steps read the run state file, so one step run with -g needs the same HARBORRAG_E2E_RUN_ID.
 
 import { test, expect, request as playwrightRequest, type APIRequestContext } from '@playwright/test';
-import { processedRefs } from '../../../../../src/api/services/IngestionDocuments';
-import { runIngestionOnce, type IngestionCounters } from '../../../../../src/api/services/IngestionRunner';
+import { listAllIngestionDocuments } from '../../../../../src/api/services/IngestionDocuments';
+import { runIngestionStep, type IngestionStepRecord } from '../../../../../src/api/services/IngestionRunner';
 import { config, missingEnv } from '../../../../../src/config/env';
 import { skipIfEnvMissing } from '../../../../../src/fixtures/EnvGuard';
 import { jiraConnectionBody } from '../../../../../src/services/atlassian/JiraConnection';
 import { JiraService } from '../../../../../src/services/atlassian/JiraService';
 import { JiraWriter, adfFromText, type AdfDocument } from '../../../../../src/services/atlassian/JiraWriter';
-import { readIssueFields, searchKeysByLabel, waitUntilSearchable } from '../../../../../src/services/atlassian/JiraRunData';
-import { graphDataReader } from '../../../../../src/services/falkor/GraphDataReader';
-import { IngestionGraphReader } from '../../../../../src/services/falkor/IngestionGraphReader';
-import { scrollAll } from '../../../../../src/services/qdrant/QdrantScroll';
-import type { QdrantPoint } from '../../../../../src/services/qdrant/QdrantClient';
+import { findIssuesByTags, readIssueFields, searchKeysByLabel, waitUntilSearchable } from '../../../../../src/services/atlassian/JiraRunData';
+import { commentChunkCount, contentsOf, expectChunksUntouched, readStores, type Stores, type StoreSnapshot } from '../../../../../src/e2e/IngestionStores';
 import { createRunContext } from '../../../../../src/e2e/RunContext';
 import { jiraIssueRef } from '../../../../../src/services/atlassian/JiraRefs';
 import { McpClient } from '../../../../../src/services/mcp/McpClient';
@@ -43,9 +40,11 @@ import { chunkIds, chunkSnapshot, mentioning, searchHits, type ChunkSnapshot } f
 
 // ---- Fixture data (ticket HARBORRAG-1353) ----
 
-const CONNECTION_ID = 'jira-main';
+const CONNECTION_ID = 'jira-main-1353';
 const JIRA_PROJECT = config.atlassian.jiraProjectKey ?? "";
 const LABEL = 'auto-e2e-jira-harborrag-1353';
+/** The seed issues of ticket HARBORRAG-1353 (Story, Task, Bug). The label check must find exactly these. */
+const SEED_KEYS = ['AIKH-2559', 'AIKH-2560', 'AIKH-2561'];
 
 /** The seed issues, found by label in the pre-condition test. Roles: Story (edited in step 3), Task (comment in step 5), Bug (never changed). */
 type Seed = { keys: string[]; edit: string; comment: string; control: string };
@@ -78,7 +77,7 @@ const TEMPORAL_ENV = ['TEMPORAL_UI_URL', 'HARBORRAG_TEMPORAL_NAMESPACE'];
 // The reader key is bound to one tenant, so it must belong to the tenant this run creates.
 const MCP_ENV = ['HARBORRAG_MCP_URL', 'HARBORRAG_MCP_READER_KEY'];
 
-type StepRecord = { ingestionId: string; processed: string[]; documents: number; counters: IngestionCounters };
+type StepRecord = IngestionStepRecord;
 
 type Jira02State = {
   tenant: string;
@@ -99,14 +98,6 @@ type Jira02State = {
   done: string[];
 };
 
-/** What the two stores hold for the run tenant at one moment. The Qdrant part is missing when QDRANT_URL is not set. */
-type StoreSnapshot = {
-  issueNodes: string[];
-  commentNodes: number;
-  chunkNodes: number;
-  qdrant?: { chunkIdsByIssue: Record<string, string[]>; contentHashes: string[] };
-};
-
 const { runId, state, save: saveState } = createRunContext<Jira02State>('e2e-jira-1353', (id) => ({
   tenant: `e2e_jira_f02_${id}`,
   project: `e2e-jira-f02-${id}`,
@@ -124,7 +115,7 @@ const issueRef = (key: string): string => jiraIssueRef(JIRA_PROJECT, key);
 
 /** Runs one ingestion of the run's connection, records what it processed, and checks it succeeded. */
 async function runIngestion(request: APIRequestContext, step: string, mode: 'incremental' | 'force'): Promise<StepRecord> {
-  const run = await runIngestionOnce(request, state.tenant, {
+  const record = await runIngestionStep(request, state.tenant, step, {
     projectId: state.project,
     projectName: `E2E Jira 1353 ${runId}`,
     connectionId: CONNECTION_ID,
@@ -140,14 +131,6 @@ async function runIngestion(request: APIRequestContext, step: string, mode: 'inc
     mode,
     limitMs: RUN_LIMIT_MS
   });
-  expect(run.current, `${step} run ends SUCCESS`).toBe('succeeded');
-
-  const record: StepRecord = {
-    ingestionId: run.ingestionId,
-    processed: processedRefs(run.documents),
-    documents: run.documents.length,
-    counters: run.detail.counters
-  };
   state.steps[step] = record;
   saveState();
   return record;
@@ -158,75 +141,16 @@ const hitsFor = (mcp: McpClient, query: string) => searchHits(mcp, state.tenant,
 
 // ---- Store checks: FalkorDB and Qdrant after each ingestion ----
 
-type Stores = { snapshot: StoreSnapshot; points: QdrantPoint[] };
-
-/** The Qdrant checks need QDRANT_URL. Without it they are left out and the test report says so (CI fails instead). */
-function qdrantConfigured(): boolean {
-  if (missingEnv('QDRANT_URL').length === 0) return true;
-  if (config.isCI) throw new Error('QDRANT_URL must be set on CI');
-  test.info().annotations.push({ type: 'skipped-check', description: 'Qdrant checks left out: QDRANT_URL not set in .env' });
-  return false;
-}
-
-const contentsOf = (points: QdrantPoint[], issueKey: string): string[] =>
-  points.filter((point) => point.payload?.issue_key === issueKey).map((point) => String(point.payload?.content));
-
-const commentChunkCount = (points: QdrantPoint[], issueKey: string): number =>
-  points.filter((point) => point.payload?.issue_key === issueKey && String(point.payload?.chunk_kind) === 'comment').length;
-
-/**
- * Reads what FalkorDB and Qdrant hold for the run tenant, checks that they agree with each other and with the run's
- * issues, and keeps the snapshot under `step` so the next step can compare against it.
- */
+/** Reads the run tenant's stores (checks in src/e2e/IngestionStores) and keeps the snapshot under `step` for the next step. */
 async function recordStores(step: string, issueKeys: string[]): Promise<Stores> {
-  const graphName = await graphDataReader.resolveGraphNameForTenant(state.tenant);
-  expect(graphName, 'the run tenant must have a FalkorDB graph').toBeTruthy();
-  const graph = new IngestionGraphReader(graphName!);
-  const snapshot: StoreSnapshot = {
-    issueNodes: await graph.logicalIds('jira_issue'),
-    commentNodes: await graph.countEntities('comment'),
-    chunkNodes: await graph.countChunks()
-  };
-
-  let points: QdrantPoint[] = [];
-  if (qdrantConfigured()) {
-    points = await scrollAll(`harborrag_${state.tenant}_evidence`, { must: [{ key: 'connector_type', match: { value: 'jira' } }] });
-    const chunkIdsByIssue: Record<string, string[]> = {};
-    for (const point of points) {
-      const key = String(point.payload?.issue_key);
-      (chunkIdsByIssue[key] ??= []).push(String(point.payload?.chunk_id));
-    }
-    for (const ids of Object.values(chunkIdsByIssue)) ids.sort();
-    snapshot.qdrant = { chunkIdsByIssue, contentHashes: points.map((point) => String(point.payload?.content_hash)).sort() };
-  }
-
-  // The graph holds one node per run issue (a duplicate node would show up twice) and chunk nodes.
-  expect(snapshot.issueNodes, `${step}: FalkorDB holds one issue node per run issue`).toEqual([...issueKeys].sort());
-  expect(snapshot.chunkNodes, `${step}: FalkorDB holds chunk nodes`).toBeGreaterThan(0);
-  if (snapshot.qdrant) {
-    const ids = Object.values(snapshot.qdrant.chunkIdsByIssue).flat();
-    expect(new Set(ids).size, `${step}: no chunk_id appears twice in Qdrant`).toBe(ids.length);
-    expect(Object.keys(snapshot.qdrant.chunkIdsByIssue).sort(), `${step}: Qdrant holds chunks of every run issue and of no other`).toEqual(
-      [...issueKeys].sort()
-    );
-    expect(snapshot.chunkNodes, `${step}: FalkorDB chunk nodes equal the Qdrant points`).toBe(points.length);
-  }
-
-  state.stores[step] = snapshot;
+  const stores = await readStores(state.tenant, step, issueKeys, 'jira');
+  state.stores[step] = stores.snapshot;
   saveState();
-  return { snapshot, points };
+  return stores;
 }
 
 /** The previous step's snapshot, or undefined when it was not taken (for example after a partial rerun). */
 const storesOf = (step: string): StoreSnapshot | undefined => state.stores[step];
-
-/** The chunks of these issues are exactly the ones the previous step saw: the run did not touch them. */
-function expectChunksUntouched(prev: StoreSnapshot | undefined, now: StoreSnapshot, issueKeys: string[], why: string): void {
-  if (!prev?.qdrant || !now.qdrant) return;
-  for (const key of issueKeys) {
-    expect(now.qdrant.chunkIdsByIssue[key], `${key} chunks are untouched (${why})`).toEqual(prev.qdrant.chunkIdsByIssue[key]);
-  }
-}
 
 /** The seed issues of the run. Throws until the pre-condition test has found them. */
 const seed = (): Seed => {
@@ -238,16 +162,10 @@ const editKey = (): string => seed().edit;
 const commentKey = (): string => seed().comment;
 const controlKey = (): string => seed().control;
 
-/** Finds the roles by the tag in each summary: (Story), (Task), (Bug). Each tag must be on exactly one seed issue. */
+/** Finds the roles by the tag in each summary: (Story), (Task), (Bug). */
 async function findSeed(jira: JiraService, keys: string[]): Promise<Seed> {
-  const summaries: Record<string, string> = {};
-  for (const key of keys) summaries[key] = String((await jira.getIssue(key, ['summary'])).fields.summary);
-  const byTag = (tag: string): string => {
-    const matches = keys.filter((key) => summaries[key].includes(`(${tag})`));
-    if (matches.length !== 1) throw new Error(`expected one seed issue tagged (${tag}), found ${matches.length}`);
-    return matches[0];
-  };
-  return { keys: [...keys].sort(), edit: byTag('Story'), comment: byTag('Task'), control: byTag('Bug') };
+  const byTag = await findIssuesByTags(jira, keys, ['Story', 'Task', 'Bug']);
+  return { keys: [...keys].sort(), edit: byTag.Story, comment: byTag.Task, control: byTag.Bug };
 }
 
 // ---- Tests ----
@@ -282,7 +200,8 @@ test.describe('HARBORRAG-1353 Jira incremental and force E2E', { tag: ['@HARBORR
           await writer.deleteComment(commentKey(), state.commentId);
           state.commentId = undefined;
           saveState();
-        }      } finally {
+        }
+      } finally {
         await context.dispose();
       }
     }
@@ -297,9 +216,9 @@ test.describe('HARBORRAG-1353 Jira incremental and force E2E', { tag: ['@HARBORR
     const jira = new JiraService(request, jiraBase);
     // Step 7 creates its issue without the label, so the labelled set is exactly the seed issues.
     const labelled = await searchKeysByLabel(jira, JIRA_PROJECT, LABEL);
-    expect(labelled.length, `three issues labelled ${LABEL}`).toBe(3);
-    state.seed = await findSeed(jira, labelled);
-    state.issueKeys = [...new Set([...labelled, ...state.issueKeys])];
+    expect([...labelled].sort(), `the label ${LABEL} is on exactly the ticket seed issues`).toEqual([...SEED_KEYS].sort());
+    state.seed = await findSeed(jira, SEED_KEYS);
+    state.issueKeys = [...new Set([...SEED_KEYS, ...state.issueKeys])];
     saveState();
 
     const comments = (await readIssueFields(jira, commentKey())).fields.comment.total;
@@ -339,6 +258,9 @@ test.describe('HARBORRAG-1353 Jira incremental and force E2E', { tag: ['@HARBORR
     const record = await runIngestion(request, 'step2', 'incremental');
     expect(record.processed, 'no issue is processed again when nothing changed').toEqual([]);
     expect(record.documents, 'the 3 documents are still there').toBe(3);
+    // Ticket step 2: GET documents?status=skipped returns the 3 seed documents. The API takes the lowercase value.
+    const skipped = await listAllIngestionDocuments(request, state.tenant, record.ingestionId, 'skipped');
+    expect(skipped.map((doc) => doc.document_ref).sort(), 'all 3 seed documents are SKIPPED').toEqual(seedKeys().map(issueRef).sort());
     if (mcp) {
       expect((await listDocuments(mcp, state.tenant)).documents.length, 'list_documents still shows 3 documents').toBe(3);
       const hits = mentioning(await hitsFor(mcp, OLD_KEYWORD), editKey());

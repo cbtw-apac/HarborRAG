@@ -14,12 +14,18 @@ export function processedRefs(documents: IngestionDocument[]): string[] {
     .sort();
 }
 
-/** Walks every page of one ingestion's documents (cursor pagination) for the given tenant. */
-export async function listAllIngestionDocuments(request: APIRequestContext, tenant: string, ingestionId: string): Promise<IngestionDocument[]> {
+/** Walks every page of one ingestion's documents (cursor pagination) for the given tenant, optionally filtered by status. */
+export async function listAllIngestionDocuments(
+  request: APIRequestContext,
+  tenant: string,
+  ingestionId: string,
+  status?: 'all' | 'succeeded' | 'skipped' | 'failed'
+): Promise<IngestionDocument[]> {
   const items: IngestionDocument[] = [];
   let cursor: string | null = null;
   for (let page = 0; page < 50; page++) {
     const query: Record<string, string | number> = { limit: 100 };
+    if (status) query.status = status;
     if (cursor) query.cursor = cursor;
     const response = await call(request, 'GET', `${INGESTIONS}/${ingestionId}/documents`, {
       caller: 'admin',

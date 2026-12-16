@@ -62,3 +62,20 @@ export function expectErrorBody(body: unknown, expectedStatus: number): void {
     throw new Error(`Expected a non-empty error.trace_id for HTTP ${expectedStatus}.`);
   }
 }
+
+/**
+ * Asserts a control call (pause, resume, cancel) was refused with 409 invalid_state and the given message.
+ * The message must match exactly, unless `exact` is false, in which case it must contain the message.
+ */
+export async function expectRefusedState(
+  response: APIResponse,
+  message: string,
+  options: { exact?: boolean } = {}
+): Promise<void> {
+  const body = await expectError(response, 409, 'invalid_state');
+  if (options.exact === false) {
+    expect(body.error.message, 'refusal message').toContain(message);
+  } else {
+    expect(body.error.message, 'refusal message').toBe(message);
+  }
+}

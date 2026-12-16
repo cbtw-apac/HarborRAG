@@ -1,4 +1,13 @@
-import type { McpClient } from './McpClient';
+import type { APIRequestContext } from '@playwright/test';
+import { config } from '../../config/env';
+import { McpClient } from './McpClient';
+
+/** An MCP reader on the test's own request context, already initialized. Shared by the Jira and Confluence E2E specs. */
+export async function openMcpReader(request: APIRequestContext): Promise<McpClient> {
+  const client = new McpClient(request, config.mcp.url, config.mcp.readerKey ?? '');
+  await client.initialize();
+  return client;
+}
 
 /** One source as list_sources returns it (only the fields the checks use). */
 export type McpSource = {

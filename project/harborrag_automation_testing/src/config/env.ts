@@ -121,6 +121,8 @@ export const config = {
     apiToken: optional('HARBORRAG_V2_ATLASSIAN_API_TOKEN'),
     /** A token revoked in Atlassian: run D of HARBORRAG-1368 (step 1). */
     revokedApiToken: optional('HARBORRAG_E2E_CONF_REVOKED_TOKEN'),
+    /** A Jira token revoked in Atlassian: run D of HARBORRAG-1355 (step 1). */
+    jiraRevokedApiToken: optional('HARBORRAG_E2E_JIRA_REVOKED_TOKEN'),
     jiraProjectKey: optional('HARBORRAG_V2_JIRA_PROJECT_KEY'),
     confluenceSpaceKey: optional('HARBORRAG_V2_CONFLUENCE_SPACE_KEY')
   },

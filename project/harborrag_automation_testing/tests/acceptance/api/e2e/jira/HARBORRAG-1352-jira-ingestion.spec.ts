@@ -46,7 +46,7 @@ import { IngestionGraphReader } from '../../../../../src/services/falkor/Ingesti
 import { splitAttachments, type JiraAttachment } from '../../../../../src/services/atlassian/JiraAttachments';
 import { jiraConnectionBody } from '../../../../../src/services/atlassian/JiraConnection';
 import { JiraService } from '../../../../../src/services/atlassian/JiraService';
-import { jiraTimeMs, snapshotIssuesByLabel, type JiraSnapshot } from '../../../../../src/services/atlassian/JiraRunData';
+import { issuesByTags, jiraTimeMs, snapshotIssuesByLabel, type JiraSnapshot } from '../../../../../src/services/atlassian/JiraRunData';
 import { requireSnapshot, type JiraRunRoles, type RunState } from '../../../../../src/services/atlassian/JiraRunState';
 import { jiraAttachmentRef, jiraIssueRef } from '../../../../../src/services/atlassian/JiraRefs';
 import { createRunContext, requireStored } from '../../../../../src/e2e/RunContext';
@@ -74,25 +74,25 @@ const ZEPHYR_KEYWORD = 'Zephyr-Alpha-7731';
 const PDF_FILE = 'AUTO_Test_PDF_10_Pages_AUTO-PDF-KEY-4B7E2D.pdf';
 const PDF_KEYWORD = 'AUTO-PDF-KEY-4B7E2D';
 const YML_FILE = 'AUTO_LOC_Test_YML_LOC-YML-KEY-6A5B4C.yml';
-const UNSUPPORTED_KEYWORDS = ['LOC-YML-KEY-6A5B4C', 'LOC-YML-NEW-1D2E3F'];
+const UNSUPPORTED_KEYWORDS = ['LOC-YML-KEY-6A5B4C'];
 
 /** The 15 supported attachments on the attachments issue and the keywords each one carries in its content. */
 const SUPPORTED_ATTACHMENTS: Array<{ file: string; keywords: string[] }> = [
-  { file: 'AUTO_Test_PDF_10_Pages_AUTO-PDF-KEY-4B7E2D.pdf', keywords: ['AUTO-PDF-KEY-4B7E2D', 'LOC-PDF-NEW-7E8F9A'] },
-  { file: 'AUTO_Test_DOCX_10_Pages_AUTO-DOCX-KEY-9F2A1C.docx', keywords: ['AUTO-DOCX-KEY-9F2A1C', 'LOC-DOCX-NEW-8F9A0B'] },
-  { file: 'AUTO_Test_PPTX_10_Slides_AUTO-PPTX-KEY-E1F5B9.pptx', keywords: ['AUTO-PPTX-KEY-E1F5B9', 'LOC-PPTX-NEW-9A0B1C'] },
-  { file: 'AUTO_Test_XLSX_10_Sheets_AUTO-XLSX-KEY-C8D3A6.xlsx', keywords: ['AUTO-XLSX-KEY-C8D3A6', 'LOC-XLSX-NEW-0B1C2D'] },
-  { file: 'AUTO_Test_Image_AUTO-PNG-KEY-6A4C2E.png', keywords: ['AUTO-PNG-KEY-6A4C2E', 'LOC-PNG-NEW-2B8C9D'] },
-  { file: 'AUTO_Test_Image_AUTO-JPG-KEY-3D9F7B.jpg', keywords: ['AUTO-JPG-KEY-3D9F7B', 'LOC-JPG-NEW-3A7B8C'] },
-  { file: 'AUTO_LOC_Test_CSV_LOC-CSV-KEY-5E6F7A.csv', keywords: ['LOC-CSV-KEY-5E6F7A', 'LOC-CSV-NEW-8A1B2C'] },
-  { file: 'AUTO_LOC_Test_MD_LOC-MD-KEY-1A2B3C.md', keywords: ['LOC-MD-KEY-1A2B3C', 'LOC-MD-NEW-7C3D4E'] },
-  { file: 'AUTO_LOC_Test_MARKDOWN_LOC-MARKDOWN-KEY-2B3C4D.markdown', keywords: ['LOC-MARKDOWN-KEY-2B3C4D', 'LOC-MARKDOWN-NEW-9B2C3D'] },
-  { file: 'AUTO_LOC_Test_TXT_LOC-TXT-KEY-3C4D5E.txt', keywords: ['LOC-TXT-KEY-3C4D5E', 'LOC-TXT-NEW-6D4E5F'] },
-  { file: 'AUTO_LOC_Test_HTML_LOC-HTML-KEY-4D5E6F.html', keywords: ['LOC-HTML-KEY-4D5E6F', 'LOC-HTML-NEW-5E5F6A'] },
-  { file: 'AUTO_LOC_Test_ODT_LOC-ODT-KEY-6F7A8B.odt', keywords: ['LOC-ODT-KEY-6F7A8B', 'LOC-ODT-NEW-A1B2C3'] },
-  { file: 'AUTO_LOC_Test_EPUB_LOC-EPUB-KEY-8B9C0D.epub', keywords: ['LOC-EPUB-KEY-8B9C0D', 'LOC-EPUB-NEW-E5C5D6'] },
-  { file: 'AUTO_LOC_Test_DOC_LOC-DOC-KEY-9C0D1E.doc', keywords: ['LOC-DOC-KEY-9C0D1E', 'LOC-DOC-NEW-0E1F2A'] },
-  { file: 'AUTO_LOC_Test_Image_LOC-JPEG-KEY-7A8B9C.jpeg', keywords: ['LOC-JPEG-KEY-7A8B9C', 'LOC-JPEG-NEW-4F6A7B'] }
+  { file: 'AUTO_Test_PDF_10_Pages_AUTO-PDF-KEY-4B7E2D.pdf', keywords: ['AUTO-PDF-KEY-4B7E2D'] },
+  { file: 'AUTO_Test_DOCX_10_Pages_AUTO-DOCX-KEY-9F2A1C.docx', keywords: ['AUTO-DOCX-KEY-9F2A1C'] },
+  { file: 'AUTO_Test_PPTX_10_Slides_AUTO-PPTX-KEY-E1F5B9.pptx', keywords: ['AUTO-PPTX-KEY-E1F5B9'] },
+  { file: 'AUTO_Test_XLSX_10_Sheets_AUTO-XLSX-KEY-C8D3A6.xlsx', keywords: ['AUTO-XLSX-KEY-C8D3A6'] },
+  { file: 'AUTO_Test_Image_AUTO-PNG-KEY-6A4C2E.png', keywords: ['AUTO-PNG-KEY-6A4C2E'] },
+  { file: 'AUTO_Test_Image_AUTO-JPG-KEY-3D9F7B.jpg', keywords: ['AUTO-JPG-KEY-3D9F7B'] },
+  { file: 'AUTO_LOC_Test_CSV_LOC-CSV-KEY-5E6F7A.csv', keywords: ['LOC-CSV-KEY-5E6F7A'] },
+  { file: 'AUTO_LOC_Test_MD_LOC-MD-KEY-1A2B3C.md', keywords: ['LOC-MD-KEY-1A2B3C'] },
+  { file: 'AUTO_LOC_Test_MARKDOWN_LOC-MARKDOWN-KEY-2B3C4D.markdown', keywords: ['LOC-MARKDOWN-KEY-2B3C4D'] },
+  { file: 'AUTO_LOC_Test_TXT_LOC-TXT-KEY-3C4D5E.txt', keywords: ['LOC-TXT-KEY-3C4D5E'] },
+  { file: 'AUTO_LOC_Test_HTML_LOC-HTML-KEY-4D5E6F.html', keywords: ['LOC-HTML-KEY-4D5E6F'] },
+  { file: 'AUTO_LOC_Test_ODT_LOC-ODT-KEY-6F7A8B.odt', keywords: ['LOC-ODT-KEY-6F7A8B'] },
+  { file: 'AUTO_LOC_Test_EPUB_LOC-EPUB-KEY-8B9C0D.epub', keywords: ['LOC-EPUB-KEY-8B9C0D'] },
+  { file: 'AUTO_LOC_Test_DOC_LOC-DOC-KEY-9C0D1E.doc', keywords: ['LOC-DOC-KEY-9C0D1E'] },
+  { file: 'AUTO_LOC_Test_Image_LOC-JPEG-KEY-7A8B9C.jpeg', keywords: ['LOC-JPEG-KEY-7A8B9C'] }
 ];
 const SUPPORTED_ATTACHMENT_COUNT = 15;
 
@@ -122,12 +122,9 @@ const zephyrIssue = (): string => requireRoles().zephyr;
 
 /** Finds the run issues by the tag in their summary, e.g. [TDC-4]. Each tag must be on exactly one issue of the snapshot. */
 function findRoles(snapshot: JiraSnapshot): JiraRunRoles {
-  const byTag = (tag: string): string => {
-    const keys = snapshot.issueKeys.filter((key) => snapshot.issues[key].summary.includes(`[${tag}]`));
-    if (keys.length !== 1) throw new Error(`expected one run issue tagged [${tag}], found ${keys.length} (${keys.join(', ')})`);
-    return keys[0];
-  };
-  return { attachments: byTag('AUTO-7'), pdfYml: byTag('AMAST-3'), comments: byTag('TDC-5'), zephyr: byTag('TDC-4') };
+  const summaries = Object.fromEntries(snapshot.issueKeys.map((key) => [key, snapshot.issues[key].summary]));
+  const byTag = issuesByTags(summaries, snapshot.issueKeys, ['AUTO-7', 'AMAST-3', 'TDC-5', 'TDC-4'], (tag) => `[${tag}]`);
+  return { attachments: byTag['AUTO-7'], pdfYml: byTag['AMAST-3'], comments: byTag['TDC-5'], zephyr: byTag['TDC-4'] };
 }
 
 // ---- Helpers local to this spec ----

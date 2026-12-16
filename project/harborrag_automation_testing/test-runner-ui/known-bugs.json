@@ -16,5 +16,8 @@
   ],
   "tests/acceptance/api/http-v2.0.0/chat/HARBORRAG-1435-chat.spec.ts::CHAT_TC_015 AC10 list my sessions: another reader\\'s session is not in the list": [
     "HARBORRAG-1610"
+  ],
+  "tests/acceptance/api/e2e/jira/HARBORRAG-1352-jira-ingestion.spec.ts::Step 3 Run detail and documents: unsupported file is skipped, every supported file succeeds": [
+    "HARBORRAG-1583"
   ]
 }

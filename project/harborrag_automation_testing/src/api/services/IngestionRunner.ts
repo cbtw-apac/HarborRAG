@@ -1,9 +1,9 @@
-import type { APIRequestContext } from '@playwright/test';
+import { expect, type APIRequestContext } from '@playwright/test';
 import { call, type CallOptions } from '../clients/V2ApiClient';
 import { expectMatchesSchema } from '../contract/OpenApiContract';
 import { describeSourceWorkflow, describeWorkflow, TEMPORAL_STATUS_FOR_API } from '../../services/temporal/TemporalWorkflows';
 import { sleep } from '../../utils/sleep';
-import { listAllIngestionDocuments, type IngestionDocument } from './IngestionDocuments';
+import { listAllIngestionDocuments, processedRefs, type IngestionDocument } from './IngestionDocuments';
 
 const PROJECTS = '/v1/admin/projects';
 const INGESTIONS = '/v1/admin/ingestions';
@@ -182,6 +182,29 @@ export type IngestionRunResult = {
   detail: IngestionDetail;
   documents: IngestionDocument[];
 };
+
+/** What a step of an incremental spec keeps of one run. */
+export type IngestionStepRecord = { ingestionId: string; processed: string[]; documents: number; counters: IngestionCounters };
+
+/**
+ * One run of a step: runIngestionOnce, then checks that the run ends SUCCESS. Returns what the later checks compare:
+ * the refs processed by this run (sorted), the document count and the counters.
+ */
+export async function runIngestionStep(
+  request: APIRequestContext,
+  tenant: string,
+  label: string,
+  options: Parameters<typeof runIngestionOnce>[2]
+): Promise<IngestionStepRecord> {
+  const run = await runIngestionOnce(request, tenant, options);
+  expect(run.current, `${label} run ends SUCCESS`).toBe('succeeded');
+  return {
+    ingestionId: run.ingestionId,
+    processed: processedRefs(run.documents),
+    documents: run.documents.length,
+    counters: run.detail.counters
+  };
+}
 
 /**
  * One full ingestion: upserts the project and the connection, starts the run, polls until it is terminal, then reads

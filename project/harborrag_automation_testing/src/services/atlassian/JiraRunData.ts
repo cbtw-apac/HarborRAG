@@ -80,6 +80,43 @@ export async function waitUntilSearchable(jira: JiraService, key: string, timeou
   }
 }
 
+/** How a tag is written in a summary: "(Story)" by default. */
+export type TagMark = (tag: string) => string;
+const parenthesisedTag: TagMark = (tag) => `(${tag})`;
+
+/**
+ * Tag -> key of the one issue whose summary holds each tag. Pure: the summaries are given. Throws unless every tag
+ * is on exactly one of the keys.
+ */
+export function issuesByTags(
+  summaries: Record<string, string>,
+  keys: string[],
+  tags: string[],
+  mark: TagMark = parenthesisedTag
+): Record<string, string> {
+  const found: Record<string, string> = {};
+  for (const tag of tags) {
+    const matches = keys.filter((key) => summaries[key].includes(mark(tag)));
+    if (matches.length !== 1) {
+      throw new Error(`expected one issue tagged ${mark(tag)}, found ${matches.length} (${matches.join(', ')})`);
+    }
+    found[tag] = matches[0];
+  }
+  return found;
+}
+
+/** issuesByTags on the summaries read from Jira. Read-only. */
+export async function findIssuesByTags(
+  jira: JiraService,
+  keys: string[],
+  tags: string[],
+  mark?: TagMark
+): Promise<Record<string, string>> {
+  const summaries: Record<string, string> = {};
+  for (const key of keys) summaries[key] = String((await jira.getIssue(key, ['summary'])).fields.summary);
+  return issuesByTags(summaries, keys, tags, mark);
+}
+
 /** Snapshot of every issue of the project with the label: keys, check fields and attachments. Read-only. */
 export async function snapshotIssuesByLabel(jira: JiraService, project: string, label: string): Promise<JiraSnapshot> {
   const issueKeys = await searchKeysByLabel(jira, project, label);
