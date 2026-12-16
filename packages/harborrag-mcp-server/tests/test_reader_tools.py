@@ -1,9 +1,12 @@
+"""The reader tools through the registry and the FastMCP transport, over fake readers."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import pytest
+from acl_support import reader_callers, reader_context, tenant_reader
 from catalog_support import EXPECTED_READER_TOOLS
 
 from harborrag_core.ingestion import (
@@ -142,6 +145,7 @@ class FakeReaderKnowledge:
 
 
 def test_reader_transport_bounds_share_the_runtime_contract() -> None:
+    """The reader tools' schema bounds are the runtime contract's limits."""
     evidence = FETCH_EVIDENCE_SPEC.input_schema["properties"]["items"]
     context = GET_DOCUMENT_CONTEXT_SPEC.input_schema["properties"]["limit"]
     sources = LIST_SOURCES_SPEC.input_schema["properties"]["limit"]
@@ -178,6 +182,7 @@ class FakeRuntime:
 
 @pytest.mark.asyncio
 async def test_default_catalog_contains_all_shared_reader_and_graph_tools() -> None:
+    """The default catalog lists every reader and graph tool, describe_graph argument-free."""
     server = McpServer(runtime=FakeRuntime())  # type: ignore[arg-type]
     assert [spec.name for spec in server.list_tools()] == EXPECTED_READER_TOOLS
     assert server.list_tools()[4].input_schema == {
@@ -189,21 +194,26 @@ async def test_default_catalog_contains_all_shared_reader_and_graph_tools() -> N
 
 @pytest.mark.asyncio
 async def test_document_inventory_cursor_is_bound_to_tenant_and_principal() -> None:
+    """A document list cursor works only for the tenant and principal it was made for."""
     runtime = FakeRuntime()
     server = McpServer(runtime=runtime)  # type: ignore[arg-type]
     first = await server.call_tool(
-        "list_documents", {"tenant_id": "tenant-1", "limit": 1}, principal_id="reader-1"
+        "list_documents", {"tenant_id": "tenant-1", "limit": 1}, context=reader_context("tenant-1")
     )
     assert first["documents"][0]["document_id"] == "document-1"
     assert first["completion"]["complete"] is False
     cursor = first["next_cursor"]
     for tenant, principal in (("tenant-2", "reader-1"), ("tenant-1", "reader-2")):
         denied = await server.call_tool(
-            "list_documents", {"tenant_id": tenant, "cursor": cursor}, principal_id=principal
+            "list_documents",
+            {"tenant_id": tenant, "cursor": cursor},
+            context=reader_context(tenant, principal),
         )
         assert denied["ok"] is False
     second = await server.call_tool(
-        "list_documents", {"tenant_id": "tenant-1", "cursor": cursor}, principal_id="reader-1"
+        "list_documents",
+        {"tenant_id": "tenant-1", "cursor": cursor},
+        context=reader_context("tenant-1"),
     )
     assert second["documents"][0]["document_id"] == "document-2"
     assert second["next_cursor"] is None
@@ -211,6 +221,7 @@ async def test_document_inventory_cursor_is_bound_to_tenant_and_principal() -> N
 
 @pytest.mark.asyncio
 async def test_fetch_evidence_preserves_mixed_batch_availability_and_expectations() -> None:
+    """A mixed evidence batch keeps each item's availability and the expected versions."""
     runtime = FakeRuntime()
     result = await McpServer(runtime=runtime).call_tool(  # type: ignore[arg-type]
         "fetch_evidence",
@@ -225,7 +236,7 @@ async def test_fetch_evidence_preserves_mixed_batch_availability_and_expectation
                 {"chunk_id": "hidden-or-missing"},
             ],
         },
-        principal_id="reader-1",
+        context=reader_context("tenant-1"),
     )
 
     assert [item["availability"] for item in result["items"]] == [
@@ -255,7 +266,7 @@ async def test_document_cursor_is_owner_bound_and_keeps_one_version() -> None:
             "limit": 1,
             "include_outline": True,
         },
-        principal_id="reader-1",
+        context=reader_context("tenant-1"),
     )
     second = await server.call_tool(
         "get_document_context",
@@ -266,7 +277,7 @@ async def test_document_cursor_is_owner_bound_and_keeps_one_version() -> None:
             "include_outline": True,
             "cursor": first["next_cursor"],
         },
-        principal_id="reader-1",
+        context=reader_context("tenant-1"),
     )
     denied = await server.call_tool(
         "get_document_context",
@@ -275,7 +286,7 @@ async def test_document_cursor_is_owner_bound_and_keeps_one_version() -> None:
             "document_id": "document-1",
             "cursor": first["next_cursor"],
         },
-        principal_id="reader-2",
+        context=reader_context("tenant-1", "reader-2"),
     )
 
     assert [item["chunk_id"] for item in first["chunks"]] == ["chunk-1"]
@@ -295,12 +306,12 @@ async def test_source_pagination_and_graph_resolution_are_explicit() -> None:
     runtime = FakeRuntime()
     server = McpServer(runtime=runtime)  # type: ignore[arg-type]
     sources = await server.call_tool(
-        "list_sources", {"tenant_id": "tenant-1", "limit": 1}, principal_id="reader-1"
+        "list_sources", {"tenant_id": "tenant-1", "limit": 1}, context=reader_context("tenant-1")
     )
     next_sources = await server.call_tool(
         "list_sources",
         {"tenant_id": "tenant-1", "limit": 1, "cursor": sources["next_cursor"]},
-        principal_id="reader-1",
+        context=reader_context("tenant-1"),
     )
     resolved = await server.call_tool(
         "resolve_graph_nodes",
@@ -309,7 +320,7 @@ async def test_source_pagination_and_graph_resolution_are_explicit() -> None:
             "selector": {"kind": "exact_title", "value": "Payments"},
             "source_ids": ["source-1"],
         },
-        principal_id="reader-1",
+        context=reader_context("tenant-1"),
     )
 
     assert [item["source_id"] for item in sources["sources"]] == ["source-1"]
@@ -330,9 +341,13 @@ async def test_source_pagination_and_graph_resolution_are_explicit() -> None:
 
 @pytest.mark.asyncio
 async def test_new_reader_tool_runs_over_real_fastmcp_transport() -> None:
+    """A reader tool runs for a key's caller over the real FastMCP transport."""
     fastmcp = pytest.importorskip("fastmcp")
-    registry = McpServer(runtime=FakeRuntime())  # type: ignore[arg-type]
-    transport = create_mcp_server(registry=registry, allow_unauthenticated_local=True)
+    reader = tenant_reader("tenant-1")
+    registry = McpServer(runtime=FakeRuntime(), access=reader.service)  # type: ignore[arg-type]
+    transport = create_mcp_server(
+        registry=registry, callers=reader_callers(reader), allow_unauthenticated_local=True
+    )
     async with fastmcp.Client(transport) as client:
         result = await client.call_tool(
             "fetch_evidence",
@@ -345,8 +360,14 @@ async def test_new_reader_tool_runs_over_real_fastmcp_transport() -> None:
 
 @pytest.mark.asyncio
 async def test_tool_reported_failure_sets_mcp_error_flag() -> None:
+    """A tool's own reported failure reaches the client as an MCP error."""
     fastmcp = pytest.importorskip("fastmcp")
-    transport = create_mcp_server(registry=McpServer(), allow_unauthenticated_local=True)
+    reader = tenant_reader("tenant-1")
+    transport = create_mcp_server(
+        registry=McpServer(access=reader.service),
+        callers=reader_callers(reader),
+        allow_unauthenticated_local=True,
+    )
     async with fastmcp.Client(transport) as client:
         result = await client.call_tool(
             "fetch_evidence",

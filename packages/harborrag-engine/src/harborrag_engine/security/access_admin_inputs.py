@@ -35,6 +35,8 @@ TENANT_ID_MESSAGE = (
     "tenant_id must be 1 to 128 ASCII letters, digits, '.', '_' or '-', starting with a "
     "letter or digit"
 )
+MAX_TENANT_ID_LENGTH = 128
+"""The longest tenant ID ``tenant_namespace`` accepts."""
 MAX_REASON_LENGTH = 256
 MAX_DISPLAY_NAME_LENGTH = 256
 MAX_OPERATOR_LENGTH = 143

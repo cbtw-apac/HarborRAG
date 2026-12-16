@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -27,14 +28,14 @@ _CONNECT_RETRIEVAL = "harborrag_runtime.retrieval.composition.connect_retrieval_
 
 
 def test_reader_import_does_not_load_optional_layers() -> None:
-    """The reader application and MCP server load eleven tools and no optional layer."""
+    """The reader application and MCP server load twelve tools and no optional layer."""
     script = """
 import sys
 from harborrag_runtime.composition.readers import open_reader_application
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_mcp_server.server import McpServer
 application = open_reader_application(RuntimeSettings())
-assert len(McpServer(tools=application.tools).list_tools()) == 11
+assert len(McpServer(tools=application.tools).list_tools()) == 12
 assert all(getattr(tool, 'runtime', None) is None for tool in application.tools)
 for prefix in ('harborrag_runtime.memory', 'harborrag_runtime.chat',
                'harborrag_runtime.sdk',
@@ -133,6 +134,62 @@ async def test_reader_application_checks_no_grants_over_sqlite(
     await application.aclose()
 
     check.assert_not_awaited()
+
+
+_OPEN_ACCESS = "harborrag_runtime.composition.access.open_access_resources"
+
+
+def _access_resources(monkeypatch: pytest.MonkeyPatch, start: AsyncMock) -> SimpleNamespace:
+    """Make the next access composition return stand-in resources that start with ``start``."""
+    resources = SimpleNamespace(service=object(), start=start, aclose=AsyncMock())
+    monkeypatch.setattr(_OPEN_ACCESS, lambda settings: resources)
+    return resources
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_reader_application_shares_checks_and_closes_its_access_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The application exposes one access service, checks its login at start, then closes it.
+
+    Kills: an access login left unchecked at start, and its pool left open on close.
+    """
+    resources = _access_resources(monkeypatch, AsyncMock())
+    connect = AsyncMock(return_value=type("Service", (), {"aclose": AsyncMock()})())
+    monkeypatch.setattr(_CONNECT_RETRIEVAL, connect)
+    application = open_reader_application(RuntimeSettings())
+
+    await application.start()
+    await application.aclose()
+
+    assert application.access is resources.service
+    resources.start.assert_awaited_once()
+    resources.aclose.assert_awaited_once()
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_reader_application_refuses_a_writable_access_login_before_retrieval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An access login that can write to an access table stops the start before retrieval.
+
+    Kills: the access login's check run after retrieval connects, or not at all.
+    """
+    refusal = HarborConfigurationError("HARBORRAG_ACCESS_DB_URL names a login that can write")
+    _access_resources(monkeypatch, AsyncMock(side_effect=refusal))
+    connect = AsyncMock()
+    monkeypatch.setattr(_CONNECT_RETRIEVAL, connect)
+    application = open_reader_application(RuntimeSettings())
+
+    try:
+        with pytest.raises(HarborConfigurationError, match="HARBORRAG_ACCESS_DB_URL"):
+            await application.start()
+    finally:
+        await application.aclose()
+
+    connect.assert_not_awaited()
 
 
 @pytest.mark.asyncio

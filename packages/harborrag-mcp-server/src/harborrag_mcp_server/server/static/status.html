@@ -335,10 +335,10 @@
     const SPINNER = ['[=   ]', '[==  ]', '[ == ]', '[  ==]', '[   =]', '[    ]'];
     const stillMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const friendlyErrors = {
-      'missing bearer token': 'Enter your access token in step 1 first.',
-      'invalid bearer token': 'That token was not accepted. Check it and try again.',
+      'invalid API key': 'That token was not accepted. Check it and try again.',
       'owner role required': 'This needs the owner token. A reader key cannot change the server.',
-      'token is not authorized for the requested tenant': 'Your token cannot read that tenant.',
+      'not_found: not found': 'Your key cannot read that tenant, or it does not exist.',
+      'tool calls need a HarborRAG key': 'Running a tool needs a HarborRAG key. The owner token only administers this server.',
     };
     let connected = false;
     let tenantId = null;

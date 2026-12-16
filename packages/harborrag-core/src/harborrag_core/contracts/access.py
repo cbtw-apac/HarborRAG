@@ -6,7 +6,16 @@ secret or hash.
 
 from __future__ import annotations
 
+from enum import StrEnum
+
 from harborrag_core.base import StrictModel
+from harborrag_core.contracts.errors import (
+    GraphSearchClosedError,
+    HarborAuthError,
+    HarborAuthorizationUnavailableError,
+    HarborNotFoundError,
+    TenantRequiredError,
+)
 from harborrag_core.schemas.ids import (
     ApiKeyId,
     GrantId,
@@ -17,6 +26,42 @@ from harborrag_core.schemas.ids import (
     UserId,
 )
 from harborrag_core.security.grants import ROLE_RANK, CallerAccess, CallerKind, Grant, GrantRole
+
+
+class AccessOutcome(StrEnum):
+    """How an access check ended; every refusal an HTTP or MCP caller sees is one of these."""
+
+    ALLOWED = "allowed"
+    UNAUTHENTICATED = "unauthenticated"
+    NOT_FOUND = "not_found"
+    FORBIDDEN = "forbidden"
+    UNAVAILABLE = "unavailable"
+    TENANT_REQUIRED = "tenant_required"
+
+
+def access_outcome(error: BaseException) -> AccessOutcome | None:
+    """Read an access refusal off ``error``.
+
+    Args:
+        error: Error raised while resolving or checking a caller.
+
+    Returns:
+        The outcome, or ``None`` when ``error`` is not an access error. That includes the base
+        ``HarborUnavailableError``, so a backend outage is not reported as a permission outage.
+    """
+    match error:
+        case HarborAuthError(forbidden=True) | GraphSearchClosedError():
+            return AccessOutcome.FORBIDDEN
+        case HarborAuthError():
+            return AccessOutcome.UNAUTHENTICATED
+        case HarborNotFoundError():
+            return AccessOutcome.NOT_FOUND
+        case HarborAuthorizationUnavailableError():
+            return AccessOutcome.UNAVAILABLE
+        case TenantRequiredError():
+            return AccessOutcome.TENANT_REQUIRED
+        case _:
+            return None
 
 
 class GrantSummary(StrictModel):

@@ -12,4 +12,5 @@ EXPECTED_READER_TOOLS = [
     "resolve_graph_nodes",
     "list_documents",
     "find_entities",
+    "whoami",
 ]

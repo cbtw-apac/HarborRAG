@@ -24,8 +24,8 @@ from types import MappingProxyType
 from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import (
     HarborAuthError,
-    HarborAuthorizationUnavailableError,
     HarborNotFoundError,
+    KeyChecksBusyError,
     TenantRequiredError,
 )
 from harborrag_core.ports.access import LoadedKey, PermissionReader
@@ -371,7 +371,7 @@ class AccessService:
             async with asyncio.timeout(UNVERIFIED_KEY_WAIT.total_seconds()):
                 await self._unverified_reads.acquire()
         except TimeoutError as exc:
-            raise HarborAuthorizationUnavailableError("too many key checks are waiting") from exc
+            raise KeyChecksBusyError("too many key checks are waiting") from exc
         try:
             yield
         finally:

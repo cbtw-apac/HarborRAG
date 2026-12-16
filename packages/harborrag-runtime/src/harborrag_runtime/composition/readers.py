@@ -2,7 +2,11 @@
 
 Everything built here only reads. Over Postgres the application refuses to start
 when the MCP login can read a table outside the MCP allow-list, write to any table, or
-create objects.
+create objects. The key check and the tool registry share this application's access
+service, which reads permissions on the access database login. In dev without
+``HARBORRAG_ACCESS_DB_URL`` it reads on the control database login instead, which in
+the MCP server is the MCP login. The retrieval service opens a second access service,
+with its own connection pool, for its final check.
 """
 
 from __future__ import annotations
@@ -23,6 +27,8 @@ if TYPE_CHECKING:
 
     from harborrag_core.ports.tenant_directory import TenantDirectory
     from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
+    from harborrag_engine.security import AccessService
+    from harborrag_runtime.composition.access import AccessResources
     from harborrag_runtime.config.settings import RuntimeSettings
     from harborrag_runtime.config_store import CachedConfigProvider
 
@@ -41,6 +47,10 @@ class ReaderApplication:
         config_provider: Tenant-level settings over Postgres, or None on SQLite.
         tenant_directory: Finds the tenants that hold content, or None on SQLite.
             It crosses tenants, so reader tools never receive it.
+        access: Resolves each caller's key and checks each request for the key check
+            and the tool registry, which share its cache. It reads through
+            ``HARBORRAG_ACCESS_DB_URL``, or in dev without it ``HARBORRAG_CONTROL_DB_URL``.
+            The retrieval service's final check does not use it.
     """
 
     settings: RuntimeSettings
@@ -48,16 +58,27 @@ class ReaderApplication:
     _service: RuntimeRetrievalService | None = field(default=None, init=False, repr=False)
     config_provider: CachedConfigProvider | None = field(default=None, init=False, repr=False)
     tenant_directory: TenantDirectory | None = field(default=None, init=False, repr=False)
+    access: AccessService = field(init=False, repr=False)
+    _access_resources: AccessResources = field(init=False, repr=False)
     _config_engine: AsyncEngine | None = field(default=None, init=False, repr=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Build the facades, the tool catalog and the Postgres-backed readers."""
+        """Build the facades, the tool catalog, the access service and the Postgres readers.
+
+        Raises:
+            HarborConfigurationError: The access database URL is missing outside dev, or
+                is not a usable database URL.
+        """
+        from harborrag_runtime.composition import access as access_composition
+
         self.retrieval = RetrievalFacade(self)
         self.graph = GraphFacade(self)
         self.knowledge = KnowledgeFacade(self)
         self.tools = build_reader_tool_catalog(self, self.references)
         self.invoker = ToolInvoker(self.tools, audit=build_tool_execution_audit())
+        self._access_resources = access_composition.open_access_resources(self.settings)
+        self.access = self._access_resources.service
         self._build_control_database_readers()
 
     async def _retrieval_service(self) -> RuntimeRetrievalService:
@@ -70,23 +91,25 @@ class ReaderApplication:
             return self._service
 
     async def start(self) -> None:
-        """Start the settings provider, check the login's grants, then connect retrieval.
+        """Start the settings provider, check both logins' grants, then connect retrieval.
 
         Over Postgres, a connection as the MCP login that can read a table outside
         the MCP allow-list, write to any table, or create objects, stops the start
-        before any retrieval backend connects.
+        before any retrieval backend connects. So does an access login that can write
+        to or block an access table, outside dev.
 
         Raises:
-            HarborUnavailableError: The settings store is unreachable, or the
-                login's grants cannot be read.
+            HarborUnavailableError: The settings store is unreachable, or a login's
+                grants cannot be read.
             HarborConfigurationError: The MCP login can read a table outside its
-                allow-list, write to a table or create objects; the message names
-                the tables, the database and the schemas.
+                allow-list, write to a table or create objects, or the access login can
+                write to or block an access table. The message names what it reaches.
         """
         if self.config_provider is not None:
             await self.config_provider.start()
         if self._config_engine is not None:
             await _require_reader_grants(self._config_engine)
+        await self._access_resources.start()
         await self._retrieval_service()
 
     def _build_control_database_readers(self) -> None:
@@ -118,6 +141,7 @@ class ReaderApplication:
             await self.config_provider.aclose()
         if self._config_engine is not None:
             await self._config_engine.dispose()
+        await self._access_resources.aclose()
         async with self._lock:
             if self._service is not None:
                 service, self._service = self._service, None

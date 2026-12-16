@@ -108,6 +108,12 @@ def test_ui_entrypoint_drives_its_own_compose_service(
     expected_calls: tuple[str, ...],
     unexpected_calls: tuple[str, ...],
 ) -> None:
+    """The UI launcher drives only its own compose service.
+
+    It never starts, stops or rebuilds anything through the reader's project except the
+    shared base image, which builds first because the Explorer image layers over it.
+    Stdio and check mode keep stdout free for the MCP protocol.
+    """
     script, docker_log, env = _ui_project(tmp_path)
 
     result = _run(script, {**env, "MCP_IMAGE_PRESENT": image_present}, *arguments)
@@ -118,17 +124,13 @@ def test_ui_entrypoint_drives_its_own_compose_service(
         assert call in calls
     for call in unexpected_calls:
         assert call not in calls
-    # It never starts, stops or rebuilds anything through the reader's project
-    # except the shared base image.
     assert "docker-compose.mcp.yml down" not in calls
     assert "docker-compose.mcp.yml up" not in calls
     if len(expected_calls) == 3 and "build" in expected_calls[0]:
-        # The Explorer image layers over the reader image, so that builds first.
         assert calls.index("build mcp\n") < calls.index("build mcp-ui")
     if arguments[-1] == "--http":
         assert "http://127.0.0.1:8124/mcp" in result.stdout
     else:
-        # Stdio and check mode must keep stdout free for the MCP protocol.
         assert result.stdout == ""
 
 
@@ -145,7 +147,7 @@ def test_ui_entrypoint_requires_bootstrapped_environment(tmp_path: Path) -> None
 
 
 def test_the_reader_deployment_does_not_depend_on_the_ui() -> None:
-    # The shared launcher is part of the reader deployment, so it must stay UI-free too.
+    """The reader's script, shared launcher, compose file and image never name the UI."""
     reader_script = READER_SCRIPT.read_text(encoding="utf-8") + LAUNCHER.read_text(encoding="utf-8")
     reader_compose = READER_COMPOSE.read_text(encoding="utf-8")
     reader_dockerfile = READER_DOCKERFILE.read_text(encoding="utf-8")
@@ -202,7 +204,7 @@ def test_the_reader_server_works_without_the_optional_ui_extra(tmp_path: Path) -
 
     lines = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
     assert lines[0]["code"] == 0, result.stderr
-    assert len(lines[0]["tools"]) == 11
+    assert len(lines[0]["tools"]) == 12
     assert "explorer_search" not in lines[0]["tools"]
     assert lines[1] == {"ui_exit": 2}
     assert "harborrag-mcp-server[ui]" in result.stderr

@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 from enum import StrEnum
 
+from harborrag_core.contracts.access import access_outcome
 from harborrag_core.contracts.errors import (
     HarborCapabilityError,
     HarborDeadlineExceeded,
@@ -105,9 +106,11 @@ def tool_failure(
 ) -> dict[str, object]:
     """Log a caught error once with its cause and return the tool's failure payload.
 
-    A deadline is the caller's to fix only when the tool can say what to narrow. With a
-    ``narrowing_hint`` it is ``query_too_broad``; without one it is the backend's, so it
-    is ``backend_unavailable`` and counts against MCP availability.
+    An access decision is not a tool failure. It is raised again unchanged, so the
+    transport reports it as a refusal and a permission outage never reads as a backend
+    failure. A deadline is the caller's to fix only when the tool can say what to narrow.
+    With a ``narrowing_hint`` it is ``query_too_broad``; without one it is the backend's,
+    so it is ``backend_unavailable`` and counts against MCP availability.
 
     Args:
         tool: The tool's registered name.
@@ -120,7 +123,12 @@ def tool_failure(
 
     Returns:
         The failure payload, with the error's code.
+
+    Raises:
+        Exception: ``error`` itself, when ``access_outcome`` reads a refusal off it.
     """
+    if access_outcome(error) is not None:
+        raise error
     for error_type, code, kind in _CALLER_FACING:
         if isinstance(error, error_type):
             log_failure(logger, TOOL_FAILED_EVENT, error, kind, 2, tool=tool, error_code=code.value)

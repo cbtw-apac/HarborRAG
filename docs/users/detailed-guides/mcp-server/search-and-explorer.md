@@ -59,7 +59,8 @@ documents ingested earlier gain them when they are next reprocessed.
 in `filters`: the indexed payload keys below, `fields.<key>` and
 `facet.<name>`. Any other key is rejected with
 `unsupported evidence filter key(s)`. `tenant_id` is never a filter key; the
-tenant is the request's own `tenant_id` field.
+tenant is the call's optional `tenant_id` argument, within your key's grants,
+or else your key's own tenant.
 
 | Group | Keys |
 | --- | --- |
@@ -96,7 +97,8 @@ keys is `EVIDENCE_PAYLOAD_INDEXES` in
 A **source entity** is one item of a source with everything attached to it,
 such as a Jira issue with its comments and attachments. The summary worker can
 write a card, a short dossier, for each source entity; `find_entities` and
-`facet.*` filters search those cards.
+`facet.*` filters search those cards. Both read the knowledge graph, so over MCP
+they are refused with `forbidden: forbidden` in this release.
 
 Background summaries need their own approval. For a shared `DEFAULT` corpus,
 set `HARBORRAG_TENANT_ID=DEFAULT` and
@@ -104,7 +106,7 @@ set `HARBORRAG_TENANT_ID=DEFAULT` and
 `HARBORRAG_SUMMARY_PROCESSING_REVISION` whenever that approval changes. The
 summarization switch, model and budget of
 [graph build](../../configuration/graph-build-config.md#summarization) must
-also be configured. Reader keys never authorize model calls. Deployments that
+also be configured. HarborRAG keys never authorize model calls. Deployments that
 use `source_acl` keep their snapshot-based processing rules.
 
 Two settings decide what a card is and whether it can be searched:
@@ -182,7 +184,7 @@ result is an interactive UI that the client renders in a sandboxed frame. It is
 built with FastMCP 4 `FastMCPApp` and [Prefab](https://prefab.prefect.io/docs/welcome)
 components, and it runs as its own MCP server, `harborrag-mcp-ui`.
 
-The Explorer is optional. The reader server keeps its eleven tools and never
+The Explorer is optional. The reader server keeps its own tools and never
 imports it, its image does not contain it, and `mcp.sh` never starts it. Add
 the Explorer to a client as a second server when people want to search the
 corpus themselves. Its dependencies, FastMCP Apps and Prefab, come from the
@@ -190,7 +192,7 @@ corpus themselves. Its dependencies, FastMCP Apps and Prefab, come from the
 
 | Tool | Visible to | Purpose |
 | --- | --- | --- |
-| `open_explorer` | Model | Opens the UI; `query` and `mode` pre-run a search, `tenant_id` preselects a tenant |
+| `open_explorer` | Model | Opens the UI; `query` and `mode` pre-run a search, `tenant_id` preselects a tenant the key's grants reach |
 | `explorer_search` | App only | Evidence search or entity ranking |
 | `explorer_read` | App only | One evidence chunk with its reading window, or a window of a document |
 | `explorer_browse` | App only | Pages of documents or sources |
@@ -198,30 +200,34 @@ corpus themselves. Its dependencies, FastMCP Apps and Prefab, come from the
 
 The UI has these tabs:
 
-- **Search** runs `vector_search` or `find_entities`. Select a hit or an
-  entity to open its evidence in the Reader. **Ask the assistant about these
-  results** sends the top hits, with evidence IDs, to the chat.
+- **Search** runs `vector_search`, or `find_entities`, which refuses every
+  call in this release. Select a hit to open its evidence in the Reader.
+  **Ask the assistant about these results** sends the top hits, with evidence
+  IDs, to the chat.
 - **Reader** shows the full evidence, its section, and the surrounding chunks
   from `get_document_context`. **Send to chat** posts the evidence as a message
   that cites its evidence ID. **Add to conversation context** gives it to the
   model without starting a reply. **Continue reading** pages through the
   document.
 - **Documents** and **Sources** page through `list_documents` and
-  `list_sources`. Select a document to read it.
+  `list_sources`, which refuse every call in this release.
 - **Graph** resolves a title, provider ID or node key with
   `resolve_graph_nodes`, then draws the `graph_subgraph_search` neighbourhood
-  as a diagram. Select a node to expand around it.
+  as a diagram. Both refuse every call in this release.
 - **Tools** lists the reader catalog.
 
-Every Explorer tool calls the same handlers the reader server registers, with
-the same configuration file, tenant binding, budgets, output-schema checks and
-audit trail. A tab exists only while its reader tool is enabled, and the server
-refuses to start when none is.
+Every Explorer tool calls the same handlers the reader server registers, for
+the caller of the same HarborRAG key, with the same configuration file, access
+check, budgets, output-schema checks and audit trail. A call that names no
+tenant runs in the key's own tenant, and the owner token runs no search. A tab
+exists only while its reader tool is enabled, and the server refuses to start
+when none is.
 
 ### Run the Explorer
 
 Run it like the reader server: it accepts the same flags and environment, and
-uses the same owner token or reader keys. Over HTTP it listens on port `8011`
+the same HarborRAG keys, in `HARBORRAG_MCP_API_KEY` on stdio and as the bearer
+token over HTTP. Over HTTP it listens on port `8011`
 by default, set by `HARBORRAG_MCP_UI_PORT`, and serves only `/healthz` besides
 the MCP endpoint. The status page and configuration API stay on the reader
 server.
@@ -246,7 +252,8 @@ adds only the locked `ui` extra. Its audit trail lives in its own
 
 To run it without Docker from a checkout, start the stack and run
 `scripts/deployment/dev.sh mcp-access` first. `--local-stack-root` then takes
-the read-only accounts' passwords from `env/.env.database`, and never its
+the read-only accounts' passwords from `env/.env.database`, including the
+`harborrag_search` login it reads permissions with, and never its
 `HARBORRAG_CONTROL_DB_URL` line, which holds the host CLI's owner URL:
 
 ```bash
@@ -262,13 +269,22 @@ pip install 'harborrag-mcp-server[reader,ui]'
 harborrag-mcp-ui --http --env-file /etc/harborrag/reader.env --config /etc/harborrag/mcp.yaml
 ```
 
-For a stdio client that renders MCP Apps, register both servers:
+For a stdio client that renders MCP Apps, register both servers, each with
+your HarborRAG key:
 
 ```json
 {
   "mcpServers": {
-    "harborrag": {"command": "harborrag-mcp", "args": ["--env-file", "/etc/harborrag/reader.env"]},
-    "harborrag-explorer": {"command": "harborrag-mcp-ui", "args": ["--env-file", "/etc/harborrag/reader.env"]}
+    "harborrag": {
+      "command": "harborrag-mcp",
+      "args": ["--env-file", "/etc/harborrag/reader.env"],
+      "env": {"HARBORRAG_MCP_API_KEY": "<your-harborrag-key>"}
+    },
+    "harborrag-explorer": {
+      "command": "harborrag-mcp-ui",
+      "args": ["--env-file", "/etc/harborrag/reader.env"],
+      "env": {"HARBORRAG_MCP_API_KEY": "<your-harborrag-key>"}
+    }
   }
 }
 ```
@@ -290,7 +306,7 @@ npx @modelcontextprotocol/inspector --server-url http://127.0.0.1:8011/mcp
 
 Open the URL the Inspector prints, because it carries the Inspector's
 per-launch session token. In the server's **Server Settings**, add the header
-`Authorization: Bearer <HARBORRAG_MCP_BEARER_TOKEN>` and connect. Then open
+`Authorization: Bearer <your-harborrag-key>` and connect. Then open
 **Apps** and select `open_explorer`. Point the Inspector at port `8010` to
 inspect the reader tools instead.
 
