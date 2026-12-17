@@ -187,13 +187,15 @@ these fields, `tenant_id` is your Microsoft Entra tenant, not a HarborRAG tenant
 
 The API cannot show the device-code sign-in prompt, so sign in from a terminal. On the
 local stack, put the connection's IDs in `env/.env.connector` as `MICROSOFT_TENANT_ID`
-and `MICROSOFT_CLIENT_ID`, then run:
+and `MICROSOFT_CLIENT_ID`, then run, with the tenant the connection belongs to (the
+`X-Tenant-Id` it was created with):
 
 ```bash
-scripts/deployment/dev.sh sharepoint-login
+scripts/deployment/dev.sh sharepoint-login --tenant <harborrag-tenant-id>
 ```
 
-It signs in inside the worker image and keeps the sign-in in the worker's
+Without `--tenant`, the sign-in is stored for the worker's `HARBORRAG_TENANT_ID`
+(`DEFAULT`), and a connection in any other tenant cannot use it. It signs in inside the worker image and keeps the sign-in in the worker's
 `harborrag-sharepoint-tokens` volume. Elsewhere, run the sign-in on a host whose
 `token_cache_path` the workers can also read:
 
