@@ -43,6 +43,27 @@ LOGIN_HINT = (
 )
 
 
+def login_hint(harborrag_tenant_id: str | None = None) -> str:
+    """Return how to sign in, naming the HarborRAG tenant whose folder needs the token.
+
+    The sign-in commands default to the ``DEFAULT`` tenant, so a connection in
+    another tenant must name its tenant, or the token lands in the wrong folder.
+
+    Args:
+        harborrag_tenant_id: HarborRAG tenant of the connection, when known.
+
+    Returns:
+        The sign-in instructions; ``LOGIN_HINT`` when no tenant is known.
+    """
+    if not harborrag_tenant_id:
+        return LOGIN_HINT
+    return (
+        f"run `python -m harborrag_adapters.connectors.sharepoint.login "
+        f"--harborrag-tenant {harborrag_tenant_id}` to sign in (for the Temporal worker: "
+        f"`scripts/deployment/dev.sh sharepoint-login --tenant {harborrag_tenant_id}`)"
+    )
+
+
 _PATH_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
@@ -112,11 +133,14 @@ class DelegatedTokenCache:
         path: Cache file that holds the refresh token.
         tenant_id: Entra tenant the stored sign-in belongs to.
         client_id: App registration the stored sign-in belongs to.
+        harborrag_tenant_id: HarborRAG tenant whose folder holds the sign-in, when
+            known; error messages name it so the operator signs in the right tenant.
     """
 
     path: Path
     tenant_id: str
     client_id: str
+    harborrag_tenant_id: str | None = None
 
     def load_refresh_token(self) -> str:
         """Return the stored refresh token.
@@ -128,24 +152,31 @@ class DelegatedTokenCache:
             AuthenticationError: No usable sign-in is cached for this tenant and
                 app. The message says how to sign in.
         """
+        hint = login_hint(self.harborrag_tenant_id)
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError as exc:
-            raise AuthenticationError(f"No SharePoint sign-in found; {LOGIN_HINT}") from exc
-        except (OSError, ValueError) as exc:
             raise AuthenticationError(
-                f"SharePoint token cache is unreadable; {LOGIN_HINT}"
+                f"No SharePoint sign-in found{self._for_tenant()}; {hint}"
             ) from exc
+        except (OSError, ValueError) as exc:
+            raise AuthenticationError(f"SharePoint token cache is unreadable; {hint}") from exc
         if not isinstance(payload, dict):
-            raise AuthenticationError(f"SharePoint token cache is invalid; {LOGIN_HINT}")
+            raise AuthenticationError(f"SharePoint token cache is invalid; {hint}")
         if payload.get("tenant_id") != self.tenant_id or payload.get("client_id") != self.client_id:
             raise AuthenticationError(
-                f"SharePoint token cache belongs to another tenant or app; {LOGIN_HINT}"
+                f"SharePoint token cache belongs to another tenant or app; {hint}"
             )
         token = payload.get("refresh_token")
         if not isinstance(token, str) or not token:
-            raise AuthenticationError(f"SharePoint token cache has no refresh token; {LOGIN_HINT}")
+            raise AuthenticationError(f"SharePoint token cache has no refresh token; {hint}")
         return token
+
+    def _for_tenant(self) -> str:
+        """Return `` for HarborRAG tenant <id>`` when the tenant is known, else ``""``."""
+        return (
+            f" for HarborRAG tenant {self.harborrag_tenant_id}" if self.harborrag_tenant_id else ""
+        )
 
     def save(self, refresh_token: str, *, account: str | None = None) -> None:
         """Atomically write the refresh token with owner-only file permissions.
