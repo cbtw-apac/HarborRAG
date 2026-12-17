@@ -514,3 +514,86 @@ def test_points_built_without_a_graph_carry_no_graph_keys() -> None:
     payload = projection.evidence_records[0].payload
     assert payload.graph_chunk_node_key is None
     assert payload.graph_source_node_key is None
+
+
+def test_vector_projection_carries_confluence_page_people() -> None:
+    """A page's owner and contributors reach its text chunks' payloads, not its comments'."""
+    result = make_service(
+        make_profile(name="confluence", strategy="confluence", target=100, maximum=120),
+    ).chunk(
+        make_request(
+            make_document(
+                [DocumentElement("p1", "paragraph", "Restart the worker.")],
+                source="confluence",
+                record_id="page-42",
+                extra={
+                    "page_id": "page-42",
+                    "page_owner": "Ada Lovelace",
+                    "page_contributors": ["Ada Lovelace", "Grace Hopper"],
+                },
+            )
+        )
+    )
+
+    payload = (
+        VectorProjectionBuilder()
+        .build(
+            VectorProjectionInput(
+                chunks=result.chunks,
+                representations=representation_set(result.chunks),
+                chunk_artifacts=chunk_set(result.chunks),
+            )
+        )
+        .evidence_records[0]
+        .payload
+    )
+
+    assert payload.page_owner == "Ada Lovelace"
+    assert payload.page_contributors == ("Ada Lovelace", "Grace Hopper")
+
+
+def test_comment_points_carry_no_page_contributors() -> None:
+    """Only the page's text points list its contributors; a comment's point omits them."""
+    result = make_service(
+        make_profile(name="confluence", strategy="confluence", target=100, maximum=120),
+    ).chunk(
+        make_request(
+            make_document(
+                [
+                    DocumentElement("p1", "paragraph", "Restart the worker."),
+                    DocumentElement(
+                        "confluence-comment:9",
+                        "paragraph",
+                        "Looks good to me.",
+                        {"role": "confluence.comment", "comment_id": "9"},
+                    ),
+                ],
+                source="confluence",
+                record_id="page-42",
+                extra={
+                    "page_id": "page-42",
+                    "page_owner": "Ada Lovelace",
+                    "page_contributors": ["Ada Lovelace", "Grace Hopper"],
+                },
+            )
+        )
+    )
+
+    payloads = {
+        record.payload.chunk_kind: record.payload
+        for record in VectorProjectionBuilder()
+        .build(
+            VectorProjectionInput(
+                chunks=result.chunks,
+                representations=representation_set(result.chunks),
+                chunk_artifacts=chunk_set(result.chunks),
+            )
+        )
+        .evidence_records
+    }
+
+    text = payloads[(ChunkKind.TEXT,)]
+    comment = payloads[(ChunkKind.COMMENT,)]
+    assert text.page_contributors == ("Ada Lovelace", "Grace Hopper")
+    assert comment.page_contributors is None
+    assert "page_contributors" not in comment.model_fields_set
