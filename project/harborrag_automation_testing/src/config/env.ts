@@ -149,6 +149,24 @@ export const config = {
       return required('LOCAL_INGESTION_CONNECTION_ID');
     }
   },
+  // Settings of the Local E2E specs (HARBORRAG-1370..1375). Local files are written on the host and read by the API
+  // and the worker through a bind mount: hostRoot is the host folder, workerRoot the same folder inside the containers.
+  local: {
+    get hostRoot(): string {
+      return required('HARBORRAG_E2E_LOCAL_ROOT');
+    },
+    get workerRoot(): string {
+      return required('HARBORRAG_E2E_LOCAL_ROOT_IN_WORKER');
+    },
+    // Tenant every Local run uses. MCP reads Local files only in the tenant it treats as shared
+    // (HARBORRAG_CORPUS_SHARED_TENANT_ID in env/.env.mcp), because local files carry no ACL.
+    sharedTenant: process.env.HARBORRAG_E2E_SHARED_TENANT || 'e2e_shared',
+    // Bearer token the Local E2E specs send to the MCP server. It must read the shared tenant (an owner token).
+    // Not the Jira reader key: that one is bound to a single tenant.
+    mcpToken: process.env.HARBORRAG_E2E_MCP_TOKEN ?? '',
+    // Leave the project, its data and the copied files in place after the run (for debugging).
+    keepData: booleanFromEnv('HARBORRAG_E2E_KEEP_DATA', false)
+  },
   // Settings of the Jira E2E specs.
   e2e: {
     // Jira accountId of the assignee of the issue that HARBORRAG-1353 step 7 creates. Optional: unset means no assignee is set.

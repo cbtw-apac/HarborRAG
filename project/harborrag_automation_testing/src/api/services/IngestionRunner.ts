@@ -67,9 +67,17 @@ export async function startIngestion(
   connectionId: string,
   mode: 'incremental' | 'force' = 'incremental'
 ): Promise<{ ingestion_id: string; status: string }> {
-  const response = await tenantAdminCall(request, tenant, 'POST', INGESTIONS, {
+  // A run can report a terminal status while the connection's sync lease is still held (TTL 5 s), so a start right
+  // after the previous run answers 409 already_running. That is by design: wait and start again.
+  let response = await tenantAdminCall(request, tenant, 'POST', INGESTIONS, {
     data: { project_id: projectId, connection_id: connectionId, mode }
   });
+  for (let attempt = 0; attempt < 14 && response.status() === 409 && (await response.text()).includes('already_running'); attempt++) {
+    await sleep(2_000);
+    response = await tenantAdminCall(request, tenant, 'POST', INGESTIONS, {
+      data: { project_id: projectId, connection_id: connectionId, mode }
+    });
+  }
   if (![201, 202].includes(response.status())) {
     throw new Error(`start ingestion HTTP ${response.status()}: ${await response.text()}`);
   }
@@ -230,4 +238,49 @@ export async function runIngestionOnce(
   const detail = await getIngestion(request, tenant, run.ingestion_id);
   const documents = await listAllIngestionDocuments(request, tenant, run.ingestion_id);
   return { ingestionId: run.ingestion_id, current, detail, documents };
+}
+
+/** Runs of a project that have not finished (queued, running or paused). */
+export async function openRuns(request: APIRequestContext, tenant: string, projectId: string): Promise<Array<{ ingestion_id: string; status: string }>> {
+  const response = await tenantAdminCall(request, tenant, 'GET', INGESTIONS, { query: { project_id: projectId, limit: 100 } });
+  if (response.status() !== 200) throw new Error(`list ingestions HTTP ${response.status()}: ${await response.text()}`);
+  const body = (await response.json()) as { items: Array<{ ingestion_id: string; status: string }> };
+  return body.items.filter((run) => !TERMINAL_INGESTION_STATUSES.includes(run.status));
+}
+
+/**
+ * Teardown: cancels the open runs of the project, then deletes it with `cascade=true` (connections, documents,
+ * Qdrant points, graph nodes). DELETE answers 409 while a run is still open, so it is retried until the timeout.
+ * Never throws: it returns a summary so a failed cleanup does not hide the test result.
+ */
+export async function cleanupProject(
+  request: APIRequestContext,
+  tenant: string,
+  projectId: string,
+  timeoutMs = 300_000
+): Promise<{ project: string; cancelled: string[]; deleted: boolean; lastStatus?: number; error?: string }> {
+  const summary: { project: string; cancelled: string[]; deleted: boolean; lastStatus?: number; error?: string } = {
+    project: projectId,
+    cancelled: [],
+    deleted: false
+  };
+  const deadline = Date.now() + timeoutMs;
+  try {
+    for (const run of await openRuns(request, tenant, projectId)) {
+      await tenantAdminCall(request, tenant, 'POST', `${INGESTIONS}/${run.ingestion_id}/cancel`);
+      summary.cancelled.push(run.ingestion_id);
+    }
+    while (Date.now() < deadline) {
+      const response = await tenantAdminCall(request, tenant, 'DELETE', `${PROJECTS}/${projectId}`, { query: { cascade: 'true' } });
+      summary.lastStatus = response.status();
+      if ([200, 202, 204, 404].includes(response.status())) {
+        summary.deleted = true;
+        return summary;
+      }
+      await sleep(5_000);
+    }
+  } catch (error) {
+    summary.error = String(error).slice(0, 200);
+  }
+  return summary;
 }
