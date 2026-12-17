@@ -45,6 +45,21 @@ class IngestionTaskState(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+SUBMISSION_STATE_KEY = "submission_state"
+"""Summary key that records how far a PENDING run's workflow start has got."""
+
+
+class SubmissionState(StrEnum):
+    """How far a PENDING run's workflow start has got, as recorded in its summary."""
+
+    SUBMITTING = "submitting"
+    """A submit or outbox pass holds the run's claim while it starts the workflow."""
+    SUBMITTED = "submitted"
+    """The workflow start was confirmed."""
+    EXECUTOR = "executor"
+    """An execution already in progress, inline or in a worker, created the run."""
+
+
 class DocumentIngestionOutcome(StrEnum):
     """Bounded result returned by one document ingestion execution."""
 

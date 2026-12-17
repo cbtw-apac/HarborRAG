@@ -34,6 +34,8 @@ from harborrag_runtime.errors import (
     WorkflowNotFoundError,
     WorkflowNotRunningError,
     WorkflowOperationError,
+    WorkflowServiceUnavailableError,
+    WorkflowSubmissionError,
 )
 from harborrag_runtime.scheduling.errors import ScheduleNotFoundError, ScheduleValidationError
 from harborrag_runtime.scheduling.models import (
@@ -52,6 +54,7 @@ from harborrag_runtime.temporal.maintenance_schemas import (
     ReindexResult,
 )
 from harborrag_runtime.temporal.schemas import (
+    RetryFailuresInput,
     ScheduledSourceIngestionInput,
     SourceIngestionInput,
     SourceIngestionResult,
@@ -298,6 +301,36 @@ async def test_client_submits_source_and_reindex_with_bounded_options() -> None:
     assert reindex_call.args[0] == "harborrag.reindex"
     assert reindex_call.kwargs["id"] == "harborrag-reindex:reindex-1"
     assert reindex_call.kwargs["task_timeout"].total_seconds() == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (RPCStatusCode.UNAVAILABLE, WorkflowServiceUnavailableError),
+        (RPCStatusCode.DEADLINE_EXCEEDED, WorkflowSubmissionError),
+    ],
+)
+async def test_client_start_tells_an_unreachable_service_from_an_ambiguous_failure(
+    status: RPCStatusCode, expected: type[WorkflowSubmissionError]
+) -> None:
+    sdk = _SdkClient()
+    sdk.start_workflow.side_effect = RPCError("start failed", status, b"")
+    client = IngestionTemporalClient(sdk, TemporalRuntimeConfig())
+    retry = RetryFailuresInput(
+        retry_task_id="retry-1",
+        original_task_id="task-1",
+        tenant_id="tenant-1",
+        document_ids=("document-1",),
+    )
+
+    with pytest.raises(WorkflowSubmissionError) as source_error:
+        await client.start_ingestion(_source())
+    with pytest.raises(WorkflowSubmissionError) as retry_error:
+        await client.start_retry_failures(retry)
+
+    assert type(source_error.value) is expected
+    assert type(retry_error.value) is expected
 
 
 def _schedule_definition(**overrides: object) -> ScheduleDefinition:

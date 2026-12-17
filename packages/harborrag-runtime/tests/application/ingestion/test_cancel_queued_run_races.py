@@ -8,7 +8,6 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
 
 import pytest
 from runtime_ingestion.fixtures.release import (
@@ -20,12 +19,11 @@ from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 from temporalio.testing import ActivityEnvironment
 
 from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
-from harborrag_core.contracts.errors import HarborConnectionError
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
 from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission
 from harborrag_runtime.application.ingestion.service import IngestionApplicationService
 from harborrag_runtime.config.settings import RuntimeSettings
-from harborrag_runtime.errors import WorkflowNotFoundError, WorkflowSubmissionError
+from harborrag_runtime.errors import RuntimeConnectionError, WorkflowNotFoundError
 from harborrag_runtime.execution.task_registry import IngestionTaskRegistry
 from harborrag_runtime.ingestion import SourceIngestionService
 from harborrag_runtime.ingestion.connections import ConnectionHealth
@@ -62,13 +60,13 @@ class _RacingRegistry(IngestionTaskRegistry):
             self.raced.append(await self.after_listing())
         return pending
 
-    async def close_abandoned(
-        self, task_id: str, state: IngestionTaskState, *, reason: str
-    ) -> None:
-        """Let the racing caller run, then close the run."""
+    async def cancel_if_unsubmitted(
+        self, task_id: str, *, reason: str
+    ) -> IngestionTaskState | None:
+        """Let the racing caller run, then cancel the queued run."""
         if self.before_closing is not None:
             self.raced.append(await self.before_closing())
-        await super().close_abandoned(task_id, state, reason=reason)
+        return await super().cancel_if_unsubmitted(task_id, reason=reason)
 
 
 def _service(
@@ -93,13 +91,21 @@ async def _queue_unstarted(
     control: IngestionControlPlaneDatabase,
     temporal: FakeTemporalClient,
 ) -> str:
-    """Register a run whose workflow start failed and that Temporal does not know."""
-    temporal.start_ingestion = AsyncMock(  # type: ignore[method-assign]
-        side_effect=WorkflowSubmissionError("temporal unreachable")
-    )
-    with pytest.raises(HarborConnectionError):
-        await service.submit(public_ingestion_command(), idempotency_key=None)
-    del temporal.start_ingestion
+    """Register a run whose workflow start never reached Temporal, leaving it unclaimed.
+
+    The failure happens before the start call is attempted (the client never connects), so
+    the row's submission claim is released immediately, unlike a failure from the start call
+    itself -- which is ambiguous and keeps its claim until it goes stale.
+    """
+    original_provider = service._client_provider
+
+    async def unreachable() -> FakeTemporalClient:
+        raise RuntimeConnectionError("Could not connect to Temporal gRPC frontend")
+
+    service._client_provider = unreachable  # type: ignore[method-assign]
+    accepted = await service.submit(public_ingestion_command(), idempotency_key=None)
+    assert accepted["status"] == "PENDING"
+    service._client_provider = original_provider  # type: ignore[method-assign]
     (task,) = await control.tasks.pending_submissions()
     temporal.statuses[task.task_id] = WorkflowNotFoundError("task not found")
     return task.task_id

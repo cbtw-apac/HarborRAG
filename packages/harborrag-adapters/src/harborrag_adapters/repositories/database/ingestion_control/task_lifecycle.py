@@ -8,7 +8,12 @@ from sqlalchemy import ColumnElement, and_, or_, select, update
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
 from harborrag_core.base import utc_now
 from harborrag_core.contracts import HarborConflictError, HarborNotFoundError
-from harborrag_core.ingestion import IngestionTaskState, reject_runtime_fields
+from harborrag_core.ingestion import (
+    SUBMISSION_STATE_KEY,
+    IngestionTaskState,
+    SubmissionState,
+    reject_runtime_fields,
+)
 
 from .row_values import required_mapping
 from .schema import INGESTION_TASKS
@@ -43,16 +48,16 @@ _TASK_TRANSITIONS = {
     IngestionTaskState.CANCELLED: frozenset(),
 }
 _RETRYABLE_FINALIZATION_STAGES = frozenset({"relation_repair", "removal_reconciliation"})
-SUBMISSION_STATE = "submission_state"
+SUBMISSION_STATE = SUBMISSION_STATE_KEY
 SUBMISSION_CLAIMED_AT = "submission_claimed_at"
 # Outbox recovery claims a row under its lock before it starts the workflow, so
 # nothing can fail the row between that start and the "submitted" confirmation.
-SUBMISSION_CLAIMED = "submitting"
+SUBMISSION_CLAIMED = SubmissionState.SUBMITTING.value
 # A claim older than this belongs to a recovery pass that died mid-submission; the
 # row is offered to recovery again instead of being stranded PENDING.
 SUBMISSION_CLAIM_STALE_AFTER = timedelta(minutes=5)
 # The start was confirmed, or the row belongs to an execution already in progress.
-_SUBMISSION_SETTLED = ("submitted", "executor")
+_SUBMISSION_SETTLED = (SubmissionState.SUBMITTED.value, SubmissionState.EXECUTOR.value)
 # Submission markers of PENDING rows that are not awaiting a Temporal start. A claim
 # is in flight; ``pending_submissions`` still returns one once it is stale.
 NOT_AWAITING_SUBMISSION = (*_SUBMISSION_SETTLED, SUBMISSION_CLAIMED)
@@ -84,6 +89,13 @@ def awaiting_submission() -> ColumnElement[bool]:
 
     state = _submission_state()
     return or_(state.is_(None), state.not_in(NOT_AWAITING_SUBMISSION))
+
+
+def _start_unconfirmed() -> ColumnElement[bool]:
+    """SQL: the row's start is not confirmed and no execution owns it; a claim may hold it."""
+
+    state = _submission_state()
+    return or_(state.is_(None), state.not_in(_SUBMISSION_SETTLED))
 
 
 def stale_submission_claim(stale_before: datetime) -> ColumnElement[bool]:
@@ -196,6 +208,53 @@ class TaskLifecycleMixin:
             )
             if _changed_one(result):
                 return IngestionTaskState.FAILED
+            current = await session.scalar(
+                select(INGESTION_TASKS.c.status).where(INGESTION_TASKS.c.task_id == task_id)
+            )
+            return None if current is None else IngestionTaskState(current)
+
+    async def cancel_if_unsubmitted(
+        self,
+        task_id: str,
+        *,
+        reason: str,
+    ) -> IngestionTaskState | None:
+        """Cancel a PENDING task whose workflow start was never confirmed, atomically.
+
+        Unlike ``fail_if_unsubmitted``, a submission claim does not protect the row: a
+        start still in flight gets no further than the run's first activity, which
+        refuses a cancelled run. A confirmed start or an execution in progress is left
+        for the workflow service to cancel. The stored summary is kept, with ``reason``
+        as its ``error_code``, and the UPDATE re-checks every condition. Returns the
+        task's status afterwards, or None when it is missing.
+        """
+
+        async with self._client.sessions.begin() as session:
+            result = await session.execute(
+                select(INGESTION_TASKS)
+                .where(INGESTION_TASKS.c.task_id == task_id)
+                .with_for_update()
+            )
+            row = result.mappings().one_or_none()
+            if row is None:
+                return None
+            summary = required_mapping(row, "summary")
+            summary["error_code"] = reason
+            cancelled = await session.execute(
+                update(INGESTION_TASKS)
+                .where(
+                    INGESTION_TASKS.c.task_id == task_id,
+                    INGESTION_TASKS.c.status == IngestionTaskState.PENDING.value,
+                    _start_unconfirmed(),
+                )
+                .values(
+                    status=IngestionTaskState.CANCELLED.value,
+                    summary=summary,
+                    completed_at=utc_now(),
+                )
+            )
+            if _changed_one(cancelled):
+                return IngestionTaskState.CANCELLED
             current = await session.scalar(
                 select(INGESTION_TASKS.c.status).where(INGESTION_TASKS.c.task_id == task_id)
             )
