@@ -7,7 +7,7 @@ tenant and the document's active version, or the window is unavailable.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from harborrag_core.chunking import ChunkRecord, RecordKind
 from harborrag_core.contracts.errors import HarborCapabilityError
@@ -17,9 +17,11 @@ from harborrag_core.contracts.reader import (
     DocumentContextRequest,
     DocumentContextResponse,
 )
+from harborrag_core.domain.document_ref import DocumentRefDraft, draft_from_chunk
 from harborrag_core.ingestion import ChunkSetArtifacts
 from harborrag_core.storage import StorageOperationContext
 
+from .document_refs import DocumentRefResolver
 from .reader_resources import ReaderResources
 
 _CONTENT_BUDGET_BYTES = 60 * 1024
@@ -39,6 +41,7 @@ class _Window:
         next_offset: Index of the record that continues the window, or ``None`` at the end.
         outcome: ``output_limit`` when the page skipped a chunk over the content budget.
         title: Document title read from the first record.
+        drafts: Document reference of each returned chunk, in the same order.
     """
 
     chunks: tuple[DocumentContextChunk, ...]
@@ -46,6 +49,7 @@ class _Window:
     next_offset: int | None
     outcome: DocumentContextOutcome
     title: str | None
+    drafts: tuple[DocumentRefDraft, ...] = ()
 
 
 class DocumentContextReader:
@@ -61,6 +65,7 @@ class DocumentContextReader:
         self._topology = resources.topology
         self._snapshots = resources.snapshots
         self._chunks = resources.chunks
+        self._document_refs = resources.document_refs or DocumentRefResolver(None)
 
     async def read(
         self,
@@ -112,6 +117,7 @@ class DocumentContextReader:
             return DocumentContextResponse(request_id, "unavailable", request.document_id)
         if not await self._version_allowed(request, version_id):
             return DocumentContextResponse(request_id, "unavailable", request.document_id)
+        chunks = await self._with_documents(window, context)
         outline = (
             tuple(dict.fromkeys(path for path in window.section_paths if path))
             if request.include_outline
@@ -122,10 +128,20 @@ class DocumentContextReader:
             window.outcome,
             request.document_id,
             version_id,
-            window.chunks,
+            chunks,
             outline,
             window.next_offset,
             window.title,
+        )
+
+    async def _with_documents(
+        self, window: _Window, context: StorageOperationContext
+    ) -> tuple[DocumentContextChunk, ...]:
+        """Attach each chunk's document, with at most one lookup for the window."""
+        documents = await self._document_refs.resolve(context, list(window.drafts))
+        return tuple(
+            replace(chunk, document=document)
+            for chunk, document in zip(window.chunks, documents, strict=True)
         )
 
     async def _window(
@@ -145,6 +161,7 @@ class DocumentContextReader:
         record supplies it.
         """
         chunks: list[DocumentContextChunk] = []
+        drafts: list[DocumentRefDraft] = []
         section_paths: list[tuple[str, ...]] = []
         used_bytes = 0
         after_last_chunk = start
@@ -162,11 +179,12 @@ class DocumentContextReader:
                 return _Window((), tuple(section_paths), index + 1, "output_limit", title)
             if len(chunks) >= request.limit or used_bytes + size > _CONTENT_BUDGET_BYTES:
                 covered = tuple(section_paths[: after_last_chunk - start])
-                return _Window(tuple(chunks), covered, after_last_chunk, "ok", title)
+                return _Window(tuple(chunks), covered, after_last_chunk, "ok", title, tuple(drafts))
             used_bytes += size
             chunks.append(_context_chunk(chunk))
+            drafts.append(draft_from_chunk(chunk))
             after_last_chunk = index + 1
-        return _Window(tuple(chunks), tuple(section_paths), None, "ok", title)
+        return _Window(tuple(chunks), tuple(section_paths), None, "ok", title, tuple(drafts))
 
     async def _start(
         self,

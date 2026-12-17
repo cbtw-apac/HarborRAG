@@ -17,7 +17,9 @@ from harborrag_core.contracts.reader import (
     EntityFindRequest,
     EntityFindResponse,
 )
+from harborrag_core.domain.document_ref import draft_from_payload
 from harborrag_core.indexing import VectorFilter, VectorSearchResult
+from harborrag_core.ports.document_identity import DocumentIdentityLookup
 from harborrag_core.security import AccessContext
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology.search import RetrievalMode
@@ -43,6 +45,7 @@ from harborrag_engine.retrieval.service.contracts import (
     RetrievalTelemetry,
     RuntimeRetrievalReport,
 )
+from harborrag_engine.retrieval.service.document_refs import DocumentRefResolver
 from harborrag_engine.retrieval.service.entity_summary import split_facet_filters
 from harborrag_engine.retrieval.service.errors import no_entity_index, no_indexed_content
 from harborrag_engine.retrieval.service.evidence import (
@@ -128,6 +131,12 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         self._permissions = RetrievalPermissions(resources.topology_repository)
         self._candidate_validator = ActiveVersionCandidateValidator(resources.active_versions)
         self._vector_repository = resources.vector_repository
+        self._document_refs = DocumentRefResolver(
+            resources.document_snapshots
+            if isinstance(resources.document_snapshots, DocumentIdentityLookup)
+            else None,
+            self._permissions,
+        )
         self._reader = ReaderRetrieval(
             ReaderResources(
                 vectors=resources.vector_repository,
@@ -139,6 +148,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 sources=resources.source_catalog,
                 graph=resources.graph_repository,
                 summaries=resources.summary_repository,
+                document_refs=self._document_refs,
             )
         )
         self._topology = TopologyRetrieval(
@@ -360,12 +370,15 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             if reranker is not None:
                 results = await reranker.rerank(query, results)
                 direct = in_result_order(direct, results)
-            if selected.mode != RetrievalMode.FLAT:
+            # Attached before the budget is spent, so each packet is measured as returned.
+            if selected.mode == RetrievalMode.FLAT:
+                results = await self._attach_documents(context, results[:top_k], loaded)
+            else:
+                results = await self._attach_documents(context, results, loaded)
                 results, tokens, excluded = select_evidence(
                     results, direct, top_k=top_k, policy=self._policy.topology
                 )
                 topology_diagnostics = budget_diagnostics(topology_diagnostics, tokens, excluded)
-            results = results[:top_k]
         if final_validation.rejected_count:
             observation = GraphObservation()
         duration_ms = (perf_counter() - started) * 1_000
@@ -409,6 +422,21 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 duplicates_collapsed=diagnostics.collapsed_count + late_duplicates,
             ),
         )
+
+    async def _attach_documents(
+        self,
+        context: StorageOperationContext,
+        results: list[RetrievalResult],
+        loaded: Sequence[tuple[VectorSearchResult, RetrievalResult]],
+    ) -> list[RetrievalResult]:
+        """Give every result its document, with at most one lookup for the call."""
+        payloads = {result.id: candidate.payload for candidate, result in loaded}
+        drafts = [draft_from_payload(payloads[result.id]) for result in results]
+        documents = await self._document_refs.resolve(context, drafts)
+        return [
+            replace(result, document=document)
+            for result, document in zip(results, documents, strict=True)
+        ]
 
     def _requested_reranker(
         self, options: RetrievalOptions, request_id: str

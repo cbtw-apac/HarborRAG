@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, or_, select, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,7 @@ from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClie
 from harborrag_core.base import utc_now
 from harborrag_core.contracts import HarborNotFoundError
 from harborrag_core.contracts.errors import HarborUnavailableError
+from harborrag_core.domain.document_ref import DocumentIdentity
 from harborrag_core.ingestion import (
     ActiveDocumentVersion,
     ActiveSourceDocument,
@@ -56,6 +57,60 @@ class DocumentVersionReader:
                 for row in result.mappings().all()
                 if row["active_document_version_id"] is not None
             }
+
+    async def document_identities(
+        self,
+        tenant_id: str,
+        document_ids: Sequence[str],
+        parent_source_keys: Sequence[str] = (),
+    ) -> dict[str, DocumentIdentity]:
+        """Read the identity of many documents, and their parents, in one statement.
+
+        The tenant filter applies to every row, so a document of another tenant is never
+        returned, and a parent is only matched inside the child's own connection. A retired
+        parent still matches, because its attachments can stay active after it.
+        """
+
+        ids = tuple(dict.fromkeys(document_ids))
+        if not ids:
+            return {}
+        parents = tuple(dict.fromkeys(parent_source_keys))
+        condition: ColumnElement[bool] = DOCUMENTS.c.document_id.in_(ids)
+        if parents:
+            condition = or_(condition, DOCUMENTS.c.source_item_id.in_(parents))
+        async with self._client.sessions() as session:
+            result = await session.execute(
+                select(
+                    DOCUMENTS.c.document_id,
+                    DOCUMENTS.c.connector_type,
+                    DOCUMENTS.c.connection_id,
+                    DOCUMENTS.c.source_scope_id,
+                    DOCUMENTS.c.source_item_id,
+                ).where(DOCUMENTS.c.tenant_id == tenant_id, condition)
+            )
+            rows = result.mappings().all()
+        parent_documents = {
+            (row["connection_id"], row["source_item_id"]): row["document_id"]
+            for row in rows
+            if row["source_item_id"] in parents
+        }
+        wanted = set(ids)
+        return {
+            row["document_id"]: DocumentIdentity(
+                document_id=row["document_id"],
+                connector_type=row["connector_type"],
+                connection_id=row["connection_id"],
+                source_scope_id=row["source_scope_id"],
+                source_item_id=row["source_item_id"],
+                source_item_to_document={
+                    key: document_id
+                    for (connection_id, key), document_id in parent_documents.items()
+                    if connection_id == row["connection_id"]
+                },
+            )
+            for row in rows
+            if row["document_id"] in wanted
+        }
 
     async def get_version(
         self,
