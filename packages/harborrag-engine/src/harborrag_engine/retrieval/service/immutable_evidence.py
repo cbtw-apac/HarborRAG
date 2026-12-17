@@ -72,21 +72,21 @@ class ImmutableEvidenceReader:
             used_bytes += size
             output[item.requested_index] = _available_item(canonical)
         await self._final_authority_check(located, output, request, context)
-        await self._attach_documents(located, output, request)
+        await self._attach_documents(located, output, context)
         return tuple(output)
 
     async def _attach_documents(
         self,
         located: tuple[_LocatedEvidence, ...],
         output: list[EvidenceReadItem],
-        request: EvidenceReadRequest,
+        context: StorageOperationContext,
     ) -> None:
         """Give each available chunk its document, with one lookup for the whole read."""
         available = [
             item for item in located if output[item.requested_index].availability == "available"
         ]
         documents = await self._document_refs.resolve(
-            str(request.access.tenant_id),
+            context,
             [draft_from_payload(item.candidate.payload) for item in available],
         )
         for item, document in zip(available, documents, strict=True):

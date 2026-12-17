@@ -47,7 +47,8 @@ class DocumentRef:
         project_id: Source scope the document belongs to.
         url: Deep link to the source item; for an attachment, its parent item. Only a safe
             http or https page, without query credentials (see ``safe_citation_uri``).
-        parent_document_id: Set for attachments, the document they hang from.
+        parent_document_id: Set for attachments, the document they hang from. ``None`` when the
+            caller may not read that document.
         page: First page of the chunk inside the document, when the source has pages.
         section_path: Headings from the document root to the chunk.
         updated_at: Source last-modified time of that version, ISO-8601.
@@ -165,7 +166,7 @@ def draft_from_payload(payload: Mapping[str, Any]) -> DocumentRefDraft:
         document_version_id=payload.get("document_version_id"),
         document_kind=payload.get("document_kind"),
         title=payload.get("document_title"),
-        source_key=payload.get("issue_key") or payload.get("source_item_id"),
+        source_key=_text(payload.get("issue_key")) or payload.get("source_item_id"),
         source_type=payload.get("connector_type"),
         connection_id=payload.get("connection_id"),
         project_id=payload.get("source_scope_id"),
@@ -189,14 +190,14 @@ def draft_from_chunk(chunk: Any) -> DocumentRefDraft:
         document_version_id=str(chunk.document_version_id),
         document_kind=chunk.document_kind.value,
         title=chunk.hierarchy.document_title,
-        source_key=metadata.get("issue_key") or chunk.source_item_id,
+        source_key=_text(metadata.get("issue_key")) or chunk.source_item_id,
         source_type=chunk.connector_type.value,
         connection_id=chunk.connection_id,
         project_id=chunk.source_scope_id,
         url=metadata.get("web_url"),
         page=chunk.citation_locator.page_start,
         section_path=chunk.hierarchy.section_path,
-        updated_at=metadata.get("updated_at") or metadata.get("source_updated_at"),
+        updated_at=_text(metadata.get("updated_at")) or metadata.get("source_updated_at"),
         parent_source_key=metadata.get("parent_source_item_id"),
     )
 

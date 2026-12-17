@@ -193,3 +193,25 @@ class RetrievalPermissions:
             )
             raise HarborAuthorizationUnavailableError("AUTHORIZATION_UNAVAILABLE") from error
         return tuple(item for item in candidates if item.payload.get("document_id") in allowed)
+
+    async def readable_document_ids(
+        self, document_ids: tuple[str, ...], context: StorageOperationContext
+    ) -> set[str]:
+        """Return the documents whose ids the caller may be shown, retired ones included.
+
+        Raises:
+            HarborAuthorizationUnavailableError: The permission authority failed.
+        """
+        if self._repository is None or not document_ids:
+            return set(document_ids)
+        try:
+            async with asyncio.timeout(1):
+                return await self._repository.readable_document_ids(
+                    str(context.tenant_id), document_ids, access=context.access
+                )
+        except Exception as error:
+            logger.warning(
+                "Document id permission check unavailable",
+                extra={"error_code": type(error).__name__},
+            )
+            raise HarborAuthorizationUnavailableError("AUTHORIZATION_UNAVAILABLE") from error

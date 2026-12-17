@@ -12,8 +12,35 @@ from harborrag_core.domain.document_ref import (
     draft_from_chunk,
     draft_from_payload,
 )
+from harborrag_core.security import AccessContext
+from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.retrieval.service.document_refs import DocumentRefResolver
+from harborrag_engine.retrieval.service.permissions import RetrievalPermissions
 from harborrag_engine.tools.document_ref_schema import DOCUMENT_REF_SCHEMA
+
+CONTEXT = StorageOperationContext.for_access(
+    AccessContext(principal_id="reader", tenant_id="tenant_a"),
+    operation_kind="retrieval",
+    idempotency_key="request-1",
+)
+
+
+class _Authority:
+    """Permission authority that admits ``readable``, or fails when it is ``None``."""
+
+    def __init__(self, readable: set[str] | None) -> None:
+        self.readable = readable
+        self.calls: list[tuple[str, tuple[str, ...], str]] = []
+
+    async def readable_document_ids(self, tenant_id, document_ids, *, access):
+        self.calls.append((tenant_id, document_ids, access.principal_id))
+        if self.readable is None:
+            raise RuntimeError("authority down")
+        return set(document_ids) & self.readable
+
+
+def _permissions(readable: set[str] | None) -> RetrievalPermissions:
+    return RetrievalPermissions(_Authority(readable))  # type: ignore[arg-type]
 
 
 class _Lookup:
@@ -95,7 +122,7 @@ def test_url_is_sanitized_by_both_constructors(web_url: str, expected: str | Non
 async def test_legacy_payloads_are_backfilled_with_one_lookup() -> None:
     lookup = _Lookup({f"doc_{i}": _identity(i) for i in range(20)})
     drafts = [draft_from_payload(_payload(i)) for i in range(20)]
-    refs = await DocumentRefResolver(lookup).resolve("tenant_a", drafts)
+    refs = await DocumentRefResolver(lookup).resolve(CONTEXT, drafts)
     assert len(lookup.calls) == 1
     assert lookup.calls[0][0] == "tenant_a"
     assert all(ref.connection_id == "conn_1" for ref in refs)
@@ -107,7 +134,8 @@ async def test_attachment_parent_is_resolved_in_the_same_lookup() -> None:
     draft = draft_from_payload(
         _payload(2, document_kind="attachment", parent_source_item_id="CPM-1")
     )
-    [ref] = await DocumentRefResolver(lookup).resolve("tenant_a", [draft])
+    resolver = DocumentRefResolver(lookup, _permissions({"doc_1"}))
+    [ref] = await resolver.resolve(CONTEXT, [draft])
     assert ref.parent_document_id == "doc_1"
     assert len(lookup.calls) == 1
 
@@ -116,7 +144,7 @@ async def test_attachment_parent_is_resolved_in_the_same_lookup() -> None:
 async def test_complete_payload_needs_no_lookup_and_payload_wins() -> None:
     lookup = _Lookup({"doc_1": _identity(1)})
     payload = _payload(1, document_kind="jira_issue", connection_id="conn_payload")
-    [ref] = await DocumentRefResolver(lookup).resolve("tenant_a", [draft_from_payload(payload)])
+    [ref] = await DocumentRefResolver(lookup).resolve(CONTEXT, [draft_from_payload(payload)])
     assert lookup.calls == []
     assert ref.connection_id == "conn_payload"
 
@@ -124,7 +152,7 @@ async def test_complete_payload_needs_no_lookup_and_payload_wins() -> None:
 @pytest.mark.asyncio
 async def test_other_tenants_document_stays_unfilled() -> None:
     lookup = _Lookup({})  # the tenant-scoped query returns nothing for foreign ids
-    [ref] = await DocumentRefResolver(lookup).resolve("tenant_a", [draft_from_payload(_payload(9))])
+    [ref] = await DocumentRefResolver(lookup).resolve(CONTEXT, [draft_from_payload(_payload(9))])
     assert ref.connection_id is None
 
 
@@ -134,6 +162,66 @@ async def test_failed_lookup_degrades_to_nulls() -> None:
         async def document_identities(self, *args, **kwargs):
             raise RuntimeError("db down")
 
-    [ref] = await DocumentRefResolver(_Broken()).resolve("t", [draft_from_payload(_payload(1))])
+    [ref] = await DocumentRefResolver(_Broken()).resolve(CONTEXT, [draft_from_payload(_payload(1))])
     assert ref.document_id == "doc_1"
     assert ref.connection_id is None
+
+
+def _attachment(index: int, parent_key: str):
+    return draft_from_payload(
+        _payload(index, document_kind="attachment", parent_source_item_id=parent_key)
+    )
+
+
+@pytest.mark.asyncio
+async def test_only_parents_the_caller_may_read_are_shown_with_one_check() -> None:
+    parents = {"CPM-1": "doc_1", "CPM-9": "doc_hidden"}
+    lookup = _Lookup({f"doc_{i}": _identity(i, source_item_to_document=parents) for i in (2, 3, 4)})
+    authority = _Authority({"doc_1"})
+    resolver = DocumentRefResolver(lookup, RetrievalPermissions(authority))  # type: ignore[arg-type]
+    drafts = [_attachment(2, "CPM-1"), _attachment(3, "CPM-9"), _attachment(4, "CPM-1")]
+
+    refs = await resolver.resolve(CONTEXT, drafts)
+
+    assert [ref.parent_document_id for ref in refs] == ["doc_1", None, "doc_1"]
+    assert refs[1].document_id == "doc_3"
+    assert refs[1].connection_id == "conn_1"
+    assert authority.calls == [("tenant_a", ("doc_1", "doc_hidden"), "reader")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permissions", [None, _permissions(None)], ids=["absent", "failing"])
+async def test_a_parent_that_cannot_be_checked_is_withheld(permissions) -> None:
+    lookup = _Lookup({"doc_2": _identity(2, source_item_to_document={"CPM-1": "doc_1"})})
+    [ref] = await DocumentRefResolver(lookup, permissions).resolve(
+        CONTEXT, [_attachment(2, "CPM-1")]
+    )
+    assert ref.parent_document_id is None
+    assert ref.connection_id == "conn_1"
+
+
+@pytest.mark.parametrize(
+    ("metadata", "source_key", "updated_at"),
+    [
+        (
+            {"issue_key": " ", "updated_at": " ", "source_updated_at": "2026-01-02"},
+            "item_1",
+            "2026-01-02",
+        ),
+        (
+            {"issue_key": "CPM-1", "updated_at": "2026-03-04", "source_updated_at": "2026-01-02"},
+            "CPM-1",
+            "2026-03-04",
+        ),
+        ({"updated_at": " ", "source_updated_at": ""}, "item_1", None),
+    ],
+)
+def test_blank_chunk_metadata_falls_back(metadata, source_key, updated_at) -> None:
+    chunk = _chunk(None)
+    chunk.metadata = metadata
+    ref = draft_from_chunk(chunk).ref
+    assert (ref.source_key, ref.updated_at) == (source_key, updated_at)
+
+
+def test_a_blank_payload_issue_key_falls_back_to_the_source_item() -> None:
+    assert draft_from_payload(_payload(1, issue_key=" ")).ref.source_key == "CPM-1"

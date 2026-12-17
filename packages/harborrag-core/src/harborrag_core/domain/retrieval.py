@@ -27,6 +27,7 @@ class RetrievalResult:
     # Kept last with a default so the positional shape of the existing fields
     # is unchanged -- callers construct this positionally.
     relevance: float | None = None
-    # The document this chunk comes from. Set by the retrieval service once every
-    # result of a call is final, so one lookup serves the whole batch.
+    # The document this chunk comes from. Set by the retrieval service once the
+    # results are authorized, with one lookup for the whole batch, and before the
+    # passage budget is spent, so the budget counts it.
     document: DocumentRef | None = None

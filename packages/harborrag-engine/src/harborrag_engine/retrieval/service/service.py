@@ -134,7 +134,8 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         self._document_refs = DocumentRefResolver(
             resources.document_snapshots
             if isinstance(resources.document_snapshots, DocumentIdentityLookup)
-            else None
+            else None,
+            self._permissions,
         )
         self._reader = ReaderRetrieval(
             ReaderResources(
@@ -369,13 +370,15 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             if reranker is not None:
                 results = await reranker.rerank(query, results)
                 direct = in_result_order(direct, results)
-            if selected.mode != RetrievalMode.FLAT:
+            # Attached before the budget is spent, so each packet is measured as returned.
+            if selected.mode == RetrievalMode.FLAT:
+                results = await self._attach_documents(context, results[:top_k], loaded)
+            else:
+                results = await self._attach_documents(context, results, loaded)
                 results, tokens, excluded = select_evidence(
                     results, direct, top_k=top_k, policy=self._policy.topology
                 )
                 topology_diagnostics = budget_diagnostics(topology_diagnostics, tokens, excluded)
-            results = results[:top_k]
-            results = await self._attach_documents(tenant_id, results, loaded)
         if final_validation.rejected_count:
             observation = GraphObservation()
         duration_ms = (perf_counter() - started) * 1_000
@@ -422,14 +425,14 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
 
     async def _attach_documents(
         self,
-        tenant_id: str,
+        context: StorageOperationContext,
         results: list[RetrievalResult],
         loaded: Sequence[tuple[VectorSearchResult, RetrievalResult]],
     ) -> list[RetrievalResult]:
-        """Give every final result its document, with at most one lookup for the call."""
+        """Give every result its document, with at most one lookup for the call."""
         payloads = {result.id: candidate.payload for candidate, result in loaded}
         drafts = [draft_from_payload(payloads[result.id]) for result in results]
-        documents = await self._document_refs.resolve(tenant_id, drafts)
+        documents = await self._document_refs.resolve(context, drafts)
         return [
             replace(result, document=document)
             for result, document in zip(results, documents, strict=True)

@@ -117,7 +117,7 @@ class DocumentContextReader:
             return DocumentContextResponse(request_id, "unavailable", request.document_id)
         if not await self._version_allowed(request, version_id):
             return DocumentContextResponse(request_id, "unavailable", request.document_id)
-        chunks = await self._with_documents(request, window)
+        chunks = await self._with_documents(window, context)
         outline = (
             tuple(dict.fromkeys(path for path in window.section_paths if path))
             if request.include_outline
@@ -135,12 +135,10 @@ class DocumentContextReader:
         )
 
     async def _with_documents(
-        self, request: DocumentContextRequest, window: _Window
+        self, window: _Window, context: StorageOperationContext
     ) -> tuple[DocumentContextChunk, ...]:
         """Attach each chunk's document, with at most one lookup for the window."""
-        documents = await self._document_refs.resolve(
-            str(request.access.tenant_id), list(window.drafts)
-        )
+        documents = await self._document_refs.resolve(context, list(window.drafts))
         return tuple(
             replace(chunk, document=document)
             for chunk, document in zip(window.chunks, documents, strict=True)

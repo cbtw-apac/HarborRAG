@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from harborrag_core.ports.document_identity import DocumentIdentityLookup
+from harborrag_core.security import AccessContext
 
 from .ingestion_control_fixtures import (
     advance_to_verified,
@@ -14,6 +15,7 @@ from .ingestion_control_fixtures import (
     make_control_plane,
     source_identity,
 )
+from .topology_fixtures import permit
 
 
 @pytest.mark.asyncio
@@ -58,3 +60,43 @@ async def test_a_parent_key_of_another_connection_is_not_mapped(tmp_path: Path) 
         found = await versions.document_identities("DEFAULT", [str(child.document_id)], ["page-1"])
         assert found[str(child.document_id)].source_item_to_document == {}
         assert await versions.document_identities("OTHER", [str(child.document_id)]) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_retired_document_stays_readable_by_id_but_not_authorized(tmp_path: Path) -> None:
+    async with make_control_plane(tmp_path) as control_plane:
+        value = candidate("parent")
+        document_id = str(value.document_id)
+        await advance_to_verified(control_plane, value)
+        await control_plane.publisher.publish(
+            document_id=document_id,
+            candidate_document_version_id=str(value.document_version_id),
+        )
+        topology = control_plane.topology
+        strict = AccessContext(principal_id="reader", tenant_id="DEFAULT")
+        shared = AccessContext(
+            principal_id="reader", tenant_id="DEFAULT", corpus_mode="tenant_shared"
+        )
+        foreign = AccessContext(
+            principal_id="reader", tenant_id="OTHER", corpus_mode="tenant_shared"
+        )
+        assert (
+            await topology.readable_document_ids("DEFAULT", (document_id,), access=strict) == set()
+        )
+
+        await permit(control_plane, document_id)
+        await control_plane.publisher.retire_removed(document_id=document_id)
+
+        for access in (strict, shared):
+            assert await topology.readable_document_ids(
+                "DEFAULT", (document_id,), access=access
+            ) == {document_id}
+            assert (
+                await topology.authorized_document_ids("DEFAULT", (document_id,), access=access)
+                == set()
+            )
+        for access in (foreign, None):
+            assert (
+                await topology.readable_document_ids("DEFAULT", (document_id,), access=access)
+                == set()
+            )
