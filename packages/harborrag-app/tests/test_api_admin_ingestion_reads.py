@@ -83,6 +83,14 @@ class _Runs:
             for task in self.tasks
         ]
 
+    def failed_as(self, task_id: str, *, error_code: str, detail: str | None = None) -> None:
+        """Record ``task_id``'s failure summary the way ``sources.fail`` does."""
+        summary = {"error_code": error_code, **({"error_detail": detail} if detail else {})}
+        self.tasks = [
+            task.model_copy(update={"summary": summary}) if task.task_id == task_id else task
+            for task in self.tasks
+        ]
+
     async def source_keys(self, *, tenant_id: str) -> frozenset[str]:
         return frozenset(
             str(task.request["connection_id"])
@@ -408,6 +416,38 @@ def test_get_reads_one_run_with_its_connection(client: TestClient) -> None:
     assert set(response.json()) == _KEYS
     assert response.json()["status"] == "failed"
     assert response.json()["project_id"] == "demo"
+
+
+def test_a_blocked_destination_names_the_host_in_error_message(
+    client: TestClient, runs: _Runs
+) -> None:
+    """A run the destination policy refused carries the same detail ``/test`` does."""
+    runs.failed_as(
+        "ing_bad",
+        error_code="destination_blocked",
+        detail=(
+            "127.0.0.1 resolves to the private address 127.0.0.1; list the host or its "
+            "network in HARBORRAG_CONNECTOR_ALLOWED_HOSTS to allow it"
+        ),
+    )
+
+    response = client.get(f"{_LIST}/ing_bad").json()
+
+    assert response["error_category"] == "destination_blocked"
+    assert response["error_message"] == (
+        "127.0.0.1 resolves to the private address 127.0.0.1; list the host or its "
+        "network in HARBORRAG_CONNECTOR_ALLOWED_HOSTS to allow it"
+    )
+
+
+def test_an_ordinary_failure_leaves_error_message_unset(client: TestClient, runs: _Runs) -> None:
+    """A failure that declared no safe detail keeps its message out of the API."""
+    runs.failed_as("ing_bad", error_code="source_unavailable")
+
+    response = client.get(f"{_LIST}/ing_bad").json()
+
+    assert response["error_category"] == "source_unavailable"
+    assert response["error_message"] is None
 
 
 def test_a_run_of_another_tenant_is_not_found_and_not_listed(client: TestClient) -> None:
