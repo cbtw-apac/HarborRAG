@@ -17,8 +17,9 @@ from harborrag_core.contracts.reader import (
     EntityFindRequest,
     EntityFindResponse,
 )
-from harborrag_core.domain.document_ref import DocumentIdentityLookup, draft_from_payload
+from harborrag_core.domain.document_ref import draft_from_payload
 from harborrag_core.indexing import VectorFilter, VectorSearchResult
+from harborrag_core.ports.document_identity import DocumentIdentityLookup
 from harborrag_core.security import AccessContext
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology.search import RetrievalMode

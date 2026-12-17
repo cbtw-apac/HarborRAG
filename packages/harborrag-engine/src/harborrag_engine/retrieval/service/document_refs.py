@@ -11,11 +11,11 @@ import logging
 from collections.abc import Sequence
 
 from harborrag_core.domain.document_ref import (
-    DocumentIdentityLookup,
     DocumentRef,
     DocumentRefDraft,
     complete_ref,
 )
+from harborrag_core.ports.document_identity import DocumentIdentityLookup
 
 logger = logging.getLogger("harborrag.engine.retrieval.service.document_refs")
 

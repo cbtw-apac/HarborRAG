@@ -8,9 +8,9 @@ existed is completed by one batched lookup per call (see ``DocumentRefResolver``
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 from harborrag_core.security.citation_links import safe_citation_uri
 
@@ -133,25 +133,6 @@ class DocumentIdentity:
     source_scope_id: str
     source_item_id: str
     source_item_to_document: Mapping[str, str] = field(default_factory=dict)
-
-
-@runtime_checkable
-class DocumentIdentityLookup(Protocol):
-    """One batched read of the document table, scoped to a tenant."""
-
-    async def document_identities(
-        self,
-        tenant_id: str,
-        document_ids: Sequence[str],
-        parent_source_keys: Sequence[str] = (),
-    ) -> Mapping[str, DocumentIdentity]:
-        """Return the identity of each requested document of ``tenant_id``.
-
-        A document of another tenant is absent from the result, never returned.
-        ``source_item_to_document`` of each identity maps the requested parent keys that
-        exist under the same connection to their document ids.
-        """
-        ...
 
 
 def complete_ref(draft: DocumentRefDraft, identity: DocumentIdentity | None) -> DocumentRef:

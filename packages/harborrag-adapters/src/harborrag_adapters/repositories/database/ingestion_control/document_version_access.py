@@ -67,7 +67,8 @@ class DocumentVersionReader:
         """Read the identity of many documents, and their parents, in one statement.
 
         The tenant filter applies to every row, so a document of another tenant is never
-        returned, and a parent is only matched inside the child's own connection.
+        returned, and a parent is only matched inside the child's own connection. A retired
+        parent still matches, because its attachments can stay active after it.
         """
 
         ids = tuple(dict.fromkeys(document_ids))
@@ -85,14 +86,13 @@ class DocumentVersionReader:
                     DOCUMENTS.c.connection_id,
                     DOCUMENTS.c.source_scope_id,
                     DOCUMENTS.c.source_item_id,
-                    DOCUMENTS.c.active_document_version_id,
                 ).where(DOCUMENTS.c.tenant_id == tenant_id, condition)
             )
             rows = result.mappings().all()
         parent_documents = {
             (row["connection_id"], row["source_item_id"]): row["document_id"]
             for row in rows
-            if row["source_item_id"] in parents and row["active_document_version_id"] is not None
+            if row["source_item_id"] in parents
         }
         wanted = set(ids)
         return {
