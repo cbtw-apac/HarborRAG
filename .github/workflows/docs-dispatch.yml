@@ -74,11 +74,14 @@ jobs:
           # Use the repository ID (cbtw-apac/harborrag-doc-website) so a rename or
           # transfer cannot turn this into a 301. GitHub returns 204 on success;
           # curl -f would not treat a 3xx as an error, so check the status explicitly.
+          # From here on the request may reach GitHub; the Teams card uses this to tell "not sent" apart.
+          echo "sent=true" >> "$GITHUB_OUTPUT"
+          # `|| true` keeps going when curl cannot connect: it then prints 000, saved below as "not sent".
           STATUS=$(curl -sS -o response.json -w '%{http_code}' -X POST \
             -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
             --connect-timeout 15 \
             --max-time 60 \
-            https://api.github.com/repositories/1361045329/dispatches -d @payload.json)
+            https://api.github.com/repositories/1361045329/dispatches -d @payload.json) || true
           # Saved for the Teams card: a 4xx means GitHub rejected the request and no sync started.
           echo "http_status=$STATUS" >> "$GITHUB_OUTPUT"
           if [ "$STATUS" != "204" ]; then
@@ -99,6 +102,7 @@ jobs:
           TOKEN_OUTCOME: ${{ steps.app-token.outcome }}
           DISPATCH_OUTCOME: ${{ steps.dispatch.outcome }}
           HTTP_STATUS: ${{ steps.dispatch.outputs.http_status }}
+          SENT: ${{ steps.dispatch.outputs.sent }}
         run: |
           set -euo pipefail
           if [ -z "${WEBHOOK:-}" ]; then
@@ -115,7 +119,7 @@ jobs:
           if [ "$DISPATCH_OUTCOME" = "failure" ] && [[ "${HTTP_STATUS:-}" =~ ^4[0-9][0-9]$ ]]; then
             STAGE="Dispatch request (HTTP $HTTP_STATUS)"
             DETAIL="GitHub rejected the docs dispatch to harborrag-doc-website with HTTP $HTTP_STATUS, so no docs sync started. Check the docs-dispatch App installation and permissions (Contents: write on harborrag-doc-website) and the error in the run logs, then re-run."
-          elif [ "$DISPATCH_OUTCOME" = "failure" ]; then
+          elif [ "$DISPATCH_OUTCOME" = "failure" ] && [ "${SENT:-}" = "true" ] && [ "${HTTP_STATUS:-000}" != "000" ]; then
             STAGE="Dispatch request${HTTP_STATUS:+ (HTTP $HTTP_STATUS)}"
             DETAIL="the docs dispatch to harborrag-doc-website did not complete successfully, and the workflow could not confirm that GitHub accepted it. A docs sync may or may not have started. Please check the run logs and the destination repo's Actions before retrying."
           elif [ "$TOKEN_OUTCOME" = "failure" ]; then
@@ -123,7 +127,7 @@ jobs:
             DETAIL="the workflow could not create a token for the docs-dispatch GitHub App, so nothing was sent to harborrag-doc-website and no docs sync started. Check the App installation and DOCS_DISPATCH_APP_CLIENT_ID / DOCS_DISPATCH_APP_PRIVATE_KEY, then re-run."
           else
             STAGE="Preparation"
-            DETAIL="the workflow failed before contacting GitHub, so nothing was sent to harborrag-doc-website and no docs sync started. Please check the run logs, then re-run."
+            DETAIL="the docs dispatch never reached GitHub (the workflow failed while preparing it, or could not connect), so nothing was sent to harborrag-doc-website and no docs sync started. Please check the run logs, then re-run."
           fi
           PAYLOAD=$(jq -n \
             --arg repo "$GITHUB_REPOSITORY" \
