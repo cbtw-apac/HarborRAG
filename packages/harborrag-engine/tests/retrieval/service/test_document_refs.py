@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,7 @@ from harborrag_core.domain.document_ref import (
 )
 from harborrag_core.security import AccessContext
 from harborrag_core.storage import StorageOperationContext
+from harborrag_engine.retrieval.service import document_refs
 from harborrag_engine.retrieval.service.document_refs import DocumentRefResolver
 from harborrag_engine.retrieval.service.permissions import RetrievalPermissions
 from harborrag_engine.tools.document_ref_schema import DOCUMENT_REF_SCHEMA
@@ -225,3 +227,35 @@ def test_blank_chunk_metadata_falls_back(metadata, source_key, updated_at) -> No
 
 def test_a_blank_payload_issue_key_falls_back_to_the_source_item() -> None:
     assert draft_from_payload(_payload(1, issue_key=" ")).ref.source_key == "CPM-1"
+
+
+class _Stalled:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+
+    async def document_identities(self, *args, **kwargs):
+        self.started.set()
+        await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_lookup_degrades_to_nulls(monkeypatch) -> None:
+    monkeypatch.setattr(document_refs, "_LOOKUP_TIMEOUT_SECONDS", 0.01)
+    async with asyncio.timeout(5):
+        [ref] = await DocumentRefResolver(_Stalled()).resolve(
+            CONTEXT, [draft_from_payload(_payload(1))]
+        )
+    assert ref.document_id == "doc_1"
+    assert ref.connection_id is None
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_caller_during_a_lookup_propagates() -> None:
+    lookup = _Stalled()
+    task = asyncio.create_task(
+        DocumentRefResolver(lookup).resolve(CONTEXT, [draft_from_payload(_payload(1))])
+    )
+    await lookup.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

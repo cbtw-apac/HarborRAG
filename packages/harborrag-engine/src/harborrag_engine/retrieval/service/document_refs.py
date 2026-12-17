@@ -7,6 +7,7 @@ never adds an LLM call: the same input always gives the same references.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from dataclasses import replace
@@ -23,6 +24,9 @@ from harborrag_core.storage import StorageOperationContext
 from .permissions import RetrievalPermissions
 
 logger = logging.getLogger("harborrag.engine.retrieval.service.document_refs")
+
+_LOOKUP_TIMEOUT_SECONDS = 2.0
+"""Longest wait for the document table, well inside the readers' own deadline."""
 
 
 class DocumentRefResolver:
@@ -48,7 +52,7 @@ class DocumentRefResolver:
         """Return one reference per draft, in order, using at most one lookup.
 
         The lookup is scoped to the tenant of ``context``; a document it does not return keeps its
-        payload values. A failed lookup is logged and leaves the gaps ``None`` rather
+        payload values. A failed or stalled lookup is logged and leaves the gaps ``None`` rather
         than failing the tool, since the chunk itself was already authorized.
         That authorization does not cover an attachment's parent, which can sit in
         another source scope, so each parent is checked on its own and withheld unless
@@ -58,17 +62,18 @@ class DocumentRefResolver:
         identities: dict[str, object] = {}
         if needing and self._lookup is not None:
             try:
-                found = await self._lookup.document_identities(
-                    str(context.tenant_id),
-                    tuple(dict.fromkeys(draft.ref.document_id for draft in needing)),
-                    tuple(
-                        dict.fromkeys(
-                            draft.parent_source_key
-                            for draft in needing
-                            if draft.parent_source_key is not None
-                        )
-                    ),
-                )
+                async with asyncio.timeout(_LOOKUP_TIMEOUT_SECONDS):
+                    found = await self._lookup.document_identities(
+                        str(context.tenant_id),
+                        tuple(dict.fromkeys(draft.ref.document_id for draft in needing)),
+                        tuple(
+                            dict.fromkeys(
+                                draft.parent_source_key
+                                for draft in needing
+                                if draft.parent_source_key is not None
+                            )
+                        ),
+                    )
                 identities = dict(found)
             except Exception:  # noqa: BLE001 - the references degrade; the chunk is still valid
                 logger.warning("Document reference lookup failed", exc_info=True)
