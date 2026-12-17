@@ -6,6 +6,7 @@ so a run setting enters it the same way the run's parser and chunker apply it.
 
 from __future__ import annotations
 
+from functools import cache
 from hashlib import sha256
 from pathlib import Path
 
@@ -15,7 +16,6 @@ from harborrag_engine.ingestion.chunking import ChunkingConfig, ChunkStrategy
 from harborrag_engine.ingestion.chunking.config import cap_chunking_config, pin_chunking_overlap
 from harborrag_runtime.config.chunking import chunking_settings_from
 from harborrag_runtime.config.errors import ParserConfigurationError
-from harborrag_runtime.config.parsers import load_parser_catalog
 from harborrag_runtime.config.settings import RuntimeSettings
 
 from .chunking_profile import chunk_strategy_fingerprint
@@ -43,15 +43,14 @@ def build_processing_profile(
             refiner choice always comes from the file or its defaults.
         chunking_strategies: Extra chunking strategies of this deployment.
         run_settings: Per-run overrides. They change the identity only when
-            they change the effective parser, its OCR or the chunking limits and
-            overlap, the same way the run's parser and chunker apply them.
+            they change the chunking limits and overlap, the same way the
+            run's chunker applies them.
 
     Returns:
         The identity every stage of the run compares against stored work.
 
     Raises:
-        ParserConfigurationError: The parser catalog file is missing or
-            unreadable, or is invalid when a run overrides the PDF parser or OCR.
+        ParserConfigurationError: The parser catalog file is missing or unreadable.
     """
     chunking = chunking_settings_from(settings)
     chunk_config = chunking_config or chunking.config
@@ -61,7 +60,6 @@ def build_processing_profile(
             chunk_config = cap_chunking_config(chunk_config, run_settings.chunk_max_tokens)
         if run_settings.chunk_overlap_tokens is not None:
             chunk_config = pin_chunking_overlap(chunk_config, run_settings.chunk_overlap_tokens)
-        parser_profile = _run_parser_profile(parser_profile, settings, run_settings)
     return ProcessingProfile(
         parser_profile=parser_profile,
         normalizer_version=CANONICAL_NORMALIZER_VERSION,
@@ -77,39 +75,6 @@ def build_processing_profile(
     )
 
 
-def _run_parser_profile(base: str, settings: RuntimeSettings, run_settings: RunSettings) -> str:
-    """Append the run's PDF engine and OCR choice to ``base`` when they change parsing."""
-    has_ocr_override = (
-        run_settings.ocr_enabled is not None or run_settings.ocr_languages is not None
-    )
-    if run_settings.pdf_parser is None and not has_ocr_override:
-        return base
-    catalog = load_parser_catalog(settings.parser_config_path)
-    profile = base
-    pdf_definition: str | None = None
-    pdf_parser = run_settings.pdf_parser
-    if pdf_parser is not None and pdf_parser != catalog.enabled_pdf_backend():
-        profile = f"{profile}+pdf-{pdf_parser}"
-        pdf_definition = catalog.pdf_definition_for(pdf_parser)
-    if has_ocr_override and catalog.ocr_overrides_change_parsing(
-        ocr_enabled=run_settings.ocr_enabled,
-        ocr_languages=run_settings.ocr_languages,
-        pdf_definition=pdf_definition,
-    ):
-        profile = f"{profile}+ocr-{_ocr_label(run_settings)}"
-    return profile
-
-
-def _ocr_label(run_settings: RunSettings) -> str:
-    """Return ``on`` or ``off`` and the languages, such as ``off`` or ``on-en.vi``."""
-    parts: list[str] = []
-    if run_settings.ocr_enabled is not None:
-        parts.append("on" if run_settings.ocr_enabled else "off")
-    if run_settings.ocr_languages:
-        parts.append(".".join(run_settings.ocr_languages))
-    return "-".join(parts)
-
-
 def configuration_file_digest(prefix: str, path: Path) -> str:
     """Return ``prefix`` plus a short digest of the file's bytes."""
     digest = sha256(path.read_bytes()).hexdigest()[:16]
@@ -117,11 +82,23 @@ def configuration_file_digest(prefix: str, path: Path) -> str:
 
 
 def _parser_catalog_digest(path: Path) -> str:
-    """Digest the parser catalog, reporting a missing file as a configuration error."""
+    """Digest the parser catalog, reporting a missing file as a configuration error.
+
+    Cached for the life of the process, from the first successful read: the boot
+    parser this digest stands for is itself built once and never rebuilt, so a
+    file edit on disk after that first read must not drift the identity away
+    from what the running parser actually does. A missing or unreadable file is
+    not cached, so the next call retries once the file exists.
+    """
     try:
-        return configuration_file_digest("parser", path)
+        return _cached_configuration_file_digest(path.resolve())
     except OSError as error:
         reason = error.strerror or type(error).__name__
         raise ParserConfigurationError(
             f"Parser configuration file cannot be read: {path} ({reason})"
         ) from error
+
+
+@cache
+def _cached_configuration_file_digest(resolved_path: Path) -> str:
+    return configuration_file_digest("parser", resolved_path)

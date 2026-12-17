@@ -33,7 +33,7 @@ async def _repository() -> AsyncIterator[SourcePlanRepository]:
 
 @pytest.mark.asyncio
 async def test_plan_round_trip_keeps_run_settings() -> None:
-    run = RunSettings("rev_4", pdf_parser="docling", chunk_max_tokens=256, document_concurrency=2)
+    run = RunSettings("rev_4", chunk_max_tokens=256, document_concurrency=2)
     planned = _planned()
     planned = replace(planned, request=replace(planned.request, run_settings=run))
     async with _repository() as repository:

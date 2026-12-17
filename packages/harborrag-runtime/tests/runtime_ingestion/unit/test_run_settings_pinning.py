@@ -98,7 +98,7 @@ async def test_resolver_attaches_run_settings() -> None:
 
     resolved = await _resolve(provider)
 
-    assert resolved.run_settings == RunSettings("rev_4", None, 256, None)
+    assert resolved.run_settings == RunSettings("rev_4", chunk_max_tokens=256)
     assert (await _resolve()).run_settings is None
 
 
@@ -260,7 +260,7 @@ async def test_scheduled_preparation_pins_settings(
     )
 
     assert preparation.source is not None
-    assert preparation.source.run_settings == RunSettings("rev_4", None, 256, None)
+    assert preparation.source.run_settings == RunSettings("rev_4", chunk_max_tokens=256)
 
 
 @pytest.mark.asyncio
@@ -337,8 +337,8 @@ async def test_patch_after_start_keeps_the_running_run(shipped_settings: Runtime
     provider.snapshot_value = _snapshot(4, {"chunking.max_tokens": 256})
     next_run = await prepare()
 
-    assert first.run_settings == RunSettings("rev_3", None, 512, None)
-    assert next_run.run_settings == RunSettings("rev_4", None, 256, None)
+    assert first.run_settings == RunSettings("rev_3", chunk_max_tokens=512)
+    assert next_run.run_settings == RunSettings("rev_4", chunk_max_tokens=256)
     assert first.processing != next_run.processing
 
 
@@ -346,7 +346,7 @@ async def test_patch_after_start_keeps_the_running_run(shipped_settings: Runtime
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [
-        ({"chunking.max_tokens": 256}, RunSettings("rev_4", None, 256, None)),
+        ({"chunking.max_tokens": 256}, RunSettings("rev_4", chunk_max_tokens=256)),
         ({}, RunSettings("rev_4")),
     ],
 )
