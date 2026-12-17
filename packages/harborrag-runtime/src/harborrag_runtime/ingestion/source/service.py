@@ -249,13 +249,23 @@ class SourceIngestionService(SourceDocumentOperations):
         if task.status == IngestionTaskState.PAUSED:
             await self._control.tasks.transition(task_id, IngestionTaskState.RUNNING)
 
-    async def fail(self, task_id: str, *, error_code: str, stage: str = "discovery") -> None:
-        """Persist one terminal source-workflow failure without runtime details.
+    async def fail(
+        self,
+        task_id: str,
+        *,
+        error_code: str,
+        stage: str = "discovery",
+        detail: str | None = None,
+    ) -> None:
+        """Persist one terminal source-workflow failure, plus any safe detail it declared.
 
         The failed task keeps the counts of what discovery skipped, so status
         views still show them, and the progress bridge's state. When finalization
         recorded the stage it failed in, the task keeps that summary instead and
-        ``stage`` is ignored. A task that already ended is left as it is.
+        ``stage`` is ignored. A task that already ended is left as it is. ``detail``
+        is the operator-facing message an error declared safe to show, such as a
+        blocked destination naming the host and ``HARBORRAG_CONNECTOR_ALLOWED_HOSTS``;
+        every other failure leaves it unset.
         """
         await self._control.source_scans.fail_if_started(
             source_scan_id(task_id),
@@ -277,15 +287,17 @@ class SourceIngestionService(SourceDocumentOperations):
                 reason="terminal",
             )
             return
+        error_detail = {"error_detail": detail} if detail else {}
         await self._control.tasks.transition(
             task_id,
             IngestionTaskState.FAILED,
             summary=(
-                {**task.summary, "error_code": error_code}
+                {**task.summary, "error_code": error_code, **error_detail}
                 if _finalization_failed(task.summary)
                 else {
                     "failed_stage": stage,
                     "error_code": error_code,
+                    **error_detail,
                     **carried_discovery_skips(task.summary),
                     **carried_progress_state(task.summary),
                 }

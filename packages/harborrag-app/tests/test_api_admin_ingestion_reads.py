@@ -39,6 +39,7 @@ _KEYS = {
     "counters",
     "stages",
     "error_category",
+    "error_message",
     "triggered_by",
     "settings_revision",
     "workflow_id",

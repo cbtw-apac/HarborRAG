@@ -76,6 +76,11 @@ class BlockedDestinationError(FetchError):
 
     retryable = False
 
+    @property
+    def safe_detail(self) -> str:
+        """Return this error's own message: a host and an env var name, nothing sensitive."""
+        return str(self)
+
 
 @dataclass(frozen=True, slots=True)
 class DestinationPolicy:

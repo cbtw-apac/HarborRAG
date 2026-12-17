@@ -103,7 +103,9 @@ class ActivityObservability:
         A connector that declines one item names the standard skip reason; it rides in the
         failure details so the document result can record it. The original error is not
         chained, so its message, which can hold a file name or a signed URL, stays out of
-        Temporal history; the failure type carries its safe code.
+        Temporal history; the failure type carries its safe code. An error that declared
+        its own message safe to show, such as a blocked private destination, rides in the
+        details too, after the skip reason, so the run record can carry it.
 
         Args:
             stage: Activity stage name; must be in ``_ACTIVITY_STAGES``.
@@ -160,7 +162,9 @@ class ActivityObservability:
                     category_kind=failure.category.value,
                 )
                 skip_reason = getattr(error, "skip_reason", None)
-                details = (skip_reason,) if isinstance(skip_reason, str) and skip_reason else ()
+                skip_reason = skip_reason if isinstance(skip_reason, str) and skip_reason else ""
+                safe_detail = failure.detail or ""
+                details = (skip_reason, safe_detail) if (skip_reason or safe_detail) else ()
                 raise ApplicationError(
                     "ingestion activity failed; inspect restricted worker logs",
                     *details,

@@ -262,11 +262,15 @@ class SafeFailure:
         category: Failure category.
         retryable: Whether the run may retry.
         code: Safe error code, free of document content.
+        detail: An operator-facing detail the error itself declared safe to show, such as
+            a blocked destination naming the host it refused; ``None`` for every error that
+            did not declare one, which keeps its message out of durable history.
     """
 
     category: FailureCategory
     retryable: bool
     code: str
+    detail: str | None = None
 
 
 class IngestionFailureClassifier:
@@ -299,8 +303,16 @@ class IngestionFailureClassifier:
         rejected request, is never retried. The flag never makes a failure retryable.
         A source error it makes permanent, such as a 400 or a refused response, is
         ``INVALID_CONFIGURATION`` rather than ``TRANSIENT`` and keeps its code.
+
+        An error carrying a non-empty ``safe_detail`` attribute, such as
+        ``BlockedDestinationError`` naming the host and ``HARBORRAG_CONNECTOR_ALLOWED_HOSTS``,
+        has it copied onto the failure, so the operator sees the same detail the connection
+        test does instead of only its safe code.
         """
         failure = self._classify(stage, error)
+        detail = getattr(error, "safe_detail", None)
+        if isinstance(detail, str) and detail.strip():
+            failure = replace(failure, detail=detail)
         if failure.retryable and getattr(error, "retryable", None) is False:
             return replace(failure, retryable=False, category=_permanent_category(failure, error))
         return failure
