@@ -12,6 +12,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, runtime_checkable
 
+from harborrag_core.security.citation_links import safe_citation_uri
+
 DOCUMENT_REF_KEYS: tuple[str, ...] = (
     "document_id",
     "document_version_id",
@@ -43,7 +45,8 @@ class DocumentRef:
         source_type: Connector type, such as ``jira``.
         connection_id: Connection the document was ingested through.
         project_id: Source scope the document belongs to.
-        url: Deep link to the source item; for an attachment, its parent item.
+        url: Deep link to the source item; for an attachment, its parent item. Only a safe
+            http or https page, without query credentials (see ``safe_citation_uri``).
         parent_document_id: Set for attachments, the document they hang from.
         page: First page of the chunk inside the document, when the source has pages.
         section_path: Headings from the document root to the chunk.
@@ -221,11 +224,13 @@ def _draft(**values: Any) -> DocumentRefDraft:
     parent_source_key = _text(values.pop("parent_source_key"))
     section_path = values.pop("section_path") or ()
     page = values.pop("page")
+    url = safe_citation_uri(values.pop("url"))
     ref = DocumentRef(
         document_id=str(values.pop("document_id")),
         document_version_id=str(values.pop("document_version_id")),
         page=page if isinstance(page, int) and not isinstance(page, bool) else None,
         section_path=tuple(str(part) for part in section_path),
+        url=url,
         **{key: _text(value) for key, value in values.items()},
     )
     return DocumentRefDraft(ref, parent_source_key)

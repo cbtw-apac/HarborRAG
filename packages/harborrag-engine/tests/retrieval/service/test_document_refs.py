@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from harborrag_core.domain.document_ref import (
     DOCUMENT_REF_KEYS,
     DocumentIdentity,
+    draft_from_chunk,
     draft_from_payload,
 )
 from harborrag_engine.retrieval.service.document_refs import DocumentRefResolver
@@ -52,6 +55,40 @@ def test_serialized_reference_has_every_key_with_nulls() -> None:
     assert ref["url"] is None
     assert ref["page"] is None
     assert set(ref) == set(DOCUMENT_REF_SCHEMA["required"])  # type: ignore[arg-type]
+
+
+SIGNED_PAGE = "https://example.sharepoint.com/sites/a/Doc.aspx?sourcedoc=%7B1%7D&token=secret#x"
+SAFE_PAGE = "https://example.sharepoint.com/sites/a/Doc.aspx?sourcedoc=%7B1%7D"
+
+
+def _chunk(web_url: object) -> SimpleNamespace:
+    return SimpleNamespace(
+        document_id="doc_1",
+        document_version_id="dv_1",
+        document_kind=SimpleNamespace(value="sharepoint_file"),
+        hierarchy=SimpleNamespace(document_title="Title 1", section_path=()),
+        metadata={"web_url": web_url},
+        source_item_id="item_1",
+        connector_type=SimpleNamespace(value="sharepoint"),
+        connection_id="conn_1",
+        source_scope_id="scope_1",
+        citation_locator=SimpleNamespace(page_start=None),
+    )
+
+
+@pytest.mark.parametrize(
+    ("web_url", "expected"),
+    [
+        (SIGNED_PAGE, SAFE_PAGE),
+        ("https://u:p@example.sharepoint.com/x", None),
+        ("file:///srv/secret.docx", None),
+        ("s3://artifacts/k", None),
+    ],
+)
+def test_url_is_sanitized_by_both_constructors(web_url: str, expected: str | None) -> None:
+    from_payload = draft_from_payload(_payload(1, web_url=web_url)).ref.url
+    from_chunk = draft_from_chunk(_chunk(web_url)).ref.url
+    assert from_payload == from_chunk == expected
 
 
 @pytest.mark.asyncio
