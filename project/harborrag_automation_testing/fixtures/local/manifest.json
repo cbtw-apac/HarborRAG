@@ -1,0 +1,43 @@
+{
+  "formats": {
+    "notes_md.md": "LOC-MD-KEY-1A2B3C",
+    "notes_markdown.markdown": "LOC-MARKDOWN-KEY-2B3C4D",
+    "notes_txt.txt": "LOC-TXT-KEY-3C4D5E",
+    "notes_pdf.pdf": "AUTO-PDF-KEY-4B7E2D",
+    "notes_docx.docx": "AUTO-DOCX-KEY-9F2A1C",
+    "notes_doc.doc": "AUTO-DOCX-KEY-9F2G1D",
+    "notes_odt.odt": "LOC-ODT-KEY-6F7A8B",
+    "notes_epub.epub": "LOC-EPUB-KEY-7B8C9D",
+    "notes_pptx.pptx": "AUTO-PPTX-KEY-E1F5B9",
+    "notes_csv.csv": "LOC-CSV-KEY-5E6F7A",
+    "notes_xlsx.xlsx": "AUTO-XLSX-KEY-C8D3A6",
+    "notes_png.png": "AUTO-PNG-KEY-6A4C2E",
+    "notes_jpg.jpg": "AUTO-JPG-KEY-3D9F7B",
+    "notes_jpeg.jpeg": "LOC-JPEG-KEY-7A8B9C",
+    "notes_html.html": "LOC-HTML-KEY-4D5E6F"
+  },
+  "unsupported": {
+    "notes_yml.yml": "LOC-YML-KEY-6A5B4C"
+  },
+  "nested": {
+    "l0_file.md": "LOC-NEST-L0-KEY-A001",
+    "level1/l1_file.md": "LOC-NEST-L1-KEY-A002",
+    "level1/level2/l2_file.md": "LOC-NEST-L2-KEY-A003",
+    "level1/level2/level3/l3_file.md": "LOC-NEST-L3-KEY-A004",
+    "level1/level2/level3/level4/l4_file.md": "LOC-NEST-L4-KEY-A005",
+    "level1/level2/level3/level4/draft_note.txt": "LOC-DRAFT-KEY-B004",
+    "dup_a/report.md": "LOC-DUPA-KEY-B001",
+    "dup_b/report.md": "LOC-DUPB-KEY-B002",
+    "skipme/skip_file.md": "LOC-SKIPME-KEY-B003"
+  },
+  "deepSubpath": "level1/level2/level3",
+  "incremental": {
+    "a1": "LOC-INC-A-KEY-v1",
+    "a1x": "Tern-Alpha-1001",
+    "a2": "LOC-INC-A-KEY-v2",
+    "a2x": "Orca-Epsilon-9001",
+    "b": "LOC-INC-B-KEY-v1",
+    "c": "LOC-INC-C-KEY-v1",
+    "d": "LOC-INC-D-KEY-v1"
+  }
+}
