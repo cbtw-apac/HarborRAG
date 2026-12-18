@@ -79,6 +79,19 @@ You'll need it to read stored connection credentials after a database restore.
 The script restricts the files to your user and generates the read-only account
 passwords and bearer token used by the [MCP server](../users/detailed-guides/mcp-server/setup-and-integration.md).
 
+### Check the documentation folder
+
+For this tutorial, check that `env/.env.connector` contains the following line.
+New checkouts include it. If you already have an environment file, `bootstrap` leaves
+it unchanged.
+
+```dotenv
+LOCAL_SOURCE_PATH=./docs
+```
+
+The API and worker read this folder from the repository root. If you leave the setting
+blank, the services can start but the ingestion in step 5 will fail.
+
 ### Configure the model endpoint
 
 Open `env/.env.models` and locate these four lines.

@@ -251,9 +251,9 @@ services:
       # restart, not an image rebuild.
       - ../../config:/app/config:ro
       - harborrag_model_cache:/var/lib/harborrag/.cache/huggingface
-      # scripts/deployment/dev.sh sets this from LOCAL_SOURCE_PATH in
-      # env/.env.connector. The fallback only applies to a hand-run compose.
-      - ${HARBORRAG_LOCAL_SOURCE_DIR:-../../docs}:/data/sources:ro
+      # /data/sources comes from docker-compose.temporal.local-source.yml, which
+      # scripts/deployment/dev.sh adds only when the LOCAL_SOURCE_PATH folder in
+      # env/.env.connector exists.
       # SharePoint device-code sign-in (`dev.sh sharepoint-login`). Owned by the worker
       # user, not bind-mounted from the host: the refresh token rotates on every run and
       # the host's owner-only token file is unreadable to uid 10001.

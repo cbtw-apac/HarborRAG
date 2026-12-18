@@ -1,0 +1,17 @@
+# Mounts the local connector folder into the ingestion worker. scripts/deployment/dev.sh adds
+# this file only when LOCAL_SOURCE_PATH names a folder that exists; otherwise /data/sources is
+# absent and the local-file connector fails to build instead of scanning an empty folder.
+# A hand-run compose that wants the mount sets HARBORRAG_LOCAL_SOURCE_DIR and lists this file.
+services:
+  temporal-worker:
+    environment:
+      # Docker Desktop can recreate a vanished bind source even with create_host_path off.
+      HARBORRAG_REQUIRE_NONEMPTY_LOCAL_ROOT: "true"
+    volumes:
+      - type: bind
+        source: ${HARBORRAG_LOCAL_SOURCE_DIR:?set HARBORRAG_LOCAL_SOURCE_DIR to the folder to mount}
+        target: /data/sources
+        read_only: true
+        bind:
+          # A vanished source must never become a successful empty scan.
+          create_host_path: false
