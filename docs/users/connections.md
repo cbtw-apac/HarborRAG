@@ -76,13 +76,22 @@ through the API or the `harborrag connections` commands. The file format is in
 [Connector configuration](configuration/connector-config.md); moving from 1.x is in
 [Upgrading](upgrading/README.md).
 
-The development Compose stack also refreshes environment-backed fields on API
-startup for connections still managed by that import. After changing
-`env/.env.connector`, run `scripts/deployment/dev.sh up` to reload the API and
-worker environments. A container restart alone reuses its old environment.
-Missing variables, invalid settings and connections edited through the API or CLI
-are skipped. The refresh preserves secret references and leaves deleted connections
-deleted. Set `HARBORRAG_REFRESH_CONNECTOR_ENVIRONMENT=false` to disable it.
+On startup, the development Compose API refreshes environment-backed fields on
+connections still managed by the import. For the shipped mappings, edit
+`env/.env.connector` and run `scripts/deployment/dev.sh up`. A container restart
+alone reuses its old environment.
+
+For custom mappings, put each non-secret variable in `env/.env.api` or explicitly
+pass it through the API service’s `environment` block in
+`deploy/compose/docker-compose.yml`. The API reads only the connector variables
+passed to it. Keep connector tokens in `env/.env.connector` for the worker.
+
+Refresh skips incomplete or invalid settings, deleted connections and connections
+edited through the API or CLI. To change a credential endpoint, update the connection
+through the API or CLI and supply the credential again. A configuration refresh
+preserves authentication warnings until authentication succeeds.
+
+Set `HARBORRAG_REFRESH_CONNECTOR_ENVIRONMENT=false` to disable the refresh.
 Outside development Compose the refresh defaults to off.
 
 ## Before you start

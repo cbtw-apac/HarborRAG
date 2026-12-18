@@ -527,7 +527,6 @@ async def test_refresh_environment_updates_imported_connections_only(
     env = {
         **_ENVIRONMENT,
         "JIRA_EMAIL": "new@acme.com",
-        "JIRA_BASE_URL": "https://new.atlassian.net",
         "CONFLUENCE_EMAIL": "other@acme.com",
     }
     importer = ConnectionImportService(projects=projects, connections=connections, environ=env)
@@ -544,3 +543,43 @@ async def test_refresh_environment_updates_imported_connections_only(
     env["JIRA_EMAIL"] = "changed@acme.com"
     del env["CONFLUENCE_EMAIL"]
     assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
+
+
+@pytest.mark.asyncio
+async def test_refresh_refuses_to_retarget_imported_token(stores: Any, tmp_path: Path) -> None:
+    path = tmp_path / "connectors.yaml"
+    path.write_text(_LEGACY, encoding="utf-8")
+    service = _service(stores)
+    await service.apply(await service.plan(_LEGACY, tenant_id="DEFAULT"))
+    projects, connections = stores
+    env = {**_ENVIRONMENT, "JIRA_BASE_URL": "https://new.atlassian.net"}
+    importer = ConnectionImportService(projects=projects, connections=connections, environ=env)
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
+    jira = await connections.get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert jira.credentials["base_url"] == _ENVIRONMENT["JIRA_BASE_URL"]
+    assert jira.version == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_preserves_auth_alert_when_project_changes(
+    stores: Any, tmp_path: Path
+) -> None:
+    document = _LEGACY.replace(
+        "    settings:\n      project_keys: [ENG]",
+        "      project_keys: JIRA_PROJECT_KEY\n    settings:",
+    )
+    path = tmp_path / "connectors.yaml"
+    path.write_text(document, encoding="utf-8")
+    projects, connections = stores
+    env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": "ENG"}
+    importer = ConnectionImportService(projects=projects, connections=connections, environ=env)
+    await importer.apply(await importer.plan(document, tenant_id="DEFAULT"))
+    detail = {"reason": "token rejected"}
+    await connections.set_status(
+        tenant_id="DEFAULT", source_key="jira-main", status="needs_reauth", detail=detail
+    )
+    env["JIRA_PROJECT_KEY"] = "OPS"
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 1
+    jira = await connections.get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert jira.config["project_keys"] == ["OPS"]
+    assert (jira.status, jira.status_detail) == ("needs_reauth", detail)

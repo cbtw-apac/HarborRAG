@@ -294,7 +294,9 @@ class ConnectionImportService:
             try:
                 change = self._environment_update(current, definition)
                 if change is not None:
-                    await self._connections.put(change, expected_version=current.version)
+                    await self._connections.put(
+                        change, expected_version=current.version, expected_status=current.status
+                    )
                     updated += 1
             except HarborPreconditionFailedError:
                 logger.info("config.connector_refresh_concurrent_edit source_key=%s", name)
@@ -315,7 +317,15 @@ class ConnectionImportService:
         fields = set(definition.setting_environment) | set(definition.secret_environment)
         credentials, config, tuning = spec.split_flat({k: flat[k] for k in fields if k in flat})
         credentials.pop("method", None)
-        # Never redirect a database credential to an endpoint supplied by the environment.
+        # An unchanged reference does not authorize sending its value to another endpoint.
+        if any(
+            key in credentials and credentials[key] != current.credentials.get(key)
+            for key in spec.endpoints
+        ):
+            logger.warning(
+                "config.connector_refresh_endpoint_changed source_key=%s", current.source_key
+            )
+            return None
         for key, value in current.credentials.items():
             stored = StoredSecret.from_json(value)
             if stored is not None:
@@ -334,6 +344,8 @@ class ConnectionImportService:
         if _same_content(current, updated):
             return None
         spec.validate(updated.credentials, updated.config, updated.tuning)
+        if current.status == "needs_reauth":
+            return updated
         return replace(updated, status="active", status_detail=None)
 
     def _from_legacy(
