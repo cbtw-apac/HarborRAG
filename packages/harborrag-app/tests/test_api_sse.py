@@ -75,6 +75,45 @@ async def test_a_numbered_terminal_frame_does_not_gain_a_timeout_error_either(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_id", "number_timeout_event", "timeout_id"),
+    [(42, False, None), (1, True, 2)],
+    ids=["durable-replay-cursor", "chat-delivery-order"],
+)
+async def test_timeout_id_respects_the_streams_numbering_policy(
+    first_id: int,
+    number_timeout_event: bool,
+    timeout_id: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Advance a chat sequence without inventing a stored event on reconnect."""
+    first = sse_frame("progress", {}, event_id=first_id)
+
+    async def source() -> AsyncGenerator[bytes, None]:
+        yield first
+        pytest.fail("the deadline expired during delivery")
+
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    stream = bounded_sse_frames(
+        source(),
+        timeout_seconds=1,
+        error_message="deadline exceeded",
+        number_timeout_event=number_timeout_event,
+    )
+    assert await anext(stream) == first
+    now += 2
+    assert [frame async for frame in stream] == [
+        sse_frame(
+            "error",
+            {"code": "deadline_exceeded", "message": "deadline exceeded"},
+            event_id=timeout_id,
+        )
+    ]
+
+
+@pytest.mark.asyncio
 async def test_frame_production_keeps_the_consumers_task_identity() -> None:
     """A lease heartbeat must cancel this same live task on every provider read."""
     owner = asyncio.current_task()

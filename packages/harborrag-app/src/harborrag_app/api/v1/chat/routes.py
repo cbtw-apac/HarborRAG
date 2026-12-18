@@ -142,6 +142,7 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
                 _frames(),
                 timeout_seconds=max(deadline - loop.time(), 0.001),
                 error_message="The answer took too long to finish.",
+                number_timeout_event=True,
                 terminal_events=("run.completed", "error"),
             ),
             interval_seconds=settings.chat_stream_heartbeat_seconds,
