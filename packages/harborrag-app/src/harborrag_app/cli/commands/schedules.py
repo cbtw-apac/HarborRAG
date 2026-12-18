@@ -6,11 +6,9 @@ import re
 import sys
 from typing import Annotated
 
-import click
 import typer
 
 from harborrag_app.cli.bodies import load_body
-from harborrag_app.cli.commands.connections import parse_ref
 from harborrag_app.cli.globals import (
     ConfigOption,
     OutputOption,
@@ -33,13 +31,13 @@ from harborrag_app.operations.etags import Preconditions
 from harborrag_app.operations.local import LocalOperations
 from harborrag_app.operations.schemas.connections import ID_PATTERN
 from harborrag_app.operations.schemas.schedules import (
+    ScheduleCreateRequest,
     ScheduleListQuery,
     SchedulePage,
+    SchedulePatchRequest,
     SchedulePauseRequest,
-    ScheduleWriteRequest,
 )
 from harborrag_app.operations.scope import Scope
-from harborrag_core.config_store.durations import parse_iso8601_duration_seconds
 
 app = new_typer(help="Manage ingestion schedules.", no_args_is_help=True)
 
@@ -49,10 +47,6 @@ ScheduleArgument = Annotated[
 FileOption = Annotated[
     str | None,
     typer.Option("--file", "-f", metavar="BODY", help="JSON or YAML body; - reads stdin."),
-]
-IntervalOption = Annotated[
-    str | None,
-    typer.Option("--interval", help="Time between runs, e.g. 30m, 1h, 1d or PT1H."),
 ]
 IfMatchOption = Annotated[
     str | None, typer.Option("--if-match", help="Update only if the schedule still has this ETag.")
@@ -69,25 +63,16 @@ def parse_schedule_id(value: str) -> str:
     return value
 
 
-def _interval(value: str) -> str:
-    """Translate a short duration to the ISO 8601 form accepted by the schedule service."""
-    match = re.fullmatch(r"([0-9]+)([smhd])", value)
-    if match:
-        amount, unit = match.groups()
-        value = f"P{amount}D" if unit == "d" else f"PT{amount}{unit.upper()}"
-    try:
-        parse_iso8601_duration_seconds(value)
-    except ValueError:
-        raise typer.BadParameter(
-            "use a positive duration such as 30m, 1h, 1d or PT1H", param_hint="--interval"
-        ) from None
-    return value
-
-
 @app.command("list")
 def list_schedules(  # noqa: PLR0913 - the list filters plus the global options
     project_id: Annotated[
         str | None, typer.Option("--project-id", help="Only schedules for this project.")
+    ] = None,
+    source_id: Annotated[
+        str | None, typer.Option("--source-id", help="Only schedules for this source.")
+    ] = None,
+    enabled: Annotated[
+        bool | None, typer.Option("--enabled/--disabled", help="Filter by enabled state.")
     ] = None,
     connection_ref: Annotated[
         str | None,
@@ -126,6 +111,8 @@ def list_schedules(  # noqa: PLR0913 - the list filters plus the global options
         ScheduleListQuery,
         flags={
             "project_id": project_id,
+            "source_id": source_id,
+            "enabled": enabled,
             "connection_ref": connection_ref,
             "operation": operation,
             "state": state,
@@ -175,59 +162,52 @@ def get_schedule(  # noqa: PLR0913 - the schedule plus the global options
 
 @app.command("create")
 def create_schedule(  # noqa: PLR0913 - the body options plus the global options
-    schedule_id: ScheduleArgument,
     file: FileOption = None,
-    connection_ref: Annotated[
-        str | None,
-        typer.Option(
-            "--connection-ref",
-            metavar="REF",
-            help="Connection to ingest: PROJECT_ID/CONNECTION_ID.",
-        ),
-    ] = None,
-    interval: IntervalOption = None,
+    project_id: Annotated[str | None, typer.Option("--project-id")] = None,
+    source_id: Annotated[str | None, typer.Option("--source-id")] = None,
+    cron: Annotated[str | None, typer.Option("--cron")] = None,
+    timezone: Annotated[str | None, typer.Option("--timezone")] = None,
+    mode: Annotated[str | None, typer.Option("--mode")] = None,
+    overlap_policy: Annotated[str | None, typer.Option("--overlap-policy")] = None,
+    description: Annotated[str | None, typer.Option("--description")] = None,
     tenant: TenantOption = None,
     output: OutputOption = None,
     profile: ProfileOption = None,
     config: ConfigOption = None,
     yes: YesOption = False,
 ) -> None:
-    """Create a schedule from flags or a body file; fails if its ID already exists."""
-    schedule_id = parse_schedule_id(schedule_id)
+    """Create a source schedule; its ID is assigned by the service."""
     resolved = current_globals(
         tenant=tenant, output=output, profile=profile, config=config, yes=yes
     )
-    if file is not None and (connection_ref is not None or interval is not None):
-        raise click.UsageError("use --file or schedule flags, not both")
-    fields: dict[str, object] = {}
-    if connection_ref is not None:
-        connection = parse_ref(connection_ref)
-        fields["input"] = {
-            "project_id": connection.project_id,
-            "connection_id": connection.connection_id,
-        }
-    elif file is None:
-        raise click.UsageError("provide --connection-ref PROJECT_ID/CONNECTION_ID, or --file")
-    if interval is not None:
-        fields["interval"] = _interval(interval)
-    body = load_body(file, ScheduleWriteRequest, flags=fields)
+    body = load_body(
+        file,
+        ScheduleCreateRequest,
+        flags={
+            "project_id": project_id,
+            "source_id": source_id,
+            "cron": cron,
+            "timezone": timezone,
+            "mode": mode,
+            "overlap_policy": overlap_policy,
+            "description": description,
+        },
+    )
 
     async def call(operations: LocalOperations, scope: Scope) -> object:
-        return await operations.put_schedule(
-            scope,
-            schedule_id,
-            body,
-            preconditions=Preconditions(if_none_match="*"),
-        )
+        return await operations.create_schedule(scope, body)
 
-    run_operation("put_schedule", call, globals=resolved, write=True)
+    run_operation("create_schedule", call, globals=resolved, write=True)
 
 
 @app.command("update")
 def update_schedule(  # noqa: PLR0913 - the body options, ETag and global options
     schedule_id: ScheduleArgument,
     file: FileOption = None,
-    interval: IntervalOption = None,
+    cron: Annotated[str | None, typer.Option("--cron")] = None,
+    timezone: Annotated[str | None, typer.Option("--timezone")] = None,
+    mode: Annotated[str | None, typer.Option("--mode")] = None,
+    overlap_policy: Annotated[str | None, typer.Option("--overlap-policy")] = None,
     if_match: IfMatchOption = None,
     tenant: TenantOption = None,
     output: OutputOption = None,
@@ -235,40 +215,38 @@ def update_schedule(  # noqa: PLR0913 - the body options, ETag and global option
     config: ConfigOption = None,
     yes: YesOption = False,
 ) -> None:
-    """Change the interval, or replace the configuration from a body file."""
+    """Change the cron, time zone, mode or overlap policy."""
     schedule_id = parse_schedule_id(schedule_id)
     resolved = current_globals(
         tenant=tenant, output=output, profile=profile, config=config, yes=yes
     )
-    if (file is None) == (interval is None):
-        raise click.UsageError("provide either --interval or --file")
     if if_match is not None and not if_match.strip():
         raise typer.BadParameter("ETag cannot be blank", param_hint="--if-match")
-    body = load_body(file, ScheduleWriteRequest, flags={}) if file is not None else None
-    new_interval = _interval(interval) if interval is not None else None
+    body = load_body(
+        file,
+        SchedulePatchRequest,
+        flags={
+            "cron": cron,
+            "timezone": timezone,
+            "mode": mode,
+            "overlap_policy": overlap_policy,
+        },
+    )
 
     async def call(operations: LocalOperations, scope: Scope) -> object:
-        updated = body
-        if updated is None:
-            current = await operations.get_schedule(scope, schedule_id)
-            fields = current.body.model_dump(include=set(ScheduleWriteRequest.model_fields))
-            fields.update(interval=new_interval, cron=None)
-            updated = load_body(None, ScheduleWriteRequest, flags=fields)
-            etag = current.etag if if_match is None else if_match
-        else:
-            etag = (
-                (await operations.get_schedule(scope, schedule_id)).etag
-                if if_match is None
-                else if_match
-            )
-        return await operations.put_schedule(
+        etag = (
+            (await operations.get_schedule(scope, schedule_id)).etag
+            if if_match is None
+            else if_match
+        )
+        return await operations.patch_schedule(
             scope,
             schedule_id,
-            updated,
+            body,
             preconditions=Preconditions(if_match=etag),
         )
 
-    run_operation("put_schedule", call, globals=resolved, write=True)
+    run_operation("patch_schedule", call, globals=resolved, write=True)
 
 
 @app.command("pause")

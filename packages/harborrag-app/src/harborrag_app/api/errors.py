@@ -17,7 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from harborrag_app.operations.errors import catalog_code, error_body
 from harborrag_app.operations.schemas.common import Error
-from harborrag_core.contracts.errors import HarborError, HarborRateLimitError
+from harborrag_core.contracts.errors import HarborError, HarborRateLimitError, HarborValidationError
 
 from .middleware import TRACE_HEADER, current_trace_id
 
@@ -87,6 +87,16 @@ def _validation_details(exc: RequestValidationError) -> list[dict[str, str]]:
     ]
 
 
+def _schedule_write(request: Request) -> bool:
+    """Whether this request is a schedule create or patch."""
+    route = request.scope.get("route")
+    path = getattr(route, "path_format", None)
+    return (request.method, path) in {
+        ("POST", "/admin/schedules"),
+        ("PATCH", "/admin/schedules/{schedule_id}"),
+    }
+
+
 def register_error_handlers(app: FastAPI) -> None:
     """Attach the handlers that turn every failure into the error envelope."""
 
@@ -99,13 +109,18 @@ def register_error_handlers(app: FastAPI) -> None:
         headers: dict[str, str] = {}
         if isinstance(exc, HarborRateLimitError):
             headers["Retry-After"] = str(exc.details["retry_after_seconds"])
-        return _respond(request, body.status, _Body(body.code, body.message, body.details), headers)
+        status = (
+            400
+            if isinstance(exc, HarborValidationError) and _schedule_write(request)
+            else body.status
+        )
+        return _respond(request, status, _Body(body.code, body.message, body.details), headers)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:
         """Envelope request validation failures as ``422 validation_error``."""
         body = _Body("validation_error", "Request validation failed", _validation_details(exc))
-        return _respond(request, 422, body)
+        return _respond(request, 400 if _schedule_write(request) else 422, body)
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:

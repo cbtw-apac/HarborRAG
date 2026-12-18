@@ -186,9 +186,12 @@ class SqlScheduleRepository:
     async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
         """Count a failed run or reset the count in one UPDATE; 0 for a missing schedule."""
         failures = ScheduleRow.consecutive_failures + 1 if failed else 0
+        values: dict[str, Any] = {"consecutive_failures": failures}
+        if not failed:
+            values["last_success_at"] = utc_now()
         statement = (
             _update_one(tenant_id, schedule_id)
-            .values(consecutive_failures=failures)
+            .values(**values)
             .returning(ScheduleRow.consecutive_failures)
         )
         async with self.sessions.begin() as session:
@@ -235,6 +238,10 @@ class SqlScheduleRepository:
                     recorded_at=utc_now(),
                 )
             )
+            if slot.outcome == "started":
+                await session.execute(
+                    _update_one(tenant_id, schedule_id).values(last_run_at=utc_now())
+                )
             await session.execute(_prune_slots(tenant_id, schedule_id))
 
     async def recent_slots(
@@ -459,6 +466,8 @@ def _to_domain(row: ScheduleRow) -> Schedule:
         paused=_pause_of(row),
         consecutive_failures=row.consecutive_failures,
         next_run_at=row.next_run_at,
+        last_run_at=row.last_run_at,
+        last_success_at=row.last_success_at,
         version=row.version,
         created_by=row.created_by,
         updated_by=row.updated_by,

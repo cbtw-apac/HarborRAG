@@ -41,7 +41,7 @@ _GENERATED = (
 _ROUTES_SECTION = (
     "## Commands and their HTTP routes\n\n"
     "Each command calls the operation behind its HTTP route, with the same input, output and "
-    "error codes. `create` and `update` both call the route's `PUT`."
+    "error codes. See the table for each command's HTTP method."
 )
 _CLI_ONLY_SECTION = (
     "## CLI-only commands\n\nThese commands have no HTTP route, because HTTP cannot do their job."

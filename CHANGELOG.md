@@ -15,13 +15,15 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-app
 
 - Manage ingestion schedules with `harborrag schedules`. Use `get --etag-only` and `update --if-match` to protect changes against concurrent edits. [#176](https://github.com/cbtw-apac/HarborRAG/pull/176)
-- Run a connection's ingestion on an interval or a cron timetable with `/v1/admin/schedules`. Create, update, pause, resume and delete schedules, and read each schedule's recent slots. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
+- Run a connection's ingestion on a cron timetable with `/v1/admin/schedules`. Create, update, pause, resume and delete schedules, and read each schedule's recent slots. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
-- Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`.
+- Create the one schedule of a source with `POST /v1/admin/schedules`, which names it and answers `409` when the source has one already. Change its cron, time zone, mode or overlap policy with `PATCH`. List schedules by `source_id` and `enabled`. Each schedule shows `enabled`, `last_run_at` and `last_success_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 #### harborrag-adapters
 
 - Migration `0050` adds the `schedules` and `schedule_slots` tables without locking existing tables. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Migration `0052` adds `last_run_at` and `last_success_at` to `schedules`, two nullable columns that need no rewrite. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 #### harborrag-runtime
 

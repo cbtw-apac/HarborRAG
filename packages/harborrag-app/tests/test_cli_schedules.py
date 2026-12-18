@@ -15,7 +15,6 @@ from cli_operation_samples import SAMPLES
 
 from harborrag_app.cli import invoke
 from harborrag_app.cli import main as cli
-from harborrag_app.operations import Tagged
 from harborrag_app.operations.local import LocalOperations
 from harborrag_app.operations.schemas.schedules import ScheduleListQuery, SchedulePage
 from harborrag_core.contracts.errors import HarborNotFoundError
@@ -48,12 +47,10 @@ def body_file(tmp_path: Path) -> Path:
     path.write_text(
         json.dumps(
             {
-                "input": {
-                    "project_id": "engineering",
-                    "connection_id": "jira-main",
-                    "mode": "incremental",
-                },
-                "interval": "PT1H",
+                "project_id": "engineering",
+                "source_id": "jira-main",
+                "cron": "0 * * * *",
+                "timezone": "UTC",
             }
         ),
         encoding="utf-8",
@@ -68,67 +65,74 @@ def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]
     return code, captured.out, captured.err
 
 
-def test_create_is_create_only_and_prints_json(
+def test_create_from_file_and_prints_json(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], body_file: Path
 ) -> None:
-    fake.results["put_schedule"] = SAMPLES["put_schedule"]
+    fake.results["create_schedule"] = SAMPLES["create_schedule"]
 
-    code, out, _ = _run(
-        capsys, "schedules", "create", "demo-hourly", "-f", str(body_file), "-o", "json"
-    )
+    code, out, _ = _run(capsys, "schedules", "create", "-f", str(body_file), "-o", "json")
 
     assert code == 0
     assert json.loads(out)["schedule_id"] == "demo-hourly"
     [call] = fake.calls
-    assert call.operation_id == "put_schedule"
-    assert call.args[2].interval == "PT1H"
-    assert call.kwargs["preconditions"].if_none_match == "*"
+    assert call.operation_id == "create_schedule"
+    assert call.args[1].cron == "0 * * * *"
+    assert call.args[1].source_id == "jira-main"
 
 
-@pytest.mark.parametrize(
-    ("interval", "expected"), [("30m", "PT30M"), ("1h", "PT1H"), ("1d", "P1D"), ("PT2H", "PT2H")]
-)
 def test_create_from_flags(
     fake: FakeOperations,
     capsys: pytest.CaptureFixture[str],
-    interval: str,
-    expected: str,
 ) -> None:
-    fake.results["put_schedule"] = SAMPLES["put_schedule"]
+    fake.results["create_schedule"] = SAMPLES["create_schedule"]
 
     code, _, err = _run(
         capsys,
         "schedules",
         "create",
-        "demo-hourly",
-        "--connection-ref",
-        "engineering/jira-main",
-        "--interval",
-        interval,
+        "--project-id",
+        "engineering",
+        "--source-id",
+        "jira-main",
+        "--cron",
+        "0 * * * *",
+        "--timezone",
+        "UTC",
+        "--mode",
+        "force",
     )
 
     assert code == 0, err
     [call] = fake.calls
-    assert call.args[2].input.project_id == "engineering"
-    assert call.args[2].input.connection_id == "jira-main"
-    assert call.args[2].interval == expected
-    assert call.kwargs["preconditions"].if_none_match == "*"
+    assert call.args[1].project_id == "engineering"
+    assert call.args[1].source_id == "jira-main"
+    assert call.args[1].cron == "0 * * * *"
+    assert call.args[1].mode == "force"
 
 
 @pytest.mark.parametrize(
     "flags",
     [
-        ("--connection-ref", "invalid", "--interval", "1h"),
-        ("--connection-ref", "demo/tickets", "--interval", "0h"),
-        ("--connection-ref", "demo/tickets", "--interval", "1hour"),
-        ("--connection-ref", "demo/tickets"),
-        ("--interval", "1h"),
+        ("--project-id", "demo", "--source-id", "tickets", "--cron", "0 * * * *"),
+        ("--cron", "0 * * * *", "--timezone", "UTC"),
+        (
+            "--project-id",
+            "demo",
+            "--source-id",
+            "tickets",
+            "--cron",
+            "0 * * * *",
+            "--timezone",
+            "UTC",
+            "--mode",
+            "unknown",
+        ),
     ],
 )
 def test_create_rejects_invalid_flags_without_writing(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...]
 ) -> None:
-    code, _, err = _run(capsys, "schedules", "create", "daily", *flags)
+    code, _, err = _run(capsys, "schedules", "create", *flags)
     assert code == 2
     assert err
     assert fake.calls == []
@@ -137,11 +141,9 @@ def test_create_rejects_invalid_flags_without_writing(
 def test_create_rejects_file_mixed_with_flags(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], body_file: Path
 ) -> None:
-    code, _, err = _run(
-        capsys, "schedules", "create", "daily", "-f", str(body_file), "--interval", "1h"
-    )
+    code, _, err = _run(capsys, "schedules", "create", "-f", str(body_file), "--cron", "0 2 * * *")
     assert code == 2
-    assert "not both" in err
+    assert "both" in err
     assert fake.calls == []
 
 
@@ -154,7 +156,7 @@ def test_update_rejects_blank_etag_before_any_operation(
     etag: str,
     use_file: bool,
 ) -> None:
-    options = ("-f", str(body_file)) if use_file else ("--interval", "2h")
+    options = ("-f", str(body_file)) if use_file else ("--cron", "0 */2 * * *")
     code, _, err = _run(capsys, "schedules", "update", "demo-hourly", *options, "--if-match", etag)
     assert code == 2
     assert "--if-match" in err
@@ -170,69 +172,48 @@ def test_get_etag_only_prints_raw_tag_for_update(
     assert out == f"{_ETAG}\n"
 
 
-def test_update_reads_etag_then_replaces_schedule(
-    fake: FakeOperations, capsys: pytest.CaptureFixture[str], body_file: Path
+def test_update_reads_etag_then_patches_schedule(
+    fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake.results.update(
-        {"get_schedule": SAMPLES["get_schedule"], "put_schedule": SAMPLES["put_schedule"]}
+        {"get_schedule": SAMPLES["get_schedule"], "patch_schedule": SAMPLES["patch_schedule"]}
     )
 
     code, _, _ = _run(
-        capsys, "schedules", "update", "demo-hourly", "-f", str(body_file), "-o", "json"
+        capsys, "schedules", "update", "demo-hourly", "--cron", "0 */2 * * *", "-o", "json"
     )
 
     assert code == 0
     read, write = fake.calls
-    assert (read.operation_id, write.operation_id) == ("get_schedule", "put_schedule")
+    assert (read.operation_id, write.operation_id) == ("get_schedule", "patch_schedule")
+    assert write.args[2].cron == "0 */2 * * *"
     assert write.kwargs["preconditions"].if_match == _ETAG
 
 
 def test_update_with_explicit_etag_skips_the_read(
-    fake: FakeOperations, capsys: pytest.CaptureFixture[str], body_file: Path
+    fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake.results["put_schedule"] = SAMPLES["put_schedule"]
+    fake.results["patch_schedule"] = SAMPLES["patch_schedule"]
 
     code, _, _ = _run(
         capsys,
         "schedules",
         "update",
         "demo-hourly",
-        "-f",
-        str(body_file),
+        "--mode",
+        "force",
         "--if-match",
         _ETAG,
     )
 
     assert code == 0
     [write] = fake.calls
-    assert write.operation_id == "put_schedule"
+    assert write.operation_id == "patch_schedule"
+    assert write.args[2].mode == "force"
     assert write.kwargs["preconditions"].if_match == _ETAG
 
 
-def test_update_interval_preserves_configuration_and_uses_etag(
-    fake: FakeOperations, capsys: pytest.CaptureFixture[str]
-) -> None:
-    original = SAMPLES["get_schedule"]
-    assert isinstance(original, Tagged)
-    schedule = original.body.model_copy(
-        update={"interval": None, "cron": "0 1 * * *", "jitter": "PT5M", "catch_up": True}
-    )
-    fake.results.update(
-        {"get_schedule": Tagged(schedule, _ETAG), "put_schedule": SAMPLES["put_schedule"]}
-    )
-
-    code, _, err = _run(capsys, "schedules", "update", "demo-hourly", "--interval", "2h")
-
-    assert code == 0, err
-    read, write = fake.calls
-    assert (read.operation_id, write.operation_id) == ("get_schedule", "put_schedule")
-    body = write.args[2]
-    assert (body.interval, body.cron, body.jitter, body.catch_up) == ("PT2H", None, "PT5M", True)
-    assert body.input.connection_id == schedule.input.connection_id
-    assert write.kwargs["preconditions"].if_match == _ETAG
-
-
-def test_update_interval_never_creates_a_missing_schedule(
+def test_update_never_creates_a_missing_schedule(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake.errors["get_schedule"] = HarborNotFoundError("schedule 'missing' was not found")
@@ -242,10 +223,8 @@ def test_update_interval_never_creates_a_missing_schedule(
         "schedules",
         "update",
         "missing",
-        "--interval",
-        "1h",
-        "--if-match",
-        "*",
+        "--cron",
+        "0 * * * *",
         "-o",
         "json",
     )
@@ -261,10 +240,10 @@ def test_invalid_schedule_body_is_a_usage_error_without_a_write(
     path = tmp_path / "invalid.json"
     path.write_text("{}", encoding="utf-8")
 
-    code, _, err = _run(capsys, "schedules", "create", "demo-hourly", "-f", str(path))
+    code, _, err = _run(capsys, "schedules", "create", "-f", str(path))
 
     assert code == 2
-    assert "input" in err
+    assert "source_id" in err
     assert fake.calls == []
 
 
@@ -310,25 +289,34 @@ def test_schedule_lifecycle_uses_existing_operations(
         return json.loads(out) if out else None
 
     created = command(
-        "create", "demo-hourly", "--connection-ref", "engineering/jira-main", "--interval", "1h"
+        "create",
+        "--project-id",
+        "engineering",
+        "--source-id",
+        "jira-main",
+        "--cron",
+        "0 * * * *",
+        "--timezone",
+        "UTC",
     )
-    assert created["interval"] == "PT1H"
+    schedule_id = created["schedule_id"]
+    assert created["cron"] == "0 * * * *"
     duplicate_code, _, _ = _run(
-        capsys, "schedules", "create", "demo-hourly", "-f", str(body_file), "-y", "-o", "json"
+        capsys, "schedules", "create", "-f", str(body_file), "-y", "-o", "json"
     )
     assert duplicate_code != 0
-    assert [item["schedule_id"] for item in command("list", "--all")["items"]] == ["demo-hourly"]
-    assert command("get", "demo-hourly")["state"] == "active"
-    assert command("update", "demo-hourly", "--interval", "2h")["interval"] == "PT2H"
-    assert command("get", "demo-hourly")["interval"] == "PT2H"
-    assert command("pause", "demo-hourly", "--reason", "maintenance")["state"] == "paused"
-    assert command("get", "demo-hourly")["paused"]["reason"] == "maintenance"
-    assert command("trigger", "demo-hourly")["ingestion_id"] == "ing_93"
-    assert command("resume", "demo-hourly")["state"] == "active"
-    assert command("get", "demo-hourly")["state"] == "active"
-    assert command("delete", "demo-hourly") is None
+    assert [item["schedule_id"] for item in command("list", "--all")["items"]] == [schedule_id]
+    assert command("get", schedule_id)["state"] == "active"
+    assert command("update", schedule_id, "--cron", "0 */2 * * *")["cron"] == "0 */2 * * *"
+    assert command("get", schedule_id)["cron"] == "0 */2 * * *"
+    assert command("pause", schedule_id, "--reason", "maintenance")["state"] == "paused"
+    assert command("get", schedule_id)["paused"]["reason"] == "maintenance"
+    assert command("trigger", schedule_id)["ingestion_id"] == "ing_93"
+    assert command("resume", schedule_id)["state"] == "active"
+    assert command("get", schedule_id)["state"] == "active"
+    assert command("delete", schedule_id) is None
     assert command("list", "--all")["items"] == []
-    code, _, err = _run(capsys, "schedules", "get", "demo-hourly", "-o", "json")
+    code, _, err = _run(capsys, "schedules", "get", schedule_id, "-o", "json")
     assert code == 3
     assert json.loads(err)["error"]["code"] == "not_found"
 

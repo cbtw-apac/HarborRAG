@@ -504,3 +504,108 @@ def test_0050_downgrade_drops_the_schedule_tables_and_upgrade_restores_them(
         assert tables <= set(sa.inspect(engine).get_table_names())
     finally:
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_started_slot_sets_last_run_at_and_other_outcomes_do_not(
+    sessions: SessionFactory,
+) -> None:
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+    skipped = ScheduleSlot(due_at=_CREATED, outcome="skipped", reason="already_running")
+
+    await repository.record_slot(tenant_id="acme", schedule_id="nightly", slot=skipped)
+    stored_before = await repository.get(tenant_id="acme", schedule_id="nightly")
+    assert stored_before is not None
+    before_start = stored_before.last_run_at
+    await repository.record_slot(tenant_id="acme", schedule_id="nightly", slot=_slot(1))
+    stored = await repository.get(tenant_id="acme", schedule_id="nightly")
+
+    assert before_start is None
+    assert stored is not None and stored.last_run_at is not None
+
+
+@pytest.mark.asyncio
+async def test_a_successful_run_sets_last_success_at_and_a_failure_keeps_it(
+    sessions: SessionFactory,
+) -> None:
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+    await repository.record_run_outcome(tenant_id="acme", schedule_id="nightly", failed=True)
+    failed_only = await repository.get(tenant_id="acme", schedule_id="nightly")
+
+    await repository.record_run_outcome(tenant_id="acme", schedule_id="nightly", failed=False)
+    succeeded = await repository.get(tenant_id="acme", schedule_id="nightly")
+    await repository.record_run_outcome(tenant_id="acme", schedule_id="nightly", failed=True)
+    failed_again = await repository.get(tenant_id="acme", schedule_id="nightly")
+
+    assert failed_only is not None and failed_only.last_success_at is None
+    assert succeeded is not None and succeeded.last_success_at is not None
+    assert failed_again is not None
+    assert failed_again.last_success_at == succeeded.last_success_at
+
+
+@pytest.mark.asyncio
+async def test_an_overwrite_keeps_the_run_times(sessions: SessionFactory) -> None:
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+    await repository.record_slot(tenant_id="acme", schedule_id="nightly", slot=_slot(1))
+    await repository.record_run_outcome(tenant_id="acme", schedule_id="nightly", failed=False)
+    before = await repository.get(tenant_id="acme", schedule_id="nightly")
+
+    await repository.put(
+        replace(_schedule("nightly"), cron="0 2 * * *", interval_seconds=None),
+        expected_version=1,
+        create_only=False,
+    )
+    after = await repository.get(tenant_id="acme", schedule_id="nightly")
+
+    assert before is not None and after is not None
+    assert (after.cron, after.last_run_at, after.last_success_at) == (
+        "0 2 * * *",
+        before.last_run_at,
+        before.last_success_at,
+    )
+
+
+def test_0052_adds_the_run_time_columns_and_downgrade_drops_them(tmp_path: Path) -> None:
+    dsn = f"sqlite+aiosqlite:///{tmp_path / 'control.db'}"
+    command.upgrade(_build_config(dsn), "0051")
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'control.db'}")
+    columns = {"last_run_at", "last_success_at"}
+
+    def present() -> set[str]:
+        return {column["name"] for column in sa.inspect(engine).get_columns("schedules")}
+
+    try:
+        assert not columns & present()
+        with engine.begin() as connection:
+            connection.execute(
+                sa.text(
+                    "INSERT INTO schedules "
+                    "(tenant_id, schedule_id, project_id, connection_id, operation, mode, "
+                    "cron, timezone, jitter_seconds, if_running, catch_up, pause_after_failures, "
+                    "consecutive_failures, version, created_by, updated_by, created_at, updated_at) "
+                    "VALUES ('acme', 'existing', 'demo', 'tickets', 'start_ingestion', "
+                    "'incremental', '0 * * * *', 'UTC', 0, 'skip', 0, 3, 0, 1, "
+                    "'admin', 'admin', '2026-01-01', '2026-01-01')"
+                )
+            )
+        command.upgrade(_build_config(dsn), "head")
+        assert columns <= present()
+        with engine.connect() as connection:
+            assert connection.execute(
+                sa.text("SELECT schedule_id, last_run_at, last_success_at FROM schedules")
+            ).one() == ("existing", None, None)
+
+        command.downgrade(_build_config(dsn), "0051")
+        assert not columns & present()
+        with engine.connect() as connection:
+            assert connection.execute(
+                sa.text("SELECT schedule_id FROM schedules")
+            ).scalar_one() == ("existing")
+
+        command.upgrade(_build_config(dsn), "head")
+        assert columns <= present()
+    finally:
+        engine.dispose()

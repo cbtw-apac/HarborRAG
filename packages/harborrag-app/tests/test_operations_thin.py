@@ -32,7 +32,11 @@ from harborrag_app.operations.schemas.ingestions import (
     IngestionDocumentQuery,
     IngestionListQuery,
 )
-from harborrag_app.operations.schemas.schedules import ScheduleListQuery, ScheduleWriteRequest
+from harborrag_app.operations.schemas.schedules import (
+    ScheduleCreateRequest,
+    ScheduleListQuery,
+    SchedulePatchRequest,
+)
 from harborrag_core.domain.member import Role
 from harborrag_core.domain.schedule import Schedule
 from harborrag_runtime.application.chat.completion_request import CompletionOutcome
@@ -112,9 +116,6 @@ _SCHEDULE = schedule_view(
     slots=[],
     runs={},
     enabled=True,
-)
-_SCHEDULE_WRITE = ScheduleWriteRequest.model_validate(
-    {"input": {"project_id": "engineering", "connection_id": "jira-main"}, "interval": "PT1H"}
 )
 _SESSION = {
     "session_id": "ses_1",
@@ -271,12 +272,31 @@ _CASES: dict[str, _Case] = {
         "schedule_service.get",
         (_SCHEDULE, 1),
     ),
-    "put_schedule": _Case(
-        lambda ops: ops.put_schedule(
-            _SCOPE, "engineering-hourly", _SCHEDULE_WRITE, preconditions=Preconditions()
+    "create_schedule": _Case(
+        lambda ops: ops.create_schedule(
+            _SCOPE,
+            ScheduleCreateRequest(
+                project_id="demo",
+                source_id="demo-tickets",
+                cron="0 * * * *",
+                timezone="UTC",
+                mode="incremental",
+                overlap_policy="skip",
+                description=None,
+            ),
         ),
-        "schedule_service.put",
-        (_SCHEDULE, 1, True),
+        "schedule_service.create",
+        (_SCHEDULE, 1),
+    ),
+    "patch_schedule": _Case(
+        lambda ops: ops.patch_schedule(
+            _SCOPE,
+            "engineering-hourly",
+            SchedulePatchRequest(cron="0 2 * * *", timezone=None, mode=None, overlap_policy=None),
+            preconditions=Preconditions(),
+        ),
+        "schedule_service.patch",
+        (_SCHEDULE, 2),
     ),
     "delete_schedule": _Case(
         lambda ops: ops.delete_schedule(_SCOPE, "engineering-hourly"),

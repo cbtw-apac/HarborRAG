@@ -69,8 +69,8 @@ _ARGUMENTS: dict[str, tuple[str, ...]] = {
     "ingestions retry-failures": ("ing_1",),
     "schedules list": (),
     "schedules get": ("demo-hourly",),
-    "schedules create": ("demo-hourly", "-f", "schedule.json"),
-    "schedules update": ("demo-hourly", "-f", "schedule.json"),
+    "schedules create": ("-f", "schedule.json"),
+    "schedules update": ("demo-hourly", "--cron", "0 * * * *"),
     "schedules pause": ("demo-hourly",),
     "schedules resume": ("demo-hourly",),
     "schedules trigger": ("demo-hourly",),
@@ -155,12 +155,10 @@ def _hermetic(cli_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     (cli_project / "schedule.json").write_text(
         json.dumps(
             {
-                "input": {
-                    "project_id": "engineering",
-                    "connection_id": "jira-main",
-                    "mode": "incremental",
-                },
-                "interval": "PT1H",
+                "project_id": "engineering",
+                "source_id": "jira-main",
+                "cron": "0 * * * *",
+                "timezone": "UTC",
             }
         ),
         encoding="utf-8",
