@@ -513,3 +513,34 @@ async def test_a_row_another_process_wrote_first_does_not_fail_the_import() -> N
 
     assert result.created == 2
     assert await connections.get_by_source_key(tenant_id="DEFAULT", source_key="broken")
+
+
+@pytest.mark.asyncio
+async def test_refresh_environment_updates_imported_connections_only(
+    stores: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "connectors.yaml"
+    path.write_text(_LEGACY, encoding="utf-8")
+    service = _service(stores)
+    await service.apply(await service.plan(_LEGACY, tenant_id="DEFAULT"))
+    projects, connections = stores
+    env = {
+        **_ENVIRONMENT,
+        "JIRA_EMAIL": "new@acme.com",
+        "JIRA_BASE_URL": "https://new.atlassian.net",
+        "CONFLUENCE_EMAIL": "other@acme.com",
+    }
+    importer = ConnectionImportService(projects=projects, connections=connections, environ=env)
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 2
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
+    jira = await connections.get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert jira.credentials["email"] == env["JIRA_EMAIL"]
+    assert jira.credentials["base_url"] == env["JIRA_BASE_URL"]
+    assert jira.credentials["api_token"]["secret_ref"] == "env:JIRA_TOKEN"
+    assert jira.config == {"project_keys": ["ENG"]}
+    wiki = await connections.get_by_source_key(tenant_id="DEFAULT", source_key="Wiki.Main")
+    assert wiki.credentials["email"] == env["CONFLUENCE_EMAIL"]
+    await connections.put(ConnectionBuilder.from_existing(jira).actor("editor").build())
+    env["JIRA_EMAIL"] = "changed@acme.com"
+    del env["CONFLUENCE_EMAIL"]
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0

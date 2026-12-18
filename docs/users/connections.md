@@ -71,10 +71,19 @@ that holds no project and no connection yet. Its entries become connections in p
 `default` of the tenant that `HARBORRAG_TENANT_ID` names (`DEFAULT` unless set). Each
 YAML key becomes the connection's `connection_id` and its `source_key`, so the entry
 `jira-main` becomes the connection `default/jira-main`. The attempt is recorded, a
-failed one too, and the file is never read again. After that, change connections
+failed one too. After that, change connections
 through the API or the `harborrag connections` commands. The file format is in
 [Connector configuration](configuration/connector-config.md); moving from 1.x is in
 [Upgrading](upgrading/README.md).
+
+The development Compose stack also refreshes environment-backed fields on API
+startup for connections still managed by that import. After changing
+`env/.env.connector`, run `scripts/deployment/dev.sh up` to reload the API and
+worker environments. A container restart alone reuses its old environment.
+Missing variables, invalid settings and connections edited through the API or CLI
+are skipped. The refresh preserves secret references and leaves deleted connections
+deleted. Set `HARBORRAG_REFRESH_CONNECTOR_ENVIRONMENT=false` to disable it.
+Outside development Compose the refresh defaults to off.
 
 ## Before you start
 
