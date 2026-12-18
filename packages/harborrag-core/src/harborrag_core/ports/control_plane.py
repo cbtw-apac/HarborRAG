@@ -134,6 +134,7 @@ class ConnectionRepositoryPort(Protocol):
         connection: Connection,
         *,
         expected_version: int | None = None,
+        expected_status: ConnectionStatus | None = None,
         create_only: bool = False,
     ) -> tuple[Connection, ConnectionPutOutcome]:
         """Create or overwrite a connection, advancing ``version`` on overwrite.
@@ -154,6 +155,9 @@ class ConnectionRepositoryPort(Protocol):
                 id, ``source_key`` and creation stamps are taken from the stored row.
             expected_version: Fail unless the stored version equals this value. A
                 deleted connection fails as a missing one.
+            expected_status: Require a live row with the same internal id and this
+                status at write time. Preserve the latest status detail when the
+                status itself is unchanged.
             create_only: Fail when the connection already exists and is not deleted.
 
         Returns:

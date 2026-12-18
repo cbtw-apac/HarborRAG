@@ -202,12 +202,13 @@ class FakeConnectionRepository:
         connection: Connection,
         *,
         expected_version: int | None = None,
+        expected_status: ConnectionStatus | None = None,
         create_only: bool = False,
     ) -> tuple[Connection, ConnectionPutOutcome]:
         """Create, revive or overwrite with the SQL adapter's precondition semantics."""
         stored = self._find(connection.tenant_id, connection.project_id, connection.connection_id)
         if stored is None or not _is_live(stored):
-            if expected_version is not None:
+            if expected_version is not None or expected_status is not None:
                 raise HarborPreconditionFailedError("connection does not exist")
             if stored is not None:
                 _refuse_source_type_change(stored, connection)
@@ -221,8 +222,13 @@ class FakeConnectionRepository:
             raise HarborPreconditionFailedError("connection already exists")
         if expected_version is not None and expected_version != stored.version:
             raise HarborPreconditionFailedError("connection version does not match")
-        if stored.status == "deleting":
+        if stored.status == "deleting" or (
+            expected_status is not None
+            and (stored.status != expected_status or stored.id != connection.id)
+        ):
             raise HarborPreconditionFailedError("connection changed during the write")
+        if connection.status == expected_status:
+            connection = replace(connection, status_detail=stored.status_detail)
         return self._overwrite(stored, connection), "overwritten"
 
     def _overwrite(self, stored: Connection, connection: Connection) -> Connection:

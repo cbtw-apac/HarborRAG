@@ -14,6 +14,7 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-app
 
+- Manage ingestion schedules with `harborrag schedules`. Use `get --etag-only` and `update --if-match` to protect changes against concurrent edits. [#176](https://github.com/cbtw-apac/HarborRAG/pull/176)
 - Run a connection's ingestion on an interval or a cron timetable with `/v1/admin/schedules`. Create, update, pause, resume and delete schedules, and read each schedule's recent slots. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
@@ -47,6 +48,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** A `GET /v1/admin/ingestions` cursor issued before the upgrade is refused once with `422 validation_error`. Request the first page again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** `harborrag auth keys` reads the control database DSN from the file `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names, which must be a regular file readable only by its owner, and refuses to start without it. `HARBORRAG_CONTROL_DB_URL` and `env/.env.database` no longer pick the database for these commands. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
 - **Breaking.** `auth keys create` issues a key only for a known tenant, one that holds a project, a connection or saved settings, or has had an ingestion submitted, and answers `422 reference_not_found` for any other. Owners must be `user-<name>` or `svc-<name>`; `team-<name>` is refused. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
+- **Breaking.** `POST /v1/chat/completions` with `stream: true` sends `run.started`, `message.delta`, `retrieval.results`, `citation`, `usage` and `run.completed`, replacing the 2.0.0 `response.started`, `response.output_text.delta` and `response.completed` names that release documented as provisional. A turn that fails, or outlives the server's stream deadline, once frames are already on the wire ends with one in-band `error` event instead of a truncated body. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
 
 #### harborrag-core
 
@@ -56,6 +58,10 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-engine
 
 - **Breaking.** `ApiKeyManagementService` takes a `KnownTenants`, `list_keys` takes the `operator`, and the service raises `TenantNotFound` for an unknown tenant and `KeyNotFound` when revoking an unknown key ID. Keys issued in `staging` may live up to 90 days instead of 30. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
+
+#### clients/typescript
+
+- `ChatStreamEvent` adds every event the server now sends: `run.started`, `retrieval.results`, `message.delta`, `citation`, `usage` and `run.completed`; `retrieval.results` and `citation` carry `ChatCitation`, `usage` carries `ChatUsage`. Previously only `run.started`, `message.delta` and `run.completed` reached the caller, the rest silently skipped. For this release only, `streamChat` also still emits each renamed event's 2.0.0 name (`response.started`, `response.output_text.delta`, `response.completed`) right after it, with the same data, so existing code keeps working; each deprecated name logs one console warning per process. A future release removes the deprecated names, documented there as **Breaking.**. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
 
 ### Fixed
 
@@ -67,11 +73,21 @@ server, and give each deployment its own Temporal namespace.
 - `status=deleting` lists the connections being removed, and ingestion listings keep the runs of a deleted connection. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Deleting a connection, or a project with `cascade=true`, removes its schedules first. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
+#### harborrag-adapters
+
+- A model `api_base` on `host.docker.internal`, `gateway.docker.internal`, `host.lima.internal` or `host.containers.internal` may use plain HTTP, as one on `localhost` may, so a worker in a container reaches Ollama on the developer's machine without turning off `security.require_https_for_remote_endpoints`. The error for another plain-HTTP endpoint names that setting and `security.allowed_base_url_hosts`. [#173](https://github.com/cbtw-apac/HarborRAG/pull/173)
+- `dev.sh sharepoint-login --tenant <id>` signs the worker in for a SharePoint device-code connection in a tenant other than `DEFAULT`. Before, the worker's sign-in was always stored for `DEFAULT`, so ingestion of such a connection failed. When no sign-in is found, the error names the connection's tenant and the command to run.
+
 #### harborrag-runtime
 
+- The development Compose API refreshes [environment-backed connector settings](docs/users/connections.md#refresh-imported-connections) at startup. It preserves existing filters when a mapped list is empty and skips entries assigned to a different project. [#218](https://github.com/cbtw-apac/HarborRAG/pull/218)
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 ### Security
+
+#### harborrag-adapters
+
+- **Breaking.** SharePoint refuses a connection whose `site_id` and `site_url` (or `hostname` and `site_path`) name different sites. Its connection test fails and its ingestion stops at discovery, with or without `allowed_sites`. Before, such a connection read the `site_id` site and labelled it with the `site_url` host. Set only one of them, or make both name the same site.
 
 #### Deployment
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Callable
+import contextlib
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from dataclasses import replace
 
 from harborrag_core.contracts.errors import (
     HarborConnectionError,
@@ -100,8 +102,8 @@ class ChatClientMixin:
     ) -> CompletionOutcome:
         """Answer one completion request once, replaying the stored answer for a repeated key.
 
-        Every refusal of the request comes before the key is claimed and before any model
-        call. A repeated ``replay.key`` with the same body returns the stored completion
+        Validate mode and filters before claiming the key. Admission failures release it.
+        A repeated ``replay.key`` with the same body returns the stored completion
         without a model call.
 
         Args:
@@ -140,13 +142,80 @@ class ChatClientMixin:
                 request.message,
                 tenant_id=caller.tenant_id,
                 principal_id=caller.principal_id,
-                options=options,
+                options=replace(options, streaming=False),
                 validate=lambda answered: validate_body(answered.body()),
             )
         )
         body = completion.body()
         await attempt.finish(body, session_id=completion.session_id)
         return CompletionOutcome(body, replayed=False)
+
+    async def stream_chat_request(
+        self,
+        request: CompletionRequest,
+        *,
+        caller: CompletionCaller,
+        replay: ReplayKey,
+        validate_body: Callable[[str], object],
+    ) -> CompletionOutcome | AsyncIterator[TurnEvent]:
+        """Answer one completion request as live events, or the stored outcome when replayed.
+
+        Mirrors ``complete_chat_request``'s idempotency semantics: a repeated
+        ``replay.key`` with the same body returns a ``CompletionOutcome`` without a model
+        call, same as the non-streaming path -- there is no live turn to relay for a
+        replayed answer. Otherwise the turn's first event is awaited here, before this
+        returns, so admission failures surface before streaming. Model failures are
+        reported in the live event stream.
+
+        Args:
+            request: The question and its narrowing.
+            caller: Who asks, from verified claims.
+            replay: The idempotency key and the hash of the request body.
+            validate_body: Checks the completion JSON against the transport's response
+                model and raises when it does not fit, same as ``complete_chat_request``.
+
+        Returns:
+            The stored outcome when replayed, or the turn's events as they happen.
+
+        Raises:
+            ModeUnavailableError: ``request.mode`` is ``advanced`` or ``auto``.
+            HarborValidationError: ``request.filters`` cannot be applied, or the key was
+                used with another body.
+            CompletionInProgressError: The first request with the key is still being answered.
+            HarborConflictError: The first request with the key failed.
+            HarborConnectionError: The turn ended without its answer.
+        """
+        options = chat_options(request, user_id=caller.user_id, acl_subject=caller.acl_subject)
+        attempt = CompletionAttempt(
+            self._sessions,
+            caller.tenant_id,
+            caller.user_id or caller.principal_id,
+            replay.key,
+            replay.request_hash,
+        )
+        stored = await attempt.claim()
+        if stored is not None:
+            return CompletionOutcome(stored, replayed=True)
+        events = attempt.relay(
+            self._chat.answer(
+                request.message,
+                tenant_id=caller.tenant_id,
+                principal_id=caller.principal_id,
+                options=options,
+                validate=lambda answered: validate_body(answered.body()),
+            )
+        )
+        # Admission and retrieval errors remain HTTP errors. Model calls start
+        # only after the transport can send heartbeats and enforce its deadline.
+        first = await anext(events)
+
+        async def _rest() -> AsyncIterator[TurnEvent]:
+            async with contextlib.aclosing(events):
+                yield first
+                async for event in events:
+                    yield event
+
+        return _rest()
 
     async def chat_session_exists(
         self,

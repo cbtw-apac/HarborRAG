@@ -18,6 +18,7 @@ _COMMANDS_IN_HELP = (
     "source-types",
     "connections",
     "ingestions",
+    "schedules",
     "failures",
     "settings",
     "chat",

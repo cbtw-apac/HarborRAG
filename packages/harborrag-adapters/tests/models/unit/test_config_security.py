@@ -203,6 +203,7 @@ def test_configuration_sanitization_and_header_protection() -> None:
         ("https://host/api?token=x", "query"),
         ("http://example.com/api", "HTTPS"),
         ("https://other.example/api", "not allowed"),
+        ("http://host.docker.internal:11434", "not allowed"),
     ],
 )
 def test_base_url_restrictions(url: str, error: str) -> None:
@@ -220,6 +221,39 @@ def test_base_url_restrictions(url: str, error: str) -> None:
         allowed_hosts=frozenset({"ALLOWED.EXAMPLE"}),
         require_https=True,
     )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://host.docker.internal:11434",
+        "http://HOST.DOCKER.INTERNAL:11434",
+        "http://host.docker.internal.:11434",
+        "http://gateway.docker.internal:11434",
+        "http://host.lima.internal:11434",
+        "http://host.containers.internal:11434",
+        "http://localhost.:11434",
+        "http://[::1]:11434",
+    ],
+)
+def test_validate_base_url_container_host_alias_allows_plain_http(url: str) -> None:
+    validate_base_url(url, allowed_hosts=None, require_https=True)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://host.docker.internal.example.com:11434",
+        "http://myhost.docker.internal:11434",
+        "http://docker.internal:11434",
+        "http://10.0.0.5:11434",
+    ],
+)
+def test_validate_base_url_plain_http_to_other_host_names_policy_keys(url: str) -> None:
+    with pytest.raises(ValueError, match="must use HTTPS") as caught:
+        validate_base_url(url, allowed_hosts=None, require_https=True)
+    assert "security.require_https_for_remote_endpoints: false" in str(caught.value)
+    assert "security.allowed_base_url_hosts" in str(caught.value)
 
 
 def test_header_and_extension_validation() -> None:

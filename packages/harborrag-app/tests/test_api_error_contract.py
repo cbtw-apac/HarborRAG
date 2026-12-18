@@ -228,7 +228,7 @@ def test_a_wrong_method_keeps_405_and_allow(client: TestClient) -> None:
 
     assert response.status_code == 405
     assert response.headers["allow"] == "GET"
-    assert _error(response)["code"] == "not_found"
+    assert _error(response)["code"] == "method_not_allowed"
 
 
 def test_a_chat_validation_error_uses_the_catalog(client: TestClient) -> None:

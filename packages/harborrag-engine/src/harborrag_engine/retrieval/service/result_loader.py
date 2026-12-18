@@ -104,6 +104,7 @@ class EvidenceResultLoader:
         metadata: dict[str, object] = {
             "document_id": required_text(payload, "document_id"),
             "document_version_id": required_text(payload, "document_version_id"),
+            "document_kind": optional_text(payload, "document_kind"),
             "record_kind": required_text(payload, "record_kind"),
             "chunk_kind": required_text_values(payload, "chunk_kind"),
             "connector_type": required_text(payload, "connector_type"),

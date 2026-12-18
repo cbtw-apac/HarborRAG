@@ -44,6 +44,20 @@ class _ReaderOwner(Protocol):
     async def _retrieval_service(self) -> RuntimeRetrievalService: ...
 
 
+_NOT_FOUND_OUTCOMES: dict[frozenset[str], str] = {
+    frozenset({"start_node"}): "start_node_not_found",
+    frozenset({"end_node"}): "end_node_not_found",
+    frozenset({"start_node", "end_node"}): "both_nodes_not_found",
+}
+
+
+def _path_outcome(paths: tuple[object, ...], unresolved: tuple[str, ...]) -> str:
+    """Name the missing endpoint(s), or say whether paths were found between existing nodes."""
+    if unresolved:
+        return _NOT_FOUND_OUTCOMES.get(frozenset(unresolved), "both_nodes_not_found")
+    return "matched" if paths else "no_path_within_bounds"
+
+
 class RetrievalFacade:
     """Passage and entity search.
 
@@ -125,6 +139,7 @@ class GraphFacade:
         return GraphPathResponse(
             paths=result.paths,
             diagnostics=asdict(result.diagnostics),
+            outcome=_path_outcome(result.paths, result.unresolved_endpoints),
         )
 
     async def expand_subgraph(

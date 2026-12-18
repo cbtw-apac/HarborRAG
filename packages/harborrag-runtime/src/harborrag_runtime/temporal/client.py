@@ -37,6 +37,7 @@ from harborrag_runtime.errors import (
     WorkflowNotFoundError,
     WorkflowNotRunningError,
     WorkflowOperationError,
+    WorkflowServiceUnavailableError,
     WorkflowSubmissionError,
 )
 
@@ -72,6 +73,18 @@ _UNPAUSE_OPERATION = "unpause"
 def _resumed(status: SourceIngestionStatus) -> bool:
     """Return whether the run holds no pause and no cancel, as after a resume."""
     return not status.paused and not status.cancel_requested
+
+
+def _start_error(message: str, error: RPCError) -> WorkflowSubmissionError:
+    """Name a start that never reached Temporal apart from one that may have landed.
+
+    The SDK retries a start for a while with one deduplicated request ID, so a final
+    ``UNAVAILABLE`` means no attempt got through. A reply lost just before Temporal
+    went away for the rest of that window is the one case this misreads.
+    """
+    if error.status is RPCStatusCode.UNAVAILABLE:
+        return WorkflowServiceUnavailableError(message)
+    return WorkflowSubmissionError(message)
 
 
 def _failure_message(label: str, code: str) -> str:
@@ -135,8 +148,8 @@ class IngestionTemporalClient:
         except WorkflowAlreadyStartedError:
             return self._source_handle(request.task_id)
         except RPCError as error:
-            raise WorkflowSubmissionError(
-                f"Could not start ingestion task {request.task_id!r}"
+            raise _start_error(
+                f"Could not start ingestion task {request.task_id!r}", error
             ) from error
 
     async def start_ingestion(
@@ -174,8 +187,8 @@ class IngestionTemporalClient:
         except WorkflowAlreadyStartedError:
             handle = self._client.get_workflow_handle(workflow_id)
         except RPCError as error:
-            raise WorkflowSubmissionError(
-                f"Could not start retry task {request.retry_task_id!r}"
+            raise _start_error(
+                f"Could not start retry task {request.retry_task_id!r}", error
             ) from error
         return RuntimeWorkflowRef(
             run_id=request.retry_task_id,
