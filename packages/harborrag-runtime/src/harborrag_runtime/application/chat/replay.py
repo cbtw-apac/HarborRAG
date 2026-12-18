@@ -139,14 +139,16 @@ class CompletionAttempt:
         try:
             async with contextlib.aclosing(events):
                 async for event in events:
-                    if isinstance(event, RetrievalFound):
-                        spent = True
-                    elif isinstance(event, TurnCompleted):
+                    if isinstance(event, TurnCompleted):
                         await self.finish(
                             event.completion.body(), session_id=event.completion.session_id
                         )
                         done = True
                     yield event
+                    # The preview can be abandoned before either model call. Only
+                    # resuming the turn after retrieval can incur a charge.
+                    if isinstance(event, RetrievalFound):
+                        spent = True
         except BaseException:
             if not done:
                 await (self.finish() if spent else self.release())

@@ -206,10 +206,12 @@ naming are listed in
 found, numbered by retrieval rank (a preview, not the final citation list),
 one `message.delta` per piece of the answer as the model generates it, one
 `citation` per source in its final citation order, `usage`, then
-`run.completed` with the same body as JSON. A request that cannot be
-answered fails with an ordinary HTTP error before the stream opens. A
-request already in flight for the same session, or that hits its own stream
-deadline, ends with an in-band `error` event instead of a truncated body.
+`run.completed` with the same body as JSON. Validation, session admission and retrieval
+failures return an HTTP error before the stream opens. After retrieval,
+the server sends heartbeat comments while waiting for model output, including
+the first token. A model failure or timeout after the stream opens ends it
+with a numbered `error` event. The stream deadline includes admission time.
+Use `stream: false` for deployments without model streaming support.
 
 ## Retrieval and models
 

@@ -56,11 +56,12 @@ class CitationNumbering:
         *,
         allowed_source_scopes: frozenset[str] | None = None,
     ) -> None:
+        """Track pending markers and first-use numbering for one answer."""
         self._passages = tuple(passages)
         self._allowed_source_scopes = allowed_source_scopes
         self._numbers: dict[int, int] = {}
         self._pending = ""
-        self._open_bracket = False
+        self._marker_parts: list[str] = []
         self._code_delimiter = ""
         self._previous = ""
         self._dangling = 0
@@ -72,29 +73,34 @@ class CitationNumbering:
         call only scans its own new piece for what closes or disqualifies it, not
         the whole held marker again, so a long one costs no more than a short one.
         """
-        if self._open_bracket:
+        if self._marker_parts:
             end = _BRACKET_BREAK.search(text)
             if end is None:
-                self._pending += text
+                self._marker_parts.append(text)
                 return ""
             # A closing "]" belongs with what it closes. Anything else -- another
             # "[" starting a marker of its own, a backtick run, plain text -- was
             # never part of this one and must be fed again, whole, on its own.
             split = end.start() + 1 if text[end.start()] == "]" else end.start()
-            resolved = self._rewrite(self._pending + text[:split])
-            self._pending = ""
-            self._open_bracket = False
+            self._marker_parts.append(text[:split])
+            resolved = self._rewrite("".join(self._marker_parts))
+            self._marker_parts.clear()
             return resolved + self.feed(text[split:])
         buffered = self._pending + text
         held = _HELD.search(buffered)
         cut = held.start() if held else len(buffered)
         self._pending = buffered[cut:]
-        self._open_bracket = "[" in self._pending
+        if "[" in self._pending:
+            self._marker_parts.append(self._pending)
+            self._pending = ""
         return self._rewrite(buffered[:cut])
 
     def finish(self) -> str:
         """Return the held-back rest of the answer."""
         rest, self._pending = self._pending, ""
+        if self._marker_parts:
+            rest = "".join(self._marker_parts)
+            self._marker_parts.clear()
         return self._rewrite(rest)
 
     def citations(self) -> tuple[CitationRecord, ...]:
@@ -182,7 +188,7 @@ class CitationNumbering:
         if self._allowed_source_scopes is None:
             return False
         scope_id = self._passages[index - 1].metadata.get("source_scope_id")
-        return scope_id is not None and scope_id not in self._allowed_source_scopes
+        return not isinstance(scope_id, str) or scope_id not in self._allowed_source_scopes
 
 
 def _looks_cited(items: str) -> bool:

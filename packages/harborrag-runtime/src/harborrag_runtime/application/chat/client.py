@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from dataclasses import replace
 
 from harborrag_core.contracts.errors import (
     HarborConnectionError,
@@ -13,7 +14,7 @@ from harborrag_core.contracts.errors import (
 
 from ..memory import ConversationSessionService
 from ..schemas import AppResponse
-from .completion import AnswerDelta, TurnCompleted, TurnEvent
+from .completion import TurnEvent
 from .completion_request import (
     CompletionCaller,
     CompletionOutcome,
@@ -101,8 +102,8 @@ class ChatClientMixin:
     ) -> CompletionOutcome:
         """Answer one completion request once, replaying the stored answer for a repeated key.
 
-        Every refusal of the request comes before the key is claimed and before any model
-        call. A repeated ``replay.key`` with the same body returns the stored completion
+        Validate mode and filters before claiming the key. Admission failures release it.
+        A repeated ``replay.key`` with the same body returns the stored completion
         without a model call.
 
         Args:
@@ -141,7 +142,7 @@ class ChatClientMixin:
                 request.message,
                 tenant_id=caller.tenant_id,
                 principal_id=caller.principal_id,
-                options=options,
+                options=replace(options, streaming=False),
                 validate=lambda answered: validate_body(answered.body()),
             )
         )
@@ -163,8 +164,8 @@ class ChatClientMixin:
         ``replay.key`` with the same body returns a ``CompletionOutcome`` without a model
         call, same as the non-streaming path -- there is no live turn to relay for a
         replayed answer. Otherwise the turn's first event is awaited here, before this
-        returns, so every refusal the turn can raise still surfaces as an ordinary error
-        instead of an already-opened stream; every event after it is relayed live.
+        returns, so admission failures surface before streaming. Model failures are
+        reported in the live event stream.
 
         Args:
             request: The question and its narrowing.
@@ -204,22 +205,13 @@ class ChatClientMixin:
                 validate=lambda answered: validate_body(answered.body()),
             )
         )
-        # Buffer up to the turn's first answer text (or its end, for an empty-text
-        # refusal): every refusal the turn can still raise -- the scope-check model call
-        # included -- happens in this window, so it surfaces here as an ordinary error
-        # before any frame is sent, same as the non-streaming path. Once an AnswerDelta
-        # or TurnCompleted is seen, every later failure is mid-stream and belongs in an
-        # in-band ``event: error`` frame instead, not raised from here.
-        buffered: list[TurnEvent] = []
-        async for event in events:
-            buffered.append(event)
-            if isinstance(event, (AnswerDelta, TurnCompleted)):
-                break
+        # Admission and retrieval errors remain HTTP errors. Model calls start
+        # only after the transport can send heartbeats and enforce its deadline.
+        first = await anext(events)
 
         async def _rest() -> AsyncIterator[TurnEvent]:
             async with contextlib.aclosing(events):
-                for event in buffered:
-                    yield event
+                yield first
                 async for event in events:
                     yield event
 

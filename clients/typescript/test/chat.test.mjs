@@ -271,3 +271,20 @@ test("the deprecated event-name warning logs exactly once for the whole process"
     "./test/fixtures/warn_once.mjs",
   ], { cwd: root, stdio: "pipe" });
 });
+
+test("a 2.0.0 server yields normalized events and one alias per event", async () => {
+  const api = createHarborClient({
+    baseUrl: "https://example.test",
+    fetchImpl: async () => sseResponse(byteStream(
+      frame("response.started", { session_id: "session-1", mode: "classic", replayed: false }) +
+      frame("response.output_text.delta", { content: completion.answer }) +
+      frame("response.completed", completion),
+    )),
+  });
+  const events = await collect(api.streamChat({ message: "hello" }));
+  assert.deepEqual(events.map(({ event }) => event), [
+    "run.started", "response.started", "message.delta", "response.output_text.delta",
+    "run.completed", "response.completed",
+  ]);
+  assert.deepEqual(events[4].data, completion);
+});

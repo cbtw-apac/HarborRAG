@@ -83,6 +83,7 @@ def _ask(service: ChatApplicationService, session_id: str):  # type: ignore[no-u
 
 @pytest.mark.asyncio
 async def test_a_second_turn_in_a_busy_session_is_refused_at_once() -> None:
+    """Reject a concurrent request before the first answer arrives."""
     hold = asyncio.Event()
     chat = FakeChatFacade(answer=ANSWER, hold=hold)
     service, _, _ = await _service(chat)
@@ -101,6 +102,7 @@ async def test_a_second_turn_in_a_busy_session_is_refused_at_once() -> None:
 
 @pytest.mark.asyncio
 async def test_another_session_answers_while_one_is_busy() -> None:
+    """Allow independent sessions to generate answers concurrently."""
     hold = asyncio.Event()
     chat = FakeChatFacade(answer=ANSWER, hold=hold)
     service, _, _ = await _service(chat)
@@ -118,6 +120,7 @@ async def test_another_session_answers_while_one_is_busy() -> None:
 
 @pytest.mark.asyncio
 async def test_a_session_turn_reads_top_k_at_the_sessions_project_level() -> None:
+    """Read project overrides again for every turn."""
     provider = FakeConfigProvider({"project:demo": 2, "tenant": 7})
     service, _, retrieval = await _service(FakeChatFacade(answer=ANSWER), provider)
 
@@ -133,6 +136,7 @@ async def test_a_session_turn_reads_top_k_at_the_sessions_project_level() -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["", "  "])
 async def test_an_empty_answer_is_an_unavailable_model_and_stores_nothing(answer: str) -> None:
+    """Reject blank model output without storing an exchange."""
     service, memory, _ = await _service(FakeChatFacade(answer=answer))
 
     with pytest.raises(ChatModelUnavailableError):
@@ -144,6 +148,7 @@ async def test_an_empty_answer_is_an_unavailable_model_and_stores_nothing(answer
 
 @pytest.mark.asyncio
 async def test_another_worker_is_refused_through_the_shared_lease() -> None:
+    """Enforce session exclusion across workers sharing the same store."""
     hold = asyncio.Event()
     chat = FakeChatFacade(answer=ANSWER, hold=hold)
     first, memory, _ = await _service(chat)
@@ -161,6 +166,7 @@ async def test_another_worker_is_refused_through_the_shared_lease() -> None:
 
 @pytest.mark.asyncio
 async def test_a_failed_turn_frees_the_session_for_the_next_one() -> None:
+    """Release the session after a provider error."""
     chat = FakeChatFacade(HarborChatConnectionError("provider unreachable"), answer=ANSWER)
     service, memory, _ = await _service(chat)
 
@@ -179,14 +185,22 @@ async def test_a_failed_turn_frees_the_session_for_the_next_one() -> None:
 
 @pytest.mark.asyncio
 async def test_a_stream_that_reports_usage_then_fails_is_still_accounted_for() -> None:
+    """Record usage received before a stream interruption."""
     usage = FakeUsageRepository()
     chat = FakeChatFacade(
         answer=ANSWER, stream_failure=HarborChatConnectionError("dropped mid-stream")
     )
     service, _, _ = await _service(chat, usage=usage)
 
+    events = service.answer(
+        "Who has Go experience?",
+        tenant_id=TENANT,
+        principal_id=READER,
+        options=ChatExecutionOptions(session_id="ses_a", user_id=READER),
+    )
     with pytest.raises(ChatModelUnavailableError):
-        await _ask(service, "ses_a")
+        async for _ in events:
+            pass
 
     answer_records = [
         record for record in usage.records if record.finish_reason != "query_scope_gate"
@@ -198,6 +212,7 @@ async def test_a_stream_that_reports_usage_then_fails_is_still_accounted_for() -
 
 @pytest.mark.asyncio
 async def test_an_empty_answer_still_records_what_its_model_calls_cost() -> None:
+    """Account for model calls even when their output was empty."""
     usage = FakeUsageRepository()
     service, _, _ = await _service(FakeChatFacade(answer=""), usage=usage)
 

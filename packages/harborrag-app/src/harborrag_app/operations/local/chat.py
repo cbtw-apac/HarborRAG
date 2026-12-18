@@ -7,9 +7,8 @@ headers and event framing belong to the transport.
 
 from __future__ import annotations
 
-import json
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
@@ -72,8 +71,8 @@ class ChatOps:
     ) -> ChatCompletion:
         """Answer one question with numbered citations, in a session or as a one-off.
 
-        The answer is complete before this returns, so every refusal is raised here; for
-        ``stream=true`` the events only frame it. The same ``idempotency_key`` and body within
+        Admission and retrieval finish before this returns. A live stream then relays
+        model output and any later failures. The same ``idempotency_key`` and body within
         24 hours return the stored answer without a model call.
 
         Args:
@@ -201,7 +200,7 @@ def acl_subject(principal: Principal) -> str:
 
 
 def _access(scope: Scope, session_id: str | None = None) -> MemoryAccess:
-    """The caller's own conversation key, built only from verified claims."""
+    """Build the caller's conversation key from verified claims."""
     return MemoryAccess(
         tenant_id=scope.tenant_id,
         principal_id=scope.principal.subject,
@@ -211,7 +210,7 @@ def _access(scope: Scope, session_id: str | None = None) -> MemoryAccess:
 
 
 def _completion_request(body: ChatCompletionRequest, trace_id: str) -> CompletionRequest:
-    """The chat service's request for a completion body."""
+    """Build a completion request for the chat service."""
     return CompletionRequest(
         message=body.message,
         session_id=body.session_id,
@@ -224,7 +223,7 @@ def _completion_request(body: ChatCompletionRequest, trace_id: str) -> Completio
 
 
 def _filter_group(wire: Filter) -> FilterGroup:
-    """An explorer filter as the chat service's filter group."""
+    """Convert an explorer filter to a chat filter group."""
     if wire.all_of is not None:
         return FilterGroup("and", tuple(_filter_item(item) for item in wire.all_of))
     return FilterGroup("or", tuple(_filter_item(item) for item in wire.any_of or ()))
@@ -237,7 +236,7 @@ def _filter_item(wire: Condition | Filter) -> FilterCondition | FilterGroup:
 
 
 def _stored_answer(outcome: CompletionOutcome) -> ChatCompletionResponse:
-    """The stored completion as the wire response.
+    """Validate the stored completion against the wire schema.
 
     Raises:
         HarborConflictError: A replayed body was stored by a release with another contract.
@@ -252,34 +251,45 @@ def _stored_answer(outcome: CompletionOutcome) -> ChatCompletionResponse:
         ) from None
 
 
+class ChatFrames:
+    """Number a single chat response in delivery order."""
+
+    def __init__(self) -> None:
+        """Start a fresh event sequence for this response."""
+        self.event_id = 0
+
+    def frame(self, name: str, payload: object) -> bytes:
+        """Encode the next event."""
+        self.event_id += 1
+        return sse_frame(name, payload, event_id=self.event_id)
+
+    def started(self, session_id: str | None, mode: str, *, replayed: bool) -> bytes:
+        """Open the run."""
+        return self.frame(
+            "run.started", {"session_id": session_id, "mode": mode, "replayed": replayed}
+        )
+
+    def completed(self, completion: dict[str, object]) -> Iterator[bytes]:
+        """Emit the authoritative citation order, usage and stored answer."""
+        citations = completion["citations"]
+        if isinstance(citations, list):
+            for citation in citations:
+                yield self.frame("citation", citation)
+        yield self.frame("usage", completion["usage"])
+        yield self.frame("run.completed", completion)
+
+
 async def _completion_frames(
     answer: ChatCompletionResponse, *, replayed: bool
 ) -> AsyncGenerator[bytes, None]:
-    """Frame an already-stored answer as the run's event sequence.
-
-    Only used for a replayed ``Idempotency-Key``: no model call runs, so there is no live
-    turn to relay and ``message.delta`` is one frame with the whole answer, same as
-    ``retrieval.results`` and ``citation`` describing the already-numbered citations.
-    A fresh turn instead streams live through ``_live_frames``.
-    """
-    completion = json.loads(answer.model_dump_json())
-    event_id = 0
-
-    def _frame(name: str, payload: object) -> bytes:
-        nonlocal event_id
-        event_id += 1
-        return sse_frame(name, payload, event_id=event_id)
-
-    yield _frame(
-        "run.started",
-        {"session_id": completion["session_id"], "mode": completion["mode"], "replayed": replayed},
-    )
-    yield _frame("retrieval.results", {"citations": completion["citations"]})
-    yield _frame("message.delta", {"content": completion["answer"]})
-    for citation in completion["citations"]:
-        yield _frame("citation", citation)
-    yield _frame("usage", completion["usage"])
-    yield _frame("run.completed", completion)
+    """Replay the stored citations and one complete answer delta."""
+    completion = answer.model_dump(mode="json")
+    frames = ChatFrames()
+    yield frames.started(answer.session_id, answer.mode, replayed=replayed)
+    yield frames.frame("retrieval.results", {"citations": completion["citations"]})
+    yield frames.frame("message.delta", {"content": completion["answer"]})
+    for frame in frames.completed(completion):
+        yield frame
 
 
 async def _live_frames(
@@ -299,34 +309,27 @@ async def _live_frames(
     then -- ends with one in-band ``error`` frame, sanitized the same way an ordinary
     HTTP error response would be, instead of a truncated body with no explanation.
     """
-    event_id = 0
-
-    def _frame(name: str, payload: object) -> bytes:
-        nonlocal event_id
-        event_id += 1
-        return sse_frame(name, payload, event_id=event_id)
-
-    yield _frame("run.started", {"session_id": session_id, "mode": mode, "replayed": False})
+    frames = ChatFrames()
     try:
         async for event in events:
             if isinstance(event, RetrievalFound):
+                yield frames.started(session_id, mode, replayed=False)
                 citations = [
                     asdict(citation_record(rank, result))
                     for rank, result in enumerate(event.results, start=1)
                 ]
-                yield _frame("retrieval.results", {"citations": citations})
+                yield frames.frame("retrieval.results", {"citations": citations})
             elif isinstance(event, AnswerDelta):
-                yield _frame("message.delta", {"content": event.text})
+                yield frames.frame("message.delta", {"content": event.text})
             elif isinstance(event, TurnCompleted):
-                completion = json.loads(event.completion.body())
-                for citation in completion["citations"]:
-                    yield _frame("citation", citation)
-                yield _frame("usage", completion["usage"])
-                yield _frame("run.completed", completion)
+                for frame in frames.completed(event.completion.data()):
+                    yield frame
     except Exception as exc:  # noqa: BLE001 - every turn failure becomes one sanitized frame
-        logger.exception("Chat turn failed after streaming had already started")
         body = error_body(exc)
-        yield _frame("error", {"code": body.code, "message": body.message, "details": body.details})
+        logger.warning("Chat stream terminated with code %s", body.code)
+        yield frames.frame(
+            "error", {"code": body.code, "message": body.message, "details": body.details}
+        )
     finally:
         aclose = getattr(events, "aclose", None)
         if aclose is not None:

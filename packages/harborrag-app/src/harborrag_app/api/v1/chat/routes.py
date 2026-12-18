@@ -7,6 +7,7 @@ stored answer byte for byte.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 from typing import Annotated
 
@@ -22,6 +23,7 @@ from harborrag_app.api.settings import ApiSettings
 from harborrag_app.api.sse import bounded_sse_frames, with_heartbeat
 from harborrag_app.operations.contract import OPERATIONS, route_kwargs
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest
+from harborrag_core.contracts.errors import HarborDeadlineExceeded
 
 from .sessions import router as session_router
 
@@ -108,12 +110,22 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
     ] = None,
 ) -> Response:
     """Answer one question with numbered citations."""
-    completion = await operations.create_chat_completion(
-        scope, request, idempotency_key=idempotency_key, trace_id=current_trace_id(http)
-    )
+    settings: ApiSettings = http.app.state.settings
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settings.api_stream_timeout_seconds if request.stream else None
+    budget = asyncio.timeout_at(deadline)
+    try:
+        async with budget:
+            completion = await operations.create_chat_completion(
+                scope, request, idempotency_key=idempotency_key, trace_id=current_trace_id(http)
+            )
+    except TimeoutError as exc:
+        if not budget.expired():
+            raise
+        raise HarborDeadlineExceeded("The answer took too long to finish.") from exc
     replayed = str(completion.replayed).lower()
     if completion.events is not None:
-        settings: ApiSettings = http.app.state.settings
+        assert deadline is not None
         source = completion.events
 
         async def _frames() -> AsyncGenerator[bytes, None]:
@@ -128,7 +140,7 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
         events = with_heartbeat(
             bounded_sse_frames(
                 _frames(),
-                timeout_seconds=settings.api_stream_timeout_seconds,
+                timeout_seconds=max(deadline - loop.time(), 0.001),
                 error_message="The answer took too long to finish.",
                 terminal_events=("run.completed", "error"),
             ),

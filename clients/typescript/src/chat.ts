@@ -50,6 +50,9 @@ const LEGACY_EVENT_NAMES: Record<string, string> = {
   "message.delta": "response.output_text.delta",
   "run.completed": "response.completed",
 };
+const CANONICAL_EVENT_NAMES = new Map(
+  Object.entries(LEGACY_EVENT_NAMES).map(([current, legacy]) => [legacy, current]),
+);
 let warnedAboutLegacyNames = false;
 
 /**
@@ -127,11 +130,12 @@ export function createChatMethods(options: HarborClientOptions) {
       throw new HarborChatStreamError("missing_body", "The response has no event stream");
     }
     for await (const frame of parseSse(response.body, requestOptions.signal)) {
+      const event = CANONICAL_EVENT_NAMES.get(frame.event) ?? frame.event;
       if (
-        !PROGRESS_EVENTS.has(frame.event) &&
-        !PASSTHROUGH_EVENTS.has(frame.event) &&
-        frame.event !== "run.completed" &&
-        frame.event !== "error"
+        !PROGRESS_EVENTS.has(event) &&
+        !PASSTHROUGH_EVENTS.has(event) &&
+        event !== "run.completed" &&
+        event !== "error"
       ) {
         continue;
       }
@@ -143,7 +147,7 @@ export function createChatMethods(options: HarborClientOptions) {
       } catch {
         throw new HarborChatStreamError("invalid_event", "The server returned an invalid JSON event");
       }
-      if (frame.event === "error") {
+      if (event === "error") {
         if (typeof data.code !== "string" || typeof data.message !== "string") {
           throw new HarborChatStreamError(
             "invalid_event", "The server's error event is missing its code or message",
@@ -151,19 +155,19 @@ export function createChatMethods(options: HarborClientOptions) {
         }
         throw new HarborChatStreamError(data.code, data.message);
       }
-      if (frame.event === "run.completed") {
+      if (event === "run.completed") {
         if (typeof data.completion_id !== "string" || typeof data.answer !== "string") {
           throw new HarborChatStreamError("invalid_event", "The completion event is missing its answer");
         }
-        yield { event: frame.event, data: data as unknown as ChatCompletionResponse };
-        yield* legacyAlias(frame.event, data);
+        yield { event, data: data as unknown as ChatCompletionResponse };
+        yield* legacyAlias(event, data);
         return;
       }
-      if (PROGRESS_EVENTS.has(frame.event)) {
-        yield { event: frame.event, data } as ChatStreamEvent;
-        yield* legacyAlias(frame.event as "run.started" | "message.delta", data);
-      } else if (PASSTHROUGH_EVENTS.has(frame.event)) {
-        yield { event: frame.event, data } as ChatStreamEvent;
+      if (PROGRESS_EVENTS.has(event)) {
+        yield { event, data } as ChatStreamEvent;
+        yield* legacyAlias(event as "run.started" | "message.delta", data);
+      } else if (PASSTHROUGH_EVENTS.has(event)) {
+        yield { event, data } as ChatStreamEvent;
       }
     }
     throw new HarborChatStreamError("stream_incomplete", "The stream ended before run.completed");

@@ -42,6 +42,7 @@ async def bounded_sse_frames(
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
+    last_id: int | None = None
     terminal_prefixes = tuple(f"event: {name}\n".encode() for name in terminal_events)
     try:
         while True:
@@ -53,6 +54,10 @@ async def bounded_sse_frames(
                     frame = await anext(frames)
             except StopAsyncIteration:
                 return
+            if frame.startswith(b"id: "):
+                value = frame[4 : frame.find(b"\n")]
+                if value.isdigit():
+                    last_id = int(value)
             yield frame
             if _names_a_terminal_event(frame, terminal_prefixes):
                 return
@@ -61,6 +66,7 @@ async def bounded_sse_frames(
         yield sse_frame(
             error_event,
             {"code": STREAM_DEADLINE_ERROR_CODE, "message": error_message},
+            event_id=last_id + 1 if last_id is not None else None,
         )
     finally:
         await frames.aclose()
