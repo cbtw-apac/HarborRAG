@@ -62,7 +62,23 @@ def durable_skip_reason(error: BaseException) -> str | None:
 
     cause = getattr(error, "cause", None)
     failure = cause if isinstance(cause, BaseException) else error
-    details = getattr(failure, "details", ())
+    details: tuple[object, ...] = getattr(failure, "details", ())
     if details and isinstance(details[0], str) and details[0].strip():
         return details[0]
+    return None
+
+
+def durable_safe_detail(error: BaseException) -> str | None:
+    """Return the operator-facing detail an activity declared safe to show, if any.
+
+    Rides in the second details slot, after the skip reason, so a blocked destination's
+    own message -- which names the host and ``HARBORRAG_CONNECTOR_ALLOWED_HOSTS`` -- reaches
+    the run record without opening every failure's message to durable history.
+    """
+
+    cause = getattr(error, "cause", None)
+    failure = cause if isinstance(cause, BaseException) else error
+    details: tuple[object, ...] = getattr(failure, "details", ())
+    if len(details) > 1 and isinstance(details[1], str) and details[1].strip():
+        return details[1]
     return None

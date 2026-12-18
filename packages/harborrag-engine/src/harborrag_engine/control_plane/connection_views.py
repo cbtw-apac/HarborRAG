@@ -184,6 +184,7 @@ def ingestion_view(  # noqa: PLR0913 - keyword-only view inputs the callers supp
             failures=failure_stages or {},
         ),
         "error_category": summary.get("error_code") if isinstance(summary, Mapping) else None,
+        "error_message": summary.get("error_detail") if isinstance(summary, Mapping) else None,
         "triggered_by": {
             "principal_type": principal_type or str(request.get("actor_type") or "user"),
             "principal_id": triggered_by or str(request.get("actor") or summary.get("actor") or ""),
