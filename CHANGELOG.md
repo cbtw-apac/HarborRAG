@@ -14,6 +14,7 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-app
 
+- Manage ingestion schedules with `harborrag schedules`. Use `get --etag-only` and `update --if-match` to protect changes against concurrent edits. [#176](https://github.com/cbtw-apac/HarborRAG/pull/176)
 - Run a connection's ingestion on an interval or a cron timetable with `/v1/admin/schedules`. Create, update, pause, resume and delete schedules, and read each schedule's recent slots. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
@@ -33,10 +34,15 @@ server, and give each deployment its own Temporal namespace.
 
 - Ingestions started by a schedule report `triggered_by.principal_type` `schedule`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** A `GET /v1/admin/ingestions` cursor issued before the upgrade is refused once with `422 validation_error`. Request the first page again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- **Breaking.** `POST /v1/chat/completions` with `stream: true` sends `run.started`, `message.delta`, `retrieval.results`, `citation`, `usage` and `run.completed`, replacing the 2.0.0 `response.started`, `response.output_text.delta` and `response.completed` names that release documented as provisional. A turn that fails, or outlives the server's stream deadline, once frames are already on the wire ends with one in-band `error` event instead of a truncated body. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
 
 #### harborrag-core
 
 - **Breaking.** `ConnectionRepositoryPort.list` takes `scheduled`, and `LeaseRepositoryPort` gains `release`. Custom implementations must add them. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+
+#### clients/typescript
+
+- `ChatStreamEvent` adds every event the server now sends: `run.started`, `retrieval.results`, `message.delta`, `citation`, `usage` and `run.completed`; `retrieval.results` and `citation` carry `ChatCitation`, `usage` carries `ChatUsage`. Previously only `run.started`, `message.delta` and `run.completed` reached the caller, the rest silently skipped. For this release only, `streamChat` also still emits each renamed event's 2.0.0 name (`response.started`, `response.output_text.delta`, `response.completed`) right after it, with the same data, so existing code keeps working; each deprecated name logs one console warning per process. A future release removes the deprecated names, documented there as **Breaking.**. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
 
 ### Fixed
 
@@ -51,9 +57,11 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-adapters
 
 - A model `api_base` on `host.docker.internal`, `gateway.docker.internal`, `host.lima.internal` or `host.containers.internal` may use plain HTTP, as one on `localhost` may, so a worker in a container reaches Ollama on the developer's machine without turning off `security.require_https_for_remote_endpoints`. The error for another plain-HTTP endpoint names that setting and `security.allowed_base_url_hosts`. [#173](https://github.com/cbtw-apac/HarborRAG/pull/173)
+- `dev.sh sharepoint-login --tenant <id>` signs the worker in for a SharePoint device-code connection in a tenant other than `DEFAULT`. Before, the worker's sign-in was always stored for `DEFAULT`, so ingestion of such a connection failed. When no sign-in is found, the error names the connection's tenant and the command to run.
 
 #### harborrag-runtime
 
+- The development Compose API refreshes [environment-backed connector settings](docs/users/connections.md#refresh-imported-connections) at startup. It preserves existing filters when a mapped list is empty and skips entries assigned to a different project. [#218](https://github.com/cbtw-apac/HarborRAG/pull/218)
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 ### Security

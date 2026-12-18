@@ -27,6 +27,7 @@ PASSAGES = (
         text="The deploy runbook lists the steps that promote a release to production.",
         score=0.82,
         metadata={
+            "source_scope_id": "scope-demo-tickets",
             "document_id": "doc_1",
             "document_title": "DEMO-1 Deploy runbook",
             "citation_locator": {"uri": "https://jira.example.test/browse/DEMO-1"},
@@ -38,6 +39,7 @@ PASSAGES = (
         * 8,
         score=0.91,
         metadata={
+            "source_scope_id": "scope-demo-tickets",
             "document_id": "doc_2",
             "document_title": "DEMO-2 Rollback runbook",
             "citation_locator": {"page_start": 2, "page_end": 2},
@@ -54,6 +56,7 @@ class ProjectSets:
     """``ProjectRepositoryPort`` over the double's ``known_projects`` and ``tenant_projects``."""
 
     def __init__(self, owner: ChatServiceFixture) -> None:
+        """Read project membership from the fixture throughout the test."""
         self._owner = owner
 
     async def get(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> object | None:
@@ -70,6 +73,7 @@ class FakeConnectionCatalog:
     """The connections of each project with the source scopes and documents they have indexed."""
 
     def __init__(self) -> None:
+        """Start with an empty connection catalog."""
         self.projects: dict[str, list[ConnectionSources]] = {}
 
     def add(
