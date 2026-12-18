@@ -117,6 +117,8 @@ in `env/.env.models`, and uncomments the `HARBORRAG_CONTROL_DB_URL` line in
 
 - Back up `HARBORRAG_SECRETS_ENCRYPTION_KEY` from `env/.env.database`. The API and the worker
   encrypt stored connection secrets with it, and cannot read them without it.
+- For step 8, keep `LOCAL_SOURCE_PATH=./docs` in `env/.env.connector`. Add it if your
+  existing file relied on the old fallback. Relative paths start at the repository root.
 - For this Compose stack, use a URL-safe PostgreSQL password. The stack inserts the same
   password into the database and its connection URLs. The CLI reads the control database URL
   and `HARBORRAG_SECRETS_ENCRYPTION_KEY` from the same environment file.
@@ -182,10 +184,13 @@ every required check passes, 6 when only service checks fail, and 1 when a confi
 check fails; `-o json` prints the same report as JSON. In a fresh checkout,
 `connector credentials` warns until `env/.env.connector` holds the credentials of the
 enabled remote connections, and `source path` warns when `HARBORRAG_LOCAL_SOURCE_ROOT`
-names a container path such as `/data/sources`. Warnings do not change the exit code, and
-the stack does not need those values for `harborrag-workspace`: when `LOCAL_SOURCE_PATH` is
-unset or names a missing folder, `dev.sh` warns and mounts nothing, so that connector fails
-to build and the others still start.
+names a container path such as `/data/sources`. Warnings do not change the exit code.
+
+If `LOCAL_SOURCE_PATH` is blank, missing or points to a folder that does not exist,
+`dev.sh` warns and skips the mount. The other connectors can still run. If the mounted
+folder is empty, the local connector refuses to scan it so it cannot retire earlier
+documents by mistake. Restore the folder and run `scripts/deployment/dev.sh up` again
+before step 8.
 
 The Temporal UI is at <http://localhost:8080>, and `dev.sh api` prints the API health URL,
 `http://127.0.0.1:8000/healthz` by default.

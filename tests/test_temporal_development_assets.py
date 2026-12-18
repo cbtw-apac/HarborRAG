@@ -11,21 +11,14 @@ DEV_SCRIPT = ROOT / "scripts/deployment/dev.sh"
 TEMPORAL_COMPOSE = ROOT / "deploy/compose/docker-compose.temporal.yml"
 
 
-def test_worker_source_mount_comes_from_the_connector_environment() -> None:
+def test_temporal_environment_has_no_separate_source_mount_setting() -> None:
+    """Keep the host path in the connector environment shared by both services."""
     temporal = TEMPORAL_COMPOSE.read_text(encoding="utf-8")
-    script = DEV_SCRIPT.read_text(encoding="utf-8")
     temporal_env_example = (ROOT / "env-example/.env.temporal.example").read_text(encoding="utf-8")
 
     assert "HARBORRAG_LOCAL_SOURCE_MOUNT" not in temporal
     assert "HARBORRAG_LOCAL_SOURCE_MOUNT" not in temporal_env_example
     assert "HARBORRAG_TEMPORAL_API_KEY=" in temporal_env_example
-    assert "/data/sources:ro" not in temporal
-    assert "${HARBORRAG_LOCAL_SOURCE_DIR:?" in (
-        ROOT / "deploy/compose/docker-compose.temporal.local-source.yml"
-    ).read_text(encoding="utf-8")
-    assert "LOCAL_SOURCE_PATH: /data/sources" in temporal
-    assert "s/^LOCAL_SOURCE_PATH=//p" in script
-    assert "export HARBORRAG_LOCAL_SOURCE_DIR" in script
 
 
 def test_worker_config_paths_are_absolute_container_paths() -> None:
@@ -156,8 +149,7 @@ def test_temporal_startup_and_dependents_require_cluster_health() -> None:
 
 
 def test_worker_keeps_sharepoint_sign_in_in_a_volume_it_owns() -> None:
-    """Device-code tokens rotate on use, so the worker needs its own writable copy."""
-
+    """Keep rotating device-code tokens in a volume the worker can write."""
     compose = (ROOT / "deploy/compose/docker-compose.temporal.yml").read_text(encoding="utf-8")
     token_dir = "/var/lib/harborrag/.harborrag/sharepoint"
 

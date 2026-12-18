@@ -301,8 +301,7 @@ _EDITED_SOURCE = "VALUE = 2\n"
 
 
 def _commit_source(project: Path) -> str:
-    """Make the project a git checkout with one committed source file; return the commit."""
-
+    """Return the initial commit of a checkout containing one source file."""
     (project / "packages").mkdir()
     (project / "packages/module.py").write_text(_COMMITTED_SOURCE, encoding="utf-8")
     git = ["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.com"]
@@ -524,8 +523,7 @@ def test_mcp_http_start_removes_a_server_that_never_becomes_healthy(tmp_path: Pa
 
 
 def _project_with_templates(tmp_path: Path) -> tuple[Path, dict[str, str]]:
-    """An MCP project whose template and model configuration name the settings they need."""
-
+    """Create an MCP project whose templates list the required settings."""
     script, _, env = _mcp_project(tmp_path)
     project = script.parents[2]
     (project / "env-example").mkdir()
@@ -740,9 +738,13 @@ def test_bootstrap_generates_a_missing_encryption_key_once(tmp_path: Path) -> No
         result = run()
         assert result.returncode == 0, result.stderr
         database = (tmp_path / "env/.env.database").read_text(encoding="utf-8")
-        keys = re.findall(r"^HARBORRAG_SECRETS_ENCRYPTION_KEY=(.*)$", database, re.MULTILINE)
-        assert len(keys) == 1 and re.fullmatch(r"[0-9a-f]{64}", keys[0])
-        return keys[0]
+        (key,) = [
+            line.removeprefix("HARBORRAG_SECRETS_ENCRYPTION_KEY=")
+            for line in database.splitlines()
+            if line.startswith("HARBORRAG_SECRETS_ENCRYPTION_KEY=")
+        ]
+        assert re.fullmatch(r"[0-9a-f]{64}", key)
+        return key
 
     first = bootstrap()
 
@@ -779,8 +781,7 @@ def _bootstrap_project(
     docker = fake_bin / "docker"
     docker.write_text(f"#!/usr/bin/env sh\nexit {0 if database_volume else 1}\n", encoding="utf-8")
     docker.chmod(0o755)
-    environ = {k: v for k, v in os.environ.items() if k != "HARBORRAG_SECRETS_ENCRYPTION_KEY"}
-    environ["PATH"] = f"{fake_bin}:{environ['PATH']}"
+    environ = {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
 
     def run() -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -807,85 +808,84 @@ def _copy_dev_checks(script: Path) -> None:
         target.write_bytes((ROOT / relative).read_bytes())
 
 
+@pytest.mark.unit
 @pytest.mark.parametrize(
-    ("folder_exists", "windows_path"), [(True, False), (False, False), (True, True)]
+    ("setting", "expected_folder", "warning"),
+    [
+        pytest.param(None, "docs", "", id="fresh-bootstrap"),
+        ("", "", "LOCAL_SOURCE_PATH is not set"),
+        ("LOCAL_SOURCE_PATH=", "", "LOCAL_SOURCE_PATH is not set"),
+        ("LOCAL_SOURCE_PATH=./missing", "", "source directory does not exist"),
+        ("LOCAL_SOURCE_PATH=./notes # local files", "notes", ""),
+        ("LOCAL_SOURCE_PATH=./docs\n LOCAL_SOURCE_PATH = ./notes  ", "notes", ""),
+        ("LOCAL_SOURCE_PATH=$(touch executed)", "", "source directory does not exist"),
+        ('LOCAL_SOURCE_PATH="./my notes"  # comment\r\n', "my notes", ""),
+        ("LOCAL_SOURCE_PATH='./notes #1' # comment", "notes #1", ""),
+        (r"LOCAL_SOURCE_PATH=C:\Users\me\notes", "notes", ""),
+        (r"LOCAL_SOURCE_PATH=Z:\unavailable", "", "Cannot convert LOCAL_SOURCE_PATH"),
+    ],
 )
-def test_dev_api_mounts_the_folder_the_workers_read(
-    tmp_path: Path, folder_exists: bool, windows_path: bool
+def test_dev_up_resolves_the_same_mount_for_api_and_worker(
+    tmp_path: Path, setting: str | None, expected_folder: str, warning: str
 ) -> None:
-    project = tmp_path / "project"
-    script = project / "scripts/deployment/dev.sh"
-    script.parent.mkdir(parents=True)
-    script.write_text(DEV_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
-    _copy_dev_checks(script)
-    environment = project / "env"
-    environment.mkdir()
-    for filename in (".env.temporal", ".env.parser", ".env.models", ".env.api"):
-        (environment / filename).write_text("", encoding="utf-8")
-    (environment / ".env.database").write_text(
-        "HARBORRAG_SECRETS_ENCRYPTION_KEY=test-encryption-key\n", encoding="utf-8"
-    )
-    source_path = "C:\\Users\\me\\notes" if windows_path else "./notes"
-    (environment / ".env.connector").write_text(
-        f"LOCAL_SOURCE_PATH={source_path}\n", encoding="utf-8"
-    )
-    if folder_exists:
-        (project / "notes").mkdir()
-    fake_bin = project / "fake-bin"
-    fake_bin.mkdir()
-    if windows_path:
-        # WSL's bash cannot test a drive path; wslpath maps it to the folder it names.
-        fake_wslpath = fake_bin / "wslpath"
-        fake_wslpath.write_text(
-            f"""#!/usr/bin/env sh
-[ "$1" = "-u" ] && [ "$2" = 'C:\\Users\\me\\notes' ] || exit 1
-printf '%s\\n' '{project / "notes"}'
+    """Start from the shipped templates and check both Compose calls, including GPU mode."""
+    bootstrap = _bootstrap_project(tmp_path, database_volume=False)()
+    assert bootstrap.returncode == 0, bootstrap.stderr
+    if setting is not None:
+        (tmp_path / "env/.env.connector").write_text(setting, encoding="utf-8")
+    # A real docs folder must never hide an invalid or omitted setting.
+    (tmp_path / "docs").mkdir()
+    if expected_folder:
+        (tmp_path / expected_folder).mkdir(exist_ok=True)
+
+    fake_bin = tmp_path / "fake-bin"
+    wslpath = fake_bin / "wslpath"
+    wslpath.write_text(
+        r"""#!/usr/bin/env sh
+[ "$1" = "-u" ] && [ "$2" = 'C:\Users\me\notes' ] || exit 7
+printf '%s\n' "$PWD/notes"
 """,
-            encoding="utf-8",
-        )
-        fake_wslpath.chmod(0o755)
-    docker_log = project / "docker.log"
-    fake_docker = fake_bin / "docker"
-    fake_docker.write_text(
-        """#!/usr/bin/env sh
-printf '%s source_dir=%s\\n' "$*" "${HARBORRAG_LOCAL_SOURCE_DIR:-}" >> "$DEV_DOCKER_LOG"
+        encoding="utf-8",
+    )
+    wslpath.chmod(0o755)
+    docker = fake_bin / "docker"
+    docker.write_text(
+        r"""#!/usr/bin/env sh
 case " $* " in
-  *" config --services "*) printf 'api\\n' ;;
+  *" config --services "*) printf 'api\n' ;;
+  *" up "*) printf '%s source_dir=%s\n' "$*" "$HARBORRAG_LOCAL_SOURCE_DIR" >> docker.log ;;
 esac
 """,
         encoding="utf-8",
     )
-    fake_docker.chmod(0o755)
 
     result = subprocess.run(
-        ["bash", str(script), "api"],
-        cwd=project,
+        ["bash", "scripts/deployment/dev.sh", "up", "--device", "gpu"],
+        cwd=tmp_path,
         env={
-            **{k: v for k, v in os.environ.items() if k != "HARBORRAG_LOCAL_SOURCE_DIR"},
-            "DEV_DOCKER_LOG": str(docker_log),
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "HARBORRAG_LOCAL_SOURCE_DIR": str(tmp_path / "stale"),
         },
         capture_output=True,
         check=False,
         text=True,
     )
 
-    calls = docker_log.read_text(encoding="utf-8") if docker_log.exists() else ""
-    api_up = [
-        line
-        for line in calls.splitlines()
-        if "--project-name harborrag-api" in line and " up " in line
-    ]
-    if folder_exists:
-        assert result.returncode == 0, result.stderr
-        assert api_up and api_up[0].endswith(f"source_dir={project / 'notes'}")
-        assert "docker-compose.local-source.yml" in api_up[0]
-    else:
-        assert result.returncode == 0, result.stderr
-        assert "Local connector source directory does not exist" in result.stderr
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "executed").exists()
+    calls = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+    (api,) = [line for line in calls if "--project-name harborrag-api" in line]
+    (worker,) = [line for line in calls if "--profile worker up" in line]
+    assert "docker-compose.temporal.gpu.yml" in worker
+    for call, suffix in [(api, ""), (worker, ".temporal")]:
+        assert (f"docker-compose{suffix}.local-source.yml" in call) == bool(expected_folder)
+        expected_dir = str(tmp_path / expected_folder) if expected_folder else ""
+        assert call.endswith(f"source_dir={expected_dir}")
+    if warning:
+        assert warning in result.stderr
         assert "Nothing is mounted" in result.stderr
-        assert api_up and api_up[0].endswith("source_dir=")
-        assert "docker-compose.local-source.yml" not in api_up[0]
+    else:
+        assert "Nothing is mounted" not in result.stderr
 
 
 @pytest.mark.parametrize("grant_fails", [False, True])

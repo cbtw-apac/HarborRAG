@@ -17,6 +17,8 @@ API_IMAGE="${HARBORRAG_API_IMAGE:-harborrag-api-api}"
 TEMPORAL_WORKER_IMAGE="${HARBORRAG_TEMPORAL_WORKER_IMAGE:-harborrag-temporal-temporal-worker}"
 WORKER_DEVICE="cpu"
 DATABASE_VOLUME="${HARBORRAG_DATABASE_VOLUME:-compose_pg_data}"
+# Only a folder validated by this script may enable a source override.
+unset HARBORRAG_LOCAL_SOURCE_DIR
 
 usage() {
     cat <<'EOF'
@@ -255,10 +257,7 @@ resolve_local_source_dir() {
     unset HARBORRAG_LOCAL_SOURCE_DIR
     require_file "${CONNECTOR_ENV_FILE}" "connector environment"
     local local_source_path
-    local_source_path="$(
-        sed -n 's/^LOCAL_SOURCE_PATH=//p' "${ROOT_DIR}/${CONNECTOR_ENV_FILE}" |
-            tail -n 1 | tr -d '\r' | sed -E "s/^(['\"])(.*)\1\$/\2/"
-    )"
+    local_source_path="$(env_file_value "${CONNECTOR_ENV_FILE}" LOCAL_SOURCE_PATH)"
 
     if [[ -z "${local_source_path}" ]]; then
         echo "WARNING: LOCAL_SOURCE_PATH is not set in ${CONNECTOR_ENV_FILE}." \
@@ -270,7 +269,11 @@ resolve_local_source_dir() {
         # A Windows drive path is not a directory to WSL's bash; wslpath maps it to /mnt/<drive>/.
         # Git Bash has no wslpath and reads the drive path as it is.
         if command -v wslpath >/dev/null 2>&1; then
-            source_dir="$(wslpath -u "${local_source_path}")"
+            if ! source_dir="$(wslpath -u "${local_source_path}")"; then
+                echo "WARNING: Cannot convert LOCAL_SOURCE_PATH in ${CONNECTOR_ENV_FILE}." \
+                    "Nothing is mounted; check the Windows drive path." >&2
+                return 0
+            fi
         else
             source_dir="${local_source_path}"
         fi
