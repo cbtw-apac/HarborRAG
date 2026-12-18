@@ -71,7 +71,7 @@ ConfigOption = Annotated[
         "--config",
         metavar="PATH",
         callback=invocation_path(exists=True, dir_okay=False),
-        help=f"Config file holding the profiles (default: {DEFAULT_CONFIG_PATH}).",
+        help=f"Config file holding the profiles (default: {DEFAULT_CONFIG_PATH.as_posix()}).",
         rich_help_panel=GLOBAL_OPTIONS_PANEL,
     ),
 ]
