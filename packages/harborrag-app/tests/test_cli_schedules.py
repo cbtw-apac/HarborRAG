@@ -145,6 +145,31 @@ def test_create_rejects_file_mixed_with_flags(
     assert fake.calls == []
 
 
+@pytest.mark.parametrize("etag", ["", "   "])
+@pytest.mark.parametrize("use_file", [True, False])
+def test_update_rejects_blank_etag_before_any_operation(
+    fake: FakeOperations,
+    capsys: pytest.CaptureFixture[str],
+    body_file: Path,
+    etag: str,
+    use_file: bool,
+) -> None:
+    options = ("-f", str(body_file)) if use_file else ("--interval", "2h")
+    code, _, err = _run(capsys, "schedules", "update", "demo-hourly", *options, "--if-match", etag)
+    assert code == 2
+    assert "--if-match" in err
+    assert fake.calls == []
+
+
+def test_get_etag_only_prints_raw_tag_for_update(
+    fake: FakeOperations, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake.results["get_schedule"] = SAMPLES["get_schedule"]
+    code, out, err = _run(capsys, "schedules", "get", "demo-hourly", "--etag-only")
+    assert code == 0, err
+    assert out == f"{_ETAG}\n"
+
+
 def test_update_reads_etag_then_replaces_schedule(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], body_file: Path
 ) -> None:
@@ -325,9 +350,13 @@ def test_list_all_follows_cursors_and_passes_filters(
     class PagedSchedules(FakeOperations):
         def __init__(self) -> None:
             super().__init__()
+            sample = SAMPLES["list_schedules"]
+            assert isinstance(sample, SchedulePage)
+            newer = sample.items[0].model_copy(update={"schedule_id": "newer"})
+            older = sample.items[0].model_copy(update={"schedule_id": "older"})
             self.pages = [
-                SchedulePage(items=[], next_cursor="c1"),
-                SchedulePage(items=[], next_cursor=None),
+                SchedulePage(items=[newer], next_cursor="c1"),
+                SchedulePage(items=[older], next_cursor=None),
             ]
 
         async def list_schedules(self, *args: object, **kwargs: object) -> SchedulePage:
@@ -342,6 +371,8 @@ def test_list_all_follows_cursors_and_passes_filters(
         "schedules",
         "list",
         "--all",
+        "--operation",
+        "start_ingestion",
         "--state",
         "paused",
         "--connection-ref",
@@ -351,9 +382,12 @@ def test_list_all_follows_cursors_and_passes_filters(
     )
 
     assert code == 0
-    assert json.loads(out) == {"items": [], "next_cursor": None}
+    page = json.loads(out)
+    assert [item["schedule_id"] for item in page["items"]] == ["newer", "older"]
+    assert page["next_cursor"] is None
     queries = [call.args[1] for call in operations.calls]
     assert all(isinstance(query, ScheduleListQuery) for query in queries)
+    assert all(query.operation == "start_ingestion" for query in queries)
     assert [(query.cursor, query.state, query.connection_ref) for query in queries] == [
         (None, "paused", "engineering/jira-main"),
         ("c1", "paused", "engineering/jira-main"),

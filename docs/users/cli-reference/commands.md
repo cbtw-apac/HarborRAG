@@ -628,6 +628,7 @@ harborrag schedules get [OPTIONS] SCHEDULE_ID
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
 | `SCHEDULE_ID` | text | required | Schedule id, for example demo-hourly. |
+| `--etag-only` | boolean | `false` | Print only the raw ETag for use with --if-match. |
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
@@ -646,6 +647,7 @@ harborrag schedules list [OPTIONS]
 | --- | --- | --- | --- |
 | `--project-id` | text |  | Only schedules for this project. |
 | `--connection-ref` | text |  | Only this connection, e.g. demo/demo-tickets. |
+| `--operation` | text |  | Only schedules for this operation, e.g. start_ingestion. |
 | `--state` | text |  | Only active or paused schedules. |
 | `--due-before DATE_TIME` | text |  | Only schedules due before this time. |
 | `--limit` | integer range | `20` | Page size, 1 to 100. |

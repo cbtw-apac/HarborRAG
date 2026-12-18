@@ -69,13 +69,25 @@ harborrag schedules delete demo-tickets-hourly --yes
 ```
 
 Use `-o table`, `-o json` or `-o yaml` on any command (the default is a table in a
-terminal and JSON otherwise). List accepts `--project-id`, `--connection-ref`, `--state`
-and `--due-before` filters, plus `--limit` and `--cursor` for paging; `--all` follows every
-page. Create refuses an ID already in use. Update uses the current ETag to detect a
-concurrent change; `--if-match` can supply one explicitly. Updating with `--interval`
+terminal and JSON otherwise). List accepts `--project-id`, `--connection-ref`, `--state`,
+`--operation start_ingestion` and `--due-before` filters, plus `--limit` and `--cursor` for
+paging. `--all` follows every page. Create refuses an ID already in use. Updating with `--interval`
 keeps the rest of the configuration and replaces a cron timetable if present. A manual
 trigger starts an ingestion even when the schedule is paused. Deleting a schedule does
 not stop a run it already started.
+
+By default, update reads the current ETag before writing. To protect a version you
+reviewed earlier, capture its ETag before making changes. Run this example while the
+schedule still exists.
+
+```bash
+etag=$(harborrag schedules get demo-tickets-hourly --etag-only) || exit 1
+harborrag schedules update demo-tickets-hourly --interval 2h --if-match "$etag"
+```
+
+`--etag-only` prints the raw ETag regardless of the output format. Keep the shell
+quotes around `"$etag"`. A blank ETag is a usage error. If the version has changed,
+the update fails with `precondition_failed` and leaves the schedule unchanged.
 
 Invalid IDs and bodies are rejected, and a missing schedule returns a not-found error.
 Deletion asks for confirmation interactively; use `--yes` in scripts. Successful deletion

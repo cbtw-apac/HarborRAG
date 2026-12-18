@@ -19,7 +19,7 @@ from harborrag_app.cli.globals import (
     YesOption,
     current_globals,
 )
-from harborrag_app.cli.invoke import run_operation
+from harborrag_app.cli.invoke import Outcome, run_operation
 from harborrag_app.cli.paging import (
     DEFAULT_LIMIT,
     AllOption,
@@ -93,6 +93,12 @@ def list_schedules(  # noqa: PLR0913 - the list filters plus the global options
         str | None,
         typer.Option("--connection-ref", help="Only this connection, e.g. demo/demo-tickets."),
     ] = None,
+    operation: Annotated[
+        str | None,
+        typer.Option(
+            "--operation", help="Only schedules for this operation, e.g. start_ingestion."
+        ),
+    ] = None,
     state: Annotated[
         str | None, typer.Option("--state", help="Only active or paused schedules.")
     ] = None,
@@ -121,6 +127,7 @@ def list_schedules(  # noqa: PLR0913 - the list filters plus the global options
         flags={
             "project_id": project_id,
             "connection_ref": connection_ref,
+            "operation": operation,
             "state": state,
             "due_before": due_before,
             "limit": limit,
@@ -141,6 +148,9 @@ def list_schedules(  # noqa: PLR0913 - the list filters plus the global options
 @app.command("get")
 def get_schedule(  # noqa: PLR0913 - the schedule plus the global options
     schedule_id: ScheduleArgument,
+    etag_only: Annotated[
+        bool, typer.Option("--etag-only", help="Print only the raw ETag for use with --if-match.")
+    ] = False,
     tenant: TenantOption = None,
     output: OutputOption = None,
     profile: ProfileOption = None,
@@ -154,7 +164,11 @@ def get_schedule(  # noqa: PLR0913 - the schedule plus the global options
     )
 
     async def call(operations: LocalOperations, scope: Scope) -> object:
-        return await operations.get_schedule(scope, schedule_id)
+        result = await operations.get_schedule(scope, schedule_id)
+        if etag_only:
+            typer.echo(result.etag)
+            return Outcome(None, 0)
+        return result
 
     run_operation("get_schedule", call, globals=resolved)
 
@@ -228,6 +242,8 @@ def update_schedule(  # noqa: PLR0913 - the body options, ETag and global option
     )
     if (file is None) == (interval is None):
         raise click.UsageError("provide either --interval or --file")
+    if if_match is not None and not if_match.strip():
+        raise typer.BadParameter("ETag cannot be blank", param_hint="--if-match")
     body = load_body(file, ScheduleWriteRequest, flags={}) if file is not None else None
     new_interval = _interval(interval) if interval is not None else None
 
@@ -238,9 +254,13 @@ def update_schedule(  # noqa: PLR0913 - the body options, ETag and global option
             fields = current.body.model_dump(include=set(ScheduleWriteRequest.model_fields))
             fields.update(interval=new_interval, cron=None)
             updated = load_body(None, ScheduleWriteRequest, flags=fields)
-            etag = if_match or current.etag
+            etag = current.etag if if_match is None else if_match
         else:
-            etag = if_match or (await operations.get_schedule(scope, schedule_id)).etag
+            etag = (
+                (await operations.get_schedule(scope, schedule_id)).etag
+                if if_match is None
+                else if_match
+            )
         return await operations.put_schedule(
             scope,
             schedule_id,
