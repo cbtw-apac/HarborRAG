@@ -51,6 +51,21 @@ async def test_a_resolved_value_never_reaches_the_log(caplog: pytest.LogCaptureF
     assert _TOKEN not in caplog.text
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pasted",
+    ["ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", "ATATT3xFfGF0abcDEF_123"],
+)
+async def test_a_token_pasted_as_the_name_is_not_logged(
+    pasted: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    resolver = EnvironmentSecretResolver({})
+    with caplog.at_level(logging.WARNING), pytest.raises(EnvSecretUnavailableError):
+        await resolver.resolve(SecretRef.parse(f"env:{pasted}"), tenant_id="t1")
+    assert pasted not in caplog.text
+    assert "env_var=hidden" in caplog.text
+
+
 def test_env_secret_failure_is_configuration_and_not_retried() -> None:
     failure = ingestion_failure_classifier().classify(
         "DiscoverSourceItems", EnvSecretUnavailableError("environment variable X is not set")

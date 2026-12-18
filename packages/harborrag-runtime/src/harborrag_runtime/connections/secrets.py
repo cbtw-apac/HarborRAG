@@ -10,6 +10,7 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -28,6 +29,16 @@ from harborrag_core.security.secret_refs import (
 from harborrag_runtime.config.connectors.models import ConnectionValidationError, FieldIssue
 
 logger = logging.getLogger("harborrag.runtime.connections.secrets")
+
+# Only a conventional upper-case name is logged. A token pasted where the name belongs,
+# such as env:ghp_… or env:ATATT3x…, has lower-case letters and is logged as "hidden".
+_LOGGABLE_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+
+def _loggable_env_name(name: str) -> str:
+    """Return ``name`` when it reads as an environment variable name, else ``"hidden"``."""
+    return name if _LOGGABLE_ENV_NAME.fullmatch(name) else "hidden"
+
 
 OPERATOR_ONLY_HELP = (
     "env: references can be set only in connectors.yaml or with the harborrag CLI; "
@@ -124,7 +135,7 @@ class EnvironmentSecretResolver:
                 "connections.env_secret_unavailable",
                 level=logging.WARNING,
                 hint="Set the variable in the worker's environment, then recreate the worker",
-                env_var=ref.target,
+                env_var=_loggable_env_name(ref.target),
                 reason=reason,
             )
             raise EnvSecretUnavailableError(
