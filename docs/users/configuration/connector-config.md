@@ -255,7 +255,10 @@ that user can read. Microsoft describes the flow in
    `--token-cache-path`.
 4. Step 2 serves only `harborrag ingestions start --inline`. The Temporal worker
    (`harborrag ingestions start`) cannot read your home folder, so sign it in with
-   `scripts/deployment/dev.sh sharepoint-login` (`--device gpu` for the GPU worker).
+   `scripts/deployment/dev.sh sharepoint-login --tenant <harborrag-tenant>` (`--device gpu`
+   for the GPU worker). Without `--tenant`, the sign-in is stored for the worker's
+   `HARBORRAG_TENANT_ID` (`DEFAULT`), so sign in once for each tenant that has a
+   device-code connection.
    The token is kept in the `harborrag-sharepoint-tokens` Docker volume, read and
    rotated by every worker replica. If the worker image predates this command, run
    `dev.sh worker --build` first.
