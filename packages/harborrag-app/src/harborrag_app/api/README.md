@@ -168,7 +168,7 @@ one envelope:
   A body that is not valid JSON fails on field `body`.
 - A connection failure no service translated is `503 dependency_unavailable`, with
   `details.dependency` naming `postgres`, `redis`, `temporal`, `qdrant` or `graph`.
-- A `405` keeps its `Allow` header and uses code `not_found`.
+- A `405` keeps its `Allow` header and uses code `method_not_allowed`.
 
 Every response carries `X-Trace-Id`, 32 lowercase hex characters that also appear in the
 logs. The API keeps a valid `X-Trace-Id` or W3C `traceparent` the caller sends, and mints

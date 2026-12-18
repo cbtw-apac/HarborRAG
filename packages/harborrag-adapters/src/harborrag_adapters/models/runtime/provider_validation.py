@@ -61,7 +61,7 @@ class ProviderSecurityPolicy(Protocol):
 
     @property
     def require_https_for_remote_endpoints(self) -> bool:
-        """Return whether non-loopback custom endpoints must use HTTPS."""
+        """Return whether endpoints other than loopback or the container's host must use HTTPS."""
         ...
 
 

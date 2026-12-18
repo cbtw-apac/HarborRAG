@@ -17,7 +17,7 @@ from harborrag_adapters.repositories.database import (
     IngestionControlPlaneDatabase,
 )
 from harborrag_adapters.repositories.errors import HarborStorageValidationError
-from harborrag_core.ingestion import IngestionTaskState
+from harborrag_core.ingestion import SUBMISSION_STATE_KEY, IngestionTaskState, SubmissionState
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.models import (
@@ -444,7 +444,7 @@ class SourceIngestionService(SourceDocumentOperations):
         )
         await self._control.tasks.create(
             pending_source_task(request).model_copy(
-                update={"summary": {"submission_state": "executor"}}
+                update={"summary": {SUBMISSION_STATE_KEY: SubmissionState.EXECUTOR.value}}
             )
         )
         await self._control.tasks.transition(

@@ -127,6 +127,14 @@ class RuntimeSettings(BaseSettings):
     grafana_url: str | None = None
     temporal_allow_insecure_remote: bool = False
     temporal_health_timeout_seconds: float = Field(default=5.0, gt=0)
+    ingestion_submission_timeout_seconds: float = Field(
+        default=1800.0,
+        gt=0,
+        description=(
+            "How long a queued run may wait for its workflow start before the outbox fails it "
+            "as dependency_unavailable instead of starting it once Temporal is back."
+        ),
+    )
     temporal_max_concurrent_activities: int = Field(default=2, ge=1, le=1000)
     temporal_max_concurrent_workflow_tasks: int = Field(default=4, ge=1, le=1000)
     temporal_max_concurrent_activity_polls: int = Field(default=2, ge=1, le=100)
@@ -158,6 +166,7 @@ class RuntimeSettings(BaseSettings):
         default="harborrag-connector-rate",
         pattern=r"^[A-Za-z0-9._-]+$",
     )
+    refresh_connector_environment: bool = False
     connector_config_path: Path = Path("config/sources/connectors.yaml")
     settings_seed_path: Path = Path("config/settings.yaml")
     parser_config_path: Path = Path("config/ingestion/parsers.yaml")
