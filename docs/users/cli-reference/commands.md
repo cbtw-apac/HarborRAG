@@ -63,6 +63,7 @@ These operations have no command.
 | `create_chat_session` | `POST /v1/chat/sessions` | Chat sessions belong to the web chat; `chat --session-id` continues one |
 | `create_grant` | `POST /v1/admin/grants` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `create_group` | `POST /v1/admin/groups` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
+| `create_schedule` | `POST /v1/admin/schedules` | Schedules are managed over HTTP; no `schedules` command yet |
 | `create_user` | `POST /v1/admin/users` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `delete_group` | `DELETE /v1/admin/groups/{group_id}` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `delete_schedule` | `DELETE /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
@@ -81,8 +82,8 @@ These operations have no command.
 | `list_searchable_connections` | `GET /v1/projects/{project_id}/connections` | Feeds the chat's connection picker for readers |
 | `list_users` | `GET /v1/admin/users` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
 | `me` | `GET /v1/me` | Describes the presented API key; the CLI acts as the local operator |
+| `patch_schedule` | `PATCH /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
 | `pause_schedule` | `POST /v1/admin/schedules/{schedule_id}/pause` | Schedules are managed over HTTP; no `schedules` command yet |
-| `put_schedule` | `PUT /v1/admin/schedules/{schedule_id}` | Schedules are managed over HTTP; no `schedules` command yet |
 | `read_evidence` | `GET /v1/evidence/{evidence_id}` | Reads a search hit's passage as the presented key; the CLI chats instead |
 | `readyz` | `GET /readyz` | Readiness probe for the orchestrator; `doctor` runs the same checks locally |
 | `remove_member` | `DELETE /v1/admin/groups/{group_id}/members/{user_id}` | Access administration is done over HTTP; the CLI bootstraps the first admin and lists or revokes keys locally |
@@ -108,7 +109,7 @@ harborrag acl canary-reset [OPTIONS]
 | `--keys-out PATH` | path |  | File the new raw keys go to, mode 0600, replacing it; default .harborrag/acl-canary/keys.json under the checkout. |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag auth bootstrap-admin
@@ -134,7 +135,7 @@ harborrag auth bootstrap-admin [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to bootstrap; required. Never defaults: HARBORRAG_TENANT_ID and the profile are ignored. |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag auth keys list
@@ -150,7 +151,7 @@ harborrag auth keys list [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag auth keys revoke
@@ -171,7 +172,7 @@ harborrag auth keys revoke [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Required with --owner, and not allowed with --key-id. Never defaults: HARBORRAG_TENANT_ID and the profile are ignored. |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag chat
@@ -192,7 +193,7 @@ harborrag chat [OPTIONS] MESSAGE
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag connections create
@@ -211,7 +212,7 @@ harborrag connections create [OPTIONS] REF
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag connections delete
@@ -229,7 +230,7 @@ harborrag connections delete [OPTIONS] REF
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag connections get
@@ -246,7 +247,7 @@ harborrag connections get [OPTIONS] REF
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag connections list
@@ -269,7 +270,7 @@ harborrag connections list [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag connections test
@@ -287,7 +288,7 @@ harborrag connections test [OPTIONS] REF
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag connections update
@@ -307,7 +308,7 @@ harborrag connections update [OPTIONS] REF
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag doctor
@@ -322,7 +323,7 @@ harborrag doctor [OPTIONS]
 | --- | --- | --- | --- |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag failures list
@@ -348,7 +349,7 @@ harborrag failures list [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag failures retry
@@ -370,7 +371,7 @@ harborrag failures retry [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag ingestions cancel
@@ -387,7 +388,7 @@ harborrag ingestions cancel [OPTIONS] INGESTION_ID
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag ingestions get
@@ -405,7 +406,7 @@ harborrag ingestions get [OPTIONS] INGESTION_ID
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag ingestions list
@@ -430,7 +431,7 @@ harborrag ingestions list [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag ingestions pause
@@ -447,7 +448,7 @@ harborrag ingestions pause [OPTIONS] INGESTION_ID
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag ingestions resume
@@ -464,7 +465,7 @@ harborrag ingestions resume [OPTIONS] INGESTION_ID
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag ingestions retry-failures
@@ -481,7 +482,7 @@ harborrag ingestions retry-failures [OPTIONS] INGESTION_ID
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag ingestions start
@@ -503,7 +504,7 @@ harborrag ingestions start [OPTIONS] REF
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag labels backfill
@@ -525,7 +526,7 @@ harborrag labels backfill [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag labels verify
@@ -545,7 +546,7 @@ harborrag labels verify [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag me
@@ -561,7 +562,7 @@ harborrag me [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag projects create
@@ -581,7 +582,7 @@ harborrag projects create [OPTIONS] PROJECT
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag projects delete
@@ -599,7 +600,7 @@ harborrag projects delete [OPTIONS] PROJECT
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag projects get
@@ -616,7 +617,7 @@ harborrag projects get [OPTIONS] PROJECT
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag projects list
@@ -636,7 +637,7 @@ harborrag projects list [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag projects update
@@ -659,7 +660,7 @@ harborrag projects update [OPTIONS] PROJECT
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag settings export
@@ -679,7 +680,7 @@ harborrag settings export [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag settings get
@@ -697,7 +698,7 @@ harborrag settings get [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag settings import
@@ -718,7 +719,7 @@ harborrag settings import [OPTIONS] FILE
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag settings schema
@@ -734,7 +735,7 @@ harborrag settings schema [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag settings set
@@ -755,7 +756,7 @@ harborrag settings set [OPTIONS] [KEY=VALUE]...
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |
 
 ## harborrag source-types list
@@ -772,5 +773,5 @@ harborrag source-types list [OPTIONS]
 | `--tenant TENANT_ID` | text |  | Tenant to act in (env HARBORRAG_TENANT_ID; default: the profile's, else the tenant in env/.env.api, else DEFAULT). |
 | `--output, -o` | `table`, `json`, `yaml` |  | Print a table, JSON or YAML (env HARBORRAG_OUTPUT; default: table in a terminal, else json). |
 | `--profile NAME` | text |  | Profile of the config file to use (env HARBORRAG_PROFILE; default: default). |
-| `--config PATH` | path |  | Config file holding the profiles (default: ~/.config/harborrag/config.yaml). |
+| `--config PATH` | path |  | Config file holding the profiles (default: ~\.config\harborrag\config.yaml). |
 | `--yes, -y` | boolean | `false` | Answer yes to confirmation questions, for scripts. |

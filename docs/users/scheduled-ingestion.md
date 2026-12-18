@@ -27,84 +27,28 @@ created through it.
   connection and connection ref are defined in
   [Connections](connections.md#terms-used-on-this-page).
 
-## Create a schedule
+## Schedule fields
 
-`PUT /v1/admin/schedules/{schedule_id}` creates the schedule that `schedule_id` names.
-This one starts an incremental ingestion of `demo/demo-tickets` every hour, each slot up
-to 5 minutes late at random:
+The HTTP API takes the fields of the table in
+[Create and change a source's schedule](#create-and-change-a-sources-schedule). Every
+schedule it creates also has these fixed values, which only a file declaration can
+change (see [Schedule file reference](#schedule-file-reference)):
 
-```bash
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -H "If-None-Match: *" \
-  http://127.0.0.1:8000/v1/admin/schedules/demo-tickets-hourly \
-  -d '{
-    "description": "Changed DEMO tickets every hour",
-    "input": {"project_id": "demo", "connection_id": "demo-tickets", "mode": "incremental"},
-    "interval": "PT1H",
-    "jitter": "PT5M"
-  }'
-```
+- `jitter` is `PT0S`: no random delay before a slot.
+- `catch_up` is off: a slot late by under a minute still runs, a later one is dropped
+  and leaves no record.
+- `pause_after_failures` is `3`: the schedule pauses after three failed runs in a row.
+- `interval` is unset, so the timetable is the `cron` expression.
 
-The answer is `201` with the schedule and an `ETag` header, such as `W/"rev-1"`.
-`If-None-Match: *` makes the call create-only: when the ID is taken, the answer is
-`409 already_exists` and nothing changes. Without the header, the same call creates the
-schedule or overwrites an existing one with `200`.
+`overlap_policy` sets `if_running`, which decides what a slot does when the source
+already has a pending, running or paused run: `skip` records the slot as skipped, and
+`queue` waits and starts the run when that one ends. One slot waits at most: a later slot
+is skipped while one waits, and a waiting slot gives up after 24 hours.
 
-A schedule ID is chosen by you and unique in the tenant: 1 to 63 lowercase letters,
-digits, `_` or `-`, starting with a letter or a digit (`^[a-z0-9][a-z0-9_-]{0,62}$`).
-
-A `cron` timetable runs at wall-clock times in a time zone. This schedule re-evaluates
-every document of the same connection each Sunday at 2:00 in Ho Chi Minh City, and waits
-for a run already in progress instead of skipping the slot:
-
-```bash
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -H "If-None-Match: *" \
-  http://127.0.0.1:8000/v1/admin/schedules/demo-tickets-weekly-full \
-  -d '{
-    "description": "Every DEMO ticket again each Sunday",
-    "input": {"project_id": "demo", "connection_id": "demo-tickets", "mode": "force"},
-    "cron": "0 2 * * 0",
-    "timezone": "Asia/Ho_Chi_Minh",
-    "if_running": "queue"
-  }'
-```
-
-### Schedule fields
-
-The body of the `PUT` is the whole schedule. Unknown fields are refused.
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `description` | none | Free text, up to 200 characters. |
-| `operation` | `start_ingestion` | The operation each slot calls; `start_ingestion` is the only value. |
-| `input.project_id`, `input.connection_id` | required | The connection to ingest. |
-| `input.mode` | `incremental` | `incremental` skips unchanged documents; `force` evaluates every document again. See [Ingestion modes](ingestion-modes.md). `input` takes no other field, so `item_refs` and `updated_after` are refused. |
-| `interval` | none | Time between slots as an ISO 8601 duration, such as `PT1H`: at least `schedules.min_interval` (`PT15M` unless changed) and at most `P366D`. Set exactly one of `interval` and `cron`. |
-| `cron` | none | Five fields (minute, hour, day of month, month, day of week), or a macro such as `@hourly` or `@daily`. No two runs may come closer together than `schedules.min_interval`. |
-| `timezone` | `UTC` | IANA time zone that `cron` runs in, such as `Asia/Ho_Chi_Minh`. |
-| `jitter` | `PT0S` | Delays each slot at random by up to this long: at most half the interval, or half the shortest gap between `cron` runs, and at most `PT1H`. |
-| `if_running` | `skip` | What a slot does when the connection already has a pending, running or paused run: `skip` records the slot as skipped; `queue` waits and starts the run when that one ends. One slot waits at most: a later slot is skipped while one waits, and a waiting slot gives up after 24 hours. |
-| `catch_up` | `false` | How late a slot may still run, for example after an outage of Temporal or of every API replica: `false` allows less than a minute; `true` allows the interval, or the shortest gap between `cron` runs, 24 hours at most. `jitter` adds to both. A later slot is dropped and leaves no record. When several missed slots fall within the window, the first starts a run and the others are skipped or queued as `if_running` says. |
-| `pause_after_failures` | `3` | Pauses the schedule after this many failed runs in a row, 0 to 20; `0` never pauses it. |
-
-The check of the gap between `cron` runs reads only the minute and hour fields, so a gap
-that only the day fields create is not measured, and neither is a shift to or from
-daylight saving time.
-
-### When a `PUT` is refused
-
-Nothing is stored when a `PUT` is refused.
-
-| Status | Cause |
-| --- | --- |
-| `404 not_found` | A `DELETE` of the same schedule finished while the `PUT` ran. |
-| `409 already_exists` | `If-None-Match: *` and the ID is taken. |
-| `409 invalid_state` | The connection is being deleted, including when its deletion began during the `PUT`. |
-| `412 precondition_failed` | `If-Match` does not match the schedule's current `ETag`, or `If-Match: *` names a schedule that does not exist. |
-| `422 validation_error` | A field breaks the schema or a timetable rule. `details` lists each broken rule as `{field, issue}`: an `interval` under `schedules.min_interval` or over `P366D`; a `cron` expression that is invalid or runs closer together than `schedules.min_interval`; an unknown `timezone`; a `jitter` over its limit; both or neither of `interval` and `cron`; or `input.connection_id` when the connection already has `schedules.max_per_connection` schedules (5 unless changed). |
-| `422 reference_not_found` | The project or the connection does not exist; `details.field` is `input.project_id` or `input.connection_id`. |
-| `503 dependency_unavailable` | Temporal cannot be reached. A new schedule is not created, and a stored one keeps its previous configuration. Send the same `PUT` again once Temporal answers. |
+A `cron` timetable runs at wall-clock times in a time zone, and no two runs may come
+closer together than `schedules.min_interval` (`PT15M` unless changed). The check of that
+gap reads only the minute and hour fields, so a gap that only the day fields create is not
+measured, and neither is a shift to or from daylight saving time.
 
 ## Check a schedule
 
@@ -113,7 +57,7 @@ newest first, and its `ETag`:
 
 ```bash
 curl -i -H "Authorization: Bearer $TOKEN" \
-  http://127.0.0.1:8000/v1/admin/schedules/demo-tickets-hourly
+  http://127.0.0.1:8000/v1/admin/schedules/$SCHEDULE_ID
 ```
 
 A `schedule_id` the tenant does not have answers `404 not_found`, here and on `DELETE`,
@@ -136,7 +80,7 @@ Each slot's `outcome` and `reason`:
 | `outcome` | `reason` | What happened |
 | --- | --- | --- |
 | `started` | `null` | The slot started the run in `run`. |
-| `skipped` | `already_running` | The connection had the run in `run`, and `if_running` is `skip`, or another slot was already waiting. |
+| `skipped` | `already_running` | The connection had the run in `run`, and `overlap_policy` is `skip`, or another slot was already waiting. |
 | `queued` | `already_running` | The slot waits for the run in `run` to end. When it starts its own run, a `started` slot with the same `due_at` is recorded. |
 | `skipped` | `disabled_by_setting` | `schedules.enabled` is `false`. |
 | `skipped` | `connection_deleting` | The connection is being deleted. |
@@ -150,7 +94,10 @@ window records nothing either.
 ## List schedules
 
 `GET /v1/admin/schedules` lists the tenant's schedules, newest first. Each item carries
-only its latest slot in `recent_slots`; read one schedule for the last 20.
+only its latest slot in `recent_slots`; read one schedule for the last 20. Filter with
+`project_id`, `source_id` (a connection), `enabled` (`true` for schedules that run,
+`false` for paused ones), `state`, `connection_ref`, `operation` and `due_before`, and
+page with `limit` and `cursor`.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
@@ -166,27 +113,67 @@ curl -H "Authorization: Bearer $TOKEN" \
 | `due_before` | Schedules whose `next_run_at` is earlier than this date-time, which needs a UTC offset, such as `2026-12-01T00:00:00Z`. |
 | `limit`, `cursor` | Page size, 1 to 100 (20 by default), and the `next_cursor` of the previous page. |
 
-## Change a schedule
+## Create and change a source's schedule
 
-Read the schedule, then send the whole changed body with its `ETag` in `If-Match`:
+A source (a connection) has at most one schedule. `POST /v1/admin/schedules` creates it
+and the server names it, so you do not choose an ID. This one runs an incremental
+ingestion of `demo/demo-tickets` at the start of every hour, in Ho Chi Minh City time:
 
 ```bash
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -H 'If-Match: W/"rev-1"' \
-  http://127.0.0.1:8000/v1/admin/schedules/demo-tickets-hourly \
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  http://127.0.0.1:8000/v1/admin/schedules \
   -d '{
-    "description": "Changed DEMO tickets every two hours",
-    "input": {"project_id": "demo", "connection_id": "demo-tickets", "mode": "incremental"},
-    "interval": "PT2H",
-    "jitter": "PT5M"
+    "project_id": "demo",
+    "source_id": "demo-tickets",
+    "cron": "0 * * * *",
+    "timezone": "Asia/Ho_Chi_Minh",
+    "description": "DEMO tickets every hour"
   }'
 ```
 
-The answer is `200` with the new `ETag`. A field you leave out returns to its default.
-An overwrite keeps the schedule's state, pause, failure count and slots, and the new
-timetable applies from the next slot. When someone else changed the schedule after your
-read, the answer is `412 precondition_failed`: read it again and retry. `If-Match: *`
-overwrites whatever version is stored, but never creates.
+The answer is `201` with the schedule, its `Location` and an `ETag`. The body includes
+`schedule_id`, `enabled: true` and `next_run_at`. `mode` defaults to `incremental` and
+`overlap_policy` to `skip`.
+
+| Field | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `project_id` | yes | none | The project the source belongs to. |
+| `source_id` | yes | none | The connection each slot runs ingestion for, in that project. |
+| `cron` | yes | none | A five-field cron expression. |
+| `timezone` | yes | none | An IANA time zone such as `UTC` or `Asia/Ho_Chi_Minh`. |
+| `mode` | no | `incremental` | `incremental`, or `force` to re-process every document. |
+| `overlap_policy` | no | `skip` | `skip` drops a slot while the source has a run; `queue` starts it when that run ends. |
+| `description` | no | none | Free text, up to 200 characters. |
+
+A source that already has a schedule answers `409 already_exists`, and the existing
+schedule stays as it was. Schedules created by an earlier release are retained; if a
+source already has multiple schedules, remove the extras explicitly. A `project_id` or `source_id` that does not exist answers
+`404 not_found`. A broken `cron`, an unknown `timezone`, `mode` or `overlap_policy` answers
+`400 validation_error`, with the field named in `error.details`. A create or PATCH
+that cannot reach Temporal answers `503 dependency_unavailable` and stores nothing; send
+it again once Temporal answers.
+
+`SCHEDULE_ID` in the examples below is the `schedule_id` the create answer returned. It
+is `src_` followed by 28 hex digits, derived from the source, so the same source always
+names the same schedule.
+
+`PATCH` changes some of the timetable and the policy of a schedule and keeps the rest.
+Send only the fields to change: `cron`, `timezone`, `mode` or `overlap_policy`. An empty
+body is refused with `400`. The answer is `200` with the new `ETag`, and `next_run_at`
+follows the new cron from the next slot:
+
+```bash
+curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -H 'If-Match: W/"rev-1"' \
+  http://127.0.0.1:8000/v1/admin/schedules/$SCHEDULE_ID \
+  -d '{"cron": "0 2 * * 0", "overlap_policy": "queue"}'
+```
+
+A stale `If-Match` answers `412 precondition_failed`, and nothing changes: read the
+schedule again and retry.
+
+`last_run_at` is when a slot last started a run, and `last_success_at` is when a run of
+the schedule last succeeded. Both are `null` until it happens.
 
 ## Pause, resume and trigger a schedule
 
@@ -194,7 +181,7 @@ Pause a schedule, for example during a source's maintenance window:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  http://127.0.0.1:8000/v1/admin/schedules/demo-tickets-hourly/pause \
+  http://127.0.0.1:8000/v1/admin/schedules/$SCHEDULE_ID/pause \
   -d '{"reason": "Jira maintenance window"}'
 ```
 
@@ -207,7 +194,7 @@ Resume it:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" \
-  http://127.0.0.1:8000/v1/admin/schedules/demo-tickets-hourly/resume
+  http://127.0.0.1:8000/v1/admin/schedules/$SCHEDULE_ID/resume
 ```
 
 Resuming clears the pause and `consecutive_failures`, and answers `200` with the
@@ -216,7 +203,7 @@ writes the schedule's Temporal Schedule again, so it also recreates one that wen
 missing, for example after a Temporal namespace was reset.
 
 Pause and resume also answer the schedule's `ETag`, ready for the `If-Match` of a later
-`PUT`. A pause or resume that changes the schedule advances it, such as from
+`PATCH`. A pause or resume that changes the schedule advances it, such as from
 `W/"rev-2"` to `W/"rev-3"`; one that changes nothing returns it unchanged.
 
 Start one ingestion now with the schedule's input, even while the schedule is paused or
@@ -224,7 +211,7 @@ Start one ingestion now with the schedule's input, even while the schedule is pa
 
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" \
-  http://127.0.0.1:8000/v1/admin/schedules/demo-tickets-hourly/trigger
+  http://127.0.0.1:8000/v1/admin/schedules/$SCHEDULE_ID/trigger
 ```
 
 The answer is `202` with the run, as `POST /v1/admin/ingestions` returns it, and a
@@ -245,7 +232,7 @@ A trigger is refused with:
 
 ```bash
 curl -X DELETE -H "Authorization: Bearer $TOKEN" \
-  http://127.0.0.1:8000/v1/admin/schedules/demo-tickets-hourly
+  http://127.0.0.1:8000/v1/admin/schedules/$SCHEDULE_ID
 ```
 
 The answer is `204`. The schedule, its slots and its Temporal Schedule are removed; a run
@@ -263,18 +250,18 @@ the schedule started keeps going. Deleting a connection, or a project with
   `HARBORRAG_TEMPORAL_NAMESPACE`. Two deployments in one namespace that use the same
   tenant and schedule ID overwrite each other's Temporal Schedule, whatever their task
   queues. A Temporal Schedule keeps the task queue it was written with, so after you
-  change `HARBORRAG_SCHEDULE_TASK_QUEUE`, send each schedule's `PUT` again.
+  change `HARBORRAG_SCHEDULE_TASK_QUEUE`, send each schedule a `PATCH` again.
 - The API process runs the worker for that queue, so every API replica polls it, and the
   ingestion workers need no change. While Temporal is unreachable, no slot fires; the API
   logs `Schedule slot worker failed; restarting in 30s` and tries again every 30 seconds.
   While Temporal runs but no API replica polls the queue, for example during an API
   restart, the slots that come due wait in Temporal. When an API returns, a slot still
-  within its catch-up window runs (see `catch_up` in [Schedule fields](#schedule-fields)),
+  within its catch-up window runs (see `catch_up` in [Schedule file reference](#schedule-file-reference)),
   and a later one is dropped; the API logs
   `Schedule slot fired after its catch-up window schedule_id=<schedule_id>`.
-- Every write sets the Temporal Schedule too. While Temporal is unreachable, `PUT`,
-  `DELETE`, pause and resume answer `503 dependency_unavailable`; send the call again once
-  Temporal answers. Reading schedules does not need Temporal.
+- Every write sets the Temporal Schedule too. While Temporal is unreachable, `POST`,
+  `PATCH`, `DELETE`, pause and resume answer `503 dependency_unavailable`; send the call again
+  once Temporal answers. Reading schedules does not need Temporal.
 - A slot starts its run through the same code path as `POST /v1/admin/ingestions`, with
   the same checks, the same one-run-per-connection rule, the settings pinned to the run
   (see [Run pinning](configuration/runtime-settings.md#run-pinning)) and the same
@@ -307,8 +294,8 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/js
   "http://127.0.0.1:8000/v1/admin/settings?level=tenant"
 ```
 
-`schedules.min_interval` and `schedules.max_per_connection` set the limits a `PUT`
-checks; see [Runtime settings](configuration/runtime-settings.md#settings-and-their-levels).
+`schedules.min_interval` and `schedules.max_per_connection` set the limits a create or
+PATCH checks; see [Runtime settings](configuration/runtime-settings.md#settings-and-their-levels).
 
 ## Monitor schedules
 
@@ -340,10 +327,10 @@ cover the schedules of `/v1/admin/schedules`.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://127.0.0.1:8000/v1/admin/ingestions?schedule_id=demo-tickets-hourly"
+  "http://127.0.0.1:8000/v1/admin/ingestions?schedule_id=$SCHEDULE_ID"
 ```
 
-From a terminal, `harborrag ingestions list --schedule-id demo-tickets-hourly` does the
+From a terminal, `harborrag ingestions list --schedule-id $SCHEDULE_ID` does the
 same. `trigger=schedule`, or `--trigger schedule`, lists the runs of every schedule;
 `user` and `api_key` list the runs people and API keys started. A run from
 `config/sources/schedules.yaml` records no starter, so it counts as `user`. A

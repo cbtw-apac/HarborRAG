@@ -382,6 +382,25 @@ class ScheduleIdTakenError(HarborConflictError):
     error_code = "already_exists"
 
 
+class SourceNotFoundError(HarborNotFoundError):
+    """The source a schedule names, its project or its connection, does not exist."""
+
+    error_code = "not_found"
+
+
+class SourceScheduleExistsError(HarborConflictError):
+    """The source already has a schedule; one schedule per source.
+
+    ``details`` names the existing schedule when it is known.
+    """
+
+    error_code = "already_exists"
+
+    def __init__(self, message: str, *, details: dict[str, object] | None = None) -> None:
+        super().__init__(message)
+        self.details: dict[str, object] = details or {}
+
+
 class IngestionAlreadyCompletedError(HarborConflictError):
     """The ingestion already reached a terminal state."""
 

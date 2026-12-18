@@ -57,6 +57,8 @@ class ScheduleRow(Base):
     paused_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     consecutive_failures: Mapped[int] = mapped_column(sa.Integer, default=0, nullable=False)
     next_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     queued_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     queued_due_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     counted_runs: Mapped[list[str] | None] = mapped_column(JSONVariant, nullable=True)

@@ -35,6 +35,7 @@ _VALUE_SOURCES = frozenset({"body", "query", "path", "header"})
 _UNKNOWN_FIELD = "extra_forbidden"
 """Pydantic's error type for a key the request model does not define."""
 _UNKNOWN_FIELD_ISSUE = "unknown field"
+_SCHEDULE_WRITES = frozenset({"create_schedule", "patch_schedule"})
 
 
 def documented_error_responses(
@@ -137,14 +138,23 @@ def register_error_handlers(app: FastAPI) -> None:
         headers: dict[str, str] = {}
         if isinstance(exc, HarborRateLimitError):
             headers["Retry-After"] = str(exc.details["retry_after_seconds"])
-        return _respond(request, body.status, _Body(body.code, body.message, body.details), headers)
+        route = request.scope.get("route")
+        status = body.status
+        if (
+            isinstance(exc, HarborValidationError)
+            and getattr(route, "name", None) in _SCHEDULE_WRITES
+        ):
+            status = HTTPStatus.BAD_REQUEST
+        return _respond(request, status, _Body(body.code, body.message, body.details), headers)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:
-        """Envelope request validation failures as ``422 validation_error``."""
+        """Envelope request validation failures."""
         note_invalid_request()
         body = _Body("validation_error", "Request validation failed", _validation_details(exc))
-        return _respond(request, 422, body)
+        route = request.scope.get("route")
+        status = 400 if getattr(route, "name", None) in _SCHEDULE_WRITES else 422
+        return _respond(request, status, body)
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:

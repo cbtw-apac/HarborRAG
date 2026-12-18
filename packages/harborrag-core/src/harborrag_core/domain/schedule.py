@@ -74,6 +74,8 @@ class Schedule:
         paused: Pause details; ``None`` while active.
         consecutive_failures: Failed runs in a row since the last success or resume.
         next_run_at: Next slot as last read from the timer; ``None`` while paused.
+        last_run_at: When a slot last started a run, manual ones included; ``None`` before.
+        last_success_at: When a run of this schedule last succeeded; ``None`` before.
         version: Revision behind the ETag; config, pause and resume writes advance it.
         created_by: Subject that created it.
         updated_by: Subject that last changed it.
@@ -98,6 +100,8 @@ class Schedule:
     paused: SchedulePause | None = None
     consecutive_failures: int = 0
     next_run_at: datetime | None = None
+    last_run_at: datetime | None = None
+    last_success_at: datetime | None = None
     version: int = 1
     created_by: str = ""
     updated_by: str = ""

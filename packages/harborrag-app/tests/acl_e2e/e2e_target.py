@@ -278,10 +278,11 @@ _SCHEDULE = f"{_ADMIN}/schedules/{UNKNOWN_ID}"
 _CONNECTION = f"{_ADMIN}/projects/{{project_a}}/connections"
 _SEARCH = {"query": MATRIX_QUERY, "top_k": 50}
 _CHAT = {"message": MATRIX_QUERY, "stream": False}
-_INTERVAL_SCHEDULE = {
-    "operation": "start_ingestion",
-    "input": {"project_id": "{project_a}", "connection_id": UNKNOWN_ID},
-    "interval": "PT1H",
+_SOURCE_SCHEDULE = {
+    "project_id": "{project_a}",
+    "source_id": UNKNOWN_ID,
+    "cron": "0 * * * *",
+    "timezone": "UTC",
 }
 
 MATRIX_REQUESTS: Mapping[str, Mapping[str, MatrixRequest]] = MappingProxyType(
@@ -428,7 +429,10 @@ MATRIX_REQUESTS: Mapping[str, Mapping[str, MatrixRequest]] = MappingProxyType(
         },
         "list_schedules": {"plain": _get(f"{_ADMIN}/schedules")},
         "get_schedule": {"unknown": _get(_SCHEDULE)},
-        "put_schedule": {"unknown_connection": _send("PUT", _SCHEDULE, _INTERVAL_SCHEDULE)},
+        "create_schedule": {
+            "unknown_connection": _send("POST", f"{_ADMIN}/schedules", _SOURCE_SCHEDULE)
+        },
+        "patch_schedule": {"unknown": _send("PATCH", _SCHEDULE, {"cron": "0 * * * *"})},
         "delete_schedule": {"unknown": _send("DELETE", _SCHEDULE)},
         "pause_schedule": {"unknown": _send("POST", f"{_SCHEDULE}/pause")},
         "resume_schedule": {"unknown": _send("POST", f"{_SCHEDULE}/resume")},

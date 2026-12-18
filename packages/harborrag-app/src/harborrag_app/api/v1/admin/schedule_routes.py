@@ -18,14 +18,15 @@ from harborrag_app.operations.contract import dump_body, route_kwargs
 from harborrag_app.operations.etags import Preconditions
 from harborrag_app.operations.schemas.connections import ID_PATTERN, IngestionOut
 from harborrag_app.operations.schemas.schedules import (
+    ScheduleCreateRequest,
     ScheduleListQuery,
     ScheduleOut,
     SchedulePage,
+    SchedulePatchRequest,
     SchedulePauseRequest,
-    ScheduleWriteRequest,
 )
 
-from .connection_routes import IfMatch, IfNoneMatch
+from .connection_routes import IfMatch
 
 ScheduleId = Annotated[
     str, Path(pattern=ID_PATTERN, description="Chosen by you; unique in the tenant")
@@ -36,14 +37,21 @@ _LIST_ERRORS = documented_error_responses(
     {422: "A filter, the page size or the cursor fails validation (validation_error)"}
 )
 _READ_ERRORS = documented_error_responses({404: _NOT_FOUND})
-_PUT_ERRORS = documented_error_responses(
+_CREATE_ERRORS = documented_error_responses(
     {
-        404: "A DELETE of the same schedule finished while this PUT ran (not_found)",
-        409: "If-None-Match: * and the schedule_id is taken (already_exists), or the "
-        "connection is being deleted (invalid_state)",
+        404: "The source's project or connection does not exist (not_found)",
+        409: "The source already has a schedule (already_exists), or its connection is being "
+        "deleted (invalid_state)",
+        400: "The body fails the schema or a timetable rule (validation_error)",
+    }
+)
+_PATCH_ERRORS = documented_error_responses(
+    {
+        404: _NOT_FOUND,
+        409: "The connection is being deleted (invalid_state)",
         412: "If-Match doesn't match the current ETag; re-read and retry (precondition_failed)",
-        422: "A field fails the schema or a timetable rule (validation_error), or input names "
-        "a project or connection that doesn't exist (reference_not_found)",
+        400: "The body fails the schema, changes no field, or breaks a timetable rule "
+        "(validation_error)",
     }
 )
 _PAUSE_ERRORS = documented_error_responses(
@@ -65,9 +73,9 @@ router = APIRouter(
 )
 
 
-def _preconditions(if_match: IfMatch = None, if_none_match: IfNoneMatch = None) -> Preconditions:
-    """Read the ``If-Match`` and ``If-None-Match`` headers of a write."""
-    return Preconditions(if_match=if_match, if_none_match=if_none_match)
+def _preconditions(if_match: IfMatch = None) -> Preconditions:
+    """Read the ``If-Match`` header of a write."""
+    return Preconditions(if_match=if_match)
 
 
 PreconditionsDependency = Annotated[Preconditions, Depends(_preconditions)]
@@ -106,26 +114,49 @@ async def get_schedule(
     return tagged.body
 
 
-@router.put(
-    "/{schedule_id}",
-    summary="Create or replace a schedule",
-    responses={201: {"model": ScheduleOut, "description": "Created"}, **_PUT_ERRORS},
-    **route_kwargs("put_schedule"),
+@router.post(
+    "",
+    summary="Create the schedule of a source",
+    responses={201: {"model": ScheduleOut, "description": "Created"}, **_CREATE_ERRORS},
+    **route_kwargs("create_schedule"),
 )
-async def put_schedule(
+async def create_schedule(
+    operations: OperationsDependency,
+    scope: ScopeDependency,
+    body: ScheduleCreateRequest,
+) -> JSONResponse:
+    """Create the one schedule of a source; its ``schedule_id`` is derived from the source.
+
+    The answer is 201 with the schedule, its ``ETag`` and a ``Location`` header. A second
+    schedule for the same source is refused with 409, and the first one stays unchanged.
+    """
+    saved = await operations.create_schedule(scope, body)
+    return JSONResponse(
+        dump_body("create_schedule", saved.body),
+        status_code=201,
+        headers={"ETag": saved.etag, "Location": f"/v1/admin/schedules/{saved.body.schedule_id}"},
+    )
+
+
+@router.patch(
+    "/{schedule_id}",
+    summary="Change a schedule's cron, time zone, mode or overlap policy",
+    responses=_PATCH_ERRORS,
+    **route_kwargs("patch_schedule"),
+)
+async def patch_schedule(
     schedule_id: ScheduleId,
     operations: OperationsDependency,
     scope: ScopeDependency,
-    body: ScheduleWriteRequest,
+    body: SchedulePatchRequest,
     preconditions: PreconditionsDependency,
 ) -> JSONResponse:
-    """Create (201) or overwrite (200) a schedule; an overwrite keeps its pause and slots."""
-    saved = await operations.put_schedule(scope, schedule_id, body, preconditions=preconditions)
-    return JSONResponse(
-        dump_body("put_schedule", saved.body),
-        status_code=201 if saved.created else 200,
-        headers={"ETag": saved.etag},
-    )
+    """Change the fields sent and keep the rest; the new cron replaces the next run time.
+
+    The ETag header is for If-Match on the next write.
+    """
+    tagged = await operations.patch_schedule(scope, schedule_id, body, preconditions=preconditions)
+    return JSONResponse(dump_body("patch_schedule", tagged.body), headers={"ETag": tagged.etag})
 
 
 @router.delete(

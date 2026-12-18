@@ -6,6 +6,7 @@ the Temporal implementation lives in ``harborrag_runtime.temporal``.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -58,6 +59,33 @@ class ScheduleWrite:
     if_running: IfRunning = "skip"
     catch_up: bool = False
     pause_after_failures: int = 3
+
+
+@dataclass(frozen=True, slots=True)
+class SourceSchedulePatch:
+    """The fields a ``PATCH`` changes; ``None`` keeps the stored value.
+
+    Args:
+        cron: New five-field cron expression; it replaces an interval.
+        timezone: New IANA time zone.
+        mode: New ingestion mode.
+        if_running: New overlap policy: ``skip`` or ``queue``.
+    """
+
+    cron: str | None = None
+    timezone: str | None = None
+    mode: ScheduleMode | None = None
+    if_running: IfRunning | None = None
+
+
+def source_schedule_id(project_id: str, connection_id: str) -> str:
+    """Return the ``schedule_id`` a source's one schedule gets.
+
+    It is a hash of the source, so a second create for the same source names the ID the
+    first one took, and the store refuses it. The ID is ``src_`` and 28 hex digits.
+    """
+    digest = hashlib.sha256(f"{project_id}/{connection_id}".encode()).hexdigest()
+    return f"src_{digest[:28]}"
 
 
 @dataclass(frozen=True, slots=True)

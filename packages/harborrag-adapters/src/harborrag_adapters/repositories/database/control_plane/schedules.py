@@ -200,6 +200,8 @@ class SqlScheduleRepository:
                 return 0
             if run is None or _remember(row, run):
                 row.consecutive_failures = row.consecutive_failures + 1 if failed else 0
+                if not failed:
+                    row.last_success_at = utc_now()
             return row.consecutive_failures
 
     async def claim_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> bool:
@@ -263,6 +265,10 @@ class SqlScheduleRepository:
                     recorded_at=utc_now(),
                 )
             )
+            if slot.outcome == "started":
+                await session.execute(
+                    _update_one(tenant_id, schedule_id).values(last_run_at=utc_now())
+                )
             await session.execute(_prune_slots(tenant_id, schedule_id))
 
     async def recent_slots(
@@ -518,6 +524,8 @@ def _to_domain(row: ScheduleRow) -> Schedule:
         paused=_pause_of(row),
         consecutive_failures=row.consecutive_failures,
         next_run_at=row.next_run_at,
+        last_run_at=row.last_run_at,
+        last_success_at=row.last_success_at,
         version=row.version,
         created_by=row.created_by,
         updated_by=row.updated_by,

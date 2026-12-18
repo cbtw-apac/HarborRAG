@@ -135,7 +135,12 @@ class FakeSchedules:
                 return current.consecutive_failures
             self.counted.add(counted)
         failures = current.consecutive_failures + 1 if failed else 0
-        self.rows[(tenant_id, schedule_id)] = replace(current, consecutive_failures=failures)
+        success = None if failed else utc_now()
+        self.rows[(tenant_id, schedule_id)] = replace(
+            current,
+            consecutive_failures=failures,
+            last_success_at=success or current.last_success_at,
+        )
         return failures
 
     async def claim_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> bool:
@@ -159,6 +164,9 @@ class FakeSchedules:
             slots = self.slots.setdefault((tenant_id, schedule_id), [])
             slots.insert(0, slot)
             del slots[RECENT_SLOT_LIMIT:]
+            if slot.outcome == "started":
+                current = self.rows[(tenant_id, schedule_id)]
+                self.rows[(tenant_id, schedule_id)] = replace(current, last_run_at=utc_now())
 
     async def recent_slots(
         self, *, tenant_id: str, schedule_ids: Sequence[str], limit: int

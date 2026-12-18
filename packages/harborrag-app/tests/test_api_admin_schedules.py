@@ -22,14 +22,14 @@ from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,
     HarborError,
     ScheduleNotFoundError,
-    UnknownReferenceError,
+    SourceNotFoundError,
 )
 from harborrag_core.domain.schedule import ScheduleFilter
 from harborrag_runtime.application.control_plane.schedule_models import (
     ScheduleKey,
     ScheduleQuery,
     ScheduleWrite,
-    WriteConditions,
+    source_schedule_id,
 )
 from harborrag_runtime.errors import MissingOptionalDependencyError
 from harborrag_runtime.ingestion.connections import ConnectionUnavailableError
@@ -37,23 +37,31 @@ from harborrag_runtime.ingestion.connections import ConnectionUnavailableError
 pytestmark = pytest.mark.unit
 
 _LIST = "/v1/admin/schedules"
-_PATH = "/v1/admin/schedules/demo-hourly"
-_KEY = ScheduleKey("acme", "demo-hourly")
-_BODY: dict[str, Any] = {
-    "description": "Changed DEMO tickets every hour",
-    "input": {"project_id": "demo", "connection_id": "demo-tickets"},
-    "interval": "PT1H",
-    "jitter": "PT5M",
+# A source's schedule ID is derived from the source, so the tests can name it up front.
+_SOURCE_ID = source_schedule_id("demo", "demo-tickets")
+_PATH = f"{_LIST}/{_SOURCE_ID}"
+_KEY = ScheduleKey("acme", _SOURCE_ID)
+_SOURCE_BODY: dict[str, Any] = {
+    "project_id": "demo",
+    "source_id": "demo-tickets",
+    "cron": "0 * * * *",
+    "timezone": "Asia/Ho_Chi_Minh",
 }
+_PATCH_BODY: dict[str, Any] = {"cron": "0 2 * * *"}
 _ROUTES = [
     ("GET", _LIST),
+    ("POST", _LIST),
     ("GET", _PATH),
-    ("PUT", _PATH),
+    ("PATCH", _PATH),
     ("DELETE", _PATH),
     ("POST", f"{_PATH}/pause"),
     ("POST", f"{_PATH}/resume"),
     ("POST", f"{_PATH}/trigger"),
 ]
+_BODIES: dict[tuple[str, str], dict[str, Any]] = {
+    ("POST", _LIST): _SOURCE_BODY,
+    ("PATCH", _PATH): _PATCH_BODY,
+}
 
 
 @pytest.fixture
@@ -80,6 +88,17 @@ def _error(response: Response) -> tuple[int, str]:
     return response.status_code, response.json()["error"]["code"]
 
 
+def _create(client: TestClient, **changes: Any) -> dict[str, Any]:
+    response = client.post(_LIST, json={**_SOURCE_BODY, **changes})
+    assert response.status_code == 201, response.json()
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def _path_of(schedule_id: str) -> str:
+    return f"{_LIST}/{schedule_id}"
+
+
 @pytest.mark.parametrize(("method", "path"), _ROUTES)
 def test_a_reader_is_refused_before_the_service(
     client: TestClient,
@@ -92,7 +111,7 @@ def test_a_reader_is_refused_before_the_service(
     response = client.request(
         method,
         path,
-        json=_BODY if method == "PUT" else None,
+        json=_BODIES.get((method, path)),
         headers=access.headers("acme.reader"),
     )
 
@@ -103,8 +122,7 @@ def test_a_reader_is_refused_before_the_service(
 def test_listing_passes_the_filters_and_the_page(
     client: TestClient, schedules: FakeScheduleService
 ) -> None:
-    """The list route passes every filter, the limit and the cursor to the service."""
-    client.put(_PATH, json=_BODY)
+    _create(client)
 
     response = client.get(
         _LIST,
@@ -120,7 +138,7 @@ def test_listing_passes_the_filters_and_the_page(
     )
 
     assert response.status_code == 200
-    assert [item["schedule_id"] for item in response.json()["items"]] == ["demo-hourly"]
+    assert [item["schedule_id"] for item in response.json()["items"]] == [_SOURCE_ID]
     assert response.json()["next_cursor"] is None
     assert schedules.calls[-1].arguments == {
         "tenant_id": "acme",
@@ -157,106 +175,195 @@ def test_a_connection_ref_that_does_not_fit_is_refused(
     assert schedules.calls == []
 
 
-def test_put_creates_then_overwrites_with_a_new_etag(
-    client: TestClient, schedules: FakeScheduleService, access: AccessFixture
-) -> None:
-    """A first PUT creates the schedule (201) and an ``If-Match`` PUT overwrites it (200)."""
-    created = client.put(_PATH, json=_BODY)
-    read = client.get(_PATH)
-    overwritten = client.put(_PATH, json=_BODY, headers={"If-Match": created.headers["ETag"]})
-
-    assert (created.status_code, created.headers["ETag"]) == (201, 'W/"rev-1"')
-    assert created.json()["connection_ref"] == "demo/demo-tickets"
-    assert created.json()["created_by"] == access.principal_id("acme.ingestor")
-    assert (read.status_code, read.headers["ETag"]) == (200, 'W/"rev-1"')
-    assert read.json() == created.json()
-    assert (overwritten.status_code, overwritten.headers["ETag"]) == (200, 'W/"rev-2"')
-    assert schedules.calls[0].arguments == {
-        "key": _KEY,
-        "write": ScheduleWrite(
-            project_id="demo",
-            connection_id="demo-tickets",
-            description="Changed DEMO tickets every hour",
-            interval="PT1H",
-            jitter="PT5M",
-        ),
-        "actor": access.principal_id("acme.ingestor"),
-        "conditions": WriteConditions(),
-    }
-    assert schedules.calls[-1].arguments["conditions"] == WriteConditions(expected_version=1)
-
-
-def test_if_none_match_on_a_taken_id_is_already_exists(
+def test_create_answers_201_with_the_defaults(
     client: TestClient, schedules: FakeScheduleService
 ) -> None:
-    """``If-None-Match: *`` on a taken ID is ``409 already_exists``."""
-    client.put(_PATH, json=_BODY)
+    response = client.post(_LIST, json=_SOURCE_BODY)
 
-    response = client.put(_PATH, json=_BODY, headers={"If-None-Match": "*"})
+    assert response.status_code == 201
+    body = response.json()
+    assert body["schedule_id"] == _SOURCE_ID
+    assert (body["source_id"], body["connection_ref"]) == ("demo-tickets", "demo/demo-tickets")
+    assert (body["enabled"], body["mode"], body["overlap_policy"]) == (True, "incremental", "skip")
+    assert {"next_run_at", "last_run_at", "last_success_at"} <= body.keys()
+    assert response.headers["Location"] == f"{_LIST}/{_SOURCE_ID}"
+    assert response.headers["ETag"] == 'W/"rev-1"'
+    write = schedules.calls[-1].arguments["write"]
+    assert isinstance(write, ScheduleWrite)
+    assert (write.mode, write.if_running, write.cron) == ("incremental", "skip", "0 * * * *")
+
+
+def test_a_second_schedule_for_a_source_is_409_and_the_first_is_unchanged(
+    client: TestClient,
+) -> None:
+    _create(client)
+    before = client.get(_PATH).json()
+
+    response = client.post(_LIST, json={**_SOURCE_BODY, "cron": "0 6 * * *"})
 
     assert _error(response) == (409, "already_exists")
-    assert schedules.calls[-1].arguments["conditions"] == WriteConditions(create_only=True)
+    assert client.get(_PATH).json() == before
 
 
-def test_a_stale_if_match_is_precondition_failed(
+def test_create_with_overlap_queue_and_force_is_stored_as_given(
     client: TestClient, schedules: FakeScheduleService
 ) -> None:
-    """A stale ``If-Match`` is ``412 precondition_failed``."""
-    client.put(_PATH, json=_BODY)
+    body = _create(client, mode="force", overlap_policy="queue")
 
-    response = client.put(_PATH, json=_BODY, headers={"If-Match": 'W/"rev-7"'})
-
-    assert _error(response) == (412, "precondition_failed")
-    assert schedules.calls[-1].arguments["conditions"] == WriteConditions(expected_version=7)
+    assert (body["mode"], body["overlap_policy"], body["input"]["mode"]) == (
+        "force",
+        "queue",
+        "force",
+    )
+    write = schedules.calls[-1].arguments["write"]
+    assert isinstance(write, ScheduleWrite)
+    assert (write.mode, write.if_running) == ("force", "queue")
 
 
 @pytest.mark.parametrize(
     ("change", "field"),
     [
-        ({"cron": "0 2 * * *"}, "body"),
-        ({"interval": None}, "body"),
-        ({"operation": "start_permission_sync"}, "operation"),
-        ({"input": {**_BODY["input"], "item_refs": ["DEMO-1"]}}, "input"),
-        ({"input": {**_BODY["input"], "updated_after": "2026-12-01T00:00:00Z"}}, "input"),
-        ({"pause_after_failures": 21}, "pause_after_failures"),
-        ({"pause_after_failures": -1}, "pause_after_failures"),
+        ({"cron": "61 * * * *"}, "cron"),
+        ({"cron": "* * * * *"}, "cron"),
+        ({"timezone": "Mars/Base"}, "timezone"),
+        ({"mode": "full"}, "mode"),
+        ({"overlap_policy": "cancel_other"}, "overlap_policy"),
+        ({"cron": None}, "cron"),
+        ({"source_id": ""}, "source_id"),
     ],
     ids=[
-        "interval-and-cron",
-        "neither",
-        "permission-sync",
-        "item-refs",
-        "updated-after",
-        "failures-over-20",
-        "failures-negative",
+        "cron-out-of-range",
+        "cron-under-minimum",
+        "unknown-timezone",
+        "unknown-mode",
+        "unknown-overlap-policy",
+        "cron-missing",
+        "source-empty",
     ],
 )
-def test_a_body_the_schema_refuses_never_reaches_the_service(
+def test_create_names_the_field_of_an_invalid_body(
     client: TestClient, schedules: FakeScheduleService, change: dict[str, Any], field: str
 ) -> None:
-    """A body the schema refuses fails on its field and never reaches the service.
+    response = client.post(_LIST, json={**_SOURCE_BODY, **change})
 
-    A key the input does not define, such as ``item_refs``, fails on its parent ``input``.
-    """
-    response = client.put(_PATH, json={**_BODY, **change})
-
-    assert _error(response) == (422, "validation_error")
+    assert _error(response) == (400, "validation_error")
     assert field in {item["field"] for item in response.json()["error"]["details"]}
-    assert schedules.calls == []
 
 
-def test_a_timetable_rule_lists_each_field(client: TestClient) -> None:
-    """A timetable that breaks several rules lists each failing field."""
-    response = client.put(_PATH, json={**_BODY, "interval": "PT1M", "timezone": "Mars/Base"})
+def test_create_for_an_unknown_source_is_404(
+    client: TestClient, schedules: FakeScheduleService
+) -> None:
+    schedules.error = SourceNotFoundError("source 'demo/nope' not found")
+
+    response = client.post(_LIST, json={**_SOURCE_BODY, "source_id": "nope"})
+
+    assert _error(response) == (404, "not_found")
+
+
+def test_list_filters_by_source_project_and_enabled(client: TestClient) -> None:
+    active = _create(client)
+    paused = _create(client, project_id="other", source_id="docs")
+    client.post(f"{_path_of(paused['schedule_id'])}/pause", json={"reason": "maintenance"})
+
+    def listed(**params: Any) -> list[str]:
+        response = client.get(_LIST, params=params)
+        assert response.status_code == 200
+        return [item["schedule_id"] for item in response.json()["items"]]
+
+    assert listed(source_id="demo-tickets") == [active["schedule_id"]]
+    assert listed(project_id="other") == [paused["schedule_id"]]
+    assert listed(enabled="false") == [paused["schedule_id"]]
+    assert listed(enabled="true") == [active["schedule_id"]]
+
+
+def test_list_returns_the_service_cursor_for_the_next_page(
+    client: TestClient, schedules: FakeScheduleService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _create(client)
+    original_page = schedules.page
+
+    async def page_with_cursor(tenant_id: str, query: ScheduleQuery) -> dict[str, Any]:
+        page = await original_page(tenant_id, query)
+        page["next_cursor"] = "next-page"
+        return page
+
+    monkeypatch.setattr(schedules, "page", page_with_cursor)
+    response = client.get(_LIST, params={"limit": 1})
+
+    assert response.status_code == 200
+    assert len(response.json()["items"]) == 1
+    assert response.json()["next_cursor"] == "next-page"
+
+
+def test_list_refuses_enabled_that_contradicts_state(client: TestClient) -> None:
+    response = client.get(_LIST, params={"enabled": "true", "state": "paused"})
 
     assert _error(response) == (422, "validation_error")
-    assert {item["field"] for item in response.json()["error"]["details"]} >= {
-        "interval",
-        "timezone",
-    }
+    assert [item["field"] for item in response.json()["error"]["details"]] == ["enabled"]
 
 
-_MISSING = ScheduleNotFoundError("schedule 'demo-hourly' not found")
+def test_detail_has_the_run_times_and_enabled(client: TestClient) -> None:
+    _create(client)
+
+    response = client.get(_PATH)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert {"next_run_at", "last_run_at", "last_success_at", "enabled"} <= body.keys()
+    assert body["enabled"] is True
+    assert _error(client.get(_path_of("src_missing"))) == (404, "not_found")
+
+
+def test_patch_changes_the_cron_and_keeps_the_rest(client: TestClient) -> None:
+    created = client.post(
+        _LIST, json={**_SOURCE_BODY, "description": "DEMO tickets", "overlap_policy": "queue"}
+    )
+
+    response = client.patch(_PATH, json=_PATCH_BODY, headers={"If-Match": created.headers["ETag"]})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["cron"], body["timezone"]) == ("0 2 * * *", "Asia/Ho_Chi_Minh")
+    assert (body["overlap_policy"], body["description"], body["enabled"]) == (
+        "queue",
+        "DEMO tickets",
+        True,
+    )
+    assert response.headers["ETag"] == 'W/"rev-2"'
+
+
+def test_patch_with_a_stale_etag_is_412_and_changes_nothing(client: TestClient) -> None:
+    _create(client)
+
+    response = client.patch(_PATH, json=_PATCH_BODY, headers={"If-Match": 'W/"rev-7"'})
+
+    assert _error(response) == (412, "precondition_failed")
+    assert client.get(_PATH).json()["cron"] == "0 * * * *"
+
+
+@pytest.mark.parametrize("body", [{}, {"cron": None}], ids=["nothing", "null-only"])
+def test_patch_that_changes_nothing_is_400(client: TestClient, body: dict[str, Any]) -> None:
+    _create(client)
+
+    response = client.patch(_PATH, json=body)
+
+    assert _error(response) == (400, "validation_error")
+
+
+def test_patch_of_an_unknown_schedule_is_404(client: TestClient) -> None:
+    assert _error(client.patch(_path_of("src_missing"), json=_PATCH_BODY)) == (404, "not_found")
+
+
+def test_a_timetable_rule_in_a_patch_names_the_field(client: TestClient) -> None:
+    _create(client)
+
+    response = client.patch(_PATH, json={"cron": "61 * * * *"})
+
+    assert _error(response) == (400, "validation_error")
+    assert "cron" in {item["field"] for item in response.json()["error"]["details"]}
+
+
+_MISSING = ScheduleNotFoundError("schedule 'src_missing' not found")
 _DELETING = ConnectionUnavailableError("connection 'demo/demo-tickets' is being deleted")
 
 
@@ -266,14 +373,9 @@ _DELETING = ConnectionUnavailableError("connection 'demo/demo-tickets' is being 
         (_MISSING, ("GET", _PATH), (404, "not_found")),
         (_MISSING, ("DELETE", _PATH), (404, "not_found")),
         (_MISSING, ("POST", f"{_PATH}/resume"), (404, "not_found")),
-        (
-            UnknownReferenceError(
-                "connection 'demo-tickets' not found", {"field": "input.connection_id"}
-            ),
-            ("PUT", _PATH),
-            (422, "reference_not_found"),
-        ),
-        (_DELETING, ("PUT", _PATH), (409, "invalid_state")),
+        (_MISSING, ("PATCH", _PATH), (404, "not_found")),
+        (_DELETING, ("POST", _LIST), (409, "invalid_state")),
+        (_DELETING, ("PATCH", _PATH), (409, "invalid_state")),
         (
             HarborAlreadyRunningError("a run is in progress", details={"ingestion_id": "ing_92"}),
             ("POST", f"{_PATH}/trigger"),
@@ -285,8 +387,9 @@ _DELETING = ConnectionUnavailableError("connection 'demo/demo-tickets' is being 
         "get-missing",
         "delete-missing",
         "resume-missing",
-        "put-unknown-connection",
-        "put-deleting-connection",
+        "patch-missing",
+        "create-deleting-connection",
+        "patch-deleting-connection",
         "trigger-running",
         "trigger-deleting",
     ],
@@ -302,15 +405,14 @@ def test_a_service_error_keeps_its_status_and_code(
     schedules.error = error
     method, path = route
 
-    response = client.request(method, path, json=_BODY if method == "PUT" else None)
+    response = client.request(method, path, json=_BODIES.get(route))
 
     assert _error(response) == expected
     assert response.json()["error"]["details"] == (getattr(error, "details", None) or None)
 
 
 def test_delete_answers_204_and_the_schedule_is_gone(client: TestClient) -> None:
-    """A DELETE answers 204 with no body, and the schedule then reads as 404."""
-    client.put(_PATH, json=_BODY)
+    _create(client)
 
     deleted = client.delete(_PATH)
 
@@ -321,8 +423,7 @@ def test_delete_answers_204_and_the_schedule_is_gone(client: TestClient) -> None
 def test_pause_records_the_reason_and_resume_clears_the_pause(
     client: TestClient, schedules: FakeScheduleService, access: AccessFixture
 ) -> None:
-    """A pause records its reason and author; a resume clears the pause."""
-    client.put(_PATH, json=_BODY)
+    _create(client)
 
     paused = client.post(f"{_PATH}/pause", json={"reason": "Jira maintenance window"})
     resumed = client.post(f"{_PATH}/resume")
@@ -343,21 +444,36 @@ def test_pause_records_the_reason_and_resume_clears_the_pause(
     assert (paused.headers["ETag"], resumed.headers["ETag"]) == ('W/"rev-2"', 'W/"rev-3"')
 
 
-def test_the_etag_of_a_pause_lets_the_next_put_through(client: TestClient) -> None:
-    """The ETag a pause answers is current, so a PUT with it as ``If-Match`` succeeds."""
-    client.put(_PATH, json=_BODY)
+def test_pausing_twice_keeps_the_first_reason_and_resuming_twice_is_a_no_op(
+    client: TestClient,
+) -> None:
+    _create(client)
+
+    first = client.post(f"{_PATH}/pause", json={"reason": "first"})
+    second = client.post(f"{_PATH}/pause", json={"reason": "second"})
+    resumed = client.post(f"{_PATH}/resume")
+    resumed_again = client.post(f"{_PATH}/resume")
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert second.json()["paused"]["reason"] == "first"
+    assert second.json()["enabled"] is False
+    assert (resumed.status_code, resumed.json()["enabled"]) == (200, True)
+    assert (resumed_again.status_code, resumed_again.json()["enabled"]) == (200, True)
+
+
+def test_the_etag_of_a_pause_lets_the_next_patch_through(client: TestClient) -> None:
+    _create(client)
     paused = client.post(f"{_PATH}/pause")
 
-    overwritten = client.put(_PATH, json=_BODY, headers={"If-Match": paused.headers["ETag"]})
+    patched = client.patch(_PATH, json=_PATCH_BODY, headers={"If-Match": paused.headers["ETag"]})
 
-    assert (overwritten.status_code, overwritten.headers["ETag"]) == (200, 'W/"rev-3"')
+    assert (patched.status_code, patched.headers["ETag"]) == (200, 'W/"rev-3"')
 
 
 def test_pause_without_a_body_passes_no_reason(
     client: TestClient, schedules: FakeScheduleService, access: AccessFixture
 ) -> None:
-    """A pause with no body passes no reason to the service."""
-    client.put(_PATH, json=_BODY)
+    _create(client)
 
     response = client.post(f"{_PATH}/pause")
 
@@ -371,8 +487,7 @@ def test_pause_without_a_body_passes_no_reason(
 
 
 def test_trigger_answers_202_with_the_run_acting_as_the_schedule(client: TestClient) -> None:
-    """A trigger answers 202 with the run's ``Location``, started by the schedule."""
-    client.put(_PATH, json=_BODY)
+    _create(client)
 
     response = client.post(f"{_PATH}/trigger")
 
@@ -380,8 +495,41 @@ def test_trigger_answers_202_with_the_run_acting_as_the_schedule(client: TestCli
     assert response.headers["Location"] == f"/v1/admin/ingestions/{response.json()['ingestion_id']}"
     assert response.json()["triggered_by"] == {
         "principal_type": "schedule",
-        "principal_id": "demo-hourly",
+        "principal_id": _SOURCE_ID,
     }
+
+
+@pytest.mark.parametrize(("method", "path"), _ROUTES)
+def test_a_missing_token_is_401_on_every_route(
+    monkeypatch: pytest.MonkeyPatch, schedules: FakeScheduleService, method: str, path: str
+) -> None:
+    service = MockAppService()
+    service.schedule_service = schedules
+    monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
+    with TestClient(create_fastapi_app(ApiSettings(http_rate_default=1000))) as anonymous:
+        response = anonymous.request(method, path, json=_BODIES.get((method, path)))
+
+    assert _error(response) == (401, "unauthenticated")
+    assert schedules.calls == []
+
+
+def test_the_openapi_page_lists_the_schedule_routes_with_examples(client: TestClient) -> None:
+    document = client.get("/openapi.json").json()
+
+    paths = document["paths"]
+    assert {"post", "get"} <= paths["/v1/admin/schedules"].keys()
+    assert {"patch", "get", "delete"} <= paths["/v1/admin/schedules/{schedule_id}"].keys()
+    assert "put" not in paths["/v1/admin/schedules/{schedule_id}"]
+    assert set(paths["/v1/admin/schedules"]["post"]["responses"]) >= {"201", "400", "404", "409"}
+    assert set(paths["/v1/admin/schedules/{schedule_id}"]["patch"]["responses"]) >= {
+        "200",
+        "404",
+        "412",
+        "400",
+    }
+    components = document["components"]["schemas"]
+    assert components["ScheduleCreateRequest"]["examples"]
+    assert components["SchedulePatchRequest"]["examples"]
 
 
 class _SlotWorker:

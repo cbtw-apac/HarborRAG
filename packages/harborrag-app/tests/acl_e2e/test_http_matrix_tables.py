@@ -96,7 +96,8 @@ STATE_FREE_WRITES = frozenset(
         "put_project",
         "start_ingestion",
         "retry_failures",
-        "put_schedule",
+        "create_schedule",
+        "patch_schedule",
         "patch_settings",
     }
 )

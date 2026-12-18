@@ -13,20 +13,21 @@ from harborrag_app.operations.etags import Preconditions, etag, version_from_eta
 from harborrag_app.operations.results import Accepted, Saved, Tagged
 from harborrag_app.operations.schemas.connections import IngestionOut
 from harborrag_app.operations.schemas.schedules import (
+    ScheduleCreateRequest,
     ScheduleListQuery,
     ScheduleOut,
     SchedulePage,
+    SchedulePatchRequest,
     SchedulePauseRequest,
-    ScheduleWriteRequest,
 )
 from harborrag_app.operations.scope import ConnectionRef, Scope
 from harborrag_core.contracts.errors import HarborValidationError
-from harborrag_core.domain.schedule import ScheduleFilter
+from harborrag_core.domain.schedule import ScheduleFilter, ScheduleState
 from harborrag_runtime.application.control_plane.schedule_models import (
     ScheduleKey,
     ScheduleQuery,
     ScheduleWrite,
-    WriteConditions,
+    SourceSchedulePatch,
 )
 
 if TYPE_CHECKING:
@@ -81,44 +82,58 @@ class ScheduleOps:
         )
         return Tagged(ScheduleOut.model_validate(view), etag(version))
 
-    async def put_schedule(
-        self,
-        scope: Scope,
-        schedule_id: str,
-        body: ScheduleWriteRequest,
-        *,
-        preconditions: Preconditions,
+    async def create_schedule(
+        self, scope: Scope, body: ScheduleCreateRequest
     ) -> Saved[ScheduleOut]:
-        """Create or overwrite a schedule; an overwrite keeps its pause and slots.
+        """Create the one schedule of a source, under an ID the server derives from it.
 
         Args:
             scope: Caller and tenant; the caller is recorded as the author.
-            schedule_id: ID of the schedule, chosen by the caller.
-            body: Its operation, input and timetable.
-            preconditions: ``If-Match`` and ``If-None-Match`` of the write.
+            body: The source, its cron and time zone, and the mode and overlap policy.
 
         Returns:
-            The stored schedule, its new ETag and whether it was created.
+            The stored schedule, its ETag, and ``created`` set.
 
         Raises:
-            HarborValidationError: A field breaks a timetable rule, or the connection
-                already has the most schedules allowed.
-            UnknownReferenceError: The project or the connection does not exist.
+            SourceNotFoundError: The source's project or connection does not exist.
+            SourceScheduleExistsError: The source already has a schedule.
+            HarborValidationError: The cron or time zone breaks a timetable rule.
             ConnectionUnavailableError: The connection is being deleted.
-            ScheduleIdTakenError: ``If-None-Match: *`` and the schedule exists.
+        """
+        scope.require(OPERATIONS["create_schedule"].role)
+        view, version = await self._app_service.schedule_service.create(
+            scope.tenant_id, _source_write(body), actor=scope.actor
+        )
+        return Saved(ScheduleOut.model_validate(view), etag(version), True)
+
+    async def patch_schedule(
+        self,
+        scope: Scope,
+        schedule_id: str,
+        body: SchedulePatchRequest,
+        *,
+        preconditions: Preconditions,
+    ) -> Tagged[ScheduleOut]:
+        """Change a schedule's cron, time zone, mode or overlap policy; the rest stays.
+
+        Raises:
+            ScheduleNotFoundError: No such schedule in the tenant.
+            HarborValidationError: The changed timetable breaks a timetable rule.
             HarborPreconditionFailedError: ``If-Match`` does not hold.
         """
-        scope.require(OPERATIONS["put_schedule"].role)
-        view, version, created = await self._app_service.schedule_service.put(
+        scope.require(OPERATIONS["patch_schedule"].role)
+        view, version = await self._app_service.schedule_service.patch(
             ScheduleKey(scope.tenant_id, schedule_id),
-            _schedule_write(body),
-            actor=scope.actor,
-            conditions=WriteConditions(
-                expected_version=version_from_etag(preconditions.if_match),
-                create_only=preconditions.if_none_match == "*",
+            SourceSchedulePatch(
+                cron=body.cron,
+                timezone=body.timezone,
+                mode=body.mode,
+                if_running=body.overlap_policy,
             ),
+            actor=scope.actor,
+            expected_version=version_from_etag(preconditions.if_match),
         )
-        return Saved(ScheduleOut.model_validate(view), etag(version), created)
+        return Tagged(ScheduleOut.model_validate(view), etag(version))
 
     async def delete_schedule(self, scope: Scope, schedule_id: str) -> None:
         """Remove a schedule and its timer; a run it started keeps going.
@@ -194,46 +209,66 @@ class ScheduleOps:
         )
 
 
-def _schedule_write(body: ScheduleWriteRequest) -> ScheduleWrite:
-    """Build the service's write from a ``PUT`` body; ``input`` gives the connection and mode."""
+def _source_write(body: ScheduleCreateRequest) -> ScheduleWrite:
+    """Build the service's write from a ``POST`` body; ``source_id`` names the connection."""
     return ScheduleWrite(
-        project_id=body.input.project_id,
-        connection_id=body.input.connection_id,
-        mode=body.input.mode,
+        project_id=body.project_id,
+        connection_id=body.source_id,
+        mode=body.mode,
         description=body.description,
-        interval=body.interval,
         cron=body.cron,
         timezone=body.timezone,
-        jitter=body.jitter,
-        if_running=body.if_running,
-        catch_up=body.catch_up,
-        pause_after_failures=body.pause_after_failures,
+        if_running=body.overlap_policy,
     )
 
 
 def _schedule_filter(query: ScheduleListQuery) -> ScheduleFilter:
-    """Build the list filters; ``connection_ref`` sets both the project and the connection.
+    """Build the list filters from ``connection_ref``, ``project_id``, ``source_id``, state.
 
     Raises:
-        HarborValidationError: ``connection_ref`` is malformed or names another project
-            than ``project_id``.
+        HarborValidationError: ``connection_ref`` is malformed, or names another project or
+            source than ``project_id`` or ``source_id``; or ``enabled`` contradicts ``state``.
     """
-    project_id, connection_id = query.project_id, None
+    project_id, connection_id = query.project_id, query.source_id
     if query.connection_ref is not None:
         ref = _connection_ref(query.connection_ref)
-        if project_id is not None and project_id != ref.project_id:
-            raise HarborValidationError(
-                "connection_ref names another project than project_id",
-                {"field": "connection_ref"},
-            )
-        project_id, connection_id = ref.project_id, ref.connection_id
+        project_id = _agree(project_id, ref.project_id)
+        connection_id = _agree(connection_id, ref.connection_id)
     return ScheduleFilter(
         project_id=project_id,
         connection_id=connection_id,
         operation=query.operation,
-        state=query.state,
+        state=_state(query),
         due_before=query.due_before,
     )
+
+
+def _agree(given: str | None, parsed: str) -> str:
+    """Return the value ``connection_ref`` names, refusing a filter that names another.
+
+    Raises:
+        HarborValidationError: ``given`` is set and differs from ``parsed``.
+    """
+    if given is not None and given != parsed:
+        raise HarborValidationError(
+            "connection_ref names another project or source than the filters next to it",
+            {"field": "connection_ref"},
+        )
+    return parsed
+
+
+def _state(query: ScheduleListQuery) -> ScheduleState | None:
+    """Return the state the ``state`` and ``enabled`` filters select together.
+
+    Raises:
+        HarborValidationError: ``enabled`` contradicts ``state``.
+    """
+    if query.enabled is None:
+        return query.state
+    enabled_state: ScheduleState = "active" if query.enabled else "paused"
+    if query.state is not None and query.state != enabled_state:
+        raise HarborValidationError("enabled contradicts state", {"field": "enabled"})
+    return enabled_state
 
 
 def _connection_ref(value: str) -> ConnectionRef:

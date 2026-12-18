@@ -15,7 +15,10 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from harborrag_core.base import utc_now
-from harborrag_core.config_store.durations import parse_iso8601_duration_seconds
+from harborrag_core.config_store.durations import (
+    format_iso8601_duration,
+    parse_iso8601_duration_seconds,
+)
 from harborrag_core.config_store.registry import SchedulesGroup
 from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,
@@ -24,6 +27,8 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
     ScheduleIdTakenError,
     ScheduleNotFoundError,
+    SourceNotFoundError,
+    SourceScheduleExistsError,
     UnknownReferenceError,
 )
 from harborrag_core.domain.schedule import (
@@ -58,7 +63,9 @@ from .schedule_models import (
     ScheduleWrite,
     SlotAttempt,
     SlotStart,
+    SourceSchedulePatch,
     WriteConditions,
+    source_schedule_id,
 )
 from .schedule_rules import Timetable, catch_up_window_seconds, parse_timetable
 from .schedule_settings import read_schedule_settings
@@ -185,6 +192,96 @@ class ConnectionScheduleService:
         await self._remove_if_connection_gone(key, write)
         view, version = await self.get(key)
         return view, version, created
+
+    async def create(
+        self, tenant_id: str, write: ScheduleWrite, *, actor: str
+    ) -> tuple[dict[str, Any], int]:
+        """Create the one schedule of a source, under an ID derived from the source.
+
+        The listing check refuses a source that already has a schedule under any ID,
+        such as one made through ``PUT``. The derived ID then makes a race between two
+        creates for one source end with the second refused, since only one can take the
+        ID. A source that does not exist is refused before anything is stored.
+
+        Returns:
+            The schedule view and its version.
+
+        Raises:
+            SourceScheduleExistsError: The source already has a schedule.
+            SourceNotFoundError: The source's project or connection does not exist.
+            HarborValidationError: A field breaks a timetable rule.
+            ConnectionUnavailableError: The connection is being deleted.
+            HarborUnavailableError: The timer engine cannot be reached.
+        """
+        source = f"{write.project_id}/{write.connection_id}"
+        existing = await self._schedules().list_for_connection(
+            tenant_id=tenant_id, project_id=write.project_id, connection_id=write.connection_id
+        )
+        if existing:
+            raise SourceScheduleExistsError(
+                f"source {source!r} already has schedule {existing[0].schedule_id!r}",
+                details={"schedule_id": existing[0].schedule_id},
+            )
+        key = ScheduleKey(tenant_id, source_schedule_id(write.project_id, write.connection_id))
+        try:
+            view, version, _ = await self.put(
+                key, write, actor=actor, conditions=WriteConditions(create_only=True)
+            )
+        except UnknownReferenceError as error:
+            raise SourceNotFoundError(f"source_id {source!r} not found") from error
+        except ScheduleIdTakenError as error:
+            raise SourceScheduleExistsError(f"source {source!r} already has a schedule") from error
+        return view, version
+
+    async def patch(
+        self,
+        key: ScheduleKey,
+        changes: SourceSchedulePatch,
+        *,
+        actor: str,
+        expected_version: int | None,
+    ) -> tuple[dict[str, Any], int]:
+        """Change a schedule's cron, time zone, mode or overlap policy, keeping the rest.
+
+        The stored schedule is read, the changed fields are applied, and the result goes
+        through ``put``, so every timetable rule and the timer are checked as for a
+        ``PUT``. A cron replaces an interval. A pause, the failure count and the slots
+        stay as they are.
+
+        Raises:
+            ScheduleNotFoundError: No such schedule in the tenant.
+            HarborValidationError: The changed timetable breaks a rule.
+            HarborPreconditionFailedError: ``expected_version`` does not hold.
+        """
+        current = await self._require(key)
+        cron = changes.cron if changes.cron is not None else current.cron
+        interval = None
+        if cron is None and current.interval_seconds is not None:
+            interval = format_iso8601_duration(current.interval_seconds)
+        write = ScheduleWrite(
+            project_id=current.project_id,
+            connection_id=current.connection_id,
+            mode=changes.mode or current.mode,
+            description=current.description,
+            interval=interval,
+            cron=cron,
+            timezone=changes.timezone or current.timezone,
+            jitter=format_iso8601_duration(current.jitter_seconds),
+            if_running=changes.if_running or current.if_running,
+            catch_up=current.catch_up,
+            pause_after_failures=current.pause_after_failures,
+        )
+        view, version, _ = await self.put(
+            key,
+            write,
+            actor=actor,
+            conditions=WriteConditions(
+                expected_version=expected_version
+                if expected_version is not None
+                else current.version
+            ),
+        )
+        return view, version
 
     async def delete(self, key: ScheduleKey) -> None:
         """Remove a schedule's timer, then the schedule; a run it started keeps going.

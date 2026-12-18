@@ -80,7 +80,7 @@ single value matches what runs use today; see
 - `schedules.min_interval` is the shortest `interval`, or gap between `cron` runs, that
   a schedule may have, and `schedules.max_per_connection` the number of schedules one
   connection may have. Both are checked when
-  `PUT /v1/admin/schedules/{schedule_id}` creates or changes a schedule; changing them
+  `POST` and `PATCH /v1/admin/schedules` create or change a schedule; changing them
   leaves existing schedules as they are.
 - Keys starting with `database.`, `redis.`, `temporal.`, `qdrant.`, `graph.`,
   `listeners.`, `auth.`, `telemetry.` or `secrets.` are boot-only and always refused.
