@@ -55,6 +55,7 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-runtime
 
+- The development Compose API refreshes [environment-backed connector settings](docs/users/connections.md#refresh-imported-connections) at startup. It preserves existing filters when a mapped list is empty and skips entries assigned to a different project. [#218](https://github.com/cbtw-apac/HarborRAG/pull/218)
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 ### Security
