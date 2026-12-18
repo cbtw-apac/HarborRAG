@@ -265,22 +265,124 @@ class ConnectionImportService:
                     project_id=project_id,
                 )
 
+    async def refresh_environment(self, path: Path, *, tenant_id: str) -> int:
+        """Refresh environment fields on connections still owned by the YAML import."""
+        if not path.is_file():
+            return 0
+        try:
+            document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, yaml.YAMLError):
+            logger.warning("config.connector_refresh_unreadable")
+            return 0
+        raw = document.get("connectors") if isinstance(document, Mapping) else None
+        if not isinstance(raw, Mapping):
+            return 0
+        definitions, errors = _legacy_definitions(raw, path.parent)
+        if errors:
+            logger.warning("config.connector_refresh_invalid count=%d", len(errors))
+        updated = 0
+        for name, definition in definitions.items():
+            if not definition.enabled or not (
+                definition.setting_environment or definition.secret_environment
+            ):
+                continue
+            if await self._refresh_connection(tenant_id, _legacy_project(raw[name]), definition):
+                updated += 1
+        return updated
+
+    async def _refresh_connection(
+        self, tenant_id: str, project_id: str, definition: ConnectorDefinition
+    ) -> bool:
+        """Isolate invalid rows while allowing database failures to reach the startup handler."""
+        name = definition.name
+        try:
+            current = await self._connections.get_by_source_key(
+                tenant_id=tenant_id, source_key=name
+            )
+        except (ValueError, TypeError):
+            logger.warning("config.connector_refresh_invalid_row source_key=%s", name)
+            return False
+        if current is None or not _import_managed(current):
+            return False
+        if current.project_id != project_id:
+            logger.warning("config.connector_refresh_project_mismatch source_key=%s", name)
+            return False
+        try:
+            change = self._environment_update(current, definition)
+        except (ValueError, ConnectionValidationError):
+            logger.warning("config.connector_refresh_invalid source_key=%s", name)
+            return False
+        if change is None:
+            return False
+        try:
+            await self._connections.put(
+                change, expected_version=current.version, expected_status=current.status
+            )
+        except HarborPreconditionFailedError:
+            logger.info("config.connector_refresh_concurrent_edit source_key=%s", name)
+            return False
+        return True
+
+    def _environment_update(
+        self, current: Connection, definition: ConnectorDefinition
+    ) -> Connection | None:
+        """Merge only mapped fields and keep the original secret references and metadata."""
+        spec = source_types.get(definition.provider)
+        if spec.source_type != current.source_type:
+            return None
+        flat, missing = self._flat_values(spec, definition)
+        if missing:
+            logger.warning("config.connector_refresh_incomplete source_key=%s", current.source_key)
+            return None
+        fields = set(definition.setting_environment) | set(definition.secret_environment)
+        credentials, config, tuning = spec.split_flat({k: flat[k] for k in fields if k in flat})
+        credentials.pop("method", None)
+        for key, value in current.credentials.items():
+            stored = StoredSecret.from_json(value)
+            if stored is not None:
+                if credentials.pop(key, None) != {REFERENCE_KEY: stored.ref.value}:
+                    return None
+        if any(isinstance(value, Mapping) for value in credentials.values()):
+            return None
+        validated = spec.validate(
+            {**current.credentials, **credentials},
+            {**current.config, **config},
+            {**current.tuning, **tuning},
+        )
+        # A reference alone cannot authorize sending its secret to a new destination.
+        if any(
+            validated.credentials.get(key) != current.credentials.get(key) for key in spec.endpoints
+        ):
+            logger.warning(
+                "config.connector_refresh_endpoint_changed "
+                "run harborrag connections update %s with the endpoint and a fresh credential",
+                current.ref,
+            )
+            return None
+        updated = (
+            ConnectionBuilder.from_existing(current)
+            .credentials(validated.credentials)
+            .config(validated.config)
+            .tuning(validated.tuning)
+            .actor(IMPORT_ACTOR)
+            .build()
+        )
+        if _same_content(current, updated):
+            return None
+        if current.status == "needs_reauth":
+            return updated
+        return replace(updated, status="active", status_detail=None)
+
     def _from_legacy(
         self, raw: Mapping[str, Any], tenant_id: str, base_directory: Path
     ) -> list[ImportChange]:
         """Turn legacy ``connectors`` entries into desired connections."""
         projects = {
-            str(name): str(entry.get("project_id") or DEFAULT_PROJECT_ID)
+            str(name): _legacy_project(entry)
             for name, entry in raw.items()
             if isinstance(entry, Mapping)
         }
-        stripped = {
-            name: {key: value for key, value in entry.items() if key != "project_id"}
-            if isinstance(entry, Mapping)
-            else entry
-            for name, entry in raw.items()
-        }
-        definitions, errors = parse_connector_definitions(stripped, base_directory=base_directory)
+        definitions, errors = _legacy_definitions(raw, base_directory)
         changes = [
             _invalid(str(name), projects.get(str(name), DEFAULT_PROJECT_ID), str(error))
             for name, error in errors.items()
@@ -346,7 +448,7 @@ class ConnectionImportService:
             },
         }
         for name, variable in read.items():
-            if self._environ.get(variable):
+            if self._environ.get(variable, "").strip():
                 values[name] = self._environ[variable]
                 from_environment.add(name)
             else:
@@ -364,7 +466,13 @@ class ConnectionImportService:
         factory = source_types.provider_factory(spec.source_type)
         plain = {key: value for key, value in values.items() if not isinstance(value, Mapping)}
         coerced = coerce_config_values(factory, plain)
-        return {**values, **{key: _json_ready(item) for key, item in coerced.items()}}, missing
+        for name, item in coerced.items():
+            values[name] = _json_ready(item)
+            # A delimiter-only environment value can turn a scope filter into "read all".
+            if name in from_environment and values[name] == []:
+                missing.append((name, read[name]))
+                del values[name]
+        return values, missing
 
     def _from_export(self, entry: Mapping[str, Any], tenant_id: str) -> ImportChange:
         """Turn one export entry into a desired connection."""
@@ -499,7 +607,7 @@ async def import_connectors_once(  # noqa: PLR0913 - the stores and the file it 
     connection, or when an earlier start stopped part way through the import:
     that one resumes, rows it wrote compare unchanged and the rest are written.
     Every attempt is recorded in the workspace settings, a failed one too, so
-    the file is never read again.
+    subsequent starts skip this import. Environment refresh runs separately.
 
     Args:
         path: The ``connectors.yaml`` to import.
@@ -621,6 +729,28 @@ def _invalid(
         connection_id or _connection_id(source_key),
         reason=reason,
     )
+
+
+def _import_managed(connection: Connection) -> bool:
+    """An operator edit ends import ownership. Deletion takes precedence over refresh."""
+    return connection.updated_by == IMPORT_ACTOR and connection.status != "deleting"
+
+
+def _legacy_project(entry: Mapping[str, Any]) -> str:
+    """Resolve the project consistently at first import and during startup refresh."""
+    return str(entry.get("project_id") or DEFAULT_PROJECT_ID)
+
+
+def _legacy_definitions(
+    raw: Mapping[str, Any], base_directory: Path
+) -> tuple[dict[str, ConnectorDefinition], dict[str, Any]]:
+    stripped = {
+        name: {key: value for key, value in entry.items() if key != "project_id"}
+        if isinstance(entry, Mapping)
+        else entry
+        for name, entry in raw.items()
+    }
+    return parse_connector_definitions(stripped, base_directory=base_directory)
 
 
 def _same_content(existing: Connection, desired: Connection) -> bool:
