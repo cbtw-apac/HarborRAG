@@ -41,6 +41,7 @@ _CHUNK_KIND_RULES = (
     (frozenset({"event"}), ChunkKind.EVENT),
     (frozenset({"jira", "field"}), ChunkKind.JIRA_FIELD),
 )
+_PAGE_PEOPLE_CHUNK_KINDS = frozenset({ChunkKind.TABLE, ChunkKind.TEXT})
 _DOCUMENT_KIND_BY_CONNECTOR = {
     ConnectorType.CONFLUENCE: DocumentKind.CONFLUENCE_PAGE,
     ConnectorType.JIRA: DocumentKind.JIRA_ISSUE,
@@ -306,6 +307,7 @@ class CanonicalChunkFactory:
         return {
             **({"parent_source_item_id": str(parent)} if parent else {}),
             **cls._local_timestamps(request),
+            **cls._page_people(values),
             **candidate,
             "source_version": cls._source_value(
                 values.request,
@@ -321,6 +323,29 @@ class CanonicalChunkFactory:
             "profile_name": values.profile.name,
             "configuration_hash": values.configuration_hash,
         }
+
+    @classmethod
+    def _page_people(cls, values: CanonicalChunkInput) -> dict[str, object]:
+        """Carry a Confluence page's owner and contributors onto its table and text chunks.
+
+        The contributors are always listed, empty when the page names none. The
+        owner is set only when the page names one.
+        """
+        request = values.request
+        if cls._connector_type(request) != ConnectorType.CONFLUENCE:
+            return {}
+        if cls.kind_for_role(values.candidate.role) not in _PAGE_PEOPLE_CHUNK_KINDS:
+            return {}
+        extra = request.document.provenance.extra
+        owner = extra.get("page_owner")
+        contributors = extra.get("page_contributors")
+        names = (
+            [str(name) for name in contributors] if isinstance(contributors, (list, tuple)) else []
+        )
+        people: dict[str, object] = {"page_contributors": names}
+        if isinstance(owner, str) and owner.strip():
+            people["page_owner"] = owner
+        return people
 
     @classmethod
     def _local_timestamps(cls, request: ChunkingRequest) -> dict[str, str]:

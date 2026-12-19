@@ -25,7 +25,7 @@ GRAPH_PROJECTION_VERSION = "graph-v5-unique-visible-edges"
 """Source assertions and metadata observations have independent document supports. Legacy
 scope-owned assertions are rejected on reads until rebuilt and retired.
 """
-VECTOR_PROJECTION_SCHEMA = "vector-v2"
+VECTOR_PROJECTION_SCHEMA = "vector-v3"
 
 
 def build_processing_profile(

@@ -102,6 +102,17 @@ class VectorPayload(StrictModel):
     project_name: str | None = None
     labels: tuple[str, ...] = ()
     components: tuple[str, ...] = ()
+    page_owner: str | None = Field(
+        default=None,
+        description="Display name of the Confluence page's creator, when the page names one.",
+    )
+    page_contributors: tuple[str, ...] | None = Field(
+        default=None,
+        description=(
+            "Display names of the users who published the Confluence page. Left unset, "
+            "so it is not stored, on a point that has no contributors such as a comment."
+        ),
+    )
     fields: dict[str, str | float | bool | tuple[str, ...]] | None = Field(
         default=None,
         description=(
@@ -153,6 +164,7 @@ class VectorPayload(StrictModel):
         "item_type",
         "priority",
         "author",
+        "page_owner",
         "assignee",
         "reporter",
         "creator",

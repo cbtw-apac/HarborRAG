@@ -151,6 +151,7 @@ class VectorProjectionBuilder:
             "status_category",
             "priority",
             "author",
+            "page_owner",
             "assignee",
             "reporter",
             "creator",
@@ -178,6 +179,9 @@ class VectorProjectionBuilder:
             payload["item_type"] = item_type
         for field in ("labels", "components"):
             payload[field] = self._text_sequence(metadata.get(field))
+        contributors = self._text_sequence(metadata.get("page_contributors"))
+        if contributors:
+            payload["page_contributors"] = contributors
         fields = metadata.get("fields")
         if isinstance(fields, Mapping) and fields:
             payload["fields"] = dict(fields)
