@@ -605,6 +605,18 @@ A secret field accepts a value or a reference:
 | The field left out, or its status sent back | The stored value or reference is kept. Re-saving a form without the key keeps it. |
 | `"api_token": null` | Refused with `422` and `required`; the stored value is kept. Every secret is required by its auth method, so switch `method` to drop it. |
 
+If a sync fails with `env_secret_unavailable`, check the worker log for
+`connections.env_secret_unavailable`. The reason is `unset` when the variable is
+absent and `empty` when it is blank or contains only whitespace. The worker logs
+only approved connector variable names. For a custom name, `env_var=hidden`
+means you need to check the reference in the connection configuration.
+Set the variable in the worker environment, recreate the worker and start a new sync.
+
+A missing stored secret or an unconfigured resolver stops ingestion with
+`secret_unavailable`. Neither failure triggers an automatic retry. An API connection
+test can also report `secret_unavailable` when only the worker has the variable.
+The API cannot determine whether the worker has it.
+
 A stored secret is kept only for the same auth method and the same endpoint. Switching
 `method` drops the old method's secrets, and they are deleted like a replaced secret.
 Changing `base_url`, `api_url`, `web_url` or `graph_api_url` without sending the secret
