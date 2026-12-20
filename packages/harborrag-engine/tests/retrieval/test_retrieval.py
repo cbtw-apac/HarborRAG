@@ -1,11 +1,14 @@
+"""Retrieval returns active payload content, revalidates late, and closes what it owns."""
+
 from __future__ import annotations
 
 import pytest
+from graph_lane_skips import GRAPH_LANES_CLOSED
 
-from harborrag_core.ingestion import ActiveDocumentVersion
 from harborrag_engine.retrieval import RetrievalLane
 from harborrag_engine.retrieval.service.contracts import RetrievalOptions
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
+from harborrag_engine.security import AccessService, AccessServiceOptions
 from harborrag_engine.testing.retrieval_fakes import (
     FailingGraphRepository,
     FakeChunkReader,
@@ -13,6 +16,9 @@ from harborrag_engine.testing.retrieval_fakes import (
     FakeGraphRepository,
     FakeVectorRepository,
     MixedVectorRepository,
+    SupersedingAccessStore,
+    fake_document,
+    reader_access,
 )
 from harborrag_engine.testing.retrieval_fakes import (
     policy as _policy,
@@ -21,28 +27,29 @@ from harborrag_engine.testing.retrieval_fakes import (
     resources as _resources,
 )
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.mark.asyncio
 async def test_hybrid_retrieval_returns_vector_payload_content() -> None:
+    """Flat hybrid retrieval serves the payload text and embeds the query as sensitive data.
+
+    The query is a caller's question, so its embedding is marked sensitive and never cached.
+    The passage text comes from the vector payload, with no chunk-reader read.
+
+    Mutants killed: the query embedding made cacheable, or not marked sensitive; the passage
+    loaded through the chunk reader.
+    """
     embed = FakeEmbedClient()
     vectors = FakeVectorRepository()
     chunks = FakeChunkReader()
-    graph = FakeGraphRepository()
     service = RuntimeRetrievalService(
-        resources=_resources(
-            embed=embed,
-            vectors=vectors,
-            chunks=chunks,
-            graph=graph,
-        ),
+        resources=_resources(embed=embed, vectors=vectors, chunks=chunks),
         policy=_policy(),
     )
 
     report = await service.retrieve(
-        "release acceptance",
-        tenant_id="tenant-1",
-        top_k=2,
-        options=RetrievalOptions(observe_graph=True),
+        "release acceptance", tenant_id="tenant-1", top_k=2, access=reader_access()
     )
 
     assert [result.id for result in report.results] == ["chunk-1"]
@@ -54,12 +61,30 @@ async def test_hybrid_retrieval_returns_vector_payload_content() -> None:
     assert embed.requests[0].cacheable is False
     assert len(vectors.hybrid_queries) == 1
     assert chunks.references == []
+
+
+@GRAPH_LANES_CLOSED
+@pytest.mark.asyncio
+async def test_hybrid_retrieval_observes_the_graph_around_the_result() -> None:
+    """Graph observation walks from the chunk of the returned passage."""
+    graph = FakeGraphRepository()
+    service = RuntimeRetrievalService(resources=_resources(graph=graph), policy=_policy())
+
+    await service.retrieve(
+        "release acceptance",
+        tenant_id="tenant-1",
+        top_k=2,
+        options=RetrievalOptions(observe_graph=True),
+        access=reader_access(),
+    )
+
     assert len(graph.queries) == 1
     assert graph.queries[0][0] == "chunk-1"
 
 
 @pytest.mark.asyncio
 async def test_sparse_retrieval_does_not_call_dense_encoder() -> None:
+    """The sparse lane embeds nothing and sends only a sparse query, with no filter."""
     embed = FakeEmbedClient()
     vectors = FakeVectorRepository()
     service = RuntimeRetrievalService(
@@ -75,6 +100,7 @@ async def test_sparse_retrieval_does_not_call_dense_encoder() -> None:
             lane=RetrievalLane.SPARSE,
             observe_graph=False,
         ),
+        access=reader_access(),
     )
 
     assert [result.id for result in report.results] == ["chunk-1"]
@@ -87,52 +113,41 @@ async def test_sparse_retrieval_does_not_call_dense_encoder() -> None:
 
 @pytest.mark.asyncio
 async def test_malformed_candidate_is_skipped_without_losing_valid_results() -> None:
+    """A candidate without content is counted as malformed and the valid one still returns."""
     service = RuntimeRetrievalService(
         resources=_resources(vectors=MixedVectorRepository()),
         policy=_policy(),
     )
 
-    report = await service.retrieve("release", tenant_id="tenant-1")
+    report = await service.retrieve("release", tenant_id="tenant-1", access=reader_access())
 
     assert [result.id for result in report.results] == ["chunk-1"]
     assert report.diagnostics.malformed_candidates == 1
 
 
-class AdvancingActiveVersions:
-    """Advance the authority pointer between search validation and final assembly."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def active_versions(self, document_ids):
-        del document_ids
-        self.calls += 1
-        version = "version-1" if self.calls == 1 else "version-2"
-        return {
-            "document-1": ActiveDocumentVersion(
-                document_id="document-1",
-                document_version_id=version,
-            )
-        }
-
-
 @pytest.mark.asyncio
 async def test_revalidates_candidates_after_evidence_loading() -> None:
-    authority = AdvancingActiveVersions()
+    """A version that went stale after the search is dropped at the final check."""
+    store = SupersedingAccessStore([fake_document("document-1", "version-2")])
+    store.put_document(fake_document("document-1", "version-1"))
     service = RuntimeRetrievalService(
-        resources=_resources(active_versions=authority),
+        resources=_resources(access=AccessService(store, AccessServiceOptions(environment="dev"))),
         policy=_policy(),
     )
 
-    report = await service.retrieve("release", tenant_id="tenant-1", top_k=1)
+    report = await service.retrieve(
+        "release", tenant_id="tenant-1", top_k=1, access=reader_access()
+    )
 
     assert report.results == ()
     assert report.diagnostics.stale_candidates == 1
-    assert authority.calls == 2
+    assert store.calls["document_facts"] == 2
 
 
+@GRAPH_LANES_CLOSED
 @pytest.mark.asyncio
 async def test_optional_graph_observation_failure_does_not_fail_retrieval() -> None:
+    """A failing graph observation leaves the passages and reports an empty graph."""
     service = RuntimeRetrievalService(
         resources=_resources(graph=FailingGraphRepository()),
         policy=_policy(),
@@ -142,6 +157,7 @@ async def test_optional_graph_observation_failure_does_not_fail_retrieval() -> N
         "release",
         tenant_id="tenant-1",
         options=RetrievalOptions(observe_graph=True),
+        access=reader_access(),
     )
 
     assert [result.id for result in report.results] == ["chunk-1"]
@@ -151,6 +167,7 @@ async def test_optional_graph_observation_failure_does_not_fail_retrieval() -> N
 
 @pytest.mark.asyncio
 async def test_retrieval_closes_owned_resources_once() -> None:
+    """A second ``aclose`` after a successful one closes nothing again."""
     closed: list[str] = []
 
     async def close() -> None:
@@ -170,6 +187,7 @@ async def test_retrieval_closes_owned_resources_once() -> None:
 
 @pytest.mark.asyncio
 async def test_retrieval_attempts_every_close_and_allows_retry_after_failure() -> None:
+    """Every close runs despite a failure, and a retry closes everything again."""
     closed: list[str] = []
     attempts = 0
 
@@ -208,10 +226,13 @@ async def test_retrieval_attempts_every_close_and_allows_retry_after_failure() -
 )
 @pytest.mark.asyncio
 async def test_retrieval_rejects_invalid_public_inputs(query, tenant_id, top_k) -> None:
+    """A blank query or tenant, or a ``top_k`` outside 1 to 100, is refused."""
     service = RuntimeRetrievalService(
         resources=_resources(),
         policy=_policy(),
     )
 
     with pytest.raises(ValueError):
-        await service.retrieve(query, tenant_id=tenant_id, top_k=top_k)
+        await service.retrieve(
+            query, tenant_id=tenant_id, top_k=top_k, access=reader_access("tenant")
+        )

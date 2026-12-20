@@ -15,13 +15,14 @@ from .admin import AdminOps
 from .chat import ChatOps
 from .ingestions import IngestionOps
 from .schedules import ScheduleOps
+from .search import SearchOps
 from .settings import SettingsOps
 
 if TYPE_CHECKING:
     from harborrag_runtime.application.composition.service import AppService
 
 
-class LocalOperations(AdminOps, IngestionOps, ScheduleOps, SettingsOps, ChatOps):
+class LocalOperations(AdminOps, IngestionOps, ScheduleOps, SettingsOps, ChatOps, SearchOps):
     """The application operations, run in-process against the application service.
 
     Args:

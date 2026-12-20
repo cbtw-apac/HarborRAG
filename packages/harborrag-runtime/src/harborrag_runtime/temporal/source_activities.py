@@ -28,7 +28,13 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from harborrag_adapters.connectors.base import BaseConnector
 from harborrag_adapters.connectors.harbor_connector import HarborConnector
-from harborrag_core.contracts.errors import HarborConflictError
+from harborrag_core.contracts.errors import (
+    HarborConflictError,
+    LabelGap,
+    MappingGap,
+    SourceLabelsInvalidError,
+    SourceMappingError,
+)
 from harborrag_core.ingestion.run_contracts import RunKind
 from harborrag_core.observability.log_events import log_context, log_event
 from harborrag_core.storage import StorageOperationContext
@@ -42,6 +48,7 @@ from harborrag_engine.ingestion.source.models import (
 )
 from harborrag_engine.ingestion.source.tasks import source_scan_id
 from harborrag_runtime.ingestion.composition import IngestionRuntime
+from harborrag_runtime.ingestion.connections import SourceLabelResolver
 from harborrag_runtime.ingestion.source.skips import run_skip_summary
 
 from .activity_observability import ActivityObservability
@@ -71,14 +78,31 @@ _PAUSE_CONTROL_SETTLED = frozenset(
 )
 """Statuses meaning the workflow is closed, already in the requested state, or not pausable."""
 
-# Finish RPC work before the workflow's five-second native-pause activity can time out.
 _NATIVE_PAUSE_RPC_BUDGET_SECONDS = 4
+"""Seconds of RPC work that finish before the workflow's five-second native-pause activity times out."""
 _NATIVE_PAUSE_RPC_TIMEOUT = timedelta(seconds=2)
 
 
 def _version_at_least(version: str, minimum: tuple[int, int, int]) -> bool:
     match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
     return match is not None and tuple(map(int, match.groups())) >= minimum
+
+
+def require_label_resolver(runtime: IngestionRuntime) -> SourceLabelResolver:
+    """Return the worker's resolver of connection labels.
+
+    Args:
+        runtime: The worker's ingestion runtime.
+
+    Returns:
+        The resolver the worker was built with.
+
+    Raises:
+        ApplicationError: Non-retryable, the worker was built without a connection store.
+    """
+    if runtime.source_labels is None:
+        raise ApplicationError("worker has no connection store", non_retryable=True)
+    return runtime.source_labels
 
 
 class SourceActivitiesMixin:
@@ -258,6 +282,9 @@ class SourceActivitiesMixin:
 
         Raises:
             ApplicationError: Benign and non-retryable when the run was cancelled under the walk.
+                Non-retryable, with type ``source_labels_invalid`` or
+                ``source_mapping_invalid``, when the run carries no labels or its
+                connection no longer maps to them. Neither touches the source.
         """
         with _source_log_context(source), self._observability.boundary("DiscoverSourceItems"):
             try:
@@ -279,7 +306,8 @@ class SourceActivitiesMixin:
         )
 
     async def _discover_source_items(self, source: SourceIngestionInput) -> SourceDiscoveryResult:
-        """Replay the stored plan, or walk the source and store a new one."""
+        """Check the run's labels, then replay the stored plan or walk the source."""
+        await self._require_current_labels(source)
         log_event(
             logger,
             "ingestion.discovery_started",
@@ -389,6 +417,29 @@ class SourceActivitiesMixin:
             document_count=document_count,
             skipped_by_reason=await self._runtime.sources.discovery_skip_counts(source.task_id),
         )
+
+    async def _require_current_labels(self, source: SourceIngestionInput) -> None:
+        """Refuse a run whose labels are missing or no longer match its connection.
+
+        It runs before the plan lookup and before the connector is built, so a refused
+        run reads no source and writes nothing. A run submitted before labels existed is
+        refused, never stamped here.
+
+        Args:
+            source: The run, with the labels its submission resolved.
+
+        Raises:
+            SourceLabelsInvalidError: The run carries no labels.
+            SourceMappingError: The connection maps to no labels now, or to other labels
+                than when the run was submitted.
+        """
+        if source.labels is None:
+            raise SourceLabelsInvalidError(LabelGap.RUN_UNLABELLED)
+        current = await require_label_resolver(self._runtime).resolve(
+            tenant_id=source.tenant_id, source_key=source.connection_id
+        )
+        if current != source.labels:
+            raise SourceMappingError(MappingGap.CHANGED_SINCE_SUBMISSION)
 
     async def _discover_checkpointed_pages(
         self,

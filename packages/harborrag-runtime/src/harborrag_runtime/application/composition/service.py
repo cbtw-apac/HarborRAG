@@ -70,6 +70,7 @@ from ..memory import (
 from ..ports import BaseAppService
 from ..scheduling.service import ScheduleApplicationService
 from ..schemas import AppResponse
+from ..search import SearchClientMixin
 from .factories import AppServiceFactories
 from .resources import AppResources
 
@@ -80,6 +81,7 @@ logger = logging.getLogger("harborrag.runtime.application.composition.service")
 
 class AppService(
     ChatClientMixin,
+    SearchClientMixin,
     MemoryAdminClientMixin,
     PublicIngestionClientMixin,
     DirectIngestionClientMixin,
@@ -104,6 +106,7 @@ class AppService(
         *,
         factories: AppServiceFactories | None = None,
     ) -> None:
+        """Wire application use cases to the selected repositories and runtime factories."""
         self._composition = composition
         self._settings = settings or RuntimeSettings()
         self._instance_id = uuid.uuid4().hex
@@ -158,6 +161,9 @@ class AppService(
             ),
         )
         self._direct = DirectIngestionOperations(self._resources.runtime_sdk)
+        self._search_runtime = self._resources.runtime_sdk
+        access_admin = getattr(getattr(composition, "control_plane", None), "access_admin", None)
+        grants_naming = None if access_admin is None else access_admin.grants_naming
         self._connection_service = ConnectionService(
             control_plane=self._control_plane,
             runs=self._resources.task_registry,
@@ -167,6 +173,7 @@ class AppService(
             instance_id=self._instance_id,
             settings=self._settings,
             schedule_removal=lambda key: self._schedule_service.remove_for_connection(key),
+            grants_naming=grants_naming,
         )
         self._ingestion_operations = IngestionOperations(
             connections=lambda: self._control_plane().connections,
@@ -187,6 +194,7 @@ class AppService(
             control_plane=self._control_plane,
             runs=self._resources.task_registry,
             connections=self._connection_service,
+            grants_naming=grants_naming,
         )
         self._ingestion_starter = IngestionStarter(
             projects=self._project_service,
@@ -262,7 +270,7 @@ class AppService(
 
     async def reconcile_schedule_timers(self) -> int:
         """Restore admin schedule timers from the control-plane database."""
-        return await self._schedule_service.reconcile_timers()
+        return await self._schedule_service.reconcile_timers(holder=self._instance_id)
 
     async def run_schedule_slots(self) -> None:
         """Run the worker that fires schedule slots in this process until cancelled.

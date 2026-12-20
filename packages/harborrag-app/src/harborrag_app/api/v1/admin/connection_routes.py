@@ -8,13 +8,12 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, Header, Path, Query, Response
+from fastapi import APIRouter, Body, Header, Path, Query, Response
 from fastapi.responses import JSONResponse
 
-from harborrag_app.api.auth.access import require_role
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.pagination import DEFAULT_LIMIT, Page, PageDependency
-from harborrag_app.operations.contract import OPERATIONS, route_kwargs
+from harborrag_app.operations.contract import route_kwargs
 from harborrag_app.operations.schemas.connections import (
     ID_PATTERN,
     ConnectionChipPage,
@@ -94,7 +93,6 @@ reader_router = APIRouter(
     "",
     summary="List source types",
     **route_kwargs("list_source_types"),
-    dependencies=[Depends(require_role(OPERATIONS["list_source_types"].role))],
 )
 async def list_source_types(
     operations: OperationsDependency,
@@ -110,7 +108,6 @@ async def list_source_types(
     summary="List connections",
     responses=_errors(422),
     **route_kwargs("list_connections"),
-    dependencies=[Depends(require_role(OPERATIONS["list_connections"].role))],
 )
 async def list_connections(  # noqa: PLR0913 - the spec's list filters plus paging
     operations: OperationsDependency,
@@ -141,7 +138,6 @@ async def list_connections(  # noqa: PLR0913 - the spec's list filters plus pagi
     summary="Get a connection",
     responses=_errors(404),
     **route_kwargs("get_connection"),
-    dependencies=[Depends(require_role(OPERATIONS["get_connection"].role))],
 )
 async def get_connection(
     operations: OperationsDependency,
@@ -161,7 +157,6 @@ async def get_connection(
     summary="Create or replace a connection",
     responses={**_documented(201, ConnectionOut, "Created"), **_errors(404, 409, 412, 422)},
     **route_kwargs("put_connection"),
-    dependencies=[Depends(require_role(OPERATIONS["put_connection"].role))],
 )
 async def put_connection(  # noqa: PLR0913 - path, body, preconditions and caller
     operations: OperationsDependency,
@@ -191,13 +186,13 @@ async def put_connection(  # noqa: PLR0913 - path, body, preconditions and calle
     summary="Delete a connection",
     responses=_errors(404, 409),
     **route_kwargs("delete_connection"),
-    dependencies=[Depends(require_role(OPERATIONS["delete_connection"].role))],
 )
 async def delete_connection(
     operations: OperationsDependency,
     scope: ScopeDependency,
     project_id: ProjectId,
     connection_id: ConnectionId,
+    *,
     purge: bool = Query(default=False, description="Also drop Postgres history"),
 ) -> JobAcceptedOut:
     """Remove the connection's documents, secrets and row in the background."""
@@ -211,7 +206,6 @@ async def delete_connection(
     summary="Test a connection",
     responses=_errors(404, 422),
     **route_kwargs("test_connection"),
-    dependencies=[Depends(require_role(OPERATIONS["test_connection"].role))],
 )
 async def test_connection(
     operations: OperationsDependency,
@@ -229,7 +223,6 @@ async def test_connection(
     summary="List projects",
     responses=_errors(422),
     **route_kwargs("list_projects"),
-    dependencies=[Depends(require_role(OPERATIONS["list_projects"].role))],
 )
 async def list_projects(
     operations: OperationsDependency,
@@ -246,7 +239,6 @@ async def list_projects(
     summary="Get a project",
     responses=_errors(404),
     **route_kwargs("get_project"),
-    dependencies=[Depends(require_role(OPERATIONS["get_project"].role))],
 )
 async def get_project(
     operations: OperationsDependency,
@@ -265,7 +257,6 @@ async def get_project(
     summary="Create or replace a project",
     responses={**_documented(201, ProjectOut, "Created"), **_errors(409, 412, 422)},
     **route_kwargs("put_project"),
-    dependencies=[Depends(require_role(OPERATIONS["put_project"].role))],
 )
 async def put_project(  # noqa: PLR0913 - path, body, preconditions and caller
     operations: OperationsDependency,
@@ -293,12 +284,12 @@ async def put_project(  # noqa: PLR0913 - path, body, preconditions and caller
         **_errors(404, 409),
     },
     **route_kwargs("delete_project"),
-    dependencies=[Depends(require_role(OPERATIONS["delete_project"].role))],
 )
 async def delete_project(
     operations: OperationsDependency,
     scope: ScopeDependency,
     project_id: ProjectId,
+    *,
     cascade: bool = Query(
         default=False, description="Also remove its connections, documents and secrets"
     ),
@@ -315,7 +306,6 @@ async def delete_project(
     summary="List a project's connections",
     responses=_errors(404),
     **route_kwargs("list_searchable_connections"),
-    dependencies=[Depends(require_role(OPERATIONS["list_searchable_connections"].role))],
 )
 async def list_searchable_connections(
     operations: OperationsDependency, scope: ScopeDependency, project_id: ProjectId

@@ -1,3 +1,9 @@
+"""Mapping between stored FalkorDB knowledge-graph values and the canonical records.
+
+Write-side properties, the label properties included, never reach a canonical record:
+the strict record models would reject them.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -10,6 +16,7 @@ from harborrag_core.ingestion import (
     GraphProjectionVerification,
     KnowledgeGraphTraversal,
 )
+from harborrag_core.ingestion.labels import LABEL_PAYLOAD_KEYS
 from harborrag_core.retrieval import GraphPath, GraphTriplet
 
 
@@ -17,15 +24,18 @@ class KnowledgeGraphMapper:
     """Map FalkorDB graph values without retaining provider-internal IDs."""
 
     @classmethod
-    def node(cls, raw: Any) -> GraphNodeRecord:
+    def node(cls, raw: object) -> GraphNodeRecord:
+        """Return the canonical node of a stored node or its property map."""
         return GraphNodeRecord.model_validate(cls.properties(raw))
 
     @classmethod
-    def relation(cls, raw: Any) -> GraphEdgeRecord:
+    def relation(cls, raw: object) -> GraphEdgeRecord:
+        """Return the canonical relation of a stored relation or its property map."""
         return GraphEdgeRecord.model_validate(cls.properties(raw))
 
     @classmethod
     def triplet(cls, row: Mapping[str, Any]) -> GraphTriplet:
+        """Return the triplet of a ``subject``, ``predicate`` and ``object`` row."""
         return GraphTriplet(
             subject=cls.node(row["subject"]),
             predicate=cls.relation(row["predicate"]),
@@ -34,6 +44,7 @@ class KnowledgeGraphMapper:
 
     @classmethod
     def path(cls, row: Mapping[str, Any]) -> GraphPath:
+        """Return the path of a ``path_nodes`` and ``path_relations`` row."""
         return GraphPath(
             nodes=tuple(cls.node(raw) for raw in row["path_nodes"]),
             relations=tuple(cls.relation(raw) for raw in row["path_relations"]),
@@ -61,12 +72,27 @@ class KnowledgeGraphMapper:
             # top-level flag stub pruning matches on, and its grace-period clock.
             "external",
             "stub_touched_at",
+            *LABEL_PAYLOAD_KEYS,
         }
     )
 
     @classmethod
-    def properties(cls, raw: Any) -> dict[str, Any]:
-        values = dict(getattr(raw, "properties", raw))
+    def properties(cls, raw: object) -> dict[str, Any]:
+        """Return the decoded canonical properties of a stored value, write-side keys dropped.
+
+        Args:
+            raw: A stored node or relation, or its property map.
+
+        Returns:
+            The properties a canonical record is validated from.
+
+        Raises:
+            TypeError: The value is neither a property map nor holds one.
+        """
+        stored = getattr(raw, "properties", raw)
+        if not isinstance(stored, Mapping):
+            raise TypeError("graph value carries no property map")
+        values = dict(stored)
         decoded = {
             key: FalkorDBMapper.decode_property(value)
             for key, value in values.items()
@@ -80,7 +106,8 @@ class KnowledgeGraphMapper:
         return decoded
 
     @staticmethod
-    def decoded_list(value: Any) -> tuple[Any, ...]:
+    def decoded_list(value: object) -> tuple[Any, ...]:
+        """Return a stored list property as a tuple, or an empty tuple for anything else."""
         decoded = FalkorDBMapper.decode_property(value)
         if isinstance(decoded, (list, tuple)):
             return tuple(decoded)

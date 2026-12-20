@@ -6,10 +6,8 @@ They are built and connected on first use and closed with the owning process.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
-from harborrag_adapters.models.embed import HarborEmbedClientConfig
 from harborrag_engine.ingestion import VectorProjectionPolicy, VectorProjectionStore
 from harborrag_engine.ingestion.maintenance.cleanup import ProjectionCleanupService
 from harborrag_runtime.ingestion.maintenance.connection_removal import (
@@ -21,7 +19,8 @@ from .resources import (
     build_ingestion_control,
     build_knowledge_graph,
     build_vector_repository,
-    embedding_dimensions,
+    connect_all,
+    evidence_dimension,
 )
 
 if TYPE_CHECKING:
@@ -34,14 +33,6 @@ if TYPE_CHECKING:
     type _Stores = tuple[
         IngestionControlPlaneDatabase, VectorRepositoryPort, RuntimeKnowledgeGraphPort
     ]
-
-
-class _Store(Protocol):
-    """A store connected before use and closed after."""
-
-    async def connect(self) -> None: ...
-
-    async def close(self) -> None: ...
 
 
 class ConnectionRemoval:
@@ -80,41 +71,18 @@ class ConnectionRemoval:
             control = build_ingestion_control(self._settings)
             vectors = build_vector_repository(self._settings)
             graph = build_knowledge_graph(self._settings)
-            await _connect_all((control, vectors, graph))
+            await connect_all((control, vectors, graph))
             self._stores = (control, vectors, graph)
             self._service = ConnectionRemovalService(
                 control=control,
                 cleanup=ProjectionCleanupService(
                     control=control,
                     vector_store=VectorProjectionStore(
-                        vectors, VectorProjectionPolicy(dimension=self._dimension())
+                        vectors,
+                        VectorProjectionPolicy(dimension=evidence_dimension(self._settings)),
                     ),
                     graph_store=graph,
                 ),
                 graph=graph,
             )
             return self._service
-
-    def _dimension(self) -> int:
-        """Embedding dimension the vector collections were created with."""
-        if self._settings.embedding_dimensions:
-            return self._settings.embedding_dimensions
-        config = HarborEmbedClientConfig.from_file(self._settings.model_config_path)
-        return embedding_dimensions(config, self._settings.embedding_model or config.default_model)
-
-
-async def _connect_all(stores: Sequence[_Store]) -> None:
-    """Connect every store; on a failure close the ones that connected and re-raise it."""
-    results = await asyncio.gather(*(store.connect() for store in stores), return_exceptions=True)
-    errors = [result for result in results if isinstance(result, BaseException)]
-    if not errors:
-        return
-    await asyncio.gather(
-        *(
-            store.close()
-            for store, result in zip(stores, results, strict=True)
-            if not isinstance(result, BaseException)
-        ),
-        return_exceptions=True,
-    )
-    raise errors[0]

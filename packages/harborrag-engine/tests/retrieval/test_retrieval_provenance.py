@@ -17,13 +17,17 @@ from harborrag_engine.testing.retrieval_fakes import (
     FakeChunkReader,
     FakeEmbedClient,
     FakeVectorRepository,
+    reader_access,
 )
 from harborrag_engine.testing.retrieval_fakes import policy as _policy
 from harborrag_engine.testing.retrieval_fakes import resources as _resources
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.mark.asyncio
 async def test_results_carry_the_document_title_and_section() -> None:
+    """Each result carries its document title and section path from the payload."""
     service = RuntimeRetrievalService(
         resources=_resources(
             embed=FakeEmbedClient(),
@@ -38,6 +42,7 @@ async def test_results_carry_the_document_title_and_section() -> None:
         tenant_id="tenant-1",
         top_k=2,
         options=RetrievalOptions(),
+        access=reader_access(),
     )
 
     metadata = report.results[0].metadata
@@ -48,7 +53,6 @@ async def test_results_carry_the_document_title_and_section() -> None:
 @pytest.mark.asyncio
 async def test_missing_title_and_section_degrade_to_empty_not_missing() -> None:
     """A payload without them still projects: older chunks predate the fields."""
-
     vectors = FakeVectorRepository()
     vectors.drop_provenance = True  # type: ignore[attr-defined]
     service = RuntimeRetrievalService(
@@ -57,7 +61,11 @@ async def test_missing_title_and_section_degrade_to_empty_not_missing() -> None:
     )
 
     report = await service.retrieve(
-        "release acceptance", tenant_id="tenant-1", top_k=2, options=RetrievalOptions()
+        "release acceptance",
+        tenant_id="tenant-1",
+        top_k=2,
+        options=RetrievalOptions(),
+        access=reader_access(),
     )
 
     assert report.results[0].metadata["document_title"] == ""

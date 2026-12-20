@@ -17,10 +17,13 @@ run an ingestion to index its contents.
 The [Quick Start](../getting-started/quick-start.md) sets up the local stack and
 imports `default/harborrag-workspace`. This connection indexes the repository's
 `docs/` folder. From the checkout, list the connection and test it through the local API.
+The API call needs a HarborRAG key in `$TOKEN` whose role is `ingestor` or higher. Create
+the first one with `harborrag auth bootstrap-admin`; see
+[Before you start](#before-you-start).
 
 ```bash
 uv run harborrag connections list --project-id default
-curl -fsS -X POST \
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
   http://127.0.0.1:8000/v1/admin/projects/default/connections/harborrag-workspace/test
 ```
 
@@ -117,12 +120,13 @@ the operator. Use the API or CLI for subsequent edits.
 
 - The API's address. On the local stack it is `http://127.0.0.1:8000`; the examples
   below use `https://harborrag.example.com`.
-- A bearer token in `$TOKEN` whose role is `editor` or higher. Roles and tokens are
-  described in
+- A HarborRAG key in `$TOKEN` whose role is `ingestor` or higher. The first key comes from
+  `harborrag auth bootstrap-admin`; see
+  [Issue keys with `auth bootstrap-admin`](upgrading/2.1.0.md#5-issue-keys-with-auth-bootstrap-admin)
+  and
   [Configure API authentication](configuration/workspace-mode.md#configure-api-authentication).
-  On the local stack, `env/.env.api` (copied from `env-example/.env.api.example`) sets
-  `HARBORRAG_AUTH_MODE=none`, which treats every request from the same machine as
-  `owner`, so leave out the `Authorization` header there.
+  Every `/v1` call needs the `Authorization: Bearer $TOKEN` header, on the local stack
+  too.
 - A project. Creating one needs the `admin` role:
 
     ```bash
@@ -138,7 +142,7 @@ the operator. Use the API or CLI for subsequent edits.
 ## Add a connection
 
 Adding a connection takes four steps: pick the source type, test the values, save them,
-and start the first ingestion. Each step needs the `editor` role. To fill the request
+and start the first ingestion. Each step needs the `ingestor` role. To fill the request
 body in a browser instead, see [Swagger UI templates](#swagger-ui-templates).
 
 ### 1. Pick the source type
@@ -372,15 +376,18 @@ status back, to keep the stored value.
 
 ## Read, change and delete connections
 
-These routes need the `editor` role, except the reader list.
+These routes need the `ingestor` role, except the picker, which a `reader` may call for a
+project its grants reach: the whole tenant, the project or one of its sources.
+Like every management route, the others need a tenant-wide grant of that role; a
+project-scoped ingestor or admin gets `403 forbidden` for now.
 
 | Call | What it does |
 | --- | --- |
 | `GET /v1/admin/connections` | Every connection in the tenant, those needing attention (`needs_reauth`, `error`) first. Filter with `project_id`, `source_type`, `status` (`active`, `needs_reauth`, `error` or `deleting`) and `scheduled` (`true` keeps the connections that have a schedule that is not paused, `false` the others, before the page is cut); page with `limit` and `cursor`. |
 | `GET /v1/admin/projects/{project_id}/connections/{connection_id}` | One connection. Secrets come back as their status, never the value. The `ETag` header is the version. |
 | `PUT /v1/admin/projects/{project_id}/connections/{connection_id}` | Creates or overwrites the connection. `config` is replaced whole, and so is `advanced` unless it is left out. Send `If-Match` with the `ETag` you read to fail with `412` if someone changed it since, `If-Match: *` to update only, or `If-None-Match: *` to create only. `source_type` cannot change (`409 immutable_field`, `details` `{"field": "source_type"}`). A `PUT` that changes nothing stores nothing: the `ETag` and `updated_at` stay the same. Saving never starts an ingestion. |
-| `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets are deleted. Without `purge=true` the connection is then hidden, with its Postgres history kept: no read or list shows it, and a `PUT` of the same `connection_id` creates it again as the same source. `purge=true` also drops its Postgres history and then the connection itself. |
-| `GET /v1/projects/{project_id}/connections` | Role `reader`: the project's connections, for filter chips. Under `source_acl` it lists only connections with a source the caller may read, so a connection never ingested, which has no source yet, is hidden; a caller who may read more than 10,000 sources gets `409 invalid_state`. Under `tenant_shared` it lists every connection. Each item's `documents` counts all of the connection's documents, not only the readable ones. |
+| `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets are deleted. Without `purge=true` the connection is then hidden, with its Postgres history kept: no read or list shows it, and a `PUT` of the same `connection_id` creates it again as the same source. `purge=true` also drops its Postgres history and then the connection itself. A `DELETE` of a connection that is already being deleted returns the running removal's `job_id`, or `409 invalid_state` when the two ask for a different `purge`. |
+| `GET /v1/projects/{project_id}/connections` | The connection picker for the search filter: the project's connections whose source the key's grants cover, each with its document count. A project outside the grants answers `404 not_found`, the same as one that does not exist. |
 
 A connection deleted without `purge=true` keeps its source row with the status
 `deleted`, because its documents in Postgres still name that source. The row is hidden
@@ -403,6 +410,12 @@ request, then deletes the project. If that purge fails, the answer is `503`, the
 stays, and sending the same request again finishes the purge. With `cascade=true` the
 background job purges the deleted connections first, then the live ones.
 
+A purge or a project delete answers `409 in_use` while an access grant names what it would
+delete. Revoke the grants in `details.grant_ids` first. A source or project that is being
+removed takes no new grant. If a purge still finds a grant once it has started, it removes
+nothing, and the job's `last_error` says why. The API tries again every minute, so revoking
+the grant is enough to let it finish.
+
 A connection read, saved or listed through `/v1/admin` carries `next_run_at`: the
 earliest next slot among its schedules that are not paused; see
 [Scheduled ingestion](scheduled-ingestion.md). It is `null` when the connection has no
@@ -412,7 +425,7 @@ and `--scheduled` or `--no-scheduled`.
 
 ## Start and control ingestions
 
-These routes need the `editor` role. A run reads the connection as it was when the run
+These routes need the `ingestor` role. A run reads the connection as it was when the run
 started; a change applies from the next run. A connection imported from
 `connectors.yaml` sits in project `default`, with its YAML key as `connection_id`.
 
@@ -445,7 +458,7 @@ Runs in the tenant, newest first. Page with `limit` (default 20, 1 to 100) and
 | `project_id` | The runs of the project's connections. |
 | `connection_ref` | The runs of one connection, as `project_id/connection_id`. |
 | `status` | `queued`, `running`, `paused`, `succeeded`, `failed` or `cancelled`. |
-| `trigger` | The runs a `user`, an `api_key` or a `schedule` started, as `triggered_by.principal_type` shows. A run that records no starter, such as one from `config/sources/schedules.yaml`, counts as `user`. |
+| `trigger` | The runs a `user`, an `api_key` or a `schedule` started, as `triggered_by.principal_type` shows. A run started over HTTP with a personal key records `user`, and with a service key `api_key`. A run that records no starter, such as one from `config/sources/schedules.yaml`, counts as `user`. |
 | `schedule_id` | The runs that schedule of `/v1/admin/schedules` started, its triggered runs included. With `trigger=user` or `trigger=api_key`, the page is empty. |
 | `created_after` | Runs created at or after a date-time with a UTC offset, such as `2026-11-01T00:00:00Z`; without the offset it is `422`. |
 
@@ -556,6 +569,11 @@ after `run.completed`.
   nothing else does, even before the first event.
 - A stream still open after `api_stream_timeout_seconds` (600 s by default) ends with an
   `error` event whose `code` is `deadline_exceeded`.
+- While the stream is open, the API runs the request's key check again at least every
+  `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default). When the key is revoked or
+  expires, its grants no longer allow ingestions in the tenant, or permissions cannot be
+  read, one `error` event `{"code", "message"}` ends the stream, with the code the same
+  call would get now, such as `unauthenticated`.
 - A run that ended gets its `run.completed` when a watcher reads it, once, even if no
   event was sent live. Reconnecting to an ended run with nothing stored after
   `Last-Event-ID` answers `204`, so a browser `EventSource` stops reconnecting.
@@ -594,7 +612,7 @@ as unchanged.
 
 ## Review and retry failures
 
-These routes need the `editor` role.
+These routes need the `ingestor` role.
 
 ### `GET /v1/admin/failures`
 
@@ -773,12 +791,11 @@ The PDF and image limits are set in `config/ingestion/parsers.yaml`
 
 ## Tenants
 
-The tenant comes from the credential. A credential that holds one tenant acts in it. A
-credential that holds several sends `X-Tenant-Id` to pick one; without the header the
-call fails with `400 tenant_required`. A wildcard (`*`) credential without the header
-acts in the tenant `HARBORRAG_TENANT_ID` names (`DEFAULT` unless set). A tenant the
-credential does not hold gives `403 tenant_forbidden`. The CLI takes the tenant from
-`--tenant`. See [Tenant and workspace status](configuration/workspace-mode.md).
+A key belongs to one tenant, and a call that names none acts in it. A call names a tenant
+with `X-Tenant-Id` or `?tenant_id=`. Naming another tenant gives `404 not_found`, the
+same answer as a missing one, unless the key's grants span every tenant; such a key that
+names none gets `400 tenant_required`. The CLI takes the tenant from `--tenant`. See
+[Tenant and workspace status](configuration/workspace-mode.md).
 
 ## Local files
 

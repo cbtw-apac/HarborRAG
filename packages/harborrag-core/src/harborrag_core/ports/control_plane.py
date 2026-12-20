@@ -533,6 +533,7 @@ class ScheduleRepositoryPort(Protocol):
         schedule_id: str,
         failed: bool,
         completed_at: datetime | None = None,
+        submitted_at: datetime | None = None,
     ) -> int:
         """Count a failed run, or reset the count and record a successful completion.
 
@@ -540,6 +541,9 @@ class ScheduleRepositoryPort(Protocol):
             tenant_id: Tenant that owns the schedule.
             schedule_id: Schedule whose run ended.
             failed: The run failed; False resets the count.
+            completed_at: Advance the latest success only for a newer successful completion.
+            submitted_at: Ignore runs submitted before the current schedule was created.
+                Omit for a refusal before submission.
 
         Returns:
             ``consecutive_failures`` after the change; 0 for a missing schedule.

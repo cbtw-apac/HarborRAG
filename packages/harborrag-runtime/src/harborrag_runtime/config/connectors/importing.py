@@ -21,7 +21,11 @@ from typing import Any, Literal
 import yaml
 
 from harborrag_core.base import utc_now
-from harborrag_core.contracts.errors import HarborConflictError, HarborPreconditionFailedError
+from harborrag_core.contracts.errors import (
+    HarborConflictError,
+    HarborImmutableFieldError,
+    HarborPreconditionFailedError,
+)
 from harborrag_core.domain.connection import (
     CONNECTION_ID_PATTERN,
     Connection,
@@ -230,6 +234,16 @@ class ConnectionImportService:
                 continue
             try:
                 await self._connections.put(change.connection)
+            except HarborImmutableFieldError as refused:
+                log_event(
+                    logger,
+                    "config.connection_import_immutable_field",
+                    tenant_id=plan.tenant_id,
+                    project_id=change.project_id,
+                    connection_id=change.connection_id,
+                    field_code=refused.details.get("field"),
+                )
+                continue
             except (HarborConflictError, HarborPreconditionFailedError):
                 log_event(
                     logger,

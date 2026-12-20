@@ -19,7 +19,7 @@ from harborrag_engine.retrieval.service.service import (
     in_result_order,
     rerank_pool,
 )
-from harborrag_engine.testing.retrieval_fakes import FakeVectorRepository
+from harborrag_engine.testing.retrieval_fakes import FakeVectorRepository, reader_access
 from harborrag_engine.testing.retrieval_fakes import policy as _policy
 from harborrag_engine.testing.retrieval_fakes import resources as _resources
 
@@ -27,10 +27,13 @@ pytestmark = pytest.mark.unit
 
 
 class ReversingRerankClient:
+    """A rerank client that scores passages in reverse order, recording each request."""
+
     def __init__(self) -> None:
         self.requests: list[HarborRerankRequest] = []
 
     async def arerank(self, *, request: HarborRerankRequest) -> SimpleNamespace:
+        """Record the request and rank its documents last to first."""
         self.requests.append(request)
         count = len(request.documents)
         return SimpleNamespace(
@@ -43,6 +46,7 @@ class ReversingRerankClient:
 
 @pytest.mark.asyncio
 async def test_reranker_orders_by_the_model_and_keeps_text_out_of_cache() -> None:
+    """The reranker orders by the model's score and marks passages sensitive and uncacheable."""
     client = ReversingRerankClient()
     passages = [
         RetrievalResult("chunk-1", "first", 0.9, relevance=0.8),
@@ -62,6 +66,7 @@ async def test_reranker_orders_by_the_model_and_keeps_text_out_of_cache() -> Non
 
 @pytest.mark.asyncio
 async def test_retrieval_reranks_a_wider_pool_when_asked() -> None:
+    """Asked to rerank, retrieval searches a wider pool and scores it with the model."""
     client = ReversingRerankClient()
     plain_vectors, reranked_vectors = FakeVectorRepository(), FakeVectorRepository()
     plain = RuntimeRetrievalService(resources=_resources(vectors=plain_vectors), policy=_policy())
@@ -70,9 +75,13 @@ async def test_retrieval_reranks_a_wider_pool_when_asked() -> None:
         policy=_policy(),
     )
 
-    await plain.retrieve("timeout", tenant_id="tenant-1", top_k=8)
+    await plain.retrieve("timeout", tenant_id="tenant-1", top_k=8, access=reader_access())
     report = await reranked.retrieve(
-        "timeout", tenant_id="tenant-1", top_k=8, options=RetrievalOptions(rerank=True)
+        "timeout",
+        tenant_id="tenant-1",
+        top_k=8,
+        options=RetrievalOptions(rerank=True),
+        access=reader_access(),
     )
 
     assert client.requests[0].query == "timeout"
@@ -83,10 +92,15 @@ async def test_retrieval_reranks_a_wider_pool_when_asked() -> None:
 
 @pytest.mark.asyncio
 async def test_rerank_without_a_rerank_model_serves_the_lane_order() -> None:
+    """Without a rerank model, a rerank request is served in lane order."""
     service = RuntimeRetrievalService(resources=_resources(), policy=_policy())
 
     report = await service.retrieve(
-        "timeout", tenant_id="tenant-1", top_k=2, options=RetrievalOptions(rerank=True)
+        "timeout",
+        tenant_id="tenant-1",
+        top_k=2,
+        options=RetrievalOptions(rerank=True),
+        access=reader_access(),
     )
 
     assert report.results
@@ -95,6 +109,7 @@ async def test_rerank_without_a_rerank_model_serves_the_lane_order() -> None:
 
 @pytest.mark.parametrize("top_k", range(1, 101))
 def test_rerank_pool_holds_top_k_and_stays_within_one_search_unit(top_k: int) -> None:
+    """The pool holds ``top_k`` and never exceeds one rerank search unit."""
     pool = rerank_pool(top_k)
 
     assert top_k <= pool <= max(top_k, RERANK_POOL_LIMIT)
@@ -102,6 +117,7 @@ def test_rerank_pool_holds_top_k_and_stays_within_one_search_unit(top_k: int) ->
 
 
 def test_rerank_pool_matches_pinned_values() -> None:
+    """Pins the pool size of a few ``top_k`` values."""
     assert [rerank_pool(top_k) for top_k in (1, 5, 25, 60, 100)] == [4, 20, 100, 100, 100]
 
 
@@ -112,6 +128,7 @@ def _direct_hit(chunk_id: str) -> VectorSearchResult:
 
 
 def test_in_result_order_follows_the_rerank_and_keeps_unranked_hits_last() -> None:
+    """Direct hits follow the reranked order, and unranked hits go last."""
     direct = tuple(_direct_hit(chunk_id) for chunk_id in ("chunk-1", "chunk-2", "chunk-3"))
     reranked = [
         RetrievalResult("chunk-3", "third", 0.1),

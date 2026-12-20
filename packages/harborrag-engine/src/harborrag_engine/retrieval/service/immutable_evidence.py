@@ -1,19 +1,30 @@
-"""Indexed immutable-artifact evidence reads."""
+"""Indexed immutable-artifact evidence reads.
+
+The read by ID of the evidence points carries no access filter, so every point it finds
+passes the access final check before any artifact is read for it, and again before any
+item is returned. The first check reads the permission store once even when no point was
+found, so a hidden chunk and a missing one cost and fail alike.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from harborrag_core.chunking import ChunkRecord
-from harborrag_core.contracts.errors import HarborCapabilityError
+from harborrag_core.contracts.errors import HarborCapabilityError, StorageNotFoundError
 from harborrag_core.contracts.reader import EvidenceReadItem, EvidenceReadRequest
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.ingestion import DocumentIdentityBuilder
+from harborrag_core.security import AccessScope
+from harborrag_core.security.citation_links import safe_citation_locator
 from harborrag_core.storage import StorageOperationContext
+from harborrag_engine.retrieval.access_guards import readable_scope
+from harborrag_engine.retrieval.candidate_refs import candidate_ref, kept_by_id
 
 from .reader_resources import ReaderResources
 
 _CONTENT_BUDGET_BYTES = 60 * 1024
+"""Text one batch returns at most. A chunk read alone is returned whole, as search returns it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,34 +34,52 @@ class _LocatedEvidence:
 
 
 class ImmutableEvidenceReader:
-    """Use Qdrant only to locate ownership, then read canonical chunk artifacts."""
+    """Use Qdrant only to locate ownership, then read canonical chunk artifacts.
+
+    ``get_records`` reads points by ID without the caller's scope, so the access final
+    check is the gate: a point outside the scope, of an unknown document or of a version
+    that is not ACTIVE reads exactly like a missing one.
+
+    Args:
+        resources: Readers shared by the bounded reader use cases.
+    """
 
     def __init__(self, resources: ReaderResources) -> None:
         self._vectors = resources.vectors
-        self._validator = resources.validator
-        self._permissions = resources.permissions
+        self._access = resources.access
         self._snapshots = resources.snapshots
         self._chunks = resources.chunks
+        self._storage_hosts = resources.object_store_hosts
 
     async def read(
         self, request: EvidenceReadRequest, context: StorageOperationContext
     ) -> tuple[EvidenceReadItem, ...]:
         """Read the requested evidence chunks the caller is authorized to see.
 
+        A caller whose scope is missing or reaches nothing gets every item unavailable
+        before any store is read.
+
         Args:
             request: Chunks to read and the caller's access.
-            context: Storage context of the caller.
+            context: Storage context of the caller; its access is the request's.
 
         Returns:
             One item per requested chunk, in request order.
 
         Raises:
             HarborCapabilityError: The immutable evidence reader is not configured.
+            HarborAuthorizationUnavailableError: The permission store could not be read
+                for the final check; nothing is returned.
         """
         if self._snapshots is None:
             raise HarborCapabilityError("immutable evidence reader is not configured")
+        scope = readable_scope(context.access)
+        if scope is None:
+            return tuple(EvidenceReadItem(item.chunk_id, "unavailable") for item in request.items)
         located = await self._locate(request, context)
-        accepted = await self._authorize(tuple(item.candidate for item in located), context)
+        accepted = await kept_by_id(
+            self._access, scope, tuple(item.candidate for item in located), ref=candidate_ref
+        )
         accepted_ids = {item.id for item in accepted}
         output = [EvidenceReadItem(item.chunk_id, "unavailable") for item in request.items]
         used_bytes = 0
@@ -63,20 +92,24 @@ class ImmutableEvidenceReader:
             if canonical is None:
                 continue
             size = len(canonical.content.encode("utf-8"))
-            if used_bytes + size > _CONTENT_BUDGET_BYTES:
+            if len(request.items) > 1 and used_bytes + size > _CONTENT_BUDGET_BYTES:
                 output[item.requested_index] = EvidenceReadItem(selector.chunk_id, "output_limit")
                 continue
             used_bytes += size
-            output[item.requested_index] = _available_item(canonical)
-        await self._final_authority_check(located, output, request, context)
+            output[item.requested_index] = _available_item(canonical, self._storage_hosts)
+        await self._final_authority_check(located, output, request, scope)
         return tuple(output)
 
     async def _locate(
         self, request: EvidenceReadRequest, context: StorageOperationContext
     ) -> tuple[_LocatedEvidence, ...]:
+        """Find the points of the requested chunks; a tenant never ingested has none."""
         identity = DocumentIdentityBuilder()
         point_ids = tuple(identity.point_id(chunk_id=item.chunk_id) for item in request.items)
-        records = await self._vectors.get_records("evidence", point_ids, context=context)
+        try:
+            records = await self._vectors.get_records("evidence", point_ids, context=context)
+        except StorageNotFoundError:
+            return ()
         by_id = {record.id: record for record in records}
         output = []
         for index, selector in enumerate(request.items):
@@ -130,30 +163,27 @@ class ImmutableEvidenceReader:
             return None
         return chunk
 
-    async def _authorize(
-        self,
-        candidates: tuple[VectorSearchResult, ...],
-        context: StorageOperationContext,
-    ) -> tuple[VectorSearchResult, ...]:
-        active = await self._validator.validate(candidates)
-        return await self._permissions.validate(active.accepted, context)
-
     async def _final_authority_check(
         self,
         located: tuple[_LocatedEvidence, ...],
         output: list[EvidenceReadItem],
         request: EvidenceReadRequest,
-        context: StorageOperationContext,
+        scope: AccessScope,
     ) -> None:
-        final = await self._authorize(
+        """Make unavailable every available item the final check no longer keeps.
+
+        It reads the permission store only when an item is available.
+        """
+        final = await self._access.final_check(
+            scope,
             tuple(
                 item.candidate
                 for item in located
                 if output[item.requested_index].availability == "available"
             ),
-            context,
+            ref=candidate_ref,
         )
-        final_ids = {item.id for item in final}
+        final_ids = {item.id for item in final.kept}
         for item in located:
             if (
                 output[item.requested_index].availability == "available"
@@ -164,7 +194,7 @@ class ImmutableEvidenceReader:
                 )
 
 
-def _available_item(chunk: ChunkRecord) -> EvidenceReadItem:
+def _available_item(chunk: ChunkRecord, storage_hosts: frozenset[str]) -> EvidenceReadItem:
     return EvidenceReadItem(
         chunk_id=str(chunk.chunk_id),
         availability="available",
@@ -177,7 +207,9 @@ def _available_item(chunk: ChunkRecord) -> EvidenceReadItem:
         chunk_kind=tuple(kind.value for kind in chunk.chunk_kinds),
         ordinal=chunk.ordinal,
         section_path=chunk.hierarchy.section_path,
-        citation_locator=chunk.citation_locator.model_dump(exclude_none=True),
+        citation_locator=safe_citation_locator(
+            chunk.citation_locator.model_dump(exclude_none=True), storage_hosts=storage_hosts
+        ),
     )
 
 

@@ -28,6 +28,13 @@ tools:
       top_k: 10
 ```
 
+The seven tools the server hides in this release, listed in
+[Hidden graph, entity and document-listing tools](README.md#hidden-graph-entity-and-document-listing-tools),
+may stay in the file. Their settings are still validated, and `GET /api/config`
+and the configuration editor still show them, but the server neither lists nor
+runs them, whatever `enabled` says. The shipped file keeps them, under a
+comment, for when they reopen.
+
 ### Tenant overrides
 
 Settings under a tenant ID in the `tenants:` map merge over the global values.
@@ -42,7 +49,7 @@ tenants:
           top_k: 8
   restricted:
     tools:
-      graph_subgraph_search:
+      list_sources:
         enabled: false
 ```
 
@@ -89,6 +96,10 @@ The configuration fails closed. It rejects:
 - unknown tools or fields
 - invalid types
 - defaults for required or tenant identity fields
+- defaults for `vector_search`'s `project_ids` and `source_ids`, which
+  [narrow a search](README.md#narrow-a-search-to-projects-and-sources); a
+  default for the `source_ids` of `list_sources`, which names source scopes,
+  still applies
 - stale revisions
 - limits above compiled safety ceilings
 
@@ -116,16 +127,20 @@ The local HTTP server also answers a small JSON API, used by the status page.
 | `GET /api/config` | Owner | Source and effective settings, revision, active environment overrides, restart state, and whether the file can be saved (`writable`) |
 | `PUT /api/config` | Owner | Saves a configuration; takes `configuration` and `expected_revision`. Answers `409` when the revision is stale or the file is read-only |
 | `POST /api/config/reload` | Owner | Reloads and validates the YAML file |
-| `GET /api/tools?tenant_id=<tenant>` | Reader or owner | The tenant's effective tool catalog. Without `tenant_id`, also the tenants the caller may choose |
-| `POST /api/tools/call` | Reader or owner | Runs a named tool with an `arguments` object |
+| `GET /api/tools?tenant_id=<tenant>` | HarborRAG key or owner | The tenant's effective tool catalog. Without `tenant_id`, also the tenants the caller may choose |
+| `POST /api/tools/call` | HarborRAG key | Runs a named tool with an `arguments` object |
 
-A reader key reaches only its own tenant through the two tool endpoints.
+A key reaches only the tenants its grants cover through the two tool endpoints:
+another tenant answers `404 not_found`, like one that does not exist, and a
+`tenant_id` of `*` or longer than 128 characters answers `422`. The owner token
+may list any tenant's catalog and runs no tool: `POST /api/tools/call` answers
+it `403`. When the permission store cannot be read, a key gets `503`.
 
 ## Use from Python
 
 To connect to a running HTTP server from Python, use FastMCP's `Client`.
-Provide the token via the environment and use the MCP endpoint described in
-[HTTP client setup](clients.md#connect-an-http-client).
+Provide your HarborRAG key via the environment and use the MCP endpoint
+described in [HTTP client setup](clients.md#connect-an-http-client).
 
 ```python
 import asyncio
@@ -136,7 +151,7 @@ from fastmcp import Client
 
 async def main() -> None:
     async with Client(
-        "http://127.0.0.1:8010/mcp", auth=os.environ["HARBORRAG_MCP_TOKEN"]
+        "http://127.0.0.1:8010/mcp", auth=os.environ["HARBORRAG_MCP_API_KEY"]
     ) as client:
         print([tool.name for tool in await client.list_tools()])
 
@@ -147,7 +162,7 @@ asyncio.run(main())
 ### Run in process
 
 An application or test can run the server in process. The module-level
-`list_tools()` returns the tool catalog as plain dictionaries, with no backend
+`list_tools()` returns the served tools as plain dictionaries, with no backend
 connection:
 
 ```python
@@ -157,13 +172,15 @@ for tool in list_tools():
     print(tool["name"])
 ```
 
-To call tools, build the server on a reader application and give it an audit
-log. It reads the same
-`HARBORRAG_*` settings as the server, so the database, object store, vector
-store and model variables must be set:
+To call tools, build the server on a reader application, give it the
+application's access service and an audit log, and resolve a HarborRAG key to
+its caller. It reads the same `HARBORRAG_*` settings as the server, so the
+database, access database, object store, vector store and model variables must
+be set. A call without a caller is refused:
 
 ```python
 import asyncio
+import os
 from pathlib import Path
 
 from harborrag_mcp_server.audit import McpAuditLog
@@ -177,14 +194,14 @@ async def main() -> None:
     server = McpServer(
         invoker=application.invoker,
         references=application.references,
+        access=application.access,
         audit=McpAuditLog(path=Path(".harborrag/mcp-audit.jsonl")),
     )
     await application.start()
     try:
+        caller = await application.access.context_for_key(os.environ["HARBORRAG_MCP_API_KEY"])
         result = await server.call_tool(
-            "vector_search",
-            {"query": "publication policy", "tenant_id": "DEFAULT"},
-            principal_id="reader-principal",
+            "vector_search", {"query": "publication policy"}, caller=caller
         )
         print(result)
     finally:
@@ -195,4 +212,5 @@ asyncio.run(main())
 ```
 
 `server.list_tools()` returns `ToolSpec` objects with `.name` and
-`.input_schema`. An unknown tool name raises `ValueError`.
+`.input_schema`. Calling an unknown tool name, or a hidden one, raises
+`ValueError` with `Unknown MCP tool: <name>`.

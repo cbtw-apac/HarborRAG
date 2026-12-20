@@ -1,16 +1,18 @@
-"""Public projections of stored memories.
+"""Public projections of stored memories, conversations and messages.
 
-Provenance (which session and which messages a fact came from) is deliberately
-part of the projection: a user asked "why does it think that?" deserves an
-answer, and the same identifiers are what make the erasure endpoints
-verifiable. Owner fields are never projected -- the caller already is the
-owner, and echoing the isolation key back would invite callers to send it.
+Provenance, the session and messages a fact came from, is part of the projection, so a
+user can learn why a memory exists and the erasure endpoints stay verifiable. Owner fields
+are never projected, because echoing the isolation key back would invite callers to send it.
 """
 
 from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING
+
+from harborrag_core.security.citation_links import safe_citation_uri
+
+from .messages import answer_withheld
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -58,12 +60,12 @@ def conversation_summary_data(row: ConversationSummaryRow) -> dict[str, object]:
 def _citation(position: int, item: dict[str, object]) -> dict[str, object]:
     """Project one stored citation as the explorer ``Citation``.
 
-    Answers written before the explorer contract stored ``document_title`` and
-    no ``n``, ``snippet``, ``url`` or ``page``; they read back numbered by
-    position with an empty snippet.
+    Answers written before the explorer contract stored ``document_title`` and no ``n``,
+    ``snippet``, ``url`` or ``page``. They read back numbered by position with an empty
+    snippet. The stored ``url`` passes ``safe_citation_uri`` again, so a row its writer did
+    not sanitize shows no query, signature or credential.
     """
     n = item.get("n")
-    url = item.get("url")
     page = item.get("page")
     document_version_id = item.get("document_version_id")
     document_kind = item.get("document_kind")
@@ -75,7 +77,7 @@ def _citation(position: int, item: dict[str, object]) -> dict[str, object]:
         "document_id": str(item.get("document_id", "")),
         "title": str(item.get("title") or item.get("document_title") or ""),
         "snippet": str(item.get("snippet") or ""),
-        "url": url if isinstance(url, str) else None,
+        "url": safe_citation_uri(item.get("url")),
         "page": page if isinstance(page, int) and not isinstance(page, bool) else None,
         "document_version_id": document_version_id
         if isinstance(document_version_id, str)
@@ -91,9 +93,9 @@ def _citation(position: int, item: dict[str, object]) -> dict[str, object]:
 def _citations(raw: str | None) -> list[dict[str, object]]:
     """Decode a stored citation payload, tolerating anything unparseable.
 
-    The column is opaque text written by an earlier turn, so a row that
-    predates the current shape (or was hand-edited) must read back as "no
-    citations" rather than turning a history read into a 500.
+    The column is opaque text written by an earlier turn. A row that predates the current
+    shape, or was edited by hand, reads back as no citations instead of failing the history
+    read with a 500.
     """
     if not raw:
         return []
@@ -108,22 +110,35 @@ def _citations(raw: str | None) -> list[dict[str, object]]:
 
 
 def conversation_message_data(
-    message: ConversationMessage, *, session_id: str
+    message: ConversationMessage, *, session_id: str, reader_fingerprint: str
 ) -> dict[str, object]:
     """Project one stored message as the explorer ``Message``.
 
     Only an assistant answer carries ``mode``, ``citations``, ``trace_id`` and
-    ``feedback``; a user message reads ``None``, ``[]``, ``None`` and ``None``.
+    ``feedback``. A user message reads ``None``, ``[]``, ``None`` and ``None``. An answer
+    stored under another scope fingerprint than the reader's, or under none, is redacted.
+    Its ``content`` is empty, it has no citations and ``redacted`` is true. The user's own
+    questions are never redacted.
+
+    Args:
+        message: The stored message.
+        session_id: The session it belongs to.
+        reader_fingerprint: ``caller_scope_fingerprint`` of the reader now.
+
+    Returns:
+        The message's fields, ``redacted`` included.
     """
     answer = message.role == "assistant"
+    redacted = answer_withheld(message, reader_fingerprint)
     return {
         "message_id": message.message_id,
         "session_id": session_id,
         "role": message.role,
-        "content": message.content,
+        "content": "" if redacted else message.content,
         "mode": message.mode if answer else None,
-        "citations": _citations(message.citations_json) if answer else [],
+        "citations": _citations(message.citations_json) if answer and not redacted else [],
         "trace_id": message.trace_id if answer else None,
         "feedback": message.feedback if answer else None,
         "created_at": message.created_at.isoformat(),
+        "redacted": redacted,
     }

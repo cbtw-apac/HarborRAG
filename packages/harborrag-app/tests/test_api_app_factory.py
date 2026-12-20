@@ -63,12 +63,13 @@ def test_docs_disabled_by_settings() -> None:
 @pytest.mark.blackbox
 @pytest.mark.parametrize("env", ["staging", "prod"])
 def test_docs_default_to_disabled_in_prod(env: Literal["staging", "prod"]) -> None:
-    """env=prod must not silently expose Swagger docs (or the raw OpenAPI
-    schema route) via the docs_enabled=True default."""
+    """In staging and prod docs are off by default, so Swagger and the raw schema stay hidden.
+
+    env=prod must not silently expose Swagger docs (or the raw OpenAPI schema route) through
+    the docs_enabled=True default.
+    """
     settings = ApiSettings(
         env=env,
-        auth_mode="hmac",
-        auth_secret="production-test-secret-at-least-32-bytes",
         api_capacity_redis_url="rediss://localhost:6379/1",
     )
     assert settings.docs_enabled is False
@@ -83,16 +84,16 @@ def test_docs_default_to_disabled_in_prod(env: Literal["staging", "prod"]) -> No
 @pytest.mark.blackbox
 @pytest.mark.parametrize("env", ["staging", "prod"])
 def test_prod_requires_distributed_api_capacity_backend(env: Literal["staging", "prod"]) -> None:
+    """Staging and prod settings refuse to load without a Redis URL for API capacity."""
     with pytest.raises(ValueError, match="API_CAPACITY_REDIS_URL is required"):
         ApiSettings(
             env=env,
-            auth_mode="hmac",
-            auth_secret="production-test-secret-at-least-32-bytes",
         )
 
 
 @pytest.mark.blackbox
 def test_remote_plaintext_capacity_redis_requires_development_acknowledgement() -> None:
+    """A remote plaintext capacity Redis URL is refused unless insecure-remote is acknowledged."""
     with pytest.raises(ValueError, match="encrypted transport"):
         ApiSettings(api_capacity_redis_url="redis://redis.internal:6379/1")
 
@@ -108,11 +109,10 @@ def test_remote_plaintext_capacity_redis_requires_development_acknowledgement() 
 def test_prod_rejects_plaintext_capacity_redis_even_with_acknowledgement(
     env: Literal["staging", "prod"],
 ) -> None:
+    """Staging and prod refuse a plaintext remote capacity Redis URL even when acknowledged."""
     with pytest.raises(ValueError, match="encrypted transport"):
         ApiSettings(
             env=env,
-            auth_mode="hmac",
-            auth_secret="production-test-secret-at-least-32-bytes",
             api_capacity_redis_url="redis://redis.internal:6379/1",
             api_capacity_allow_insecure_remote=True,
         )
@@ -123,8 +123,6 @@ def test_docs_explicit_true_is_respected_even_in_prod() -> None:
     """An operator who explicitly opts in to docs in prod must still get them."""
     settings = ApiSettings(
         env="prod",
-        auth_mode="hmac",
-        auth_secret="production-test-secret-at-least-32-bytes",
         api_capacity_redis_url="rediss://localhost:6379/1",
         docs_enabled=True,
     )
@@ -135,8 +133,11 @@ def test_docs_explicit_true_is_respected_even_in_prod() -> None:
 
 @pytest.mark.blackbox
 def test_wildcard_cors_origin_is_rejected() -> None:
-    """'*' in cors_origins must fail at factory time — credentialed CORS
-    with a wildcard origin is never allowed."""
+    """A wildcard origin in cors_origins fails when the app is built.
+
+    Credentialed CORS with a wildcard origin is never allowed, so the factory must refuse it
+    instead of serving it.
+    """
     from harborrag_core.contracts.errors import HarborConfigurationError
 
     with pytest.raises(HarborConfigurationError):

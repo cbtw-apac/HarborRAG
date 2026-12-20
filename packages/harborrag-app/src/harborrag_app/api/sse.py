@@ -1,20 +1,93 @@
-"""HTTP stream deadline and heartbeat for Server-Sent Events responses.
+"""HTTP stream deadline, heartbeat and key re-check for Server-Sent Events responses.
 
-Owns the server-side wall-clock budget and keep-alive pings of a streamed response; the
-event framing itself lives in ``harborrag_app.operations.sse``.
+Owns the server-side wall-clock budget, keep-alive pings and the periodic key check of a
+streamed response; the event framing itself lives in ``harborrag_app.operations.sse``. A
+stream ends with exactly one in-band ``error`` frame, never a truncated body.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 
+from harborrag_app.operations.errors import error_body
 from harborrag_app.operations.sse import sse_frame
+from harborrag_core.contracts.errors import HarborError
+from harborrag_core.observability.log_events import FailureKind, log_failure
 
 logger = logging.getLogger("harborrag.app.api.sse")
 
 STREAM_DEADLINE_ERROR_CODE = "deadline_exceeded"
+
+
+@dataclass(frozen=True, slots=True)
+class StreamRecheck:
+    """How an open event stream re-runs the key check of its request.
+
+    Attributes:
+        check: Runs the key check again; raises when the key no longer reaches the route.
+        interval_seconds: Longest time a frame may be sent on a key check that old.
+        checked_at: Event loop time of the request's own key check.
+    """
+
+    check: Callable[[], Awaitable[object]]
+    interval_seconds: float
+    checked_at: float
+
+
+async def rechecked_frames(
+    frames: AsyncIterator[bytes], *, recheck: StreamRecheck
+) -> AsyncGenerator[bytes, None]:
+    """Relay ``frames``, re-running the key check every ``recheck.interval_seconds``.
+
+    The check runs on a timer, so a quiet stream is checked too, and a due check always
+    runs before the next frame is sent. A failed check, whatever its cause, ends the
+    stream with one ``error`` frame in the HTTP error shape. One pending ``anext`` is kept
+    across checks, because cancelling it would finalize the source generator.
+    """
+    loop = asyncio.get_running_loop()
+    due = recheck.checked_at + recheck.interval_seconds
+    pending: asyncio.Future[bytes] | None = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.ensure_future(anext(frames))
+            await asyncio.wait({pending}, timeout=max(due - loop.time(), 0))
+            if loop.time() >= due:
+                refusal = await _refusal(recheck)
+                if refusal is not None:
+                    yield refusal
+                    return
+                due = loop.time() + recheck.interval_seconds
+            if not pending.done():
+                continue
+            finished, pending = pending, None
+            try:
+                frame = finished.result()
+            except StopAsyncIteration:
+                return
+            yield frame
+    finally:
+        if pending is not None:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        aclose = getattr(frames, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
+async def _refusal(recheck: StreamRecheck) -> bytes | None:
+    """Run the key check; return the stream's last ``error`` frame when it fails, else ``None``."""
+    try:
+        await recheck.check()
+    except Exception as exc:  # noqa: BLE001 - any failed check ends the stream closed, with its error
+        kind = FailureKind.CLASSIFIED if isinstance(exc, HarborError) else FailureKind.UNEXPECTED
+        log_failure(logger, "api.stream_access_ended", exc, kind)
+        body = error_body(exc)
+        return sse_frame("error", {"code": body.code, "message": body.message})
+    return None
 
 
 async def bounded_sse_frames(

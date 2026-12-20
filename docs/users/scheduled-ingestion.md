@@ -110,11 +110,11 @@ managed through those operations.
   [Quick Start](../getting-started/quick-start.md). The API fires the slots, so it needs
   Temporal as well as the workers do.
 - The API's address. The examples use the local stack's `http://127.0.0.1:8000`.
-- A bearer token in `$TOKEN` whose role is `editor` or higher; see
+- A HarborRAG key in `$TOKEN` whose role is `ingestor` or higher, sent as
+  `Authorization: Bearer $TOKEN` on the local stack too. The first key comes from
+  `harborrag auth bootstrap-admin`; see
   [Configure API authentication](configuration/workspace-mode.md#configure-api-authentication).
-  On the local stack, `env/.env.api` sets `HARBORRAG_AUTH_MODE=none`, which treats every
-  request as `owner`, so leave out the `Authorization` header there. A credential that
-  holds several tenants also sends `X-Tenant-Id`.
+  A key whose grants span every tenant also sends `X-Tenant-Id`.
 - The connection to schedule, named by its `project_id` and `connection_id`. The examples
   use the connection `demo/demo-tickets`; replace it with one of yours, which
   `GET /v1/admin/connections` or `harborrag connections list` lists. Terms such as
@@ -237,6 +237,7 @@ Each slot's `outcome` and `reason`:
 | `skipped` | `disabled_by_setting` | `schedules.enabled` is `false`. |
 | `skipped` | `connection_deleting` | The connection is being deleted. |
 | `skipped` | `reference_not_found` | The project or the connection no longer exists. |
+| `skipped` | `start_failed` | The run could not be started, for example because the database or Temporal was down. It is recorded once the database answers again, for up to about two hours after the slot came due, and does not count toward `pause_after_failures`. When the run had been registered before the failure, the slot is `started` instead, and the run starts once Temporal is back. |
 | `skipped` | `null` | The run's own checks refused it, for example because the connection's stored settings no longer match its source type. The slot counts as a failed run toward `pause_after_failures`, and the API logs `Schedule slot could not start a run schedule_id=<schedule_id> error_type=<error_type>`. |
 
 A paused schedule fires no slots and records none, and a slot dropped after its catch-up

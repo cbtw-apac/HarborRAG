@@ -212,6 +212,7 @@ class SqlScheduleRepository:
         schedule_id: str,
         failed: bool,
         completed_at: datetime | None = None,
+        submitted_at: datetime | None = None,
     ) -> int:
         """Count a failed run or reset the count in one UPDATE; 0 for a missing schedule."""
         failures = ScheduleRow.consecutive_failures + 1 if failed else 0
@@ -227,6 +228,8 @@ class SqlScheduleRepository:
             .values(**values)
             .returning(ScheduleRow.consecutive_failures)
         )
+        if submitted_at is not None:
+            statement = statement.where(ScheduleRow.created_at <= submitted_at)
         async with self.sessions.begin() as session:
             stored = (await session.execute(statement)).scalar_one_or_none()
         return stored or 0
@@ -274,7 +277,13 @@ class SqlScheduleRepository:
             )
             if slot.outcome == "started":
                 await session.execute(
-                    _update_one(tenant_id, schedule_id).values(last_run_at=recorded_at)
+                    _update_one(tenant_id, schedule_id)
+                    .where(
+                        sa.or_(
+                            ScheduleRow.last_run_at.is_(None), ScheduleRow.last_run_at < recorded_at
+                        )
+                    )
+                    .values(last_run_at=recorded_at)
                 )
             await session.execute(_prune_slots(tenant_id, schedule_id))
 

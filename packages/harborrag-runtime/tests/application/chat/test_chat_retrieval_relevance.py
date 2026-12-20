@@ -17,9 +17,17 @@ from harborrag_runtime.application.chat.presenters import citation_marker
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRetrievalFacade, FakeRuntime
+from harborrag_runtime.testing.chat_fakes import (
+    FakeChatFacade,
+    FakeRetrievalFacade,
+    FakeRuntime,
+    tenant_reader,
+)
 
 pytestmark = pytest.mark.unit
+
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
 
 IDENTITY = ConversationIdentity("ACME", "reader-1", "session-1", "reader-1")
 
@@ -62,7 +70,9 @@ async def _complete(min_relevance: float) -> tuple[FakeChatFacade, dict]:
         "What does the release policy say?",
         tenant_id="ACME",
         principal_id="reader-1",
-        options=ChatExecutionOptions(session_id="session-1", user_id="reader-1"),
+        options=ChatExecutionOptions(
+            access=READER_ACCESS, session_id="session-1", user_id="reader-1"
+        ),
     )
     return chat, response.data
 
@@ -82,7 +92,6 @@ async def test_below_threshold_results_reach_neither_prompt_nor_citations() -> N
 @pytest.mark.asyncio
 async def test_threshold_of_zero_keeps_every_result() -> None:
     """The default must not silently change what existing deployments retrieve."""
-
     chat, _ = await _complete(0.0)
     prompt = chat.requests[0].messages[-1].content
 
@@ -93,7 +102,6 @@ async def test_threshold_of_zero_keeps_every_result() -> None:
 @pytest.mark.asyncio
 async def test_all_results_filtered_falls_back_to_the_no_sources_prompt() -> None:
     """Nothing relevant is the same situation as nothing retrieved."""
-
     chat, _ = await _complete(0.95)
     prompt = chat.requests[0].messages[-1].content
 

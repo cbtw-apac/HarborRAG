@@ -1,3 +1,5 @@
+"""A placeholder node fills a gap and never overwrites a concrete node."""
+
 from __future__ import annotations
 
 import pytest
@@ -12,11 +14,14 @@ from harborrag_core.ingestion import (
 from harborrag_core.schemas.storage import StorageOperationContext
 
 from .fakes import FakeFalkorDBClient
-from .test_knowledge import nodes, repository
+from .test_knowledge import nodes, repository, write_labels
+
+pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
 async def test_placeholder_nodes_only_fill_gaps_and_never_overwrite() -> None:
+    """Placeholders go through the create-or-refresh-placeholder path only."""
     # A placeholder shares the real node's key so the concrete projection can claim
     # it later. Writing it with a plain SET would downgrade an existing concrete
     # node to a stub whenever another document's batch re-projects.
@@ -35,7 +40,9 @@ async def test_placeholder_nodes_only_fill_gaps_and_never_overwrite() -> None:
         attributes={"placeholder": True},
     )
 
-    await graph.write_projection((*nodes(), placeholder), (), context=context)
+    await graph.write_projection(
+        (*nodes(), placeholder), (), labels=write_labels(), context=context
+    )
 
     placeholder_calls = [
         (statement, parameters)

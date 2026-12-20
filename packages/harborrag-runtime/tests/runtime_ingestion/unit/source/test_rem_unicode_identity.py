@@ -115,6 +115,7 @@ def _projected_versions(resources: ReleaseResources) -> set[str]:
 async def test_composed_and_decomposed_names_are_two_documents_and_two_file_nodes(
     tmp_path: Path,
 ) -> None:
+    """Two names that differ only in Unicode form publish as two documents and file nodes."""
     root = _root(tmp_path)
     _write(root, _COMPOSED, "# Demo menu\n\nEspresso is served until noon.\n")
     _write(root, _DECOMPOSED, "# Demo rota\n\nThe night shift starts at nine.\n")
@@ -146,6 +147,7 @@ async def test_composed_and_decomposed_names_are_two_documents_and_two_file_node
 async def test_a_decomposed_name_published_under_its_collapsed_id_moves_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A document stored under its collapsed ID moves to its exact ID once, then settles."""
     root = _root(tmp_path)
     _write(root, _DECOMPOSED, "# Demo rota\n\nThe night shift starts at nine.\n")
     resources = build_release_resources(build_control_plane(tmp_path))
@@ -201,6 +203,7 @@ async def test_a_decomposed_name_published_under_its_collapsed_id_moves_once(
 
 @pytest.mark.asyncio
 async def test_reindex_rebuilds_a_decomposed_name_under_its_exact_id(tmp_path: Path) -> None:
+    """Reindex republishes a decomposed name under its exact document ID."""
     root = _root(tmp_path)
     _write(root, _DECOMPOSED, "# Demo rota\n\nThe night shift starts at nine.\n")
     resources = build_release_resources(build_control_plane(tmp_path))

@@ -24,8 +24,9 @@ from harborrag_core.ingestion import (
 )
 from harborrag_engine.ingestion.maintenance.reindex import DocumentReindexService, ReindexRequest
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
+from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
 
-from ...fixtures.connectors import DeterministicEmbedClient, SourceConnector, TextParser
+from ...fixtures.connectors import SourceConnector, TextParser
 from ...fixtures.release import (
     ReleaseResources,
     build_control_plane,
@@ -35,6 +36,8 @@ from ...fixtures.release import (
     release_request,
 )
 from ...fixtures.storage import InMemoryKnowledgeGraph, InMemoryVectorRepository
+
+pytestmark = pytest.mark.unit
 
 
 class _HeadingParser(TextParser):
@@ -55,7 +58,6 @@ class _HeadingParser(TextParser):
 @pytest.mark.asyncio
 async def test_release_publishes_a_titled_page_with_an_empty_body(tmp_path: Path) -> None:
     """The pure function can only show the shape; this shows the gate actually flipped."""
-
     control = build_control_plane(tmp_path)
     store = MemoryObjectStore()
     connector = SourceConnector()
@@ -83,9 +85,11 @@ async def test_release_publishes_a_titled_page_with_an_empty_body(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_release_publishes_a_heading_only_page_instead_of_failing(tmp_path: Path) -> None:
-    """Before the gate agreed with segmentation this raised ValueError: vector
-    projection batch must not be empty, at stage=BuildProjections."""
+    """A page that normalizes to headings only is published, not failed.
 
+    Before the gate agreed with segmentation this raised ValueError: vector
+    projection batch must not be empty, at stage=BuildProjections.
+    """
     control = build_control_plane(tmp_path)
     store = MemoryObjectStore()
     connector = SourceConnector()
@@ -111,9 +115,11 @@ async def test_release_publishes_a_heading_only_page_instead_of_failing(tmp_path
 
 @pytest.mark.asyncio
 async def test_release_skips_a_heading_only_attachment_rather_than_failing(tmp_path: Path) -> None:
-    """An attachment gets no title fallback, so it must still exit cleanly as
-    UNSUPPORTED -- the crash it used to take was the real defect, not the skip."""
+    """A heading-only attachment is skipped as UNSUPPORTED instead of crashing.
 
+    An attachment gets no title fallback, so it must still exit cleanly as
+    UNSUPPORTED -- the crash it used to take was the real defect, not the skip.
+    """
     control = build_control_plane(tmp_path)
     store = MemoryObjectStore()
     connector = SourceConnector()
@@ -151,16 +157,15 @@ async def test_release_skips_a_heading_only_attachment_rather_than_failing(tmp_p
 
 @pytest.mark.asyncio
 async def test_reindex_rechunks_a_heading_only_page_from_canonical(tmp_path: Path) -> None:
-    """The synthesized paragraph has to be *in* the canonical content, not just in the
-    chunks.
+    """The synthesized paragraph is in the canonical content, not just in the chunks.
 
     Reindex enters at release_prepared and so runs neither the capture gate nor the
     title fallback -- it re-chunks whatever canonical holds. If the fallback lived only
     in the chunking step, a chunk-strategy reindex would rebuild this document into a
     route with no evidence and hit the same empty-batch ValueError the release path just
-    stopped taking.
+    stopped taking. A chunk-strategy change is the lane that rebuilds chunks from canonical,
+    and the canonical is reused, not parsed again.
     """
-
     control = build_control_plane(tmp_path)
     resources = ReleaseResources(
         control=control,
@@ -178,7 +183,6 @@ async def test_reindex_rechunks_a_heading_only_page_from_canonical(tmp_path: Pat
         )
         assert first.published is True
 
-        # A chunk-strategy change is the lane that rebuilds chunks from canonical.
         job = await DocumentReindexService(dependencies).run(
             ReindexRequest(
                 reindex_job_id="reindex-headings-1",
@@ -192,4 +196,4 @@ async def test_reindex_rechunks_a_heading_only_page_from_canonical(tmp_path: Pat
 
         assert job.status == ReindexJobState.COMPLETED
         assert job.published_count == 1
-        assert resources.parser.calls == 1  # canonical was reused, not re-parsed
+        assert resources.parser.calls == 1

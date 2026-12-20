@@ -17,10 +17,11 @@ import re
 from collections.abc import Sequence
 
 from harborrag_core.domain.retrieval import RetrievalResult
+from harborrag_core.security.citation_links import safe_citation_uri
 from harborrag_runtime.memory.messages import CitationRecord
 from harborrag_runtime.observability.chat_telemetry import CitationCheck
 
-from .presenters import citation_uri, display_text
+from .presenters import display_text
 
 SNIPPET_LIMIT = 300
 _MAX_RANGE = 20
@@ -225,7 +226,7 @@ def citation_record(n: int, result: RetrievalResult) -> CitationRecord:
         or display_text(document_id, 128)
         or "Untitled document",
         snippet=snippet(result.text),
-        url=citation_uri(locator),
+        url=safe_citation_uri(locator.get("uri") if isinstance(locator, dict) else None),
         page=page if isinstance(page, int) and not isinstance(page, bool) else None,
         document_version_id=document_version_id if isinstance(document_version_id, str) else None,
         document_kind=document_kind if isinstance(document_kind, str) and document_kind else None,

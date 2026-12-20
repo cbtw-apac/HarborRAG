@@ -29,9 +29,10 @@ the variables that locate them. Settings an administrator changes at runtime are
 | `HARBORRAG_CONTROL_DB_URL` | `sqlite+aiosqlite:///./harborrag_control.db` | Control database, where connections, runs and settings live; must not be SQLite unless `HARBORRAG_ENV=dev` |
 | `HARBORRAG_CONTROL_DB_POOL_SIZE` | `40` | Connections each Postgres control-database pool keeps, 1 to 100 |
 | `HARBORRAG_CONTROL_DB_MAX_OVERFLOW` | `32` | Extra connections each pool opens under load, 0 to 200 |
-| `HARBORRAG_ACCESS_DB_URL` | None | Read-only database login for permission lookups. The process that opens the access store refuses to start without it when `HARBORRAG_ENV` is `staging` or `prod`, and refuses a PostgreSQL login that can write to or block writes to an access table, or create objects in the database or in a schema. It also refuses a SQLite URL outside `dev`, and an in-memory SQLite URL in any environment. In `dev` it falls back to the control database |
+| `HARBORRAG_ACCESS_DB_URL` | None | Read-only database login for permission lookups. The process that opens the access store refuses to start without it when `HARBORRAG_ENV` is `staging` or `prod`, and refuses a PostgreSQL login that can write to or block writes to an access table, or create objects in the database or in a schema. It also refuses a SQLite URL outside `dev`, and an in-memory SQLite URL in any environment. In `dev` it falls back to the control database An MCP server started from a checkout fills it in for the local stack, but not when you set your own `HARBORRAG_CONTROL_DB_URL`: then set this one too |
 | `HARBORRAG_ACCESS_LOOKUP_TIMEOUT_SECONDS` | `2.0` | Longest one permission lookup may take, above 0 and at most 30; a lookup that takes longer is refused as unavailable |
-| `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` | `60` | Seconds a resolved key is reused, 1 to 60; a revoked key stops working within this time |
+| `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` | `60` | Seconds a resolved key is reused, 1 to 60; a revoked key stops working within this time on every route, on every replica. The access routes under `/v1/admin` (`users`, `groups`, `grants`, `keys` and `access/explain`) load the calling key again on each call, so they refuse a revoked key at once. Every other `/v1/admin` route, such as `settings`, `projects`, `connections`, `schedules`, `ingestions` and `failures`, stops it only within this time |
+| `HARBORRAG_RETRIEVAL_OVER_FETCH_FACTOR` | `3` | Search hits the first search pass reads for each result asked for, 1 to 10, with at least 20 and at most 1,000 hits per pass. The final access check drops hits the caller may not read and hits of a replaced document version, and a pass that leaves too few results reads a wider window. A higher value costs more on each search and needs fewer passes when many hits are dropped |
 | `HARBORRAG_SECRETS_ENCRYPTION_KEY` | None | Encrypts stored connector credentials; with a control database that is not SQLite, every process that opens them (API, worker, checkout CLI) needs it, with the same value |
 | `HARBORRAG_TEMPORAL_TARGET` | `localhost:7233` | Temporal frontend |
 | `HARBORRAG_TEMPORAL_NAMESPACE` | `connection.namespace` in `config/temporal.yaml`, `harborrag` as shipped | Temporal namespace; give each deployment its own, because Temporal Schedule and workflow IDs are unique only within a namespace |
@@ -46,6 +47,7 @@ the variables that locate them. Settings an administrator changes at runtime are
 | `HARBORRAG_FALKORDB_PORT` | `6379` | FalkorDB port |
 | `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph name |
 | `HARBORRAG_FALKORDB_MAX_CONNECTIONS` | `32` | FalkorDB connection pool size |
+| `HARBORRAG_FALKORDB_OPERATION_TIMEOUT_SECONDS` | `30` | Seconds allowed for one FalkorDB command, above 0; also the time limit of each graph label read, so raise it for a large tenant. If FalkorDB's `TIMEOUT_MAX` is set, it must be `0` or at least this value in milliseconds |
 | `HARBORRAG_FALKORDB_ALLOW_INSECURE_REMOTE` | `false` | Development-only acknowledgement for FalkorDB without SSL that is not on loopback; ignored outside `dev` |
 | `HARBORRAG_GRAPH_RELATION_REPAIR_CONCURRENCY` | `8` | Concurrent graph relation repairs |
 | `HARBORRAG_RETIRED_VERSION_RETENTION_DAYS` | `30` | Days a retired document version keeps its object-store artifacts after projection cleanup; `0` purges at once, `off` keeps them |
@@ -126,7 +128,10 @@ The MCP server keeps transport and tool policy separate from model policy.
 | --- | --- | --- |
 | `HARBORRAG_MCP_CONFIG_PATH` | `config/mcp/server.yaml` | Versioned tool defaults, limits, enablement and tenant overrides |
 | `HARBORRAG_MCP_AUDIT_PATH` | `.harborrag/mcp-audit.jsonl` | Owner-only audit output of the `harborrag-mcp` launch; a relative path is under the home directory. The launch creates a missing directory with mode `0700`, and refuses to start when the directory grants access to other users or belongs to another user. A server built in Python passes `audit=McpAuditLog(path=...)` |
-| `HARBORRAG_MCP_BEARER_TOKEN` | None | Local HTTP owner token; at least 32 bytes |
+| `HARBORRAG_MCP_BEARER_TOKEN` | None | HTTP owner token, at least 32 bytes. It edits the server's configuration and reads no data; required in `local` mode |
+| `HARBORRAG_MCP_AUTH_MODE` | `local` | How the HTTP server authenticates. Both modes accept HarborRAG keys. `local` also requires the owner token and answers loopback host names only; `api_key` serves the host names in `HARBORRAG_MCP_ALLOWED_HOSTS`, such as a TLS proxy's, and accepts the owner token only with `HARBORRAG_MCP_ALLOW_OWNER_TOKEN=true`. See [Operate the MCP server](../detailed-guides/mcp-server/server-operations.md#how-harborrag-keys-work) |
+| `HARBORRAG_MCP_ALLOW_OWNER_TOKEN` | `false` | `true` accepts the owner token in `api_key` mode, from any client that reaches the server. It lists every tenant and edits the configuration for all of them. Any other value keeps it ignored, with a warning |
+| `HARBORRAG_MCP_API_KEY` | None | The HarborRAG key a stdio server acts for; set it in the environment the MCP client starts the server with. Without a well-formed key issued for the server's `HARBORRAG_ENV`, stdio [refuses to start](../detailed-guides/mcp-server/server-operations.md#start-up-refusals) |
 | `HARBORRAG_MCP_HOST` | `127.0.0.1` | HTTP bind address. One that is not loopback is refused outside a development container; see `HARBORRAG_MCP_ALLOW_INSECURE_BIND` |
 | `HARBORRAG_MCP_ALLOWED_HOSTS` | None | Comma-separated host names the HTTP server answers besides `127.0.0.1`, `localhost` and `::1`, such as a reverse proxy's |
 | `HARBORRAG_MCP_ALLOW_INSECURE_BIND` | `false` | `true` accepts a bind beyond loopback, where tokens travel over plain HTTP. Honoured only with `HARBORRAG_ENV=dev` and with `HARBORRAG_MCP_ALLOWED_HOSTS` set. The Compose launcher sets it for its container, whose port Docker publishes on loopback |
@@ -143,7 +148,7 @@ positive integer stops the launcher.
 
 `scripts/deployment/dev.sh bootstrap` creates `env/.env.mcp` with a generated bearer
 token. See [Operate the MCP server](../detailed-guides/mcp-server/server-operations.md)
-for reader keys and the status UI, or
+for HarborRAG keys and the status UI, or
 [Configure MCP tools](../detailed-guides/mcp-server/tool-configuration.md) for tool
 settings.
 

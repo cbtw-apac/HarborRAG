@@ -148,12 +148,10 @@ export function createChatMethods(options: HarborClientOptions) {
         throw new HarborChatStreamError("invalid_event", "The server returned an invalid JSON event");
       }
       if (event === "error") {
-        if (typeof data.code !== "string" || typeof data.message !== "string") {
-          throw new HarborChatStreamError(
-            "invalid_event", "The server's error event is missing its code or message",
-          );
-        }
-        throw new HarborChatStreamError(data.code, data.message);
+        throw new HarborChatStreamError(
+          typeof data.code === "string" ? data.code : "stream_error",
+          typeof data.message === "string" ? data.message : "The server ended the stream with an error",
+        );
       }
       if (event === "run.completed") {
         if (typeof data.completion_id !== "string" || typeof data.answer !== "string") {

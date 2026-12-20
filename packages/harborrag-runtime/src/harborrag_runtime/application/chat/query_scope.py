@@ -21,6 +21,7 @@ from harborrag_core.ports.conversation import ConversationIdentity
 from harborrag_core.ports.usage import ModelUsageRecord
 from harborrag_runtime.chat import ChatPrompt
 from harborrag_runtime.memory.access import MemoryAccess
+from harborrag_runtime.memory.messages import made_under_other_access
 
 from .preparation import ChatTurnResources
 
@@ -63,8 +64,24 @@ class ScopeCheck:
     refusal: str | None = None
 
 
-async def scope_history(resources: ChatTurnResources, access: MemoryAccess) -> ScopeHistory:
-    """Return the session's last exchanges for the scope check; none for a one-off."""
+async def scope_history(
+    resources: ChatTurnResources, access: MemoryAccess, *, reader_fingerprint: str
+) -> ScopeHistory:
+    """Return the session's last exchanges for the scope check; none for a one-off.
+
+    The read is the scope check's own, and a store failure propagates, so the check fails
+    closed. An answer made under other access than ``reader_fingerprint`` names, or stored
+    before access control, is sent as ``""``. Its question is sent as stored.
+
+    Args:
+        resources: The turn's ports.
+        access: The caller's own conversation key, with its session.
+        reader_fingerprint: ``caller_scope_fingerprint`` of the caller asking now.
+
+    Returns:
+        One ``user`` and ``assistant`` pair per exchange, oldest first, each side cut to
+        ``SCOPE_HISTORY_MAX_CHARS``.
+    """
     if access.session_id is None:
         return []
     turns = await resources.memory.recent(
@@ -79,7 +96,9 @@ async def scope_history(resources: ChatTurnResources, access: MemoryAccess) -> S
     return [
         {
             "user": turn.user_content[:SCOPE_HISTORY_MAX_CHARS],
-            "assistant": turn.assistant_content[:SCOPE_HISTORY_MAX_CHARS],
+            "assistant": ""
+            if made_under_other_access(turn.access_fingerprint, reader_fingerprint)
+            else turn.assistant_content[:SCOPE_HISTORY_MAX_CHARS],
         }
         for turn in turns
     ]

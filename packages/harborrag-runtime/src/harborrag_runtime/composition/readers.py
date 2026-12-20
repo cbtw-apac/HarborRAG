@@ -1,7 +1,12 @@
 """Reader-only service composition and ownership.
 
 Everything built here only reads. Over Postgres the application refuses to start
-when the MCP login can read a table outside the MCP allow-list.
+when the MCP login can read a table outside the MCP allow-list, write to any table, or
+create objects. The key check, the tool registry and the retrieval service share this
+application's one access service and its one connection pool, which reads permissions
+on the access database login. In dev without ``HARBORRAG_ACCESS_DB_URL`` it reads on
+the control database login instead, which in the MCP server is the MCP login. Open no
+second access service here.
 """
 
 from __future__ import annotations
@@ -22,6 +27,8 @@ if TYPE_CHECKING:
 
     from harborrag_core.ports.tenant_directory import TenantDirectory
     from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
+    from harborrag_engine.security import AccessService
+    from harborrag_runtime.composition.access import AccessResources
     from harborrag_runtime.config.settings import RuntimeSettings
     from harborrag_runtime.config_store import CachedConfigProvider
 
@@ -40,6 +47,10 @@ class ReaderApplication:
         config_provider: Tenant-level settings over Postgres, or None on SQLite.
         tenant_directory: Finds the tenants that hold content, or None on SQLite.
             It crosses tenants, so reader tools never receive it.
+        access: Resolves each caller's key and checks each request for the key check,
+            the tool registry and the retrieval service's final check, which share its
+            cache and pool. It reads through ``HARBORRAG_ACCESS_DB_URL``, or in dev without
+            it ``HARBORRAG_CONTROL_DB_URL``.
     """
 
     settings: RuntimeSettings
@@ -47,43 +58,61 @@ class ReaderApplication:
     _service: RuntimeRetrievalService | None = field(default=None, init=False, repr=False)
     config_provider: CachedConfigProvider | None = field(default=None, init=False, repr=False)
     tenant_directory: TenantDirectory | None = field(default=None, init=False, repr=False)
+    access: AccessService = field(init=False, repr=False)
+    _access_resources: AccessResources = field(init=False, repr=False)
     _config_engine: AsyncEngine | None = field(default=None, init=False, repr=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Build the facades, the tool catalog and the Postgres-backed readers."""
+        """Build the facades, the tool catalog, the access service and the Postgres readers.
+
+        Raises:
+            HarborConfigurationError: The access database URL is missing outside dev, or
+                is not a usable database URL.
+        """
+        from harborrag_runtime.composition import access as access_composition
+
         self.retrieval = RetrievalFacade(self)
         self.graph = GraphFacade(self)
         self.knowledge = KnowledgeFacade(self)
         self.tools = build_reader_tool_catalog(self, self.references)
         self.invoker = ToolInvoker(self.tools, audit=build_tool_execution_audit())
+        self._access_resources = access_composition.open_access_resources(self.settings)
+        self.access = self._access_resources.service
         self._build_control_database_readers()
 
     async def _retrieval_service(self) -> RuntimeRetrievalService:
-        """Connect the retrieval backends on first use and reuse them afterwards."""
+        """Connect the retrieval backends on first use and reuse them afterwards.
+
+        Retrieval checks with this application's access service and never closes it.
+        """
         async with self._lock:
             if self._service is None:
                 from harborrag_runtime.retrieval.composition import connect_retrieval_service
 
-                self._service = await connect_retrieval_service(self.settings)
+                self._service = await connect_retrieval_service(self.settings, access=self.access)
             return self._service
 
     async def start(self) -> None:
-        """Start the settings provider, check the login's grants, then connect retrieval.
+        """Start the settings provider, check both logins' grants, then connect retrieval.
 
         Over Postgres, a connection as the MCP login that can read a table outside
-        the MCP allow-list stops the start before any retrieval backend connects.
+        the MCP allow-list, write to any table, or create objects, stops the start
+        before any retrieval backend connects. So does an access login that can write
+        to or block an access table, outside dev.
 
         Raises:
-            HarborUnavailableError: The settings store is unreachable, or the
-                login's grants cannot be read.
+            HarborUnavailableError: The settings store is unreachable, or a login's
+                grants cannot be read.
             HarborConfigurationError: The MCP login can read a table outside its
-                allow-list; the message names the tables.
+                allow-list, write to a table or create objects, or the access login can
+                write to or block an access table. The message names what it reaches.
         """
         if self.config_provider is not None:
             await self.config_provider.start()
         if self._config_engine is not None:
             await _require_reader_grants(self._config_engine)
+        await self._access_resources.start()
         await self._retrieval_service()
 
     def _build_control_database_readers(self) -> None:
@@ -110,11 +139,32 @@ class ReaderApplication:
         self.tenant_directory = SqlTenantDirectory(self._config_engine)
 
     async def aclose(self) -> None:
-        """Stop the settings provider and release every connection this application opened."""
-        if self.config_provider is not None:
-            await self.config_provider.aclose()
-        if self._config_engine is not None:
-            await self._config_engine.dispose()
+        """Stop the settings provider and release every connection this application opened.
+
+        The settings provider closes first, then its connection pool, then retrieval, then
+        the access pool retrieval checks with. Each one closes even when an earlier close
+        fails, and the failure still propagates. When several fail, the last failure
+        propagates with the earlier one as its context.
+        """
+        try:
+            await self._close_settings_readers()
+        finally:
+            try:
+                await self._close_retrieval()
+            finally:
+                await self._access_resources.aclose()
+
+    async def _close_settings_readers(self) -> None:
+        """Stop the settings provider, then dispose of its pool even when the stop fails."""
+        try:
+            if self.config_provider is not None:
+                await self.config_provider.aclose()
+        finally:
+            if self._config_engine is not None:
+                await self._config_engine.dispose()
+
+    async def _close_retrieval(self) -> None:
+        """Close the retrieval service once, if it was connected."""
         async with self._lock:
             if self._service is not None:
                 service, self._service = self._service, None
@@ -122,22 +172,24 @@ class ReaderApplication:
 
 
 async def _require_reader_grants(engine: AsyncEngine) -> None:
-    """Refuse to serve while the MCP login can read a table outside its allow-list.
+    """Refuse to serve while the MCP login can read off its allow-list, write or create.
 
-    The fix comes before the table names, because a start-up report may cut a long
-    list short.
+    The fix comes before the names, because a start-up report may cut a long list
+    short. An entry can come from a role membership or an ownership as well as from a
+    grant to the login itself, so the message names all three.
     """
     from harborrag_adapters.repositories.database.control_plane.reader_grants import (
         MCP_READER_LOGIN,
         tables_beyond_reader_grants,
     )
 
-    tables = await tables_beyond_reader_grants(engine)
-    if tables:
+    reached = await tables_beyond_reader_grants(engine)
+    if reached:
         raise HarborConfigurationError(
-            f"Postgres login {MCP_READER_LOGIN} can read {len(tables)} tables outside the MCP "
-            "allow-list; apply the control-plane migrations, which set its grants, or revoke "
-            f"its SELECT on: {', '.join(tables)}"
+            f"Postgres login {MCP_READER_LOGIN} reaches {len(reached)} tables, databases or "
+            "schemas beyond its read-only MCP allow-list; apply the control-plane "
+            "migrations, which set its grants, or remove the grant, membership or ownership "
+            f"behind each of: {', '.join(reached)}"
         )
 
 

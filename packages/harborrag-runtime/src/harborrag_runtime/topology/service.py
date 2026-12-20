@@ -15,6 +15,7 @@ from harborrag_adapters.topology.artifacts import ExtractionArtifacts
 from harborrag_core.chunking import ChunkRecord, RecordKind
 from harborrag_core.chunking.identity import encoded_identifier
 from harborrag_core.contracts import HarborConflictError
+from harborrag_core.contracts.errors import SourceLabelsInvalidError
 from harborrag_core.ingestion import DocumentVersionSnapshot
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_core.ports.artifacts import ChunkArtifactReaderPort
@@ -30,6 +31,7 @@ from harborrag_core.topology import (
     ExtractionProfile,
     TopologyJob,
 )
+from harborrag_engine.ingestion.release.models import DocumentLabelReader, stored_document_labels
 from harborrag_engine.topology.assembly import assemble_observations, build_identity
 from harborrag_engine.topology.build_builder import EnrichmentBuildBuilder
 
@@ -59,8 +61,8 @@ type ExtractorFactory = Callable[
 type DerivationRunner = Callable[[str, str], Awaitable[dict[str, str]]]
 
 
-class VersionReader(Protocol):
-    """Reads document version snapshots."""
+class VersionReader(DocumentLabelReader, Protocol):
+    """Reads document version snapshots and the labels stored on documents."""
 
     async def get_version(self, document_version_id: str) -> DocumentVersionSnapshot | None:
         """Return the document version's snapshot, or ``None`` when it does not exist."""
@@ -193,7 +195,7 @@ class TopologyEnrichmentService:
         except asyncio.CancelledError:
             await asyncio.shield(self._fail(job, "cancelled"))
             raise
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - a failed job is recorded and logged
             if deferred := _deferred_error(error):
                 try:
                     await repository.defer_job(
@@ -204,7 +206,7 @@ class TopologyEnrichmentService:
                 except HarborConflictError:
                     pass
                 return TopologyRunResult(job.job_id, "deferred", error_code=str(deferred))
-            code = _failure_code(error)
+            code = failure_code(error)
             await self._fail(job, code)
             log_failure(
                 logger,
@@ -225,7 +227,7 @@ class TopologyEnrichmentService:
         try:
             async with asyncio.timeout(self._job_seconds):
                 states = await runner(tenant_id, result.build_id)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - derived products stay pending for a retry
             states = {"contextual": f"pending:{type(error).__name__}", "parents": "pending"}
         return replace(result, derived=states)
 
@@ -276,9 +278,14 @@ class TopologyEnrichmentService:
         )
 
     async def _process(self, job: TopologyJob) -> TopologyRunResult:
-        """Extract every chunk, then stage, project, verify and accept the build."""
+        """Extract every chunk, then stage, project, verify and accept the build.
+
+        The document's labels are read first, so an unlabelled document fails before any
+        model call.
+        """
         resources = self._resources
         context = StorageOperationContext.system(job.tenant_id)
+        labels = await stored_document_labels(resources.versions, job.document_id)
         inputs = await self._inputs(job)
         await resources.repository.prepare(job, tuple(value.chunk_id for value in inputs))
         checkpoints = {item.chunk_id: item for item in await resources.repository.checkpoints(job)}
@@ -337,8 +344,8 @@ class TopologyEnrichmentService:
         build = DocumentTopologyBuild.model_validate({**payload, "artifact": reference})
         await resources.repository.stage(job, build)
         await resources.repository.renew(job, lease_seconds=self._lease_seconds)
-        await resources.projection.write(build, context=context)
-        if not await resources.projection.verify(build, context=context):
+        await resources.projection.write(build, labels=labels, context=context)
+        if not await resources.projection.verify(build, labels=labels, context=context):
             raise ValueError("topology graph projection verification failed")
         await resources.repository.mark_verified(job, build_id)
         if not await resources.repository.accept(job, build_id):
@@ -412,8 +419,18 @@ def _deferred_error(error: BaseException) -> EnrichmentDeferredError | None:
     return None
 
 
-def _failure_code(error: BaseException) -> str:
-    """Expose a root failure type without leaking provider or source text."""
+def failure_code(error: BaseException) -> str:
+    """Expose a root failure type without leaking provider or source text.
+
+    A document without valid labels fails with the ``source_labels_invalid`` code, the
+    one every other ingestion path records for it.
+
+    Args:
+        error: The failure a topology job or audit caught.
+
+    Returns:
+        The code a job or audit report records for the failure.
+    """
     while True:
         if isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
             error = error.exceptions[0]
@@ -423,4 +440,6 @@ def _failure_code(error: BaseException) -> str:
             error = original
             continue
         break
+    if isinstance(error, SourceLabelsInvalidError):
+        return error.error_code
     return type(error).__name__

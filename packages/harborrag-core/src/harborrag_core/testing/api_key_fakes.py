@@ -1,4 +1,4 @@
-"""In-memory MCP reader-key and tenant stores that enforce their ports' storage contexts.
+"""In-memory API key and tenant stores that enforce their ports' storage contexts.
 
 Each method checks its ``context`` the way the SQL adapters do: operations addressed by
 key ID alone, and tenant discovery, need a platform-scoped context; operations on one
@@ -21,7 +21,10 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class FakeApiKeyStore:
-    """``ApiKeyReader`` and ``ApiKeyManager`` over a dict of records keyed by key ID."""
+    """``ApiKeyReader`` and ``ApiKeyManager`` over a dict of records keyed by key ID.
+
+    The ports issue no keys, so a test seeds ``records`` directly.
+    """
 
     records: dict[str, ApiKeyRecord] = field(default_factory=dict)
 
@@ -31,17 +34,6 @@ class FakeApiKeyStore:
         """Return the record with ``key_id``, or ``None``; needs a platform context."""
         context.require_platform()
         return self.records.get(key_id)
-
-    async def create(self, record: ApiKeyRecord, *, context: StorageOperationContext) -> None:
-        """Store ``record``; needs a context scoped to the record's tenant.
-
-        Raises:
-            ValueError: A record with the same key ID is already stored.
-        """
-        context.require_tenant(record.tenant_id)
-        if record.key_id in self.records:
-            raise ValueError("a key with this id already exists")
-        self.records[record.key_id] = record
 
     async def revoke(
         self, key_id: str, *, at: datetime, by: str, reason: str, context: StorageOperationContext

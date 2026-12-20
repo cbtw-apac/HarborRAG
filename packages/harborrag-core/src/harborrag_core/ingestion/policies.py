@@ -16,6 +16,8 @@ from harborrag_core.contracts.errors import (
     HarborDeadlineExceeded,
     HarborRateLimitError,
     HarborUnavailableError,
+    SourceLabelsInvalidError,
+    SourceMappingError,
 )
 from harborrag_core.ingestion.errors import (
     ChunkValidationError,
@@ -115,6 +117,18 @@ _SIMPLE_FAILURES: tuple[KnownFailure, ...] = (
         False,
         "projection_verification_failed",
     ),
+    (
+        SourceMappingError,
+        FailureCategory.INVALID_CONFIGURATION,
+        False,
+        "source_mapping_invalid",
+    ),
+    (
+        SourceLabelsInvalidError,
+        FailureCategory.PUBLICATION_FAILURE,
+        False,
+        "source_labels_invalid",
+    ),
 )
 
 
@@ -181,6 +195,10 @@ class DocumentVersionTransitionPolicy:
 
     def require(self, current: DocumentVersionState, target: DocumentVersionState) -> None:
         """Raise unless ``current`` may move to ``target``.
+
+        Args:
+            current: State the document version is in.
+            target: State it is about to enter.
 
         Raises:
             PublicationConflictError: The transition is not allowed.
@@ -258,7 +276,7 @@ class CleanupPolicy:
 class SafeFailure:
     """A failure reduced to what may be stored and shown.
 
-    Args:
+    Attributes:
         category: Failure category.
         retryable: Whether the run may retry.
         code: Safe error code, free of document content.
@@ -275,6 +293,10 @@ class IngestionFailureClassifier:
     Infrastructure failures -- a dropped connection, a timeout, a full or
     unavailable object store -- are transient in every stage. Adapter-level
     types core cannot import (storage, S3, SQL drivers) are supplied by the runtime.
+
+    Args:
+        transient_errors: Extra infrastructure error types, transient in every stage.
+        known_failures: Extra error types with a fixed classification, matched first.
     """
 
     def __init__(
@@ -283,12 +305,6 @@ class IngestionFailureClassifier:
         *,
         known_failures: tuple[KnownFailure, ...] = (),
     ) -> None:
-        """Build a classifier.
-
-        Args:
-            transient_errors: Extra infrastructure error types, transient in every stage.
-            known_failures: Extra error types with a fixed classification, matched first.
-        """
         self._transient_errors = (*_TRANSIENT_ERRORS, *transient_errors)
         self._known_failures = (*known_failures, *_SIMPLE_FAILURES)
 
@@ -313,26 +329,26 @@ class IngestionFailureClassifier:
         if self._is_transient(error):
             return SafeFailure(
                 FailureCategory.TRANSIENT,
-                True,
-                f"{stage.lower()}_{type(error).__name__.lower()}",
+                retryable=True,
+                code=f"{stage.lower()}_{type(error).__name__.lower()}",
             )
         if isinstance(error, ProjectionWriteError):
             return SafeFailure(
                 _STAGE_CATEGORIES.get(stage, FailureCategory.TRANSIENT),
-                True,
-                "projection_write_failed",
+                retryable=True,
+                code="projection_write_failed",
             )
         if isinstance(error, PublicationConflictError):
             return SafeFailure(
                 FailureCategory.PUBLICATION_FAILURE,
-                False,
-                "publication_conflict",
+                retryable=False,
+                code="publication_conflict",
             )
         if isinstance(error, HarborConflictError):
             return SafeFailure(
                 _STAGE_CATEGORIES.get(stage, FailureCategory.CANONICAL_VALIDATION),
-                False,
-                "immutable_artifact_conflict",
+                retryable=False,
+                code="immutable_artifact_conflict",
             )
         category = _STAGE_CATEGORIES.get(stage, FailureCategory.TRANSIENT)
         retryable = not isinstance(error, (KeyError, TypeError, ValueError)) and category not in {

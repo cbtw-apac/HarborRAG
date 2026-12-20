@@ -6,6 +6,7 @@ import json
 from collections.abc import Iterator
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
@@ -13,6 +14,8 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.models.errors import HarborChatConnectionError
+
+pytestmark = pytest.mark.unit
 
 PATH = "/v1/chat/completions"
 
@@ -26,31 +29,34 @@ def service() -> MockAppService:
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, service: MockAppService, access: AccessFixture
+) -> Iterator[TestClient]:
     """Exercise admission and streaming through FastAPI."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings())) as test_client:
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, headers=access.headers("DEFAULT.admin")) as test_client:
         yield test_client
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_an_unknown_project_is_refused_before_any_frame(
-    client: TestClient, service: MockAppService, stream: bool
+def test_an_unknown_session_is_refused_before_any_frame(
+    client: TestClient, service: MockAppService, *, stream: bool
 ) -> None:
     """Reject unknown project references before calling the model."""
     response = client.post(
-        PATH, json={"message": "Hello", "project_ids": ["missing"], "stream": stream}
+        PATH, json={"message": "Hello", "session_id": "ses_missing", "stream": stream}
     )
 
-    assert response.status_code == 422
+    assert response.status_code == 404
     assert response.headers["content-type"].startswith("application/json")
-    assert response.json()["error"]["code"] == "reference_not_found"
+    assert response.json()["error"]["code"] == "not_found"
     assert not service.chat.requests
 
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_an_empty_project_is_a_409_before_any_frame(
-    client: TestClient, service: MockAppService, stream: bool
+    client: TestClient, service: MockAppService, *, stream: bool
 ) -> None:
     """Return a conflict for an empty project before opening a stream."""
     response = client.post(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from harborrag_adapters.repositories.object_store import (
@@ -16,6 +18,7 @@ from harborrag_core.ingestion import (
     ProcessingProfile,
     SourceIdentity,
 )
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
 from harborrag_engine.ingestion.source.models import (
@@ -25,8 +28,15 @@ from harborrag_engine.ingestion.source.models import (
 )
 from harborrag_runtime.ingestion.source.plan import SourcePlanRepository
 
+pytestmark = pytest.mark.unit
 
-def _planned() -> PlannedDocumentRelease:
+LABELS = SourceLabels(
+    "tenant-1", "prj_0000000000000000000000000000a11a", "src_0000000000000000000000000000d0c5"
+)
+
+
+def _planned(labels: SourceLabels | None = None) -> PlannedDocumentRelease:
+    """Return the plan entry of ``guide.md``, carrying ``labels`` when given."""
     return PlannedDocumentRelease(
         document_id="document-1",
         request=DocumentReleaseRequest(
@@ -54,12 +64,14 @@ def _planned() -> PlannedDocumentRelease:
                 sparse_encoder_profile="sparse-v1",
                 graph_projection_version="graph-v1",
             ),
+            labels=labels,
         ),
     )
 
 
 @pytest.mark.asyncio
 async def test_source_plan_round_trip_is_immutable_and_reference_only() -> None:
+    """A plan written twice keeps one artifact, found and read back by its reference."""
     store = MemoryObjectStore()
     context = StorageOperationContext.system(tenant_id="tenant-1")
     async with store:
@@ -101,6 +113,7 @@ async def test_source_plan_round_trip_is_immutable_and_reference_only() -> None:
 
 @pytest.mark.asyncio
 async def test_plan_index_and_pages_locate_documents_without_the_whole_plan() -> None:
+    """The index locates a document's page, and a missing page reads as None."""
     store = MemoryObjectStore()
     context = StorageOperationContext.system(tenant_id="tenant-1")
     planned = tuple(_planned() for _ in range(5))
@@ -135,6 +148,7 @@ async def test_plan_index_and_pages_locate_documents_without_the_whole_plan() ->
 
 
 def _planned_named(document_id: str) -> PlannedDocumentRelease:
+    """Return the ``guide.md`` plan entry under another document ID."""
     return PlannedDocumentRelease(document_id=document_id, request=_planned().request)
 
 
@@ -165,6 +179,7 @@ async def test_a_paged_plan_is_found_by_its_index_and_read_page_by_page() -> Non
 
 @pytest.mark.asyncio
 async def test_a_whole_plan_from_an_older_run_is_still_readable_as_documents() -> None:
+    """A plan written whole, before plans were paged, still reads as one page."""
     store = MemoryObjectStore()
     context = StorageOperationContext.system(tenant_id="tenant-1")
     planned = (_planned_named("document-a"), _planned_named("document-b"))
@@ -212,3 +227,54 @@ async def test_reading_a_plan_whose_page_is_missing_fails_instead_of_skipping_it
         documents = await repository.documents(reference, context=context)
         with pytest.raises(ValueError, match="page is missing"):
             [page async for page in documents.pages()]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_plan_entry_round_trips_labels() -> None:
+    """A plan page keeps each entry's labels, read back as ``SourceLabels``.
+
+    Mutant killed: ``_dump`` or ``_load`` drops ``"labels"``. Every document of the run
+    would then reach capture unlabelled.
+    """
+    store = MemoryObjectStore()
+    context = StorageOperationContext.system(tenant_id="tenant-1")
+    async with store:
+        repository = SourcePlanRepository(
+            ImmutableArtifactWriter(store), ImmutableArtifactReader(store)
+        )
+        reference = await repository.put_pages_and_index(
+            task_id="task-6", scan_id="scan-6", planned=(_planned(LABELS),), context=context
+        )
+        pages = [
+            page async for page in (await repository.documents(reference, context=context)).pages()
+        ]
+
+    (loaded,) = pages[0]
+    assert loaded.request.labels == LABELS
+    assert isinstance(loaded.request.labels, SourceLabels)
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_plan_entry_without_labels_loads_as_none() -> None:
+    """An entry stored before labels existed loads with no labels, and is written as before.
+
+    Mutants killed: ``_load`` reads ``request["labels"]`` without a default, so every
+    plan stored before the deploy fails with ``KeyError``; ``_dump`` writes
+    ``"labels": null``, so a re-written pre-deploy page no longer matches its bytes.
+    """
+    store = MemoryObjectStore()
+    context = StorageOperationContext.system(tenant_id="tenant-1")
+    async with store:
+        repository = SourcePlanRepository(
+            ImmutableArtifactWriter(store), ImmutableArtifactReader(store)
+        )
+        reference = await repository.put(
+            task_id="task-7", scan_id="scan-7", planned=(_planned(),), context=context
+        )
+        stored = json.loads(await ImmutableArtifactReader(store).get(reference, context=context))
+        loaded = await repository.get(reference, context=context)
+
+    assert "labels" not in stored[0]["request"]
+    assert loaded[0].request.labels is None

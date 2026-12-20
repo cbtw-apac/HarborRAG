@@ -19,6 +19,7 @@ from harborrag_runtime.testing.chat_fakes import (
     FakeRetrievalFacade,
     FakeRuntime,
     FakeUsageRepository,
+    tenant_reader,
 )
 from harborrag_runtime.testing.chat_service_double import (
     ANSWER,
@@ -28,6 +29,9 @@ from harborrag_runtime.testing.chat_service_double import (
 )
 
 pytestmark = pytest.mark.unit
+
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
 
 TENANT = "ACME"
 READER = "reader-1"
@@ -53,7 +57,13 @@ async def _service(
                 ConversationIdentity(TENANT, READER, session_id, READER), project_id="demo"
             )
     catalog = FakeConnectionCatalog()
-    catalog.add("demo", "demo/demo-tickets", ("scope-demo-tickets",), documents=4)
+    catalog.add(
+        "demo",
+        "demo/demo-tickets",
+        ("scope-demo-tickets",),
+        source_id="src_demo_tickets",
+        documents=4,
+    )
     retrieval = FakeRetrievalFacade(PASSAGES)
     runtime = FakeRuntime(chat, retrieval)
     kwargs: dict[str, object] = {
@@ -77,7 +87,7 @@ def _ask(service: ChatApplicationService, session_id: str):  # type: ignore[no-u
         "Who has Go experience?",
         tenant_id=TENANT,
         principal_id=READER,
-        options=ChatExecutionOptions(session_id=session_id, user_id=READER),
+        options=ChatExecutionOptions(access=READER_ACCESS, session_id=session_id, user_id=READER),
     )
 
 
@@ -196,7 +206,7 @@ async def test_a_stream_that_reports_usage_then_fails_is_still_accounted_for() -
         "Who has Go experience?",
         tenant_id=TENANT,
         principal_id=READER,
-        options=ChatExecutionOptions(session_id="ses_a", user_id=READER),
+        options=ChatExecutionOptions(access=READER_ACCESS, session_id="ses_a", user_id=READER),
     )
     with pytest.raises(ChatModelUnavailableError):
         async for _ in events:

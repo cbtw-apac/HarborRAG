@@ -14,9 +14,10 @@ For the request and response contract, see [Chat](README.md).
 | `HARBORRAG_API_REQUEST_TIMEOUT_SECONDS` | `120` | Deadline of one completion; past it the request fails with `504`. It also bounds a `stream: true` completion, whose answer is complete before the stream opens |
 | `HARBORRAG_API_STREAM_TIMEOUT_SECONDS` | `600` | Lifetime of a streamed response body |
 
-Chat retrieval always runs hybrid search, which combines dense (embedding)
-and sparse (keyword) matching. `local_semantic` retrieval, with its bounded
-graph expansion, is optional and adds work only to `classic` turns; see
+Chat retrieval always runs `flat` hybrid search, which combines dense (embedding)
+and sparse (keyword) matching, and never reads the knowledge graph. Its first search
+pass reads `HARBORRAG_RETRIEVAL_OVER_FETCH_FACTOR` (`3`) times as many hits as passages
+asked for, and a wider pass follows when the final access check leaves too few; see
 [Retrieval and models](README.md#retrieval-and-models).
 
 ## Request rates and concurrency
@@ -24,9 +25,9 @@ graph expansion, is optional and adds work only to `classic` turns; see
 Two limiters guard `POST /v1/chat/completions`. Both answer `429 rate_limited`
 when a request would exceed them.
 
-The per-second limiter allows each principal (the authenticated credential)
-`HARBORRAG_HTTP_RATE_CHAT` completions per second, `2` by default, and answers
-with a `Retry-After` header. Other `/v1` routes share
+The per-second limiter allows each caller (the person or service behind the key, so
+all of its keys share one window) `HARBORRAG_HTTP_RATE_CHAT` completions per second,
+`2` by default, and answers with a `Retry-After` header. Other `/v1` routes share
 `HARBORRAG_HTTP_RATE_DEFAULT`, `10` per second.
 
 The capacity limiter counts requests per minute and requests in flight at
@@ -39,10 +40,9 @@ three scopes:
 | Tenant | `HARBORRAG_API_REQUESTS_PER_MINUTE_PER_TENANT` (`600`) | `HARBORRAG_API_MAX_INFLIGHT_PER_TENANT` (`40`) |
 
 - All three scopes must admit a request.
-- People with distinct signed user claims get separate user allowances, even
-  behind one credential; the principal and tenant limits still apply to them
-  together. With `HARBORRAG_AUTH_MODE=none`, every caller shares the one
-  `DEFAULT_USER` allowance.
+- A person's keys share one user allowance, and each person has their own, even in
+  the same tenant. A service key's allowance belongs to its service group. The
+  principal and tenant limits still apply to all of them together.
 - A rejection names the scope that refused it in `details.limit_scope`
   (`user`, `principal` or `tenant`) and the limit in `details.limit_kind`
   (`requests_per_minute` or `max_inflight`).
@@ -80,7 +80,8 @@ in-memory fallback coordinates only one process.
 
 Send an `Idempotency-Key` header, 1 to 128 characters, on
 `POST /v1/chat/completions` to make a retry safe; the body takes no key. A key
-is scoped to the tenant and the signed user and is kept for 24 hours. After
+is scoped to the tenant, the user and the part of the tenant the caller's grants cover,
+and is kept for 24 hours. After
 that, the stored request and its answer are deleted when the next keyed request
 in the same tenant arrives, which removes up to 100 expired ones at a time.
 
@@ -89,12 +90,13 @@ in the same tenant arrives, which removes up to 100 expired ones at a time.
 - `stream` is left out of the comparison, so a retry may switch between JSON
   and SSE.
 - The same key with a different body is `422 validation_error` on field
-  `Idempotency-Key`.
+  `Idempotency-Key`. So is the same key and body once a grant added or revoked has
+  changed what the caller may read, and no stored answer is replayed.
 - While the first request with the key is still running, a retry is
   `409 session_busy`.
-- A request that fails before any model call (an unknown session, an empty
-  project, a busy session, a store or retrieval outage) leaves its key free:
-  retry with the same key.
+- A request that fails before any model call (an unknown session, a project outside
+  the grants, an empty project, a filter that needs graph search, a busy session, a
+  store or retrieval outage) leaves its key free: retry with the same key.
 - Once retrieval has found its passages, a model may already have been paid
   for. A failure from then on is final for that key, a retry with it is
   `409 invalid_state`, and a new attempt needs a new key.

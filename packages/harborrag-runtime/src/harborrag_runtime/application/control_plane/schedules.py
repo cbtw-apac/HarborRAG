@@ -38,6 +38,7 @@ from harborrag_core.ingestion import IngestionTask
 from harborrag_core.ports.control_plane import ScheduleRepositoryPort
 from harborrag_engine.control_plane.connection_views import ANY_VERSION, ingestion_status
 from harborrag_runtime.composition import ControlPlaneRepositories
+from harborrag_runtime.errors import MissingOptionalDependencyError
 from harborrag_runtime.ingestion.connections import (
     ConnectionNotFoundError,
     ConnectionUnavailableError,
@@ -93,6 +94,7 @@ class ConnectionScheduleService:
         timers: Callable[[], Awaitable[ScheduleTimers]],
         slot_metrics: ScheduleSlotMetrics = SCHEDULE_SLOT_METRICS,
     ) -> None:
+        """Bind schedule operations to their control plane, run registry and timer engine."""
         self._control_plane = control_plane
         self._runs = runs
         self._starter = starter
@@ -123,18 +125,47 @@ class ConnectionScheduleService:
         (view,) = await self._views(key.tenant_id, [schedule], slot_limit=RECENT_SLOT_LIMIT)
         return view, schedule.version
 
-    async def reconcile_timers(self) -> int:
-        """Restore each stored schedule's timer from the database, across tenants."""
+    async def reconcile_timers(self, *, holder: str | None = None) -> int:
+        """Restore timers across tenants, renewing the startup lease before each page.
+
+        Args:
+            holder: API instance sharing the recovery work. Omit for a standalone pass.
+
+        Returns:
+            Number restored by this instance. A competing replica stops at a page boundary.
+
+        Raises:
+            HarborUnavailableError: One or more timers failed after all pages were attempted.
+        """
         schedules = self._schedules()
         after: tuple[str, str] | None = None
         count = 0
+        failures = 0
         while True:
+            if holder is not None and not await self._control_plane().leases.try_acquire(
+                "schedule_timer_recovery", holder, ttl_seconds=120
+            ):
+                return count
             keys = await schedules.reconciliation_page(after=after, limit=_RECONCILE_PAGE_SIZE)
             if not keys:
+                if failures:
+                    raise HarborUnavailableError(f"Could not restore {failures} schedule timers")
                 return count
             for tenant_id, schedule_id in keys:
-                await self._sync_timer(ScheduleKey(tenant_id, schedule_id))
-                count += 1
+                try:
+                    await self._sync_timer(ScheduleKey(tenant_id, schedule_id))
+                except (ImportError, MissingOptionalDependencyError):
+                    raise
+                except Exception as error:
+                    # Isolate a broken timer without hiding a failed page read.
+                    failures += 1
+                    logger.warning(
+                        "Schedule timer recovery failed schedule_id=%s error_type=%s",
+                        schedule_id,
+                        type(error).__name__,
+                    )
+                else:
+                    count += 1
             after = keys[-1]
 
     async def put(
@@ -366,11 +397,46 @@ class ConnectionScheduleService:
             await self._release_queue(key, attempt)
             return await self._refused(schedule, due_at, error)
         await self._release_queue(key, attempt)
-        ingestion_id = str(ingestion["ingestion_id"])
-        await self._record(
-            schedule, ScheduleSlot(due_at=due_at, outcome="started", ingestion_id=ingestion_id)
+        return await self._started(schedule, due_at, str(ingestion["ingestion_id"]))
+
+    async def settle_failed_slot(
+        self, key: ScheduleKey, *, due_at: datetime, attempt: SlotAttempt
+    ) -> SlotStart:
+        """Record a slot whose ``run_slot`` failed, as after an outage; safe to repeat.
+
+        The start can fail after it registered its run, which recovery then starts, so
+        such a run is recorded as the slot's own. Without one the slot is skipped with
+        ``start_failed``, which does not count toward ``pause_after_failures``, because
+        an outage says nothing about the connection.
+
+        Args:
+            key: The schedule whose slot came due.
+            due_at: When the slot came due.
+            attempt: The attempt that failed.
+
+        Returns:
+            What the slot turned out to have done.
+        """
+        schedule = await self._schedules().get(tenant_id=key.tenant_id, schedule_id=key.schedule_id)
+        if schedule is None:
+            await self._release_queue(key, attempt)
+            return SlotStart("ignored")
+        recent = await self._schedules().recent_slots(
+            tenant_id=key.tenant_id, schedule_ids=[key.schedule_id], limit=RECENT_SLOT_LIMIT
         )
-        return SlotStart("started", ingestion_id)
+        slots = recent.get(key.schedule_id, [])
+        start = _recorded_start(slots, due_at)
+        if start is None:
+            run_id = await self._run_since(schedule, due_at)
+            if run_id in {slot.ingestion_id for slot in slots}:
+                run_id = None
+            start = (
+                await self._skip(schedule, due_at, "start_failed", None)
+                if run_id is None
+                else await self._started(schedule, due_at, run_id)
+            )
+        await self._release_queue(key, attempt)
+        return start
 
     async def refresh_next_run(self, key: ScheduleKey) -> None:
         """Store when the schedule's next slot fires, as its timer reports it."""
@@ -399,17 +465,24 @@ class ConnectionScheduleService:
         if task is None or task.request.get("tenant_id") != key.tenant_id:
             return
         status = ingestion_status(task.status)
-        if status not in {"succeeded", "failed"}:
+        if task.submitted_at is None or status not in {"succeeded", "failed"}:
             return
         await self._count_run(
             key,
             failed=status == "failed",
             category=_error_category(task),
             completed_at=task.completed_at,
+            submitted_at=task.submitted_at,
         )
 
     async def _count_run(
-        self, key: ScheduleKey, *, failed: bool, category: str, completed_at: datetime | None = None
+        self,
+        key: ScheduleKey,
+        *,
+        failed: bool,
+        category: str,
+        completed_at: datetime | None = None,
+        submitted_at: datetime | None = None,
     ) -> None:
         """Count a run's outcome and pause the schedule as ``system`` at its failure limit."""
         failures = await self._schedules().record_run_outcome(
@@ -417,6 +490,7 @@ class ConnectionScheduleService:
             schedule_id=key.schedule_id,
             failed=failed,
             completed_at=completed_at,
+            submitted_at=submitted_at,
         )
         schedule = await self._schedules().get(tenant_id=key.tenant_id, schedule_id=key.schedule_id)
         if schedule is None or not _reached_failure_limit(schedule, failures):
@@ -462,6 +536,30 @@ class ConnectionScheduleService:
             item_refs=(),
             updated_after=None,
         )
+
+    async def _started(self, schedule: Schedule, due_at: datetime, run_id: str) -> SlotStart:
+        """Record a slot that started ``run_id``."""
+        await self._record(
+            schedule, ScheduleSlot(due_at=due_at, outcome="started", ingestion_id=run_id)
+        )
+        return SlotStart("started", run_id)
+
+    async def _run_since(self, schedule: Schedule, due_at: datetime) -> str | None:
+        """Return the connection's latest run when this schedule submitted it since ``due_at``."""
+        connection = await self._control_plane().connections.get(
+            tenant_id=schedule.tenant_id,
+            project_id=schedule.project_id,
+            connection_id=schedule.connection_id,
+        )
+        if connection is None:
+            return None
+        run = await (await self._runs()).latest_for_connection(
+            tenant_id=schedule.tenant_id, connection_id=connection.source_key
+        )
+        if run is None or run.submitted_at is None or run.submitted_at < due_at:
+            return None
+        starter = (run.request.get("actor_type"), run.request.get("actor"))
+        return run.task_id if starter == (SCHEDULE_ACTOR_TYPE, schedule.schedule_id) else None
 
     async def _busy(
         self, schedule: Schedule, due_at: datetime, blocking: str | None, attempt: SlotAttempt
@@ -806,3 +904,11 @@ def _error_category(task: IngestionTask) -> str:
     summary = task.summary
     category = summary.get("error_code") if isinstance(summary, dict) else None
     return str(category) if category else "unknown"
+
+
+def _recorded_start(slots: Sequence[ScheduleSlot], due_at: datetime) -> SlotStart | None:
+    """Return what the slot due at ``due_at`` is already recorded as, once it stopped waiting."""
+    for slot in slots:
+        if slot.due_at == due_at and not slot.manual and slot.outcome != "queued":
+            return SlotStart(slot.outcome, slot.ingestion_id)
+    return None

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from harborrag_core.contracts.errors import HarborConflictError
-from harborrag_core.domain.connection import Connection, ConnectionBuilder
+from harborrag_core.domain.connection import Connection, ConnectionBuilder, ConnectionPutOutcome
 from harborrag_core.domain.project import Project
 from harborrag_core.domain.settings import WorkspaceSettings
 from harborrag_core.ingestion.run_contracts import SourceSubmission
@@ -29,10 +30,12 @@ from harborrag_runtime.config.connectors.importing import (
 )
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.execution.source_submission import prepare_source_submission
-from harborrag_runtime.ingestion.connections import ConnectionResolver
+from harborrag_runtime.ingestion.connections import ConnectionResolver, SourceLabelResolver
 from harborrag_runtime.testing.connection_fakes import JIRA_WRITE, connection_world
 
 from .conftest import REPO_ROOT
+
+pytestmark = pytest.mark.unit
 
 _LEGACY = """
 version: 1
@@ -51,7 +54,7 @@ connectors:
     provider: confluence
     project_id: wiki
     settings:
-      base_url: https://acme.atlassian.net/wiki
+      base_url: https://your-company.atlassian.net/wiki
       space_key: ENG
     secrets:
       token_env: CONFLUENCE_TOKEN
@@ -60,7 +63,7 @@ connectors:
     provider: github
     enabled: false
     settings:
-      owner: acme
+      owner: example-org
       repo: old
   broken:
     provider: jira
@@ -81,9 +84,9 @@ connectors:
       email_env: JIRA_EMAIL
 """
 _ENVIRONMENT = {
-    "JIRA_BASE_URL": "https://acme.atlassian.net",
-    "JIRA_EMAIL": "bot@acme.com",
-    "CONFLUENCE_EMAIL": "bot@acme.com",
+    "JIRA_BASE_URL": "https://your-company.atlassian.net",
+    "JIRA_EMAIL": "bot@example.com",
+    "CONFLUENCE_EMAIL": "bot@example.com",
 }
 
 
@@ -92,24 +95,32 @@ class _CountingConnections(FakeConnectionRepository):
 
     writes: int = 0
 
-    async def put(self, connection: Any, **kwargs: Any) -> Any:
+    async def put(
+        self, connection: Connection, **kwargs: bool | int | None
+    ) -> tuple[Connection, ConnectionPutOutcome]:
+        """Count the write, then store it."""
         type(self).writes += 1
         return await super().put(connection, **kwargs)
 
 
+type _Stores = tuple[FakeProjectRepository, _CountingConnections]
+
+
 @pytest.fixture
-def stores() -> tuple[FakeProjectRepository, _CountingConnections]:
+def stores() -> _Stores:
+    """Empty project and connection stores whose writes are counted from zero."""
     _CountingConnections.writes = 0
     return FakeProjectRepository(), _CountingConnections()
 
 
-def _service(stores: Any) -> ConnectionImportService:
+def _service(stores: _Stores) -> ConnectionImportService:
     projects, connections = stores
     return ConnectionImportService(projects=projects, connections=connections, environ=_ENVIRONMENT)
 
 
 @pytest.mark.asyncio
-async def test_plan_lists_every_change_and_writes_nothing(stores: Any) -> None:
+async def test_plan_lists_every_change_and_writes_nothing(stores: _Stores) -> None:
+    """A plan lists every entry's change and its projects, and writes nothing."""
     plan = await _service(stores).plan(_LEGACY, tenant_id="DEFAULT")
 
     actions = {change.source_key: change.action for change in plan.changes}
@@ -128,7 +139,8 @@ async def test_plan_lists_every_change_and_writes_nothing(stores: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_legacy_entries_keep_their_key_secrets_and_tuning(stores: Any) -> None:
+async def test_legacy_entries_keep_their_key_secrets_and_tuning(stores: _Stores) -> None:
+    """An imported entry keeps its source key, secret references, settings and tuning."""
     service = _service(stores)
     await service.apply(await service.plan(_LEGACY, tenant_id="DEFAULT"))
     connections = stores[1]
@@ -140,7 +152,7 @@ async def test_legacy_entries_keep_their_key_secrets_and_tuning(stores: Any) -> 
     assert (jira.project_id, jira.connection_id) == ("default", "jira-main")
     assert jira.credentials["api_token"]["secret_ref"] == "env:JIRA_TOKEN"
     assert jira.credentials["api_token"]["last4"] is None
-    assert jira.credentials["email"] == "bot@acme.com"
+    assert jira.credentials["email"] == "bot@example.com"
     assert jira.config == {"project_keys": ["ENG"]}
     assert jira.tuning == {"requests_per_minute": 600}
     assert (wiki.project_id, wiki.connection_id) == ("wiki", "wiki-main")
@@ -149,8 +161,9 @@ async def test_legacy_entries_keep_their_key_secrets_and_tuning(stores: Any) -> 
 
 @pytest.mark.asyncio
 async def test_applying_the_example_file_twice_writes_once(
-    stores: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Applying the shipped example file a second time finds nothing to change."""
     source = tmp_path / "docs"
     source.mkdir()
     example = (REPO_ROOT / "config" / "sources" / "connectors.example.yaml").read_text(
@@ -175,12 +188,16 @@ async def test_applying_the_example_file_twice_writes_once(
 
 
 @pytest.mark.asyncio
-async def test_an_imported_entry_ingests_under_its_old_key(stores: Any) -> None:
+async def test_an_imported_entry_ingests_under_its_old_key(stores: _Stores) -> None:
+    """A run of an imported entry keeps the entry's old key as its connection name."""
     service = _service(stores)
     await service.apply(await service.plan(_LEGACY, tenant_id="DEFAULT"))
-    resolved = await ConnectionResolver(stores[1], FakeConnectionRevisionRepository()).resolve(
-        tenant_id="DEFAULT", source_key="jira-main"
-    )
+    projects, connections = stores
+    resolved = await ConnectionResolver(
+        connections,
+        FakeConnectionRevisionRepository(),
+        labels=SourceLabelResolver(connections, projects),
+    ).resolve(tenant_id="DEFAULT", source_key="jira-main")
 
     prepared = prepare_source_submission(
         RuntimeSettings(),
@@ -193,6 +210,7 @@ async def test_an_imported_entry_ingests_under_its_old_key(stores: Any) -> None:
 
 @pytest.mark.asyncio
 async def test_first_start_imports_once_and_never_reads_the_file_again(tmp_path: Path) -> None:
+    """The first start imports the file and records it, so later starts never read it."""
     path = tmp_path / "connectors.yaml"
     path.write_text(_LEGACY, encoding="utf-8")
     projects, connections = FakeProjectRepository(), FakeConnectionRepository()
@@ -237,6 +255,7 @@ async def test_first_start_imports_once_and_never_reads_the_file_again(tmp_path:
 
 @pytest.mark.asyncio
 async def test_first_start_import_skips_installs_that_already_have_data(tmp_path: Path) -> None:
+    """An install that holds projects, or has no file, imports nothing and records nothing."""
     path = tmp_path / "connectors.yaml"
     path.write_text(_LEGACY, encoding="utf-8")
     projects = FakeProjectRepository(
@@ -271,6 +290,7 @@ async def test_first_start_import_skips_installs_that_already_have_data(tmp_path
 async def test_first_start_import_skips_an_install_with_carried_over_rows(
     tmp_path: Path,
 ) -> None:
+    """An install that already holds connections imports nothing over them."""
     path = tmp_path / "connectors.yaml"
     path.write_text(_LEGACY, encoding="utf-8")
     projects = FakeProjectRepository(
@@ -301,13 +321,14 @@ async def test_first_start_import_skips_an_install_with_carried_over_rows(
 
 @pytest.mark.asyncio
 async def test_a_cloud_entry_missing_its_email_is_kept_with_the_api_token_method(
-    stores: Any,
+    stores: _Stores,
 ) -> None:
+    """A cloud entry without its email is kept in error, with the API token method."""
     projects, connections = stores
     importer = ConnectionImportService(
         projects=projects,
         connections=connections,
-        environ={"JIRA_BASE_URL": "https://acme.atlassian.net"},
+        environ={"JIRA_BASE_URL": "https://your-company.atlassian.net"},
     )
 
     plan = await importer.plan(_LEGACY, tenant_id="DEFAULT")
@@ -321,8 +342,9 @@ async def test_a_cloud_entry_missing_its_email_is_kept_with_the_api_token_method
 
 @pytest.mark.asyncio
 async def test_an_entry_that_cannot_become_a_connection_does_not_stop_the_others(
-    stores: Any,
+    stores: _Stores,
 ) -> None:
+    """An entry that cannot become a connection is marked invalid and the rest still plan."""
     legacy = (
         _LEGACY + "  jira prod:\n    provider: jira\n    settings:\n      project_keys: [OPS]\n"
     )
@@ -357,6 +379,7 @@ async def test_an_entry_that_cannot_become_a_connection_does_not_stop_the_others
 
 @pytest.mark.asyncio
 async def test_an_interrupted_first_start_import_resumes(tmp_path: Path) -> None:
+    """An import that stopped part way resumes, finding the rows it wrote unchanged."""
     path = tmp_path / "connectors.yaml"
     path.write_text(_LEGACY, encoding="utf-8")
     projects, connections = FakeProjectRepository(), FakeConnectionRepository()
@@ -406,8 +429,9 @@ connectors:
 
 @pytest.mark.asyncio
 async def test_an_entry_kept_with_errors_stores_its_collections_as_json_lists(
-    stores: Any,
+    stores: _Stores,
 ) -> None:
+    """An entry kept in error stores its list settings as JSON lists."""
     plan = await _service(stores).plan(_LOCAL, tenant_id="DEFAULT")
 
     (change,) = plan.writes
@@ -420,6 +444,7 @@ async def test_an_entry_kept_with_errors_stores_its_collections_as_json_lists(
 
 @pytest.mark.asyncio
 async def test_first_start_import_skips_an_install_that_has_a_project(tmp_path: Path) -> None:
+    """An install with a project but no connection imports nothing and records nothing."""
     path = tmp_path / "connectors.yaml"
     path.write_text(_LEGACY, encoding="utf-8")
     made = Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")
@@ -443,6 +468,7 @@ async def test_first_start_import_skips_an_install_that_has_a_project(tmp_path: 
 
 @pytest.mark.asyncio
 async def test_first_start_imports_into_the_configured_tenant(tmp_path: Path) -> None:
+    """The first-start import creates every project and connection in the configured tenant."""
     path = tmp_path / "connectors.yaml"
     path.write_text(_LEGACY, encoding="utf-8")
     projects, connections = FakeProjectRepository(), FakeConnectionRepository()
@@ -466,7 +492,10 @@ async def test_first_start_imports_into_the_configured_tenant(tmp_path: Path) ->
 class _SecondWriteFails(FakeConnectionRepository):
     """A connection store that accepts one write, then fails."""
 
-    async def put(self, connection: Any, **kwargs: Any) -> Any:
+    async def put(
+        self, connection: Connection, **kwargs: bool | int | None
+    ) -> tuple[Connection, ConnectionPutOutcome]:
+        """Store the first write and fail every later one."""
         if len(self.connections) >= 1:
             raise RuntimeError("database down")
         return await super().put(connection, **kwargs)
@@ -476,6 +505,7 @@ class _SecondWriteFails(FakeConnectionRepository):
 async def test_a_failed_first_start_import_is_recorded_and_never_retried(
     tmp_path: Path,
 ) -> None:
+    """A failed import is recorded with its error type and never tried again."""
     path = tmp_path / "connectors.yaml"
     path.write_text(_LEGACY, encoding="utf-8")
     projects, connections = FakeProjectRepository(), _SecondWriteFails()
@@ -511,7 +541,10 @@ async def test_a_failed_first_start_import_is_recorded_and_never_retried(
 class _RacedConnections(FakeConnectionRepository):
     """A connection store where another process already wrote ``jira-main``."""
 
-    async def put(self, connection: Any, **kwargs: Any) -> Any:
+    async def put(
+        self, connection: Connection, **kwargs: bool | int | None
+    ) -> tuple[Connection, ConnectionPutOutcome]:
+        """Refuse ``jira-main`` as already used and store every other write."""
         if connection.source_key == "jira-main":
             raise HarborConflictError("source_key is already used in this tenant")
         return await super().put(connection, **kwargs)
@@ -519,6 +552,7 @@ class _RacedConnections(FakeConnectionRepository):
 
 @pytest.mark.asyncio
 async def test_a_row_another_process_wrote_first_does_not_fail_the_import() -> None:
+    """A row another process wrote first is skipped and the import carries on."""
     projects, connections = FakeProjectRepository(), _RacedConnections()
     service = ConnectionImportService(
         projects=projects, connections=connections, environ=_ENVIRONMENT
@@ -532,8 +566,9 @@ async def test_a_row_another_process_wrote_first_does_not_fail_the_import() -> N
 
 @pytest.mark.asyncio
 async def test_refresh_environment_updates_imported_connections_only(
-    stores: Any, tmp_path: Path
+    stores: _Stores, tmp_path: Path
 ) -> None:
+    """Leave operator-managed rows untouched during environment refresh."""
     path = tmp_path / "connectors.yaml"
     path.write_text(_LEGACY, encoding="utf-8")
     service = _service(stores)
@@ -561,7 +596,8 @@ async def test_refresh_environment_updates_imported_connections_only(
 
 
 @pytest.mark.asyncio
-async def test_refresh_refuses_to_retarget_imported_token(stores: Any, tmp_path: Path) -> None:
+async def test_refresh_refuses_to_retarget_imported_token(stores: _Stores, tmp_path: Path) -> None:
+    """Keep stored secrets bound to their original endpoint."""
     path = tmp_path / "connectors.yaml"
     path.write_text(_LEGACY, encoding="utf-8")
     service = _service(stores)
@@ -586,8 +622,9 @@ async def _import_mapped_jira(
 
 @pytest.mark.asyncio
 async def test_refresh_preserves_auth_alert_when_project_changes(
-    stores: Any, tmp_path: Path
+    stores: _Stores, tmp_path: Path
 ) -> None:
+    """Preserve the authentication warning while refreshing project filters."""
     path = tmp_path / "connectors.yaml"
     env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": "ENG"}
     importer = await _import_mapped_jira(stores, path, env)
@@ -606,8 +643,9 @@ async def test_refresh_preserves_auth_alert_when_project_changes(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("empty", ["", "   ", ",", " , , "])
 async def test_refresh_never_removes_a_project_filter(
-    stores: Any, tmp_path: Path, empty: str, caplog: pytest.LogCaptureFixture
+    stores: _Stores, tmp_path: Path, empty: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Treat an empty mapped scope as missing input."""
     path = tmp_path / "connectors.yaml"
     env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": "ENG"}
     importer = await _import_mapped_jira(stores, path, env)
@@ -622,8 +660,9 @@ async def test_refresh_never_removes_a_project_filter(
 
 @pytest.mark.asyncio
 async def test_initial_empty_scope_can_recover_with_explicit_project_keys(
-    stores: Any, tmp_path: Path
+    stores: _Stores, tmp_path: Path
 ) -> None:
+    """Restore an incomplete import when explicit project keys become available."""
     path = tmp_path / "connectors.yaml"
     env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": " , "}
     importer = await _import_mapped_jira(stores, path, env)
@@ -637,8 +676,9 @@ async def test_initial_empty_scope_can_recover_with_explicit_project_keys(
 
 @pytest.mark.asyncio
 async def test_refresh_skips_an_entry_reassigned_to_another_project(
-    stores: Any, tmp_path: Path
+    stores: _Stores, tmp_path: Path
 ) -> None:
+    """Keep an existing entry bound to its original project."""
     path = tmp_path / "connectors.yaml"
     env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": "ENG"}
     importer = await _import_mapped_jira(stores, path, env)
@@ -654,14 +694,15 @@ async def test_refresh_skips_an_entry_reassigned_to_another_project(
 
 @pytest.mark.asyncio
 async def test_refresh_normalizes_before_comparison_and_keeps_secret_metadata(
-    stores: Any, tmp_path: Path
+    stores: _Stores, tmp_path: Path
 ) -> None:
+    """Compare normalized credentials before issuing a versioned update."""
     path = tmp_path / "connectors.yaml"
     env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": "ENG", "JIRA_EMAIL": " bot@acme.com "}
     importer = await _import_mapped_jira(stores, path, env)
     original = await stores[1].get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
     assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
-    env.update(JIRA_EMAIL=" new@acme.com ", JIRA_BASE_URL="https://acme.atlassian.net/")
+    env.update(JIRA_EMAIL=" new@acme.com ", JIRA_BASE_URL=_ENVIRONMENT["JIRA_BASE_URL"] + "/")
     assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 1
     updated = await stores[1].get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
     assert updated.credentials == {**original.credentials, "email": "new@acme.com"}
@@ -672,6 +713,7 @@ async def test_refresh_normalizes_before_comparison_and_keeps_secret_metadata(
 async def test_missing_endpoint_requires_an_explicit_credential_write(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Require fresh credentials when establishing a missing destination."""
     path = tmp_path / "connectors.yaml"
     world = connection_world([])
     plane = world.control_plane
@@ -681,7 +723,7 @@ async def test_missing_endpoint_requires_an_explicit_credential_write(
     )
     path.write_text(_MAPPED_JIRA, encoding="utf-8")
     await importer.apply(await importer.plan(_MAPPED_JIRA, tenant_id="acme"))
-    env["JIRA_BASE_URL"] = _ENVIRONMENT["JIRA_BASE_URL"]
+    env["JIRA_BASE_URL"] = "https://acme.atlassian.net"
     assert await importer.refresh_environment(path, tenant_id="acme") == 0
     assert "connections update default/jira-main" in caplog.text
     assert env["JIRA_EMAIL"] not in caplog.text
@@ -715,6 +757,7 @@ class _DamagedRowStore(FakeConnectionRepository):
 async def test_refresh_isolates_bad_rows_and_skips_unmapped_and_disabled_entries(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Continue refreshing valid mappings after an unreadable row."""
     path = tmp_path / "connectors.yaml"
     path.write_text(
         _LEGACY + "  static:\n    provider: local\n    settings:\n      source_path: /data\n",
@@ -741,6 +784,7 @@ async def test_refresh_isolates_bad_rows_and_skips_unmapped_and_disabled_entries
 async def test_api_startup_refresh_respects_setting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
 ) -> None:
+    """Apply the startup refresh switch to an already imported connection."""
     path = tmp_path / "connectors.yaml"
     path.write_text(_MAPPED_JIRA, encoding="utf-8")
     for key, value in _ENVIRONMENT.items():
@@ -757,3 +801,34 @@ async def test_api_startup_refresh_respects_setting(
     jira = await plane.connections.get_by_source_key(tenant_id="acme", source_key="jira-main")
     assert jira is not None
     assert jira.config["project_keys"] == (["OPS", "QA"] if enabled else ["ENG"])
+
+
+@pytest.mark.asyncio
+async def test_an_entry_that_would_revive_a_deleted_connection_as_another_type_is_skipped(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An entry the repository refuses to revive is skipped and logged with its field, not fatal.
+
+    A deleted connection of another ``source_type`` holds ``jira-main``'s ID, so its
+    write is refused with ``HarborImmutableFieldError``. Kills the mutant that narrows
+    the importer's ``except`` to leave that refusal uncaught: the whole import then fails.
+    """
+    projects, connections = FakeProjectRepository(), FakeConnectionRepository()
+    service = ConnectionImportService(
+        projects=projects, connections=connections, environ=_ENVIRONMENT
+    )
+    plan = await service.plan(_LEGACY, tenant_id="DEFAULT")
+    jira_main = next(change for change in plan.writes if change.source_key == "jira-main")
+    assert jira_main.connection is not None
+    await connections.put(replace(jira_main.connection, source_type="confluence", status="deleted"))
+
+    with caplog.at_level(logging.INFO):
+        result = await service.apply(plan)
+
+    messages = [record.getMessage() for record in caplog.records]
+    skipped = [m for m in messages if "connection_import_immutable_field" in m]
+    assert result.created == 2
+    assert len(skipped) == 1
+    assert "connection_id=jira-main" in skipped[0] and "field_code=source_type" in skipped[0]
+    assert not any("connection_import_connection_exists" in m for m in messages)
+    assert await connections.get_by_source_key(tenant_id="DEFAULT", source_key="broken")

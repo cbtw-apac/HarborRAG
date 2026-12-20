@@ -237,11 +237,10 @@ admission fast path, not an error: it skips parsing, chunking and encoding. Use
 
 ### 9. Chat over the ingested documents
 
-[Quick Start step 6](../getting-started/quick-start.md#6-ask-a-question) explains the corpus
-mode: the `env/.env.api` template sets `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-`HARBORRAG_CORPUS_SHARED_TENANT_ID=*` (every tenant), and the CLI reads those two lines from that
-file. An `env/.env.api` copied from an older template needs them added, or chat from a
-checkout finds no passages; `uv run harborrag doctor` shows the mode in its `corpus mode` row.
+`harborrag chat` reads as the local operator, a reader of the whole tenant it acts in,
+whatever the corpus access mode, and needs no key. It checks every passage against the
+access tables, through the control database login while `HARBORRAG_ENV` is `dev`; see
+[Ask from the CLI](../users/chat/README.md#ask-from-the-cli).
 
 Chat is retrieval-grounded and makes a real provider request, so it can incur charges. It
 asks a one-off question, which stores nothing; `-o json` prints the HTTP completion body:
@@ -250,8 +249,9 @@ asks a one-off question, which stores nothing; `-o json` prints the HTTP complet
 uv run harborrag chat "Explain HarborRAG in one paragraph." -o json
 ```
 
-To keep a conversation's context, create a session over HTTP and pass its ID with
-`--session-id` on each question. See the [Chat guide](../users/chat/README.md).
+`--session-id` continues a session stored for `DEFAULT_USER`, the user the CLI acts as.
+A session created over HTTP belongs to its key's user, so the CLI answers `404` for it.
+See the [Chat guide](../users/chat/README.md).
 
 ### 10. Connect an MCP client
 
@@ -259,21 +259,28 @@ To keep a conversation's context, create a session over HTTP and pass its ID wit
 scripts/deployment/mcp.sh --check
 ```
 
-That performs a real MCP handshake and prints the eleven advertised retrieval tools without
+That performs a real MCP handshake and prints the five advertised retrieval tools without
 opening provider connections.
 
-The MCP server reads Postgres and MinIO with read-only accounts of its own, not the owner
-credentials in `env/.env.database`. The migrations create the Postgres role and its grants, and
-`dev.sh up` and `dev.sh api` give both accounts their passwords once the API is healthy, including
-after `dev.sh down --volumes`. When you start the data services some other way, run the step
-yourself after the migrations:
+The MCP server reads with read-only accounts of its own, not the owner credentials in
+`env/.env.database`: two Postgres logins, `harborrag_mcp` for content and `harborrag_search`
+for permission lookups, and the MinIO user `harborrag-mcp`. The migrations create both Postgres
+logins and their grants, and `dev.sh up` and `dev.sh api` give all three accounts their
+passwords once the API is healthy, including after `dev.sh down --volumes`. When you start the
+data services some other way, run the `mcp-access` step yourself after the migrations:
 
 ```bash
 scripts/deployment/dev.sh mcp-access
 ```
 
-For normal use, point your MCP client at `scripts/deployment/mcp.sh`; for a browser
-playground, run `scripts/deployment/mcp.sh --http` and open <http://127.0.0.1:8010/>. See
+Every MCP tool call runs for a HarborRAG key. Create the tenant's first one with
+`uv run harborrag auth bootstrap-admin`; see
+[Issue, list and revoke HarborRAG keys](../users/detailed-guides/mcp-server/server-operations.md#issue-list-and-revoke-harborrag-keys).
+For normal use, point your MCP client at `scripts/deployment/mcp.sh` with the key in
+`HARBORRAG_MCP_API_KEY`, as
+[Give the stdio server your key](../users/detailed-guides/mcp-server/clients.md#give-the-stdio-server-your-key)
+shows. For a browser playground, run `scripts/deployment/mcp.sh --http`, open
+<http://127.0.0.1:8010/> and send the key as the bearer token. See
 [MCP Tools](../users/detailed-guides/mcp-server/README.md) and
 [Read-only database and object-store accounts](../users/detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts).
 

@@ -6,8 +6,9 @@ import pytest
 
 from harborrag_adapters.repositories.object_store import MemoryObjectStore
 from harborrag_core.ingestion import SourceAdmissionDecision
+from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
 
-from ...fixtures.connectors import DeterministicEmbedClient, SourceConnector, TextParser
+from ...fixtures.connectors import SourceConnector, TextParser
 from ...fixtures.release import (
     ReleaseResources,
     build_control_plane,

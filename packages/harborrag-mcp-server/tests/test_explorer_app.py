@@ -7,11 +7,15 @@ import re
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
+import fastmcp
 import pytest
-from catalog_support import EXPECTED_READER_TOOLS
+from acl_support import CanaryAccess, reader_callers, tenant_reader
+from catalog_support import CLOSED_ON_MCP, EXPECTED_READER_TOOLS
 from test_reader_tools import FakeReaderKnowledge
 
+from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.domain.retrieval import RetrievalResult
+from harborrag_core.security.grants import CallerAccess
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import McpConfigurationStore
 from harborrag_mcp_server.server import create_explorer_server, create_mcp_server
@@ -25,16 +29,19 @@ from harborrag_mcp_server.server.server import McpServer
 
 pytestmark = pytest.mark.unit
 
-fastmcp = pytest.importorskip("fastmcp")
-pytest.importorskip("prefab_ui")
-
 EXPLORER_TOOLS = [
     "explorer_search",
     "explorer_read",
     "explorer_browse",
-    "explorer_graph",
     EXPLORER_ENTRY_TOOL,
 ]
+"""The Explorer's tools; the graph backend drops out while its reader tools are closed."""
+
+
+@pytest.fixture(autouse=True)
+def _ui_installed() -> None:
+    """Skip each test, not the module, without the ``ui`` extra, so strict ACL runs see it."""
+    pytest.importorskip("prefab_ui")
 
 
 def _hit(chunk_id: str, text: str, score: float) -> RetrievalResult:
@@ -88,21 +95,17 @@ class _Runtime:
     knowledge: FakeReaderKnowledge = field(default_factory=FakeReaderKnowledge)
 
 
+_READER = tenant_reader("tenant-1", "acme")
+"""The one key every Explorer call is made with; it reads ``tenant-1`` and ``acme`` whole."""
+
+
 def _registry(runtime: _Runtime | None = None) -> McpServer:
-    return McpServer(runtime=runtime or _Runtime(), audit=McpAuditLog())  # type: ignore[arg-type]
+    return McpServer(runtime=runtime or _Runtime(), audit=McpAuditLog(), access=_READER.service)  # type: ignore[arg-type]
 
 
-def _explorer(registry: McpServer):
-    return create_explorer_server(registry=registry, allow_unauthenticated_local=True)
-
-
-def _reader_token(tenants: list[str]) -> SimpleNamespace:
-    """Build a reader token; fastmcp 4.1 keys session state by its client, issuer and subject."""
-    return SimpleNamespace(
-        claims={"sub": "reader-1", "role": "reader", "tenants": tenants},
-        client_id="client",
-        scopes=["mcp:read"],
-        subject="reader-1",
+def _explorer(registry: McpServer, keys: CanaryAccess = _READER) -> object:
+    return create_explorer_server(
+        registry=registry, callers=reader_callers(keys), allow_unauthenticated_local=True
     )
 
 
@@ -112,6 +115,7 @@ def _audited(registry: McpServer, tool: str) -> list[dict[str, object]]:
 
 @pytest.mark.asyncio
 async def test_the_reader_server_keeps_only_the_reader_catalog() -> None:
+    """The reader server lists the reader tools and no Explorer tool."""
     transport = create_mcp_server(registry=_registry(), allow_unauthenticated_local=True)
     async with fastmcp.Client(transport) as client:
         names = [tool.name for tool in await client.list_tools()]
@@ -121,6 +125,14 @@ async def test_the_reader_server_keeps_only_the_reader_catalog() -> None:
 
 @pytest.mark.asyncio
 async def test_the_ui_server_serves_only_the_explorer_app() -> None:
+    """The UI server lists the Explorer tools, with the entry tool visible to the model.
+
+    Every choice and description it advertises is one the server can answer.
+
+    Kills: an entity search mode, a document listing or a graph view advertised while
+    their reader tools are closed, which a client can pick only to be told it is not
+    enabled; and a browse call with no kind defaulting to the closed document listing.
+    """
     transport = _explorer(_registry())
     async with fastmcp.Client(transport) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
@@ -134,14 +146,18 @@ async def test_the_ui_server_serves_only_the_explorer_app() -> None:
     assert entry.annotations.read_only_hint is True
     for name in EXPLORER_TOOLS[:-1]:
         assert tools[name].meta["ui"]["visibility"] == ["app"]
-    assert tools["explorer_search"].input_schema["properties"]["mode"]["enum"] == [
-        "evidence",
-        "entities",
-    ]
+    for name in (EXPLORER_ENTRY_TOOL, "explorer_search"):
+        assert tools[name].input_schema["properties"]["mode"]["const"] == "evidence"
+    kind = tools["explorer_browse"].input_schema["properties"]["kind"]
+    assert (kind["const"], kind["default"]) == ("sources", "sources")
+    advertised = f"{entry.description} {transport.instructions}"
+    for closed in ("entities", "documents", "trace", "graph"):
+        assert closed not in advertised
     assert "open_explorer" in (transport.instructions or "")
 
 
 def test_the_ui_server_requires_authentication_like_the_reader_server() -> None:
+    """Without authentication or local stdio, the UI server refuses to start."""
     with pytest.raises(RuntimeError, match="requires authentication"):
         create_explorer_server(registry=_registry())
 
@@ -167,6 +183,7 @@ async def test_the_rendered_ui_calls_only_registered_backend_tools() -> None:
 
 @pytest.mark.asyncio
 async def test_opening_with_a_query_runs_the_audited_vector_search() -> None:
+    """Opening with a query runs the audited ``vector_search`` in the named tenant."""
     runtime = _Runtime()
     registry = _registry(runtime)
     async with fastmcp.Client(_explorer(registry)) as client:
@@ -193,6 +210,7 @@ async def test_opening_with_a_query_runs_the_audited_vector_search() -> None:
 
 @pytest.mark.asyncio
 async def test_search_clamps_top_k_to_the_chosen_modes_ceiling() -> None:
+    """A search asking for more results than the mode allows gets the mode's ceiling."""
     runtime = _Runtime()
     async with fastmcp.Client(_explorer(_registry(runtime))) as client:
         await client.call_tool(
@@ -204,6 +222,7 @@ async def test_search_clamps_top_k_to_the_chosen_modes_ceiling() -> None:
 
 @pytest.mark.asyncio
 async def test_reading_evidence_fetches_it_and_its_reading_window() -> None:
+    """Reading evidence fetches it and the document window around it, both audited."""
     runtime = _Runtime()
     registry = _registry(runtime)
     async with fastmcp.Client(_explorer(registry)) as client:
@@ -230,6 +249,7 @@ async def test_reading_evidence_fetches_it_and_its_reading_window() -> None:
 
 @pytest.mark.asyncio
 async def test_unavailable_evidence_is_reported_not_shown() -> None:
+    """Evidence the reader cannot serve is reported as unavailable."""
     async with fastmcp.Client(_explorer(_registry())) as client:
         result = await client.call_tool(
             "explorer_read",
@@ -241,8 +261,10 @@ async def test_unavailable_evidence_is_reported_not_shown() -> None:
     assert "unavailable" in result.content[0].text
 
 
+@CLOSED_ON_MCP
 @pytest.mark.asyncio
 async def test_documents_page_forward_and_open_in_the_reader() -> None:
+    """The document list pages forward, and a document opens with its outline."""
     runtime = _Runtime()
     async with fastmcp.Client(_explorer(_registry(runtime))) as client:
         first = await client.call_tool(
@@ -266,8 +288,10 @@ async def test_documents_page_forward_and_open_in_the_reader() -> None:
     assert runtime.knowledge.context_requests[-1].include_outline is True
 
 
+@CLOSED_ON_MCP
 @pytest.mark.asyncio
 async def test_graph_resolution_preserves_ambiguity() -> None:
+    """An ambiguous graph node resolution shows every candidate."""
     async with fastmcp.Client(_explorer(_registry())) as client:
         result = await client.call_tool(
             "explorer_graph",
@@ -279,24 +303,75 @@ async def test_graph_resolution_preserves_ambiguity() -> None:
     assert graph["summary"].startswith("ambiguous")
 
 
+@pytest.mark.acl
 @pytest.mark.asyncio
-async def test_a_tenantless_backend_call_needs_a_bound_token() -> None:
-    async with fastmcp.Client(_explorer(_registry())) as client:
+async def test_a_tenantless_backend_call_needs_a_caller() -> None:
+    """Without a caller, a backend call that names no tenant is refused and audited.
+
+    Kills: the refusal left out of the audit trail, and the error's own message sent
+    instead of the fixed refusal text.
+    """
+    runtime = _Runtime()
+    registry = _registry(runtime)
+    explorer = create_explorer_server(registry=registry, allow_unauthenticated_local=True)
+    async with fastmcp.Client(explorer) as client:
         result = await client.call_tool(
             "explorer_browse", {"kind": "sources"}, raise_on_error=False
         )
 
     assert result.is_error is True
-    assert "Enter a tenant ID" in result.content[0].text
+    assert result.content[0].text == "unauthenticated: invalid API key"
+    assert runtime.knowledge.source_requests == []
+    assert [
+        (entry["principal_id"], entry.get("error_type"))
+        for entry in _audited(registry, "explorer_browse")
+    ] == [("unauthenticated", None), ("unauthenticated", "HarborAuthError")]
 
 
+@pytest.mark.acl
 @pytest.mark.asyncio
-async def test_a_bound_token_supplies_its_tenant_and_cannot_widen_it(monkeypatch) -> None:
-    dependencies = pytest.importorskip("fastmcp.server.dependencies")
-    monkeypatch.setattr(dependencies, "get_access_token", lambda: _reader_token(["tenant-1"]))
+async def test_a_refusal_group_from_the_caller_source_is_refused_and_audited() -> None:
+    """A group holding an access error from the caller source answers as its refusal.
+
+    Kills: the Explorer classifying the caller's refusal by an exception type tuple, which
+    lets the group escape unaudited instead of answering ``unavailable``.
+    """
     runtime = _Runtime()
     registry = _registry(runtime)
-    async with fastmcp.Client(_explorer(registry)) as client:
+
+    async def callers() -> CallerAccess:
+        raise ExceptionGroup("task group", [HarborAuthorizationUnavailableError("tenant-1")])
+
+    explorer = create_explorer_server(
+        registry=registry, callers=callers, allow_unauthenticated_local=True
+    )
+    async with fastmcp.Client(explorer) as client:
+        result = await client.call_tool(
+            "explorer_browse", {"kind": "sources"}, raise_on_error=False
+        )
+
+    assert result.is_error is True
+    assert result.content[0].text == "unavailable: permissions could not be read; retry later"
+    assert runtime.knowledge.source_requests == []
+    assert [
+        (entry["principal_id"], entry.get("error_type"))
+        for entry in _audited(registry, "explorer_browse")
+    ] == [("unauthenticated", None), ("unauthenticated", "ExceptionGroup")]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_the_callers_tenant_fills_a_tenantless_call_and_cannot_be_widened() -> None:
+    """A tenantless call runs in the caller's own tenant, and a tenant outside it is refused.
+
+    Kills: the Explorer reading the tenant from token claims, and a typed tenant trusted
+    without the access check.
+    """
+    keys = tenant_reader("tenant-1")
+    runtime = _Runtime()
+    registry = _registry(runtime)
+    registry.access = keys.service
+    async with fastmcp.Client(_explorer(registry, keys)) as client:
         listed = await client.call_tool("explorer_browse", {"kind": "sources"})
         refused = await client.call_tool(
             "explorer_browse", {"kind": "sources", "tenant_id": "tenant-2"}, raise_on_error=False
@@ -304,11 +379,13 @@ async def test_a_bound_token_supplies_its_tenant_and_cannot_widen_it(monkeypatch
 
     assert listed.structured_content["rows"][0]["name"] == "Local source 1"
     assert refused.is_error is True
-    assert len(runtime.knowledge.source_requests) == 1
+    assert refused.content[0].text == "not_found: not found"
+    (request,) = runtime.knowledge.source_requests
+    assert request.access.tenant_id == "tenant-1"
     refusals = [
         entry
         for entry in _audited(registry, "list_sources")
-        if entry.get("error_type") == "PermissionError"
+        if entry.get("error_type") == "HarborNotFoundError"
     ]
     assert refusals, "a refused explorer call must leave an audit record"
 
@@ -318,32 +395,46 @@ def _configured(tmp_path, yaml: str) -> McpServer:
     config_path.write_text("version: 1\ntools:\n" + yaml, encoding="utf-8")
     registry = _registry()
     registry.configuration = McpConfigurationStore.load(
-        path=config_path, specs=registry.list_tools(), audit=McpAuditLog()
+        path=config_path, specs=registry.catalog_specs(), audit=McpAuditLog()
     )
     return registry
 
 
 @pytest.mark.asyncio
 async def test_the_explorer_follows_the_configured_reader_tools(tmp_path) -> None:
+    """Disabled reader tools drop the Explorer modes and tools that use them.
+
+    With ``vector_search`` off, search has no mode left, because entity search is closed
+    under ACL, so ``explorer_search`` drops out. Reading keeps its evidence mode only, and
+    the view opens on the first listing it renders.
+
+    Kills: the view opening on the document listing, a tab that does not exist while
+    ``list_documents`` is closed.
+    """
     registry = _configured(
         tmp_path,
-        "  vector_search:\n    enabled: false\n  resolve_graph_nodes:\n    enabled: false\n"
-        "  graph_subgraph_search:\n    enabled: false\n",
+        "  vector_search:\n    enabled: false\n  get_document_context:\n    enabled: false\n",
     )
-    assert explorer_tool_names(registry) == [*EXPLORER_TOOLS[:3], EXPLORER_ENTRY_TOOL]
-    assert list(explorer_modes(registry)["explorer_search"]) == ["entities"]
+    assert explorer_tool_names(registry) == [*EXPLORER_TOOLS[1:3], EXPLORER_ENTRY_TOOL]
+    assert list(explorer_modes(registry)["explorer_read"]) == ["evidence"]
 
     async with fastmcp.Client(_explorer(registry)) as client:
         refused = await client.call_tool(
-            "explorer_search",
-            {"query": "x", "tenant_id": "tenant-1", "mode": "evidence"},
+            "explorer_read",
+            {"tenant_id": "tenant-1", "document_id": "document-1"},
             raise_on_error=False,
         )
+        opened = await client.call_tool(EXPLORER_ENTRY_TOOL, {"tenant_id": "tenant-1"})
     assert refused.is_error is True
     assert "not enabled" in refused.content[0].text
+    view = json.dumps(opened.structured_content)
+    assert opened.structured_content["state"]["tab"] == "sources"
+    assert '"value": "sources"' in view
+    assert '"value": "documents"' not in view
 
 
 def test_a_server_with_nothing_to_explore_refuses_to_start(tmp_path) -> None:
+    """With every reader tool the Explorer uses disabled, the UI server refuses to start."""
     disabled = "".join(
         f"  {name}:\n    enabled: false\n"
         for name in (
@@ -364,6 +455,7 @@ def test_a_server_with_nothing_to_explore_refuses_to_start(tmp_path) -> None:
 
 
 def test_entities_rows_carry_their_first_evidence() -> None:
+    """An entity row carries its rounded score, its attributes and its first evidence."""
     rows = views.entity_rows(
         {
             "matches": [
@@ -395,6 +487,7 @@ def test_entities_rows_carry_their_first_evidence() -> None:
 
 
 def test_the_neighborhood_chart_cannot_be_broken_by_titles() -> None:
+    """Node titles cannot inject chart syntax into the neighborhood chart."""
     view = views.neighborhood(
         "node-1",
         {
@@ -424,6 +517,7 @@ def test_the_neighborhood_chart_cannot_be_broken_by_titles() -> None:
 
 
 def test_ui_check_lists_only_the_explorer_tools(tmp_path, monkeypatch, capsys) -> None:
+    """``harborrag-mcp-ui --check`` lists only the Explorer tools."""
     from harborrag_mcp_server.__main__ import ui_main
 
     monkeypatch.chdir(tmp_path)
@@ -433,6 +527,7 @@ def test_ui_check_lists_only_the_explorer_tools(tmp_path, monkeypatch, capsys) -
 
 @pytest.mark.asyncio
 async def test_reads_and_searches_clamp_to_the_tenants_own_limits(tmp_path) -> None:
+    """Each tenant's configured limits clamp the Explorer's reads and searches."""
     config_path = tmp_path / "mcp.yaml"
     config_path.write_text(
         "version: 1\ntenants:\n  acme:\n    tools:\n"
@@ -468,6 +563,7 @@ async def test_reads_and_searches_clamp_to_the_tenants_own_limits(tmp_path) -> N
 
 @pytest.mark.asyncio
 async def test_a_failed_reading_window_still_shows_the_evidence(monkeypatch) -> None:
+    """When the reading window fails, the evidence itself is still shown."""
     runtime = _Runtime()
 
     async def broken_context(request):

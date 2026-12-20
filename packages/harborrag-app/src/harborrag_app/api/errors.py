@@ -1,6 +1,7 @@
 """The handlers that answer every failure with one error envelope.
 
-Services own the exceptions they raise; these handlers only map them.
+Services own the exceptions they raise; these handlers only map them. A validation
+failure never repeats a submitted value or an unknown key.
 """
 
 from __future__ import annotations
@@ -24,6 +25,10 @@ from .middleware import TRACE_HEADER, current_trace_id
 logger = logging.getLogger("harborrag.app.api.errors")
 
 _AUTHENTICATE = 'Bearer realm="harborrag"'
+_VALUE_SOURCES = frozenset({"body", "query", "path", "header"})
+_UNKNOWN_FIELD = "extra_forbidden"
+"""Pydantic's error type for a key the request model does not define."""
+_UNKNOWN_FIELD_ISSUE = "unknown field"
 
 
 def documented_error_responses(
@@ -71,20 +76,39 @@ def _respond(
     )
 
 
+def _named_parts(location: tuple[object, ...]) -> list[str]:
+    """Return the parts of a location that name fields, without where the value came from."""
+    return [str(part) for part in location if part not in _VALUE_SOURCES]
+
+
 def _field_of(location: tuple[object, ...], kind: str) -> str:
-    """The dotted field a validation error names; ``body`` for an unparsable body."""
+    """The dotted field a validation error names; ``body`` for an unparsable body.
+
+    An unknown field is named by its parent, such as ``body``, never by its own key, so
+    the response never repeats a name the caller made up.
+    """
     if kind == "json_invalid":
         return "body"
-    parts = [str(part) for part in location if part not in {"body", "query", "path", "header"}]
-    return ".".join(parts) or "body"
+    if kind != _UNKNOWN_FIELD:
+        return ".".join(_named_parts(location)) or "body"
+    parent = location[:-1]
+    return ".".join(_named_parts(parent)) or (str(parent[0]) if parent else "body")
 
 
 def _validation_details(exc: RequestValidationError) -> list[dict[str, str]]:
-    """Every failing field of a request as ``{field, issue}``."""
-    return [
-        {"field": _field_of(tuple(error["loc"]), str(error.get("type"))), "issue": error["msg"]}
-        for error in exc.errors()
-    ]
+    """Every failing field of a request as ``{field, issue}``, each pair listed once.
+
+    An unknown field gets the fixed issue ``_UNKNOWN_FIELD_ISSUE``. No issue holds a
+    submitted value.
+    """
+    details: list[dict[str, str]] = []
+    for error in exc.errors():
+        kind = str(error.get("type"))
+        issue = _UNKNOWN_FIELD_ISSUE if kind == _UNKNOWN_FIELD else str(error["msg"])
+        detail = {"field": _field_of(tuple(error["loc"]), kind), "issue": issue}
+        if detail not in details:
+            details.append(detail)
+    return details
 
 
 def register_error_handlers(app: FastAPI) -> None:

@@ -29,7 +29,7 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.domain.connection import Connection, ConnectionBuilder
 from harborrag_core.domain.project import Project
 from harborrag_core.ports.control_plane import ConnectionRepositoryPort
-from harborrag_core.testing.acl_canary import CBTW, PROJECT_A, canary_project_id
+from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, canary_project_id
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]

@@ -25,12 +25,12 @@ async def start_and_stop(
     *,
     key_store_probe: Callable[[], Awaitable[object]] | None = None,
 ) -> None:
-    """Start the server's runtime, read the key store once if asked, then stop the runtime.
+    """Start the server's runtime, read the permission store once if asked, then stop it.
 
     Args:
         transport: Composed server whose lifespan connects its backends.
-        key_store_probe: One read of the reader-key store, or ``None`` when keys
-            are not kept in Postgres.
+        key_store_probe: One permission lookup through the access login, which raises
+            when the store cannot be read, or ``None`` to skip it.
     """
     app = transport.http_app()
     async with app.router.lifespan_context(app):

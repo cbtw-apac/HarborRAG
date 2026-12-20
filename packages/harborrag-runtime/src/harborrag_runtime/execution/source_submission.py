@@ -31,7 +31,7 @@ _EXECUTION_FILTERS = ("include_comments", "build_graph")
 class SourceSubmissionDefaults:
     """Execution policy supplied by the selected provider's composition.
 
-    Args:
+    Attributes:
         batch_size: Documents per batch when neither the run nor the connection's
             run settings set it.
         document_concurrency: Documents processed at once when neither the run nor
@@ -62,7 +62,8 @@ def prepare_source_submission(
         defaults: Batch and concurrency policy of the execution provider.
 
     Returns:
-        The deterministic input every activity of the run receives.
+        The deterministic input every activity of the run receives, labelled with the
+        connection's labels.
     """
     if connection.provider == "local":
         _require_known_local_filters(submission.query)
@@ -117,6 +118,7 @@ def prepare_source_submission(
         batch_size=batch_size,
         continue_after_batches=submission.continue_after_batches,
         run_settings=run_settings,
+        labels=connection.labels,
     )
 
 

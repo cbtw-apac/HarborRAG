@@ -12,13 +12,36 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from harborrag_core.base import utc_now
-from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
-from harborrag_core.schemas.ids import ApiKeyId, DocumentId, TenantId
-from harborrag_core.security.access_rules import Narrowing
+from harborrag_core.contracts.errors import (
+    HarborAlreadyExistsError,
+    HarborAuthorizationUnavailableError,
+    UnknownReferenceError,
+)
+from harborrag_core.schemas.ids import (
+    ApiKeyId,
+    DocumentId,
+    TenantId,
+    new_grant_id,
+    new_group_id,
+    new_user_id,
+)
+from harborrag_core.security.access_admin import (
+    AuditActor,
+    KeyIssue,
+    NewGrant,
+    NewGroup,
+    NewUser,
+    TenantBootstrap,
+)
+from harborrag_core.security.access_rules import DocumentFacts, Narrowing
 from harborrag_core.security.api_keys import parse_key
-from harborrag_core.security.grants import Caller
+from harborrag_core.security.canary_corpus import (
+    CANARY_CORPUS,
+    CANARY_DOCUMENT_NAME,
+    CANARY_ISSUED_AT,
+)
+from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
-from harborrag_core.testing.acl_canary import CANARY_CORPUS, CANARY_ISSUED_AT
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -133,6 +156,118 @@ async def test_fake_locate_reports_tenant_existence() -> None:
     assert (known.tenant_exists, other.tenant_exists, missing.tenant_exists) == (True, True, False)
 
 
+ACTOR = AuditActor.system("test")
+
+
+@pytest.mark.asyncio
+async def test_all_tenants_and_tenant_grant_of_one_group_collide() -> None:
+    """Kills the mutant that compares ``all_tenants`` too, so both grants could exist.
+
+    The SQL index ``uq_acl_grants_target`` ignores ``all_tenants``. The ALL grant is built by
+    hand because ``NewGrant`` refuses it, and seeded because ``apply`` cannot create it.
+    """
+    store, _ = build()
+    hr = store.group_id("HR")
+    everywhere = Grant(new_grant_id(), hr, ResourceRef(TENANT, all_tenants=True), GrantRole.READER)
+    store.seed_grant(everywhere)
+    counts = store.row_counts()
+
+    tenant_level = NewGrant(Grant(new_grant_id(), hr, ResourceRef(TENANT), GrantRole.READER))
+    with pytest.raises(HarborAlreadyExistsError) as info:
+        await store.apply(tenant_level, actor=ACTOR, at=CANARY_ISSUED_AT)
+
+    assert info.value.details["existing_id"] == everywhere.grant_id
+    assert store.row_counts() == counts
+    assert store.audit == []
+
+
+@pytest.mark.asyncio
+async def test_new_user_in_unknown_tenant_is_unknown_reference() -> None:
+    """Kills the mutant that stores a user in a tenant that has no ``tenants`` row."""
+    store, _ = build()
+    change = NewUser(TenantId("CANARY-NOWHERE"), new_user_id(), "lost@example.com", "Lost")
+
+    with pytest.raises(UnknownReferenceError) as info:
+        await store.apply(change, actor=ACTOR, at=CANARY_ISSUED_AT)
+
+    assert info.value.details == {"field": "tenant_id"}
+
+
+@pytest.mark.asyncio
+async def test_resources_only_holds_no_people_groups_grants_or_keys() -> None:
+    """Kills the mutant that loads people into the pre-bootstrap state."""
+    store = InMemoryAccessStore.resources_only(CANARY_CORPUS)
+
+    counts = store.row_counts()
+    located = await store.locate(TENANT, Narrowing())
+
+    assert {table: count for table, count in counts.items() if table != "tenants"} == {
+        "acl_users": 0,
+        "acl_groups": 0,
+        "acl_group_memberships": 0,
+        "acl_grants": 0,
+        "acl_api_keys": 0,
+        "acl_audit_log": 0,
+    }
+    assert counts["tenants"] == 2
+    assert located.tenant_exists
+
+
+@pytest.mark.asyncio
+async def test_refused_bootstrap_does_not_create_the_tenant_row() -> None:
+    """Kills the mutant that adds the tenant row before the other bootstrap checks pass.
+
+    Only a seeded admin grant on a tenant without a row can reach the refusal here.
+    """
+    store = InMemoryAccessStore.resources_only(CANARY_CORPUS)
+    tenant = TenantId("CANARY-FRESH")
+    group_id = new_group_id()
+    store.seed_grant(Grant(new_grant_id(), group_id, ResourceRef(tenant), GrantRole.ADMIN))
+    user_id = new_user_id()
+    bootstrap = TenantBootstrap(
+        NewUser(tenant, user_id, "fresh.admin@example.com", "Fresh Admin"),
+        NewGroup(tenant, group_id, "Tenant-Admins"),
+        NewGrant(Grant(new_grant_id(), group_id, ResourceRef(tenant), GrantRole.ADMIN)),
+        KeyIssue(
+            ApiKeyId("0" * 24),
+            Caller(CallerKind.USER, user_id, tenant),
+            "first",
+            "dev",
+            CANARY_ISSUED_AT + timedelta(days=30),
+            secret_hash="0" * 64,
+        ),
+    )
+    counts = store.row_counts()
+
+    with pytest.raises(HarborAlreadyExistsError):
+        await store.apply(bootstrap, actor=ACTOR, at=CANARY_ISSUED_AT)
+
+    assert store.row_counts() == counts
+    assert not (await store.locate(tenant, Narrowing())).tenant_exists
+
+
+@pytest.mark.asyncio
+async def test_remove_member_drops_the_group_from_the_loaded_key() -> None:
+    """Kills a ``remove_member`` that leaves the group, or its grants, on the loaded key."""
+    store, raw_keys = build()
+
+    store.remove_member("hr.user", "Recruitment")
+
+    loaded = await store.load_key(key_id_of(raw_keys["hr.user"]))
+    assert loaded is not None
+    assert loaded.group_ids == {store.group_id("HR")}
+    assert {grant.group_id for grant in loaded.grants} == {store.group_id("HR")}
+    assert len(loaded.grants) == 2
+
+
+def test_remove_member_of_a_non_member_is_a_key_error() -> None:
+    """Kills a ``remove_member`` that silently accepts a user outside the group."""
+    store, _ = build()
+
+    with pytest.raises(KeyError):
+        store.remove_member("eng.user", "Recruitment")
+
+
 @pytest.mark.asyncio
 async def test_fake_caller_grants_are_ordered_by_grant_id() -> None:
     """Kills the mutant that returns grants in corpus order, which is descending by ID."""
@@ -171,3 +306,15 @@ async def test_fake_document_facts_of_no_ids_skips_the_store() -> None:
 
     assert dict(facts) == {}
     assert store.calls["document_facts"] == 0
+
+
+@pytest.mark.asyncio
+async def test_put_document_is_visible_to_document_facts() -> None:
+    """Kills a ``put_document`` that stores nothing, so a final check cannot see the document."""
+    store, _ = build()
+    existing = store.document("cpm", CANARY_DOCUMENT_NAME)
+    added = DocumentFacts(DocumentId("doc-added"), existing.labels, existing.active_version_id)
+
+    store.put_document(added)
+
+    assert (await store.document_facts([added.document_id]))[added.document_id] == added

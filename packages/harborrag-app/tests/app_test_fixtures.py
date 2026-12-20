@@ -14,10 +14,12 @@ from harborrag_engine.ingestion.models import IngestionCreateCommand
 from harborrag_runtime.application import AppResponse, BaseAppService
 from harborrag_runtime.application.chat import ChatClientMixin
 from harborrag_runtime.application.memory import MemoryAdminClientMixin
+from harborrag_runtime.application.search import SearchClientMixin
 from harborrag_runtime.memory.administration import MemoryAdministrationService
 from harborrag_runtime.memory.directory import ConversationDirectoryService
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.sdk import RetrievalLane, RetrievalMode
+from harborrag_runtime.testing.chat_fakes import FakeRuntime
 from harborrag_runtime.testing.chat_service_double import ChatServiceFixture
 from harborrag_runtime.testing.memory_fakes import FakeMemoryIndex, FakeMemoryStore
 
@@ -25,6 +27,7 @@ from harborrag_runtime.testing.memory_fakes import FakeMemoryIndex, FakeMemorySt
 class MockAppService(
     ChatServiceFixture,
     ChatClientMixin,
+    SearchClientMixin,
     IngestionServiceFixture,
     MemoryAdminClientMixin,
     BaseAppService,
@@ -59,6 +62,7 @@ class MockAppService(
             self.conversations, self._memory_admin
         )
         self._compose_chat()
+        self._search_runtime = lambda: self.chat_runtime  # type: ignore[assignment, return-value]  # a FakeRuntime stands in for the SDK
 
     async def create_chat_session(  # noqa: PLR0913 - mirrors the application facade
         self,
@@ -70,7 +74,6 @@ class MockAppService(
         project_id: str | None = None,
     ) -> AppResponse:
         """Create through the production path and remember the owner key it was created under."""
-
         created = await super().create_chat_session(
             tenant_id=tenant_id,
             principal_id=principal_id,
@@ -83,10 +86,15 @@ class MockAppService(
         )
         return created
 
+    def use_runtime(self, runtime: FakeRuntime) -> None:
+        """Answer chat and search through ``runtime``, such as the canary search world's."""
+        self.chat_runtime = runtime
+
     def health(self) -> AppResponse:
+        """Report a ready development runtime."""
         return AppResponse(
-            True,
-            {
+            ok=True,
+            data={
                 "diagnostics": {
                     "mode": "development",
                     "runtime": {"provider": "app_test_double", "ready": True},
@@ -109,6 +117,7 @@ class MockAppService(
         include_metadata: bool = False,
         score_threshold: float = 0.0,
     ) -> AppResponse:
+        """Record the search and answer the scripted passages it asks for."""
         self.retrieval_calls.append(
             {
                 "query": query,
@@ -125,8 +134,8 @@ class MockAppService(
             }
         )
         return AppResponse(
-            True,
-            retrieval_payload(
+            ok=True,
+            data=retrieval_payload(
                 lane=lane,
                 top_k=top_k,
                 include_content=include_content,

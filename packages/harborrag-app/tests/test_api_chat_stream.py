@@ -14,6 +14,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from dataclasses import replace
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
@@ -25,6 +26,9 @@ from harborrag_app.operations.principal import Principal
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest, ChatSessionCreateRequest
 from harborrag_core.models.chat import HarborChatRequest, HarborChatStreamChunk
 from harborrag_core.models.chat.enums import StreamEventType
+from harborrag_runtime.testing.chat_fakes import tenant_reader
+
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
@@ -34,10 +38,13 @@ def service() -> MockAppService:
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, service: MockAppService) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, service: MockAppService, access: AccessFixture
+) -> Iterator[TestClient]:
     """Exercise the production FastAPI routes."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings())) as test_client:
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, headers=access.headers("DEFAULT.admin")) as test_client:
         yield test_client
 
 
@@ -145,7 +152,7 @@ def test_a_history_write_failure_after_the_answer_ends_with_one_error_frame(
 
 
 def test_a_stalled_answer_ends_the_stream_at_its_deadline(
-    monkeypatch: pytest.MonkeyPatch, service: MockAppService
+    monkeypatch: pytest.MonkeyPatch, service: MockAppService, access: AccessFixture
 ) -> None:
     """A model that never finishes must not ping forever or hold its capacity slot."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
@@ -169,7 +176,9 @@ def test_a_stalled_answer_ends_the_stream_at_its_deadline(
         api_stream_timeout_seconds=0.05, chat_stream_heartbeat_seconds=1.0
     )
 
-    with TestClient(create_fastapi_app(settings)) as test_client:
+    with TestClient(
+        create_fastapi_app(settings), headers=access.headers("DEFAULT.admin")
+    ) as test_client:
         response = test_client.post(
             "/v1/chat/completions", json={"message": "Explain HarborRAG", "stream": True}
         )
@@ -182,7 +191,7 @@ def test_a_stalled_answer_ends_the_stream_at_its_deadline(
 
 
 def test_stalled_first_token_gets_pings_and_a_deadline(
-    monkeypatch: pytest.MonkeyPatch, service: MockAppService
+    monkeypatch: pytest.MonkeyPatch, service: MockAppService, access: AccessFixture
 ) -> None:
     """Keep the connection alive and release the session after a first-token timeout."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
@@ -192,7 +201,9 @@ def test_stalled_first_token_gets_pings_and_a_deadline(
         api_stream_timeout_seconds=0.2,
         chat_stream_heartbeat_seconds=0.02,
     )
-    with TestClient(create_fastapi_app(settings)) as client:
+    with TestClient(
+        create_fastapi_app(settings), headers=access.headers("DEFAULT.admin")
+    ) as client:
         session_id = _session(client)
         body = {"session_id": session_id, "message": "Explain HarborRAG", "stream": True}
         response = client.post("/v1/chat/completions", json=body)
@@ -212,7 +223,7 @@ def test_restricted_stream_excludes_foreign_and_unscoped_evidence(
 ) -> None:
     """Check the prompt, preview, final answer and history against the same scope."""
     service.known_projects = {"demo"}
-    service.catalog.add("demo", "demo/one", ("allowed",), documents=1)
+    service.catalog.add("demo", "demo/one", ("allowed",), source_id="src_one", documents=1)
     hit = service.retrieval.results[0]
     service.retrieval.results = (
         replace(
@@ -310,7 +321,9 @@ async def test_disconnect_after_start_releases_unspent_key_and_session(
 ) -> None:
     """Let a client retry when it disconnected before either model call."""
     operations = LocalOperations(service)
-    scope = Scope(Principal("reader", "reader", frozenset({"acme"})), "acme")
+    scope = Scope(
+        Principal("reader", "reader", frozenset({"acme"})), "acme", access=tenant_reader("acme")
+    )
     session = await operations.create_chat_session(scope, ChatSessionCreateRequest())
     request = ChatCompletionRequest(message="Explain", session_id=session.session_id, stream=True)
     first = await operations.create_chat_completion(

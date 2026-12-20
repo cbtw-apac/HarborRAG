@@ -5,16 +5,7 @@ from __future__ import annotations
 import pytest
 
 from harborrag_core.schemas.ids import GroupId, ProjectId, SourceId, TenantId, UserId
-from harborrag_core.security.grants import (
-    ROLE_RANK,
-    Caller,
-    CallerKind,
-    GrantRole,
-    ResourceRef,
-    covers,
-    reaches,
-)
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CBTW,
     PROJECT_A,
@@ -25,6 +16,15 @@ from harborrag_core.testing.acl_canary import (
     canary_source_id,
     grant_target,
     is_test_tenant,
+)
+from harborrag_core.security.grants import (
+    ROLE_RANK,
+    Caller,
+    CallerKind,
+    GrantRole,
+    ResourceRef,
+    covers,
+    reaches,
 )
 
 pytestmark = pytest.mark.unit

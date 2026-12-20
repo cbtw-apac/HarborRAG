@@ -20,6 +20,8 @@ from harborrag_core.schemas.vector import (
     HybridSearchQuery,
     SparseSearchQuery,
     SparseVector,
+    SystemIndexRead,
+    VectorAccess,
     VectorDistance,
     VectorFilter,
     VectorFilterCondition,
@@ -29,6 +31,7 @@ from harborrag_core.schemas.vector import (
     VectorSearchQuery,
     VectorSearchResult,
     VectorStoreCapabilities,
+    require_vector_access,
 )
 
 __all__ = [
@@ -45,6 +48,8 @@ __all__ = [
     "ProjectionManifest",
     "SparseSearchQuery",
     "SparseVector",
+    "SystemIndexRead",
+    "VectorAccess",
     "VectorDistance",
     "VectorEvidenceRecord",
     "VectorFilter",
@@ -58,4 +63,5 @@ __all__ = [
     "VectorSearchQuery",
     "VectorSearchResult",
     "VectorStoreCapabilities",
+    "require_vector_access",
 ]

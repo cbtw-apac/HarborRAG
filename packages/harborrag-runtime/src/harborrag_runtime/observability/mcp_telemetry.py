@@ -69,8 +69,9 @@ class ToolCallStatus(StrEnum):
 class AuthFailureReason(StrEnum):
     """Why the MCP server refused a request's bearer token.
 
-    ``REJECTED_BEARER`` covers unknown, revoked and expired keys, and a key store
-    that could not be reached; the server's WARNING log tells them apart.
+    ``REJECTED_BEARER`` covers malformed, unknown, wrong, revoked and expired keys. A
+    permission store that cannot be read rejects no bearer. A well-formed key then opens
+    its session, its calls answer unavailable, and the server logs a WARNING.
     """
 
     MISSING_BEARER = "missing_token"
