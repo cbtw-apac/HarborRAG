@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from harborrag_core.domain.document_ref import normalize_section_path
+
 
 def optional_text(payload: Mapping[str, object], key: str) -> str:
     """Return a payload string, or empty when absent -- never a missing key."""
@@ -17,14 +19,5 @@ def optional_text(payload: Mapping[str, object], key: str) -> str:
 
 
 def section_path(payload: Mapping[str, object]) -> list[str]:
-    """Return the heading trail for the chunk, as a list of non-blank strings.
-
-    Confluence writes this as a real list, but older rows stored a repr of
-    one; both degrade to an empty trail rather than failing the turn.
-    """
-    value = payload.get("section_path")
-    if isinstance(value, str):
-        value = [value] if value.strip().startswith("[") is False else []
-    if not isinstance(value, list):
-        return []
-    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+    """Return the same headings as the document reference, in the metadata list format."""
+    return list(normalize_section_path(payload.get("section_path")))

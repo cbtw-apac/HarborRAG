@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from typing import Literal
 
+from harborrag_core.domain.document_ref import DocumentRef
 from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_core.ingestion import GraphEdgeRecord, GraphNodeRecord, ReadableSource
 from harborrag_core.retrieval import (
@@ -126,6 +127,7 @@ class EvidenceReadItem:
     ordinal: int | None = None
     section_path: tuple[str, ...] = ()
     citation_locator: dict[str, object] = field(default_factory=dict)
+    document: DocumentRef | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +210,7 @@ class DocumentContextChunk:
     chunk_kind: tuple[str, ...]
     section_path: tuple[str, ...]
     citation_locator: dict[str, object]
+    document: DocumentRef | None = None
 
 
 @dataclass(frozen=True, slots=True)
