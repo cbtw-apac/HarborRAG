@@ -251,19 +251,17 @@ def _stream_parity(
     frames: list[tuple[str, dict[str, Any]]], replay: dict[str, Any]
 ) -> tuple[bool, str]:
     names = [name for name, _ in frames]
-    completed = [data for name, data in frames if name == "response.completed"]
-    errors = [data for name, data in frames if name == "response.error"]
+    completed = [data for name, data in frames if name == "run.completed"]
+    errors = [data for name, data in frames if name == "error"]
     deltas = "".join(
-        str(data.get("content", ""))
-        for name, data in frames
-        if name == "response.output_text.delta"
+        str(data.get("content", "")) for name, data in frames if name == "message.delta"
     )
     final = completed[0] if len(completed) == 1 else {}
     answer = _answer(final)
     provenance, provenance_detail = _chat_provenance(final, answer)
     passed = (
-        names.count("response.started") == 1
-        and names[-1] == "response.completed"
+        names.count("run.started") == 1
+        and names[-1] == "run.completed"
         and not errors
         and len(completed) == 1
         and bool(answer.strip())
@@ -434,7 +432,7 @@ def _probe(  # noqa: C901 - one ordered release-gate report
             graph_search=False,
             idempotency_key=key,
         )
-        if not any(name == "response.completed" for name, _ in frames):
+        if not any(name == "run.completed" for name, _ in frames):
             return False, f"stream did not complete; events={[name for name, _ in frames]}"
         replay = api.complete(
             prompt,

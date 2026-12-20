@@ -63,6 +63,10 @@ async def test_an_exchange_is_stored_as_a_user_and_an_assistant_message() -> Non
             "snippet": "Restart the worker.",
             "url": None,
             "page": 3,
+            "document_version_id": None,
+            "document_kind": None,
+            "section_path": [],
+            "source_item_id": None,
         }
     ]
 

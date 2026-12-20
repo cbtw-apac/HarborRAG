@@ -166,6 +166,7 @@ class RuntimeSettings(BaseSettings):
         default="harborrag-connector-rate",
         pattern=r"^[A-Za-z0-9._-]+$",
     )
+    refresh_connector_environment: bool = False
     connector_config_path: Path = Path("config/sources/connectors.yaml")
     settings_seed_path: Path = Path("config/settings.yaml")
     parser_config_path: Path = Path("config/ingestion/parsers.yaml")

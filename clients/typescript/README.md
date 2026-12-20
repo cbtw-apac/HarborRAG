@@ -102,9 +102,9 @@ try {
     { message: "Explain our release policy" },
     { signal: controller.signal, tenant: "ACME", idempotencyKey: crypto.randomUUID() },
   )) {
-    if (event.event === "response.output_text.delta") {
+    if (event.event === "message.delta") {
       answer += event.data.content;
-    } else if (event.event === "response.completed") {
+    } else if (event.event === "run.completed") {
       answer = event.data.answer;
       console.log(event.data.citations, event.data.usage);
     }
@@ -122,21 +122,34 @@ create one first and pass its `session_id` from [Chat sessions](#chat-sessions).
 
 | Event | Data |
 | --- | --- |
-| `response.started` | `session_id`, `mode`, and `replayed`, which is `true` for an idempotent retry |
-| `response.output_text.delta` | `content`; the server currently sends the whole answer in one delta |
-| `response.completed` | the same body `completeChat` returns |
+| `run.started` | `session_id`, `mode`, and `replayed`, which is `true` for an idempotent retry |
+| `retrieval.results` | `citations`, the found passages numbered by retrieval rank — a preview, not the final citation order |
+| `message.delta` | `content`, one piece of the answer as the model generates it |
+| `citation` | one `ChatCitation`, numbered by the order the answer actually cites it (the authoritative order) |
+| `usage` | the same `ChatUsage` the completion body carries |
+| `run.completed` | the same body `completeChat` returns |
+
+**Deprecated, 2.0.1 only:** right after each event above, `streamChat` also yields
+its 2.0.0 name with the same data — `response.started`, `response.output_text.delta`,
+`response.completed` — so code still comparing `event.event` against those keeps
+working for this release. The first one logs a single `console.warn` naming the
+replacement. A future release removes these three and the warning, documented as
+Breaking when it does; move to the names in the table above.
 
 The server side of the stream is in
 [Stream the answer](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/chat/README.md#stream-the-answer).
 
-- **Unknown events** are skipped, and the generator ends at `response.completed`.
+- **Unknown events** are skipped, and the generator ends at `run.completed`.
 - **Errors before the stream starts** throw `HarborApiRequestError`.
 - **A broken stream** throws `HarborChatStreamError` with one of these codes:
   - `invalid_content_type`: the response is not `text/event-stream`;
   - `missing_body`: the response has no body;
   - `invalid_event`: an event is not a JSON object, or the completion has no answer;
-  - `stream_incomplete`: the stream closed before `response.completed`;
-  - `event_too_large`: one event exceeded the client's size limit (2 Mi characters).
+  - `stream_incomplete`: the stream closed before `run.completed` or an `error` event;
+  - `event_too_large`: one event exceeded the client's size limit (2 Mi characters);
+  - any other code the server's in-band `error` event carries (for example
+    `dependency_unavailable`, `deadline_exceeded`) once frames are already on the wire,
+    with that event's `message`.
 - **Breaking out of the loop** cancels that response body.
 
 Requests are independent. Each call owns its parser, body reader and request headers, so
