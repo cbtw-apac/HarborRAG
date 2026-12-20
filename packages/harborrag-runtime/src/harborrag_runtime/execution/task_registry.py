@@ -24,7 +24,10 @@ from harborrag_core.ingestion import (
     TaskRegistration,
     TaskTrigger,
 )
-from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission
+from harborrag_core.ingestion.run_contracts import (
+    PreparedSourceSubmission,
+    require_supported_parser_settings,
+)
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.security import AccessContext
 from harborrag_engine.ingestion.source.tasks import pending_source_task, source_scan_id
@@ -40,6 +43,7 @@ class IngestionTaskRegistry:
     """Persist the PENDING task before its execution provider is called."""
 
     def __init__(self, control: IngestionControlPlaneDatabase) -> None:
+        """Use the supplied control plane for task registration and lookup."""
         self._control = control
 
     @classmethod
@@ -91,8 +95,14 @@ class IngestionTaskRegistry:
         actor: str | None = None,
         actor_type: str | None = None,
     ) -> TaskRegistration:
-        """Register a retry task for documents of an earlier task."""
+        """Register a retry task for documents of an earlier task.
+
+        Raises:
+            RetiredParserSettingsError: The original parser settings cannot be replayed.
+            HarborInvariantError: The original task lacks a tenant identity.
+        """
         request = original.request
+        require_supported_parser_settings(request.get("run_settings"))
         tenant_id = request.get("tenant_id")
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise HarborInvariantError("stored ingestion task is missing tenant identity")

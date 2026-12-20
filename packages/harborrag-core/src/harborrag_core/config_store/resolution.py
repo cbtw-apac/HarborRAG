@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Literal
 
 from harborrag_core.config_store.levels import SettingsLevel
-from harborrag_core.config_store.registry import Applies, SettingsRegistry
+from harborrag_core.config_store.registry import RETIRED_PARSER_SETTINGS, Applies, SettingsRegistry
 from harborrag_core.contracts.errors import HarborConflictError, HarborValidationError
 
 Origin = Literal["default", "tenant", "project", "connection"]
@@ -31,7 +31,7 @@ class SettingsReindexRequiredError(HarborConflictError):
 
 @dataclass(frozen=True, slots=True)
 class SettingsSnapshot:
-    """All overrides of one tenant at one revision.
+    """Active overrides of one tenant at one revision.
 
     Attributes:
         tenant_id: Tenant that owns the overrides.
@@ -42,6 +42,19 @@ class SettingsSnapshot:
     tenant_id: str
     revision: int
     overrides: Mapping[str, Mapping[str, object]]
+
+    def __post_init__(self) -> None:
+        """Exclude retired rows from active snapshots without changing the revision log."""
+        if any(not RETIRED_PARSER_SETTINGS.isdisjoint(body) for body in self.overrides.values()):
+            active = {
+                label: {
+                    key: value for key, value in body.items() if key not in RETIRED_PARSER_SETTINGS
+                }
+                for label, body in self.overrides.items()
+            }
+            object.__setattr__(
+                self, "overrides", {label: body for label, body in active.items() if body}
+            )
 
     def at(self, level: SettingsLevel) -> Mapping[str, object]:
         """Return the overrides stored at exactly ``level``."""
