@@ -1,9 +1,10 @@
 """FastMCP transports for the HarborRAG reader and Explorer servers.
 
 Every tool call runs through one audited handler, for the caller its ``CallerSource``
-resolves from a HarborRAG key. Only an access refusal, a refusal the caller can correct
-and a tool's own reported failure reach the client as text; the transport masks any
-other exception to its type.
+resolves from a HarborRAG key. The handler records the call's access decision around the
+caller's resolution too, so a key refused there is recorded. Only an access refusal, a
+refusal the caller can correct and a tool's own reported failure reach the client as
+text. The transport masks any other exception to its type.
 """
 
 from __future__ import annotations
@@ -18,15 +19,12 @@ from typing import TYPE_CHECKING, Any, Literal
 from harborrag_core.contracts.access import access_outcome
 from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.contracts.tools import ToolSpec
+from harborrag_engine.security import Transport, access_decision
 from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
 from harborrag_mcp_server.server.access_refusals import refusal_text
 from harborrag_mcp_server.server.base import BaseMcpServer, tool_reported_error
 from harborrag_mcp_server.server.callers import CallerSource, request_caller
-from harborrag_mcp_server.server.server import (
-    UNAUTHENTICATED_PRINCIPAL,
-    McpServer,
-    is_caller_correctable,
-)
+from harborrag_mcp_server.server.server import McpServer, is_caller_correctable
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -329,34 +327,33 @@ def _tool_handler(server: McpServer, tool_name: str, callers: CallerSource | Non
 
     ``callers`` resolves the caller: the request's verified key on HTTP, the configured
     key on stdio. A caller that cannot be resolved is audited under the unauthenticated
-    principal and refused. Every access refusal, one inside an exception group included,
-    reaches the client as its outcome and a fixed message, never the error's own text.
+    principal, counted as a call of the tool, and refused. Every access refusal, one inside
+    an exception group included, reaches the client as its outcome and a fixed message,
+    never the error's own text. Each call leaves one access decision record, a call
+    refused while its caller is resolved included.
     """
 
     async def invoke(**arguments: object) -> dict[str, object]:
         from fastmcp.exceptions import ToolError
 
-        try:
-            caller = await _resolved_caller(callers)
-        except Exception as exc:
-            if access_outcome(exc) is None:
-                raise
-            await asyncio.to_thread(
-                server.audit_refusal,
-                tool_name,
-                arguments,
-                exc,
-                principal_id=UNAUTHENTICATED_PRINCIPAL,
-            )
-            raise ToolError(refusal_text(exc)) from exc
-        try:
-            result = await server.call_tool(tool_name, arguments, caller=caller)
-        except Exception as exc:
-            if access_outcome(exc) is not None:
+        async with access_decision(
+            server.access_telemetry, transport=Transport.MCP, operation=tool_name
+        ):
+            try:
+                caller = await _resolved_caller(callers)
+            except Exception as exc:
+                if access_outcome(exc) is None:
+                    raise
+                await server.refuse_unresolved_caller(tool_name, arguments, exc)
                 raise ToolError(refusal_text(exc)) from exc
-            if is_caller_correctable(exc):
-                raise _caller_error(exc) from exc
-            raise
+            try:
+                result = await server.call_tool(tool_name, arguments, caller=caller)
+            except Exception as exc:
+                if access_outcome(exc) is not None:
+                    raise ToolError(refusal_text(exc)) from exc
+                if is_caller_correctable(exc):
+                    raise _caller_error(exc) from exc
+                raise
         if tool_reported_error(result):
             raise ToolError(_reported_failure_message(result))
         return result

@@ -69,9 +69,11 @@ class ToolCallStatus(StrEnum):
 class AuthFailureReason(StrEnum):
     """Why the MCP server refused a request's bearer token.
 
-    ``REJECTED_BEARER`` covers malformed, unknown, wrong, revoked and expired keys. A
-    permission store that cannot be read rejects no bearer. A well-formed key then opens
-    its session, its calls answer unavailable, and the server logs a WARNING.
+    ``REJECTED_BEARER`` covers malformed, unknown, wrong, revoked and expired keys. A key
+    check that fails in any other way is logged by its error type and counts as a rejected
+    bearer too. A permission store that cannot be read rejects no bearer. A well-formed key
+    then opens its session, its calls answer unavailable, and the server logs a WARNING.
+    ``VERIFIER_ERROR`` counts a verifier that raised instead of answering.
     """
 
     MISSING_BEARER = "missing_token"
@@ -89,11 +91,14 @@ class ToolCallObservation:
         status: How the call ended. Left at ``ERROR`` when the call raises.
         result: The tool's result object, when it returned one.
         error: The exception the call raised, when it raised one.
+        tenant_id: The tenant the call reads, as known when the call ends. It labels the
+            call's metrics and span, ``none`` when unknown.
     """
 
     status: ToolCallStatus = ToolCallStatus.ERROR
     result: Mapping[str, object] | None = None
     error: BaseException | None = None
+    tenant_id: str | None = None
 
     def succeed(self, result: Mapping[str, object], *, status: ToolCallStatus) -> None:
         """Record the result the tool returned and how it ended."""
@@ -162,27 +167,27 @@ class McpTelemetry:
 
         Args:
             tool: The tool's registered name.
-            tenant_id: The tenant the call reads, when known. It labels the
-                call's metrics, ``none`` when unknown.
+            tenant_id: The tenant the call reads, as known when the call starts. The
+                caller may change it on the observation before the block ends.
 
         Yields:
             ToolCallObservation: The observation the caller fills in before the block ends.
         """
-        observation = ToolCallObservation()
+        observation = ToolCallObservation(tenant_id=tenant_id)
         started = perf_counter()
         with self._tracer.start_as_current_span(
             f"mcp.tool.{tool}", record_exception=False, set_status_on_exception=False
         ) as span:
             span.set_attribute(TOOL_ATTRIBUTE, tool)
-            if tenant_id:
-                span.set_attribute(TENANT_ATTRIBUTE, tenant_id)
             try:
                 yield observation
             except BaseException as error:
                 observation.error = error
                 raise
             finally:
-                labels = {"tool": tool, "tenant": tenant_id or UNKNOWN_TENANT}
+                if observation.tenant_id:
+                    span.set_attribute(TENANT_ATTRIBUTE, observation.tenant_id)
+                labels = {"tool": tool, "tenant": observation.tenant_id or UNKNOWN_TENANT}
                 self._record(labels, observation, perf_counter() - started, span)
 
     def record_auth_failure(self, reason: AuthFailureReason) -> None:

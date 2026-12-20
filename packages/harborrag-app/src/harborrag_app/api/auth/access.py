@@ -43,6 +43,7 @@ from harborrag_core.security.access_rules import Action
 from harborrag_core.security.context import AccessContext
 from harborrag_core.security.grants import CallerAccess
 from harborrag_engine.security.access_service import AccessRequest, AccessService
+from harborrag_engine.security.decision import name_operation, note_caller
 
 from ..rate_limit import charge
 from ..sse import StreamRecheck
@@ -78,6 +79,11 @@ async def authenticate_caller(
 ) -> CallerAccess:
     """Resolve the request's key, before anything else of the request is read.
 
+    Once the route is found in the registry, its name becomes the operation of the
+    request's access decision record, before the key is read, so a missing key is recorded.
+    The verified caller is noted on it at once: a request refused for its tenant value next
+    would otherwise read as a permission outage.
+
     Args:
         request: The request being served.
         credentials: The ``Authorization: Bearer`` credential, if any.
@@ -92,7 +98,10 @@ async def authenticate_caller(
         HarborAuthorizationUnavailableError: The permission store could not be read.
     """
     _registered_access(request)
-    return await _caller_access(service, _raw_key(credentials))
+    name_operation(_route_name(request))
+    access = await _caller_access(service, _raw_key(credentials))
+    note_caller(access)
+    return access
 
 
 async def authorize_request(

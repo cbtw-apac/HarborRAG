@@ -41,6 +41,7 @@ from harborrag_core.security.canary_corpus import (
     canary_source_scope_id,
 )
 from harborrag_mcp_server.audit import McpAuditLog
+from harborrag_runtime.observability.access_telemetry import DECISION_EVENT
 from harborrag_runtime.testing.acl_world import (
     STALE_CPM_TOKEN,
     CanarySearchWorld,
@@ -101,6 +102,8 @@ PLAIN_RECORD_FIELDS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "
 """Fields every log record has; any other field is an extra the logging call added."""
 AUDIT_VOLATILE_FIELDS = frozenset({"invocation_id", "timestamp", "arguments_sha256"})
 """Audit entry fields that change with every call or with its arguments."""
+LOGGED_DURATION = re.compile(r'(duration_ms"?[=:]\s*)[0-9.]+')
+"""A duration a log record carries, which changes with every call, such as the decision's."""
 
 
 @dataclass(frozen=True)
@@ -317,9 +320,18 @@ def _restricted_mentions(records: Sequence[logging.LogRecord]) -> list[str]:
 
 
 def _server_log(records: Sequence[logging.LogRecord], echoed: str) -> list[tuple[str, str, str]]:
-    """Return the logger, level and text of each server record, with the echoed ID replaced."""
+    """Return the logger, level and text of each server record, with the echoed ID replaced.
+
+    Any logged duration is replaced too, so the two reads' access decisions compare whole.
+    """
     return [
-        (record.name, record.levelname, _record_text(record).replace(echoed, "<echoed>"))
+        (
+            record.name,
+            record.levelname,
+            LOGGED_DURATION.sub(
+                r"\g<1><duration>", _record_text(record).replace(echoed, "<echoed>")
+            ),
+        )
         for record in records
         if record.name.startswith(SERVER_LOGGERS)
     ]
@@ -569,7 +581,8 @@ async def test_fetch_evidence_known_cpm_chunk_and_random_chunk_are_identical(
     text block that carries the hidden chunk's title or text, or that differs between the
     hidden and the missing chunk; a log record naming the hidden chunk's title or text, or a
     cut-down copy of the text; a hidden read that logs or audits another outcome than a
-    missing one.
+    missing one; an access decision line that leaves the compared server log, so the
+    comparison no longer shows that both reads leave the same decision.
     """
     random_chunk_id = canary_chunk_id(_unknown_cpm_document(), CPM_ACTIVE_VERSION)
 
@@ -592,7 +605,7 @@ async def test_fetch_evidence_known_cpm_chunk_and_random_chunk_are_identical(
     assert (hidden.lookups, missing.lookups) == (1, 1)
     assert _restricted_mentions([*hidden.records, *missing.records]) == []
     hidden_log = _server_log(hidden.records, CPM_CHUNK_ID)
-    assert hidden_log
+    assert any(DECISION_EVENT in text for _, _, text in hidden_log)
     assert hidden_log == _server_log(missing.records, random_chunk_id)
     assert hidden.audit
     assert hidden.audit == missing.audit

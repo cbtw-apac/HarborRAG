@@ -199,6 +199,7 @@ tool definition or provider-specific parameter. Prompt templates (`default`,
 | Capabilities | Declare only those verified for the concrete provider model |
 | Embedding fallbacks | Keep them in the same embedding space and dimension |
 | Opt-ins | Enable custom providers, endpoint hosts, request auth headers, sensitive caching, and prompt and response logging only deliberately |
+| Telemetry | Chat observations in Langfuse carry the caller's `key_id`, the public ID of the HarborRAG key, never the key. LiteLLM proxy metadata carries it too. A deployment that sets its own `privacy.metadata_allowlist` must add `key_id` to see it |
 | Tenants | Keep tenant identifiers in request metadata when tenant-isolated cache, budget or routing features require them |
 | Credentials | Keep them out of committed YAML, headers, fixtures and rendered output |
 

@@ -46,26 +46,29 @@ def build_chat_request(  # noqa: PLR0913 - explicit prompt assembly inputs
     model: str | None = None,
     evidence: ChatEvidence | None = None,
     trace_id: str | None = None,
+    key_id: str | None = None,
 ) -> HarborChatRequest:
     """Fold remembered context, retrieved evidence, and the question into one request.
 
-    ``context`` carries the verbatim window to replay and the query retrieval
-    actually searched for.
+    The request is marked sensitive. Its metadata carries the tenant, user and key IDs, the
+    retrieval query and the turn's sources, so model telemetry can attribute the call.
 
-    ``identity`` is passed whole rather than as loose identifiers because the
-    metadata a telemetry sink reads needs the end user too: without
-    ``user_id`` no request can be attributed to a human, only to the
-    credential that happened to carry it.
+    Args:
+        query: The turn's question. Without evidence it goes into the prompt, and without
+            a query from the context it is the retrieval query the metadata records.
+        identity: The tenant, user and session of the turn. It is passed whole because
+            telemetry needs the end user, not only the key that carried the request.
+        context: The verbatim window to replay and the query retrieval searched for.
+        model: The logical model the caller chose, already validated against what its
+            tenant may use. ``None`` lets the client use its configured default.
+        evidence: The turn's sources. Without it the turn has none.
+        trace_id: The request's trace ID, so the model call's telemetry is found by the
+            ID the caller was given.
+        key_id: The public ID of the caller's key, never the key, so model telemetry can
+            tell which key made the call.
 
-    ``model`` is the logical model the caller chose, already validated against
-    what its tenant may use. ``None`` leaves the field unset so the client
-    resolves its configured default, which is what every caller got before
-    model selection existed.
-
-    ``trace_id`` is the request's trace id, so the model call's telemetry is
-    found by the id the caller was given.
-
-    ``evidence`` holds the turn's sources; without it the turn has none.
+    Returns:
+        The chat request, with its messages and metadata set.
     """
     history = (
         evidence.history
@@ -88,6 +91,7 @@ def build_chat_request(  # noqa: PLR0913 - explicit prompt assembly inputs
     metadata = request.metadata.model_copy(
         update={
             "trace_id": trace_id,
+            "key_id": key_id,
             "tenant_id": identity.tenant_id,
             "user_id": identity.user_id,
             "conversation_id": identity.session_id,

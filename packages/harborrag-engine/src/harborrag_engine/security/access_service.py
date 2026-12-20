@@ -49,6 +49,14 @@ from harborrag_core.security.access_rules import (
 from harborrag_core.security.api_keys import KEY_ENVIRONMENTS, hash_key, hash_matches, parse_key
 from harborrag_core.security.context import AccessContext, AccessScope
 from harborrag_core.security.grants import CallerAccess, GrantRole, ResourceRef
+from harborrag_engine.security.decision import (
+    AccessTelemetry,
+    ContextCache,
+    note_caller,
+    note_check_refusal,
+    note_context,
+    report_context_lookup,
+)
 
 MAX_CACHE_TTL = timedelta(seconds=60)
 REJECTED_KEY_TTL = timedelta(seconds=5)
@@ -164,6 +172,7 @@ class AccessService:
         options: Environment and cache settings.
         clock: Wall clock used for key expiry, replaceable in tests.
         monotonic: Monotonic clock used for cache lifetimes, replaceable in tests.
+        telemetry: Where each context lookup that returns is timed; ``None`` times nothing.
     """
 
     def __init__(
@@ -173,10 +182,12 @@ class AccessService:
         *,
         clock: Callable[[], datetime] = utc_now,
         monotonic: Callable[[], float] = time.monotonic,
+        telemetry: AccessTelemetry | None = None,
     ) -> None:
         self._reader = reader
         self._options = options
         self._clock = clock
+        self._telemetry = telemetry
         self._contexts = _TtlCache[CallerAccess](options.cache_size, monotonic)
         self._unknown_key_ids = _TtlCache[str](options.cache_size, monotonic)
         self._rejected_keys = _TtlCache[LoadedKey](options.cache_size, monotonic)
@@ -195,7 +206,10 @@ class AccessService:
         The context is reused for up to the cache time, or until the key itself
         expires if that comes first. A key revoked after its context was cached keeps
         working until the entry expires, unless ``forget_key`` drops it in this process.
-        Store failures are never cached.
+        Store failures are never cached. A lookup that returns is timed into the telemetry
+        as a cache hit or miss. A rejected or failed one is not, since the request's
+        decision record carries it. A telemetry failure is logged and never changes the
+        answer.
 
         Args:
             raw_key: The key exactly as the caller presented it.
@@ -209,6 +223,16 @@ class AccessService:
             HarborAuthorizationUnavailableError: The permission store could not be read,
                 or too many keys not verified lately are waiting to read it.
         """
+        started = time.perf_counter()
+        access, cache = await self._resolve_key(raw_key)
+        if self._telemetry is not None:
+            report_context_lookup(
+                self._telemetry, cache=cache, seconds=time.perf_counter() - started
+            )
+        return access
+
+    async def _resolve_key(self, raw_key: str) -> tuple[CallerAccess, ContextCache]:
+        """Return the key's caller access, and whether the cache served it."""
         parsed = parse_key(raw_key)
         if parsed is None or parsed.environment != self._options.environment:
             raise _invalid_key()
@@ -217,7 +241,7 @@ class AccessService:
         if cached is not None:
             if cached.key_expires_at <= self._clock():
                 raise _invalid_key()
-            return cached
+            return cached, ContextCache.HIT
         if self._was_rejected(parsed.key_id, raw_key):
             raise _invalid_key()
         forget_count_at_load = self._forget_count
@@ -241,7 +265,7 @@ class AccessService:
         if self._forget_count == forget_count_at_load:
             lifetime = min(self._options.cache_ttl, loaded.expires_at - now)
             self._contexts.put(cache_key, access, lifetime=lifetime)
-        return access
+        return access, ContextCache.MISS
 
     async def check_request(self, access: CallerAccess, request: AccessRequest) -> AccessContext:
         """Decide whether the caller may make the request and what data it reaches.
@@ -249,7 +273,8 @@ class AccessService:
         The first failure decides: anything outside the grants is not found, a role
         that is too low is forbidden, and an unreadable store is unavailable. A reader
         action that names nothing is allowed and gets the caller's whole scope, which
-        may be empty.
+        may be empty. The open access decision scope learns the caller first, and the
+        tenant and project only once the request is allowed.
 
         Args:
             access: The caller, fresh from ``context_for_key`` for this request. Do not hold
@@ -266,6 +291,15 @@ class AccessService:
             HarborAuthError: The role is too low for the action (``forbidden`` is set).
             HarborAuthorizationUnavailableError: The permission store could not be read.
         """
+        note_caller(access)
+        try:
+            return await self._decide(access, request)
+        except Exception as error:
+            note_check_refusal(error)
+            raise
+
+    async def _decide(self, access: CallerAccess, request: AccessRequest) -> AccessContext:
+        """Build the context ``check_request`` allows, or raise its refusal."""
         tenant = _chosen_tenant(access, request)
         scope = scope_for(access.grants, tenant)
         narrowing = request.narrowing
@@ -282,9 +316,11 @@ class AccessService:
             raise HarborNotFoundError(NOT_FOUND_MESSAGE)
         narrowed = narrow(scope, narrowing, located)
         _require_role(access, request, tenant, located)
-        return AccessContext(
+        context = AccessContext(
             principal_id=access.caller.principal_id, tenant_id=tenant, scope=narrowed
         )
+        note_context(context, narrowing)
+        return context
 
     async def final_check[T](
         self,

@@ -150,7 +150,7 @@ def test_every_alert_is_routed_and_links_an_existing_runbook_section() -> None:
         runbook = alert["annotations"].get("runbook_url")
         if runbook is not None:
             assert runbook.split("#", 1)[1] in anchors, alert["alert"]
-    assert len({alert["alert"] for alert in alerts}) == 16
+    assert len({alert["alert"] for alert in alerts}) == 18
 
 
 def test_the_collector_keeps_every_field_the_log_helper_allows() -> None:

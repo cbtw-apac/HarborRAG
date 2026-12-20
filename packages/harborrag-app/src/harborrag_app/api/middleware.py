@@ -1,4 +1,12 @@
-"""Trace ids and the request body limit."""
+"""Trace ids, the request body limit and the access decision scope of each request.
+
+The access decision middleware stays pure ASGI, so a streamed body runs inside its scope.
+
+Typical usage example:
+
+    app.add_middleware(AccessDecisionMiddleware)
+    app.add_middleware(ApiMetricsMiddleware, metrics=app.state.api_metrics)
+"""
 
 from __future__ import annotations
 
@@ -11,6 +19,8 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from harborrag_engine.security.decision import AccessTelemetry, Transport, access_decision
 
 TRACE_HEADER = "X-Trace-Id"
 _VALID_TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -65,14 +75,55 @@ class TraceIdMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class AccessDecisionMiddleware:
+    """Open the access decision scope of each HTTP request, around its whole response.
+
+    The scope emits a record only once the key check names the operation, so a public
+    route leaves none. It is pure ASGI, because a streamed body must finish inside it.
+
+    Args:
+        app: The application this middleware wraps.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve an HTTP request inside its scope, sending the record to the app's telemetry.
+
+        Args:
+            scope: The connection scope; every type but ``http`` passes straight through.
+            receive: Receives the request's messages.
+            send: Sends the response's messages.
+        """
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        telemetry: AccessTelemetry = scope["app"].state.access_telemetry
+        async with access_decision(telemetry, transport=Transport.HTTP):
+            await self._app(scope, receive, send)
+
+
 class RequestBodyLimitMiddleware:
-    """Reject oversized HTTP bodies before request parsing or route execution."""
+    """Reject oversized HTTP bodies before request parsing or route execution.
+
+    Args:
+        app: The application this middleware wraps.
+        max_body_bytes: The largest request body served, in bytes.
+    """
 
     def __init__(self, app: ASGIApp, *, max_body_bytes: int) -> None:
         self._app = app
         self._max_body_bytes = max_body_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Answer 413 to an HTTP request whose body is over the limit, else serve it.
+
+        Args:
+            scope: The connection scope; every type but ``http`` passes straight through.
+            receive: Receives the request's messages, replayed to the app once read.
+            send: Sends the response's messages.
+        """
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
@@ -96,6 +147,7 @@ class RequestBodyLimitMiddleware:
         next_message = 0
 
         async def replay_receive() -> Message:
+            """Return the buffered messages in order, then read on from the client."""
             nonlocal next_message
             if next_message < len(messages):
                 message = messages[next_message]
@@ -107,6 +159,7 @@ class RequestBodyLimitMiddleware:
 
 
 def _oversized_content_length(value: str, *, limit: int) -> bool:
+    """Whether a numeric ``Content-Length`` header is over ``limit``."""
     try:
         return int(value) > limit
     except ValueError:
@@ -118,6 +171,7 @@ async def _bounded_request_messages(
     *,
     max_body_bytes: int,
 ) -> Sequence[Message] | None:
+    """Read the whole request body, or return ``None`` once it grows over the limit."""
     messages: list[Message] = []
     body_bytes = 0
     while True:
@@ -133,6 +187,7 @@ async def _bounded_request_messages(
 
 
 async def _request_too_large(scope: Scope, send: Send) -> None:
+    """Answer ``413 payload_too_large`` in the error envelope, with the trace header."""
     trace_id = trace_id_of(scope)
     response = JSONResponse(
         status_code=413,
@@ -150,4 +205,5 @@ async def _request_too_large(scope: Scope, send: Send) -> None:
 
 
 async def _empty_receive() -> Message:
+    """Report a disconnect, since the 413 answer reads no more of the request."""
     return {"type": "http.disconnect"}

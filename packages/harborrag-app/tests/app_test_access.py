@@ -2,7 +2,8 @@
 
 Every fixture builds its own store and keys, so a revoked key or a failing store never
 reaches another test. ``canary_client`` serves the app over the canary search world
-instead. People are synthetic and use ``example.com``.
+instead, optionally with a ``RecordingAccessTelemetry`` that keeps each access decision.
+People are synthetic and use ``example.com``.
 
 Typical usage example:
 
@@ -35,6 +36,7 @@ from harborrag_core.security.canary_corpus import (
 )
 from harborrag_core.security.grants import CallerKind, GrantRole
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
+from harborrag_engine.security import AccessTelemetry, ContextCache, DecisionRecord
 from harborrag_engine.security.access_admin_service import AccessAdminOptions, AccessAdminService
 from harborrag_engine.security.access_service import AccessService, AccessServiceOptions
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -134,6 +136,33 @@ class AccessFixture:
         )
 
 
+@dataclass
+class RecordingAccessTelemetry:
+    """Access telemetry that keeps everything the app gives it.
+
+    Attributes:
+        records: Decision records, in the order the requests ended.
+        key_ids: Keys reported as identified, in order.
+        lookups: Context lookups as cache result and seconds.
+    """
+
+    records: list[DecisionRecord] = field(default_factory=list)
+    key_ids: list[ApiKeyId] = field(default_factory=list)
+    lookups: list[tuple[ContextCache, float]] = field(default_factory=list)
+
+    def caller_identified(self, key_id: ApiKeyId) -> None:
+        """Keep the key ID."""
+        self.key_ids.append(key_id)
+
+    def record_decision(self, record: DecisionRecord) -> None:
+        """Keep the record."""
+        self.records.append(record)
+
+    def record_context_lookup(self, *, cache: ContextCache, seconds: float) -> None:
+        """Keep the lookup."""
+        self.lookups.append((cache, seconds))
+
+
 @dataclass(frozen=True)
 class StubAccessResources:
     """Stands in for the runtime's access resources: the fixture's service, nothing to open.
@@ -194,20 +223,26 @@ def bearer(raw_key: str) -> dict[str, str]:
 
 @asynccontextmanager
 async def canary_client(
-    world: CanarySearchWorld, service: MockAppService | None = None
+    world: CanarySearchWorld,
+    service: MockAppService | None = None,
+    *,
+    telemetry: AccessTelemetry | None = None,
 ) -> AsyncIterator[AsyncClient]:
     """Serve the app over the canary search world, started in the caller's event loop.
 
     ``TestClient`` runs the app on a loop of its own, while the world's embedded Qdrant
     client belongs to the loop that opened it, so the lifespan and the client run here.
     The key check uses ``world.access``, the access service the world's final check reads,
-    and the app service searches and chats through the world's real retrieval facade. Chat
-    keeps every passage retrieval returns, over one connection per corpus source. The
-    patches are undone when the block exits.
+    access administration reads and writes ``world.store``, and the app service searches and
+    chats through the world's real retrieval facade. Chat keeps every passage retrieval
+    returns, over one connection per corpus source. The patches are undone when the block
+    exits.
 
     Args:
         world: An opened canary search world.
         service: The app service to serve; a new one when ``None``.
+        telemetry: Where the app sends each request's access decision; the process's
+            shared access telemetry when ``None``.
 
     Yields:
         AsyncClient: A client of the started app; a request sends a key only in its headers.
@@ -229,7 +264,21 @@ async def canary_client(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(api_app, "select_app_service", lambda: (service, "test"))
         patch.setattr(api_app, "select_access_resources", lambda: StubAccessResources(world.access))
+        patch.setattr(
+            api_app,
+            "select_access_admin_service",
+            lambda *, forget_key: StubAccessAdminResources(
+                AccessAdminService(
+                    world.store,
+                    world.store,
+                    AccessAdminOptions(environment=KEY_ENVIRONMENT),
+                    forget_key=forget_key,
+                )
+            ),
+        )
         app = create_fastapi_app(ApiSettings())
+        if telemetry is not None:
+            app.state.access_telemetry = telemetry
         async with app.router.lifespan_context(app):
             async with AsyncClient(
                 transport=ASGITransport(app=app), base_url="http://testserver"

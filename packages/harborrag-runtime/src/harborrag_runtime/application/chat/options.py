@@ -40,3 +40,8 @@ class ChatExecutionOptions:
     connections: tuple[str, ...] = ()
     filters: Mapping[str, object] = field(default_factory=dict)
     trace_id: str | None = None
+
+    @property
+    def key_id(self) -> str | None:
+        """The public ID of the turn's key, put on its model calls; ``None`` without a caller."""
+        return None if self.access is None else str(self.access.key_id)
