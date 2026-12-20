@@ -2,14 +2,19 @@
 
 Each ``mcp_api_keys`` row is copied into ``acl_api_keys`` with its key ID, secret hash,
 dates and revocation unchanged, so a raw key that verified before still verifies. The
-keys of one tenant and owner join the group ``mcp-<owner>``, cut to 128 characters,
-which holds a reader grant on the whole tenant, and ``legacy_owner`` keeps the old
-owner. A check refuses a ``legacy_owner`` that holds a colon, so an old owner can never
-read as a ``user:<id>`` or ``group:<id>`` principal; a key whose owner holds one stops the
+keys of one tenant and owner join the group ``mcp-<owner>``, which holds a reader grant on
+the whole tenant, and ``legacy_owner`` keeps the old owner. A group name longer than 128
+characters is cut and ends in a digest of the owner, so two long owners never share one.
+A check refuses a ``legacy_owner`` that holds a colon, so an old owner can never read as
+a ``user:<id>`` or ``group:<id>`` principal; a key whose owner holds one stops the
 upgrade. Group and grant IDs derive from the tenant and the owner, and each insert skips a
 row whose ID exists, so a second run inserts nothing. Each group, grant and key a run
 inserts gets one audit row by ``system:migration:0055`` that holds IDs only. A group
 name another group of the tenant already holds stops the upgrade, naming both.
+
+``mcp_api_keys`` stays, for the downgrade, but triggers that exist only here, not in the
+models, refuse every write to it. Nothing reads it any more, so a revocation that an older
+release wrote there would report success while the key kept working.
 
 On PostgreSQL the MCP reader role reads ``acl_api_keys`` in place of ``mcp_api_keys``.
 The two table lists are frozen here on purpose: ``control_plane.reader_grants`` keeps the
@@ -23,7 +28,8 @@ Revision ID: 0055
 Revises: 0054
 
 Phase: data
-Reversible: yes, with revocations carried back. For each migrated key whose
+Reversible: yes, with revocations carried back. The downgrade first locks acl_api_keys
+            and drops the triggers on mcp_api_keys. For each migrated key whose
             mcp_api_keys row is unrevoked, the downgrade copies the key's revocation
             back, and it keeps the earlier expiry of the two. It then deletes the
             migrated keys and the grants and groups this revision created, swaps the MCP
@@ -35,24 +41,27 @@ Reversible: yes, with revocations carried back. For each migrated key whose
 Touches: tenants (new rows only), acl_groups, acl_grants, acl_api_keys (new column
          legacy_owner and its check ck_acl_api_keys_legacy_owner_no_colon) and
          acl_audit_log, one row per MCP key and per tenant and owner;
-         mcp_api_keys on downgrade only; SELECT on acl_api_keys and mcp_api_keys for
-         harborrag_mcp_read; the sequence and default privileges of harborrag_search and
-         harborrag_access_read
+         mcp_api_keys (triggers; its rows on downgrade only); SELECT on acl_api_keys and
+         mcp_api_keys for harborrag_mcp_read; the sequence and default privileges of
+         harborrag_search and harborrag_access_read
 Locks: row locks, plus a catalog update for the grants. On PostgreSQL lock_timeout
        5s comes first. Adding legacy_owner, the first change, takes an ACCESS EXCLUSIVE
        lock on acl_api_keys without rewriting it, and the lock is held until 0055
        commits, so every read of acl_api_keys waits for the whole key copy and the grant
-       changes. The legacy_owner check is added NOT VALID after the copy and then
-       validated, under that same lock. The downgrade drops the check and the column
-       last, so it holds that lock only from the drop to its commit.
+       changes. A SHARE ROW EXCLUSIVE lock on mcp_api_keys comes next, so a revocation
+       still open when 0055 starts is waited for and copied. The legacy_owner check is
+       added NOT VALID after the copy and then validated, under the first lock. The
+       downgrade takes the ACCESS EXCLUSIVE lock
+       first, so a revocation still open then is carried back too.
        SQLite adds the column in place, and copies acl_api_keys in batch mode to add the
        check and to drop both.
-       Offline (--sql) mode emits the column, its check and the grants but moves no
-       key, so a database stamped that way has no migrated key
+       Offline (--sql) mode works on PostgreSQL only. It emits the column, its check,
+       the triggers and the grants but moves no key, so a database stamped that way has
+       no migrated key. On SQLite, Alembic refuses it, here as in 0052, because batch
+       mode must read the table from a live database
 Deploy: before the release that repoints the key adapters to acl_api_keys; both ship in
-        the same release. Stop every process of the old release first: a key it creates
-        or revokes after 0055 ran changes only mcp_api_keys, which the new release no
-        longer reads
+        the same release. Stop every process of the old release first: one that connects
+        as the owner still reads mcp_api_keys, where no later revocation arrives
 """
 
 from __future__ import annotations
@@ -77,6 +86,7 @@ _GRANT_ADDED = "grant.added"
 _KEY_ISSUED = "key.issued"
 _READER = "reader"
 _GROUP_NAME_LENGTH = 128
+_GROUP_NAME_DIGEST_LENGTH = 8
 _ID_HEX_LENGTH = 32
 
 _MCP_READER_ROLE = "harborrag_mcp_read"
@@ -87,7 +97,8 @@ _LOCK_TIMEOUT = "SET LOCAL lock_timeout = '5s'"
 _ADD_LEGACY_OWNER = "ALTER TABLE acl_api_keys ADD COLUMN IF NOT EXISTS legacy_owner VARCHAR(128)"
 _DROP_LEGACY_OWNER = "ALTER TABLE acl_api_keys DROP COLUMN legacy_owner"
 _OWNER_CHECK = "ck_acl_api_keys_legacy_owner_no_colon"
-_OWNER_RULE = "legacy_owner IS NULL OR legacy_owner NOT LIKE '%:%'"
+_OWNER_RULE = "legacy_owner IS NULL OR replace(legacy_owner, ':', '') = legacy_owner"
+"""Not ``LIKE``, which stops at a NUL on SQLite and would miss a colon behind it."""
 _ADD_OWNER_CHECK_NOT_VALID = f"""
 DO $$
 BEGIN
@@ -103,6 +114,40 @@ $$
 """
 _VALIDATE_OWNER_CHECK = f"ALTER TABLE acl_api_keys VALIDATE CONSTRAINT {_OWNER_CHECK}"
 _DROP_OWNER_CHECK = f"ALTER TABLE acl_api_keys DROP CONSTRAINT IF EXISTS {_OWNER_CHECK}"
+
+_LOCK_OLD_KEYS = "LOCK TABLE mcp_api_keys IN SHARE ROW EXCLUSIVE MODE"
+_LOCK_KEYS = "LOCK TABLE acl_api_keys IN ACCESS EXCLUSIVE MODE"
+_KEYS_MOVED_MESSAGE = (
+    "mcp_api_keys moved to acl_api_keys in HarborRAG 2.1.0: run the command with that release"
+)
+_PG_REFUSE_FUNCTION = f"""
+CREATE OR REPLACE FUNCTION mcp_api_keys_moved() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '{_KEYS_MOVED_MESSAGE}';
+END
+$$
+"""
+_PG_REFUSE_WRITES = (
+    _PG_REFUSE_FUNCTION,
+    "DROP TRIGGER IF EXISTS trg_mcp_api_keys_moved ON mcp_api_keys",
+    "CREATE TRIGGER trg_mcp_api_keys_moved "
+    "BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON mcp_api_keys "
+    "FOR EACH STATEMENT EXECUTE FUNCTION mcp_api_keys_moved()",
+)
+_PG_ALLOW_WRITES = (
+    "DROP TRIGGER IF EXISTS trg_mcp_api_keys_moved ON mcp_api_keys",
+    "DROP FUNCTION IF EXISTS mcp_api_keys_moved()",
+)
+_SQLITE_WRITES = ("insert", "update", "delete")
+_SQLITE_REFUSE_WRITES = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS trg_mcp_api_keys_moved_{write} "
+    f"BEFORE {write.upper()} ON mcp_api_keys "
+    f"BEGIN SELECT RAISE(ABORT, '{_KEYS_MOVED_MESSAGE}'); END"
+    for write in _SQLITE_WRITES
+)
+_SQLITE_ALLOW_WRITES = tuple(
+    f"DROP TRIGGER IF EXISTS trg_mcp_api_keys_moved_{write}" for write in _SQLITE_WRITES
+)
 _KEY_TABLE_ONLY = {"resolve_fks": False}
 """Reflect acl_api_keys alone for a SQLite batch copy, not the tables its keys refer to."""
 
@@ -276,22 +321,44 @@ _RESTORE_MCP_READER_GRANT = _swap_mcp_reader_grant(
 _REVOKE_ACCESS_SEQUENCES = """
 DO $$
 DECLARE
-    held record;
-BEGIN
-    FOR held IN
-        SELECT DISTINCT c.relname AS sequence_name, grantee.rolname AS role_name
+    access_sequence_acl CURSOR FOR
+        SELECT DISTINCT
+            c.relname AS sequence_name,
+            grantee.rolname AS role_name,
+            item.grantor::regrole::text AS grantor_name
         FROM pg_catalog.pg_class AS c
         JOIN pg_catalog.pg_namespace AS space ON space.oid = c.relnamespace
         CROSS JOIN LATERAL aclexplode(c.relacl) AS item
         JOIN pg_catalog.pg_roles AS grantee ON grantee.oid = item.grantee
         WHERE space.nspname = 'public'
           AND c.relkind = 'S'
-          AND grantee.rolname IN ('harborrag_search', 'harborrag_access_read')
+          AND grantee.rolname IN ('harborrag_search', 'harborrag_access_read');
+    remaining text;
+BEGIN
+    FOR held IN access_sequence_acl
     LOOP
-        EXECUTE format(
-            'REVOKE ALL ON SEQUENCE public.%I FROM %I', held.sequence_name, held.role_name
+        BEGIN
+            EXECUTE format(
+                'REVOKE ALL ON SEQUENCE public.%I FROM %I', held.sequence_name, held.role_name
+            );
+        EXCEPTION WHEN insufficient_privilege THEN
+            NULL;
+        END;
+    END LOOP;
+    FOR held IN access_sequence_acl
+    LOOP
+        remaining := concat_ws(
+            '; ',
+            remaining,
+            format('%s to %s by %s', held.sequence_name, held.role_name, held.grantor_name)
         );
     END LOOP;
+    IF remaining IS NOT NULL THEN
+        RAISE EXCEPTION 'the access roles still hold a privilege on sequences: %', remaining
+            USING HINT = 'As a superuser, run SET ROLE <by role> and then '
+                'REVOKE ALL ON SEQUENCE <sequence> FROM <to role> for each; '
+                'then apply the migrations again.';
+    END IF;
 END
 $$
 """
@@ -358,7 +425,7 @@ class _ServiceGroup(NamedTuple):
         owner: The keys' owner in ``mcp_api_keys``.
         group_id: ``grp_`` and 32 hex characters of the SHA-256 of tenant and owner.
         grant_id: ``gnt_`` and 32 hex characters of the SHA-256 of tenant, owner and role.
-        name: ``mcp-<owner>``, cut to the 128 characters a group name holds.
+        name: ``mcp-<owner>``, or its start and a digest when that is over 128 characters.
     """
 
     tenant_id: str
@@ -373,15 +440,46 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:_ID_HEX_LENGTH]
 
 
-def _service_group(tenant_id: str, owner: str) -> _ServiceGroup:
-    """Return the group and grant IDs, and the group name, of one tenant and owner."""
+def _service_groups(
+    key_owners: Collection[tuple[str, str]],
+) -> dict[tuple[str, str], _ServiceGroup]:
+    """Return the group of each tenant and owner, no two of a tenant with the same name.
+
+    Args:
+        key_owners: The tenant and owner of every MCP key, each pair once.
+    """
+    names = {(tenant_id, f"mcp-{owner}") for tenant_id, owner in key_owners}
+    return {
+        (tenant_id, owner): _service_group(tenant_id, owner, names)
+        for tenant_id, owner in key_owners
+    }
+
+
+def _service_group(tenant_id: str, owner: str, names: Collection[tuple[str, str]]) -> _ServiceGroup:
+    """Return the group and grant of one tenant and owner; ``names`` are every full name."""
     return _ServiceGroup(
         tenant_id=tenant_id,
         owner=owner,
         group_id=f"grp_{_digest(f'{tenant_id}:{owner}')}",
         grant_id=f"gnt_{_digest(f'{tenant_id}:{owner}:{_READER}')}",
-        name=f"mcp-{owner}"[:_GROUP_NAME_LENGTH],
+        name=_group_name(tenant_id, owner, names),
     )
+
+
+def _group_name(tenant_id: str, owner: str, names: Collection[tuple[str, str]]) -> str:
+    """Return ``mcp-<owner>``, or its start and a digest of the owner when that is too long.
+
+    The digest grows past its first 8 characters while the cut name is the full name of
+    another owner of the tenant.
+    """
+    name = f"mcp-{owner}"
+    if len(name) <= _GROUP_NAME_LENGTH:
+        return name
+    for length in range(_GROUP_NAME_DIGEST_LENGTH, _ID_HEX_LENGTH + 1):
+        cut = f"{name[: _GROUP_NAME_LENGTH - length - 1]}-{_digest(owner)[:length]}"
+        if (tenant_id, cut) not in names:
+            break
+    return cut
 
 
 def _on_postgres() -> bool:
@@ -531,10 +629,9 @@ def _move_keys(connection: sa.Connection) -> None:
     """Fill the keys' tenants, then copy each absent key, group and grant, with audit rows."""
     now = datetime.now(UTC)
     connection.execute(_FILL_TENANTS)
-    groups = {
-        (tenant_id, owner): _service_group(tenant_id, owner)
-        for tenant_id, owner in connection.execute(_KEY_OWNERS)
-    }
+    groups = _service_groups(
+        [(tenant_id, owner) for tenant_id, owner in connection.execute(_KEY_OWNERS)]
+    )
     _refuse_name_clashes(connection, groups.values())
     audit = [
         *_insert_absent_groups(connection, groups.values(), now),
@@ -547,8 +644,8 @@ def _move_keys(connection: sa.Connection) -> None:
         )
 
 
-def _move_keys_back(connection: sa.Connection) -> None:
-    """Carry revocations and earlier expiries back, then delete what the upgrade created.
+def _refuse_foreign_rows(connection: sa.Connection) -> None:
+    """Stop the downgrade while a row of another maker names a group the upgrade created.
 
     Args:
         connection: The revision's connection.
@@ -557,13 +654,17 @@ def _move_keys_back(connection: sa.Connection) -> None:
         RuntimeError: A membership, grant or key the migration did not create names one
             of its groups; nothing has changed.
     """
-    actor = {"actor": _ACTOR}
-    foreign_rows = connection.scalar(_FOREIGN_ROWS_ON_MIGRATED_GROUPS, actor)
+    foreign_rows = connection.scalar(_FOREIGN_ROWS_ON_MIGRATED_GROUPS, {"actor": _ACTOR})
     if foreign_rows:
         raise RuntimeError(
             f"0055 cannot be downgraded: {foreign_rows} memberships, grants or keys it did "
             "not create name the groups it created; remove them, then downgrade again"
         )
+
+
+def _move_keys_back(connection: sa.Connection) -> None:
+    """Carry revocations and earlier expiries back, then delete what the upgrade created."""
+    actor = {"actor": _ACTOR}
     connection.execute(_CARRY_REVOCATIONS_BACK)
     connection.execute(_CARRY_EARLIER_EXPIRY_BACK)
     connection.execute(_DELETE_MIGRATED_KEYS)
@@ -628,17 +729,31 @@ def _drop_legacy_owner() -> None:
         batch.drop_column("legacy_owner")
 
 
+def _set_old_table_writes(*, allowed: bool) -> None:
+    """Drop the triggers that refuse writes to mcp_api_keys, or create them."""
+    allow, refuse = (
+        (_PG_ALLOW_WRITES, _PG_REFUSE_WRITES)
+        if _on_postgres()
+        else (_SQLITE_ALLOW_WRITES, _SQLITE_REFUSE_WRITES)
+    )
+    for statement in allow if allowed else refuse:
+        op.execute(statement)
+
+
 def upgrade() -> None:
     """Copy every MCP key under its owner's group, check the old owners, move the grant."""
     postgres = _on_postgres()
     if postgres:
         op.execute(_LOCK_TIMEOUT)
     _add_legacy_owner()
+    if postgres:
+        op.execute(_LOCK_OLD_KEYS)
     if op.get_context().as_sql:
         op.execute("-- 0055 moves MCP keys only when run against a database")
     else:
         _move_keys(op.get_bind())
     _add_owner_check()
+    _set_old_table_writes(allowed=False)
     if postgres:
         op.execute(_MOVE_MCP_READER_GRANT)
         op.execute(_REVOKE_ACCESS_SEQUENCES)
@@ -650,9 +765,13 @@ def downgrade() -> None:
     postgres = _on_postgres()
     if postgres:
         op.execute(_LOCK_TIMEOUT)
+        op.execute(_LOCK_KEYS)
     if op.get_context().as_sql:
         op.execute("-- 0055 moves MCP keys back only when run against a database")
+        _set_old_table_writes(allowed=True)
     else:
+        _refuse_foreign_rows(op.get_bind())
+        _set_old_table_writes(allowed=True)
         _move_keys_back(op.get_bind())
     if postgres:
         op.execute(_RESTORE_MCP_READER_GRANT)

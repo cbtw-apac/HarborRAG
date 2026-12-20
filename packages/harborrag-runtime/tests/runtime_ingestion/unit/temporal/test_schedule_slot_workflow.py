@@ -23,6 +23,7 @@ from harborrag_runtime.config.temporal import TemporalRuntimeConfig
 from harborrag_runtime.temporal.schedule_slots import (
     LONGEST_WAIT,
     POLLS_PER_RUN,
+    SETTLE_ATTEMPTS,
     ScheduleSlotInput,
     ScheduleSlotWorkflow,
     run_schedule_slot_worker,
@@ -39,11 +40,13 @@ class _Schedules:
 
     Args:
         starts: What each ``run_slot`` call returns, in order; an exception is raised.
+        settles: What each ``settle_failed_slot`` call returns, in the same way.
         polls_until_ended: ``run_ended`` checks of a run before it reports the run ended.
         refresh_fails: Make ``refresh_next_run`` fail.
     """
 
     starts: list[SlotStart | Exception] = field(default_factory=list)
+    settles: list[SlotStart | Exception] = field(default_factory=list)
     polls_until_ended: dict[str, int] = field(default_factory=dict)
     refresh_fails: bool = False
     attempts: list[SlotAttempt] = field(default_factory=list)
@@ -52,6 +55,7 @@ class _Schedules:
     finished: list[str] = field(default_factory=list)
     refreshed: int = 0
     released: int = 0
+    settled: list[SlotAttempt] = field(default_factory=list)
 
     async def run_slot(
         self,
@@ -69,6 +73,16 @@ class _Schedules:
         if isinstance(start, Exception):
             raise start
         return start
+
+    async def settle_failed_slot(
+        self, key: ScheduleKey, *, due_at: datetime, attempt: SlotAttempt
+    ) -> SlotStart:
+        assert due_at == self.due_at[-1]
+        self.settled.append(attempt)
+        settled = self.settles.pop(0)
+        if isinstance(settled, Exception):
+            raise settled
+        return settled
 
     async def refresh_next_run(self, key: ScheduleKey) -> None:
         self.refreshed += 1
@@ -176,26 +190,67 @@ async def test_a_waiting_slot_gives_its_place_back_after_a_day(
     assert len(schedules.checked) < LONGEST_WAIT.total_seconds() / 300 + 5
 
 
-async def test_a_waiting_slot_gives_its_place_back_when_the_start_fails(
+async def test_a_failed_start_is_recorded_once_the_database_answers_again(
     environment: WorkflowEnvironment,
 ) -> None:
-    schedules = _Schedules(starts=[SlotStart("queued", "ing_busy"), RuntimeError("database down")])
+    """The start itself is never repeated, but its record is, and the next time is stored.
+
+    Kills the mutants: the failure ending the workflow, so the night's run is lost with no
+    record; and a second start, which would find its own run and record a skip.
+    """
+    down = RuntimeError("database down")
+    schedules = _Schedules(starts=[down], settles=[down, down, down, down, SlotStart("skipped")])
+
+    assert await _run(environment, schedules, SLOT) is None
+
+    assert schedules.attempts == [SlotAttempt.DUE]
+    assert schedules.settled == [SlotAttempt.DUE] * 5
+    assert (schedules.refreshed, schedules.finished) == (1, [])
+
+
+async def test_a_run_registered_by_a_failed_start_is_followed(
+    environment: WorkflowEnvironment,
+) -> None:
+    """Recovery starts such a run later, and its outcome counts like any other.
+
+    Kills the mutant that drops the run the settling found.
+    """
+    schedules = _Schedules(
+        starts=[RuntimeError("workflow service down")], settles=[SlotStart("started", "ing_1")]
+    )
+
+    assert await _run(environment, schedules, SLOT) is None
+
+    assert schedules.finished == ["ing_1"]
+
+
+async def test_a_start_that_fails_after_the_wait_is_settled_and_followed_too(
+    environment: WorkflowEnvironment,
+) -> None:
+    schedules = _Schedules(
+        starts=[SlotStart("queued", "ing_busy"), RuntimeError("workflow service down")],
+        settles=[SlotStart("started", "ing_2")],
+    )
+
+    assert await _run(environment, schedules, SLOT) is None
+
+    assert schedules.settled == [SlotAttempt.AFTER_WAIT]
+    assert (schedules.finished, schedules.released) == (["ing_2"], 0)
+
+
+async def test_a_waiting_slot_gives_its_place_back_when_nothing_can_be_recorded(
+    environment: WorkflowEnvironment,
+) -> None:
+    down = RuntimeError("database down")
+    schedules = _Schedules(
+        starts=[SlotStart("queued", "ing_busy"), down], settles=[down] * SETTLE_ATTEMPTS
+    )
 
     assert isinstance(await _run(environment, schedules, SLOT), WorkflowFailureError)
 
     assert schedules.attempts == [SlotAttempt.DUE, SlotAttempt.AFTER_WAIT]
+    assert len(schedules.settled) == SETTLE_ATTEMPTS
     assert schedules.released == 1
-
-
-async def test_a_failed_due_start_fails_once_without_releasing(
-    environment: WorkflowEnvironment,
-) -> None:
-    schedules = _Schedules(starts=[RuntimeError("database down")])
-
-    assert isinstance(await _run(environment, schedules, SLOT), WorkflowFailureError)
-
-    assert schedules.attempts == [SlotAttempt.DUE]
-    assert schedules.released == 0
 
 
 @pytest.mark.parametrize("outcome", ["skipped", "ignored"])

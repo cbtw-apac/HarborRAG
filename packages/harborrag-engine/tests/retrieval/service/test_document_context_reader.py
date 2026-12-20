@@ -194,6 +194,7 @@ def _reader(
         access=_access(store),
         snapshots=snapshots if snapshots is not None else Snapshots(),
         chunks=chunks if chunks is not None else _default_chunks(),
+        object_store_hosts=frozenset(),
     )
     return DocumentContextReader(resources)  # type: ignore[arg-type]
 
@@ -207,7 +208,12 @@ async def _read(reader: DocumentContextReader, **options: object):
 async def test_a_reader_without_snapshots_is_not_configured() -> None:
     """A reader built without a snapshot reader refuses to read."""
     reader = DocumentContextReader(
-        SimpleNamespace(access=_access(), snapshots=None, chunks=_default_chunks())  # type: ignore[arg-type]
+        SimpleNamespace(
+            access=_access(),
+            snapshots=None,
+            chunks=_default_chunks(),
+            object_store_hosts=frozenset(),
+        )  # type: ignore[arg-type]
     )
 
     with pytest.raises(HarborCapabilityError, match="document context reader is not configured"):

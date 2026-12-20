@@ -11,7 +11,11 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from harborrag_core.contracts.errors import HarborAuthError, HarborAuthorizationUnavailableError
+from harborrag_core.contracts.errors import (
+    HarborAuthError,
+    HarborAuthorizationUnavailableError,
+    KeyChecksBusyError,
+)
 from harborrag_core.security.api_keys import parse_key
 from harborrag_mcp_server.server.http_auth import READ_SCOPE
 from harborrag_runtime.observability.mcp_telemetry import AuthFailureReason, McpTelemetry
@@ -30,7 +34,9 @@ def create_access_key_verifier(access: AccessService) -> TokenVerifier:
     ``access`` checks the key against the permission store and caches its caller for
     at most 60 seconds. Every bad key gets ``None``, so FastMCP answers the same 401.
     When the store cannot be read, a well-formed key still opens the session, with a
-    token whose calls answer unavailable. A malformed bearer never reaches the store.
+    token whose calls answer unavailable. A key that was not checked because too many
+    unknown ones wait is refused, or a flood of invented keys would open sessions until
+    none is left for real ones. A malformed bearer never reaches the store.
     Any other failure is logged by type only and denies the request. Each token binds
     its MCP session to a digest of the presented key, the same in an outage.
 
@@ -52,7 +58,7 @@ def create_access_key_verifier(access: AccessService) -> TokenVerifier:
                 return KeyAccessToken.for_caller(
                     await access.context_for_key(token), session_binding=bind(token)
                 )
-            except HarborAuthError:
+            except (HarborAuthError, KeyChecksBusyError):
                 return None
             except HarborAuthorizationUnavailableError as exc:
                 parsed = parse_key(token)

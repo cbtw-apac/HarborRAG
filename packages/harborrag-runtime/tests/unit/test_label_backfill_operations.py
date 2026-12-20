@@ -6,8 +6,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from harborrag_core.contracts.errors import HarborCapabilityError, HarborNotFoundError
+from harborrag_adapters.repositories.errors import (
+    HarborStorageValidationError,
+    StorageErrorContext,
+)
+from harborrag_core.contracts.errors import (
+    HarborCapabilityError,
+    HarborConfigurationError,
+    HarborNotFoundError,
+)
 from harborrag_core.ports.labels import LabelSummary
+from harborrag_core.storage import StorageFamily
 from harborrag_engine.ingestion.maintenance import (
     BackfillMode,
     LabelBackfillRequest,
@@ -157,23 +166,47 @@ async def test_backfill_provisions_label_indexes_before_the_first_count(
     assert stores.vectors.specs[0].tenant_index == "harbor_tenant_id"
 
 
-@pytest.mark.parametrize(
-    ("mode", "creates"),
-    [(BackfillMode.APPLY, True), (BackfillMode.VERIFY, False), (BackfillMode.DRY_RUN, False)],
-)
-async def test_only_apply_creates_a_missing_evidence_collection(
-    stores: SimpleNamespace, mode: BackfillMode, *, creates: bool
+@pytest.mark.parametrize("mode", list(BackfillMode))
+async def test_no_mode_creates_a_missing_evidence_collection(
+    stores: SimpleNamespace, mode: BackfillMode
 ) -> None:
-    """For a known tenant with no collection, only APPLY provisions one.
+    """For a known tenant with no collection, nothing is provisioned.
 
-    Mutant killed: "verify creates a collection". VERIFY then provisions whatever it is
-    pointed at and counts the new, empty collection, against its read-only promise.
+    Mutant killed: "apply creates a collection". The new, empty one hides that the tenant's
+    points were lost: the run then reports ``0/N`` points, and no later run says that the
+    sources must be ingested again.
     """
     stores.vectors.collection_exists = False
 
     await operations.run_label_backfill(_settings(), LabelBackfillRequest(TENANT, mode))
 
-    assert ("vectors.ensure_index" in stores.calls) is creates
+    assert "vectors.ensure_index" not in stores.calls
+
+
+@pytest.mark.parametrize("mode", [BackfillMode.APPLY, BackfillMode.VERIFY])
+async def test_embedding_settings_of_another_dimension_are_a_configuration_error(
+    stores: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, mode: BackfillMode
+) -> None:
+    """Mutant killed: the store's error passed on, which the CLI prints as an internal error."""
+
+    async def refuse(spec: object, *, context: object) -> None:
+        raise HarborStorageValidationError(
+            "index already exists with another vector schema",
+            context=StorageErrorContext(
+                family=StorageFamily.VECTOR,
+                backend="qdrant",
+                instance_name="vectors",
+                operation="ensure_index",
+                metadata={"existing_dimension": 1024, "configured_dimension": 8},
+            ),
+        )
+
+    monkeypatch.setattr(stores.vectors, "ensure_index", refuse)
+
+    with pytest.raises(
+        HarborConfigurationError, match="has 1024 dimensions.*give 8.*HARBORRAG_EMBEDDING_"
+    ):
+        await operations.run_label_backfill(_settings(), LabelBackfillRequest(TENANT, mode))
 
 
 async def test_backfill_closes_every_store_when_the_run_fails(stores: SimpleNamespace) -> None:

@@ -210,6 +210,29 @@ def test_control_db_line_cannot_reference_the_owner_credentials(tmp_path: Path) 
 
 
 @pytest.mark.acl
+@pytest.mark.parametrize("spelling", ["relative", "symlink"])
+def test_the_database_file_named_again_still_gives_no_owner_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    """``--env-file`` pointing at the checkout's database file opens no way around the filter.
+
+    Kills: the two paths compared as written, which lets the owner's credentials in.
+    """
+    _checkout(tmp_path, _owner_and_reader_values())
+    monkeypatch.chdir(tmp_path)
+    again = Path("env/.env.database")
+    if spelling == "symlink":
+        again = tmp_path / "linked.env"
+        again.symlink_to(tmp_path / "env/.env.database")
+    environment: dict[str, str] = {}
+
+    load_launch_environment(checkout_root=tmp_path, env_files=[again], environ=environment)
+
+    assert "POSTGRES_PASSWORD" not in environment
+    assert all(secret not in value for value in environment.values() for secret in OWNER_SECRETS)
+
+
+@pytest.mark.acl
 @pytest.mark.parametrize(("transport", "expected"), [("http", None), ("stdio", FILE_KEY)])
 def test_http_run_ignores_a_stdio_key_from_an_env_file(
     tmp_path: Path, transport: str, expected: str | None

@@ -378,12 +378,12 @@ class AdminWorld(Protocol):
         """Return the row count of each of the seven access tables; works after ``break_store``."""
         ...
 
-    async def break_store(self) -> None:
-        """Make every later store call fail as an unreachable store."""
+    async def seed_grant(self, grant: Grant) -> None:
+        """Store a grant that the admin store refuses to create, such as an ALL grant."""
         ...
 
-    async def seed_grant(self, grant: Grant) -> None:
-        """Store ``grant`` as it is, without ``apply`` or an audit row, such as an ALL grant."""
+    async def break_store(self) -> None:
+        """Make every later store call fail as an unreachable store."""
         ...
 
 
@@ -447,13 +447,13 @@ class InMemoryAdminWorld:
         """Return the row count of each access table."""
         return self._memory.row_counts()
 
+    async def seed_grant(self, grant: Grant) -> None:
+        """Store a grant without the checks and the audit entry of a change."""
+        self._memory.seed_grant(grant)
+
     async def break_store(self) -> None:
         """Make every later call raise ``HarborAuthorizationUnavailableError``."""
         self._memory.fail = True
-
-    async def seed_grant(self, grant: Grant) -> None:
-        """Store ``grant`` as it is, without ``apply`` or an audit row."""
-        self._memory.seed_grant(grant)
 
 
 @asynccontextmanager

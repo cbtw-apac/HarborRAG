@@ -9,6 +9,7 @@ mutant it kills.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -19,10 +20,11 @@ from app_test_fixtures import MockAppService
 from httpx import AsyncClient, Response
 
 from harborrag_app.api.app import create_fastapi_app
+from harborrag_app.api.capacity_scope import CapacityScope
 from harborrag_app.api.settings import ApiSettings
 from harborrag_app.cli.registry import HTTP_ONLY
 from harborrag_app.operations.contract import OPERATIONS, RouteAccess, RouteClass
-from harborrag_app.operations.local.search import CONNECTION_FILTER_REFUSED
+from harborrag_app.operations.local.search import CONNECTION_FILTER_REFUSED, SearchOps
 from harborrag_core.security.access_rules import Action
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
@@ -258,6 +260,61 @@ async def test_bypass_search_permission_store_down_is_503_no_results(
         _assert_no_leak(response, "hr.user")
     assert searched_after_final_check > searched_before
     assert len(world.raw_calls) == searched_after_final_check
+
+
+class _RecordingLimiter:
+    """A capacity limiter that admits every request.
+
+    Attributes:
+        events: Each reserve and release, in order.
+    """
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    async def reserve(self, scope: CapacityScope) -> str:
+        """Record the reservation and admit it."""
+        del scope
+        self.events.append("reserve")
+        return "lease"
+
+    async def release(self, scope: CapacityScope, lease_id: str) -> None:
+        """Record the release."""
+        del scope, lease_id
+        self.events.append("release")
+
+    async def aclose(self) -> None:
+        """Release nothing."""
+
+
+@pytest.mark.asyncio
+async def test_a_search_holds_a_capacity_slot_and_stops_at_the_deadline(
+    client: AsyncClient, world: CanarySearchWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stalled search ends with 504, and gives back the slot it held while it ran.
+
+    Mutant killed: the route without the capacity dependency, so stalled searches pile up
+    with no deadline and no limit per caller.
+    """
+    app = client._transport.app  # type: ignore[attr-defined]  # the app under test
+    limiter = _RecordingLimiter()
+
+    async def stalled(*_args: object, **_kwargs: object) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(app.state, "api_capacity_limiter", limiter)
+    monkeypatch.setattr(
+        app.state,
+        "settings",
+        app.state.settings.model_copy(update={"api_request_timeout_seconds": 0.2}),
+    )
+    monkeypatch.setattr(SearchOps, "search", stalled)
+
+    response = await _search(client, world, "hr.user", {"query": "CANARY-RHR"})
+
+    assert response.status_code == 504, response.text
+    assert response.json()["error"]["code"] == "deadline_exceeded"
+    assert limiter.events == ["reserve", "release"]
 
 
 @pytest.mark.asyncio
@@ -573,7 +630,7 @@ def test_search_openapi_documents_narrowing_and_every_error() -> None:
         "type": "string",
         "const": "no-store",
     }
-    for status in ("400", "401", "403", "404", "422", "503"):
+    for status in ("400", "401", "403", "404", "422", "429", "503", "504"):
         assert responses[status]["content"]["application/json"]["schema"] == ERROR_REF, status
     assert "tenant_required" in responses["400"]["description"]
     assert "forbidden" in responses["403"]["description"]

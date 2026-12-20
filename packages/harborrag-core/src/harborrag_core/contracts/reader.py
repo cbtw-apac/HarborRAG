@@ -245,8 +245,11 @@ class SourceListRequest:
         source_scope_ids: Scopes to keep, up to ``SOURCE_LIST_LIMIT``; empty keeps all.
         connector_types: Connector types to keep, up to
             ``SOURCE_CONNECTOR_FILTER_LIMIT``; empty keeps all.
-        after_source_scope_id: Cursor: list the scopes after this one.
+        after_source_scope_id: Cursor: list the rows after this scope.
         limit: Scopes to return, from 1 to ``SOURCE_LIST_LIMIT``.
+        after_labels: Cursor within that scope: the project and source label of the last
+            row seen. A scope has a row per pair of labels, so without it the scope's other
+            rows are passed over.
     """
 
     access: AccessContext
@@ -254,6 +257,7 @@ class SourceListRequest:
     connector_types: tuple[str, ...] = ()
     after_source_scope_id: str | None = None
     limit: int = 20
+    after_labels: tuple[str, str] | None = None
 
     def __post_init__(self) -> None:
         """Reject a limit or filters outside their bounds."""

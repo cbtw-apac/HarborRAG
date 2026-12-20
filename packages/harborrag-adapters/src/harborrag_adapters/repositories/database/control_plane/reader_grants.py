@@ -138,6 +138,7 @@ _REACHED_OBJECTS = sa.text(
               OR EXISTS (
                   SELECT FROM member_roles AS r
                   WHERE has_database_privilege(r.oid, d.oid, 'CREATE')
+                     OR has_database_privilege(r.oid, d.oid, 'TEMPORARY')
               )
           )
         UNION ALL
@@ -188,8 +189,9 @@ async def tables_beyond_reader_grants(engine: AsyncEngine) -> tuple[str, ...]:
 
     The login must also create nothing. With CREATE on the current database, or as its
     owner, it could create a schema named after itself, and its default ``search_path``
-    would read that schema's tables before the ones in ``public``. CREATE on, or
-    ownership of, any schema but the ``pg_`` ones and ``information_schema`` counts as
+    would read that schema's tables before the ones in ``public``. With TEMPORARY, it
+    could create a temporary table, which is read before both. CREATE on, or ownership of,
+    any schema but the ``pg_`` ones and ``information_schema`` counts as
     well.
 
     Tables and views an extension owns, such as ``pg_stat_statements``, are not

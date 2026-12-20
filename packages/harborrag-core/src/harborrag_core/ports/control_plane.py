@@ -59,7 +59,15 @@ class ProjectRepositoryPort(Protocol):
         """
 
     async def delete(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> None:
-        """Remove a project within ``tenant_ids``; cascading tombstones are the engine's job."""
+        """Remove a project within ``tenant_ids``; cascading tombstones are the engine's job.
+
+        Args:
+            project_id: Project to remove.
+            tenant_ids: Allowed tenant scope; ``None`` is unrestricted.
+
+        Raises:
+            HarborInUseError: A connection still belongs to the project.
+        """
 
 
 class ConnectionRepositoryPort(Protocol):
@@ -135,6 +143,12 @@ class ConnectionRepositoryPort(Protocol):
         keeps counting, so a version read before the delete never matches. Revival
         keeps the stored ``source_type`` too, so it refuses another one.
 
+        A put never writes over a connection that is being deleted. A revival applies
+        only while the row is still ``deleted`` and an overwrite only while it is
+        neither ``deleting`` nor ``deleted``, because ``set_status`` does not advance
+        the version: a removal that claims the row between the read and the write
+        makes the put fail as a concurrent write.
+
         Args:
             connection: The connection to store. On overwrite or revival its internal
                 id, ``source_key`` and creation stamps are taken from the stored row.
@@ -147,7 +161,8 @@ class ConnectionRepositoryPort(Protocol):
 
         Raises:
             HarborPreconditionFailedError: ``expected_version`` or ``create_only``
-                does not hold, including a concurrent writer winning the race.
+                does not hold, including a concurrent writer or removal winning the
+                race.
             HarborImmutableFieldError: The put would revive a deleted connection with
                 another ``source_type``.
             HarborConflictError: ``source_key`` is already used in the tenant.
@@ -164,9 +179,11 @@ class ConnectionRepositoryPort(Protocol):
     ) -> bool:
         """Record a status change without touching ``version``.
 
-        Unlike the reads, it also reaches a row with status ``deleted``. A caller that
-        retires a row passes ``only_from=frozenset({"deleting"})``, so a connection
-        revived in the meantime stays visible.
+        Unlike the reads, it also reaches a row with status ``deleted``. A removal
+        claims a row by moving it to ``deleting`` with ``only_from`` set to every other
+        status, which a ``put`` cannot write over. A caller that retires a row passes
+        ``only_from=frozenset({"deleting"})``, so a connection revived in the meantime
+        stays visible.
 
         Args:
             tenant_id: Owning tenant.
@@ -180,8 +197,23 @@ class ConnectionRepositoryPort(Protocol):
             its status is not in ``only_from``.
         """
 
-    async def delete(self, *, tenant_id: str, project_id: str, connection_id: str) -> None:
-        """Remove the row, deleted or not; a missing row is a no-op."""
+    async def delete(
+        self,
+        *,
+        tenant_id: str,
+        project_id: str,
+        connection_id: str,
+        only_from: frozenset[ConnectionStatus] | None = None,
+    ) -> None:
+        """Remove the row, deleted or not; a missing row is a no-op.
+
+        Args:
+            tenant_id: Owning tenant.
+            project_id: Project of the connection.
+            connection_id: Connection to remove.
+            only_from: Remove the row only when its status is in this set; a removal
+                passes ``{"deleting"}`` so it never drops a connection revived since.
+        """
 
 
 class ConnectionRevisionRepositoryPort(Protocol):

@@ -212,7 +212,8 @@ class RetrievalDiagnostics:
             not know their document.
         malformed_candidates: Candidates dropped because their payload was malformed
             or could not be loaded.
-        search_window: Vector hits the search asked for to fill the page.
+        search_window: Vector hits the first pass of the search asked for. It depends on the
+            request alone, so it never shows that hidden documents matched.
         graph_nodes: Nodes the graph observation found.
         graph_relations: Relations the graph observation found.
         graph_truncated: The graph observation hit its bounds.
@@ -316,6 +317,7 @@ class RetrievalPolicy:
         topology: Topology retrieval and evidence budget policy.
         over_fetch_factor: Hits the first search pass reads per wanted passage, from 1
             to 10, so candidates the final check drops rarely leave the page short.
+        object_store_hosts: Hosts whose links no citation may show.
     """
 
     embedding_model: str
@@ -325,6 +327,7 @@ class RetrievalPolicy:
     semantic_weight: float = 0.5
     topology: TopologyRetrievalPolicy = field(default_factory=TopologyRetrievalPolicy)
     over_fetch_factor: int = 3
+    object_store_hosts: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         """Reject a blank model, a non-positive width, weights outside 0 to 1 and a bad factor."""

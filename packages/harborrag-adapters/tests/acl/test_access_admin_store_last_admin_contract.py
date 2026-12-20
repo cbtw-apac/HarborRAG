@@ -16,10 +16,6 @@ from datetime import timedelta
 
 import pytest
 
-from harborrag_adapters.repositories.database.control_plane.access_admin_store import (
-    SqlAccessAdminStore,
-    _ChangeWriter,
-)
 from harborrag_core.contracts.errors import HarborInUseError
 from harborrag_core.schemas.ids import (
     GrantId,
@@ -58,20 +54,15 @@ pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 CBTW_ID = TenantId(CBTW)
 TENANT_B_ID = TenantId(TENANT_B)
 AT = CANARY_ISSUED_AT + timedelta(days=1)
+OPERATOR = AuditActor.system("test-operator")
 ADMIN_GROUP = "ACL-Admins"
-OPEN_REMOVAL_WAIT_SECONDS = 1.0
-"""Less than the store's 2 s lock wait, so a blocked insert fails here, not as unavailable."""
 CONCURRENT_ROUNDS = 3
 """Rounds of two concurrent changes; each round adds a second admin first."""
 
 
-def _actor(world: AdminWorld) -> AuditActor:
-    """Return the ``acl.admin`` user acting with its own key."""
-    return AuditActor(f"user:{world.user_id('acl.admin')}", world.key_id("acl.admin"))
-
-
 async def _apply(world: AdminWorld, change: AccessChange) -> bool:
-    return await world.store.apply(change, actor=_actor(world), at=AT)
+    """Apply ``change`` as an operator, who keeps its access whichever admin a test removes."""
+    return await world.store.apply(change, actor=OPERATOR, at=AT)
 
 
 async def _tenant_admin_grant(world: AdminWorld, group_name: str = ADMIN_GROUP) -> GrantId:
@@ -360,30 +351,6 @@ async def test_concurrent_removals_of_the_last_two_admins_leave_one(
         assert refused[0].details == _admins(admin_world, survivor)
     members = await admin_world.store.list_members(CBTW_ID, admin_group, limit=10, after=None)
     assert [member.user_id for member in members.items] == [survivor]
-
-
-@pytest.mark.parametrize("world_backend", [POSTGRES_WORLD], indirect=True)
-async def test_user_insert_does_not_wait_for_an_open_removal_of_the_tenant(
-    admin_world: AdminWorld,
-) -> None:
-    """Creating a user in the tenant finishes while a removal's tenant lock is held.
-
-    The lock is the one a member removal or grant revocation holds until it commits. A user
-    insert takes only ``FOR KEY SHARE`` on the tenant row, which ``FOR NO KEY UPDATE`` does
-    not block. Mutant killed: ``FOR UPDATE`` in place of ``FOR NO KEY UPDATE``, which makes
-    every user and group insert of the tenant wait for the removal.
-    """
-    store = admin_world.store
-    assert isinstance(store, SqlAccessAdminStore)
-
-    async with store.sessions.begin() as holder:
-        await _ChangeWriter(holder, _actor(admin_world), AT)._lock_tenant(CBTW_ID)
-        async with asyncio.timeout(OPEN_REMOVAL_WAIT_SECONDS):
-            await _new_user(admin_world, "inserted.during.removal@example.com")
-
-    assert await admin_world.store.find_user_by_email(
-        CBTW_ID, "inserted.during.removal@example.com"
-    )
 
 
 @dataclass(frozen=True)

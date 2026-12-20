@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
+import fastmcp
 import pytest
 from acl_support import CanaryAccess, reader_callers, tenant_reader
 from catalog_support import CLOSED_ON_MCP, EXPECTED_READER_TOOLS
@@ -28,9 +29,6 @@ from harborrag_mcp_server.server.server import McpServer
 
 pytestmark = pytest.mark.unit
 
-fastmcp = pytest.importorskip("fastmcp")
-pytest.importorskip("prefab_ui")
-
 EXPLORER_TOOLS = [
     "explorer_search",
     "explorer_read",
@@ -38,6 +36,12 @@ EXPLORER_TOOLS = [
     EXPLORER_ENTRY_TOOL,
 ]
 """The Explorer's tools; the graph backend drops out while its reader tools are closed."""
+
+
+@pytest.fixture(autouse=True)
+def _ui_installed() -> None:
+    """Skip each test, not the module, without the ``ui`` extra, so strict ACL runs see it."""
+    pytest.importorskip("prefab_ui")
 
 
 def _hit(chunk_id: str, text: str, score: float) -> RetrievalResult:

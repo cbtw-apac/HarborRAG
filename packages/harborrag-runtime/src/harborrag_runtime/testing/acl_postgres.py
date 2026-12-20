@@ -92,6 +92,10 @@ async def database_from_template(admin_url: str, template: str) -> AsyncIterator
     name = f"{DATABASE_PREFIX}{uuid4().hex}"
     await _run_outside_transaction(admin_url, f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
     try:
+        # Database grants from migration 0053 are not copied with the template.
+        await _run_outside_transaction(
+            admin_url, f'REVOKE TEMPORARY ON DATABASE "{name}" FROM PUBLIC'
+        )
         yield sa.make_url(admin_url).set(database=name).render_as_string(hide_password=False)
     finally:
         await drop_database(admin_url, name)

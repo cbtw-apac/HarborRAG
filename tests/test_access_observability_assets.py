@@ -91,7 +91,8 @@ def test_access_alerts_watch_the_translated_names_and_reasons() -> None:
     assert f'reason="{DropReason.OUT_OF_SCOPE}"' in drift["expr"]
     assert "offset 5m" in drift["expr"]
     assert DROPS_SERIES in dropped["expr"]
-    assert f'reason!="{DropReason.OUT_OF_SCOPE}"' in dropped["expr"]
+    quiet = f"{DropReason.OUT_OF_SCOPE}|{DropReason.NOT_ACTIVE}"
+    assert f'reason!~"{quiet}"' in dropped["expr"]
     assert drift["labels"]["severity"] == "critical"
     assert dropped["labels"]["severity"] == "warning"
 

@@ -25,6 +25,7 @@ from .api_key_service import (
     ApiKeyManagementService,
     ApiKeyPolicyError,
     ApiKeyVerificationService,
+    KeyNotFound,
     VerifiedKey,
 )
 from .canary_reset import (
@@ -46,8 +47,10 @@ from .decision import (
     current_operation,
     name_operation,
     note_caller,
+    note_check_refusal,
     note_context,
     note_final_check,
+    note_invalid_request,
     note_refusal,
 )
 
@@ -78,6 +81,7 @@ __all__ = [
     "DecisionRecord",
     "DropReason",
     "FinalCheck",
+    "KeyNotFound",
     "Transport",
     "VerifiedKey",
     "access_decision",
@@ -85,8 +89,10 @@ __all__ = [
     "current_operation",
     "name_operation",
     "note_caller",
+    "note_check_refusal",
     "note_context",
     "note_final_check",
+    "note_invalid_request",
     "note_refusal",
     "reset_canary_corpus",
 ]
