@@ -283,13 +283,15 @@ class GitHubConnector(BaseConnector):
             ref=ref,
             path=path,
         )
+        metadata_payload = metadata.to_dict()
+        metadata_payload["url"] = source_url
 
         return RawDocument(
             id=record.id,
             source=source_url,
             content=content,
             content_type=guess_mime_type(path),
-            metadata=metadata.to_dict(),
+            metadata=metadata_payload,
             raw=item,
         )
 

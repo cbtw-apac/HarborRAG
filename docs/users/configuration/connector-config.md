@@ -1,9 +1,9 @@
 # Connector Configuration
 
 `config/sources/connectors.yaml` declares the data sources HarborRAG imports as
-connections when the API starts for the first time. After that, the service ignores
-the file: manage connections through the API or the `harborrag connections` commands,
-as [Connections](../connections.md) describes. `harborrag doctor` and the Python
+connections when the API starts for the first time. On later starts, the development
+Compose API rereads the file to [refresh environment-backed settings](../connections.md#refresh-imported-connections).
+Use the API or `harborrag connections` for other changes. `harborrag doctor` and the Python
 loader ([Load and build](#load-and-build)) still read the file.
 
 This page covers the file's format and each provider's options. The shipped
@@ -24,8 +24,8 @@ database, with runs and settings. A failed import is recorded and never retried.
 | --- | --- |
 | Entry key, such as `jira-main` | Becomes a connection in project `default` of the tenant `HARBORRAG_TENANT_ID` names (`DEFAULT` unless set). The key is the `source_key`, and the `connection_id` when it is a valid id (otherwise a slug of the key). `jira-main` becomes `default/jira-main`, the ref `harborrag ingestions start` takes. |
 | `enabled: false` | Skipped. |
-| `environment:` values | Read once and stored with the connection. |
-| `secrets:` values | Stored as references to their variable. The process running the ingestion reads the variable at the start of every run, so a new token takes effect without another import. |
+| `environment:` values | Read and stored with the connection. Startup refresh can update them later. |
+| `secrets:` values | Secret fields such as tokens are stored as references and resolved by the worker at run time. Non-secret fields such as account emails are stored as values and can refresh at startup. |
 | An unset variable | The entry is still imported, with status `error`. Fix it with `harborrag connections update` or the API; see [Connection status](../connections.md#connection-status). |
 
 ## Supported providers

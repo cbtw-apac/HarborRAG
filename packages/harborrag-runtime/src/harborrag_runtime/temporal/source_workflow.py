@@ -24,7 +24,7 @@ from temporalio.workflow import ActivityCancellationType, ParentClosePolicy
 
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_engine.ingestion.source.tasks import source_scan_id
-from harborrag_runtime.temporal.failure_handling import durable_failure
+from harborrag_runtime.temporal.failure_handling import durable_failure, durable_safe_detail
 
 from .maintenance_schemas import ProjectionCleanupResult
 from .policies import (
@@ -272,6 +272,7 @@ class SourceIngestionWorkflow:
             SourceFailureInput(
                 task_id=request.task_id,
                 error_code=error_code,
+                detail=durable_safe_detail(error),
             ),
             task_queue=request.workflow_options.task_queues.discovery,
             start_to_close_timeout=timedelta(minutes=2),
@@ -617,6 +618,7 @@ class SourceIngestionWorkflow:
                 SourceFailureInput(
                     task_id=request.task_id,
                     error_code=error_code,
+                    detail=durable_safe_detail(error),
                 ),
                 task_queue=request.workflow_options.task_queues.discovery,
                 start_to_close_timeout=timedelta(minutes=2),
