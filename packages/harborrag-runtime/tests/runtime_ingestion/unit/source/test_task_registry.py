@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -122,7 +123,7 @@ def _api_submission() -> PreparedSourceSubmission:
             updated_after="2026-11-01T08:30:00+00:00",
             filters_json='{"projects":["OPS"]}',
         ),
-        run_settings=RunSettings("rev_3", None, 1200, None),
+        run_settings=RunSettings("rev_3", chunk_max_tokens=1200),
     )
 
 
@@ -233,3 +234,44 @@ async def test_a_different_request_under_the_same_task_id_still_collides(
 
         with pytest.raises(HarborConflictError, match="ingestion task identity collision"):
             await control.tasks.create(pending_source_task(worker_request))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ocr_enabled", [None, False])
+async def test_worker_reregisters_only_compatible_pre_upgrade_tasks(
+    tmp_path: Path, ocr_enabled: bool | None
+) -> None:
+    """Replay a pre-upgrade JSON submission against its original SQLite task."""
+    source = _api_submission()
+    request = to_source_request(source)
+    task = pending_source_task(request)
+    converter = DataConverter.default.payload_converter
+    (payload,) = converter.to_payloads([to_temporal_source(source)])
+    stored = json.loads(payload.data)
+    stored["run_settings"].update(
+        pdf_parser=None, max_pdf_pages=None, ocr_enabled=ocr_enabled, ocr_languages=None
+    )
+    original = task.model_copy(
+        update={"request": {**task.request, "run_settings": stored["run_settings"]}}
+    )
+    (decoded,) = converter.from_payloads(converter.to_payloads([stored]), [SourceIngestionInput])
+    async with build_control_plane(tmp_path) as control:
+        await control.source_scans.register_scope(
+            tenant_id=request.tenant_id,
+            source_scope_id=request.source_scope_id,
+            connector_type=request.connector_type.value,
+            connection_id=request.connection_id,
+            configuration_fingerprint=request.configuration_fingerprint,
+        )
+        await control.tasks.create(original)
+        if ocr_enabled is None:
+            await _worker_begins_discovery(control, decoded)
+        else:
+            with pytest.raises(HarborConflictError, match="identity collision"):
+                await _worker_begins_discovery(control, decoded)
+        saved = await control.tasks.get(source.task_id)
+        assert saved is not None
+        assert saved.request == original.request
+        assert saved.status is (
+            IngestionTaskState.RUNNING if ocr_enabled is None else IngestionTaskState.PENDING
+        )

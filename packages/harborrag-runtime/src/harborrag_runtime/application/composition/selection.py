@@ -30,12 +30,11 @@ def select_app_service() -> tuple[BaseAppService, str]:
     Raises:
         ParserConfigurationError: The parser catalog file exists but is invalid.
     """
-    from harborrag_runtime.config import load_parser_catalog
     from harborrag_runtime.config.settings import RuntimeSettings
 
     settings = RuntimeSettings()
     if settings.parser_config_path.is_file():
-        load_parser_catalog(settings.parser_config_path)
+        _ = settings.parser_catalog
     else:
         log_event(
             logger,

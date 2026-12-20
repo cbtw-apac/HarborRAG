@@ -122,6 +122,7 @@ def test_retrieval_result_schema_rejects_an_unlisted_metadata_key() -> None:
         "id": "chunk:1",
         "text": "content",
         "score": 0.9,
+        "document": None,
         "metadata": {
             "document_id": "doc-1",
             "document_version_id": "version-1",
