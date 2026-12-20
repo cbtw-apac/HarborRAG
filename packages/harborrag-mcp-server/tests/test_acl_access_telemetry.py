@@ -8,16 +8,14 @@ context, leave no record. Every key is synthetic and lives in memory; a test nev
 
 from __future__ import annotations
 
-import os
 import secrets
 from collections import Counter
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 import pytest
-import pytest_asyncio
 from acl_support import (
     BASE_URL,
     CanaryAccess,
@@ -70,7 +68,6 @@ from harborrag_runtime.testing.acl_world import (
     STALE_CPM_TOKEN,
     CanarySearchWorld,
     canary_chunk_id,
-    canary_search_world,
 )
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
@@ -88,8 +85,6 @@ TYPED_TOOL = "CANARY-TYPED-TOOL"
 """A tool name a caller types into the playground, shaped like a canary token."""
 CLOSED_TOOL = min(CLOSED_UNDER_ACL)
 """A tool in the reader catalog that is closed under ACL, so it is never served."""
-ACL_QDRANT_URL_ENV = "HARBORRAG_ACL_TEST_QDRANT_URL"
-"""Names a disposable Qdrant whose collections the tests may create and delete."""
 CPM_DOCUMENT = next(
     document
     for document in CANARY_CORPUS.documents
@@ -776,53 +771,6 @@ async def test_key_id_lands_on_the_tool_span() -> None:
     [span] = [span for span in spans.get_finished_spans() if span.name == f"mcp.tool.{SEARCH_TOOL}"]
     assert span.attributes is not None
     assert span.attributes[KEY_ID_ATTRIBUTE] == access.store.key_id("hr.user")
-
-
-@pytest.fixture(scope="session")
-def acl_qdrant_url() -> str:
-    """Return the disposable Qdrant named by the environment, or skip without one.
-
-    The skip sits in a fixture so the strict ACL hook sees it. Under CI a missing
-    variable fails the test instead.
-    """
-    value = os.environ.get(ACL_QDRANT_URL_ENV)
-    if not value:
-        if os.environ.get("CI"):
-            pytest.fail(f"{ACL_QDRANT_URL_ENV} is required in CI")
-        pytest.skip(f"{ACL_QDRANT_URL_ENV} is not set")
-    return value
-
-
-@pytest.fixture(
-    params=[
-        pytest.param(
-            "embedded",
-            marks=[
-                pytest.mark.graybox,
-                pytest.mark.filterwarnings("ignore:Payload indexes have no effect:UserWarning"),
-            ],
-        ),
-        pytest.param("server", marks=pytest.mark.integration),
-    ]
-)
-def qdrant_url(request: pytest.FixtureRequest) -> str | None:
-    """Return the Qdrant a canary world opens on: ``None`` for embedded, else the server's URL."""
-    if request.param == "embedded":
-        return None
-    return str(request.getfixturevalue("acl_qdrant_url"))
-
-
-@pytest.fixture
-def clock() -> ManualClock:
-    """Return the clock of the world's key cache."""
-    return ManualClock()
-
-
-@pytest_asyncio.fixture
-async def world(qdrant_url: str | None, clock: ManualClock) -> AsyncIterator[CanarySearchWorld]:
-    """Yield the canary search world on the parametrized Qdrant, removed afterwards."""
-    async with canary_search_world(qdrant_url=qdrant_url, monotonic=clock.monotonic) as opened:
-        yield opened
 
 
 async def _world_record(

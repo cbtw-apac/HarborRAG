@@ -156,6 +156,166 @@ A run whose workflow Temporal no longer has, for example after its history passe
 namespace retention, stays `running` until you cancel it. Cancelling a running or paused
 run records it as `cancelled` with `error_category` `workflow_not_found`.
 
+### A connection removal stays `deleting`
+
+A delete answers `202` and removes the connection in the background. Each removal pass
+removes the connection's schedules and retires its documents, then runs every pending or
+failed cleanup of their versions. A cleanup deletes one version's points from Qdrant and
+its records from the graph store. While a cleanup keeps failing or another worker still
+holds it, each pass stops before deleting the connection's graph records, Postgres history and
+stored secrets. The connection stays `deleting`, and searches no longer return its
+documents.
+
+A project delete purges each of the project's connections the same way, so it waits on
+the same cleanup. What `DELETE /v1/admin/projects/{project_id}` does depends on the
+connections the project still has:
+
+- If every one was deleted without `purge=true`, it purges them inside the request, with
+  or without `cascade=true`, and starts no background job. While a cleanup of one of them
+  keeps failing, it answers `503 dependency_unavailable` with
+  `a deleted connection of the project could not be purged; try again`, and the project
+  stays. `uv run harborrag projects delete PROJECT_ID` exits 6 with the same message.
+- If any other connection is left, one still `deleting` included, it needs
+  `cascade=true` and otherwise answers `409 in_use`. With `cascade=true` it starts a
+  background job that purges every connection of the project. The connections whose
+  cleanups succeed are purged. A connection whose cleanup keeps failing stays, as
+  `deleting`, or as `deleted` if it was deleted without `purge=true`, and the project
+  stays with it.
+
+Find the cleanup that blocks the removal. This command lists the tenant's connections
+still being removed:
+
+```bash
+uv run harborrag connections list --status deleting --tenant TENANT_ID
+```
+
+Once a removal without `purge=true` has finished, the connection has the status
+`deleted`, and no read or list shows it. Each failed pass logs
+`control_plane.connection_removal_failed` with the `job_id`, the `connection_id` and
+`error_type` `ConnectionRemovalIncompleteError`. The cleanup logs
+`Projection cleanup failed` with its `cleanup_id`, its `document_version_id` and the
+`error_type` of the cause. To read the cleanups that block removals in a project, run
+this in the control database, for example with `psql`:
+
+```sql
+SELECT s.connection_id, s.status AS connection_status,
+       s.status_detail ->> 'purge' AS purge,
+       j.cleanup_job_id, j.document_version_id, j.status, j.attempt_count,
+       j.last_error_code, j.updated_at
+FROM sources AS s
+JOIN documents AS d
+  ON d.tenant_id = s.tenant_id AND d.connection_id = s.source_key
+JOIN projection_cleanup_jobs AS j ON j.document_id = d.document_id
+WHERE s.tenant_id = 'TENANT_ID'
+  AND s.project_id = 'PROJECT_ID'
+  AND s.status IN ('deleting', 'deleted')
+  AND j.status IN ('PENDING', 'RUNNING', 'FAILED')
+ORDER BY s.connection_id, j.updated_at;
+```
+
+Each row is a cleanup that the removal of `connection_id` waits for. Another worker
+owns a `RUNNING` job. Wait for it to finish. A failed job remains available for retry
+because the removal keeps its document and manifest. For a `FAILED` job, each attempt
+increases `attempt_count` and sets `last_error_code` to
+`projection_cleanup_` followed by the cause's class name in lower case. `purge` is `true`
+or `false` as the delete that started the removal asked, and empty for a connection that
+is already `deleted`.
+
+A cleanup deletes the version's points and graph records, so the usual cause is a store
+that is down or timing out; `uv run harborrag doctor` checks each one. Once the store is
+back, an API process retries every connection still `deleting`, and every project delete
+that runs as a background job, when it starts and then every 60 seconds. A project
+delete that purges inside the request runs again only when you send it again.
+
+To retry a connection's removal at once, send the same delete again:
+
+```bash
+uv run harborrag connections delete PROJECT_ID/CONNECTION_ID --tenant TENANT_ID
+```
+
+Use the original purge setting shown in the `purge` column. Include `--purge` for
+`true` and omit it for `false`. A matching retry reuses the job ID. Changing the setting
+returns `409 invalid_state`. A purge permanently deletes the connection's Postgres
+history. A connection that is already
+`deleted` cannot be deleted again on its own, because it answers `404`. Its project's
+delete purges it, so send that delete again when it purged inside the request.
+When the removal has finished, `connections list --status deleting` no longer lists the
+connection, and the query above returns no row for it.
+
+If a worker crashed while the job was `RUNNING`, first stop all workers that can run
+that cleanup and verify that no worker still owns it. Age alone cannot establish that
+a worker stopped. With those workers stopped, use the job ID and version ID from the
+query to make the abandoned job retryable in the control database.
+
+```sql
+UPDATE projection_cleanup_jobs
+SET status = 'FAILED',
+    last_error_code = 'cleanup_worker_stopped',
+    updated_at = CURRENT_TIMESTAMP
+WHERE cleanup_job_id = 'CLEANUP_JOB_ID'
+  AND document_version_id = 'DOCUMENT_VERSION_ID'
+  AND status = 'RUNNING';
+```
+
+Check for `UPDATE 1`, then restart the workers and retry removal. If no row changed,
+check the current job state again before taking further action.
+
+As a last resort, cancel a cleanup that cannot succeed. Do this only when the stores are
+healthy and the same job still fails, because its state is abnormal, such as a stored
+manifest that no longer validates. A cancelled cleanup deletes nothing. The version's
+points stay in the tenant's evidence collection in Qdrant, and each one holds a chunk's
+text, its document's title and its section path. Searches never return them, because
+their document has no active version, but the removed connection's content stays in
+Qdrant until you delete those points. So delete them first, then cancel the job:
+
+1. Check with the query above that the job is `FAILED`. A `RUNNING` job belongs to a
+   cleanup worker. The removal waits until that worker finishes.
+2. Read the IDs of the version's points from its manifest, as the body of a Qdrant delete
+   request. `psql -At` prints the row alone, without a header, so its output is valid
+   JSON. The connection URL is `HARBORRAG_CONTROL_DB_URL` without `+asyncpg`:
+
+   ```bash
+   psql "postgresql://USER:PASSWORD@HOST:5432/DATABASE" -At -c "
+     SELECT json_build_object('points', manifest -> 'evidence_point_ids')
+     FROM projection_manifests
+     WHERE document_version_id = 'DOCUMENT_VERSION_ID'" > points.json
+   ```
+
+3. Delete those points from the tenant's evidence collection, `PREFIX_TENANT_ID_evidence`.
+   `PREFIX` is `HARBORRAG_STORAGE_NAMESPACE_PREFIX`, `harborrag` by default. On the local
+   dev stack, Qdrant listens on `http://127.0.0.1:6333`; elsewhere use your
+   `HARBORRAG_QDRANT_URL`, and add the header `api-key: <key>` when
+   `HARBORRAG_QDRANT_API_KEY` is set:
+
+   ```bash
+   curl -X POST "http://127.0.0.1:6333/collections/harborrag_TENANT_ID_evidence/points/delete?wait=true" \
+     -H "Content-Type: application/json" --data @points.json
+   ```
+
+   The answer holds `"status":"ok"`. A point that is already gone is skipped, so running
+   it again is safe.
+
+4. Cancel the job:
+
+   ```sql
+   UPDATE projection_cleanup_jobs
+   SET status = 'CANCELLED',
+       last_error_code = 'cancelled_by_operator',
+       completed_at = CURRENT_TIMESTAMP,
+       updated_at = CURRENT_TIMESTAMP
+   WHERE cleanup_job_id = 'CLEANUP_JOB_ID'
+     AND status = 'FAILED';
+   ```
+
+   `UPDATE 1` means the job is cancelled. `UPDATE 0` means the job was no longer
+   `FAILED`, for example because a removal pass claimed it in the meantime, so check it
+   again as in step 1.
+
+No removal pass or cleanup runs a cancelled job again. The next removal pass deletes the
+connection's graph records, then, with `--purge`, its Postgres history with the cancelled
+job and the manifest, then its stored secrets. For a project delete that purges inside
+the request, send it again to run that pass.
+
 ## Retrieval, chat and MCP
 
 Chat answers over HTTP and the CLI only; the MCP server exposes retrieval tools only.

@@ -347,8 +347,8 @@ project-scoped ingestor or admin gets `403 forbidden` for now.
 | `GET /v1/admin/connections` | Every connection in the tenant, those needing attention (`needs_reauth`, `error`) first. Filter with `project_id`, `source_type`, `status` (`active`, `needs_reauth`, `error` or `deleting`) and `scheduled` (`true` keeps the connections that have a schedule that is not paused, `false` the others, before the page is cut); page with `limit` and `cursor`. |
 | `GET /v1/admin/projects/{project_id}/connections/{connection_id}` | One connection. Secrets come back as their status, never the value. The `ETag` header is the version. |
 | `PUT /v1/admin/projects/{project_id}/connections/{connection_id}` | Creates or overwrites the connection. `config` is replaced whole, and so is `advanced` unless it is left out. Send `If-Match` with the `ETag` you read to fail with `412` if someone changed it since, `If-Match: *` to update only, or `If-None-Match: *` to create only. `source_type` cannot change (`409 immutable_field`, `details` `{"field": "source_type"}`). A `PUT` that changes nothing stores nothing: the `ETag` and `updated_at` stay the same. Saving never starts an ingestion. |
-| `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets are deleted. Without `purge=true` the connection is then hidden, with its Postgres history kept: no read or list shows it, and a `PUT` of the same `connection_id` creates it again as the same source. `purge=true` also drops its Postgres history and then the connection itself. A `DELETE` of a connection that is already being deleted returns the running removal's `job_id`, or `409 invalid_state` when the two ask for a different `purge`. |
-| `GET /v1/projects/{project_id}/connections` | The connection picker for the search filter: the project's connections whose source the key's grants cover, each with its document count. A project outside the grants answers `404 not_found`, the same as one that does not exist. |
+| `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets are deleted. Without `purge=true` the connection is then hidden, with its Postgres history kept: no read or list shows it, and a `PUT` of the same `connection_id` creates it again as the same source. `purge=true` also drops its Postgres history and then the connection itself. A `DELETE` of a connection that is already being deleted returns the running removal's `job_id`, or `409 invalid_state` when the two ask for a different `purge`. While a cleanup of the connection's documents keeps failing, the connection stays `deleting`; see [A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting). |
+| `GET /v1/projects/{project_id}/connections` | The connection picker for the search filter: the project's connections whose source the key's grants cover, each with its document count. A project outside the grants answers `404 not_found`, the same as one that does not exist. A `project_id` that a search's `project_ids` would refuse, such as one over 128 characters, answers `422 validation_error`. |
 
 A connection deleted without `purge=true` keeps its source row with the status
 `deleted`, because its documents in Postgres still name that source. The row is hidden
@@ -367,9 +367,15 @@ because its `source_key` defaults to `PROJECT_ID/CONNECTION_ID`.
 
 `DELETE /v1/admin/projects/{project_id}` removes a project that has no live
 connections. When its only connections are deleted ones, it purges them inside the
-request, then deletes the project. If that purge fails, the answer is `503`, the project
-stays, and sending the same request again finishes the purge. With `cascade=true` the
-background job purges the deleted connections first, then the live ones.
+request, with or without `cascade=true`, then deletes the project. If that purge fails,
+the answer is `503`, the project stays, and sending the same request again tries the
+purge again. A purge waits while a cleanup of the connection's documents keeps failing,
+so each retry answers `503` until that cleanup succeeds. A project that still has a live
+connection, one still `deleting` included, answers `409 in_use` unless you send
+`cascade=true`. Then a background job purges the deleted connections first, then the live
+ones, and an API process retries it every 60 seconds until the project is gone. To find a
+cleanup that keeps failing, see
+[A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting).
 
 A purge or a project delete answers `409 in_use` while an access grant names what it would
 delete. Revoke the grants in `details.grant_ids` first. A source or project that is being
@@ -383,6 +389,9 @@ earliest next slot among its schedules that are not paused; see
 such schedule, has only paused ones, or while `schedules.enabled` is `false`. From a
 terminal, `harborrag connections list` takes the same filters, with `--status deleting`
 and `--scheduled` or `--no-scheduled`.
+
+The same reads also carry `source_id`, the ID that access grants name. A grant on one
+source names it; see [Administer Access](access-administration.md#4-grant-the-group-a-role).
 
 ## Start and control ingestions
 

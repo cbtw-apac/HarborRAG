@@ -1,7 +1,7 @@
 """The synthetic canary world used by tests and the canary reset command.
 
-Never used by production data paths. The corpus is declarative: it holds frozen values and pure ID
-derivations, and does no I/O. People are synthetic and use ``example.com``.
+Never used by production data paths. The corpus is declarative: it holds frozen values and pure
+derivations of IDs and texts, and does no I/O. People are synthetic and use ``example.com``.
 """
 
 from __future__ import annotations
@@ -9,12 +9,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from harborrag_core.contracts.errors import CanaryRefusal, CanaryResetRefusedError
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId, ProjectId, SourceId, TenantId
 from harborrag_core.security.grants import CallerKind, GrantRole, ResourceRef
 
 TEST_TENANT_PREFIX = "CANARY-"
 CANARY_ISSUED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 CANARY_DOCUMENT_NAME = "canary.md"
+STALE_CPM_TOKEN = "CANARY-CPM-SUPERSEDED"
+"""Found only in the superseded version of the CPM source's canary document."""
 NOTE_DOCUMENT_NAMES = ("note-1.md", "note-2.md")
 
 
@@ -114,6 +117,23 @@ class CanaryKey:
 
 
 @dataclass(frozen=True)
+class CanaryAdmin:
+    """The first admin of one test tenant, which the canary reset bootstraps.
+
+    Attributes:
+        tenant_id: Tenant the admin administers.
+        name: The admin's user name.
+        email: The admin's address.
+        group_name: Group the bootstrap creates for the admin and grants the tenant admin role.
+    """
+
+    tenant_id: str
+    name: str
+    email: str
+    group_name: str
+
+
+@dataclass(frozen=True)
 class CanaryDocument:
     """A document and the number of superseded versions before its active one.
 
@@ -149,7 +169,7 @@ class ExpectedAccess:
 
 @dataclass(frozen=True)
 class CanaryCorpus:
-    """Tenants, projects, sources, groups, grants, keys, documents and expected access.
+    """Tenants, their admins and content, grants, keys and expected access.
 
     Attributes:
         tenants: Test tenants.
@@ -160,6 +180,9 @@ class CanaryCorpus:
         keys: API keys.
         documents: Documents of the sources.
         expected: What each key must and must not find.
+        admins: The first admin of each tenant, which the canary reset bootstraps.
+        extra_sources: Sources a test may add and the canary reset removes. Their tokens are
+            in no expected set.
     """
 
     tenants: tuple[CanaryTenant, ...]
@@ -170,6 +193,8 @@ class CanaryCorpus:
     keys: tuple[CanaryKey, ...]
     documents: tuple[CanaryDocument, ...]
     expected: tuple[ExpectedAccess, ...]
+    admins: tuple[CanaryAdmin, ...] = ()
+    extra_sources: tuple[CanarySource, ...] = ()
 
     def project(self, key: str) -> CanaryProject:
         """Return the project with this key."""
@@ -199,7 +224,7 @@ def canary_source_id(source_key: str) -> SourceId:
 
 
 def canary_source_scope_id(source_key: str) -> str:
-    """Derive the source scope every document of the canary source ``source_key`` belongs to."""
+    """Derive the source scope of every document of canary source ``source_key``."""
     return f"canary-{source_key}"
 
 
@@ -211,6 +236,22 @@ def canary_document_id(document: CanaryDocument) -> DocumentId:
 def canary_version_id(document: CanaryDocument, number: int) -> DocumentVersionId:
     """Derive the ID of version ``number`` of a canary document, counting from 1."""
     return DocumentVersionId(f"ver_canary_{document.source_key}_{document.name}_{number}")
+
+
+def canary_superseded_text(document: CanaryDocument, number: int) -> str:
+    """Return the text of a document's superseded version ``number``: the stale token.
+
+    Args:
+        document: A corpus document with superseded versions.
+        number: The version, counting from 1, below the active one.
+
+    Returns:
+        The version's text, which names no live canary token.
+    """
+    return (
+        f"Superseded version {number} of {document.name} of source {document.source_key}: "
+        f"{STALE_CPM_TOKEN}."
+    )
 
 
 def grant_target(corpus: CanaryCorpus, grant: CanaryGrant) -> ResourceRef:
@@ -243,7 +284,11 @@ _SOURCES = (
 _ALL_CANARIES = frozenset(source.canary for source in _SOURCES)
 
 
-def _documents_of(source: CanarySource) -> tuple[CanaryDocument, ...]:
+def canary_documents(source: CanarySource) -> tuple[CanaryDocument, ...]:
+    """Return the canary document and the ordinary notes of ``source``.
+
+    Only the CPM canary document has a superseded version.
+    """
     canary = CanaryDocument(
         source.key,
         CANARY_DOCUMENT_NAME,
@@ -299,7 +344,7 @@ CANARY_CORPUS = CanaryCorpus(
         CanaryKey("nogroup.user", CallerKind.USER, CBTW, (), "nogroup.user@example.com"),
         CanaryKey("workflow.service", CallerKind.SERVICE, CBTW, ("Workflow-Service",)),
     ),
-    documents=tuple(document for source in _SOURCES for document in _documents_of(source)),
+    documents=tuple(document for source in _SOURCES for document in canary_documents(source)),
     expected=(
         _expect("hr.user", "CANARY-CPM", "CANARY-RHR"),
         _expect("eng.user", "CANARY-TECH", "CANARY-ARCH"),
@@ -315,6 +360,11 @@ CANARY_CORPUS = CanaryCorpus(
         _expect("nogroup.user"),
         _expect("workflow.service", "CANARY-TECH"),
     ),
+    admins=(
+        CanaryAdmin(CBTW, "acl.admin", "acl.admin@example.com", "ACL-Admins"),
+        CanaryAdmin(TENANT_B, "tenantb.admin", "tenantb.admin@example.com", "B-Admins"),
+    ),
+    extra_sources=(CanarySource("extra", PROJECT_INTERNAL, "CANARY-EXTRA"),),
 )
 
 
@@ -323,3 +373,22 @@ def is_test_tenant(tenant_id: str, corpus: CanaryCorpus = CANARY_CORPUS) -> bool
     return tenant_id.startswith(TEST_TENANT_PREFIX) and any(
         tenant.tenant_id == tenant_id for tenant in corpus.tenants
     )
+
+
+def require_test_tenant(tenant_id: str, corpus: CanaryCorpus = CANARY_CORPUS) -> TenantId:
+    """Return ``tenant_id`` if it is a test tenant of the corpus, or refuse it.
+
+    Args:
+        tenant_id: Tenant a canary write or read would touch.
+        corpus: The definition whose test tenants are allowed.
+
+    Returns:
+        The tenant ID.
+
+    Raises:
+        CanaryResetRefusedError: ``NOT_A_TEST_TENANT``; the tenant lacks the test prefix or
+            is not a tenant of the corpus.
+    """
+    if not is_test_tenant(tenant_id, corpus):
+        raise CanaryResetRefusedError(CanaryRefusal.NOT_A_TEST_TENANT, tenant_id=tenant_id)
+    return TenantId(tenant_id)

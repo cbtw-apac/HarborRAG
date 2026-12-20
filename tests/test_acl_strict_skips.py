@@ -22,7 +22,9 @@ SUMMARY_JOB = "test-summary"
 SKIP_REASON = "no PostgreSQL configured"
 TEST_FILE_PATTERNS = ("test_*.py", "*_test.py")
 """``python_files`` in pyproject.toml."""
-POSTGRES_URL_NAMES = frozenset({"ACL_POSTGRES_URL_ENV", "HARBORRAG_ACL_TEST_POSTGRES_URL"})
+POSTGRES_URL_NAMES = frozenset(
+    {"ACL_POSTGRES_URL_ENV", "_POSTGRES_URL", "HARBORRAG_ACL_TEST_POSTGRES_URL"}
+)
 """How a conftest fixture names the test PostgreSQL URL; a fixture that reads it roots the set."""
 KNOWN_POSTGRES_FIXTURES = frozenset({"acl_postgres_admin_url", "permission_world"})
 """Fixtures the derivation must find, so a walk that stops early cannot pass."""
@@ -246,7 +248,11 @@ def _is_fixture(decorator: ast.expr) -> bool:
 def _requested_fixtures(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     """Return the fixtures ``function`` takes as parameters or asks for by name."""
     arguments = [*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs]
-    by_name = {
+    return {argument.arg for argument in arguments} | _named_requests(function)
+
+
+def _named_requests(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    return {
         argument.value
         for node in ast.walk(function)
         if isinstance(node, ast.Call)
@@ -255,7 +261,6 @@ def _requested_fixtures(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set
         for argument in node.args
         if isinstance(argument, ast.Constant) and isinstance(argument.value, str)
     }
-    return {argument.arg for argument in arguments} | by_name
 
 
 def _reads_postgres_url(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -264,6 +269,47 @@ def _reads_postgres_url(function: ast.FunctionDef | ast.AsyncFunctionDef) -> boo
         or (isinstance(node, ast.Constant) and node.value in POSTGRES_URL_NAMES)
         for node in ast.walk(function)
     )
+
+
+type FixtureFunction = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _local_dependencies(
+    fixture: FixtureFunction, functions: dict[str, FixtureFunction]
+) -> Iterator[FixtureFunction]:
+    """Walk calls to helpers defined in the same conftest, once per function."""
+    pending = [fixture]
+    seen: set[str] = set()
+    while pending:
+        function = pending.pop()
+        if function.name in seen:
+            continue
+        seen.add(function.name)
+        yield function
+        pending.extend(
+            functions[call.func.id]
+            for call in ast.walk(function)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id in functions
+        )
+
+
+def _fixture_dependencies(path: Path) -> Iterator[tuple[str, set[str], bool]]:
+    """Yield each fixture's requests and whether it or a local helper reads the URL."""
+    functions = {
+        node.name: node
+        for node in _parse(path).body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+    for fixture in functions.values():
+        if not any(map(_is_fixture, fixture.decorator_list)):
+            continue
+        dependencies = list(_local_dependencies(fixture, functions))
+        needs = _requested_fixtures(fixture)
+        for helper in dependencies[1:]:
+            needs.update(_named_requests(helper))
+        yield fixture.name, needs, any(map(_reads_postgres_url, dependencies))
 
 
 def _postgres_fixtures(test_path: Path | None = None) -> frozenset[str]:
@@ -275,16 +321,13 @@ def _postgres_fixtures(test_path: Path | None = None) -> frozenset[str]:
     """
     requested: dict[str, set[str]] = {}
     reached: set[str] = set()
-    for path in _test_tree_files("conftest.py"):
+    for path in [ROOT / "conftest.py", *_test_tree_files("conftest.py")]:
         if test_path is not None and not test_path.is_relative_to(path.parent):
             continue
-        for node in _parse(path).body:
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(
-                map(_is_fixture, node.decorator_list)
-            ):
-                requested[node.name] = _requested_fixtures(node)
-                if _reads_postgres_url(node):
-                    reached.add(node.name)
+        for name, needs, reads_url in _fixture_dependencies(path):
+            requested.setdefault(name, set()).update(needs)
+            if reads_url:
+                reached.add(name)
     while grown := {name for name, needs in requested.items() if needs & reached} - reached:
         reached |= grown
     return frozenset(reached)
@@ -430,3 +473,16 @@ def test_no_acl_module_or_its_conftests_skip_on_import() -> None:
 
     assert {path.name for path in modules} >= KNOWN_POSTGRES_MODULES
     assert skipping == []
+
+
+@pytest.mark.parametrize(
+    ("module", "fixture"),
+    [
+        ("tests/acl/test_http_mcp_parity.py", "shared_world"),
+        ("tests/acl/test_http_mcp_parity.py", "shared_world_backend"),
+        ("packages/harborrag-runtime/tests/acl/test_canary_reset_access.py", "shared_live_world"),
+    ],
+)
+def test_module_scoped_postgres_world_is_checked(module: str, fixture: str) -> None:
+    """Helper calls inside fixtures must not conceal a PostgreSQL dependency."""
+    assert fixture in _postgres_fixtures(ROOT / module)

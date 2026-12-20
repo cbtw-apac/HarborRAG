@@ -12,7 +12,7 @@ pytestmark = pytest.mark.unit
 
 _PANELS = {
     "Setup and diagnostics": ["me", "doctor"],
-    "Access": ["auth", "labels"],
+    "Access": ["auth", "labels", "acl"],
     "Chat": ["chat"],
     "Resources": [
         "projects",

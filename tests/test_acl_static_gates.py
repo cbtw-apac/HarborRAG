@@ -1,6 +1,7 @@
 """Static gates over shipped source.
 
-No testing imports, read-path system contexts, presigns or permission-snapshot reads.
+No testing imports, read-path system contexts, presigns, permission-snapshot reads or
+keys built outside the admin service.
 """
 
 from __future__ import annotations
@@ -71,6 +72,9 @@ facade have a method of that name too.
 TOPOLOGY_SEARCH_PORT = "packages/harborrag-core/src/harborrag_core/topology/search.py"
 """The port that declares every snapshot read."""
 TOPOLOGY_LANE_REASON = "the topology lane, closed under ACL; the graph-filter epic replaces it"
+KEY_ISSUE = "KeyIssue"
+KEY_ISSUER = "packages/harborrag-engine/src/harborrag_engine/security/access_admin_service.py"
+"""The only shipped source outside ``testing`` that may build a ``KeyIssue``."""
 
 
 @dataclass(frozen=True)
@@ -105,13 +109,13 @@ SNAPSHOT_READ_ALLOWANCES = {
     "packages/harborrag-runtime/src/harborrag_runtime/topology/operations.py": (
         _SnapshotReadAllowance(
             frozenset({"active_mentions", "eligible_build_ids"}),
-            "topology operations with no production caller, which PR 15 removes",
+            "topology operations with no production caller, removed with the tenant settings",
         )
     ),
     "packages/harborrag-runtime/src/harborrag_runtime/topology/summary_factory.py": (
         _SnapshotReadAllowance(
             frozenset({"allowed_source_scope_ids"}),
-            "the tenant_shared summary configuration, which PR 15 removes",
+            "the tenant_shared summary configuration, removed with the tenant settings",
         )
     ),
     "packages/harborrag-engine/src/harborrag_engine/testing": _SnapshotReadAllowance(
@@ -151,7 +155,7 @@ def _absolute_module(node: ast.ImportFrom, package: str) -> str:
 
 
 def _testing_imports(source: str, package: str) -> Iterator[int]:
-    """Yield the line of each import in ``source`` that reaches a HarborRAG ``testing`` module."""
+    """Yield the line of each import in ``source`` of a HarborRAG ``testing`` module."""
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             if any(_is_testing_module(alias.name) for alias in node.names):
@@ -216,7 +220,7 @@ def _read_path_modules() -> list[Path]:
 
 
 def test_every_read_path_exists() -> None:
-    """Each listed read path exists, so a renamed or moved one cannot drop out of the gate.
+    """Each listed read path exists, so a renamed or moved one stays in the gate.
 
     Mutants killed: a listed directory renamed, such as ``harborrag_mcp_server``, which the
     scanned-file floor alone would not notice; ``application/search.py`` moved, which drops
@@ -228,7 +232,7 @@ def test_every_read_path_exists() -> None:
 
 
 def _system_context_calls(source: str) -> Iterator[int]:
-    """Yield the line of each ``AccessContext.system(`` or ``StorageOperationContext.system(``."""
+    """Yield the line of each ``system(`` call on a ``SYSTEM_CONTEXT_CLASSES`` class."""
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
@@ -271,7 +275,7 @@ def test_no_system_context_on_the_read_path() -> None:
     ],
 )
 def test_the_checker_flags_system_contexts_and_only_those(source: str, *, flagged: bool) -> None:
-    """The checker flags a system context built by name or through a module, and nothing else.
+    """The checker flags a system context built by name or through a module, only.
 
     Mutant killed: only bare ``AccessContext.system(`` names checked, so a context built
     through its module goes unseen.
@@ -280,7 +284,7 @@ def test_the_checker_flags_system_contexts_and_only_those(source: str, *, flagge
 
 
 def _presign_references(source: str) -> Iterator[int]:
-    """Yield the line of each ``.presign_download`` attribute, and each string naming it.
+    """Yield the line of each ``.presign_download`` attribute or string naming it.
 
     The attribute is flagged whether called or only referenced. The string catches
     ``getattr`` and ``operator.methodcaller``.
@@ -301,10 +305,11 @@ def _defines_presign(source: str) -> bool:
 
 
 def test_presign_has_no_callers() -> None:
-    """Only the object store adapter reaches ``presign_download``, so no caller gets a signed link.
+    """Only the object store adapter reaches ``presign_download``.
 
-    The scan covers every package's source, ``testing`` modules included. It also checks that
-    the port still names the method, so a rename cannot leave the gate scanning for nothing.
+    So no caller gets a signed link. The scan covers every package's source, ``testing``
+    modules included. It also checks that the port still names the method, so a rename
+    cannot leave the gate scanning for nothing.
 
     Mutants killed: a reader that returns a presigned URL, such as
     ``await objects.presign_download(key, expires_in=60)`` added to ``immutable_evidence.py``;
@@ -338,7 +343,7 @@ def test_presign_has_no_callers() -> None:
     ],
 )
 def test_the_checker_flags_presign_references_and_only_those(source: str, *, flagged: bool) -> None:
-    """The checker flags a ``presign_download`` call, bound reference or name string only.
+    """The checker flags a ``presign_download`` call, reference or name string only.
 
     Mutants killed: only calls checked, so a bound method handed to a caller goes unseen;
     only attributes checked, so ``getattr`` or ``operator.methodcaller`` on the name goes
@@ -361,7 +366,7 @@ def _snapshot_reads(source: str) -> Iterator[tuple[int, str]]:
 
 
 def _allowed_snapshot_reads(path: Path) -> frozenset[str]:
-    """Return the snapshot reads ``path`` may make: those of the allowance that holds it."""
+    """Return the snapshot reads that the allowance holding ``path`` lets it make."""
     for allowed, allowance in SNAPSHOT_READ_ALLOWANCES.items():
         if path.is_relative_to(ROOT / allowed):
             return allowance.names
@@ -379,7 +384,7 @@ def _declares(source: str, names: frozenset[str]) -> bool:
 
 
 def test_no_reachable_code_reads_permission_snapshots() -> None:
-    """No shipped source outside the adapters reads a permission snapshot, bar the allowances.
+    """Shipped source outside the adapters reads no permission snapshot but as allowed.
 
     Reads by ID and searches pass the access final check instead, so a later release can
     drop the snapshot tables. The scan covers every package's source but the adapters,
@@ -491,3 +496,57 @@ def test_each_allowance_covers_only_its_own_reads(
     serving-build reads.
     """
     assert (name in _allowed_snapshot_reads(ROOT / relative)) is allowed
+
+
+def _key_issue_calls(source: str) -> Iterator[int]:
+    """Yield the line of each ``KeyIssue(`` call, by name or through a module."""
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        if name == KEY_ISSUE:
+            yield node.lineno
+
+
+def test_only_the_admin_service_builds_key_issues() -> None:
+    """Shipped source builds a ``KeyIssue`` only in the admin service.
+
+    Fakes under ``testing`` may build one too. Every key, the canary reset's included, is
+    then issued and audited through ``AccessAdminService``. The admin service must still
+    build one, so a rename cannot leave the gate scanning for nothing.
+
+    Mutant killed: another module issuing system keys, such as a ``KeyIssue(...)`` built in
+    ``harborrag_engine/security/canary_reset.py`` and applied to the store directly.
+    """
+    sources = list(_src_modules())
+    issuer = ROOT / KEY_ISSUER
+    offences = [
+        f"{path.relative_to(ROOT)}:{line}"
+        for path in sources
+        if path != issuer
+        for line in _key_issue_calls(path.read_text(encoding="utf-8"))
+    ]
+
+    assert len(sources) > MIN_SCANNED_SOURCE_FILES
+    assert list(_key_issue_calls(issuer.read_text(encoding="utf-8")))
+    assert offences == []
+
+
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        ("issue = KeyIssue(key_id=key_id, owner=owner, name=name)\n", True),
+        ("issue = access_admin.KeyIssue(key_id, owner, name)\n", True),
+        ("match change:\n    case KeyIssue():\n        pass\n", False),
+        ("if isinstance(change, KeyIssue):\n    pass\n", False),
+        ("issued = IssuedKey(key_id, owner, name, expires_at, raw_key)\n", False),
+    ],
+)
+def test_the_checker_flags_key_issue_calls_and_only_those(source: str, *, flagged: bool) -> None:
+    """The checker flags a ``KeyIssue`` built by name or through its module, only.
+
+    Mutants killed: only bare ``KeyIssue(`` names checked, so one built through its module
+    goes unseen; a ``case KeyIssue():`` pattern or an ``isinstance`` check taken for a build.
+    """
+    assert bool(list(_key_issue_calls(source))) is flagged

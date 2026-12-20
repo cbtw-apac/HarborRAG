@@ -1,40 +1,36 @@
 """Fixtures of the root ACL tests, which serve one canary world over HTTP and over MCP.
 
 The app's and the MCP server's test helpers live in test directories with no package, so
-this module puts those directories on ``sys.path``, with the adapters' tests for the SQL
-canary seeder. Import the bridged helpers in test modules or inside fixtures, never at the
-top of this module. The ``server`` world reads every permission from PostgreSQL through the
-search login, as production does. Every key is synthetic and is never printed.
+this module puts those two directories on ``sys.path``. Import the bridged helpers in test
+modules or inside fixtures, never at the top of this module. The ``server`` world reads every
+permission from PostgreSQL through the search login, as production does, on a copy of the
+root ``conftest.py``'s template database. ``world`` gives a test a world of its own;
+``shared_world`` gives every test of a module one world, for modules whose tests change
+neither the world nor its clock. Every key is synthetic and is never printed.
 """
 
 from __future__ import annotations
 
-import asyncio
-import os
-import secrets
+import importlib.util
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING
-from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
-from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from harborrag_adapters.repositories.database.control_plane.access_reader_grants import (
-    ACCESS_SEARCH_LOGIN,
-)
 from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
 )
-from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
 from harborrag_core.base import utc_now
 from harborrag_core.security.canary_corpus import CANARY_CORPUS
+from harborrag_runtime.testing.acl_postgres import database_from_template, enable_search_login
 from harborrag_runtime.testing.acl_world import (
     KEY_ENVIRONMENT,
     CanaryPermissions,
@@ -50,17 +46,16 @@ if TYPE_CHECKING:
 _REPOSITORY = Path(__file__).resolve().parents[2]
 BRIDGED_TEST_DIRECTORIES = tuple(
     _REPOSITORY / "packages" / package / "tests"
-    for package in ("harborrag-app", "harborrag-mcp-server", "harborrag-adapters")
+    for package in ("harborrag-app", "harborrag-mcp-server")
 )
-"""The app's, the MCP server's and the adapters' test directories, which root tests import."""
+"""The app's and the MCP server's test directories, which root tests import."""
 for _directory in BRIDGED_TEST_DIRECTORIES:
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-ACL_POSTGRES_URL_ENV = "HARBORRAG_ACL_TEST_POSTGRES_URL"
-"""Names a disposable PostgreSQL whose login may create databases and change roles."""
-ACL_QDRANT_URL_ENV = "HARBORRAG_ACL_TEST_QDRANT_URL"
-"""Names a disposable Qdrant whose collections the tests may create and delete."""
+SQL_SEEDER_PATH = _REPOSITORY / "packages/harborrag-adapters/tests/acl/sql_world.py"
+"""The adapters' SQL canary seeder, loaded by path so their tests stay off ``sys.path``."""
+_SQL_SEEDER_MODULE = "harborrag_root_acl_sql_world"
 SHELL_VARIABLES = (
     "HARBORRAG_LOCAL_SOURCE_ROOT",
     "HARBORRAG_TENANT_ID",
@@ -79,19 +74,23 @@ APP_ENVIRONMENT = {
     "HARBORRAG_HTTP_RATE_CHAT": "100000",
 }
 """The app's environment: loopback, keys of the corpus's environment, no practical rate limit."""
+WORLD_BACKENDS = [
+    pytest.param(
+        "embedded",
+        marks=[
+            pytest.mark.graybox,
+            pytest.mark.filterwarnings("ignore:Payload indexes have no effect:UserWarning"),
+        ],
+    ),
+    pytest.param(
+        "server", marks=[pytest.mark.integration, pytest.mark.xdist_group("acl_postgres")]
+    ),
+]
+"""An embedded Qdrant with the in-memory permission store, and the disposable servers.
 
-
-@dataclass(frozen=True)
-class PostgresTemplate:
-    """A database migrated to head on the disposable PostgreSQL, which each world copies.
-
-    Attributes:
-        admin_url: The disposable server's URL, as a login that may create databases.
-        name: The template database's name.
-    """
-
-    admin_url: sa.URL
-    name: str
+The ``server`` world shares the ``acl_postgres`` xdist group with the other PostgreSQL tests,
+because they all set the search login's password.
+"""
 
 
 @dataclass(frozen=True)
@@ -100,174 +99,174 @@ class WorldBackend:
 
     Attributes:
         qdrant_url: The disposable Qdrant the corpus is loaded into.
-        postgres: The template every world's permission database is copied from.
+        postgres_admin_url: The disposable PostgreSQL, as a login that may create databases.
+        postgres_template: The migrated template each world's permission database copies.
     """
 
     qdrant_url: str
-    postgres: PostgresTemplate
+    postgres_admin_url: sa.URL
+    postgres_template: str
 
 
-def _live_url(variable: str) -> str:
-    """Return the service URL ``variable`` names, skip without one, and fail under CI.
+@dataclass(frozen=True)
+class OpenedWorld:
+    """A canary search world and the permission store it reads.
 
-    Call it inside a fixture, so the strict ACL hook sees the skip.
+    Attributes:
+        world: The world.
+        reader: The store its key, access and final checks read: PostgreSQL through the
+            search login in the ``server`` world, else the world's in-memory store.
     """
-    value = os.environ.get(variable)
-    if not value:
-        if os.environ.get("CI"):
-            pytest.fail(f"{variable} is required in CI")
-        pytest.skip(f"{variable} is not set")
-    return value
+
+    world: CanarySearchWorld
+    reader: PermissionReader
 
 
-async def _run_outside_transaction(url: sa.URL, *statements: str) -> None:
-    """Run ``statements`` in autocommit, as CREATE DATABASE, DROP DATABASE and ALTER ROLE need."""
-    engine = create_async_engine(url, isolation_level="AUTOCOMMIT", poolclass=NullPool)
-    try:
-        async with engine.connect() as connection:
-            for statement in statements:
-                await connection.execute(sa.text(statement))
-    finally:
-        await engine.dispose()
-
-
-def _drop_database(name: str) -> str:
-    """Return the statement that drops database ``name`` and ends its sessions."""
-    return f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'
-
-
-async def _search_login_url(admin_url: sa.URL, database_url: sa.URL) -> sa.URL:
-    """Let the search login in with a fresh random password and return its URL on the database.
-
-    Roles belong to the whole server, so each world sets a new password. The URL hides it
-    when printed.
-    """
-    password = secrets.token_urlsafe(16)
-    await _run_outside_transaction(
-        admin_url, f"ALTER ROLE \"{ACCESS_SEARCH_LOGIN}\" LOGIN PASSWORD '{password}'"
-    )
-    return database_url.set(username=ACCESS_SEARCH_LOGIN, password=password)
+def _sql_seeder() -> ModuleType:
+    """Return the adapters' SQL canary seeder, loaded from its file once per session."""
+    if (loaded := sys.modules.get(_SQL_SEEDER_MODULE)) is not None:
+        return loaded
+    spec = importlib.util.spec_from_file_location(_SQL_SEEDER_MODULE, SQL_SEEDER_PATH)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[_SQL_SEEDER_MODULE] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 @asynccontextmanager
-async def _postgres_permissions(template: PostgresTemplate) -> AsyncIterator[CanaryPermissions]:
-    """Seed the corpus into a fresh copy of ``template`` and read it as the search login.
+async def _postgres_permissions(backend: WorldBackend) -> AsyncIterator[CanaryPermissions]:
+    """Seed the corpus into a fresh copy of the template and read it as the search login.
 
     Keys are issued now, because the MCP transport checks their expiry on the real clock.
-    The database is dropped on exit.
+    The copy is dropped on exit.
     """
-    from acl.sql_world import SqlCanaryWorld
-
-    database = f"harborrag_parity_{uuid4().hex}"
-    await _run_outside_transaction(
-        template.admin_url, f'CREATE DATABASE "{database}" TEMPLATE "{template.name}"'
-    )
-    owner_url = template.admin_url.set(database=database)
-    owner = create_control_plane_engine(
-        owner_url.render_as_string(hide_password=False), poolclass=NullPool
-    )
-    try:
-        seeded = await SqlCanaryWorld.seed(
-            owner, CANARY_CORPUS, environment=KEY_ENVIRONMENT, issued_at=utc_now()
-        )
-        search_url = await _search_login_url(template.admin_url, owner_url)
-        seeded.open_reader(search_url.render_as_string(hide_password=False))
+    admin_url = backend.postgres_admin_url.render_as_string(hide_password=False)
+    async with database_from_template(admin_url, backend.postgres_template) as owner_url:
+        owner = create_control_plane_engine(owner_url, poolclass=NullPool)
         try:
-            yield CanaryPermissions(reader=seeded.reader, keys=seeded.raw_keys)
+            seeded = await _sql_seeder().SqlCanaryWorld.seed(
+                owner, CANARY_CORPUS, environment=KEY_ENVIRONMENT, issued_at=utc_now()
+            )
+            seeded.open_reader(await enable_search_login(owner_url))
+            try:
+                yield CanaryPermissions(reader=seeded.reader, keys=seeded.raw_keys)
+            finally:
+                await seeded.close()
         finally:
-            await seeded.close()
-    finally:
-        await owner.dispose()
-        await _run_outside_transaction(template.admin_url, _drop_database(database))
+            await owner.dispose()
 
 
-@pytest.fixture(scope="session")
-def parity_postgres() -> Iterator[PostgresTemplate]:
-    """Yield a template database migrated to head, dropped after the session.
+@asynccontextmanager
+async def _opened_world(
+    backend: WorldBackend | None, clock: ManualClock
+) -> AsyncIterator[OpenedWorld]:
+    """Open the canary search world on ``backend``, or embedded for ``None``, with ``clock``."""
+    if backend is None:
+        async with canary_search_world(monotonic=clock.monotonic) as embedded:
+            yield OpenedWorld(embedded, embedded.store)
+        return
+    async with (
+        _postgres_permissions(backend) as permissions,
+        canary_search_world(
+            qdrant_url=backend.qdrant_url, monotonic=clock.monotonic, permissions=permissions
+        ) as served,
+    ):
+        yield OpenedWorld(served, permissions.reader)
 
-    Its name differs from the adapters' template, so the two sessions never drop each other's.
-    """
-    admin_url = sa.make_url(_live_url(ACL_POSTGRES_URL_ENV))
-    name = f"harborrag_parity_template_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
-    asyncio.run(
-        _run_outside_transaction(admin_url, _drop_database(name), f'CREATE DATABASE "{name}"')
-    )
-    run_migrations(admin_url.set(database=name).render_as_string(hide_password=False))
-    yield PostgresTemplate(admin_url=admin_url, name=name)
-    asyncio.run(_run_outside_transaction(admin_url, _drop_database(name)))
 
+def _world_backend(request: pytest.FixtureRequest) -> WorldBackend | None:
+    """Return the services of a ``server`` parameter, or ``None`` for the embedded one.
 
-@pytest.fixture(
-    params=[
-        pytest.param(
-            "embedded",
-            marks=[
-                pytest.mark.graybox,
-                pytest.mark.filterwarnings("ignore:Payload indexes have no effect:UserWarning"),
-            ],
-        ),
-        pytest.param(
-            "server",
-            marks=[pytest.mark.integration, pytest.mark.xdist_group("acl_postgres")],
-        ),
-    ]
-)
-def world_backend(request: pytest.FixtureRequest) -> WorldBackend | None:
-    """Return the services of a ``server`` world, or ``None`` for the embedded one.
-
-    The embedded world runs on an in-memory Qdrant and the in-memory permission store.
-    The ``server`` world shares the ``acl_postgres`` xdist group with the adapters' tests,
-    because both set the search login's password.
+    Called from a sync fixture, so the session's PostgreSQL template is built outside any
+    event loop, and only for the ``server`` parameter.
     """
     if request.param == "embedded":
         return None
     return WorldBackend(
-        qdrant_url=_live_url(ACL_QDRANT_URL_ENV),
-        postgres=request.getfixturevalue("parity_postgres"),
+        qdrant_url=request.getfixturevalue("acl_qdrant_url"),
+        postgres_admin_url=request.getfixturevalue("acl_postgres_admin_url"),
+        postgres_template=request.getfixturevalue("acl_postgres_template"),
     )
 
 
-@pytest.fixture
-def clock() -> ManualClock:
-    """Return the clock of the world's key cache."""
+def _clock() -> ManualClock:
+    """Return a clock for a world's key cache, made now."""
     from acl_support import ManualClock
 
     return ManualClock()
 
 
-@pytest_asyncio.fixture
-async def world_permissions(
-    world_backend: WorldBackend | None,
-) -> AsyncIterator[CanaryPermissions | None]:
-    """Yield the corpus in PostgreSQL for a ``server`` world, or ``None`` for the embedded one."""
-    if world_backend is None:
-        yield None
-        return
-    async with _postgres_permissions(world_backend.postgres) as permissions:
-        yield permissions
+@pytest.fixture(params=WORLD_BACKENDS)
+def world_backend(request: pytest.FixtureRequest) -> WorldBackend | None:
+    """Return the services of a test's own ``server`` world, or ``None`` for embedded."""
+    return _world_backend(request)
+
+
+@pytest.fixture
+def clock() -> ManualClock:
+    """Return the clock of the test's own world's key cache."""
+    return _clock()
 
 
 @pytest_asyncio.fixture
-async def world(
-    world_backend: WorldBackend | None,
-    world_permissions: CanaryPermissions | None,
-    clock: ManualClock,
-) -> AsyncIterator[CanarySearchWorld]:
-    """Yield the canary search world on the parametrized services, removed afterwards."""
-    async with canary_search_world(
-        qdrant_url=None if world_backend is None else world_backend.qdrant_url,
-        monotonic=clock.monotonic,
-        permissions=world_permissions,
-    ) as opened:
+async def opened_world(
+    world_backend: WorldBackend | None, clock: ManualClock
+) -> AsyncIterator[OpenedWorld]:
+    """Yield a world of the test's own on the parametrized services, removed afterwards."""
+    async with _opened_world(world_backend, clock) as opened:
         yield opened
 
 
 @pytest.fixture
-def world_reader(
-    world: CanarySearchWorld, world_permissions: CanaryPermissions | None
-) -> PermissionReader:
-    """Return the permission store the world's key, access and final checks read."""
-    return world.store if world_permissions is None else world_permissions.reader
+def world(opened_world: OpenedWorld) -> CanarySearchWorld:
+    """Return the test's own world, which the test may change."""
+    return opened_world.world
+
+
+@pytest.fixture
+def world_reader(opened_world: OpenedWorld) -> PermissionReader:
+    """Return the permission store the test's own world reads."""
+    return opened_world.reader
+
+
+@pytest.fixture(scope="module", params=WORLD_BACKENDS)
+def shared_world_backend(request: pytest.FixtureRequest) -> WorldBackend | None:
+    """Return the services of a module's shared ``server`` world, or ``None`` for embedded."""
+    return _world_backend(request)
+
+
+@pytest.fixture(scope="module")
+def shared_clock() -> ManualClock:
+    """Return the clock of the module's shared world's key cache; no test may advance it."""
+    return _clock()
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def shared_opened_world(
+    shared_world_backend: WorldBackend | None, shared_clock: ManualClock
+) -> AsyncIterator[OpenedWorld]:
+    """Yield one world for the whole module, removed after its last test.
+
+    The module's tests run in the module's event loop, with
+    ``pytest.mark.asyncio(loop_scope="module")``, because the world's clients belong to it.
+    """
+    async with _opened_world(shared_world_backend, shared_clock) as opened:
+        yield opened
+
+
+@pytest.fixture
+def shared_world(shared_opened_world: OpenedWorld) -> CanarySearchWorld:
+    """Return the module's world with no Qdrant call, drop or query embedding recorded yet."""
+    shared_opened_world.world.reset_recorders()
+    return shared_opened_world.world
+
+
+@pytest.fixture
+def shared_world_reader(shared_opened_world: OpenedWorld) -> PermissionReader:
+    """Return the permission store the module's shared world reads."""
+    return shared_opened_world.reader
 
 
 @pytest.fixture(autouse=True)

@@ -42,7 +42,7 @@ from harborrag_runtime.testing.acl_world import (
     canary_search_world,
 )
 
-pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
+pytestmark = [pytest.mark.acl, pytest.mark.asyncio(loop_scope="module")]
 
 CANARY_TOKEN = re.compile(r"CANARY(?:-[A-Z]+)+")
 """A canary token, such as ``CANARY-CPM`` or ``CANARY-CPM-SUPERSEDED``, matched whole."""
@@ -63,6 +63,12 @@ ENG_SCOPE_FILTER = qm.Filter(
 """The access filter of ``eng.user``: its tenant, its project arm and its source arm."""
 RAW_CALL_FILTER_KEYS = ("query_filter", "facet_filter", "scroll_filter", "count_filter")
 """Keyword a raw Qdrant call passes its filter under: search, facet, scan or count."""
+
+
+@pytest.fixture
+def world(shared_world: CanarySearchWorld) -> CanarySearchWorld:
+    """Return the module's shared world: no test here changes its points or its store."""
+    return shared_world
 
 
 def _expected(key_name: str) -> ExpectedAccess:

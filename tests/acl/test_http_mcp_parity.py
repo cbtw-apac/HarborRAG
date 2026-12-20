@@ -2,7 +2,8 @@
 
 Each test serves the world over ``POST /v1/search`` and over the MCP ``vector_search``
 tool, sends both the same key and the same arguments, and compares the answers as sets,
-never in rank order. Every answer is read whole: the HTTP body, and every content block,
+never in rank order. No test changes the world or advances its clock, so the module shares
+one world per parameter. Every answer is read whole: the HTTP body, and every content block,
 the error flag and the structured result of the MCP call. Every security test names the
 mutant it kills. Every key is synthetic, and a test never prints one.
 """
@@ -36,7 +37,7 @@ from harborrag_core.security.canary_corpus import (
 )
 from harborrag_runtime.testing.acl_world import CanarySearchWorld
 
-pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
+pytestmark = [pytest.mark.acl, pytest.mark.asyncio(loop_scope="module")]
 
 SEARCH_PATH = "/v1/search"
 SEARCH_TOOL = "vector_search"
@@ -120,6 +121,24 @@ class _Searched:
     response: Response
     answer: _Answer
     lookups: int
+
+
+@pytest.fixture
+def world(shared_world: CanarySearchWorld) -> CanarySearchWorld:
+    """Return the module's shared world."""
+    return shared_world
+
+
+@pytest.fixture
+def clock(shared_clock: ManualClock) -> ManualClock:
+    """Return the clock of the shared world's key cache, which no test here advances."""
+    return shared_clock
+
+
+@pytest.fixture
+def world_reader(shared_world_reader: PermissionReader) -> PermissionReader:
+    """Return the permission store the shared world reads."""
+    return shared_world_reader
 
 
 def _expected(name: str) -> ExpectedAccess:

@@ -1,4 +1,4 @@
-"""Host processes translate a checkout's Compose env files the same way Compose does."""
+"""Host processes read a checkout's Compose env files the way Compose does."""
 
 from __future__ import annotations
 
@@ -10,14 +10,18 @@ from harborrag_runtime.config.checkout import (
     checkout_control_db_override,
     checkout_control_db_url,
     checkout_environment_name,
+    checkout_local_source_dir,
     checkout_object_store_credentials,
     control_db_url_from_compose,
     missing_control_db_values,
     read_compose_env_file,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def test_quoted_values_are_unquoted_like_compose(tmp_path: Path) -> None:
+    """Quoted values are unquoted as Compose does, and quoted again in the URL."""
     path = tmp_path / ".env"
     path.write_text(
         "POSTGRES_USER=owner\n"
@@ -38,12 +42,14 @@ def test_quoted_values_are_unquoted_like_compose(tmp_path: Path) -> None:
 
 
 def test_missing_values_are_named() -> None:
+    """Missing database values are listed, and the URL builder names them."""
     assert missing_control_db_values({"POSTGRES_USER": "u"}) == ["POSTGRES_PASSWORD", "POSTGRES_DB"]
     with pytest.raises(ValueError, match="POSTGRES_PASSWORD, POSTGRES_DB"):
         control_db_url_from_compose({"POSTGRES_USER": "u"})
 
 
 def test_reader_credentials_can_be_selected() -> None:
+    """The URL can embed another credential pair than the owner's."""
     values = {"POSTGRES_DB": "harbor", "R_USER": "reader", "R_PASS": "pw"}
 
     url = control_db_url_from_compose(values, user_name="R_USER", password_name="R_PASS")
@@ -52,6 +58,7 @@ def test_reader_credentials_can_be_selected() -> None:
 
 
 def test_checkout_helpers_return_none_without_the_files(tmp_path: Path) -> None:
+    """Without the env files the helpers return None, and with them their values."""
     assert checkout_control_db_url(tmp_path) is None
     assert checkout_environment_name(tmp_path) is None
 
@@ -66,6 +73,7 @@ def test_checkout_helpers_return_none_without_the_files(tmp_path: Path) -> None:
 
 
 def test_object_store_credentials_take_only_the_minio_pair(tmp_path: Path) -> None:
+    """Only the MinIO pair is mapped, and the PostgreSQL password is left alone."""
     path = tmp_path / ".env.database"
     path.write_text("MINIO_ROOT_USER=u\nMINIO_ROOT_PASSWORD='p w'\nPOSTGRES_PASSWORD=x\n")
 
@@ -76,6 +84,7 @@ def test_object_store_credentials_take_only_the_minio_pair(tmp_path: Path) -> No
 
 
 def test_object_store_credentials_are_empty_when_missing_or_partial(tmp_path: Path) -> None:
+    """A missing file, or one with half the pair, maps nothing."""
     partial = tmp_path / "partial.env"
     partial.write_text("MINIO_ROOT_USER=u\n")
 
@@ -90,6 +99,7 @@ _URL_LINE = (
 
 
 def test_control_db_override_interpolates_the_file(tmp_path: Path) -> None:
+    """The control database line takes its references from the same file."""
     path = tmp_path / ".env.database"
     path.write_text("POSTGRES_USER=o\nPOSTGRES_PASSWORD=p\nPOSTGRES_DB=d\n" + _URL_LINE)
 
@@ -97,6 +107,7 @@ def test_control_db_override_interpolates_the_file(tmp_path: Path) -> None:
 
 
 def test_control_db_override_prefers_the_environment_like_compose(tmp_path: Path) -> None:
+    """An exported value outranks the file's, as Compose resolves references."""
     path = tmp_path / ".env.database"
     path.write_text("POSTGRES_USER=o\nPOSTGRES_PASSWORD=p\nPOSTGRES_DB=d\n" + _URL_LINE)
 
@@ -106,6 +117,7 @@ def test_control_db_override_prefers_the_environment_like_compose(tmp_path: Path
 
 
 def test_control_db_override_is_none_without_the_line(tmp_path: Path) -> None:
+    """A file without the line, or no file, points nothing at the stack's database."""
     path = tmp_path / ".env.database"
     path.write_text("POSTGRES_USER=o\nPOSTGRES_PASSWORD=p\nPOSTGRES_DB=d\n")
 
@@ -114,6 +126,7 @@ def test_control_db_override_is_none_without_the_line(tmp_path: Path) -> None:
 
 
 def test_control_db_override_names_unresolved_references_without_values(tmp_path: Path) -> None:
+    """An unresolved reference is named, and no value of the file is echoed."""
     path = tmp_path / ".env.database"
     path.write_text("POSTGRES_PASSWORD=hunter2\n" + _URL_LINE)
 
@@ -121,3 +134,35 @@ def test_control_db_override_names_unresolved_references_without_values(tmp_path
         checkout_control_db_override(path, {})
 
     assert "hunter2" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("lines", "override", "expected"),
+    [
+        pytest.param(None, None, "docs", id="no-file"),
+        pytest.param("OTHER=1\n", None, "docs", id="no-line"),
+        pytest.param("LOCAL_SOURCE_PATH=\n", None, "docs", id="blank"),
+        pytest.param("LOCAL_SOURCE_PATH=./a\nLOCAL_SOURCE_PATH=./b/c\n", None, "b/c", id="last"),
+        pytest.param("LOCAL_SOURCE_PATH=/srv/sources\n", None, "/srv/sources", id="absolute"),
+        pytest.param("LOCAL_SOURCE_PATH=other\n", "env/alt.env", "other", id="override"),
+    ],
+)
+def test_local_source_dir_is_read_as_the_dev_script_reads_it(
+    tmp_path: Path, lines: str | None, override: str | None, expected: str
+) -> None:
+    """The connector file's last line wins, ``docs`` by default, never an export.
+
+    Mutant killed: the CLI writes the canary files to another folder than the one the
+    workers mount, so their runs find no files.
+    """
+    (tmp_path / "env").mkdir()
+    environ = {"LOCAL_SOURCE_PATH": "exported"}
+    if override is not None:
+        environ["CONNECTOR_ENV_FILE"] = override
+        (tmp_path / "env/.env.connector").write_text("LOCAL_SOURCE_PATH=no\n", encoding="utf-8")
+    if lines is not None:
+        (tmp_path / (override or "env/.env.connector")).write_text(lines, encoding="utf-8")
+
+    found = checkout_local_source_dir(tmp_path, environ)
+
+    assert found == (Path(expected) if expected.startswith("/") else tmp_path / expected)

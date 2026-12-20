@@ -90,11 +90,11 @@ def select_access_admin_service(*, forget_key: Callable[[ApiKeyId], None]) -> Ac
     return open_access_admin(RuntimeSettings(), forget_key=forget_key)
 
 
-def runtime_app_service() -> BaseAppService:
-    """Compose the app service from environment settings, as the CLI does."""
+def runtime_app_service(*, settings: RuntimeSettings | None = None) -> BaseAppService:
+    """Compose the CLI service from validated settings, defaulting to the environment."""
     from harborrag_runtime.config.settings import RuntimeSettings
 
-    return _app_service_from(RuntimeSettings())
+    return _app_service_from(settings if settings is not None else RuntimeSettings())
 
 
 def get_app_service() -> BaseAppService:

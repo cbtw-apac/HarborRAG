@@ -1,4 +1,4 @@
-"""``harborrag connections``: refs, body files, secret prompts, ETags, paging and deletion."""
+"""``harborrag connections``: refs, bodies, secrets, ETags, paging and deletion."""
 
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ def _connection() -> ConnectionOut:
         connection_id="demo",
         source_type="jira",
         connection_ref="default/demo",
+        source_id="src_demo",
         name="Demo",
         credentials={"base_url": "https://example.atlassian.net"},
         config={"jql": "project = DEMO"},
@@ -61,7 +62,9 @@ class _PagedConnections(FakeOperations):
         super().__init__()
         self.pages = list(pages)
 
-    async def list_connections(self, *args: object, **kwargs: object) -> ConnectionPage:  # type: ignore[override]  # the canned-result method is generic
+    async def list_connections(  # type: ignore[override]  # the canned-result method is generic
+        self, *args: object, **kwargs: object
+    ) -> ConnectionPage:
         self.calls.append(Call("list_connections", args, dict(kwargs)))
         return self.pages.pop(0)
 
@@ -78,10 +81,11 @@ def _hermetic(cli_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeOperations:
+    """Operations that answer one canned connection, removal job and failed check."""
     operations = FakeOperations(
         results={
             "get_connection": Tagged(_connection(), _ETAG),
-            "put_connection": Saved(_connection(), _ETAG, True),
+            "put_connection": Saved(_connection(), _ETAG, created=True),
             "delete_connection": JobAcceptedOut(job_id="job-1"),
             "test_connection": ConnectionTestOut(
                 ok=False,
@@ -98,6 +102,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeOperations:
 
 @pytest.fixture
 def body_file(tmp_path: Path) -> Path:
+    """A Jira connection body file with no secret in it."""
     path = tmp_path / "body.json"
     path.write_text(
         json.dumps(
@@ -130,6 +135,7 @@ def _written(call: Call) -> ConnectionWriteRequest:
 def test_a_malformed_ref_is_a_usage_error_naming_the_form(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], ref: str
 ) -> None:
+    """A malformed ref exits 2, names the expected form and calls nothing."""
     code, _, err = _run(capsys, "connections", "get", ref)
 
     assert code == 2
@@ -141,6 +147,7 @@ def test_a_malformed_ref_is_a_usage_error_naming_the_form(
 def test_connections_get_reads_the_ref_and_prints_the_body(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """`connections get` reads the ref it was given and prints the connection."""
     code, out, _ = _run(capsys, "connections", "get", "default/demo", "-o", "json")
 
     assert code == 0
@@ -149,6 +156,7 @@ def test_connections_get_reads_the_ref_and_prints_the_body(
 
 
 def test_create_asks_for_a_file(fake: FakeOperations, capsys: pytest.CaptureFixture[str]) -> None:
+    """`connections create` without a body file exits 2 and calls nothing."""
     code, _, _ = _run(capsys, "connections", "create", "default/demo")
 
     assert code == 2
@@ -158,6 +166,7 @@ def test_create_asks_for_a_file(fake: FakeOperations, capsys: pytest.CaptureFixt
 def test_create_sends_the_file_as_a_create_only_operator_write(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], body_file: Path
 ) -> None:
+    """`connections create` sends the file as a create-only operator write."""
     code, _, _ = _run(capsys, "connections", "create", "default/demo", "-f", str(body_file))
 
     assert code == 0
@@ -169,6 +178,7 @@ def test_create_sends_the_file_as_a_create_only_operator_write(
 def test_a_secret_set_by_the_prompt_and_in_the_file_is_a_usage_error(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], body_file: Path
 ) -> None:
+    """A secret both prompted for and in the file exits 2, echoing no file value."""
     document = json.loads(body_file.read_text(encoding="utf-8"))
     document["credentials"]["api_token"] = "from-the-file"
     body_file.write_text(json.dumps(document), encoding="utf-8")
@@ -196,6 +206,7 @@ def test_a_prompted_secret_reaches_the_operation_and_is_never_printed(
     body_file: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A secret typed at the prompt reaches the write and is never printed."""
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(getpass, "getpass", lambda prompt="": _PROMPTED)
 
@@ -222,6 +233,7 @@ def test_a_secret_prompt_without_a_terminal_is_a_usage_error(
     body_file: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """`--secret-prompt` without a terminal exits 2 and calls nothing."""
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
 
     code, _, err = _run(
@@ -243,6 +255,7 @@ def test_a_secret_prompt_without_a_terminal_is_a_usage_error(
 def test_a_file_without_credentials_is_refused_as_over_http(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
+    """A body with no credentials exits 2, as the HTTP route refuses it."""
     path = tmp_path / "body.json"
     path.write_text(json.dumps({"source_type": "jira", "config": {}}), encoding="utf-8")
 
@@ -256,6 +269,7 @@ def test_a_file_without_credentials_is_refused_as_over_http(
 def test_an_invalid_body_names_each_missing_field(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
+    """An empty body exits 2 and names each missing field."""
     path = tmp_path / "body.json"
     path.write_text("{}", encoding="utf-8")
 
@@ -269,6 +283,7 @@ def test_an_invalid_body_names_each_missing_field(
 def test_update_sends_the_etag_the_read_returned(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], body_file: Path
 ) -> None:
+    """`connections update` reads the connection first and writes with its ETag."""
     code, _, _ = _run(capsys, "connections", "update", "default/demo", "-f", str(body_file))
 
     assert code == 0
@@ -280,6 +295,7 @@ def test_update_sends_the_etag_the_read_returned(
 def test_update_with_if_match_skips_the_read(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], body_file: Path
 ) -> None:
+    """`connections update --if-match` writes with that ETag and reads nothing first."""
     code, _, _ = _run(
         capsys,
         "connections",
@@ -299,6 +315,7 @@ def test_update_with_if_match_skips_the_read(
 def test_a_failed_check_exits_eight_and_still_prints_the_result(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A failed check of the saved connection exits 8 and still prints the report."""
     code, out, _ = _run(capsys, "connections", "test", "default/demo", "-o", "json")
 
     assert code == 8
@@ -311,6 +328,7 @@ def test_a_failed_check_exits_eight_and_still_prints_the_result(
 def test_a_passing_check_exits_zero(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A passing check exits 0."""
     fake.results["test_connection"] = fake.results["test_connection"].model_copy(
         update={"ok": True, "error_category": None}
     )
@@ -324,6 +342,7 @@ def test_a_passing_check_exits_zero(
 def test_test_checks_the_values_of_a_file(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], body_file: Path
 ) -> None:
+    """`connections test -f` checks the values in the file."""
     code, _, _ = _run(capsys, "connections", "test", "default/demo", "-f", str(body_file))
 
     assert code == 8
@@ -333,6 +352,7 @@ def test_test_checks_the_values_of_a_file(
 def test_list_all_follows_the_cursor_and_prints_one_page(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """`connections list --all` follows the cursor to the end and prints one page."""
     first, second = _connection(), _connection().model_copy(update={"connection_id": "other"})
     operations = _PagedConnections(
         [
@@ -364,10 +384,12 @@ def test_list_all_follows_the_cursor_and_prints_one_page(
 def test_list_passes_the_status_and_schedule_filters(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    *,
     flags: tuple[str, ...],
     status: str | None,
     scheduled: bool | None,
 ) -> None:
+    """`connections list` passes its status and schedule filters to the operation."""
     operations = _PagedConnections([ConnectionPage(items=[_connection()], next_cursor=None)])
     monkeypatch.setattr(invoke, "local_operations", serving(operations))
 
@@ -383,6 +405,7 @@ def test_list_passes_the_status_and_schedule_filters(
 def test_delete_without_a_terminal_or_yes_is_a_usage_error(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """`connections delete` without a terminal or `--yes` exits 2 and calls nothing."""
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
 
     code, _, err = _run(capsys, "connections", "delete", "default/demo")
@@ -395,6 +418,7 @@ def test_delete_without_a_terminal_or_yes_is_a_usage_error(
 def test_delete_with_yes_prints_the_job(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """`connections delete --yes` prints the removal job."""
     code, out, _ = _run(
         capsys, "connections", "delete", "default/demo", "--purge", "-y", "-o", "json"
     )

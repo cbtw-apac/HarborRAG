@@ -35,8 +35,7 @@ from harborrag_core.schemas.ids import ApiKeyId, DocumentId, ProjectId, TenantId
 from harborrag_core.security.access_rules import Narrowing
 from harborrag_core.security.canary_corpus import CBTW
 from harborrag_core.security.grants import Caller, CallerKind
-
-from .outage import SilentProxy, SilentServer
+from harborrag_core.testing.net_faults import SilentProxy, SilentServer
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 

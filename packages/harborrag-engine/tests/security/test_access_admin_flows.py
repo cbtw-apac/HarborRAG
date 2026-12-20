@@ -120,7 +120,8 @@ async def test_admin_flow_by_id_then_hr_user_finds_canary_cpm() -> None:
 async def test_revoked_grant_gone_after_ttl_with_one_audit_row() -> None:
     """Engine half of a grant revocation: one audit row, and the cached scope loses CPM within 60 s.
 
-    The vector half, counts unchanged after the revocation, is PR 14's canary test.
+    The vector half, points and vectors unchanged after the revocation, is
+    ``test_revoked_hr_cpm_grant_drops_cpm_without_touching_vectors`` in the runtime ACL tests.
 
     Mutants killed: ``revoke_grant`` applying nothing, so no audit row and CPM stays; and
     an access cache TTL above 60 s, so the cached scope keeps CPM after 61 s.
