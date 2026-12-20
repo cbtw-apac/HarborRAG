@@ -58,7 +58,7 @@ class ConfluencePageInput:
         storage: Storage-format body, when not blank.
         rendered_html: Export view body, else the view body, when not blank.
         permissions: Permission data copied to provenance, read-only.
-        owner: Display name of the page's creator, when the API named one.
+        owner: Display name of the page's current owner, when the API named one.
         contributors: Display names of the users who published the page.
     """
 
@@ -153,7 +153,7 @@ class ConfluencePageInput:
             adf=_body_value(body, "atlas_doc_format"),
             storage=_text_body_value(body, "storage"),
             rendered_html=(_text_body_value(body, "export_view") or _text_body_value(body, "view")),
-            owner=_display_name(_mapping(history.get("createdBy"))),
+            owner=_display_name(_mapping(history.get("ownedBy"))),
             contributors=_contributor_names(history),
         )
 
@@ -161,7 +161,9 @@ class ConfluencePageInput:
 def _display_name(user: Mapping[str, object]) -> str | None:
     """Return a user's non-blank display name, else ``None``."""
     name = user.get("displayName")
-    return name if isinstance(name, str) and name.strip() else None
+    if not isinstance(name, str):
+        return None
+    return name.strip() or None
 
 
 def _contributor_names(history: Mapping[str, object]) -> tuple[str, ...]:
