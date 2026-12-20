@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from harborrag_core.chunking import ChunkRecord
 from harborrag_core.contracts.errors import HarborCapabilityError
-from harborrag_core.contracts.reader import EvidenceReadItem, EvidenceReadRequest
+from harborrag_core.contracts.reader import (
+    EvidenceReadItem,
+    EvidenceReadRequest,
+    EvidenceReadSelector,
+)
+from harborrag_core.domain.document_ref import DocumentRefDraft, draft_from_chunk
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.ingestion import DocumentIdentityBuilder
+from harborrag_core.security.citation_links import safe_citation_locator
 from harborrag_core.storage import StorageOperationContext
 
+from .document_refs import DocumentRefResolver
 from .reader_resources import ReaderResources
 
 _CONTENT_BUDGET_BYTES = 60 * 1024
@@ -26,11 +33,13 @@ class ImmutableEvidenceReader:
     """Use Qdrant only to locate ownership, then read canonical chunk artifacts."""
 
     def __init__(self, resources: ReaderResources) -> None:
+        """Bind the artifact reader and the authorities that guard each read."""
         self._vectors = resources.vectors
         self._validator = resources.validator
         self._permissions = resources.permissions
         self._snapshots = resources.snapshots
         self._chunks = resources.chunks
+        self._document_refs = resources.document_refs or DocumentRefResolver(None)
 
     async def read(
         self, request: EvidenceReadRequest, context: StorageOperationContext
@@ -53,6 +62,7 @@ class ImmutableEvidenceReader:
         accepted = await self._authorize(tuple(item.candidate for item in located), context)
         accepted_ids = {item.id for item in accepted}
         output = [EvidenceReadItem(item.chunk_id, "unavailable") for item in request.items]
+        drafts: dict[int, DocumentRefDraft] = {}
         used_bytes = 0
         for item in located:
             candidate = item.candidate
@@ -68,6 +78,11 @@ class ImmutableEvidenceReader:
                 continue
             used_bytes += size
             output[item.requested_index] = _available_item(canonical)
+            drafts[item.requested_index] = draft_from_chunk(canonical)
+
+        documents = await self._document_refs.resolve(context, tuple(drafts.values()))
+        for index, document in zip(drafts, documents, strict=True):
+            output[index] = replace(output[index], document=document)
         await self._final_authority_check(located, output, request, context)
         return tuple(output)
 
@@ -177,13 +192,15 @@ def _available_item(chunk: ChunkRecord) -> EvidenceReadItem:
         chunk_kind=tuple(kind.value for kind in chunk.chunk_kinds),
         ordinal=chunk.ordinal,
         section_path=chunk.hierarchy.section_path,
-        citation_locator=chunk.citation_locator.model_dump(exclude_none=True),
+        citation_locator=safe_citation_locator(
+            chunk.citation_locator.model_dump(exclude_none=True)
+        ),
     )
 
 
-def _matches_expectation(candidate: VectorSearchResult, selector: object) -> bool:
-    expected_document_id = getattr(selector, "expected_document_id", None)
-    expected_version_id = getattr(selector, "expected_document_version_id", None)
+def _matches_expectation(candidate: VectorSearchResult, selector: EvidenceReadSelector) -> bool:
+    expected_document_id = selector.expected_document_id
+    expected_version_id = selector.expected_document_version_id
     return (
         expected_document_id is None
         or expected_document_id == str(candidate.payload.get("document_id", ""))

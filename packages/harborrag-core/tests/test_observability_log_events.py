@@ -165,6 +165,7 @@ def test_failure_fields_ignore_attributes_of_the_wrong_type() -> None:
         ("file_name", False),
         ("query", False),
         ("config_path", True),
+        ("env_var", True),
         ("server_port", True),
         ("server_url", False),
         ("document_path", False),

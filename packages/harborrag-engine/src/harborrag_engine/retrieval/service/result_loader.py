@@ -10,6 +10,7 @@ from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.models.embed import EmbeddingPurpose, HarborEmbedRequest
 from harborrag_core.ports.model_clients import AsyncHarborEmbedClientProtocol
+from harborrag_core.security.citation_links import safe_citation_locator
 
 from .contracts import RetrievalPolicy
 from .payload import optional_text, section_path
@@ -28,6 +29,7 @@ class EvidenceResultLoader:
         embed_client: AsyncHarborEmbedClientProtocol,
         policy: RetrievalPolicy,
     ) -> None:
+        """Bind query embeddings to the index dimensions in the retrieval policy."""
         self._embed = embed_client
         self._policy = policy
 
@@ -75,8 +77,11 @@ class EvidenceResultLoader:
                 failures += 1
                 logger.warning(
                     "Skipping malformed or unreadable retrieval candidate",
-                    extra={"request_id": request_id, "candidate_id": str(candidate.id)},
-                    exc_info=(type(result), result, result.__traceback__),
+                    extra={
+                        "request_id": request_id,
+                        "candidate_id": str(candidate.id),
+                        "error_code": type(result).__name__,
+                    },
                 )
                 continue
             if isinstance(result, BaseException):
@@ -104,10 +109,11 @@ class EvidenceResultLoader:
         metadata: dict[str, object] = {
             "document_id": required_text(payload, "document_id"),
             "document_version_id": required_text(payload, "document_version_id"),
+            "document_kind": optional_text(payload, "document_kind"),
             "record_kind": required_text(payload, "record_kind"),
             "chunk_kind": required_text_values(payload, "chunk_kind"),
             "connector_type": required_text(payload, "connector_type"),
-            "citation_locator": payload.get("citation_locator", {}),
+            "citation_locator": safe_citation_locator(payload.get("citation_locator")),
             "quality_score": payload.get("quality_score"),
             "raw_score": candidate.raw_score,
             "retrieval_source": "qdrant-authoritative",

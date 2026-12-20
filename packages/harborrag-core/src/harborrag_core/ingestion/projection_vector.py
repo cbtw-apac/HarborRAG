@@ -57,6 +57,11 @@ class VectorPayload(StrictModel):
     connector_type: ConnectorType
     document_kind: DocumentKind | None = None
     source_scope_id: str = Field(min_length=1)
+    connection_id: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Connection the document was ingested through, for its document reference.",
+    )
     source_item_id: str | None = Field(default=None, min_length=1)
     parent_source_item_id: str | None = Field(
         default=None,

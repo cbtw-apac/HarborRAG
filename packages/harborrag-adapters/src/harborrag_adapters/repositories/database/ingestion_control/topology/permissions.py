@@ -402,13 +402,35 @@ class TopologyPermissionOperations:
     async def authorized_document_ids(
         self, tenant_id: str, document_ids: tuple[str, ...], *, access: AccessContext | None
     ) -> set[str]:
+        return await self._admitted_document_ids(
+            tenant_id, document_ids, access=access, published_only=True
+        )
+
+    async def readable_document_ids(
+        self, tenant_id: str, document_ids: tuple[str, ...], *, access: AccessContext | None
+    ) -> set[str]:
+        """Return the documents whose ACL admits ``access``, published or retired."""
+        return await self._admitted_document_ids(
+            tenant_id, document_ids, access=access, published_only=False
+        )
+
+    async def _admitted_document_ids(
+        self,
+        tenant_id: str,
+        document_ids: tuple[str, ...],
+        *,
+        access: AccessContext | None,
+        published_only: bool,
+    ) -> set[str]:
         if not document_ids:
             return set()
         async with self._client.sessions() as session:
             rows = (
                 (
                     await session.execute(
-                        authorized_documents(tenant_id, access).where(
+                        authorized_documents(
+                            tenant_id, access, published_only=published_only
+                        ).where(
                             DOCUMENTS.c.document_id.in_(document_ids),
                         )
                     )

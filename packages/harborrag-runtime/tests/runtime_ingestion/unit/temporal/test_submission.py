@@ -32,7 +32,9 @@ _JIRA_CREDENTIALS = {
 
 def _settings(tmp_path: Path) -> RuntimeSettings:
     parsers = tmp_path / "parsers.yaml"
-    parsers.write_text("version: 1\n", encoding="utf-8")
+    parsers.write_text(
+        "version: 1\nparsers: {pdf: {parser: pdf, settings: {profile: fast}}}\n", encoding="utf-8"
+    )
     return RuntimeSettings(parser_config_path=parsers)
 
 

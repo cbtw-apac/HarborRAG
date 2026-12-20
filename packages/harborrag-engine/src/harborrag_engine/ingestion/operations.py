@@ -167,6 +167,9 @@ def _keys(
 class IngestionActions(Protocol):
     """The workflow actions on a run."""
 
+    async def settle_if_ended(self, task_id: str) -> bool:
+        """Record a workflow's end if its run is still active."""
+
     async def pause(self, task_id: str, *, actor: str | None = None) -> dict[str, object]:
         """Ask the run's workflow to pause."""
 
@@ -297,15 +300,25 @@ class IngestionOperations:
         return {"items": items, "next_cursor": next_cursor}
 
     async def get(self, *, tenant_id: str, ingestion_id: str) -> dict[str, Any]:
-        """Return one run of the tenant.
+        """Reconcile an active run with its workflow and return the tenant's run.
+
+        If the workflow status is unavailable, return the stored state.
 
         Raises:
             IngestionNotFoundError: No such run in the tenant.
         """
+        return await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=True)
+
+    async def _get(self, *, tenant_id: str, ingestion_id: str, settle: bool) -> dict[str, Any]:
+        """Read a run, optionally settling a workflow that ended outside HarborRAG."""
         runs = await self._runs()
-        task = await runs.get(ingestion_id)
-        if task is None or task.request.get("tenant_id") != tenant_id:
-            raise IngestionNotFoundError(f"ingestion {ingestion_id!r} not found")
+        task = await _tenant_run(runs, tenant_id=tenant_id, ingestion_id=ingestion_id)
+        if (
+            settle
+            and task.status not in TERMINAL_STATES
+            and await self._actions.settle_if_ended(ingestion_id)
+        ):
+            task = await _tenant_run(runs, tenant_id=tenant_id, ingestion_id=ingestion_id)
         connection = await self._connections().get_by_source_key(
             tenant_id=tenant_id, source_key=str(task.request.get("connection_id"))
         )
@@ -342,9 +355,9 @@ class IngestionOperations:
             IngestionNotFoundError: No such run in the tenant.
             IngestionCursorError: ``cursor`` is malformed or belongs to another run.
         """
-        await self.get(tenant_id=tenant_id, ingestion_id=ingestion_id)
-        position = decode_cursor(cursor, task_id=ingestion_id) if cursor else None
         runs = await self._runs()
+        await _tenant_run(runs, tenant_id=tenant_id, ingestion_id=ingestion_id)
+        position = decode_cursor(cursor, task_id=ingestion_id) if cursor else None
         page = await runs.document_results_page(
             ingestion_id,
             statuses=_DOCUMENT_RESULT_STATUSES[status],
@@ -390,10 +403,11 @@ class IngestionOperations:
                 ``action`` pauses or resumes a retry run, which can only be cancelled,
                 or it resumes a running run that holds no pause.
         """
-        _require_allowed(action, await self.get(tenant_id=tenant_id, ingestion_id=ingestion_id))
+        current = await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=False)
+        _require_allowed(action, current)
         await getattr(self._actions, action)(ingestion_id, actor=actor)
         await self._wait_for(ingestion_id, _TARGET_STATES[action], ACTION_WAIT_SECONDS[action])
-        return await self.get(tenant_id=tenant_id, ingestion_id=ingestion_id)
+        return await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=False)
 
     async def retry_failures(
         self,
@@ -420,14 +434,16 @@ class IngestionOperations:
             IngestionNotFoundError: No such run in the tenant.
             IngestionActionStateError: The run is active or has no failed documents.
         """
-        current = await self.get(tenant_id=tenant_id, ingestion_id=ingestion_id)
+        current = await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=False)
         _require_allowed("retry-failures", current)
         if not current["counters"]["failed"]:
             raise IngestionActionStateError("the ingestion has no failed documents to retry")
         retry = await self._actions.retry_failures(
             task_id=ingestion_id, document_ids=document_ids, actor=actor, actor_type=actor_type
         )
-        return await self.get(tenant_id=tenant_id, ingestion_id=str(retry["retry_task_id"]))
+        return await self._get(
+            tenant_id=tenant_id, ingestion_id=str(retry["retry_task_id"]), settle=False
+        )
 
     async def _wait_for(
         self, ingestion_id: str, states: frozenset[IngestionTaskState], seconds: float
@@ -441,6 +457,14 @@ class IngestionOperations:
                 return
             await self._sleep(ACTION_POLL_SECONDS)
             waited += ACTION_POLL_SECONDS
+
+
+async def _tenant_run(runs: IngestionRuns, *, tenant_id: str, ingestion_id: str) -> IngestionTask:
+    """Load a stored run without exposing whether another tenant owns it."""
+    task = await runs.get(ingestion_id)
+    if task is None or task.request.get("tenant_id") != tenant_id:
+        raise IngestionNotFoundError(f"ingestion {ingestion_id!r} not found")
+    return task
 
 
 def _document_item(result: StoredTaskDocumentResult) -> dict[str, Any]:

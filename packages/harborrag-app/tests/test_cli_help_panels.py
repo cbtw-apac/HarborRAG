@@ -19,11 +19,12 @@ _PANELS = {
         "source-types",
         "connections",
         "ingestions",
+        "schedules",
         "failures",
         "settings",
     ],
 }
-_PANEL_TITLE = re.compile(r"^╭─ (.+?) ─+╮$")
+_PANEL_TITLE = re.compile(r"^[╭┌]─ (.+?) ─+[╮┐]$")
 _COMMAND_ROW = re.compile(r"^│ ([a-z][a-z-]*)\s")
 
 
