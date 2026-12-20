@@ -32,6 +32,7 @@ from harborrag_core.ingestion.errors import (
     SourceUnavailableError,
     UnsupportedDocumentError,
 )
+from harborrag_core.ingestion.failure_details import DESTINATION_BLOCKED, public_failure_detail
 from harborrag_core.ingestion.states import (
     DocumentVersionState,
     FailureCategory,
@@ -262,9 +263,7 @@ class SafeFailure:
         category: Failure category.
         retryable: Whether the run may retry.
         code: Safe error code, free of document content.
-        detail: An operator-facing detail the error itself declared safe to show, such as
-            a blocked destination naming the host it refused; ``None`` for every error that
-            did not declare one, which keeps its message out of durable history.
+        detail: Approved destination policy guidance, or ``None`` for all other failures.
     """
 
     category: FailureCategory
@@ -304,15 +303,10 @@ class IngestionFailureClassifier:
         A source error it makes permanent, such as a 400 or a refused response, is
         ``INVALID_CONFIGURATION`` rather than ``TRANSIENT`` and keeps its code.
 
-        An error carrying a non-empty ``safe_detail`` attribute, such as
-        ``BlockedDestinationError`` naming the host and ``HARBORRAG_CONNECTOR_ALLOWED_HOSTS``,
-        has it copied onto the failure, so the operator sees the same detail the connection
-        test does instead of only its safe code.
+        Only a known blocked destination can supply operator guidance. Other
+        exceptions may have similarly named attributes with unrelated content.
         """
         failure = self._classify(stage, error)
-        detail = getattr(error, "safe_detail", None)
-        if isinstance(detail, str) and detail.strip():
-            failure = replace(failure, detail=detail)
         if failure.retryable and getattr(error, "retryable", None) is False:
             return replace(failure, retryable=False, category=_permanent_category(failure, error))
         return failure
@@ -321,7 +315,10 @@ class IngestionFailureClassifier:
         """Classify ``error`` by its type and stage alone."""
         for error_type, category, retryable, code in self._known_failures:
             if isinstance(error, error_type):
-                return SafeFailure(category, retryable, code)
+                detail = (
+                    getattr(error, "safe_detail", None) if code == DESTINATION_BLOCKED else None
+                )
+                return SafeFailure(category, retryable, code, public_failure_detail(code, detail))
         if self._is_transient(error):
             return SafeFailure(
                 FailureCategory.TRANSIENT,

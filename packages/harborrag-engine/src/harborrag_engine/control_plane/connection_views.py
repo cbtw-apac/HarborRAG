@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from harborrag_core.domain.connection import Connection
 from harborrag_core.domain.project import Project
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
+from harborrag_core.ingestion.failure_details import public_failure_detail
 from harborrag_core.ingestion.run_contracts import RunKind
 from harborrag_core.ingestion.stages import stage_progress
 from harborrag_core.security.secret_refs import credentials_view
@@ -170,6 +171,7 @@ def ingestion_view(  # noqa: PLR0913 - keyword-only view inputs the callers supp
     kind = RunKind.of(request)
     workflow_id = kind.workflow_id(task.task_id)
     counters = ingestion_counters(task, counts)
+    error_code = summary.get("error_code")
     return {
         "ingestion_id": task.task_id,
         "tenant_id": tenant_id,
@@ -183,8 +185,8 @@ def ingestion_view(  # noqa: PLR0913 - keyword-only view inputs the callers supp
             published=counters["processed"],
             failures=failure_stages or {},
         ),
-        "error_category": summary.get("error_code") if isinstance(summary, Mapping) else None,
-        "error_message": summary.get("error_detail") if isinstance(summary, Mapping) else None,
+        "error_category": error_code,
+        "error_message": public_failure_detail(error_code, summary.get("error_detail")),
         "triggered_by": {
             "principal_type": principal_type or str(request.get("actor_type") or "user"),
             "principal_id": triggered_by or str(request.get("actor") or summary.get("actor") or ""),

@@ -18,6 +18,7 @@ from harborrag_adapters.repositories.database import (
 )
 from harborrag_adapters.repositories.errors import HarborStorageValidationError
 from harborrag_core.ingestion import SUBMISSION_STATE_KEY, IngestionTaskState, SubmissionState
+from harborrag_core.ingestion.failure_details import DESTINATION_BLOCKED, public_failure_detail
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.models import (
@@ -33,6 +34,7 @@ from harborrag_engine.ingestion.source.models import (
 from harborrag_engine.ingestion.source.tasks import pending_source_task, source_scan_id
 
 from ...errors import VectorIndexSchemaError
+from ..failure_classification import ingestion_failure_classifier
 from ..maintenance.relation_repair import GraphRelationRepairService
 from .discovery import SourceDiscoveryPlanner
 from .documents import SourceDocumentService
@@ -60,8 +62,10 @@ class SourceIngestionService(SourceDocumentOperations):
         documents: DocumentReleaseService,
         relations: GraphRelationRepairService | None = None,
     ) -> None:
+        """Share one control plane across discovery, dispatch, retries and finalization."""
         self._control = control
         self._documents = documents
+        self._failures = ingestion_failure_classifier()
         self._discovery = SourceDiscoveryPlanner(control)
         self._document_results = SourceDocumentService(
             control=control,
@@ -157,10 +161,18 @@ class SourceIngestionService(SourceDocumentOperations):
                 stage=stage,
             )
             try:
+                failure = self._failures.classify(stage, error)
+                # Preserve the established inline codes for all other failures.
+                code = (
+                    failure.code
+                    if failure.code == DESTINATION_BLOCKED
+                    else f"{stage}_{type(error).__name__.lower()}"
+                )
                 await self.fail(
                     request.task_id,
-                    error_code=f"{stage}_{type(error).__name__.lower()}",
+                    error_code=code,
                     stage=stage,
+                    detail=failure.detail,
                 )
             except Exception as persist_error:  # noqa: BLE001 - never mask the run's own error
                 log_failure(
@@ -169,7 +181,7 @@ class SourceIngestionService(SourceDocumentOperations):
                     persist_error,
                     task_id=request.task_id,
                 )
-            raise error
+            raise
         log_event(
             logger,
             "ingestion.source_completed",
@@ -257,15 +269,18 @@ class SourceIngestionService(SourceDocumentOperations):
         stage: str = "discovery",
         detail: str | None = None,
     ) -> None:
-        """Persist one terminal source-workflow failure, plus any safe detail it declared.
+        """Persist a terminal source failure and any approved destination guidance.
 
         The failed task keeps the counts of what discovery skipped, so status
         views still show them, and the progress bridge's state. When finalization
         recorded the stage it failed in, the task keeps that summary instead and
-        ``stage`` is ignored. A task that already ended is left as it is. ``detail``
-        is the operator-facing message an error declared safe to show, such as a
-        blocked destination naming the host and ``HARBORRAG_CONNECTOR_ALLOWED_HOSTS``;
-        every other failure leaves it unset.
+        ``stage`` is ignored. A task that already ended is left as it is.
+
+        Args:
+            task_id: Source task whose scan should close.
+            error_code: Durable failure category for the run.
+            stage: Stage that failed when finalization did not record one.
+            detail: Candidate policy guidance from the executor or a replayed activity.
         """
         await self._control.source_scans.fail_if_started(
             source_scan_id(task_id),
@@ -287,21 +302,25 @@ class SourceIngestionService(SourceDocumentOperations):
                 reason="terminal",
             )
             return
-        error_detail = {"error_detail": detail} if detail else {}
+        detail = public_failure_detail(error_code, detail)
+        summary = (
+            dict(task.summary)
+            if _finalization_failed(task.summary)
+            else {
+                "failed_stage": stage,
+                **carried_discovery_skips(task.summary),
+                **carried_progress_state(task.summary),
+            }
+        )
+        summary["error_code"] = error_code
+        if detail is None:
+            summary.pop("error_detail", None)
+        else:
+            summary["error_detail"] = detail
         await self._control.tasks.transition(
             task_id,
             IngestionTaskState.FAILED,
-            summary=(
-                {**task.summary, "error_code": error_code, **error_detail}
-                if _finalization_failed(task.summary)
-                else {
-                    "failed_stage": stage,
-                    "error_code": error_code,
-                    **error_detail,
-                    **carried_discovery_skips(task.summary),
-                    **carried_progress_state(task.summary),
-                }
-            ),
+            summary=summary,
         )
         log_event(
             logger,

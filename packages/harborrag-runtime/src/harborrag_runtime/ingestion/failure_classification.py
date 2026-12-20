@@ -13,6 +13,7 @@ from harborrag_adapters.repositories.errors import (
     HarborStorageValidationError,
 )
 from harborrag_core.ingestion import FailureCategory, IngestionFailureClassifier
+from harborrag_core.ingestion.failure_details import DESTINATION_BLOCKED
 from harborrag_core.ingestion.run_contracts import RetiredParserSettingsError
 
 
@@ -65,7 +66,7 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
                 BlockedDestinationError,
                 FailureCategory.INVALID_CONFIGURATION,
                 False,
-                "destination_blocked",
+                DESTINATION_BLOCKED,
             ),
             (
                 HarborStorageValidationError,

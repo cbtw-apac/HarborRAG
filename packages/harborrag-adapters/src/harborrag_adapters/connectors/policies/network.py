@@ -33,9 +33,13 @@ from requests.utils import select_proxy
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
+from harborrag_core.ingestion.failure_details import (
+    ALLOWED_HOSTS_VARIABLE,
+    blocked_destination_message,
+)
+
 from ..exceptions import FetchError
 
-ALLOWED_HOSTS_VARIABLE = "HARBORRAG_CONNECTOR_ALLOWED_HOSTS"
 USE_PROXY_VARIABLE = "HARBORRAG_CONNECTOR_USE_PROXY"
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _NAT64_PREFIX = IPv6Network("64:ff9b::/96")
@@ -72,14 +76,23 @@ type ResponseObserver = Callable[[ResponseObservation], None]
 
 
 class BlockedDestinationError(FetchError):
-    """A connector tried to reach a private address no allowed host covers; never retried."""
+    """A connector tried to reach a private address no allowed host covers.
+
+    Attributes:
+        safe_detail: Policy guidance for operators. A diagnostic alone stays private.
+        retryable: Always false because retrying cannot change the policy.
+    """
 
     retryable = False
+    safe_detail: str | None = None
 
-    @property
-    def safe_detail(self) -> str:
-        """Return this error's own message: a host and an env var name, nothing sensitive."""
-        return str(self)
+    @classmethod
+    def for_peer(cls, host: str, peer: IPv4Address | IPv6Address) -> Self:
+        """Create an error with a separate operator message for the refused peer."""
+        guidance = blocked_destination_message(host, peer)
+        error = cls(guidance)
+        error.safe_detail = guidance
+        return error
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,10 +191,7 @@ class DestinationPolicy:
             return
         if any(peer in network or reached in network for network in self.networks):
             return
-        raise BlockedDestinationError(
-            f"{host} resolves to the private address {peer}; list the host or its network "
-            f"in {ALLOWED_HOSTS_VARIABLE} to allow it"
-        )
+        raise BlockedDestinationError.for_peer(host, peer)
 
 
 def _is_listed_non_public(address: IPv4Address | IPv6Address) -> bool:
