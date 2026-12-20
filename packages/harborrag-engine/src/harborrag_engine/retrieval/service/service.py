@@ -117,6 +117,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         close_resources: tuple[CloseOperation, ...] = (),
         telemetry: RetrievalTelemetry | None = None,
     ) -> None:
+        """Wire search and canonical readers to the same publication and permission authorities."""
         self._sparse = resources.sparse_encoder
         self._graph = resources.graph_repository
         self._summaries = resources.summary_repository
@@ -348,6 +349,9 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 else GraphObservation()
             )
         with step(RetrievalStep.ASSEMBLY):
+            # Resolve before the final build, publication and ACL checks. A slow
+            # identity lookup can overlap a revocation or a new publication.
+            loaded = await self._attach_documents(context, loaded)
             loaded, topology_diagnostics = await self._topology.finalize(
                 topology, loaded, context=context
             )
@@ -370,11 +374,9 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             if reranker is not None:
                 results = await reranker.rerank(query, results)
                 direct = in_result_order(direct, results)
-            # Attached before the budget is spent, so each packet is measured as returned.
             if selected.mode == RetrievalMode.FLAT:
-                results = await self._attach_documents(context, results[:top_k], loaded)
+                results = results[:top_k]
             else:
-                results = await self._attach_documents(context, results, loaded)
                 results, tokens, excluded = select_evidence(
                     results, direct, top_k=top_k, policy=self._policy.topology
                 )
@@ -426,16 +428,14 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
     async def _attach_documents(
         self,
         context: StorageOperationContext,
-        results: list[RetrievalResult],
         loaded: Sequence[tuple[VectorSearchResult, RetrievalResult]],
-    ) -> list[RetrievalResult]:
-        """Give every result its document, with at most one lookup for the call."""
-        payloads = {result.id: candidate.payload for candidate, result in loaded}
-        drafts = [draft_from_payload(payloads[result.id]) for result in results]
+    ) -> list[tuple[VectorSearchResult, RetrievalResult]]:
+        """Keep each hit paired with its own payload through enrichment and validation."""
+        drafts = [draft_from_payload(candidate.payload) for candidate, _ in loaded]
         documents = await self._document_refs.resolve(context, drafts)
         return [
-            replace(result, document=document)
-            for result, document in zip(results, documents, strict=True)
+            (candidate, replace(result, document=document))
+            for (candidate, result), document in zip(loaded, documents, strict=True)
         ]
 
     def _requested_reranker(

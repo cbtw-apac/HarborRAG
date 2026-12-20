@@ -72,6 +72,7 @@ class RetrievalPermissions:
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """Keep the ACL enumeration cache local to this retrieval service."""
         self._repository = repository
         self._clock = clock
         self._over_budget: OrderedDict[_AccessKey, float] = OrderedDict()
@@ -197,13 +198,14 @@ class RetrievalPermissions:
     async def readable_document_ids(
         self, document_ids: tuple[str, ...], context: StorageOperationContext
     ) -> set[str]:
-        """Return the documents whose ids the caller may be shown, retired ones included.
+        """Return readable IDs, including retired documents, or none without an authority.
 
         Raises:
             HarborAuthorizationUnavailableError: The permission authority failed.
         """
         if self._repository is None or not document_ids:
-            return set(document_ids)
+            # An authorized attachment does not confer access to its parent.
+            return set()
         try:
             async with asyncio.timeout(1):
                 return await self._repository.readable_document_ids(

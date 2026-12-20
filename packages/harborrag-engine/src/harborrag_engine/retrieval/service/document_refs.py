@@ -1,19 +1,15 @@
-"""Complete the document references of one call with a single batched lookup.
-
-Payloads indexed before the document keys existed lack some of them. The resolver reads the
-document table once for every document of the call that needs it, never once per chunk, and
-never adds an LLM call: the same input always gives the same references.
-"""
+"""Resolve missing source identities in one batch and authorize parent IDs separately."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.domain.document_ref import (
+    DocumentIdentity,
     DocumentRef,
     DocumentRefDraft,
     complete_ref,
@@ -43,6 +39,7 @@ class DocumentRefResolver:
         lookup: DocumentIdentityLookup | None,
         permissions: RetrievalPermissions | None = None,
     ) -> None:
+        """Bind the optional identity reader and parent permission authority."""
         self._lookup = lookup
         self._permissions = permissions
 
@@ -51,19 +48,17 @@ class DocumentRefResolver:
     ) -> list[DocumentRef]:
         """Return one reference per draft, in order, using at most one lookup.
 
-        The lookup is scoped to the tenant of ``context``; a document it does not return keeps its
-        payload values. A failed or stalled lookup is logged and leaves the gaps ``None`` rather
-        than failing the tool, since the chunk itself was already authorized.
-        That authorization does not cover an attachment's parent, which can sit in
-        another source scope, so each parent is checked on its own and withheld unless
-        the caller may read it.
+        Look up identities only in the tenant of ``context``. Missing rows and lookup
+        failures leave the draft values intact. A parent can belong to another
+        source scope, so withhold its ID unless the caller can read it. Callers
+        check publication and access to the chunks after resolution.
         """
         needing = [draft for draft in drafts if draft.needs_lookup]
-        identities: dict[str, object] = {}
+        identities: Mapping[str, DocumentIdentity] = {}
         if needing and self._lookup is not None:
             try:
                 async with asyncio.timeout(_LOOKUP_TIMEOUT_SECONDS):
-                    found = await self._lookup.document_identities(
+                    identities = await self._lookup.document_identities(
                         str(context.tenant_id),
                         tuple(dict.fromkeys(draft.ref.document_id for draft in needing)),
                         tuple(
@@ -74,11 +69,13 @@ class DocumentRefResolver:
                             )
                         ),
                     )
-                identities = dict(found)
-            except Exception:  # noqa: BLE001 - the references degrade; the chunk is still valid
-                logger.warning("Document reference lookup failed", exc_info=True)
+            except Exception as error:
+                # Provider exceptions can contain source keys or SQL parameters.
+                logger.warning(
+                    "Document reference lookup failed", extra={"error_code": type(error).__name__}
+                )
         refs = [
-            complete_ref(draft, identities.get(draft.ref.document_id))  # type: ignore[arg-type]
+            complete_ref(draft, identities.get(draft.ref.document_id))
             if draft.needs_lookup
             else draft.ref
             for draft in drafts

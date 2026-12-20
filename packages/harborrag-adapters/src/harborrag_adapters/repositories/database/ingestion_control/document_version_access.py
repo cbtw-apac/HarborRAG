@@ -1,3 +1,5 @@
+"""Read document identities and versions and restore retained versions for replay."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -34,12 +36,14 @@ class DocumentVersionReader:
     """Resolve published and durable document-version views."""
 
     def __init__(self, client: SQLAlchemyDBClient) -> None:
+        """Use the control plane's session factory for version reads."""
         self._client = client
 
     async def active_versions(
         self,
         document_ids: Sequence[str],
     ) -> dict[str, ActiveDocumentVersion]:
+        """Return the active version of each published document in the batch."""
         if not document_ids:
             return {}
         async with self._client.sessions() as session:
@@ -67,14 +71,13 @@ class DocumentVersionReader:
         """Read the identity of many documents, and their parents, in one statement.
 
         The tenant filter applies to every row, so a document of another tenant is never
-        returned, and a parent is only matched inside the child's own connection. A retired
-        parent still matches, because its attachments can stay active after it.
+        returned, and a parent is only matched inside the child's connector and
+        connection. A retired parent still matches, because its attachments can stay active after it.
         """
-
         ids = tuple(dict.fromkeys(document_ids))
         if not ids:
             return {}
-        parents = tuple(dict.fromkeys(parent_source_keys))
+        parents = set(parent_source_keys)
         condition: ColumnElement[bool] = DOCUMENTS.c.document_id.in_(ids)
         if parents:
             condition = or_(condition, DOCUMENTS.c.source_item_id.in_(parents))
@@ -89,11 +92,13 @@ class DocumentVersionReader:
                 ).where(DOCUMENTS.c.tenant_id == tenant_id, condition)
             )
             rows = result.mappings().all()
-        parent_documents = {
-            (row["connection_id"], row["source_item_id"]): row["document_id"]
-            for row in rows
-            if row["source_item_id"] in parents
-        }
+        # Match the full source identity within this tenant. Share one map per
+        # connection so a batch of attachments does not copy every parent per row.
+        parent_documents: dict[tuple[str, str], dict[str, str]] = {}
+        for row in rows:
+            if row["source_item_id"] in parents:
+                group = (row["connector_type"], row["connection_id"])
+                parent_documents.setdefault(group, {})[row["source_item_id"]] = row["document_id"]
         wanted = set(ids)
         return {
             row["document_id"]: DocumentIdentity(
@@ -102,11 +107,9 @@ class DocumentVersionReader:
                 connection_id=row["connection_id"],
                 source_scope_id=row["source_scope_id"],
                 source_item_id=row["source_item_id"],
-                source_item_to_document={
-                    key: document_id
-                    for (connection_id, key), document_id in parent_documents.items()
-                    if connection_id == row["connection_id"]
-                },
+                source_item_to_document=parent_documents.get(
+                    (row["connector_type"], row["connection_id"]), {}
+                ),
             )
             for row in rows
             if row["document_id"] in wanted
@@ -116,6 +119,7 @@ class DocumentVersionReader:
         self,
         document_version_id: str,
     ) -> DocumentVersionSnapshot | None:
+        """Return the stored snapshot of any version, including a retired one."""
         async with self._client.sessions() as session:
             result = await session.execute(
                 select(DOCUMENT_VERSIONS).where(
@@ -129,6 +133,7 @@ class DocumentVersionReader:
         self,
         document_id: str,
     ) -> DocumentVersionSnapshot | None:
+        """Return the published snapshot or ``None`` for an unpublished document."""
         async with self._client.sessions() as session:
             result = await session.execute(
                 select(DOCUMENT_VERSIONS)
@@ -162,7 +167,6 @@ class DocumentVersionReader:
         ``DOCUMENTS.source_scope_id`` is the authoritative scope the target's own
         projection used.
         """
-
         rows = await self._active_source_rows(
             tenant_id=tenant_id,
             connector_type=connector_type,
@@ -185,7 +189,6 @@ class DocumentVersionReader:
         A target present under more than one connection in the tenant is deliberately
         omitted rather than allowing repair to cross a connection boundary by guessing.
         """
-
         rows = await self._active_source_rows(
             tenant_id=tenant_id,
             connector_type=connector_type,
@@ -252,7 +255,6 @@ class DocumentVersionReader:
         limit: int = 100_000,
     ) -> tuple[str, ...]:
         """Select one tenant's active documents whose source edges may need endpoint repair."""
-
         if not tenant_id.strip():
             raise ValueError("relation repair tenant_id must be non-empty")
         if not processing_fingerprint.strip():
@@ -294,10 +296,12 @@ class DocumentVersionReplay:
         client: SQLAlchemyDBClient,
         reader: DocumentVersionReader,
     ) -> None:
+        """Share the version reader and database client used by publication."""
         self._client = client
         self._reader = reader
 
     async def prepare(self, document_version_id: str) -> DocumentVersionState:
+        """Restore a replayable version and cancel outstanding cleanup under a row lock."""
         async with self._client.sessions.begin() as session:
             result = await session.execute(
                 select(DOCUMENT_VERSIONS)
@@ -348,6 +352,7 @@ class DocumentVersionReplay:
             return restored
 
     async def resume_failed(self, document_version_id: str) -> DocumentVersionState:
+        """Prepare a failed version for replay or return its unchanged state."""
         snapshot = await self._reader.get_version(document_version_id)
         if snapshot is None:
             raise HarborNotFoundError(f"document version does not exist: {document_version_id}")
@@ -384,7 +389,6 @@ def _active_source_from_row(row: DatabaseRow) -> ActiveSourceDocument:
 
 def _declared_relations(descriptor: Mapping[str, object]) -> tuple[tuple[str, str], ...]:
     """The (predicate, target_id) links a source item's descriptor declares."""
-
     metadata = descriptor.get("metadata")
     relations = metadata.get("relations") if isinstance(metadata, Mapping) else None
     if not isinstance(relations, (list, tuple)):

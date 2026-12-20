@@ -20,9 +20,10 @@ class DocumentIdentityLookup(Protocol):
     ) -> Mapping[str, DocumentIdentity]:
         """Return the identity of each requested document of ``tenant_id``.
 
-        A document of another tenant is absent from the result, never returned.
-        ``source_item_to_document`` of each identity maps the requested parent keys that
-        exist under the same connection to their document ids. A retired parent, one
-        without an active version, is still mapped: its attachments can outlive it.
+        This read is idempotent. Omit missing and foreign documents. Map requested
+        parent source keys only within the child's tenant, connector and connection.
+        Include retired parents because their attachments may remain active.
+        Authorization to show a parent ID is a separate check. Propagate lookup
+        errors and cancellation so callers can distinguish them from missing rows.
         """
         ...

@@ -2,17 +2,20 @@
 
 Every chunk a tool returns carries a ``DocumentRef`` with the same fixed keys. A value that is
 unknown is ``None`` and still serialized, never omitted, so a client can cite, link and group
-without a second call. Values come from the vector payload; a payload indexed before the keys
-existed is completed by one batched lookup per call (see ``DocumentRefResolver`` in the engine).
+without a second call. Search reads the vector payload. Evidence and context reads use
+canonical chunk artifacts. The engine can fill missing source identities in one batch.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING
 
 from harborrag_core.security.citation_links import safe_citation_uri
+
+if TYPE_CHECKING:
+    from harborrag_core.chunking import ChunkRecord
 
 DOCUMENT_REF_KEYS: tuple[str, ...] = (
     "document_id",
@@ -105,8 +108,7 @@ class DocumentRefDraft:
         """Whether a payload value that the document table can supply is missing."""
         ref = self.ref
         return (
-            ref.document_kind is None
-            or ref.source_key is None
+            ref.source_key is None
             or ref.source_type is None
             or ref.connection_id is None
             or ref.project_id is None
@@ -124,7 +126,7 @@ class DocumentIdentity:
         connection_id: Connection it came through.
         source_scope_id: Source scope it belongs to.
         source_item_id: Native key in the source system.
-        source_item_to_document: Documents of the same connection by ``source_item_id``,
+        source_item_to_document: Documents of the same connector and connection by ``source_item_id``,
             so an attachment's parent resolves without a second query.
     """
 
@@ -154,72 +156,62 @@ def complete_ref(draft: DocumentRefDraft, identity: DocumentIdentity | None) -> 
     )
 
 
-def draft_from_payload(payload: Mapping[str, Any]) -> DocumentRefDraft:
-    """Read a reference from an evidence vector payload.
+def normalize_section_path(value: object) -> tuple[str, ...]:
+    """Return nonblank headings, treating a legacy plain string as a single heading.
 
-    Legacy payloads lack some keys; those stay ``None`` for the resolver to fill.
+    Older projections also stored the repr of a list. Ignore that ambiguous format
+    and malformed optional values so one bad path cannot fail a batch.
     """
+    if isinstance(value, str):
+        value = () if value.lstrip().startswith("[") else (value,)
+    if not isinstance(value, list | tuple):
+        return ()
+    return tuple(part.strip() for part in value if isinstance(part, str) and part.strip())
+
+
+def draft_from_payload(payload: Mapping[str, object]) -> DocumentRefDraft:
+    """Read a reference from a vector payload after validating its document and version IDs."""
     locator = payload.get("citation_locator")
     page = locator.get("page_start") if isinstance(locator, Mapping) else None
-    return _draft(
-        document_id=payload.get("document_id"),
-        document_version_id=payload.get("document_version_id"),
-        document_kind=payload.get("document_kind"),
-        title=payload.get("document_title"),
-        source_key=_text(payload.get("issue_key")) or payload.get("source_item_id"),
-        source_type=payload.get("connector_type"),
-        connection_id=payload.get("connection_id"),
-        project_id=payload.get("source_scope_id"),
-        url=payload.get("web_url"),
-        page=page,
-        section_path=payload.get("section_path"),
-        updated_at=payload.get("last_modified"),
-        parent_source_key=payload.get("parent_source_item_id"),
+    ref = DocumentRef(
+        document_id=str(payload["document_id"]),
+        document_version_id=str(payload["document_version_id"]),
+        document_kind=_text(payload.get("document_kind")),
+        title=_text(payload.get("document_title")),
+        source_key=_text(payload.get("issue_key")) or _text(payload.get("source_item_id")),
+        source_type=_text(payload.get("connector_type")),
+        connection_id=_text(payload.get("connection_id")),
+        project_id=_text(payload.get("source_scope_id")),
+        url=safe_citation_uri(payload.get("web_url")),
+        page=page if isinstance(page, int) and not isinstance(page, bool) else None,
+        section_path=normalize_section_path(payload.get("section_path")),
+        updated_at=_text(payload.get("last_modified")),
     )
+    return DocumentRefDraft(ref, _text(payload.get("parent_source_item_id")))
 
 
-def draft_from_chunk(chunk: Any) -> DocumentRefDraft:
-    """Read a reference from a canonical ``ChunkRecord``.
-
-    Mirrors ``draft_from_payload`` field for field, so a chunk read from the artifact store
-    and the same chunk read from the vector payload give the same reference.
-    """
+def draft_from_chunk(chunk: ChunkRecord) -> DocumentRefDraft:
+    """Read the document identity and citation from the same immutable chunk as the text."""
     metadata = chunk.metadata
-    return _draft(
-        document_id=str(chunk.document_id),
-        document_version_id=str(chunk.document_version_id),
+    ref = DocumentRef(
+        document_id=chunk.document_id,
+        document_version_id=chunk.document_version_id,
         document_kind=chunk.document_kind.value,
-        title=chunk.hierarchy.document_title,
+        title=_text(chunk.hierarchy.document_title),
         source_key=_text(metadata.get("issue_key")) or chunk.source_item_id,
         source_type=chunk.connector_type.value,
         connection_id=chunk.connection_id,
         project_id=chunk.source_scope_id,
-        url=metadata.get("web_url"),
+        url=safe_citation_uri(metadata.get("web_url")),
         page=chunk.citation_locator.page_start,
-        section_path=chunk.hierarchy.section_path,
-        updated_at=_text(metadata.get("updated_at")) or metadata.get("source_updated_at"),
-        parent_source_key=metadata.get("parent_source_item_id"),
+        section_path=normalize_section_path(chunk.hierarchy.section_path),
+        updated_at=_text(metadata.get("updated_at")) or _text(metadata.get("source_updated_at")),
     )
-
-
-def _draft(**values: Any) -> DocumentRefDraft:
-    parent_source_key = _text(values.pop("parent_source_key"))
-    section_path = values.pop("section_path") or ()
-    page = values.pop("page")
-    url = safe_citation_uri(values.pop("url"))
-    ref = DocumentRef(
-        document_id=str(values.pop("document_id")),
-        document_version_id=str(values.pop("document_version_id")),
-        page=page if isinstance(page, int) and not isinstance(page, bool) else None,
-        section_path=tuple(str(part) for part in section_path),
-        url=url,
-        **{key: _text(value) for key, value in values.items()},
-    )
-    return DocumentRefDraft(ref, parent_source_key)
+    return DocumentRefDraft(ref, _text(metadata.get("parent_source_item_id")))
 
 
 def _text(value: object) -> str | None:
-    if value is None:
+    if not isinstance(value, str | int) or isinstance(value, bool):
         return None
     text = str(value)
     return text if text.strip() else None

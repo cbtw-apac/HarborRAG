@@ -19,6 +19,7 @@ from harborrag_core.contracts.reader import (
 )
 from harborrag_core.domain.document_ref import DocumentRefDraft, draft_from_chunk
 from harborrag_core.ingestion import ChunkSetArtifacts
+from harborrag_core.security.citation_links import safe_citation_locator
 from harborrag_core.storage import StorageOperationContext
 
 from .document_refs import DocumentRefResolver
@@ -62,6 +63,7 @@ class DocumentContextReader:
     """
 
     def __init__(self, resources: ReaderResources) -> None:
+        """Bind the artifact reader and the authorities that guard each window."""
         self._topology = resources.topology
         self._snapshots = resources.snapshots
         self._chunks = resources.chunks
@@ -115,9 +117,9 @@ class DocumentContextReader:
             window = await self._window(request, artifacts, version_id, start, context)
         except _ContextUnavailableError:
             return DocumentContextResponse(request_id, "unavailable", request.document_id)
+        chunks = await self._with_documents(window, context)
         if not await self._version_allowed(request, version_id):
             return DocumentContextResponse(request_id, "unavailable", request.document_id)
-        chunks = await self._with_documents(window, context)
         outline = (
             tuple(dict.fromkeys(path for path in window.section_paths if path))
             if request.include_outline
@@ -138,7 +140,7 @@ class DocumentContextReader:
         self, window: _Window, context: StorageOperationContext
     ) -> tuple[DocumentContextChunk, ...]:
         """Attach each chunk's document, with at most one lookup for the window."""
-        documents = await self._document_refs.resolve(context, list(window.drafts))
+        documents = await self._document_refs.resolve(context, window.drafts)
         return tuple(
             replace(chunk, document=document)
             for chunk, document in zip(window.chunks, documents, strict=True)
@@ -254,5 +256,7 @@ def _context_chunk(chunk: ChunkRecord) -> DocumentContextChunk:
         text=chunk.content,
         chunk_kind=tuple(kind.value for kind in chunk.chunk_kinds),
         section_path=chunk.hierarchy.section_path,
-        citation_locator=chunk.citation_locator.model_dump(exclude_none=True),
+        citation_locator=safe_citation_locator(
+            chunk.citation_locator.model_dump(exclude_none=True)
+        ),
     )
