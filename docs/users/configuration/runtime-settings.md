@@ -52,9 +52,6 @@ single value matches what runs use today; see
   and case optional). A list sharing no type with the connection's fails the run. As
   with [File type filters](../connections.md#file-type-filters), a full sync removes
   documents of dropped types; an incremental sync leaves them.
-  The PDF page limit and OCR (on/off and languages) are not runtime settings: they come
-  from the `parser: pdf` and image definitions of `config/ingestion/parsers.yaml`,
-  changing only on a rebuild and redeploy of the worker and API images.
 - `chunking.max_tokens` caps `maximum_tokens` of every profile in
   `config/ingestion/chunking.yaml`; route chunks keep their 512-token cap.
 - `chunking.overlap_tokens` sets every profile's overlap, kept below its
@@ -143,27 +140,22 @@ chunked, including the parsing and chunking settings.
 > **Warning:** these changes make the next sync of each affected connection reprocess
 > **all** of its documents:
 >
-> - the first `chunking.*` override that changes how its documents are chunked, and
->   removing that override again;
-> - any edit to `config/ingestion/parsers.yaml` or `config/ingestion/chunking.yaml`, for
->   every connection. HarborRAG never edits the shipped files, because their bytes are
->   part of the identity.
+> - Changing effective chunking rules in `config/ingestion/chunking.yaml` or adding,
+>   changing or removing a `chunking.*` override that affects the result. The chunking
+>   fingerprint uses normalized settings and component versions. Comments, formatting
+>   and mapping order alone leave it unchanged.
+> - Changing any byte of `config/ingestion/parsers.yaml`, including comments. The new
+>   catalog takes effect on restart and applies to every connection.
 
 An override that matches what already applies changes nothing (for example
 `chunking.max_tokens` at or above every profile's `maximum_tokens`). `capture.*`,
 `embedding.*`, `ingestion.*`, `retrieval.*` and `schedules.*` keys never change the
 identity.
 
-Switching the PDF backend to docling needs a single-`docling`-engine `parser: pdf`
-definition in `config/ingestion/parsers.yaml`, enabled in place of `pdf-liteparse`, and
-the docling extra in the worker image. Both the catalog edit and the extra require a
-rebuild and redeploy of the API and worker images: there is no runtime override or live
-reload of `parsers.yaml`. Put the same file in the API and the worker before you
-redeploy (dev Compose mounts one `config/` into both; restart them), or API-started and
-scheduled runs carry different identities and reprocess on alternate syncs. Without the
-extra installed, the worker fails to start rather than failing documents one at a time;
-see [Use docling for PDFs](../upgrading/2.0.0-reference.md#use-docling-for-pdfs) (written
-for 2.0.0; the per-run `parsing.pdf_parser` override it also describes no longer exists).
+The [parser catalog](parser-config.md) sets the PDF engine, page limit and OCR
+options for every connection. Deploy the same file to the API and worker and restart
+both together. Different catalogs can cause API and scheduled runs to alternate
+between processing identities and reprocess the same documents repeatedly.
 
 ## Read and change settings over HTTP
 
@@ -231,8 +223,12 @@ connections:
 
 `harborrag settings import settings.yaml` is a dry run; `--apply` writes the file as
 one revision, and `--prune` also removes stored overrides the file lacks, at any level.
-An invalid file exits `2`, names the file and key, and applies nothing; boot-only keys
-are reported and skipped. `harborrag settings export --level tenant --file settings.yaml`
+An invalid file exits `2`, names the file and key, and applies nothing. Imports report
+and skip boot-only keys and the four [retired parser settings](../upgrading/2.0.1.md#parser-settings).
+Retired rows stay in storage but are excluded from active settings, drift checks and
+exports. Pruning leaves these rows and their revision history intact.
+
+`harborrag settings export --level tenant --file settings.yaml`
 writes registry keys only (stdout without `--file`; every level without
 `--level`), skipping overrides of deleted projects or connections with a note on
 stderr. Both take global options such as `-o json` and `--tenant` (default:

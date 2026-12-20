@@ -12,6 +12,7 @@ import pytest
 from temporalio.converter import DataConverter
 
 from harborrag_core.config_store import SettingsLevel, SettingsSnapshot, resolve_effective
+from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
 from harborrag_core.ingestion.run_contracts import RunSettings, SourceSubmission
 from harborrag_core.ingestion.source_query import ProcessingProfileInput, SourceQuery
@@ -184,7 +185,7 @@ def _registry() -> tuple[IngestionTaskRegistry, AsyncMock]:
 @pytest.mark.asyncio
 async def test_task_request_records_settings_revision() -> None:
     registry, register = _registry()
-    pinned = RunSettings("rev_4", None, 256, None)
+    pinned = RunSettings("rev_4", chunk_max_tokens=256)
 
     await registry.register(_source(pinned), actor="alex@example.com")
 
@@ -208,7 +209,7 @@ async def test_task_request_without_run_settings_carries_neither() -> None:
 @pytest.mark.asyncio
 async def test_retry_run_copies_settings_revision() -> None:
     registry, register = _registry()
-    pinned = RunSettings("rev_4", "docling", 256, 2)
+    pinned = RunSettings("rev_4", chunk_max_tokens=256, document_concurrency=2)
     await registry.register(_source(pinned))
     original = IngestionTask(
         task_id="task-1",
@@ -305,7 +306,7 @@ async def test_scheduled_preparation_applies_the_pinned_activity_timeout_and_att
 
 def test_source_input_without_run_settings_still_loads() -> None:
     converter = DataConverter.default.payload_converter
-    (payload,) = converter.to_payloads([_source(RunSettings("rev_4", None, 256, None))])
+    (payload,) = converter.to_payloads([_source(RunSettings("rev_4", chunk_max_tokens=256))])
     stored = json.loads(payload.data)
     del stored["run_settings"]
 
@@ -313,10 +314,10 @@ def test_source_input_without_run_settings_still_loads() -> None:
 
     assert decoded.run_settings is None
     (round_trip,) = converter.from_payloads(
-        converter.to_payloads([_source(RunSettings("rev_4", None, 256, None))]),
+        converter.to_payloads([_source(RunSettings("rev_4", chunk_max_tokens=256))]),
         [SourceIngestionInput],
     )
-    assert round_trip.run_settings == RunSettings("rev_4", None, 256, None)
+    assert round_trip.run_settings == RunSettings("rev_4", chunk_max_tokens=256)
 
 
 @pytest.mark.asyncio
@@ -415,3 +416,22 @@ async def test_concurrent_first_submits_start_one_config_provider(
 
     build.assert_called_once()
     config.start.assert_awaited_once_with()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_legacy_retry_is_rejected_before_task_registration() -> None:
+    registry, register = _registry()
+    original = IngestionTask(
+        task_id="task-1",
+        source_scope_id="engineering-docs",
+        status=IngestionTaskState.FAILED,
+        request={
+            "tenant_id": "tenant-1",
+            "run_settings": {"settings_revision": "rev_1", "ocr_enabled": False},
+        },
+    )
+    with pytest.raises(HarborValidationError, match="new ingestion"):
+        await registry.register_retry(
+            retry_task_id="retry-1", original=original, document_ids=["doc-1"]
+        )
+    register.assert_not_awaited()

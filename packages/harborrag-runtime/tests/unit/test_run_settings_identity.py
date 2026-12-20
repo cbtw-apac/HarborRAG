@@ -68,7 +68,7 @@ def test_overlap_override_changes_chunk_strategy(shipped_settings: RuntimeSettin
 
 
 def test_run_settings_json_round_trip() -> None:
-    settings = RunSettings("rev_3", 256, 4)
+    settings = RunSettings("rev_3", chunk_max_tokens=256, document_concurrency=4)
 
     assert RunSettings.from_json(settings.to_json()) == settings
     assert RunSettings.from_json(RunSettings("rev_0").to_json()) == RunSettings("rev_0")
@@ -129,7 +129,7 @@ async def test_resolver_reports_overrides_only() -> None:
         tenant_id="tenant-a", project_id="p1", connection_id="c1"
     )
 
-    assert run_settings == RunSettings("rev_3", 256)
+    assert run_settings == RunSettings("rev_3", chunk_max_tokens=256)
 
 
 @pytest.mark.asyncio

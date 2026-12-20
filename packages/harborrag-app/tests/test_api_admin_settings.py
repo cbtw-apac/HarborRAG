@@ -220,6 +220,8 @@ def test_null_removes_override(env: _Env) -> None:
     ("body", "level", "if_match", "field"),
     [
         ({"chunking.max_tokenz": 1}, "project:demo", 'W/"rev-3"', "chunking.max_tokenz"),
+        ({"parsing.pdf_parser": "docling"}, "tenant", 'W/"rev-3"', "parsing.pdf_parser"),
+        ({"capture.max_pdf_pages": 10}, _TICKETS, 'W/"rev-3"', "capture.max_pdf_pages"),
         ({"chunking.max_tokens": 99999}, "project:demo", 'W/"rev-3"', "chunking.max_tokens"),
         ({"retrieval.top_k": 5}, _TICKETS, 'W/"rev-3"', "retrieval.top_k"),
         ({"chunking.max_tokens": 300}, "project:demo", None, "If-Match"),

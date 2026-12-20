@@ -13,6 +13,7 @@ from harborrag_adapters.repositories.errors import (
     HarborStorageValidationError,
 )
 from harborrag_core.ingestion import FailureCategory, IngestionFailureClassifier
+from harborrag_core.ingestion.run_contracts import RetiredParserSettingsError
 
 
 def _object_store_errors() -> tuple[type[BaseException], ...]:
@@ -54,6 +55,12 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
     return IngestionFailureClassifier(
         transient_errors=INFRASTRUCTURE_ERRORS,
         known_failures=(
+            (
+                RetiredParserSettingsError,
+                FailureCategory.INVALID_CONFIGURATION,
+                False,
+                "retired_parser_settings",
+            ),
             (
                 BlockedDestinationError,
                 FailureCategory.INVALID_CONFIGURATION,

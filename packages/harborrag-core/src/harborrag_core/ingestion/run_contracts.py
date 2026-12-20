@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TypeGuard
 
+from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.ingestion.limits import (
     MAX_RETRY_DOCUMENT_IDS,
     validate_discovery_concurrency,
@@ -15,6 +16,29 @@ from harborrag_core.ingestion.limits import (
     validate_source_orchestration_limits,
 )
 from harborrag_core.ingestion.source_query import ProcessingProfileInput, SourceQuery
+
+RETIRED_PARSER_FIELDS = ("pdf_parser", "ocr_enabled", "ocr_languages", "max_pdf_pages")
+
+
+class RetiredParserSettingsError(HarborValidationError):
+    """A stored run requires parser overrides unavailable on this worker."""
+
+
+def require_supported_parser_settings(value: object) -> None:
+    """Reject legacy overrides before a stored request or plan can be replayed.
+
+    Old payloads always included all four fields, even when none was pinned.
+
+    Raises:
+        RetiredParserSettingsError: A run pinned at least one retired override.
+    """
+    if isinstance(value, Mapping) and any(
+        value.get(field) is not None for field in RETIRED_PARSER_FIELDS
+    ):
+        raise RetiredParserSettingsError(
+            "This run pinned retired parser settings. Start a new ingestion "
+            "with the current parser catalog."
+        )
 
 
 class RunKind(StrEnum):
@@ -123,9 +147,14 @@ class RunSettings:
 
         A field of the wrong type, such as a boolean where a count belongs, makes the
         whole value ``None``, so a damaged request never pins a setting.
+
+        Raises:
+            RetiredParserSettingsError: A legacy run pinned parser settings that
+                the boot parser can no longer honor.
         """
         if not isinstance(value, dict):
             return None
+        require_supported_parser_settings(value)
         revision = value.get("settings_revision")
         max_tokens = value.get("chunk_max_tokens")
         concurrency = value.get("document_concurrency")

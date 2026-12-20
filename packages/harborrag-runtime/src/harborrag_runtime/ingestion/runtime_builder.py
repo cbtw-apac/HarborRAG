@@ -53,7 +53,6 @@ from harborrag_runtime.composition.resources import (
     resource_hints,
     resource_targets,
 )
-from harborrag_runtime.config import load_parser_catalog
 from harborrag_runtime.config.chunking import RefinerConfig, chunking_settings_from
 from harborrag_runtime.config.graph_build import GraphBuildConfig
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -97,6 +96,7 @@ class IngestionRuntimeBuilder:
         chunking_config: ChunkingConfig | None = None,
         chunking_strategies: tuple[ChunkStrategy, ...] = (),
     ) -> None:
+        """Retain the deployment configuration and optional processing implementations."""
         self._settings = settings
         self._normalizer_builder = (
             normalizer_builder or default_source_document_normalizer_builder()
@@ -111,8 +111,7 @@ class IngestionRuntimeBuilder:
             metrics_port=settings.metrics_port,
             metrics_bind_address=settings.metrics_bind_address,
         )
-        parser_catalog = load_parser_catalog(settings.parser_config_path)
-        parser = parser_catalog.build_harbor_parser()
+        parser = settings.parser_catalog.build_harbor_parser()
         chunking = chunking_settings_from(settings)
         boot_chunking = replace(chunking, config=self._chunking_config or chunking.config)
         boot_chunker = build_default_chunker(

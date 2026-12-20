@@ -177,11 +177,13 @@ class ParserCatalog:
         parsers: Definitions by name, in YAML order.
         source_path: File the catalog was loaded from.
         version: Configuration format version of that file.
+        parser_profile: Identity of the source bytes, absent for in-memory catalogs.
     """
 
     parsers: Mapping[str, ParserDefinition]
     source_path: Path
     version: int
+    parser_profile: str | None = None
 
     def __post_init__(self) -> None:
         """Copy the parser map into a read-only view."""

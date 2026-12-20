@@ -26,6 +26,15 @@ MAX_SCHEDULE_INTERVAL_SECONDS = 86_400
 
 Applies = Literal["live", "next_ingestion", "reindex"]
 
+RETIRED_PARSER_SETTINGS = frozenset(
+    {
+        "capture.max_pdf_pages",
+        "parsing.pdf_parser",
+        "parsing.ocr.enabled",
+        "parsing.ocr.languages",
+    }
+)
+
 BOOT_ONLY_PREFIXES: tuple[str, ...] = (
     "database.",
     "redis.",
