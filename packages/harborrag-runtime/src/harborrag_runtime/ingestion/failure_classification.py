@@ -15,6 +15,7 @@ from harborrag_adapters.repositories.errors import (
 from harborrag_core.ingestion import FailureCategory, IngestionFailureClassifier
 from harborrag_core.ingestion.failure_details import DESTINATION_BLOCKED
 from harborrag_core.ingestion.run_contracts import RetiredParserSettingsError
+from harborrag_runtime.connections.secrets import EnvSecretUnavailableError, SecretUnavailableError
 
 
 def _object_store_errors() -> tuple[type[BaseException], ...]:
@@ -56,6 +57,20 @@ def ingestion_failure_classifier() -> IngestionFailureClassifier:
     return IngestionFailureClassifier(
         transient_errors=INFRASTRUCTURE_ERRORS,
         known_failures=(
+            # A worker without the variable stays without it until it is restarted with
+            # a new environment: retrying the activity only delays the failure.
+            (
+                EnvSecretUnavailableError,
+                FailureCategory.INVALID_CONFIGURATION,
+                False,
+                "env_secret_unavailable",
+            ),
+            (
+                SecretUnavailableError,
+                FailureCategory.INVALID_CONFIGURATION,
+                False,
+                "secret_unavailable",
+            ),
             (
                 RetiredParserSettingsError,
                 FailureCategory.INVALID_CONFIGURATION,

@@ -69,6 +69,7 @@ server, and give each deployment its own Temporal namespace.
 
 - The development Compose API refreshes [environment-backed connector settings](docs/users/connections.md#refresh-imported-connections) at startup. It preserves existing filters when a mapped list is empty and skips entries assigned to a different project. [#218](https://github.com/cbtw-apac/HarborRAG/pull/218)
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Ingestion stops without retrying when a worker finds an unset or blank environment secret (`env_secret_unavailable`), a missing stored secret or an unconfigured secret resolver (`secret_unavailable`). The worker logs [`connections.env_secret_unavailable`](docs/users/connections.md#secrets) with the reason and an approved connector variable name or `hidden` for custom names. API connection tests do not emit this warning. Update alert rules that match on `envsecretunavailableerror` or `secretunavailableerror`.
 
 ### Security
 
