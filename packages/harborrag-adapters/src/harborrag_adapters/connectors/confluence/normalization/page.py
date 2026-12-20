@@ -71,6 +71,8 @@ class ConfluencePageNormalizer:
                     "ancestor_ids": tuple(identifier for identifier, _ in page.ancestors),
                     "ancestor_titles": tuple(title for _, title in page.ancestors),
                     "labels": page.labels,
+                    "page_owner": page.owner,
+                    "page_contributors": list(page.contributors),
                     "body_representation": representation,
                     "parser_warnings": warnings,
                 },

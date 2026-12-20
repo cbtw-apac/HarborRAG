@@ -107,6 +107,17 @@ class VectorPayload(StrictModel):
     project_name: str | None = None
     labels: tuple[str, ...] = ()
     components: tuple[str, ...] = ()
+    page_owner: str | None = Field(
+        default=None,
+        description="Display name of the Confluence page's current owner, when the page names one.",
+    )
+    page_contributors: tuple[str, ...] | None = Field(
+        default=None,
+        description=(
+            "Display names of the users who published the Confluence page. Left unset, "
+            "so it is not stored, on a point that has no contributors such as a comment."
+        ),
+    )
     fields: dict[str, str | float | bool | tuple[str, ...]] | None = Field(
         default=None,
         description=(
@@ -158,6 +169,7 @@ class VectorPayload(StrictModel):
         "item_type",
         "priority",
         "author",
+        "page_owner",
         "assignee",
         "reporter",
         "creator",
@@ -210,11 +222,11 @@ class VectorPayload(StrictModel):
                 raise ValueError(f"vector payload field {key!r} has an empty value")
         return value
 
-    @field_validator("section_path", "labels", "components")
+    @field_validator("section_path", "labels", "components", "page_contributors")
     @classmethod
-    def validate_text_sequence(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        """Reject blank entries in the section path, labels or components."""
-        if any(not item.strip() for item in value):
+    def validate_text_sequence(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        """Reject blank entries in text sequences when provided."""
+        if value is not None and any(not item.strip() for item in value):
             raise ValueError("vector payload sequence entries must be non-empty")
         return value
 
