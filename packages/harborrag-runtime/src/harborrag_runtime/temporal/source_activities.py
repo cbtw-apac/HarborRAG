@@ -545,7 +545,11 @@ class SourceActivitiesMixin:
     async def record_source_failure(self, request: SourceFailureInput) -> None:
         """Record the source ingestion failure."""
         with self._observability.boundary("RecordSourceFailure"):
-            await self._runtime.sources.fail(request.task_id, error_code=request.error_code)
+            await self._runtime.sources.fail(
+                request.task_id,
+                error_code=request.error_code,
+                detail=request.detail,
+            )
 
     @activity.defn(name="harborrag.finalize_source_ingestion")
     async def finalize_source_ingestion(
