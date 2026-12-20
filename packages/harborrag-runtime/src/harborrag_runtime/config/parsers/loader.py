@@ -6,13 +6,14 @@ Loading validates structure only; logs name the catalog file and counts, never s
 from __future__ import annotations
 
 import logging
+from hashlib import sha256
 from pathlib import Path
 
 from harborrag_adapters.models.runtime.environment import expand_environment
 from harborrag_core.observability.log_events import log_event
 from harborrag_runtime.config.errors import ParserConfigurationError
 from harborrag_runtime.config.loading import (
-    read_yaml_file,
+    read_yaml_with_source,
     reject_unknown_keys,
     require_schema_version,
     require_string_mapping,
@@ -29,7 +30,7 @@ _ROOT_KEYS = frozenset({"parsers", "version"})
 
 def load_parser_catalog(path: str | Path) -> ParserCatalog:
     """Load and structurally validate a versioned parser YAML catalog."""
-    source_path, raw = read_yaml_file(
+    source_path, raw, source = read_yaml_with_source(
         path,
         label="Parser configuration",
         error_type=ParserConfigurationError,
@@ -61,6 +62,7 @@ def load_parser_catalog(path: str | Path) -> ParserCatalog:
         parse_parser_definitions(raw_parsers),
         source_path=source_path,
         version=version,
+        parser_profile="parser-" + sha256(source).hexdigest()[:16],
     )
     log_event(
         logger,

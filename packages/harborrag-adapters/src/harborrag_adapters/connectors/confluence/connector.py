@@ -291,6 +291,7 @@ class ConfluenceConnector(ConfluenceQueryPolicyMixin, BaseConnector):
             resolve_title=self._titles.page_id_for_title,
         )
         metadata_payload["attachment_names"] = list(record.metadata.get("attachment_names") or ())
+        metadata_payload["url"] = source_url
         document = RawDocument(
             id=record.id,
             source=source_url,

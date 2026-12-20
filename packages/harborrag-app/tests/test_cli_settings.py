@@ -63,7 +63,7 @@ def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]
 
 def test_parse_setting_reads_json_values_and_falls_back_to_the_raw_string() -> None:
     assert parse_setting("chunking.max_tokens=384") == ("chunking.max_tokens", 384)
-    assert parse_setting("parsing.pdf_parser=liteparse") == ("parsing.pdf_parser", "liteparse")
+    assert parse_setting("retrieval.rerank=false") == ("retrieval.rerank", False)
     assert parse_setting("retrieval.top_k=null") == ("retrieval.top_k", None)
     assert parse_setting("a=b=c") == ("a", "b=c")
     assert parse_setting('a="7"') == ("a", "7")
@@ -109,7 +109,7 @@ def test_set_sends_parsed_changes_with_the_etag_of_a_read(
         capsys,
         "set",
         "chunking.max_tokens=384",
-        "parsing.pdf_parser=liteparse",
+        "retrieval.rerank=false",
         "retrieval.top_k=null",
         "--level",
         "project:demo",
@@ -124,7 +124,7 @@ def test_set_sends_parsed_changes_with_the_etag_of_a_read(
     assert read.kwargs["level"] == "project:demo"
     assert patch.args[1] == {
         "chunking.max_tokens": 384,
-        "parsing.pdf_parser": "liteparse",
+        "retrieval.rerank": False,
         "retrieval.top_k": None,
     }
     assert patch.kwargs == {

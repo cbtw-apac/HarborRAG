@@ -66,15 +66,52 @@ change applies from the next run on every worker, with no restart.
 
 ## Where the first connections come from
 
-`config/sources/connectors.yaml` is read once, when the API first starts on an install
-that holds no project and no connection yet. Its entries become connections in project
-`default` of the tenant that `HARBORRAG_TENANT_ID` names (`DEFAULT` unless set). Each
-YAML key becomes the connection's `connection_id` and its `source_key`, so the entry
-`jira-main` becomes the connection `default/jira-main`. The attempt is recorded, a
-failed one too, and the file is never read again. After that, change connections
-through the API or the `harborrag connections` commands. The file format is in
-[Connector configuration](configuration/connector-config.md); moving from 1.x is in
-[Upgrading](upgrading/README.md).
+The API imports `config/sources/connectors.yaml` on the first start of an empty
+installation. Each YAML key becomes a connection in its declared project or
+`default`, under `HARBORRAG_TENANT_ID`. For example, `jira-main` becomes
+`default/jira-main`. The API records the import attempt, including failures.
+See [Connector configuration](configuration/connector-config.md) for the file format.
+
+### Refresh imported connections
+
+The development Compose API rereads the file at startup to find environment
+mappings. For the shipped mappings, edit `env/.env.connector` and run
+`scripts/deployment/dev.sh up` to reload the API and worker environments.
+Restarting an existing container reuses its old environment. Set
+`HARBORRAG_REFRESH_CONNECTOR_ENVIRONMENT=false` to disable refresh.
+Outside development Compose the default is off.
+
+| Change | What happens at startup |
+| --- | --- |
+| Environment-backed settings | The API validates and saves changed values for enabled, import-managed connections in the same project. |
+| Missing or invalid values, including a list containing only commas or spaces | The API skips the whole connection. Its previous filters still apply. |
+| Worker token value | The worker reads the referenced variable at the start of a run. A successful authentication clears a previous authentication warning. |
+| New YAML entry, project reassignment or static setting | Use the connection management API or CLI to create or update the connection. |
+| Connection edited or deleted through the API or CLI | The operator’s changes take precedence. Deleted connections stay deleted. |
+| Missing or changed credential endpoint | [Supply the endpoint and credential together](#repair-a-credential-endpoint). |
+
+For custom mappings, put each non-secret variable in `env/.env.api` or explicitly
+pass it through the API service’s `environment` block in
+`deploy/compose/docker-compose.yml`. Keep connector tokens in `env/.env.connector`
+for the worker.
+
+### Repair a credential endpoint
+
+If a connection was imported without a URL, or the URL changed, the API logs
+`config.connector_refresh_endpoint_changed` when it detects the new destination.
+Verify the destination before supplying a credential. For example, to repair
+`default/jira-main`, prepare a connection body using the
+[save example](#3-save-the-connection). Include the correct URL, email and
+**all filters and settings you want to keep**. Omit `api_token` from the file.
+
+```bash
+harborrag connections update default/jira-main -f jira-main.yaml --secret-prompt api_token
+harborrag connections test default/jira-main
+```
+
+The prompt accepts the token without echoing it. This update stores the credential
+encrypted in the control database and transfers management of the connection to
+the operator. Use the API or CLI for subsequent edits.
 
 ## Before you start
 
@@ -405,6 +442,11 @@ One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `st
 `counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (see below),
 `error_category`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
 `trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
+
+When a run is still active, this read checks its workflow. If it was terminated in
+Temporal, the run is recorded as `cancelled` with `finished_at` set. If Temporal cannot
+be reached, the stored status is returned and the next read can retry. Listing runs does
+not perform this check.
 
 `counters.processed` counts the documents the run published. `counters.skipped` counts
 three kinds:

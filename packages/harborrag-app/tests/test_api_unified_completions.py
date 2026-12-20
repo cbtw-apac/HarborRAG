@@ -7,7 +7,7 @@ import json
 import pytest
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
-from test_api_chat_stream import _sse_frames
+from test_api_chat_stream import _sse_frames, _sse_ids
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
@@ -46,14 +46,18 @@ def test_json_and_sse_carry_the_same_completion(client, service):
     assert ordinary.status_code == streamed.status_code == 200
     assert streamed.headers["content-type"].startswith("text/event-stream")
     frames = _sse_frames(streamed.text)
+    completed = frames[-1][1]
     assert [name for name, _ in frames] == [
-        "response.started",
-        "response.output_text.delta",
-        "response.completed",
+        "run.started",
+        "retrieval.results",
+        "message.delta",
+        *(["citation"] * len(completed["citations"])),
+        "usage",
+        "run.completed",
     ]
     assert frames[0][1] == {"session_id": session, "mode": "instant", "replayed": False}
-    completed = frames[-1][1]
-    assert frames[1][1] == {"content": completed["answer"]}
+    assert frames[2][1] == {"content": completed["answer"]}
+    assert _sse_ids(streamed.text) == list(range(1, len(frames) + 1))
     assert set(completed) == set(ordinary.json())
     assert completed["answer"] == ordinary.json()["answer"]
     assert completed["completion_id"] != ordinary.json()["completion_id"]
@@ -73,7 +77,7 @@ def test_a_one_off_retry_replays_without_a_session_or_a_model_call(client, servi
     assert again.headers["idempotency-replayed"] == "true"
     frames = _sse_frames(stream.text)
     assert frames[0][1]["replayed"] is True
-    assert frames[-1] == ("response.completed", first.json())
+    assert frames[-1] == ("run.completed", first.json())
     assert len(service.chat.requests) == 1
     assert client.get("/v1/chat/sessions").json()["items"] == []
 
