@@ -149,7 +149,7 @@ class _PausedCleanupWorker:
     """A second cleanup worker that claims a job while the removal drains, then pauses.
 
     On the removal's first cleanup pass it claims the first document's job and stops before
-    reading that job's manifest. The removal skips the job it holds and goes on to purge.
+    reading that job's manifest. The removal must wait until this worker finishes.
 
     Args:
         monkeypatch: Patches the cleanup service and the manifest read for the test.
@@ -367,35 +367,31 @@ async def test_sink_retried_removal_runs_the_failed_cleanup_and_leaves_no_point(
     assert _graph_scopes(live_world) == graph
 
 
-async def test_sink_purge_keeps_a_running_cleanup_job_for_its_worker_to_finish(
-    live_world: LiveCanaryWorld, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("fails", [False, True], ids=["completed", "failed"])
+async def test_purge_waits_for_claimed_cleanup_and_retries_its_failure(
+    live_world: LiveCanaryWorld, monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
-    """A cleanup job another worker holds outlives the purge, so its points still go.
-
-    The worker claims one document's job as the removal drains and pauses. The removal
-    cleans the rest and purges. The worker then finds the manifest, deletes the version's
-    points and completes the job. Only that job's row and manifest stay, as orphan rows.
-
-    Mutant killed: the purge's status filter removed, which deletes the running job and its
-    manifest, so the worker deletes no point and cannot complete the job.
-    """
+    """Preserve a claimed job's document until its points can be deleted, even on retry."""
     rows = await live_world.row_counts()
     points = await live_world.point_count(CBTW)
     await live_world.add_extra_source("extra")
+    source = await _held(live_world, CBTW_ID, "extra")
     worker = _PausedCleanupWorker(monkeypatch)
+    try:
+        with pytest.raises(ConnectionRemovalIncompleteError):
+            await live_world.sink.remove_source(source, tenant_id=CBTW_ID)
+        assert await _held(live_world, CBTW_ID, "extra") == source
+        assert await live_world.point_count(CBTW) > points
+        if fails:
+            _fail_vector_cleanup_once(monkeypatch)
+    finally:
+        batch = await worker.finish()
 
-    await live_world.sink.remove_source(
-        await _held(live_world, CBTW_ID, "extra"), tenant_id=CBTW_ID
-    )
-    batch = await worker.finish()
-
-    assert batch.completed == 1
+    assert batch.failed == int(fails)
+    assert batch.completed == int(not fails)
+    await live_world.sink.remove_source(source, tenant_id=CBTW_ID)
     assert await live_world.point_count(CBTW) == points
-    after = await live_world.row_counts()
-    assert {table: after[table] - rows[table] for table in rows if after[table] != rows[table]} == {
-        "projection_cleanup_jobs": 1,
-        "projection_manifests": 1,
-    }
+    assert await live_world.row_counts() == rows
 
 
 async def test_sink_ingest_runs_the_cleanup_a_failed_ingest_left_for_a_stray_document(

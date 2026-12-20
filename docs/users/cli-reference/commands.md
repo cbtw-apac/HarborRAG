@@ -97,7 +97,7 @@ These operations have no command.
 
 Reset the ACL test tenants of the dev stack and write their new keys to a file.
 
---yes is required: the reset revokes every key of the test tenants. HARBORRAG_ENV must name dev, exported or in env/.env.api. Users and groups a test added stay. Prints the tenants, the counts, the keys file and the snapshot digest. The raw keys go only to the keys file. Ctrl-C exits 130 and writes no keys file.
+--yes is required: the reset revokes every key of the test tenants. HARBORRAG_ENV must name dev, exported or in env/.env.api. HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE must point to a private file naming the same database as HARBORRAG_CONTROL_DB_URL. Users and groups a test added stay. Prints the tenants, the counts, the keys file and the snapshot digest. The raw keys go only to the keys file. Ctrl-C exits 130 and writes no keys file.
 
 ```text
 harborrag acl canary-reset [OPTIONS]

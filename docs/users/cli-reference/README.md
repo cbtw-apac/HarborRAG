@@ -719,5 +719,9 @@ print on stderr only when the command succeeds, so a failure's stderr is the err
 envelope alone. The exception is the warning that the DSN names a local SQLite database,
 which prints at once so a failure on the wrong database carries its hint.
 
+The development command [`acl canary-reset`](commands.md#harborrag-acl-canary-reset)
+also requires this file. Its DSN must point to the same database as
+`HARBORRAG_CONTROL_DB_URL` and, when set, `HARBORRAG_ACCESS_DB_URL`.
+
 Lifetime limits, the key format and how the MCP server checks keys are in
 [How HarborRAG keys work](../detailed-guides/mcp-server/server-operations.md#how-harborrag-keys-work).

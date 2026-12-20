@@ -23,7 +23,7 @@ server, and give each deployment its own Temporal namespace.
 - Search over HTTP for the passages your key may read, optionally limited to projects or sources you name. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - An open chat or ingestion event stream checks its key again while it runs, and ends with an error event once the key no longer passes. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - Read one passage over HTTP by the ID a search returned; a passage your key may not read answers not found, like an unknown ID. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
-- `harborrag acl canary-reset` resets a development stack's ACL test tenants to the canary corpus and writes their new keys to a private file. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- `harborrag acl canary-reset` checks that the management DSN and stack URLs name the same database, verifies project and source ownership, and resets the development stack’s test tenants to the canary corpus. It writes the new keys to a private file. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 - Connection reads, saves and lists show `source_id`, the ID a grant on one source names. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 
 #### harborrag-adapters
@@ -154,7 +154,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-adapters
 
 - A source or project that is being removed takes no new access grant. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
-- Purging a connection also deletes its finished cleanup jobs, their manifests and its summary state. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- Purging a connection waits for all cleanup workers to finish, then deletes the finished jobs, their manifests and the connection’s summary state. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 
 #### harborrag-runtime
 

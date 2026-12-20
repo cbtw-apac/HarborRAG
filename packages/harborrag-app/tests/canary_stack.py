@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -124,6 +125,7 @@ class Stack(FakeOperations):
     """
 
     def __init__(self, host_root: Path, store: InMemoryAccessStore | None = None) -> None:
+        """Start with an empty stack and a worker that finishes on the first poll."""
         super().__init__()
         self.host_root = host_root
         self.store = store
@@ -383,6 +385,28 @@ def in_memory_access() -> InMemoryAccess:
     return InMemoryAccess(store, access, admin)
 
 
+def deny_creation(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Make the OS refuse file creation in one directory, even for privileged CI users."""
+    open_file = os.open
+
+    def guarded_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        if (
+            flags & os.O_CREAT
+            and dir_fd is not None
+            and os.path.samestat(os.fstat(dir_fd), folder.stat())
+        ):
+            raise PermissionError(13, "Permission denied", ".probe-name")
+        return open_file(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", guarded_open)
+
+
 def hermetic_cli(cli_project: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the CLI in ``cli_project`` with a ``docs`` folder and no user settings.
 
@@ -390,6 +414,13 @@ def hermetic_cli(cli_project: Path, home: Path, monkeypatch: pytest.MonkeyPatch)
     to ``docs``. The ``harborrag`` logger prints nothing.
     """
     monkeypatch.chdir(cli_project)
+    dsn = "postgresql+asyncpg://u:p@127.0.0.1:1/never"
+    management = cli_project / "management.dsn"
+    management.touch(mode=0o600)
+    management.write_text(dsn, encoding="utf-8")
+    monkeypatch.setenv("HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE", str(management))
+    monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", dsn)
+    monkeypatch.delenv("HARBORRAG_ACCESS_DB_URL", raising=False)
     monkeypatch.setenv("HOME", str(home))
     for name in (
         "HARBORRAG_TENANT_ID",

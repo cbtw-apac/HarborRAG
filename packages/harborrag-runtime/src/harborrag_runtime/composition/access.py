@@ -244,6 +244,39 @@ def _forget_login_check(check: asyncio.Task[tuple[str, ...]]) -> None:
         check.exception()
 
 
+def validate_canary_database(settings: RuntimeSettings, *, stack_dsn: str) -> None:
+    """Require management, ingestion and access logins to name the same database.
+
+    Args:
+        settings: The operator settings with the management file's DSN.
+        stack_dsn: The stack control database URL before the management override.
+
+    Raises:
+        HarborConfigurationError: A target is missing, invalid or differs. Only login
+            credentials may differ. Query options can redirect a connection.
+    """
+    management = _database_target(
+        settings.control_db_url.get_secret_value(), "HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE"
+    )
+    targets = [(stack_dsn, CONTROL_DB_VARIABLE)]
+    if settings.access_db_url is not None:
+        targets.append(_access_dsn(settings))
+    for dsn, variable in targets:
+        if _database_target(dsn, variable) != management:
+            raise HarborConfigurationError(
+                f"{variable} must name the same database as HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE"
+            )
+
+
+def _database_target(dsn: str, variable: str) -> sa.URL:
+    """Compare explicit database names independently of their login credentials."""
+    with _url_errors_name(variable):
+        url = sa.make_url(dsn)
+    if not url.database or is_memory_sqlite_url(url):
+        raise HarborConfigurationError(f"{variable} must name a persistent database")
+    return url._replace(username=None, password=None)
+
+
 def _access_dsn(settings: RuntimeSettings) -> tuple[str, str]:
     """Return the access store's URL and the environment variable that supplies it."""
     if settings.access_db_url is not None:

@@ -161,8 +161,8 @@ run records it as `cancelled` with `error_category` `workflow_not_found`.
 A delete answers `202` and removes the connection in the background. Each removal pass
 removes the connection's schedules and retires its documents, then runs every pending or
 failed cleanup of their versions. A cleanup deletes one version's points from Qdrant and
-its records from the graph store. While one cleanup keeps failing, every pass stops
-there, before it deletes the connection's graph records, its Postgres history and its
+its records from the graph store. While a cleanup keeps failing or another worker still
+holds it, each pass stops before deleting the connection's graph records, Postgres history and
 stored secrets. The connection stays `deleting`, and searches no longer return its
 documents.
 
@@ -209,12 +209,14 @@ JOIN projection_cleanup_jobs AS j ON j.document_id = d.document_id
 WHERE s.tenant_id = 'TENANT_ID'
   AND s.project_id = 'PROJECT_ID'
   AND s.status IN ('deleting', 'deleted')
-  AND j.status IN ('PENDING', 'FAILED')
+  AND j.status IN ('PENDING', 'RUNNING', 'FAILED')
 ORDER BY s.connection_id, j.updated_at;
 ```
 
-Each row is a cleanup that the removal of `connection_id` waits for. The blocking job is
-`FAILED`. Its `attempt_count` grows with every pass, and its `last_error_code` is
+Each row is a cleanup that the removal of `connection_id` waits for. Another worker
+owns a `RUNNING` job. Wait for it to finish. A failed job remains available for retry
+because the removal keeps its document and manifest. For a `FAILED` job, each attempt
+increases `attempt_count` and sets `last_error_code` to
 `projection_cleanup_` followed by the cause's class name in lower case. `purge` is `true`
 or `false` as the delete that started the removal asked, and empty for a connection that
 is already `deleted`.
@@ -231,13 +233,32 @@ To retry a connection's removal at once, send the same delete again:
 uv run harborrag connections delete PROJECT_ID/CONNECTION_ID --tenant TENANT_ID
 ```
 
-Add `--purge` only if the first delete had it, as the `purge` column shows. The retry
-replaces the first delete's choice. With `--purge` it drops the connection's Postgres
-history for good, and without it the history is kept. A connection that is already
+Use the original purge setting shown in the `purge` column. Include `--purge` for
+`true` and omit it for `false`. A matching retry reuses the job ID. Changing the setting
+returns `409 invalid_state`. A purge permanently deletes the connection's Postgres
+history. A connection that is already
 `deleted` cannot be deleted again on its own, because it answers `404`. Its project's
 delete purges it, so send that delete again when it purged inside the request.
 When the removal has finished, `connections list --status deleting` no longer lists the
 connection, and the query above returns no row for it.
+
+If a worker crashed while the job was `RUNNING`, first stop all workers that can run
+that cleanup and verify that no worker still owns it. Age alone cannot establish that
+a worker stopped. With those workers stopped, use the job ID and version ID from the
+query to make the abandoned job retryable in the control database.
+
+```sql
+UPDATE projection_cleanup_jobs
+SET status = 'FAILED',
+    last_error_code = 'cleanup_worker_stopped',
+    updated_at = CURRENT_TIMESTAMP
+WHERE cleanup_job_id = 'CLEANUP_JOB_ID'
+  AND document_version_id = 'DOCUMENT_VERSION_ID'
+  AND status = 'RUNNING';
+```
+
+Check for `UPDATE 1`, then restart the workers and retry removal. If no row changed,
+check the current job state again before taking further action.
 
 As a last resort, cancel a cleanup that cannot succeed. Do this only when the stores are
 healthy and the same job still fails, because its state is abnormal, such as a stored
@@ -248,7 +269,7 @@ their document has no active version, but the removed connection's content stays
 Qdrant until you delete those points. So delete them first, then cancel the job:
 
 1. Check with the query above that the job is `FAILED`. A `RUNNING` job belongs to a
-   cleanup worker, and the removal does not wait for it.
+   cleanup worker. The removal waits until that worker finishes.
 2. Read the IDs of the version's points from its manifest, as the body of a Qdrant delete
    request. `psql -At` prints the row alone, without a header, so its output is valid
    JSON. The connection URL is `HARBORRAG_CONTROL_DB_URL` without `+asyncpg`:

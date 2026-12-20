@@ -9,22 +9,19 @@ ingestion IDs and job IDs, never document names or text.
 
 Typical usage example:
 
-    check_canary_folder(docs)
+    from harborrag_app.cli.acl_canary_files import check_canary_folder
+
+    await asyncio.to_thread(check_canary_folder, docs)
     sink = OperationsSourceSink(
         operations, host_root=docs, worker_root=PurePosixPath("/data/sources")
     )
+    await sink.check_held_sources()
     outcome = await access_operations.reset_canary(settings, sink, operator=operator)
 """
 
 from __future__ import annotations
 
 import asyncio
-import errno
-import os
-import re
-import shutil
-import stat
-import tempfile
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -32,6 +29,8 @@ from datetime import timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final
 
+from harborrag_app.cli.acl_canary_files import CANARY_FOLDER as CANARY_FOLDER
+from harborrag_app.cli.acl_canary_files import CanaryFiles, plain_name
 from harborrag_app.cli.local_mode import cli_scope
 from harborrag_app.operations.schemas.connections import (
     ConnectionOut,
@@ -62,14 +61,13 @@ from harborrag_core.security.canary_corpus import (
     CanarySource,
     require_test_tenant,
 )
+from harborrag_engine.security.canary_reset import check_canary_sources
 from harborrag_runtime.application.ingestion.follower import ENDED_STATUSES
 
 if TYPE_CHECKING:
     from harborrag_app.operations.port import Operations
     from harborrag_app.operations.results import Tagged
 
-CANARY_FOLDER = ".harborrag-acl-canary"
-"""Hidden folder, in the folder the workers mount, that holds every canary source's files."""
 RUNS_TO_RETIRE = 2
 """Full scans a deleted file can need before its document is retired.
 
@@ -79,13 +77,9 @@ the default ``missing_threshold`` of ``SourceSubmission``.
 _POLL_INTERVAL_SECONDS = 2.0
 _PAGE_LIMIT = 100
 _SEARCH_TOP_K = 50
-_FOLDER_MODE = 0o755
-_FILE_MODE = 0o644
 _SUCCEEDED = "succeeded"
 _DELETING = "deleting"
 _SOURCE_TYPE: Final = "local_file"
-_WRITE_CHECK_PREFIX = ".harborrag-write-check-"
-_PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _MOUNT_HINT = (
     "check that the workers mount the folder LOCAL_SOURCE_PATH names, at the path "
     "HARBORRAG_LOCAL_SOURCE_ROOT gives, then reset again"
@@ -151,6 +145,7 @@ class OperationsSourceSink(CanarySourceSink):
         polling: SinkPolling = SinkPolling(),
         corpus: CanaryCorpus = CANARY_CORPUS,
     ) -> None:
+        """Bind the operations and both views of the shared source directory."""
         self._operations = operations
         self._host_root = host_root
         self._worker_root = worker_root
@@ -221,8 +216,9 @@ class OperationsSourceSink(CanarySourceSink):
             HarborPreconditionFailedError: The held connection changed during its repair.
         """
         tenant = require_test_tenant(tenant_id, self._corpus)
-        self._prepare_folder(self._host_folder(tenant, source.key), source.key)
-        source_path = self._worker_root.joinpath(CANARY_FOLDER, *_folder_names(tenant, source.key))
+        files = CanaryFiles(self._host_root, tenant, source.key)
+        await asyncio.to_thread(files.prepare)
+        source_path = self._worker_root / files.relative
         scope = cli_scope(tenant)
         ref = ConnectionRef(source.project_key, source.key)
         late = f"canary source {source.key}: {self._late_read()}"
@@ -241,19 +237,21 @@ class OperationsSourceSink(CanarySourceSink):
         and their keys revoked. Going through every tenant's corpus connections first
         refuses one being removed, or of another source type, and puts back one whose
         folder, ``fail_on_error`` or ``checksum_mode`` differs, before any key is revoked.
-        A source the stack does not hold yet is left to ``ensure_source``.
+        Check removable extras without repairing them. A source the stack does not hold
+        yet is left to ``ensure_source``.
 
         Raises:
+            CanaryResetRefusedError: A connection has an unexpected project or key.
             HarborConflictError: A held connection is being removed or is not a
                 local-file connection. The message names the source key and what to do.
             HarborPreconditionFailedError: A held connection changed during its repair.
         """
+        selected = [require_test_tenant(t.tenant_id, self._corpus) for t in self._corpus.tenants]
+        await check_canary_sources(self, self._corpus, selected)
+        repairs: list[tuple[Scope, Tagged[ConnectionOut], PurePosixPath]] = []
         tenants = {project.key: project.tenant_id for project in self._corpus.projects}
-        for source in self._corpus.sources:
+        for source in (*self._corpus.sources, *self._corpus.extra_sources):
             tenant = require_test_tenant(tenants[source.project_key], self._corpus)
-            source_path = self._worker_root.joinpath(
-                CANARY_FOLDER, *_folder_names(tenant, source.key)
-            )
             scope = cli_scope(tenant)
             ref = ConnectionRef(source.project_key, source.key)
             late = f"canary source {source.key}: {self._late_read()}"
@@ -263,6 +261,14 @@ class OperationsSourceSink(CanarySourceSink):
                 )
             except HarborNotFoundError:
                 continue
+            _refuse_unusable(held.body, scope)
+            if source in self._corpus.extra_sources:
+                continue
+            source_path = (
+                self._worker_root / CanaryFiles(self._host_root, tenant, source.key).relative
+            )
+            repairs.append((scope, held, source_path))
+        for scope, held, source_path in repairs:
             await self._repaired(scope, held, source_path)
 
     async def remove_source(self, source: SinkSource, *, tenant_id: TenantId) -> None:
@@ -282,16 +288,12 @@ class OperationsSourceSink(CanarySourceSink):
             HarborUnavailableError: The source's folder could not be deleted.
         """
         tenant = require_test_tenant(tenant_id, self._corpus)
-        folder = self._host_folder(tenant, source.source_key)
+        files = CanaryFiles(self._host_root, tenant, plain_name(source.source_key))
         scope = cli_scope(tenant)
         deadline = self._deadline()
         accepted = await self._operations.delete_connection(scope, _ref(source), purge=True)
         await self._wait_until_removed(scope, source, accepted.job_id, deadline)
-        try:
-            if folder.is_dir():
-                shutil.rmtree(folder)
-        except OSError as failure:
-            raise _folder_error(source.source_key, folder, failure) from failure
+        await asyncio.to_thread(files.remove)
 
     async def ingest(
         self, source: SinkSource, documents: Sequence[CanaryDocument], *, tenant_id: TenantId
@@ -322,13 +324,13 @@ class OperationsSourceSink(CanarySourceSink):
                 cancel it.
         """
         tenant = require_test_tenant(tenant_id, self._corpus)
-        folder = self._host_folder(tenant, source.source_key)
+        files = CanaryFiles(self._host_root, tenant, plain_name(source.source_key))
         for document in documents:
-            _plain_name(document.name)
+            plain_name(document.name)
         scope = cli_scope(tenant)
         deadline = self._deadline()
         await self._require_held(scope, source, deadline)
-        written = self._write_files(folder, source.source_key, documents)
+        written = await asyncio.to_thread(files.reconcile, documents)
         expected = _Expected(len(documents), written)
         await self._scan_until_held(scope, source, expected, deadline)
         await self._require_searchable(scope, source, documents, deadline)
@@ -389,24 +391,6 @@ class OperationsSourceSink(CanarySourceSink):
             raise HarborNotFoundError(
                 f"canary source {source.source_key} is not held by the stack; reset again"
             ) from missing
-
-    def _write_files(
-        self, folder: Path, source_key: str, documents: Sequence[CanaryDocument]
-    ) -> int:
-        """Write the changed files, delete the unnamed ones, and count the files written."""
-        names = {document.name for document in documents}
-        try:
-            self._make_readable_folders(folder)
-            written = sum(
-                _write_readable_file(folder / document.name, document.text.encode())
-                for document in documents
-            )
-            for path in folder.iterdir():
-                if path.name not in names:
-                    _remove(path)
-        except OSError as failure:
-            raise _folder_error(source_key, folder, failure) from failure
-        return written
 
     async def _wait_until_removed(
         self, scope: Scope, source: SinkSource, job_id: str, deadline: float
@@ -560,27 +544,6 @@ class OperationsSourceSink(CanarySourceSink):
             "database is up, then reset again"
         )
 
-    def _host_folder(self, tenant: TenantId, source_key: str) -> Path:
-        """Return the source's folder on this host, refusing a key that is not plain."""
-        return self._host_root.joinpath(CANARY_FOLDER, *_folder_names(tenant, source_key))
-
-    def _prepare_folder(self, folder: Path, source_key: str) -> None:
-        """Create the source's folders 0755 and prove this user can write the last one."""
-        try:
-            self._make_readable_folders(folder)
-            _check_can_create(folder)
-            _check_owned_entries(folder)
-        except OSError as failure:
-            raise _folder_error(source_key, folder, failure) from failure
-
-    def _make_readable_folders(self, folder: Path) -> None:
-        """Create each folder from the canary folder down to ``folder``, all 0755."""
-        current = self._host_root
-        for part in folder.relative_to(self._host_root).parts:
-            current = current / part
-            current.mkdir(exist_ok=True)
-            _set_mode(current, _FOLDER_MODE)
-
     def _deadline(self) -> float:
         """Return the monotonic time at which the current call gives up."""
         return time.monotonic() + self._polling.wait.total_seconds()
@@ -592,75 +555,6 @@ class OperationsSourceSink(CanarySourceSink):
             return False
         await self._polling.sleep(min(_POLL_INTERVAL_SECONDS, remaining))
         return True
-
-
-def check_canary_folder(host_root: Path) -> None:
-    """Prove this user can write the canary folder and every folder in it.
-
-    A file is created in each folder and removed again, and an entry another user owns
-    is refused. Before the first reset, when the canary folder does not exist yet,
-    ``host_root`` is checked instead, since the canary folder is created there.
-
-    Args:
-        host_root: The folder the stack mounts into its workers, as this host sees it.
-
-    Raises:
-        HarborUnavailableError: A folder cannot be written. The message names it.
-    """
-    canary = host_root / CANARY_FOLDER
-    if not canary.is_dir():
-        folders = [host_root]
-    else:
-        below = sorted(
-            path for path in canary.rglob("*") if path.is_dir() and not path.is_symlink()
-        )
-        folders = [canary, *below]
-    for folder in folders:
-        try:
-            _check_can_create(folder)
-            if folder != host_root:
-                _check_owned_entries(folder)
-        except OSError as failure:
-            raise HarborUnavailableError(
-                f"cannot write {folder} ({_failure_name(failure)}); make it and everything in "
-                "it writable by this user, then reset again"
-            ) from failure
-
-
-def _check_can_create(folder: Path) -> None:
-    """Create a file in ``folder`` and remove it, raising ``OSError`` if either fails."""
-    descriptor, probe = tempfile.mkstemp(dir=folder, prefix=_WRITE_CHECK_PREFIX)
-    os.close(descriptor)
-    os.unlink(probe)
-
-
-def _check_owned_entries(folder: Path) -> None:
-    """Refuse an entry of ``folder`` that another user owns.
-
-    This user could neither rewrite such an entry nor set its mode.
-
-    Args:
-        folder: Folder whose entries this user must own.
-
-    Raises:
-        PermissionError: An entry of the folder belongs to another user.
-    """
-    owner = os.geteuid()
-    if any(path.lstat().st_uid != owner for path in folder.iterdir()):
-        raise PermissionError(errno.EPERM, "an entry belongs to another user")
-
-
-def _folder_error(source_key: str, folder: Path, failure: OSError) -> HarborUnavailableError:
-    """Return the error for a source folder this user could not write, naming no file."""
-    return HarborUnavailableError(
-        f"canary source {source_key}: cannot write its folder {folder} "
-        f"({_failure_name(failure)}); make it writable by this user, then reset again"
-    )
-
-
-def _failure_name(failure: OSError) -> str:
-    """Return an ``OSError``'s type and reason, without the file name it may carry."""
-    return f"{type(failure).__name__}: {failure.strerror or 'no reason given'}"
 
 
 def _refuse_unusable(connection: ConnectionOut, scope: Scope) -> None:
@@ -743,59 +637,6 @@ def _connection_body(source_key: str, source_path: PurePosixPath) -> ConnectionW
 def _normalized(text: str) -> str:
     """Return ``text`` with each run of whitespace turned into one space."""
     return " ".join(text.split())
-
-
-def _folder_names(tenant: TenantId, source_key: str) -> tuple[str, str]:
-    """Return the tenant's and the source's folder names, each a plain file name."""
-    return _plain_name(tenant), _plain_name(source_key)
-
-
-def _plain_name(name: str) -> str:
-    """Return ``name`` when it is a plain file name, with no path or leading dot in it.
-
-    Args:
-        name: A tenant ID, source key or document name that becomes one path part.
-
-    Returns:
-        The name, unchanged.
-
-    Raises:
-        ValueError: ``name`` holds a path separator, starts with a dot or is empty.
-    """
-    if _PLAIN_NAME.fullmatch(name) is None:
-        raise ValueError("canary source keys and document names must each be a plain file name")
-    return name
-
-
-def _write_readable_file(path: Path, data: bytes) -> bool:
-    """Write ``data`` unless the file already holds it, then make the file 0644.
-
-    Args:
-        path: The document's file.
-        data: The bytes the file must hold.
-
-    Returns:
-        Whether the file was written.
-    """
-    unchanged = path.is_file() and path.read_bytes() == data
-    if not unchanged:
-        path.write_bytes(data)
-    _set_mode(path, _FILE_MODE)
-    return not unchanged
-
-
-def _set_mode(path: Path, mode: int) -> None:
-    """Give ``path`` exactly ``mode``, whatever the umask gave it when it was created."""
-    if stat.S_IMODE(path.stat().st_mode) != mode:
-        path.chmod(mode)
-
-
-def _remove(path: Path) -> None:
-    """Delete a file, link or folder the source no longer names."""
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
-    else:
-        path.unlink()
 
 
 def _sink_source(connection: ConnectionOut) -> SinkSource:

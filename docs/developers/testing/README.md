@@ -207,32 +207,43 @@ HARBORRAG_ACL_TEST_FALKORDB_URL=redis://127.0.0.1:6379 \
 groups, memberships, grants and keys, and the projects, sources and documents the corpus
 names. It touches no other tenant.
 
-Before you run it, check that:
+Check these settings before running the reset.
 
-- the development stack is up, and the CLI reaches its PostgreSQL through
-  `HARBORRAG_CONTROL_DB_URL`, exported or as a line in `env/.env.database`;
+- The development stack is up, and the CLI reaches its PostgreSQL through
+  `HARBORRAG_CONTROL_DB_URL`, exported or as a line in `env/.env.database`.
+- `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` points to a mode `0600` file containing the
+  management DSN. The reset uses that login for access changes and local operations.
+  The management DSN, control URL and optional `HARBORRAG_ACCESS_DB_URL` must all specify
+  the same driver, host, port, database name and query options. Login credentials may differ.
 - `HARBORRAG_ENV` is `dev`, exported or as a line in `env/.env.api`. The reset refuses to
   run when it names another environment, and also when nothing names it.
-  `scripts/deployment/dev.sh` copies the line from `env-example/.env.api.example`;
+  `scripts/deployment/dev.sh` copies the line from `env-example/.env.api.example`.
 - `HARBORRAG_LOCAL_SOURCE_ROOT` names the folder the workers read local sources from, such
   as `/data/sources`. If `env/.env.database` lacks it, add it as
-  `env-example/.env.database.example` has it;
-- the folder that `LOCAL_SOURCE_PATH` in `env/.env.connector` names, `docs` by default,
+  `env-example/.env.database.example` has it.
+- The folder that `LOCAL_SOURCE_PATH` in `env/.env.connector` names, `docs` by default,
   exists and you can write to it. The stack mounts that folder into its workers. Write it
   as a plain `LOCAL_SOURCE_PATH=<folder>` line, with no `export` and no spaces around `=`,
   because `scripts/deployment/dev.sh` reads only that form.
 
-Run it from the checkout root:
+Run the command from the checkout root.
 
 ```bash
 harborrag acl canary-reset --yes
 ```
 
 Before it revokes any key, the command checks that it can write the keys file's folder, the
-canary folder and every folder in it. It also goes through every canary connection the stack
-already holds. One being removed, or of another source type, stops the reset with a message
-that says what to do. One whose folder, `fail_on_error` or `checksum_mode` differs from what
-the reset creates is put back.
+canary folder and every folder in it. Use a POSIX mount with directory-relative file
+operations. The reset refuses links, special files and entries owned by another user.
+It also stops if a file occupies a tenant or source folder, or a directory occupies a
+document path.
+It checks project and connection names together across both tenants before repairing
+any connection. For example, only `canary-internal-eng/extra` is removable. A connection
+called `extra` in a different project stops the reset.
+
+The command stops if a connection is being removed or uses a connector other than
+`local_file`. After checking all connections, it restores the expected folder,
+`fail_on_error` and `checksum_mode` for each source it keeps.
 
 The reset writes the corpus documents to `.harborrag-acl-canary/<tenant>/<source>/` inside
 the mounted folder, with folders at mode 0755 and files at 0644 so the workers' own user can
@@ -254,12 +265,18 @@ going at the end is left running, and the message gives the command that cancels
 removal still going is named by its job, and the command can take a little longer to exit
 while that removal ends in the background.
 
-If the reset fails, it revokes every key it issued and leaves the keys file as it was. When
-some keys could not be revoked, the message says how many, and the next reset revokes them.
+If resetting the tenants fails, the command tries to revoke every key it issued and
+leaves the keys file as it was. When some keys could not be revoked, the message says
+how many, and the next reset revokes them.
 The old file may then hold revoked keys, so run the reset again. Interrupting it with Ctrl-C
 exits with code 130, revokes nothing and writes no keys file. The keys it issued so far stay
 valid with their raw values lost, and the old file may hold revoked keys, so run the reset
 again then too.
+
+If writing fails before the atomic rename, the previous file remains and the newly
+issued keys are valid but their raw values are lost. Run the reset again.
+If the directory sync fails after the rename, the new keys are already live in the
+file. Check the file after any crash because the rename might not have persisted.
 
 The reset closes its connections to the control database when it ends. If closing fails
 after a reset that succeeded, the command still writes the keys file, then exits 1 with a
