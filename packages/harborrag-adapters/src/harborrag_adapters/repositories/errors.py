@@ -38,6 +38,7 @@ class MissingOptionalDependencyError(ImportError):
     """
 
     def __init__(self, distribution: str) -> None:
+        """Identify the missing distribution for the provider registry."""
         super().__init__(f"{distribution} is not installed")
         self.distribution = distribution
 
@@ -51,6 +52,7 @@ class SchemaAheadOfBuildError(RuntimeError):
     """
 
     def __init__(self, *, database_revision: str, build_head: str) -> None:
+        """Include both revisions so the operator can select a compatible build."""
         super().__init__(
             f"control-plane database is at schema revision {database_revision}, newer than "
             f"this build's head {build_head}; it was migrated by a newer HarborRAG build. "
@@ -70,6 +72,7 @@ class HarborStorageError(RuntimeError):
         context: StorageErrorContext,
         original: Exception | None = None,
     ) -> None:
+        """Keep the public message separate from the provider exception."""
         super().__init__(message)
         self.context = context
         self.original = original
@@ -172,6 +175,7 @@ class StorageFailure(StrEnum):
     TIMEOUT = "timed out"
     RATE_LIMITED = "rate limited"
     REJECTED = "request rejected"
+    UNAUTHORIZED = "credentials refused"
 
 
 _FAILURE_ERRORS: dict[StorageFailure, tuple[type[HarborStorageError], bool]] = {
@@ -179,6 +183,7 @@ _FAILURE_ERRORS: dict[StorageFailure, tuple[type[HarborStorageError], bool]] = {
     StorageFailure.TIMEOUT: (HarborStorageTimeoutError, True),
     StorageFailure.RATE_LIMITED: (HarborStorageRateLimitError, True),
     StorageFailure.REJECTED: (HarborStorageValidationError, False),
+    StorageFailure.UNAUTHORIZED: (HarborStorageAuthorizationError, False),
 }
 
 
@@ -193,7 +198,7 @@ def storage_failure_error(
     The message names only the backend, operation and kind, never vendor text.
 
     Args:
-        failure: What went wrong; every kind but ``REJECTED`` is retryable.
+        failure: What went wrong. Rejected requests and refused credentials are permanent.
         context: Context of the failed operation.
         status_code: Vendor status code, kept on the context for diagnostics.
 

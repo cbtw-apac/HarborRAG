@@ -173,7 +173,7 @@ class LastIngestionOut(BaseModel):
 
 
 class ConnectionStatsOut(BaseModel):
-    """Counts the stores answer cheaply; null where they cannot."""
+    """Counts the stores answer cheaply, null where they cannot."""
 
     documents: int | None
     chunks: int | None
@@ -191,9 +191,12 @@ class ConnectionOut(BaseModel):
     connection_ref: str = Field(
         description="project_id/connection_id; used in filters, documents and keys"
     )
+    source_id: str = Field(description="Source ID that access grants name")
     name: str
     credentials: dict[str, CredentialValueOut] = Field(
-        description="Fields from the source type's auth schema. Secret fields read back as SecretStatus."
+        description=(
+            "Fields from the source type's auth schema. Secret fields read back as SecretStatus."
+        )
     )
     config: dict[str, Any] = Field(description="What to sync, per the source type's config_schema")
     advanced: dict[str, Any] = Field(
@@ -373,7 +376,7 @@ class PreviewOut(BaseModel):
 
 
 class ConnectionTestOut(BaseModel):
-    """The checks run against a connection; nothing is stored."""
+    """The checks run against a connection, which store nothing."""
 
     ok: bool
     checks: list[CheckOut]

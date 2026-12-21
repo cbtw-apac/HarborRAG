@@ -23,7 +23,11 @@ from harborrag_core.ingestion import IngestionTaskState
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessScope
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
-from harborrag_engine.control_plane.connection_views import ANY_VERSION, ingestion_view
+from harborrag_engine.control_plane.connection_views import (
+    ANY_VERSION,
+    IngestionViewOptions,
+    ingestion_view,
+)
 from harborrag_runtime.application.control_plane.active_runs import SETTLE_ROUNDS
 from harborrag_runtime.application.control_plane.connection_models import (
     ConnectionKey,
@@ -946,7 +950,11 @@ async def test_stats_errors_count_failed_documents_of_a_cancelled_latest_run(
     world.runs.counts["ing_9"] = {"published": 3, "failed": 2}
 
     view, _version = await world.service.get(CONNECTION_KEY)
-    ingestion = ingestion_view(cancelled, connection=None, progress=world.runs.counts["ing_9"])
+    ingestion = ingestion_view(
+        cancelled,
+        connection=None,
+        options=IngestionViewOptions(progress=world.runs.counts["ing_9"]),
+    )
 
     assert view["stats"]["errors"] == 2 == ingestion["counters"]["failed"]
     assert cancelled.summary.get("failed") is None

@@ -24,6 +24,8 @@ server, and give each deployment its own Temporal namespace.
 - Search over HTTP for the passages your key may read, optionally limited to projects or sources you name. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - An open chat or ingestion event stream checks its key again while it runs, and ends with an error event once the key no longer passes. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - Read one passage over HTTP by the ID a search returned; a passage your key may not read answers not found, like an unknown ID. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
+- `harborrag acl canary-reset` checks that the management DSN and stack URLs name the same database, verifies project and source ownership, and resets the development stack’s test tenants to the canary corpus. It writes the new keys to a private file. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- Connection reads, saves and lists show `source_id`, the ID a grant on one source names. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 
 #### harborrag-adapters
 
@@ -31,6 +33,7 @@ server, and give each deployment its own Temporal namespace.
 - The control database stores users, groups, memberships, grants, API keys and an audit log, and rejects a grant or membership that crosses tenants or names a source outside its project. Two read-only database roles serve permission lookups. Migration `0053` revokes `TEMPORARY` on the control database from `PUBLIC`, and stops when `PUBLIC` holds a privilege on an access table. [#175](https://github.com/cbtw-apac/HarborRAG/pull/175)
 - Permission lookups read users, groups, grants and keys from the control database through a read-only login. They fail closed when the database is slow or down, and refuse a login that could change the access tables or shadow them, a SQLite database outside `dev`, and a malformed URL. Nothing calls them yet. [#178](https://github.com/cbtw-apac/HarborRAG/pull/178)
 - The upgrade labels each existing document with the project and source of its connection, in small committed batches, without re-ingesting anything. A run that stops part way resumes where it stopped. Documents whose source no longer exists stay unlabelled and are counted in the upgrade log. Every document then names both its project and its source, or neither, and its labels must name a source of its own tenant. [#179](https://github.com/cbtw-apac/HarborRAG/pull/179)
+- Chat model telemetry records the ID of the HarborRAG key behind each call. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
 
 #### harborrag-runtime
 
@@ -39,6 +42,7 @@ server, and give each deployment its own Temporal namespace.
 - New settings for the read-only database login that permission lookups use, their timeout and how long a resolved key is reused. Outside `dev` the login is required once a later release starts reading permissions. [#178](https://github.com/cbtw-apac/HarborRAG/pull/178)
 - Set how long one FalkorDB command may run, so label checks on a large tenant can finish. [#188](https://github.com/cbtw-apac/HarborRAG/pull/188)
 - Set how many extra hits a search reads, so hits the access check removes rarely leave a page of results short. [#191](https://github.com/cbtw-apac/HarborRAG/pull/191)
+- Every protected HTTP request and MCP tool call leaves one access decision record and metrics, with IDs and counts only. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
 
 #### harborrag-core
 
@@ -54,7 +58,18 @@ server, and give each deployment its own Temporal namespace.
 - Ask the `whoami` tool which key, groups and grants your MCP calls run with. [#196](https://github.com/cbtw-apac/HarborRAG/pull/196)
 - Narrow `vector_search` to the projects or sources you name. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 
+#### Deployment
+
+- Alerts for access drift and other final-check drops, with runbooks, and an Access row on the Online overview and MCP and retrieval dashboards. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- Troubleshooting explains how to find a connection or project removal that waits on a failing cleanup, and how to release it without leaving the removed content in Qdrant. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+
 ### Changed
+
+#### Continuous integration
+
+- Draft pull requests check affected packages without starting database services. A new commit cancels older checks on the same pull request or development branch.
+- Full validation runs access-control tests once across three isolated jobs. Branches with a required merge queue can defer full validation to the queued commit.
+- Publication verifies the tagged commit and both distribution archives before the PyPI upload.
 
 #### harborrag-app
 
@@ -104,6 +119,7 @@ server, and give each deployment its own Temporal namespace.
 - Ingestion stamps the tenant, project and source on every document, chunk and graph record, and refuses an invalid source mapping. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - **Breaking.** An ingestion run started before the upgrade fails instead of indexing without labels. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - A new document version is published only when its document and every chunk carry the run's source labels. [#186](https://github.com/cbtw-apac/HarborRAG/pull/186)
+- The final-check drop counter replaces the old stale-candidate rejection counter, and the API serves it on `/metrics`, so its alerts need no OpenTelemetry export. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
 
 #### harborrag-engine
 
@@ -151,6 +167,8 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-adapters
 
 - A source or project that is being removed takes no new access grant. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- Purging a connection waits for all cleanup workers to finish, then deletes the finished jobs, their manifests and the connection’s summary state. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- Starting against a Qdrant server that refuses, does not answer or rejects the API key now fails with HarborRAG's storage error instead of the Qdrant client's own. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
 
 #### harborrag-adapters
 
@@ -167,6 +185,12 @@ server, and give each deployment its own Temporal namespace.
 - The development Compose API refreshes [environment-backed connector settings](docs/users/connections.md#refresh-imported-connections) at startup. It preserves existing filters when a mapped list is empty and skips entries assigned to a different project. [#218](https://github.com/cbtw-apac/HarborRAG/pull/218)
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - The MCP server closes all its connections at shutdown even when an earlier one fails to close. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- Deleting a connection again after a failed removal now finishes the failed cleanup before it purges, and a connection or project delete waits while a cleanup of the connection's documents keeps failing. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+
+#### harborrag-mcp-server
+
+- An MCP call refused during a permission outage before its tool runs now counts as a tool-call error, even when the audit trail cannot be written. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- Tenant IDs with an invisible or control character are refused the same way on HTTP, MCP, the CLI and `bootstrap-admin`, instead of answering as an outage or running in a stripped tenant. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
 
 #### Deployment
 
@@ -190,6 +214,10 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-app
 
 - Citation links in search results, passages read by ID and chat answers keep only the web page they point to, never a signature or credentials, and a link to an object store is left out. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
+
+#### harborrag-adapters
+
+- A model provider's error message no longer reaches Langfuse or other telemetry unless outputs are logged, because it can quote the prompt. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
 
 ### Known limitations
 

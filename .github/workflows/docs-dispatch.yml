@@ -1,7 +1,11 @@
 name: Documentation dispatch
 on:
-  release:
-    types: [published]
+  workflow_call:
+    secrets:
+      DOCS_DISPATCH_TOKEN:
+        required: true
+      DEV_TEAMS_WEBHOOK_URL:
+        required: false
   push:
     branches: [main]
     paths: ["docs/**", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
@@ -12,7 +16,10 @@ permissions:
 jobs:
   dispatch:
     runs-on: ubuntu-latest
-    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'harborrag-v')
+    timeout-minutes: 5
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'harborrag-v'))
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -23,6 +30,7 @@ jobs:
         run: |
           VERSION=$(python3 -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+            test "$RELEASE_TAG" = "harborrag-v$VERSION"
             TAG="$RELEASE_TAG"; PKG="${TAG%-v*}"
             CHANNEL=$([ "$IS_PRERELEASE" = "true" ] && echo prerelease || echo stable)
             REASON=release
@@ -170,7 +178,7 @@ jobs:
                       type: "TextBlock",
                       wrap: true,
                       spacing: "Medium",
-                      text: "Hello team, \($detail)"
+                      text: "GitHub did not confirm the documentation dispatch. Check the run logs and Actions in the destination repository before retrying."
                     },
                     {
                       type: "FactSet",

@@ -1,7 +1,8 @@
 """The handlers that answer every failure with one error envelope.
 
-Services own the exceptions they raise; these handlers only map them. A validation
-failure never repeats a submitted value or an unknown key.
+Services own the exceptions they raise, and these handlers only map them. The handler of
+HarborRAG errors also notes an access refusal on the request's access decision record. A
+validation failure never repeats a submitted value or an unknown key.
 """
 
 from __future__ import annotations
@@ -18,7 +19,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from harborrag_app.operations.errors import catalog_code, error_body
 from harborrag_app.operations.schemas.common import Error
-from harborrag_core.contracts.errors import HarborError, HarborRateLimitError
+from harborrag_core.contracts.errors import (
+    HarborError,
+    HarborRateLimitError,
+    HarborValidationError,
+)
+from harborrag_engine.security.decision import note_invalid_request, note_refusal
 
 from .middleware import TRACE_HEADER, current_trace_id
 
@@ -116,7 +122,15 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(HarborError)
     async def _harbor_error(request: Request, exc: HarborError) -> JSONResponse:
-        """Envelope a ``HarborError`` with its mapped status and catalog code."""
+        """Envelope a ``HarborError`` with its mapped status and catalog code.
+
+        An access error is first noted as the request's refusal, and a validation error as
+        an invalid request. The handler reads the error itself, so a backend outage that
+        also answers 503 is not taken for a refusal.
+        """
+        note_refusal(exc)
+        if isinstance(exc, HarborValidationError):
+            note_invalid_request()
         body = error_body(exc)
         if body.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
             logger.exception("%s returned as %s", type(exc).__name__, body.status)
@@ -128,6 +142,7 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:
         """Envelope request validation failures as ``422 validation_error``."""
+        note_invalid_request()
         body = _Body("validation_error", "Request validation failed", _validation_details(exc))
         return _respond(request, 422, body)
 

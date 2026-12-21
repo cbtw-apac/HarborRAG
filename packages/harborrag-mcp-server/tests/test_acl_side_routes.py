@@ -34,6 +34,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 
 from harborrag_core.contracts.tools import BaseTool
+from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import TenantId, new_grant_id
 from harborrag_core.security.canary_corpus import CBTW, TENANT_B
 from harborrag_core.security.grants import Grant, GrantRole, ResourceRef
@@ -292,6 +293,9 @@ async def test_tool_catalog_answers_an_outage_as_unavailable() -> None:
     [
         ("*", "tenant_id must name one tenant, not *"),
         ("t" * 129, "tenant_id must be at most 128 characters"),
+        pytest.param(f"{TENANT_B}\x00", TENANT_ID_CHARACTER_MESSAGE, id="nul"),
+        pytest.param(f"{TENANT_B}\x1f", TENANT_ID_CHARACTER_MESSAGE, id="trailing-unit-sep"),
+        pytest.param(f"{TENANT_B}\u2028", TENANT_ID_CHARACTER_MESSAGE, id="line-separator"),
     ],
 )
 async def test_tool_catalog_refuses_a_tenant_a_tool_call_would_refuse(
@@ -299,10 +303,13 @@ async def test_tool_catalog_refuses_a_tenant_a_tool_call_would_refuse(
 ) -> None:
     """The catalog's ``tenant_id`` gets the tool calls' validation, for a key and the owner.
 
-    Kills: the catalog passing ``*`` or an over-long tenant to the access check, which gave a
-    key 404 and the owner a catalog labelled ``*``.
+    The key reaches every tenant, so a tenant that got through would be looked up.
+
+    Kills: the catalog passing ``*``, an over-long tenant or one holding a control character
+    to the access check, which gave a key 404 and the owner a catalog labelled with it.
     """
     access = canary_access()
+    _seed_all_tenants_grant(access, "HR")
     app, _ = served_app(access, tools=[RecordingTool()], owner_token=OWNER_TOKEN)
 
     async with app.router.lifespan_context(app), _http(app) as http:
@@ -314,6 +321,36 @@ async def test_tool_catalog_refuses_a_tenant_a_tool_call_would_refuse(
     assert [(response.status_code, response.json()) for response in responses] == [
         (422, {"error": message})
     ] * 2
+    assert access.store.calls["locate"] == 0
+
+
+async def test_playground_refuses_a_lone_surrogate_tenant_as_invalid() -> None:
+    """A tenant ending in a lone surrogate, valid JSON text, answers 422 before any lookup.
+
+    The body is sent as ASCII JSON, so the surrogate arrives as a JSON escape, which
+    ``json.loads`` keeps.
+
+    Kills: surrogates left out of the tenant rule, so the scope model refuses the tenant
+    with an unexpected error and the call answers 500.
+    """
+    access = canary_access()
+    _seed_all_tenants_grant(access, "HR")
+    app, _ = served_app(access, tools=[RecordingTool()])
+    body = json.dumps(
+        {"name": RECORDING_PROBE, "arguments": {"tenant_id": f"{TENANT_B}\ud800"}}
+    ).encode("ascii")
+
+    async with app.router.lifespan_context(app), _http(app) as http:
+        response = await http.post(
+            CALL_ROUTE,
+            headers={**_bearer(access.keys["hr.user"]), "Content-Type": "application/json"},
+            content=body,
+        )
+
+    assert (response.status_code, response.json()) == (
+        422,
+        {"error": TENANT_ID_CHARACTER_MESSAGE},
+    )
     assert access.store.calls["locate"] == 0
 
 
@@ -373,6 +410,39 @@ async def test_explorer_binds_the_callers_tenant() -> None:
     (request,) = retrieval.requests
     assert request.access.tenant_id == CBTW
     assert str(raised.value) == NOT_FOUND_TEXT
+
+
+@pytest.mark.parametrize(
+    ("tool", "tenant"),
+    [
+        ("explorer_search", f"{CBTW}\n"),
+        ("explorer_search", f"\t{CBTW}"),
+        ("explorer_search", "\x1f"),
+        ("open_explorer", f"{CBTW}\u2028"),
+        ("open_explorer", f"{CBTW}\u200b"),
+    ],
+)
+async def test_explorer_rejects_invisible_characters_before_binding(tool: str, tenant: str) -> None:
+    """A malformed tenant cannot turn into a valid search or an implicit home tenant."""
+    pytest.importorskip("prefab_ui")
+    access = canary_access()
+    retrieval = RecordingRetrieval()
+    app, registry = _explorer_app(access, VectorSearchTool(reader=retrieval))
+    arguments = {"tenant_id": tenant}
+    if tool == "explorer_search":
+        arguments["query"] = CANARY_QUERY
+
+    async with app.router.lifespan_context(app):
+        async with mcp_client(app, f"Bearer {access.keys['hr.user']}") as client:
+            with pytest.raises(ToolError) as raised:
+                await client.call_tool(tool, arguments)
+
+    assert str(raised.value) == TENANT_ID_CHARACTER_MESSAGE
+    assert retrieval.requests == []
+    assert access.store.calls["locate"] == 0
+    [(principal, _), (actor, error)] = _explorer_refusals(registry)
+    assert principal == actor != "unauthenticated"
+    assert error == "HarborValidationError"
 
 
 def _explorer_refusals(registry: McpServer) -> list[tuple[object, object]]:

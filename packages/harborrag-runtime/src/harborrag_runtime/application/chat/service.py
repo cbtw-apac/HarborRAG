@@ -423,6 +423,7 @@ class ChatApplicationService:
                 history=history,
                 model=options.model,
                 trace_id=options.trace_id,
+                key_id=options.key_id,
             )
         except MODEL_FAILURES as exc:
             raise ChatModelUnavailableError("The chat model is unavailable") from exc

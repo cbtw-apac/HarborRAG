@@ -53,6 +53,7 @@ from harborrag_engine.security.access_admin_service import (
 )
 from harborrag_engine.security.access_service import AccessService, AccessServiceOptions
 from harborrag_runtime.config.settings import CONTROL_DB_POOL_RECYCLE_SECONDS
+from harborrag_runtime.observability.access_telemetry import shared_access_telemetry
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -119,7 +120,8 @@ def open_access_resources(settings: RuntimeSettings) -> AccessResources:
 
     In dev with no ``access_db_url`` the control database login is used and the
     read-only check is off. The check runs only for an explicit PostgreSQL URL outside
-    dev. Errors name the setting at fault, never its URL.
+    dev. Errors name the setting at fault, never its URL. The service reports to the
+    process's shared access telemetry.
 
     Args:
         settings: Runtime settings; ``access_*`` fields and ``env`` decide the wiring.
@@ -148,6 +150,7 @@ def open_access_resources(settings: RuntimeSettings) -> AccessResources:
             environment=settings.env,
             cache_ttl=timedelta(seconds=settings.access_cache_ttl_seconds),
         ),
+        telemetry=shared_access_telemetry(),
     )
     return AccessResources(
         service=service, reader=reader, engine=engine, check_login_is_read_only=check
@@ -239,6 +242,39 @@ def _forget_login_check(check: asyncio.Task[tuple[str, ...]]) -> None:
     _running_login_checks.discard(check)
     if not check.cancelled():
         check.exception()
+
+
+def validate_canary_database(settings: RuntimeSettings, *, stack_dsn: str) -> None:
+    """Require management, ingestion and access logins to name the same database.
+
+    Args:
+        settings: The operator settings with the management file's DSN.
+        stack_dsn: The stack control database URL before the management override.
+
+    Raises:
+        HarborConfigurationError: A target is missing, invalid or differs. Only login
+            credentials may differ. Query options can redirect a connection.
+    """
+    management = _database_target(
+        settings.control_db_url.get_secret_value(), "HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE"
+    )
+    targets = [(stack_dsn, CONTROL_DB_VARIABLE)]
+    if settings.access_db_url is not None:
+        targets.append(_access_dsn(settings))
+    for dsn, variable in targets:
+        if _database_target(dsn, variable) != management:
+            raise HarborConfigurationError(
+                f"{variable} must name the same database as HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE"
+            )
+
+
+def _database_target(dsn: str, variable: str) -> sa.URL:
+    """Compare explicit database names independently of their login credentials."""
+    with _url_errors_name(variable):
+        url = sa.make_url(dsn)
+    if not url.database or is_memory_sqlite_url(url):
+        raise HarborConfigurationError(f"{variable} must name a persistent database")
+    return url._replace(username=None, password=None)
 
 
 def _access_dsn(settings: RuntimeSettings) -> tuple[str, str]:

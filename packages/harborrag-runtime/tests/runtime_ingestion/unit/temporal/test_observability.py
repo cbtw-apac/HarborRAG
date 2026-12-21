@@ -20,7 +20,7 @@ from harborrag_engine.ingestion.chunking.schemas import ChunkingStatistics
 from harborrag_engine.ingestion.release.models import DocumentReleaseOutcome
 from harborrag_engine.ingestion.release.stage_models import RawCaptureStageResult
 from harborrag_engine.ingestion.source.models import PlannedDocumentRelease
-from harborrag_engine.security import DropReason
+from harborrag_engine.security import NO_OPERATION, DropReason
 from harborrag_runtime.ingestion.observability import (
     ArtifactMetricKind,
     ChunkMetricKind,
@@ -265,7 +265,7 @@ def test_stage_observation_isolates_span_and_metric_failures() -> None:
 def test_domain_counters_use_bounded_labels_and_never_record_zeroes() -> None:
     """Unknown connector types collapse to ``other`` and zero amounts record nothing.
 
-    Only a final-check drop for a stale version counts as a stale rejection.
+    Final-check drops go to the access telemetry, so the retired stale counter is absent.
     """
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
 
@@ -316,7 +316,7 @@ def test_domain_counters_use_bounded_labels_and_never_record_zeroes() -> None:
         'harborrag_temporal_worker_slot_saturation{task_queue="harborrag-discovery"} 1.0' in output
     )
     assert "harborrag_ingestion_cleanup_backlog 3.0" in output
-    assert "harborrag_retrieval_stale_candidates_rejected_total 2.0" in output
+    assert "harborrag_retrieval_stale_candidates_rejected_total" not in output
 
 
 @pytest.mark.acl
@@ -326,22 +326,26 @@ def test_out_of_scope_drops_are_counted_and_warned_about(
     """A point whose labels drifted from PostgreSQL is dropped loudly, by count only.
 
     Mutants killed: ``OUT_OF_SCOPE`` left out of the metric, or dropped with no warning, so
-    nobody learns the projection drifted; a warning for any other reason; and a reason with
-    no series until its first drop, which an ``increase`` alert cannot see.
+    nobody learns the projection drifted; and a warning for any other reason.
     """
     telemetry = IngestionTelemetry(registry=CollectorRegistry())
-    name = "harborrag_access_final_check_dropped_total"
-    before = generate_latest(telemetry.registry).decode()
+
+    def counted(reason: DropReason) -> float:
+        labels = {"reason": reason.value, "operation": NO_OPERATION}
+        name = "harborrag_access_final_check_dropped_total"
+        return telemetry.registry.get_sample_value(name, labels) or 0.0
+
+    before = {reason: counted(reason) for reason in DropReason}
 
     telemetry.record_final_check_drops({DropReason.NOT_ACTIVE: 2})
     quiet = [record for record in caplog.records if record.levelno >= logging.WARNING]
     telemetry.record_final_check_drops({DropReason.NOT_ACTIVE: 1, DropReason.OUT_OF_SCOPE: 3})
 
-    after = generate_latest(telemetry.registry).decode()
-    for reason in DropReason:
-        assert f'{name}{{reason="{reason.value}"}} 0.0' in before
-    assert f'{name}{{reason="not_active"}} 3.0' in after
-    assert f'{name}{{reason="out_of_scope"}} 3.0' in after
+    added = {reason: counted(reason) - before[reason] for reason in DropReason}
+    assert {reason: count for reason, count in added.items() if count} == {
+        DropReason.NOT_ACTIVE: 3,
+        DropReason.OUT_OF_SCOPE: 3,
+    }
     assert quiet == []
     (warning,) = [record for record in caplog.records if record.levelno == logging.WARNING]
     assert "retrieval.final_check_out_of_scope" in warning.getMessage()

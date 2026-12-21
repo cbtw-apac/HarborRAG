@@ -1,8 +1,10 @@
-"""The FalkorDB graph refuses a read without the caller's access scope."""
+"""The FalkorDB graph builds its access parameters and predicate from the caller's scope.
+
+The refusal of every read without a scope runs in the graph port contract, with the
+fakes, in ``packages/harborrag-runtime/tests/acl/test_graph_port_access_contract.py``.
+"""
 
 from __future__ import annotations
-
-from collections.abc import Awaitable, Callable
 
 import pytest
 
@@ -14,17 +16,9 @@ from harborrag_adapters.repositories.graph.falkordb.knowledge_support import (
     access_parameters,
     access_predicate,
 )
-from harborrag_core.chunking import RelationType
 from harborrag_core.contracts.errors import HarborAccessFilterRequiredError
 from harborrag_core.ports.indexing import GRAPH_ACCESS_REQUIRED_MESSAGE
-from harborrag_core.retrieval import (
-    GraphAccessScope,
-    GraphNodeResolutionQuery,
-    GraphNodeSelectorKind,
-    GraphPathQuery,
-    GraphSubgraphQuery,
-    GraphTripletQuery,
-)
+from harborrag_core.retrieval import GraphAccessScope
 from harborrag_core.storage import StorageOperationContext
 
 from .fakes import FakeFalkorDBClient, FakeQueryResult, HeaderItem
@@ -38,53 +32,6 @@ REFUSED_SCOPES = pytest.mark.parametrize(
     [None, GraphAccessScope(tenant_shared=True)],
     ids=["none", "tenant_shared"],
 )
-
-type _Read = Callable[[FalkorKnowledgeGraphRepository, GraphAccessScope | None], Awaitable[object]]
-"""One graph read other than ``traverse``, called with the scope under test."""
-
-OTHER_READS: dict[str, _Read] = {
-    "search_triplets": lambda repository, scope: repository.search_triplets(
-        GraphTripletQuery(predicate=RelationType.CONTAINS, access_scope=scope), context=CONTEXT
-    ),
-    "find_paths": lambda repository, scope: repository.find_paths(
-        GraphPathQuery(start_node="node-a", end_node="node-b", access_scope=scope),
-        context=CONTEXT,
-    ),
-    "expand_subgraph": lambda repository, scope: repository.expand_subgraph(
-        GraphSubgraphQuery(start_node="node-a", access_scope=scope), context=CONTEXT
-    ),
-    "resolve_nodes": lambda repository, scope: repository.resolve_nodes(
-        GraphNodeResolutionQuery(
-            selector_kind=GraphNodeSelectorKind.NODE_KEY, value="node-a", access_scope=scope
-        ),
-        context=CONTEXT,
-    ),
-}
-"""Every graph read besides ``traverse``, keyed by its method name."""
-
-
-class _RecordingFactory:
-    """Tenant graph client factory that keeps every client it opens.
-
-    Each client answers one read with no paths, so a read that should not have run
-    shows up in ``read_calls`` rather than as an error.
-
-    Attributes:
-        clients: Every client created, in order.
-    """
-
-    clients: list[FakeFalkorDBClient]
-
-    def __init__(self) -> None:
-        self.clients = []
-
-    def create(self, graph_name: str, *, readonly: bool) -> FakeFalkorDBClient:
-        """Open a recording client for ``graph_name``."""
-        del graph_name, readonly
-        client = FakeFalkorDBClient()
-        client.read_results = [_no_paths()]
-        self.clients.append(client)
-        return client
 
 
 def _no_paths() -> FakeQueryResult:
@@ -112,50 +59,6 @@ def test_the_access_predicate_has_no_unrestricted_disjunct() -> None:
     """Kills the unrestricted disjunct reopened by a parameter."""
     assert "unrestricted" not in access_predicate("node")
     assert not any("unrestricted" in key for key in access_parameters(LISTED))
-
-
-@REFUSED_SCOPES
-@pytest.mark.asyncio
-async def test_traverse_without_scope_refused_before_any_query(
-    scope: GraphAccessScope | None,
-) -> None:
-    """Kills the refusal placed after ``database_for`` opens a tenant client, or after ``read``."""
-    factory = _RecordingFactory()
-    repository = FalkorKnowledgeGraphRepository(
-        FalkorDBGraphConfig(tenant_isolation=True), client_factory=factory
-    )
-
-    with pytest.raises(HarborAccessFilterRequiredError):
-        await repository.traverse(
-            "chunk-1",
-            max_depth=2,
-            max_nodes=10,
-            direction="both",
-            access_scope=scope,
-            context=CONTEXT,
-        )
-
-    assert [call for client in factory.clients for call in client.read_calls] == []
-    assert factory.clients == []
-
-
-@REFUSED_SCOPES
-@pytest.mark.parametrize("read", sorted(OTHER_READS))
-@pytest.mark.asyncio
-async def test_every_other_read_without_scope_refused_before_any_client(
-    read: str, scope: GraphAccessScope | None
-) -> None:
-    """Kills a read that opens its tenant client before the refusal."""
-    factory = _RecordingFactory()
-    repository = FalkorKnowledgeGraphRepository(
-        FalkorDBGraphConfig(tenant_isolation=True), client_factory=factory
-    )
-
-    with pytest.raises(HarborAccessFilterRequiredError):
-        await OTHER_READS[read](repository, scope)
-
-    assert [call for client in factory.clients for call in client.read_calls] == []
-    assert factory.clients == []
 
 
 @pytest.mark.asyncio

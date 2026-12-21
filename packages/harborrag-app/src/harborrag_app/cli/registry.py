@@ -1,4 +1,4 @@
-"""Which operation each CLI command calls, and what has no counterpart on the other side.
+"""Which operation each CLI command calls, and what has no counterpart.
 
 Owns the classification the parity check holds the CLI and HTTP to: every operationId of the
 OpenAPI export is a command's operation or HTTP-only, and every command maps to an operation,
@@ -75,7 +75,9 @@ HTTP_ONLY: Mapping[str, str] = {
     "me": "Describes the presented API key; the CLI acts as the local operator",
     "search": "Searches as the presented key; the CLI chats instead",
     "read_evidence": "Reads a search hit's passage as the presented key; the CLI chats instead",
-    "create_chat_session": "Chat sessions belong to the web chat; `chat --session-id` continues one",
+    "create_chat_session": (
+        "Chat sessions belong to the web chat; `chat --session-id` continues one"
+    ),
     "list_chat_sessions": "Browsing chat history is a web console view",
     "list_conversation_messages": "Reading back a session's messages is a web console view",
     "list_searchable_connections": "Feeds the chat's connection picker for readers",
@@ -105,5 +107,6 @@ CLI_ONLY: Mapping[str, str] = {
         "Checks stored points and graph records carry their labels; writes no label and "
         "creates no collection"
     ),
+    "acl canary-reset": "Development-stack test data; no HTTP route",
 }
 """Commands with no operation, by path after ``harborrag``, with the reason."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterator
 from pathlib import Path
@@ -17,6 +18,7 @@ from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.domain.project import Project
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
+from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
 from harborrag_runtime.application.control_plane.projects import ProjectService
 from harborrag_runtime.config.connectors.models import to_connector_config, validate
 from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connection_world
@@ -73,7 +75,7 @@ def client(
 
 
 def test_source_types_publish_every_v2_type(client: TestClient) -> None:
-    """The source types list the five v2 types, with Jira's API token write-only and secret."""
+    """The five v2 source types are listed, Jira's API token secret and write-only."""
     response = client.get("/v1/admin/source-types")
     jira = next(item for item in response.json()["items"] if item["source_type"] == "jira")
 
@@ -94,7 +96,7 @@ def test_source_types_publish_every_v2_type(client: TestClient) -> None:
 def test_three_calls_add_a_jira_connection(
     client: TestClient, app_service: _ConnectionApp, access: AccessFixture
 ) -> None:
-    """A PUT creates the Jira connection with 201 and a masked token, then a POST starts a run."""
+    """A PUT creates the Jira connection with a masked token, then a POST starts a run."""
     created = client.put(_PATH, json=_BODY)
     started = client.post(
         "/v1/admin/ingestions", json={"project_id": "demo", "connection_id": "demo-tickets"}
@@ -125,10 +127,30 @@ def test_three_calls_add_a_jira_connection(
     assert overwritten.status_code == 200 and overwritten.headers["ETag"] == 'W/"rev-2"'
 
 
+def test_connection_out_carries_its_access_source_id(
+    client: TestClient, app_service: _ConnectionApp
+) -> None:
+    """Saved, read and listed connections name the source ID that access grants name.
+
+    Mutant killed: the view leaves the stored row's ID out, or puts the connection's
+    ``connection_id`` or ref in its place.
+    """
+    saved = client.put(_PATH, json=_BODY).json()
+    read = client.get(_PATH).json()
+    listed = client.get("/v1/admin/connections", params={"project_id": "demo"}).json()["items"]
+
+    stored = asyncio.run(
+        app_service.connection_service.stored(ConnectionKey("acme", "demo", "demo-tickets"))
+    )
+    assert stored.id not in {"demo-tickets", "demo/demo-tickets"}
+    assert saved["source_id"] == read["source_id"] == stored.id
+    assert [item["source_id"] for item in listed] == [stored.id]
+
+
 def test_the_raw_token_reaches_no_log_line(
     client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The raw API token appears in no log line across create, run, rename, read and test."""
+    """The raw API token is in no log line across create, run, rename, read and test."""
     caplog.set_level(logging.DEBUG)
 
     client.put(_PATH, json=_BODY)
@@ -145,7 +167,7 @@ def test_the_raw_token_reaches_no_log_line(
 
 
 def test_put_errors_follow_the_spec(client: TestClient) -> None:
-    """PUT answers stale, duplicate, retyped, invalid and unknown requests with the spec errors."""
+    """PUT answers stale, duplicate, retyped, invalid and unknown bodies per the spec."""
     client.put(_PATH, json=_BODY)
 
     stale = client.put(_PATH, json=_BODY, headers={"If-Match": 'W/"rev-9"'})
@@ -220,7 +242,7 @@ def test_list_test_sync_and_delete(
 def test_the_list_filters_by_the_deleting_status_and_by_an_active_schedule(
     client: TestClient, app_service: _ConnectionApp
 ) -> None:
-    """The connection list filters by the deleting status and by having an active schedule."""
+    """The list filters by the deleting status and by having an active schedule."""
     client.put(_PATH, json=_BODY)
     client.put("/v1/admin/projects/demo/connections/demo-wiki", json=_BODY)
     connections = app_service.world.control_plane.connections
@@ -242,7 +264,7 @@ def test_the_list_filters_by_the_deleting_status_and_by_an_active_schedule(
 
 
 def test_a_connection_without_schedules_has_no_next_run(client: TestClient) -> None:
-    """A connection with no schedule reports a null next_run_at on create, read and list."""
+    """A connection with no schedule has a null next_run_at on create, read and list."""
     created = client.put(_PATH, json=_BODY)
 
     listed = client.get("/v1/admin/connections").json()["items"]
@@ -253,7 +275,7 @@ def test_a_connection_without_schedules_has_no_next_run(client: TestClient) -> N
 
 
 def test_projects_and_reader_chips(client: TestClient, access: AccessFixture) -> None:
-    """Projects can be created, renamed and deleted, and a tenant reader sees the connections."""
+    """Projects are created, renamed and deleted, and a tenant reader sees connections."""
     created = client.put("/v1/admin/projects/hr", json={"project_name": "HR"})
     updated = client.put(
         "/v1/admin/projects/hr", json={"project_name": "HR team"}, headers={"If-Match": 'W/"rev-1"'}
@@ -279,7 +301,7 @@ def test_projects_and_reader_chips(client: TestClient, access: AccessFixture) ->
 def test_the_tenant_comes_from_the_credential_or_x_tenant_id(
     client: TestClient,
 ) -> None:
-    """The tenant comes from the credential or X-Tenant-Id, and a foreign X-Tenant-Id gets 404."""
+    """The tenant comes from the credential or X-Tenant-Id, and a foreign one gets 404."""
     own = client.get("/v1/admin/connections")
     picked = client.get("/v1/admin/connections", headers={"X-Tenant-Id": "acme"})
     foreign = client.get("/v1/admin/connections", headers={"X-Tenant-Id": "other"})
@@ -295,7 +317,7 @@ def test_listing_ingestions_is_not_deprecated(client: TestClient) -> None:
 
 
 def test_openapi_documents_the_connection_routes(client: TestClient) -> None:
-    """OpenAPI documents the connection routes and omits the removed sync and v1 routes."""
+    """OpenAPI documents the connection routes, not the removed sync and v1 routes."""
     schema = client.app.openapi()  # type: ignore[attr-defined]
     paths = schema["paths"]
 
@@ -316,7 +338,7 @@ def test_openapi_documents_the_connection_routes(client: TestClient) -> None:
 def test_local_connections_stay_inside_the_source_root(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A local path outside the source root is refused with 422, and one inside is created."""
+    """A local path outside the source root gets 422, and one inside it is created."""
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", str(tmp_path))
     body = {"source_type": "local_file", "credentials": {}, "config": {"source_path": "/proc/self"}}
 
@@ -360,7 +382,7 @@ def test_templates_are_offered_per_setup(client: TestClient) -> None:
 def test_every_template_creates_a_connection_that_builds_its_connector(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Every published template body creates a connection whose connector can then be built."""
+    """Every published template creates a connection whose connector then builds."""
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", "/data/sources")
     monkeypatch.delenv("LOCAL_SOURCE_PATH", raising=False)
     templates = _templates(client, _ROUTE, "put")
@@ -462,7 +484,7 @@ def test_connection_created_without_advanced_settings_stores_no_overrides(
 
 
 def test_sharepoint_page_size_above_100_is_refused_without_saving(client: TestClient) -> None:
-    """A SharePoint page size above 100 answers 422 on create and update and saves nothing."""
+    """A SharePoint page size above 100 gets 422 on create and update, saving nothing."""
     body = _templates(client, _ROUTE, "put")["sharepoint-device_code"]["value"]
     path = "/v1/admin/projects/demo/connections/sharepoint-docs"
 
@@ -536,7 +558,7 @@ def test_put_body_schema_documents_method_and_secret_shapes(client: TestClient) 
 def test_a_body_built_only_from_the_published_schema_is_accepted(
     client: TestClient, source_type: str
 ) -> None:
-    """A body built only from a source type's published schemas is accepted per auth method."""
+    """A body built only from a type's published schemas is accepted per auth method."""
     described = next(
         item
         for item in client.get("/v1/admin/source-types").json()["items"]
@@ -559,7 +581,7 @@ def test_a_body_built_only_from_the_published_schema_is_accepted(
 
 
 def _sample(schema: dict[str, Any]) -> dict[str, Any]:
-    """Fill the required fields of ``schema``, plus the first ``anyOf`` branch, from the schema alone."""
+    """Fill ``schema``'s required fields and first ``anyOf`` branch from it alone."""
     required = list(schema.get("required", []))
     for option in schema.get("anyOf", [])[:1]:
         required.extend(option.get("required", []))
@@ -580,7 +602,7 @@ def _sample(schema: dict[str, Any]) -> dict[str, Any]:
 def test_local_connections_need_a_source_root_through_the_api(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A local connection is refused on put and test without a source root, accepted with one."""
+    """A local connection is refused on put and test until a source root is set."""
     monkeypatch.delenv("HARBORRAG_LOCAL_SOURCE_ROOT", raising=False)
     monkeypatch.delenv("LOCAL_SOURCE_PATH", raising=False)
     body = {"source_type": "local_file", "credentials": {}, "config": {"source_path": "/proc/self"}}

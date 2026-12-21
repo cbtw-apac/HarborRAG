@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import TypeGuard
 
 from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE, has_invisible_character
 from harborrag_core.schemas.ids import RESOURCE_ID_PATTERN, ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import Action, Narrowing
 from harborrag_core.security.context import ALL_TENANTS
@@ -186,7 +187,10 @@ def named_tenant(arguments: Mapping[str, object]) -> TenantId | None:
     """Return the stripped tenant the arguments name, or ``None`` when they name none.
 
     ``*`` once meant every tenant. It is refused, so it never reaches the access check as
-    a literal tenant. Any other surface that takes a tenant from a caller, such as a
+    a literal tenant. An invisible or control character, which ``has_invisible_character``
+    finds, is refused before stripping, with the text the HTTP API uses, so a trailing line
+    break or line separator is refused rather than dropped. PostgreSQL would fail a NUL's
+    lookup as an outage. Any other surface that takes a tenant from a caller, such as a
     query parameter, checks it here too.
 
     Args:
@@ -196,9 +200,12 @@ def named_tenant(arguments: Mapping[str, object]) -> TenantId | None:
         The named tenant, or ``None`` when ``tenant_id`` is absent.
 
     Raises:
-        HarborValidationError: ``tenant_id`` is present but is not a string of 1 to 128
-            characters once stripped, or it is ``*``.
+        HarborValidationError: ``tenant_id`` is present but holds an invisible or control
+            character, is not a string of 1 to 128 characters once stripped, or is ``*``.
     """
+    raw = arguments.get(_TENANT_ARGUMENT)
+    if isinstance(raw, str) and has_invisible_character(raw):
+        raise HarborValidationError(TENANT_ID_CHARACTER_MESSAGE)
     named = optional_text(arguments, _TENANT_ARGUMENT)
     if named is None:
         return None

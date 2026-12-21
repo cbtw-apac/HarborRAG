@@ -1,3 +1,10 @@
+"""Privacy policy for model telemetry, and secret references in model configuration.
+
+Telemetry keeps only allow-listed metadata, hashes user and tenant IDs when configured, and
+drops prompts and answers unless the policy logs them. A secret's value never reaches
+configuration output or telemetry.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -31,19 +38,16 @@ class SecretReference(BaseModel):
     @classmethod
     def require_secret_scheme(cls, value: str) -> str:
         """Reject ambiguous references that are not explicitly secret URIs."""
-
         if not value.startswith("secret://") or not value.removeprefix("secret://"):
             raise ValueError("secret reference URI must start with secret://")
         return value
 
     def __repr__(self) -> str:
         """Render without exposing the secret location."""
-
         return f"SecretReference(uri={_REDACTED!r})"
 
     def __str__(self) -> str:
         """Render without exposing the secret location."""
-
         return _REDACTED
 
 
@@ -56,7 +60,6 @@ class SecretResolver(Protocol):
 
     def resolve(self, reference: SecretReference) -> str:
         """Return plaintext for the supplied reference."""
-
         ...
 
 
@@ -90,6 +93,7 @@ class PrivacyConfig(BaseModel):
             "embedding_purpose",
             "conversation_id",
             "prompt_template_version",
+            "key_id",
         }
     )
     max_logged_content_length: int = Field(default=2_000, ge=0, le=100_000)
@@ -98,16 +102,17 @@ class PrivacyConfig(BaseModel):
 
 
 class PrivacySanitizer:
-    """Redact, truncate, and hash sensitive telemetry values according to policy."""
+    """Redact, truncate, and hash sensitive telemetry values according to policy.
+
+    Args:
+        config: The privacy policy that decides what is redacted, truncated and hashed.
+    """
 
     def __init__(self, config: PrivacyConfig) -> None:
-        """Store the privacy policy used to sanitize values on demand."""
-
         self.config = config
 
-    def sanitize(self, value: Any, *, field_name: str | None = None) -> Any:
+    def sanitize(self, value: object, *, field_name: str | None = None) -> object:
         """Recursively redact secrets, denylisted fields, and long strings."""
-
         if isinstance(value, (SecretStr, SecretReference)):
             return _REDACTED
         if field_name and _is_sensitive_field(field_name, self.config.redact_fields):
@@ -135,7 +140,6 @@ class PrivacySanitizer:
 
     def metadata(self, value: Mapping[str, Any]) -> dict[str, Any]:
         """Filter metadata to the allowlist and hash selected identifiers."""
-
         filtered = {
             key: item for key, item in value.items() if key in self.config.metadata_allowlist
         }
@@ -149,14 +153,12 @@ class PrivacySanitizer:
 
     def identifier(self, value: str | None) -> str | None:
         """Hash an identifier when configured, otherwise return it unchanged."""
-
         if value is None or not self.config.hash_user_identifiers:
             return value
         return hashlib.sha256(value.encode()).hexdigest()
 
-    def content(self, value: Any) -> Any:
+    def content(self, value: object) -> object:
         """Sanitize and bound a prompt or response payload by serialized length."""
-
         sanitized = self.sanitize(value)
         limit = self.config.max_logged_content_length
         if limit == 0:
@@ -168,9 +170,8 @@ class PrivacySanitizer:
         return sanitized if len(encoded) <= limit else encoded[:limit]
 
 
-def resolve_secret_references(value: Any, resolver: SecretResolver | None) -> Any:
+def resolve_secret_references(value: object, resolver: SecretResolver | None) -> object:
     """Materialize secret URIs and optionally resolve them before validation."""
-
     if isinstance(value, SecretReference) and resolver is None:
         return value
     reference = _secret_reference(value)
@@ -189,7 +190,6 @@ def resolve_secret_references(value: Any, resolver: SecretResolver | None) -> An
 
 def reveal_secret(value: SecretValue | HeaderValue | None) -> str | None:
     """Return resolved plaintext, rejecting unresolved external references."""
-
     if value is None:
         return None
     if isinstance(value, SecretReference):
@@ -201,12 +201,11 @@ def reveal_secret(value: SecretValue | HeaderValue | None) -> str | None:
 
 def sanitize_configuration(value: BaseModel) -> dict[str, Any]:
     """Return JSON-compatible configuration data with all sensitive values redacted."""
-
     sanitized = PrivacySanitizer(PrivacyConfig()).sanitize(value)
     return sanitized if isinstance(sanitized, dict) else {}
 
 
-def _secret_reference(value: Any) -> SecretReference | None:
+def _secret_reference(value: object) -> SecretReference | None:
     if isinstance(value, SecretReference):
         return value
     if isinstance(value, str) and value.startswith("secret://"):

@@ -36,6 +36,7 @@ from harborrag_core.schemas.ids import ProjectId
 from harborrag_core.security import AccessScope, ScopeCoverage
 from harborrag_core.security.access_rules import NOT_FOUND_MESSAGE, in_scope
 from harborrag_engine.control_plane.connection_views import (
+    IngestionViewOptions,
     ingestion_view,
     read_connection_views,
     resolve_any_version,
@@ -597,7 +598,9 @@ class ConnectionService:
             raise HarborUnavailableError("the ingestion was accepted but cannot be read back")
         await self._record(connection, "synced", actor, None, summary=f"Started a {mode} sync")
         return ingestion_view(
-            task, connection=connection, progress=await runs.progress(task.task_id), mode=mode
+            task,
+            connection=connection,
+            options=IngestionViewOptions(progress=await runs.progress(task.task_id), mode=mode),
         )
 
     async def delete(self, key: ConnectionKey, *, actor: str, purge: bool = False) -> str:
@@ -884,7 +887,7 @@ class ConnectionService:
             return
         await retire_refs(control_plane, refs, tenant_id=connection.tenant_id)
 
-    async def _record(  # noqa: PLR0913 - one audit entry
+    async def _record(
         self,
         connection: Connection,
         verb: str,

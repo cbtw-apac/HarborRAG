@@ -1,7 +1,7 @@
 """The SQL reader fails fast and closed when the permission store is down.
 
-The ``chaos`` tests need no database. The mid-query and drain tests need PostgreSQL behind
-a proxy, so they are ``integration``.
+The ``chaos`` tests need no database. The mid-query, drain and cut tests need PostgreSQL
+behind a proxy, so they are ``integration``.
 """
 
 from __future__ import annotations
@@ -33,10 +33,11 @@ from harborrag_adapters.repositories.database.control_plane.permission_reader im
 from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, ProjectId, TenantId, UserId
 from harborrag_core.security.access_rules import Narrowing
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT, CBTW
 from harborrag_core.security.grants import Caller, CallerKind
+from harborrag_core.testing.net_faults import CuttableTcpProxy, SilentProxy, SilentServer
 
-from .outage import SilentProxy, SilentServer
+from .sql_world import SqlCanaryWorld
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
@@ -49,6 +50,11 @@ SETTLE_SECONDS = 5.0
 DRAIN_SECONDS = 1.0
 """How long an abandoned lookup may keep its pooled connection while the store stays silent."""
 POLL_SECONDS = 0.02
+CUT_TIMEOUT = timedelta(seconds=1)
+"""The reader's lookup timeout in the cut test; a cut must fail within it plus a margin."""
+CUT_MARGIN_SECONDS = 0.5
+CUT_KEY = "hr.user"
+"""A seeded corpus key, so a recovered lookup must load a real record."""
 
 
 @asynccontextmanager
@@ -231,6 +237,78 @@ async def test_abandoned_lookup_frees_its_connection_while_the_store_stays_silen
             await engine.dispose()
 
     assert held == 0
+    assert attempts <= 2
+
+
+async def _seeded_key(owner_url: sa.URL) -> ApiKeyId:
+    """Seed the canary corpus through the owner's login and return one real key's ID."""
+    owner = create_control_plane_engine(
+        owner_url.render_as_string(hide_password=False), poolclass=NullPool
+    )
+    try:
+        world = await SqlCanaryWorld.seed(
+            owner, CANARY_CORPUS, environment="dev", issued_at=CANARY_ISSUED_AT
+        )
+    finally:
+        await owner.dispose()
+    return world.key_id(CUT_KEY)
+
+
+async def _attempts_until_loaded(
+    reader: SqlPermissionReader, key_id: ApiKeyId, *, limit: int
+) -> int:
+    """Return the attempt on which ``key_id`` first loads, or ``limit + 1`` when none does.
+
+    An unavailable lookup and a lookup that answers "no key" both count as failed.
+    """
+    for attempt in range(1, limit + 1):
+        with contextlib.suppress(HarborAuthorizationUnavailableError):
+            if await reader.load_key(key_id) is not None:
+                return attempt
+    return limit + 1
+
+
+@pytest.mark.integration
+@pytest.mark.xdist_group("acl_postgres")
+async def test_mid_session_cut_fails_unavailable_then_recovers_after_restore(
+    acl_postgres_url: sa.URL, search_login_url: sa.URL
+) -> None:
+    """A store cut mid-session fails the next lookup as unavailable, and a restore heals it.
+
+    The search login reads a seeded key through a proxy that resets every open connection
+    and refuses new ones. The pooled connection is dead after the cut, so the first lookup
+    after the restore may fail once before the next reconnects and loads the key again.
+
+    Mutants killed: a reset on the pooled connection read as "no key" or let out as a raw
+    driver error, where only a refused connect or a timeout is translated; a reader that
+    stays unavailable after the store comes back; a reader that answers "no key" without
+    asking the store after a failure.
+    """
+    assert search_login_url.host is not None
+    seeded = await _seeded_key(acl_postgres_url)
+    engine: AsyncEngine | None = None
+    try:
+        async with CuttableTcpProxy(search_login_url.host, search_login_url.port or 5432) as proxy:
+            engine = create_access_engine(
+                proxy.url_for(search_login_url.render_as_string(hide_password=False)),
+                lookup_timeout=CUT_TIMEOUT,
+            )
+            reader = SqlPermissionReader(engine, timeout=CUT_TIMEOUT)
+            before = await reader.load_key(seeded)
+            await proxy.cut()
+
+            error, elapsed = await _timed_failure(lambda: reader.load_key(seeded))
+            await proxy.restore()
+            attempts = await _attempts_until_loaded(reader, seeded, limit=3)
+        await _settle_abandoned_lookups()
+    finally:
+        if engine is not None:
+            await engine.dispose()
+
+    assert before is not None
+    assert seeded == before.key_id
+    assert str(error) == "permission store unavailable"
+    assert elapsed < CUT_TIMEOUT.total_seconds() + CUT_MARGIN_SECONDS
     assert attempts <= 2
 
 

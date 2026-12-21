@@ -13,52 +13,28 @@ from harborrag_adapters.repositories.database.ingestion_control import (
     IngestionControlPlaneDatabase,
 )
 from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
-from harborrag_adapters.repositories.object_store import (
-    CanonicalCommentArtifactRepository,
-    CanonicalDocumentArtifactRepository,
-    CanonicalTableArtifactRepository,
-    ChunkArtifactReader,
-    ChunkArtifactWriter,
-    ImmutableArtifactReader,
-    ImmutableArtifactWriter,
-    MemoryObjectStore,
-    ProjectionArtifactRepository,
-    RawDocumentArtifactRepository,
-)
+from harborrag_adapters.repositories.object_store import MemoryObjectStore
 from harborrag_core.chunking import ConnectorType
-from harborrag_core.chunking.tokenization import ApproximateTokenCounter
-from harborrag_core.contracts.chunking import TokenCounter
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import (
     AdmissionSnapshot,
-    ProcessingProfile,
     SourceAdmissionDecision,
     SourceIdentity,
-    SparseEncoderProfile,
 )
 from harborrag_core.ingestion.labels import SourceLabels
-from harborrag_engine.ingestion import (
-    BM25SparseEncoder,
-    ChunkingConfig,
-    ChunkRepresentationEncoder,
-    DocumentNormalizer,
-    RepresentationEncodingPolicy,
-    RepresentationReuseService,
-    VectorProjectionPolicy,
-    VectorProjectionStore,
-    build_chunking_service,
-)
 from harborrag_engine.ingestion.release.dependencies import DocumentReleaseDependencies
 from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.models import SourceIngestionRequest
 from harborrag_runtime.ingestion import GraphRelationRepairService
-from harborrag_runtime.ingestion.failure_classification import ingestion_failure_classifier
 from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
-
-from .connectors import (
-    TextParser,
+from harborrag_runtime.testing.release_doubles import (
+    ReleaseStores,
+    processing_profile,
+    release_dependencies,
 )
+
+from .connectors import TextParser
 from .storage import (
     InMemoryKnowledgeGraph,
     InMemoryVectorRepository,
@@ -103,18 +79,6 @@ async def clear_document_labels(control: IngestionControlPlaneDatabase) -> None:
     """Clear the labels of every ``documents`` row, as on a row written before labels existed."""
     async with control._client.sessions.begin() as session:
         await session.execute(update(DOCUMENTS).values(project_id=None, source_id=None))
-
-
-def processing_profile() -> ProcessingProfile:
-    """Return the processing profile the release fixtures publish under."""
-    return ProcessingProfile(
-        parser_profile="text-v1",
-        normalizer_version="canonical-v1",
-        chunk_strategy="route-evidence-v3",
-        dense_encoder_profile="dense-v1",
-        sparse_encoder_profile="bm25-v1",
-        graph_projection_version="graph-v1",
-    )
 
 
 def release_request(
@@ -183,45 +147,15 @@ def build_dependencies(
     resources: ReleaseResources,
 ) -> DocumentReleaseDependencies:
     """Wire the release ports to ``resources`` with a small chunker and a 3-dimension encoder."""
-    writer = ImmutableArtifactWriter(resources.store)
-    reader = ImmutableArtifactReader(resources.store)
-    token_counter = ApproximateTokenCounter()
-    chunker = build_chunking_service(
-        config=ChunkingConfig(
-            configuration_version="3",
-            create_route_chunks=True,
-        ),
-        token_counter=token_counter,
-        refiner=SimpleTextRefiner(token_counter),
-    )
-    representation_encoder = ChunkRepresentationEncoder(
-        resources.embed,
-        BM25SparseEncoder(SparseEncoderProfile(profile_id="bm25-v1")),
-        RepresentationEncodingPolicy(
-            logical_model="dense-model",
-            dense_profile_id="dense-v1",
-            dense_dimension=3,
-        ),
-    )
-    return DocumentReleaseDependencies(
-        parser=resources.parser,
-        normalizer=DocumentNormalizer(),
-        chunker=chunker,
-        representations=RepresentationReuseService(representation_encoder),
-        control=resources.control,
-        raw_artifacts=RawDocumentArtifactRepository(writer, reader),
-        canonical_artifacts=CanonicalDocumentArtifactRepository(writer, reader),
-        comment_artifacts=CanonicalCommentArtifactRepository(writer, reader),
-        table_artifacts=CanonicalTableArtifactRepository(writer, reader),
-        chunk_writer=ChunkArtifactWriter(writer, reader),
-        chunk_reader=ChunkArtifactReader(reader),
-        projection_artifacts=ProjectionArtifactRepository(writer, reader),
-        vector_store=VectorProjectionStore(
-            resources.vectors,
-            VectorProjectionPolicy(dimension=3),
-        ),
-        graph_store=resources.graph,
-        failures=ingestion_failure_classifier(),
+    return release_dependencies(
+        ReleaseStores(
+            control=resources.control,
+            store=resources.store,
+            parser=resources.parser,
+            embed=resources.embed,
+            vectors=resources.vectors,
+            graph=resources.graph,
+        )
     )
 
 
@@ -273,32 +207,3 @@ def source_request(task_id: str) -> SourceIngestionRequest:
         processing=processing_profile(),
         labels=RELEASE_LABELS,
     )
-
-
-class SimpleTextRefiner:
-    """Refiner double that keeps each piece of text whole as one paragraph split.
-
-    Args:
-        token_counter: Counter of the tokens in each split.
-    """
-
-    def __init__(self, token_counter: TokenCounter) -> None:
-        self._tokens = token_counter
-
-    def split(self, request):
-        """Return the request's whole content as one split."""
-        from harborrag_core.contracts.chunking import (
-            SourceSpan,
-            SplitBoundaryKind,
-            TextSplit,
-        )
-
-        return (
-            TextSplit(
-                content=request.content,
-                token_count=self._tokens.count(request.content),
-                source_span=request.source_span or SourceSpan(),
-                boundary_kind=SplitBoundaryKind.PARAGRAPH,
-                structural_path=request.structural_path,
-            ),
-        )

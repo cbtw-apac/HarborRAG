@@ -43,6 +43,7 @@ from harborrag_app.cli.invoke import (
 from harborrag_app.cli.typer_app import new_typer
 from harborrag_app.operations.errors import ErrorBody
 from harborrag_core.contracts.errors import HarborConfigurationError
+from harborrag_core.domain.identity import DEFAULT_TENANT_ID
 from harborrag_core.invariants import HarborInvariantError
 
 if TYPE_CHECKING:
@@ -290,7 +291,8 @@ _CONTROL_DB_VARIABLE = "HARBORRAG_CONTROL_DB_URL"
 def runtime_settings() -> RuntimeSettings:
     """Runtime settings for the control database, shared by the operator commands.
 
-    The DSN is the management DSN file's.
+    The DSN is the management DSN file's. Operator commands supply their own targets,
+    so settings must not resolve the environment's default tenant a second time.
 
     A DSN that names SQLite is warned about at once: no MCP server reads a local
     SQLite file, so a failure on that database needs the hint.
@@ -313,6 +315,7 @@ def runtime_settings() -> RuntimeSettings:
     try:
         overrides = settings_overrides(find_legacy_checkout())
         overrides["control_db_url"] = dsn  # wins over HARBORRAG_CONTROL_DB_URL
+        overrides["tenant_id"] = DEFAULT_TENANT_ID
         settings = RuntimeSettings(**overrides)
     except ValidationError as error:
         raise LocalSetupError(_dsn_file_error(error) or error) from error
@@ -419,7 +422,7 @@ def revoke(  # noqa: PLR0913 - the selectors plus the global options
     accept the key for up to HARBORRAG_ACCESS_CACHE_TTL_SECONDS more, 60 by default.
     """
     by_id = key_id is not None and tenant is None and owner is None
-    by_owner = key_id is None and tenant is not None and owner is not None
+    by_owner = key_id is None and bool(tenant) and owner is not None
     if not (by_id or by_owner):
         raise typer.BadParameter(
             "pass either --key-id alone, or --owner together with an explicit --tenant; "
@@ -470,4 +473,4 @@ def revoke(  # noqa: PLR0913 - the selectors plus the global options
         )
         return {"revoked": revoked, "active_keys": len(revoked)}
 
-    run_standalone(call, globals=resolved)
+    run_standalone(call, globals=resolved, tenant_scoped=by_owner)

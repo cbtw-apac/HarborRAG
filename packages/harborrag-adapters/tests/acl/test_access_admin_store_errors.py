@@ -6,13 +6,13 @@ import asyncio
 import shutil
 import time
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from harborrag_adapters.repositories.backends.sqlalchemy import enforce_sqlite_foreign_keys
@@ -71,6 +71,10 @@ LOCK_WAIT_SECONDS = 2.0
 STATEMENT_DEADLINE_SECONDS = 5.0
 HANG_GUARD_SECONDS = 15.0
 """Fails a test whose call would otherwise wait for the held lock forever."""
+SERVER_CLOCK = sa.text("SELECT clock_timestamp()")
+"""The server's own time, which PostgreSQL measures its lock and statement timeouts on."""
+LOCK_NOT_AVAILABLE = "55P03"
+"""PostgreSQL's SQLSTATE for a statement that gave up on ``lock_timeout``."""
 DEADLINES = ("SET LOCAL lock_timeout = '2s'", "SET LOCAL statement_timeout = '5s'")
 
 
@@ -184,6 +188,22 @@ def _bootstrap(tenant_id: TenantId) -> TenantBootstrap:
     )
 
 
+async def _server_time(connection: AsyncConnection) -> datetime:
+    """Return the database server's time now, read through ``connection``."""
+    now = await connection.scalar(SERVER_CLOCK)
+    assert isinstance(now, datetime)
+    return now
+
+
+def _sqlstate(error: BaseException) -> str | None:
+    """Return the SQLSTATE of the driver error behind ``error``, or ``None`` without one."""
+    cause = error.__cause__
+    if not isinstance(cause, sa.exc.DBAPIError):
+        return None
+    sqlstate = getattr(cause.orig, "sqlstate", None)
+    return sqlstate if isinstance(sqlstate, str) else None
+
+
 async def _row_count(engine: AsyncEngine, row: type[Base]) -> int:
     async with engine.connect() as connection:
         return int(await connection.scalar(sa.select(sa.func.count()).select_from(row)) or 0)
@@ -198,8 +218,13 @@ async def test_held_tenant_lock_makes_a_second_bootstrap_unavailable_within_the_
 
     The other transaction stands for a concurrent bootstrap, or an operator's session,
     that holds ``FOR UPDATE`` on the row. Kills the mutants: the lock wait removed, so the
-    bootstrap waits for the 5 s statement deadline; and both deadlines removed, so it
-    waits until the holder ends and the hang guard fails the test.
+    bootstrap gives up on the 5 s statement deadline with another SQLSTATE; and both
+    deadlines removed, so it waits until the holder ends and the hang guard fails the test.
+
+    PostgreSQL sets its deadlines on its wall clock and checks them only when one of its
+    alarms fires. A forward step of that clock, which a host's time sync makes, therefore
+    ends the wait early on a monotonic clock and late on the wall clock. So the 2 s floor
+    is read on the server's clock, and the 5 s ceiling on the test's monotonic clock.
     """
     engine = create_control_plane_engine(acl_postgres_url.render_as_string(hide_password=False))
     store = SqlAccessAdminStore(create_session_factory(engine))
@@ -211,14 +236,18 @@ async def test_held_tenant_lock_makes_a_second_bootstrap_unavailable_within_the_
             await holder.execute(
                 sa.select(TenantRow.tenant_id).where(TenantRow.tenant_id == CBTW).with_for_update()
             )
+            started_on_server = await _server_time(holder)
             started = time.monotonic()
-            with pytest.raises(HarborAuthorizationUnavailableError):
+            with pytest.raises(HarborAuthorizationUnavailableError) as refused:
                 async with asyncio.timeout(HANG_GUARD_SECONDS):
                     await store.apply(_bootstrap(CBTW_ID), actor=ACTOR, at=AT)
             waited = time.monotonic() - started
+            waited_on_server = (await _server_time(holder) - started_on_server).total_seconds()
             await holder.rollback()
 
-        assert LOCK_WAIT_SECONDS <= waited < STATEMENT_DEADLINE_SECONDS
+        assert _sqlstate(refused.value) == LOCK_NOT_AVAILABLE
+        assert waited_on_server >= LOCK_WAIT_SECONDS
+        assert waited < STATEMENT_DEADLINE_SECONDS
         assert await _row_count(engine, AclUserRow) == 0
         assert await _row_count(engine, AclAuditLogRow) == 0
     finally:

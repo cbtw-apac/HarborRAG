@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import secrets
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
@@ -21,7 +20,6 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 
 import pytest
-import pytest_asyncio
 from acl_support import ManualClock, mcp_client, served_world
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
@@ -41,17 +39,15 @@ from harborrag_core.security.canary_corpus import (
     canary_source_scope_id,
 )
 from harborrag_mcp_server.audit import McpAuditLog
+from harborrag_runtime.observability.access_telemetry import DECISION_EVENT
 from harborrag_runtime.testing.acl_world import (
     STALE_CPM_TOKEN,
     CanarySearchWorld,
     canary_chunk_id,
-    canary_search_world,
 )
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-ACL_QDRANT_URL_ENV = "HARBORRAG_ACL_TEST_QDRANT_URL"
-"""Names a disposable Qdrant whose collections the tests may create and delete."""
 SEARCH_TOOL = "vector_search"
 EVIDENCE_TOOL = "fetch_evidence"
 DOCUMENT_CONTEXT_TOOL = "get_document_context"
@@ -101,6 +97,8 @@ PLAIN_RECORD_FIELDS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "
 """Fields every log record has; any other field is an extra the logging call added."""
 AUDIT_VOLATILE_FIELDS = frozenset({"invocation_id", "timestamp", "arguments_sha256"})
 """Audit entry fields that change with every call or with its arguments."""
+LOGGED_DURATION = re.compile(r'(duration_ms"?[=:]\s*)[0-9.]+')
+"""A duration a log record carries, which changes with every call, such as the decision's."""
 
 
 @dataclass(frozen=True)
@@ -146,53 +144,6 @@ class _Session:
 
     client: Client[StreamableHttpTransport]
     audit: McpAuditLog
-
-
-@pytest.fixture(scope="session")
-def acl_qdrant_url() -> str:
-    """Return the disposable Qdrant named by the environment, or skip without one.
-
-    The skip sits in a fixture so the strict ACL hook sees it. Under CI a missing
-    variable fails the test instead.
-    """
-    value = os.environ.get(ACL_QDRANT_URL_ENV)
-    if not value:
-        if os.environ.get("CI"):
-            pytest.fail(f"{ACL_QDRANT_URL_ENV} is required in CI")
-        pytest.skip(f"{ACL_QDRANT_URL_ENV} is not set")
-    return value
-
-
-@pytest.fixture(
-    params=[
-        pytest.param(
-            "embedded",
-            marks=[
-                pytest.mark.graybox,
-                pytest.mark.filterwarnings("ignore:Payload indexes have no effect:UserWarning"),
-            ],
-        ),
-        pytest.param("server", marks=pytest.mark.integration),
-    ]
-)
-def qdrant_url(request: pytest.FixtureRequest) -> str | None:
-    """Return the Qdrant a canary world opens on: ``None`` for embedded, else the server's URL."""
-    if request.param == "embedded":
-        return None
-    return str(request.getfixturevalue("acl_qdrant_url"))
-
-
-@pytest.fixture
-def clock() -> ManualClock:
-    """Return the clock of the world's key cache."""
-    return ManualClock()
-
-
-@pytest_asyncio.fixture
-async def world(qdrant_url: str | None, clock: ManualClock) -> AsyncIterator[CanarySearchWorld]:
-    """Yield the canary search world on the parametrized Qdrant, removed afterwards."""
-    async with canary_search_world(qdrant_url=qdrant_url, monotonic=clock.monotonic) as opened:
-        yield opened
 
 
 @pytest.fixture
@@ -317,9 +268,18 @@ def _restricted_mentions(records: Sequence[logging.LogRecord]) -> list[str]:
 
 
 def _server_log(records: Sequence[logging.LogRecord], echoed: str) -> list[tuple[str, str, str]]:
-    """Return the logger, level and text of each server record, with the echoed ID replaced."""
+    """Return the logger, level and text of each server record, with the echoed ID replaced.
+
+    Any logged duration is replaced too, so the two reads' access decisions compare whole.
+    """
     return [
-        (record.name, record.levelname, _record_text(record).replace(echoed, "<echoed>"))
+        (
+            record.name,
+            record.levelname,
+            LOGGED_DURATION.sub(
+                r"\g<1><duration>", _record_text(record).replace(echoed, "<echoed>")
+            ),
+        )
         for record in records
         if record.name.startswith(SERVER_LOGGERS)
     ]
@@ -569,7 +529,8 @@ async def test_fetch_evidence_known_cpm_chunk_and_random_chunk_are_identical(
     text block that carries the hidden chunk's title or text, or that differs between the
     hidden and the missing chunk; a log record naming the hidden chunk's title or text, or a
     cut-down copy of the text; a hidden read that logs or audits another outcome than a
-    missing one.
+    missing one; an access decision line that leaves the compared server log, so the
+    comparison no longer shows that both reads leave the same decision.
     """
     random_chunk_id = canary_chunk_id(_unknown_cpm_document(), CPM_ACTIVE_VERSION)
 
@@ -592,7 +553,7 @@ async def test_fetch_evidence_known_cpm_chunk_and_random_chunk_are_identical(
     assert (hidden.lookups, missing.lookups) == (1, 1)
     assert _restricted_mentions([*hidden.records, *missing.records]) == []
     hidden_log = _server_log(hidden.records, CPM_CHUNK_ID)
-    assert hidden_log
+    assert any(DECISION_EVENT in text for _, _, text in hidden_log)
     assert hidden_log == _server_log(missing.records, random_chunk_id)
     assert hidden.audit
     assert hidden.audit == missing.audit

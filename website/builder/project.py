@@ -8,6 +8,19 @@ from pathlib import Path
 from .constants import UNKNOWN_PROJECT_VERSION
 
 
+def visible_paths(root: Path, pattern: str) -> list[Path]:
+    """Return the sorted paths under ``root`` that match ``pattern``, none hidden.
+
+    A path whose part below ``root`` starts with a dot is left out, such as the canary
+    corpus folder the ACL reset writes into the docs folder a development stack mounts.
+    """
+    return sorted(
+        path
+        for path in root.rglob(pattern)
+        if not any(part.startswith(".") for part in path.relative_to(root).parts)
+    )
+
+
 class ProjectStructureMixin:
     """Focused website-build operations composed by ``WebsiteBuilder``."""
 
@@ -260,7 +273,7 @@ class ProjectStructureMixin:
             return structure
 
         # Process all markdown files in docs
-        for item in sorted(docs_dir.rglob("*.md")):
+        for item in visible_paths(docs_dir, "*.md"):
             relative_path = item.relative_to(docs_dir).as_posix()
             output_path = relative_path.replace(".md", ".html")
 
