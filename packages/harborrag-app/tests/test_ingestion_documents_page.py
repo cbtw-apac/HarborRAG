@@ -167,7 +167,7 @@ def test_page_lists_succeeded_skipped_and_failed_in_the_explorer_shape(client: T
             "duration_ms": None,
         },
         {
-            "document_ref": "doc-c",
+            "document_ref": "Alex Example Runbook",
             "document_id": "doc-c",
             "status": "failed",
             "stage": "interpret",
@@ -186,6 +186,40 @@ def test_status_filter_keeps_one_status(client: TestClient) -> None:
     assert [item["document_id"] for item in failed] == ["doc-c"]
     assert [item["document_id"] for item in succeeded] == ["doc-a"]
     assert [item["document_id"] for item in skipped] == ["doc-b"]
+
+
+def test_document_ref_prefers_title_over_the_opaque_source_item_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connector like SharePoint stores an opaque ``source_item_id``; its readable
+    ``title`` must win so ``document_ref`` stays recognizable to users.
+    """
+    stored = _Runs()
+    stored.add(
+        "doc-sp",
+        "published",
+        0,
+        source_item_id="sharepoint://site/drive/item-id",
+        title="Report.pdf",
+    )
+    world = connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
+    monkeypatch.setattr(api_app, "select_app_service", lambda: (_App(world, stored), "test"))
+    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    with TestClient(app) as client:
+        client.headers["Authorization"] = f"Bearer {_token('editor', ['acme', 'globex'])}"
+        client.headers["X-Tenant-Id"] = "acme"
+        items = client.get(_URL).json()["items"]
+
+    assert items == [
+        {
+            "document_ref": "Report.pdf",
+            "document_id": "doc-sp",
+            "status": "succeeded",
+            "stage": "publish",
+            "error_category": None,
+            "duration_ms": None,
+        }
+    ]
 
 
 def test_status_outside_the_enum_is_a_422_on_status(client: TestClient) -> None:

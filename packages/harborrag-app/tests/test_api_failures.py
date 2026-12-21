@@ -86,11 +86,14 @@ class _Runs:
         retryable: bool = True,
         resolved: bool = False,
         attempts: int = 1,
+        title: str | None = None,
     ) -> None:
         result: dict[str, object] = {
             "retryable": retryable,
             "source_item_id": f"item-{document_id}",
         }
+        if title:
+            result["title"] = title
         if code:
             result["safe_error_code"] = code
         if stage:
@@ -397,6 +400,19 @@ def test_error_category_unknown_matches_failures_without_a_code(
     assert [item["document_ref"] for item in body["items"]] == ["item-doc-bare"]
     assert body["items"][0]["error_category"] == "unknown"
     assert body["counts"] == {"unknown": 1}
+
+
+def test_document_ref_prefers_title_over_the_opaque_source_item_id(
+    client: TestClient, seeded: _Runs, keys: dict[str, str]
+) -> None:
+    """A connector like SharePoint stores an opaque ``source_item_id``; its readable
+    ``title`` must win so ``document_ref`` stays recognizable to users.
+    """
+    seeded.fail("run-wiki", "doc-sp", source_key=keys["demo-wiki"], minutes=61, title="Report.pdf")
+
+    body = client.get(_LIST, params={"q": "doc-sp"}).json()
+
+    assert [item["document_ref"] for item in body["items"]] == ["Report.pdf"]
 
 
 def test_filters_narrow_by_project_connection_and_category(
