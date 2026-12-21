@@ -133,6 +133,11 @@ async def test_unavailable_error_names_no_dsn_or_password() -> None:
     assert f"127.0.0.1:{REFUSED_PORT}/acl" not in text
 
 
+def _proxy_to(url: sa.URL) -> SilentProxy:
+    """Return a proxy to the PostgreSQL that ``url`` names, on whatever host it runs."""
+    return SilentProxy(url.port or 5432, upstream_host=url.host or "127.0.0.1")
+
+
 async def _settle_abandoned_lookups() -> None:
     """Wait for lookups the reader abandoned to finish, now that their peer is closed."""
     others = asyncio.all_tasks() - {asyncio.current_task()}
@@ -154,7 +159,7 @@ async def test_lookups_time_out_when_the_store_goes_silent_mid_query(
     """
     engine: AsyncEngine | None = None
     try:
-        async with SilentProxy(acl_postgres_url.port or 5432) as proxy:
+        async with _proxy_to(acl_postgres_url) as proxy:
             proxied = acl_postgres_url.set(host="127.0.0.1", port=proxy.port)
             engine = create_access_engine(
                 proxied.render_as_string(hide_password=False), lookup_timeout=timedelta(seconds=5)
@@ -213,7 +218,7 @@ async def test_abandoned_lookup_frees_its_connection_while_the_store_stays_silen
     """
     engine: AsyncEngine | None = None
     try:
-        async with SilentProxy(acl_postgres_url.port or 5432) as proxy:
+        async with _proxy_to(acl_postgres_url) as proxy:
             proxied = acl_postgres_url.set(host="127.0.0.1", port=proxy.port)
             engine = create_access_engine(
                 proxied.render_as_string(hide_password=False), lookup_timeout=timedelta(seconds=5)
@@ -365,6 +370,34 @@ class _LateFailureEngine:
     async def connect(self) -> AsyncIterator[_LateFailureConnection]:
         """Yield a connection that fails late."""
         yield _LateFailureConnection()
+
+
+def _unfinished_tasks() -> set[asyncio.Task[Any]]:
+    """Return every task but the current one that has not ended."""
+    return {task for task in asyncio.all_tasks() - {asyncio.current_task()} if not task.done()}
+
+
+@pytest.mark.chaos
+async def test_aclose_ends_abandoned_lookups_at_once() -> None:
+    """Closing the reader leaves no abandoned lookup running, without waiting out the grace.
+
+    The connection outlasts the first cancel, as asyncpg does on a silent peer, so only the
+    cancel ``aclose`` sends ends the lookup before the grace runs out. Kills the mutant
+    whose ``aclose`` does nothing: the lookup would still be running.
+    """
+    reader = SqlPermissionReader(
+        cast(AsyncEngine, _LateFailureEngine()), timeout=timedelta(seconds=0.3)
+    )
+    with pytest.raises(HarborAuthorizationUnavailableError):
+        await reader.load_key(ApiKeyId("0" * 24))
+    abandoned = _unfinished_tasks()
+
+    await reader.aclose()
+    still_running = _unfinished_tasks()
+    await reader.aclose()
+
+    assert len(abandoned) == 1
+    assert still_running == set()
 
 
 @pytest.mark.chaos

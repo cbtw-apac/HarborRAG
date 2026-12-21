@@ -7,7 +7,11 @@ from dataclasses import replace
 
 import pytest
 
-from harborrag_core.contracts.errors import GraphSearchClosedError, HarborAccessFilterRequiredError
+from harborrag_core.contracts.errors import (
+    GraphSearchClosedError,
+    HarborAccessFilterRequiredError,
+    HarborCapabilityError,
+)
 from harborrag_core.contracts.reader import EntityFindRequest
 from harborrag_core.indexing import (
     FilterOperator,
@@ -368,6 +372,27 @@ async def test_find_entities_without_a_readable_scope_makes_no_embedding_and_no_
     assert (response.matches, response.reasons, response.truncated) == ((), (), False)
     assert embed.requests == []
     assert index.calls == []
+
+
+@pytest.mark.xfail(raises=GraphSearchClosedError, strict=True, reason=GRAPH_SEARCH_CLOSED_REASON)
+@pytest.mark.asyncio
+async def test_only_a_caller_with_a_readable_scope_learns_that_no_entity_index_exists() -> None:
+    """Without an entity index, a caller that reaches nothing still gets the empty answer.
+
+    Mutant killed: the index checked before the scope, which tells any caller whether the
+    deployment has one.
+    """
+    service = RuntimeRetrievalService(resources=resources(), policy=policy())
+
+    response = await service.find_entities(
+        EntityFindRequest(access=_access(None), query="who reviews round 2")
+    )
+
+    assert response.matches == ()
+    with pytest.raises(HarborCapabilityError):
+        await service.find_entities(
+            EntityFindRequest(access=reader_access(), query="who reviews round 2")
+        )
 
 
 @pytest.mark.xfail(raises=GraphSearchClosedError, strict=True, reason=GRAPH_SEARCH_CLOSED_REASON)

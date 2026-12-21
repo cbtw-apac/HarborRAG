@@ -2255,7 +2255,7 @@
     {
       "type": "timeseries",
       "title": "Access decisions",
-      "description": "MCP tool calls per interval, by how the access check ended. not_found, forbidden, unauthenticated and tenant_required are refusals the caller sees; unavailable means the permission store could not answer. The tenant filter does not apply: these series carry no tenant label.",
+      "description": "MCP tool calls per interval, by how the access check ended. not_found, forbidden, unauthenticated and tenant_required are refusals the caller sees; invalid_request is a call refused for its arguments or for a disabled tool; unavailable means the permission store could not answer. The tenant filter does not apply: these series carry no tenant label.",
       "datasource": {
         "type": "prometheus",
         "uid": "harborrag-prometheus"
@@ -2266,7 +2266,7 @@
             "type": "prometheus",
             "uid": "harborrag-prometheus"
           },
-          "expr": "sum by (decision) (increase(harborrag_access_decisions_total{transport=\"mcp\",deployment_environment=~\"$env\"}[$__interval]))",
+          "expr": "sum by (decision) (rate(harborrag_access_decisions_total{transport=\"mcp\",deployment_environment=~\"$env\"}[$__rate_interval])) * $__interval_ms / 1000",
           "refId": "A",
           "legendFormat": "{{decision}}",
           "exemplar": false
@@ -2409,7 +2409,7 @@
             "type": "prometheus",
             "uid": "harborrag-prometheus"
           },
-          "expr": "sum by (reason) (increase(harborrag_access_final_check_dropped_total{job=~\"harborrag-mcp|harborrag-mcp-ui\",deployment_environment=~\"$env\"}[$__interval]))",
+          "expr": "sum by (reason) (rate(harborrag_access_final_check_dropped_total{job=~\"harborrag-mcp|harborrag-mcp-ui\",deployment_environment=~\"$env\"}[$__rate_interval])) * $__interval_ms / 1000",
           "refId": "A",
           "legendFormat": "{{reason}}",
           "exemplar": false

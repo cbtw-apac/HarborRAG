@@ -1,7 +1,8 @@
-"""In api_key mode the static owner token is accepted beside the keys, to administer only.
+"""In api_key mode the static owner token administers only, and only when asked for.
 
-The owner token never expires and cannot be revoked. It reads no data, so no tenant binds
-it: it carries the admin scope and no tenant claim, and every tool call it makes is
+The owner token never expires and cannot be revoked, and it administers every tenant, so it
+is ignored without ``HARBORRAG_MCP_ALLOW_OWNER_TOKEN=true``. It reads no data, so no tenant
+binds it: it carries the admin scope and no tenant claim, and every tool call it makes is
 refused.
 """
 
@@ -34,8 +35,9 @@ TOKEN = "local-test-token-that-is-at-least-32-bytes"
 
 @pytest.fixture
 def api_key_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Serve HarborRAG keys in ``api_key`` mode, with the owner token set."""
+    """Serve HarborRAG keys in ``api_key`` mode, with the owner token set and accepted."""
     monkeypatch.setenv("HARBORRAG_MCP_AUTH_MODE", "api_key")
+    monkeypatch.setenv("HARBORRAG_MCP_ALLOW_OWNER_TOKEN", "true")
     monkeypatch.setenv("HARBORRAG_MCP_BEARER_TOKEN", TOKEN)
 
 
@@ -45,6 +47,29 @@ def _auth() -> TokenVerifier:
     return _http_auth(
         argparse.ArgumentParser(), arguments, RuntimeSettings(), canary_access().service
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("api_key_mode")
+@pytest.mark.parametrize("acknowledgement", [None, "", "false", "1"])
+async def test_owner_token_is_ignored_with_a_warning_unless_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    acknowledgement: str | None,
+) -> None:
+    """A set token alone gives no one on the network the owner role over every tenant.
+
+    Kills: the token accepted whenever it is set, as ``dev.sh`` always sets one; and the
+    token ignored in silence, or its value logged.
+    """
+    if acknowledgement is None:
+        monkeypatch.delenv("HARBORRAG_MCP_ALLOW_OWNER_TOKEN")
+    else:
+        monkeypatch.setenv("HARBORRAG_MCP_ALLOW_OWNER_TOKEN", acknowledgement)
+
+    assert await _auth().verify_token(TOKEN) is None
+    assert "HARBORRAG_MCP_ALLOW_OWNER_TOKEN=true" in caplog.text
+    assert TOKEN not in caplog.text
 
 
 @pytest.mark.asyncio

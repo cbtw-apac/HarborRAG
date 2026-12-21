@@ -6,9 +6,11 @@ import asyncio
 import logging
 from collections.abc import Sequence
 
+from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_core.indexing import VectorSearchResult
 from harborrag_core.models.embed import EmbeddingPurpose, HarborEmbedRequest
+from harborrag_core.models.errors import HarborEmbedError
 from harborrag_core.ports.model_clients import AsyncHarborEmbedClientProtocol
 from harborrag_core.security.citation_links import safe_citation_locator
 
@@ -38,18 +40,27 @@ class EvidenceResultLoader:
         self._policy = policy
 
     async def dense_vector(self, query: str) -> tuple[float, ...]:
-        """Embed ``query`` as a non-cacheable query vector."""
-        response = await self._embed.aembed(
-            request=HarborEmbedRequest(
-                inputs=(query,),
-                logical_model=self._policy.embedding_model,
-                dimensions=self._policy.embedding_dimensions,
-                purpose=EmbeddingPurpose.QUERY,
-                normalize=self._policy.normalize_embeddings,
-                cacheable=False,
-                sensitive=True,
-            )
+        """Embed ``query`` as a non-cacheable query vector.
+
+        Raises:
+            HarborUnavailableError: The embedding model is down, slow or rate limited, so a
+                later try may succeed.
+        """
+        request = HarborEmbedRequest(
+            inputs=(query,),
+            logical_model=self._policy.embedding_model,
+            dimensions=self._policy.embedding_dimensions,
+            purpose=EmbeddingPurpose.QUERY,
+            normalize=self._policy.normalize_embeddings,
+            cacheable=False,
+            sensitive=True,
         )
+        try:
+            response = await self._embed.aembed(request=request)
+        except HarborEmbedError as error:
+            if not error.retryable:
+                raise
+            raise HarborUnavailableError("the embedding model is unavailable") from error
         value = response.embeddings[0].value
         if not isinstance(value, tuple):
             raise ValueError("retrieval requires a float query embedding")
@@ -68,7 +79,7 @@ class EvidenceResultLoader:
 
         async def load(candidate: VectorSearchResult) -> RetrievalResult:
             async with load_limit:
-                return self.result(candidate)
+                return self.result(candidate, storage_hosts=self._policy.object_store_hosts)
 
         loaded = await asyncio.gather(
             *(load(candidate) for candidate in candidates),
@@ -91,17 +102,19 @@ class EvidenceResultLoader:
         return results, failures
 
     @staticmethod
-    def result(candidate: VectorSearchResult) -> RetrievalResult:
+    def result(
+        candidate: VectorSearchResult, *, storage_hosts: frozenset[str] = frozenset()
+    ) -> RetrievalResult:
         """Build a retrieval result from a candidate's payload.
 
         Older evidence payloads predate the provenance fields, so those keys are
         always present, empty when absent, to keep the public metadata shape stable.
-        The citation locator keeps only an http or https source page, without its query,
-        fragment or userinfo, so no signature, credential or ``s3://`` link reaches a
-        caller. The page's host and path stay, an object store's too.
+        The citation locator keeps only what ``safe_citation_locator`` lets through, so no
+        signature, credential or object-store link reaches a caller.
 
         Args:
             candidate: Vector search hit whose payload holds the evidence.
+            storage_hosts: Hosts whose links no citation may show.
 
         Returns:
             The evidence text, scores and public metadata.
@@ -116,7 +129,9 @@ class EvidenceResultLoader:
             "record_kind": required_text(payload, "record_kind"),
             "chunk_kind": required_text_values(payload, "chunk_kind"),
             "connector_type": required_text(payload, "connector_type"),
-            "citation_locator": safe_citation_locator(payload.get("citation_locator")),
+            "citation_locator": safe_citation_locator(
+                payload.get("citation_locator"), storage_hosts=storage_hosts
+            ),
             "quality_score": payload.get("quality_score"),
             "raw_score": candidate.raw_score,
             "retrieval_source": "qdrant-authoritative",

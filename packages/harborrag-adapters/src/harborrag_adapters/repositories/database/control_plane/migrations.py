@@ -80,6 +80,25 @@ def current_revision(sync_connection: Connection) -> str | None:
     return MigrationContext.configure(sync_connection).get_current_revision()
 
 
+def includes_revision(dsn: str, current: str, revision: str) -> bool | None:
+    """Whether a database stamped at ``current`` has ``revision``, read from the scripts.
+
+    Args:
+        dsn: The database, for the Alembic configuration; nothing connects to it.
+        current: The revision the database is stamped at.
+        revision: A packaged revision.
+
+    Returns:
+        Whether ``revision`` is ``current`` or comes before it; ``None`` when this build
+        does not ship ``current``.
+    """
+    script = ScriptDirectory.from_config(_build_config(dsn))
+    try:
+        return any(step.revision == revision for step in script.iterate_revisions(current, "base"))
+    except ResolutionError:
+        return None
+
+
 def run_migrations(dsn: str) -> None:
     """Upgrade the control-plane schema to head; idempotent.
 

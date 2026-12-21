@@ -79,7 +79,10 @@ class SourceCatalogQuery(StrictModel):
         access: Caller whose scope bounds the listing.
         source_scope_ids: Source scopes to keep; empty keeps all.
         connector_types: Connector types to keep; empty keeps all.
-        after_source_scope_id: Cursor: list the scopes after this one.
+        after_source_scope_id: Cursor: list the rows after this scope.
+        after_labels: Cursor within that scope: the project and source label of the last
+            row seen. A scope has a row per pair of labels, so without it the scope's other
+            rows are passed over.
         limit: Rows to return, one more than a page to tell that more follow.
     """
 
@@ -88,4 +91,5 @@ class SourceCatalogQuery(StrictModel):
     source_scope_ids: tuple[str, ...] = Field(default=(), max_length=20)
     connector_types: tuple[str, ...] = Field(default=(), max_length=10)
     after_source_scope_id: str | None = Field(default=None, max_length=128)
+    after_labels: tuple[str, str] | None = None
     limit: int = Field(default=20, ge=1, le=21)

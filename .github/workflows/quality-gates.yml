@@ -1,42 +1,137 @@
 name: Quality Gates
 
+# Pull requests run on every base branch, stacked feature branches included.
 on:
   push:
-    branches: [ main, dev/* ]
+    branches: [ main, dev/**, release/** ]
   pull_request:
-    branches: [ main, dev/* ]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+  schedule:
+    - cron: "15 18 * * 5" # Saturday 01:15 Bangkok
 
 concurrency:
-  group: quality-gates-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+         (github.event.action == 'edited' && !github.event.changes.base && github.run_id) ||
+         github.event.pull_request.number ||
+         (startsWith(github.ref, 'refs/heads/dev/') && github.ref) ||
+         github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' ||
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/dev/')) }}
 
 permissions:
   contents: read
 
+# The gates run as parallel jobs so one failure does not hide the others' results.
 jobs:
-  build-test:
+  lint:
+    if: github.event_name != 'schedule' && (github.event.action != 'edited' || github.event.changes.base)
+    name: Lint and architecture
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
-        with:
-          python-version: '3.12'
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Install system deps
+      - name: Validate workflow syntax and expressions
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
 
-      - name: Install dev dependencies
-        run: uv sync --all-packages --all-extras
+      - uses: ./.github/actions/setup-uv
+        with:
+          sync: standard
+
+      - name: Validate pre-commit config
+        run: uv run pre-commit validate-config .pre-commit-config.yaml
+
+      # The file hooks (whitespace, YAML/TOML/JSON syntax, merge markers, private
+      # keys). check-added-large-files passes here without looking: it checks only
+      # newly staged files. The skipped local hooks run as the make targets below.
+      - name: Pre-commit file checks
+        env:
+          SKIP: ruff-format,ruff-check,file-length,complexity-ratchet
+        run: uv run pre-commit run --all-files --show-diff-on-failure
+
+      - name: Documentation publication boundary
+        run: |
+          uv run python website/check_publication.py
+          uv run python website/check_docs_publish_path.py
+
+      - name: Lint
+        run: uv run make lint
+
+      - name: Complexity ratchet
+        run: uv run make complexity
+
+      - name: File length
+        run: uv run make file-length
+
+      - name: Alert rules
+        run: make alert-rules
+
+      - name: Import boundaries
+        run: uv run make import-boundaries
+
+      - name: Dependency direction check
+        run: uv run make deps-check
+
+      - name: Compile check
+        run: uv run make compile
+
+  typecheck:
+    if: github.event_name != 'schedule' && (github.event.action != 'edited' || github.event.changes.base)
+    name: Type check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Every extra, docling included, so mypy checks calls into each library
+      # against that library's own types.
+      - uses: ./.github/actions/setup-uv
+        with:
+          sync: full
+
+      # mypy revalidates every cached entry, so any earlier cache is a safe start: a
+      # warm cache takes the check from about two minutes to seconds.
+      - name: Restore mypy cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
+          restore-keys: |
+            mypy-${{ hashFiles('uv.lock', 'pyproject.toml') }}-
+            mypy-
+
+      - name: Type check
+        run: uv run make typecheck
+
+  audit:
+    if: github.event.pull_request.draft != true && (github.event.action != 'edited' || github.event.changes.base)
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-uv
 
       # Ignored vulnerabilities must each carry a reason and a removal condition.
       # Prefer upgrading; only ignore when no fixed release exists upstream.
@@ -62,31 +157,21 @@ jobs:
             --ignore-vuln CVE-2026-69112 \
             --ignore-vuln GHSA-4j2p-28q2-5m79
 
-      - name: Validate pre-commit config
-        run: uv run pre-commit validate-config .pre-commit-config.yaml
-
-      - name: Documentation publication boundary
+  # Branch rules require a check named build-test, so this job keeps that name and
+  # passes only when every gate above passed.
+  build-test:
+    name: >-
+      ${{ (github.event.action == 'edited' && !github.event.changes.base) && 'Quality deferred' ||
+          github.event.pull_request.draft && 'Draft quality' || 'build-test' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [lint, typecheck, audit]
+    if: always() && github.event_name != 'schedule' && (github.event.action != 'edited' || github.event.changes.base)
+    steps:
+      - name: Every planned gate passed
+        env:
+          EXPECTED_AUDIT: ${{ github.event.pull_request.draft && 'skipped' || 'success' }}
         run: |
-          uv run python website/check_publication.py
-          uv run python website/check_docs_publish_path.py
-
-      - name: Lint
-        run: uv run make lint
-
-      - name: Complexity ratchet
-        run: uv run make complexity
-
-      - name: File length
-        run: uv run make file-length
-
-      - name: Import boundaries
-        run: uv run make import-boundaries
-
-      - name: Type check
-        run: uv run make typecheck
-
-      - name: Dependency direction check
-        run: uv run make deps-check
-
-      - name: Compile check
-        run: uv run make compile
+          test "${{ needs.lint.result }}" = success
+          test "${{ needs.typecheck.result }}" = success
+          test "${{ needs.audit.result }}" = "$EXPECTED_AUDIT"

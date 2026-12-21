@@ -31,12 +31,24 @@ from harborrag_core.contracts.tools import BaseTool, ToolInvocationContext, Tool
 from harborrag_core.domain.validation import has_invisible_character
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.security import AccessContext
-from harborrag_engine.security import Transport, access_decision, note_caller, note_refusal
+from harborrag_engine.security import (
+    Transport,
+    access_decision,
+    note_caller,
+    note_invalid_request,
+    note_refusal,
+)
 from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
-from harborrag_engine.tools.access_arguments import CALLER_ONLY_TOOLS, access_request
+from harborrag_engine.tools.access_arguments import (
+    CALLER_ONLY_TOOLS,
+    NARROWING_PROPERTIES,
+    NARROWING_TOOLS,
+    access_request,
+)
 from harborrag_engine.tools.budgets import ToolBudget
 from harborrag_engine.tools.catalog import CLOSED_UNDER_ACL, build_reader_tool_catalog
 from harborrag_engine.tools.dispatcher import ToolInvoker
+from harborrag_engine.tools.failures import ToolErrorCode
 from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_mcp_server.audit import DEFAULT_AUDIT_PATH, McpAuditLog
 from harborrag_mcp_server.policy import McpToolPolicy
@@ -70,6 +82,7 @@ _CALLER_CORRECTABLE = "_harborrag_caller_correctable"
 _default_audit_log: McpAuditLog | None = None
 _TOP_K_KEY = "retrieval.top_k"
 _VECTOR_SEARCH = "vector_search"
+_CURSOR_ARGUMENT = "cursor"
 _TENANT_ARGUMENT = "tenant_id"
 _READ_CAPABILITY = "read"
 _COUNTED_REFUSALS = {
@@ -310,15 +323,17 @@ class McpServer(BaseMcpServer):
         ``call_tool`` counts its own refusals. It is counted before it is audited under the
         unauthenticated principal, so an audit write that fails, which propagates, never
         hides an outage from the error alert. The refusal decides the open access decision
-        record, if any.
+        record, or one of its own where none is open, as on the playground route.
 
         Args:
             name: The tool the call named.
             arguments: The call's arguments, recorded only as a hash.
             error: The access refusal.
         """
-        note_refusal(error)
-        self._count_refused_call(self._tool_label(name), None, error)
+        label = self._tool_label(name)
+        async with access_decision(self.access_telemetry, transport=Transport.MCP, operation=label):
+            note_refusal(error)
+        self._count_refused_call(label, None, error)
         await asyncio.to_thread(
             self.audit_refusal, name, arguments, error, principal_id=UNAUTHENTICATED_PRINCIPAL
         )
@@ -454,6 +469,8 @@ class McpServer(BaseMcpServer):
             The context the call runs under.
 
         Raises:
+            ValueError: The call has a trusted context and names projects or sources, which
+                only a caller's access check applies.
             HarborAuthError: There is neither a caller nor a context.
         """
         name = spec.name
@@ -469,6 +486,14 @@ class McpServer(BaseMcpServer):
                 )
                 raise refusal
             context = await self._open_context(name, payload, caller)
+        elif name in NARROWING_TOOLS and not payload.keys().isdisjoint(NARROWING_PROPERTIES):
+            unapplied = _caller_correctable(
+                ValueError("project_ids and source_ids need a key; narrow the context's scope")
+            )
+            await asyncio.to_thread(
+                self.audit_refusal, name, payload, unapplied, principal_id=_principal(None, context)
+            )
+            raise unapplied
         if _declares_tenant(spec):
             payload[_TENANT_ARGUMENT] = str(context.access.tenant_id)
         return context
@@ -517,6 +542,7 @@ class McpServer(BaseMcpServer):
             request = access_request(name, payload)
         except HarborValidationError as exc:
             refusal = _caller_correctable(ValueError(str(exc)))
+            note_invalid_request()
             await asyncio.to_thread(
                 self.audit_refusal, name, payload, refusal, principal_id=principal_id
             )
@@ -554,8 +580,9 @@ class McpServer(BaseMcpServer):
     ) -> dict[str, object]:
         """Run one admitted tool under configuration, policy and audit, as ``call_tool`` says.
 
-        A refusal the tool raises is noted on the call's decision record before its audit
-        line is closed, so an audit write that fails never records it as allowed.
+        A refusal the tool raises, arguments it refuses and a tool that is turned off are
+        noted on the call's decision record before its audit line is closed, so an audit write
+        that fails never records the call as allowed.
         """
         name = spec.name
         principal_id = context.access.principal_id
@@ -574,6 +601,7 @@ class McpServer(BaseMcpServer):
                 )
             except (ValueError, TypeError, PermissionError) as exc:
                 _caller_correctable(exc)
+                note_invalid_request()
                 raise
             invoker = self.invoker
             if invoker is None:
@@ -587,6 +615,8 @@ class McpServer(BaseMcpServer):
                 defaults=defaults,
             )
             reported_error = tool_reported_error(result)
+            if result.get("error_code") == ToolErrorCode.INVALID_REQUEST:
+                note_invalid_request()
             await asyncio.to_thread(
                 self.audit.finish,
                 invocation_id,
@@ -644,6 +674,9 @@ class McpServer(BaseMcpServer):
         on the same inputs, so they cannot disagree; anything raised after this point
         comes from the tool itself and stays masked.
 
+        A call with a cursor gets no configured defaults. The cursor holds the values of the
+        page before it, and a default would read as the caller asking for other ones.
+
         ``top_k_default`` replaces the configured ``top_k`` default, still clamped by the
         tool's ``top_k`` limit and the policy ceiling.
         """
@@ -657,6 +690,8 @@ class McpServer(BaseMcpServer):
             defaults = configured.defaults
             spec = self.configuration.tool_spec(spec, tenant_id)
             policy = self.configuration.policy()
+            if payload.get(_CURSOR_ARGUMENT):
+                defaults = {}
             if top_k_default is not None:
                 defaults = {**defaults, "top_k": _clamped(top_k_default, policy, configured.limits)}
         invoker = self.invoker

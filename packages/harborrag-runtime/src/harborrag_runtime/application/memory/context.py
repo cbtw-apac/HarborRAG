@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import replace
 
 from harborrag_core.domain.identity import MemoryIdentity
 from harborrag_core.observability.log_events import FailureKind, log_failure
-from harborrag_core.ports.conversation import ConversationHistoryRepository
+from harborrag_core.ports.conversation import ConversationHistoryRepository, ConversationMessage
 from harborrag_runtime.memory import MemoryContext
 from harborrag_runtime.memory.messages import answer_withheld
 
@@ -27,9 +28,10 @@ async def recent_memory_context(
 
     Earlier messages remain stored for conversation browsing. Partial answers,
     unmatched questions, and tool messages are excluded from model context, and so is
-    every answer made under another scope fingerprint than ``reader_fingerprint``, or
-    stored before access control; the questions of those exchanges stay. This policy
-    needs no summarization, query rewrite, or long-term recall.
+    every exchange whose answer was made under another scope fingerprint than
+    ``reader_fingerprint``, or stored before access control. Its question goes too: models
+    that need user and assistant turns to alternate refuse a question left alone. This
+    policy needs no summarization, query rewrite, or long-term recall.
 
     Args:
         repository: The conversation store.
@@ -57,10 +59,22 @@ async def recent_memory_context(
             session_id=identity.session_id,
         )
         return context
-    replayed = tuple(
-        message for message in messages if not answer_withheld(message, reader_fingerprint)
-    )
-    return replace(context, messages=replayed)
+    return replace(context, messages=_readable_exchanges(messages, reader_fingerprint))
+
+
+def _readable_exchanges(
+    messages: Sequence[ConversationMessage], reader_fingerprint: str
+) -> tuple[ConversationMessage, ...]:
+    """Return the exchanges whose answer the reader may see, each with its question."""
+    readable: list[ConversationMessage] = []
+    exchange: list[ConversationMessage] = []
+    for message in messages:
+        exchange.append(message)
+        if message.role == "assistant":
+            if not answer_withheld(message, reader_fingerprint):
+                readable.extend(exchange)
+            exchange = []
+    return tuple(readable)
 
 
 def empty_memory_context(question: str) -> MemoryContext:

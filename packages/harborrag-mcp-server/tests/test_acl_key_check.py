@@ -27,7 +27,11 @@ from pydantic import SecretStr
 from starlette.requests import Request
 
 from harborrag_core.contracts.access import CallerSummary
-from harborrag_core.contracts.errors import HarborAuthError, HarborAuthorizationUnavailableError
+from harborrag_core.contracts.errors import (
+    HarborAuthError,
+    HarborAuthorizationUnavailableError,
+    KeyChecksBusyError,
+)
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.schemas.ids import TenantId, new_grant_id
 from harborrag_core.security.grants import Grant, GrantRole, ResourceRef
@@ -152,6 +156,23 @@ async def test_store_outage_lets_the_session_open_but_marks_the_caller_unavailab
         caller_of_token(token)
     assert token is not None
     assert token.client_id == f"key:{access.store.key_id('eng.user')}"
+
+
+@pytest.mark.asyncio
+async def test_a_key_shed_under_load_opens_no_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unchecked key is refused, while a store outage still lets a key open its session.
+
+    Kills: a key check dropped under load answered like an outage, which lets a flood of
+    invented keys open sessions until real callers get none.
+    """
+    access = canary_access()
+
+    async def shed(raw_key: str) -> None:
+        raise KeyChecksBusyError("too many key checks are waiting")
+
+    monkeypatch.setattr(access.service, "context_for_key", shed)
+
+    assert await create_access_key_verifier(access.service).verify_token(UNKNOWN_KEY) is None
 
 
 @pytest.mark.asyncio

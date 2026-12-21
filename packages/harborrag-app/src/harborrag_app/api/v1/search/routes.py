@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Response
 
+from harborrag_app.api.capacity_dependency import ApiCapacityDependency
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.errors import documented_error_responses
 from harborrag_app.operations.contract import route_kwargs
@@ -27,7 +28,10 @@ RESPONSES: dict[int | str, dict[str, Any]] = {
             409: "Nothing is indexed in the tenant yet (no_indexed_content)",
             422: "A field fails the schema, or a filter cannot be applied or names a "
             "connection (validation_error)",
-            503: "Permissions unreadable or a search store down (dependency_unavailable)",
+            429: "Too many searches, or too many at once (rate_limited)",
+            503: "Permissions unreadable, or a search store or the embedding model down "
+            "(dependency_unavailable)",
+            504: "The search passed the server's deadline (deadline_exceeded)",
         }
     ),
     200: {
@@ -55,6 +59,7 @@ async def search(
     body: SearchRequest,
     operations: OperationsDependency,
     scope: ScopeDependency,
+    _capacity: ApiCapacityDependency,
     response: Response,
 ) -> SearchResponse:
     """Return the passages the key may read that answer the query."""

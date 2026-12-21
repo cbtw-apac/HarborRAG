@@ -46,7 +46,7 @@ tests:
               dashboard: harborrag-online-overview
               runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#access-drift-out-of-grant
 
-  - name: "case 3: stale and unknown candidates warn and page nobody"
+  - name: "case 3: unknown candidates warn, stale ones alert nobody"
     interval: 1m
     input_series:
       - series: 'harborrag_access_final_check_dropped_total{reason="out_of_scope",operation="search"}'
@@ -59,15 +59,6 @@ tests:
       - eval_time: 11m
         alertname: HarborRAGFinalCheckDropped
         exp_alerts:
-          - exp_labels:
-              severity: warning
-              side: online
-              reason: not_active
-            exp_annotations:
-              summary: The final check dropped search candidates
-              description: "In the last 5 minutes the final check dropped search candidates with reason not_active: the vector index is out of step with PostgreSQL."
-              dashboard: harborrag-mcp-retrieval
-              runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#final-check-dropped
           - exp_labels:
               severity: warning
               side: online

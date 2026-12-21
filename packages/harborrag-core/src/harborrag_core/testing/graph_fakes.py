@@ -405,6 +405,7 @@ def labelled_write(
                 ownership_scope=node.ownership_scope,
                 source_scope_id=node.source_scope_id,
                 placeholder=_is_placeholder(node),
+                external=node.attributes.get("external") is True,
             ),
         )
         for node in nodes
@@ -414,6 +415,7 @@ def labelled_write(
             ownership_scope=relation.ownership_scope,
             source_scope_id=relation.source_scope_id,
             placeholder=False,
+            external=False,
         )
         for relation in relations
     }

@@ -21,6 +21,9 @@ _SET = "SET lock_timeout = '5s'"
 _RESET = "RESET lock_timeout"
 _SET_LOCAL = "SET LOCAL lock_timeout = '5s'"
 _LABELS_CHECK = "ck_documents_labels_complete"
+_SOURCE_CHECK = "ck_documents_source_names_project"
+_LABELS_KEY = "fk_documents_source_labels"
+_UNMAPPED_COUNT = "SELECT tenant_id, connection_id"
 _ENTER = "<autocommit>"
 _EXIT = "</autocommit>"
 
@@ -62,19 +65,25 @@ class _RecordingOp:
     Args:
         dialect: Dialect name the migration sees.
         fail_pages: Make the first page UPDATE raise.
+        as_sql: Run as offline ``--sql`` mode, which emits statements without a database.
     """
 
-    def __init__(self, dialect: str, *, fail_pages: bool = False) -> None:
+    def __init__(self, dialect: str, *, fail_pages: bool = False, as_sql: bool = False) -> None:
         self.calls: list[str] = []
         self._dialect = dialect
+        self._as_sql = as_sql
         self._connection = _RecordingConnection(self.calls, fail_pages=fail_pages)
 
     def get_context(self) -> SimpleNamespace:
         return SimpleNamespace(
             dialect=SimpleNamespace(name=self._dialect),
-            as_sql=False,
+            as_sql=self._as_sql,
             autocommit_block=self._autocommit_block,
         )
+
+    def document_checks(self) -> set[str | None]:
+        """Stand in for SQLite reflection: documents still holds 0052's check."""
+        return {_SOURCE_CHECK}
 
     def get_bind(self) -> _RecordingConnection:
         return self._connection
@@ -131,6 +140,7 @@ def _migration(op: _RecordingOp) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.op = op  # type: ignore[attr-defined]  # the recording stand-in for alembic.op
+    module._document_checks = op.document_checks  # type: ignore[attr-defined]
     return module
 
 
@@ -199,24 +209,82 @@ def test_postgres_upgrade_fills_tenants_then_adds_the_check_not_valid_behind_a_l
     assert before[2].endswith("NOT VALID; END IF; END $$")
 
 
-def test_postgres_upgrade_validates_the_check_behind_a_lock_timeout_after_the_walk() -> None:
-    """Kills the mutant without ``SET LOCAL`` before VALIDATE."""
+_ENFORCE_LABELS = [
+    f"ALTER TABLE documents VALIDATE CONSTRAINT {_LABELS_CHECK}",
+    f"ALTER TABLE documents VALIDATE CONSTRAINT {_LABELS_KEY}",
+    f"ALTER TABLE documents DROP CONSTRAINT IF EXISTS {_SOURCE_CHECK}",
+]
+"""The statements that end the upgrade on PostgreSQL, in order."""
+
+
+def test_postgres_upgrade_counts_validates_then_drops_the_old_check_behind_a_lock_timeout() -> None:
+    """After the walk, ``SET LOCAL`` comes first, then the count, both VALIDATEs and the drop.
+
+    Kills the mutants: ``SET LOCAL`` after the unmapped count, which lets the count wait
+    on a lock without bound; the label key left NOT VALID; and the old check dropped
+    before a VALIDATE, which holds ACCESS EXCLUSIVE on documents while it scans.
+    """
     op = _RecordingOp("postgresql")
 
     _migration(op).upgrade()
 
     after = op.after_walk()
-    assert after[-2:] == [
-        _SET_LOCAL,
-        f"ALTER TABLE documents VALIDATE CONSTRAINT {_LABELS_CHECK}",
-    ]
+    assert after[0] == _SET_LOCAL
+    assert after[1].startswith(_UNMAPPED_COUNT)
+    assert after[2:] == _ENFORCE_LABELS
 
 
-def test_postgres_downgrade_drops_the_check_behind_a_lock_timeout_after_the_walk() -> None:
-    """Kills the mutant without ``SET LOCAL`` before the downgrade drops the check."""
+def test_postgres_downgrade_restores_the_old_check_behind_a_lock_timeout_after_the_walk() -> None:
+    """The downgrade adds 0052's check back NOT VALID, then drops the labels check.
+
+    Kills the mutants: no ``SET LOCAL`` before the DDL, the old check not restored, and
+    the old check restored as valid, which scans documents under ACCESS EXCLUSIVE.
+    """
     op = _RecordingOp("postgresql")
 
     _migration(op).downgrade()
 
     assert op.before_walk() == []
-    assert op.after_walk() == [_SET_LOCAL, f"batch documents: drop {_LABELS_CHECK}"]
+    assert op.after_walk() == [
+        _SET_LOCAL,
+        f"ALTER TABLE documents ADD CONSTRAINT {_SOURCE_CHECK} "
+        "CHECK (source_id IS NULL OR project_id IS NOT NULL) NOT VALID",
+        f"ALTER TABLE documents DROP CONSTRAINT {_LABELS_CHECK}",
+    ]
+
+
+def test_sqlite_upgrade_swaps_the_checks_in_one_copy() -> None:
+    """Kills the mutant that adds the labels check but keeps 0052's check on SQLite."""
+    op = _RecordingOp("sqlite")
+
+    _migration(op).upgrade()
+
+    assert op.after_walk()[-2:] == [
+        f"batch documents: add {_LABELS_CHECK}",
+        f"batch documents: drop {_SOURCE_CHECK}",
+    ]
+
+
+def test_offline_upgrade_emits_no_walk_and_still_enforces_the_labels() -> None:
+    """Offline ``--sql`` mode emits the tenants fill and the DDL, but no walk or count.
+
+    The emitted script has no database to page through, so it must not open an
+    autocommit block or read documents. Kills the mutants that walk or count in offline
+    mode, and the one that skips the DDL there.
+    """
+    op = _RecordingOp("postgresql", as_sql=True)
+
+    _migration(op).upgrade()
+
+    assert _ENTER not in op.calls
+    assert not [call for call in op.calls if call.startswith(("UPDATE", _UNMAPPED_COUNT))]
+    assert _opening(op.calls[:3]) == [
+        "SET LOCAL lock_timeout",
+        "INSERT INTO tenants",
+        "DO $$ BEGIN",
+    ]
+    assert op.calls[3:] == [
+        "-- 0054 labels documents only when run against a database",
+        _SET_LOCAL,
+        *_ENFORCE_LABELS,
+    ]

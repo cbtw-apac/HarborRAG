@@ -88,7 +88,7 @@ class SilentServer:
 
 
 class SilentProxy(SilentServer):
-    """A proxy to one upstream on 127.0.0.1 that turns into a ``SilentServer`` on demand.
+    """A loopback proxy to one upstream that turns into a ``SilentServer`` on demand.
 
     Until ``go_silent`` it forwards bytes both ways. After it, it drops every byte on the
     open connections and accepts new ones without answering, so a query already sent, or
@@ -96,11 +96,13 @@ class SilentProxy(SilentServer):
     a connection accepted while silent stays silent.
 
     Args:
-        upstream_port: Port on 127.0.0.1 to forward to.
+        upstream_port: Port of the upstream to forward to.
+        upstream_host: Host to forward to. The listener stays on loopback.
     """
 
-    def __init__(self, upstream_port: int) -> None:
+    def __init__(self, upstream_port: int, *, upstream_host: str = LOOPBACK) -> None:
         super().__init__()
+        self._upstream_host = upstream_host
         self._upstream_port = upstream_port
         self._silent = False
 
@@ -119,7 +121,7 @@ class SilentProxy(SilentServer):
             return
         self._writers.append(writer)
         upstream_reader, upstream_writer = await asyncio.open_connection(
-            LOOPBACK, self._upstream_port
+            self._upstream_host, self._upstream_port
         )
         self._writers.append(upstream_writer)
         try:

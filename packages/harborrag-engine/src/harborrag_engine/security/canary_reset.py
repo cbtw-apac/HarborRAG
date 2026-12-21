@@ -341,7 +341,7 @@ async def reset_canary_corpus(
     named = [tenant.tenant_id for tenant in corpus.tenants] if tenants is None else tenants
     tenant_ids = check_reset_allowed(corpus, named, environment=environment)
     definitions = [_definition(corpus, tenant_id) for tenant_id in tenant_ids]
-    await _refuse_foreign_sources(tools.sink, definitions)
+    await check_canary_sources(tools.sink, corpus, tenant_ids)
     issued: list[_RunKeys] = []
     try:
         resets = [
@@ -419,22 +419,34 @@ def _sources_in(
     )
 
 
-async def _refuse_foreign_sources(
-    sink: CanarySourceSink, definitions: Sequence[_TenantDefinition]
+async def check_canary_sources(
+    sink: CanarySourceSink, corpus: CanaryCorpus, tenants: Collection[TenantId]
 ) -> None:
-    """Raise ``FOREIGN_SOURCE`` if any tenant holds a source the corpus does not name.
+    """Check ownership in every selected tenant before any repair or access change.
 
-    Every tenant is read before the reset writes anything.
+    Args:
+        sink: Source inventory for the stack being reset.
+        corpus: Definition of the allowed project and connection pairs.
+        tenants: Test tenants accepted by the environment guard.
+
+    Raises:
+        CanaryResetRefusedError: A connection belongs to a different project or has
+            a name outside the corpus.
     """
-    for definition in definitions:
-        known = {source.key for source in (*definition.sources, *definition.extra_sources)}
-        held = await sink.sources(definition.tenant_id)
-        foreign = sorted(source.source_key for source in held if source.source_key not in known)
+    for tenant_id in tenants:
+        known = {
+            (source.project_key, source.key)
+            for source in _sources_in(corpus, (*corpus.sources, *corpus.extra_sources), tenant_id)
+        }
+        held = await sink.sources(tenant_id)
+        foreign = sorted(
+            source.source_key
+            for source in held
+            if (source.project_key or source.project_id, source.source_key) not in known
+        )
         if foreign:
             raise CanaryResetRefusedError(
-                CanaryRefusal.FOREIGN_SOURCE,
-                tenant_id=definition.tenant_id,
-                source_key=foreign[0],
+                CanaryRefusal.FOREIGN_SOURCE, tenant_id=tenant_id, source_key=foreign[0]
             )
 
 
@@ -479,7 +491,7 @@ async def _reconcile_tenant(
     grants_replaced = await _add_named_grants(tools.admin, actor, wanted)
     members_removed = await _remove_unnamed_members(tools.admin, actor, people.memberships)
     grants_revoked = await _revoke_unnamed_grants(tools.admin, actor, wanted)
-    sources_removed = await _remove_extra_sources(tools.sink, definition)
+    sources_removed = await _remove_extra_sources(tools.sink, definition, resources)
     keys_revoked = await _revoke_other_keys(tools.admin, actor)
     keys = await _issue_corpus_keys(tools.admin, actor, definition, people, run_keys)
     await _ingest(tools.sink, definition, resources)
@@ -732,11 +744,16 @@ def _grant_key(grant: Grant) -> _GrantKey:
     return grant.group_id, grant.target, grant.role
 
 
-async def _remove_extra_sources(sink: CanarySourceSink, definition: _TenantDefinition) -> int:
+async def _remove_extra_sources(
+    sink: CanarySourceSink, definition: _TenantDefinition, resources: _Resources
+) -> int:
     """Remove each extra source the sink holds for the tenant; return how many."""
-    extra_keys = {source.key for source in definition.extra_sources}
+    extra_keys = {
+        (resources.project_ids[source.project_key], source.key)
+        for source in definition.extra_sources
+    }
     held = await sink.sources(definition.tenant_id)
-    extras = [source for source in held if source.source_key in extra_keys]
+    extras = [source for source in held if (source.project_id, source.source_key) in extra_keys]
     for source in extras:
         await sink.remove_source(source, tenant_id=definition.tenant_id)
     return len(extras)

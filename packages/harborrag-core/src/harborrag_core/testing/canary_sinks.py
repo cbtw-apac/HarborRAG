@@ -61,6 +61,7 @@ class InMemoryCanarySink(CanarySourceSink):
     fail_ingest: str | None
 
     def __init__(self, store: InMemoryAccessStore, *, corpus: CanaryCorpus = CANARY_CORPUS) -> None:
+        """Start with no projects or sources registered by this sink."""
         self._store = store
         self._corpus = corpus
         self._held: dict[TenantId, dict[str, SinkSource]] = {}
@@ -100,7 +101,12 @@ class InMemoryCanarySink(CanarySourceSink):
         """
         require_test_tenant(tenant_id, self._corpus)
         self.calls.append("ensure_source")
-        held = SinkSource(source.key, _project_id(source.project_key), _source_id(source.key))
+        held = SinkSource(
+            source.key,
+            _project_id(source.project_key),
+            _source_id(source.key),
+            project_key=source.project_key,
+        )
         if (tenant_id, held.project_id) not in self._projects:
             raise UnknownReferenceError(
                 "project not found in tenant", details={"field": "project_id"}

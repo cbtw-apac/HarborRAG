@@ -57,11 +57,8 @@ class ChatEvidence:
         """Fit the evidence packet and as much recent history as the budget allows.
 
         Whole passages are added in retrieval order until the next one would exceed the budget.
-        Generated guidance is added only after them. History is kept two messages at a time,
-        taken by position from the newest end, and a message is never truncated. Blank
-        messages and answers made under other access are already gone, so the two kept
-        together may be two questions, and under budget pressure an answer can stay without
-        its question.
+        Generated guidance is added only after them. History is kept one exchange at a time,
+        a question with its answer, from the newest end, and a message is never truncated.
 
         Args:
             response: Retrieval results with the topology evidence, if any.

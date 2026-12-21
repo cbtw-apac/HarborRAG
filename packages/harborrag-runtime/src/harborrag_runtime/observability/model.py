@@ -23,10 +23,15 @@ from harborrag_adapters.models.runtime import (
     OpenTelemetryTelemetry,
     TelemetryDispatcher,
 )
+from harborrag_core.observability.log_events import log_event
 from harborrag_engine.retrieval.service.contracts import RetrievalStep
 from harborrag_engine.security import NO_OPERATION, DropReason, current_operation
 
-from .access_telemetry import RuntimeAccessTelemetry, shared_access_telemetry
+from .access_telemetry import (
+    FINAL_CHECK_DROPS,
+    RuntimeAccessTelemetry,
+    shared_access_telemetry,
+)
 from .connector_metrics import connector_metric_label
 from .discovery_metrics import DiscoveryMetrics
 from .observability_types import (
@@ -34,6 +39,7 @@ from .observability_types import (
     ChunkMetricKind,
     DocumentMetricOutcome,
     IngestionStage,
+    ScheduleState,
 )
 from .span_failures import record_failure
 from .stage_observation import StageObservation
@@ -160,6 +166,7 @@ class IngestionTelemetry:
             "Retired versions still eligible for purging when the latest sweep stopped.",
             registry=self.registry,
         )
+        self.registry.register(FINAL_CHECK_DROPS)
         self._temporal_queue_depth = Gauge(
             "harborrag_temporal_task_queue_depth",
             "Best-effort Temporal backlog depth by task queue.",
@@ -209,7 +216,14 @@ class IngestionTelemetry:
             ("schedule_id",),
             registry=self.registry,
         )
+        self._schedule_longest_gap = Gauge(
+            "harborrag_temporal_schedule_longest_gap_seconds",
+            "Longest time between a HarborRAG schedule's upcoming runs.",
+            ("schedule_id",),
+            registry=self.registry,
+        )
         self._schedule_ids: set[str] = set()
+        self._gap_schedule_ids: set[str] = set()
         self._seeded_schedule_ids: set[str] = set()
         self._subprocess_executions = Counter(
             "harborrag_ingestion_subprocess_executions_total",
@@ -328,10 +342,13 @@ class IngestionTelemetry:
             self._retention_backlog.set(max(0, backlog))
 
     def record_final_check_drops(self, dropped: Mapping[DropReason, int]) -> None:
-        """Count one retrieval's final-check drops on the access telemetry, per reason.
+        """Count one retrieval's final-check drops by reason, and warn of a drifted label.
 
         The drops are labelled with the operation of the access decision scope open in the
-        caller's context, or ``none`` outside one.
+        caller's context, or ``none`` outside one. The search filter already keeps out what
+        the caller may not read, so an ``OUT_OF_SCOPE`` drop means a stored point's labels
+        disagree with PostgreSQL. The warning holds the count only, because the caller must
+        not learn what was hidden.
 
         Args:
             dropped: Candidates the access final check dropped, per reason.
@@ -339,6 +356,14 @@ class IngestionTelemetry:
         self._access.record_final_check_drops(
             dropped, operation=current_operation() or NO_OPERATION
         )
+        drifted = dropped.get(DropReason.OUT_OF_SCOPE, 0)
+        if drifted > 0:
+            log_event(
+                logger,
+                "retrieval.final_check_out_of_scope",
+                level=logging.WARNING,
+                dropped_count=drifted,
+            )
 
     def retrieval_step(self, step: RetrievalStep) -> AbstractContextManager[object]:
         """Trace one retrieval step as the ``retrieval.<step>`` span.
@@ -442,20 +467,28 @@ class IngestionTelemetry:
 
     def record_schedule_states(
         self,
-        states: Mapping[str, tuple[bool, bool, int]],
+        states: Mapping[str, ScheduleState],
     ) -> None:
-        """Set each schedule's paused, expected-paused and skipped-overlap gauges."""
+        """Set each schedule's gauges and drop those of a schedule that is gone."""
         current_ids = set(states)
+        gaps = {key: state.longest_gap for key, state in states.items() if state.longest_gap}
+        for schedule_id in self._gap_schedule_ids - gaps.keys():
+            self._schedule_longest_gap.remove(schedule_id)
+        for schedule_id, gap in gaps.items():
+            self._schedule_longest_gap.labels(schedule_id=schedule_id).set(gap.total_seconds())
+        self._gap_schedule_ids = set(gaps)
         for schedule_id in self._schedule_ids - current_ids:
             self._schedule_paused.remove(schedule_id)
             self._schedule_expected_paused.remove(schedule_id)
             self._schedule_skipped_overlap.remove(schedule_id)
-        for schedule_id, (paused, expected_paused, skipped_overlap) in states.items():
+        for schedule_id, state in states.items():
             self._seed_scheduled_runs(schedule_id)
-            self._schedule_paused.labels(schedule_id=schedule_id).set(int(paused))
-            self._schedule_expected_paused.labels(schedule_id=schedule_id).set(int(expected_paused))
+            self._schedule_paused.labels(schedule_id=schedule_id).set(int(state.paused))
+            self._schedule_expected_paused.labels(schedule_id=schedule_id).set(
+                int(state.expected_paused)
+            )
             self._schedule_skipped_overlap.labels(schedule_id=schedule_id).set(
-                max(0, skipped_overlap)
+                max(0, state.skipped_overlap)
             )
         self._schedule_ids = current_ids
 

@@ -1,0 +1,21 @@
+name: Plan validation
+description: Compare the merge checkout with the base commit and select the test scope.
+outputs:
+  scope:
+    description: full, integration, affected, draft or tooling
+    value: ${{ steps.plan.outputs.scope }}
+  packages:
+    description: Package test matrix
+    value: ${{ steps.plan.outputs.packages }}
+  images:
+    description: Image matrix for smoke checks
+    value: ${{ steps.plan.outputs.images }}
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        PR_DRAFT: ${{ github.event.pull_request.draft }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: python3 scripts/ci_plan.py | tee -a "$GITHUB_OUTPUT"

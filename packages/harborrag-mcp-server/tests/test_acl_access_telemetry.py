@@ -12,6 +12,7 @@ import secrets
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 import pytest
@@ -36,7 +37,10 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from harborrag_core.contracts.errors import GraphSearchClosedError
+from harborrag_core.contracts.errors import (
+    GraphSearchClosedError,
+    HarborAuthorizationUnavailableError,
+)
 from harborrag_core.schemas.ids import ApiKeyId
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
@@ -49,6 +53,7 @@ from harborrag_engine.tools.catalog import CLOSED_UNDER_ACL
 from harborrag_engine.tools.vector_search import VectorSearchTool
 from harborrag_engine.tools.whoami import WhoAmITool
 from harborrag_mcp_server.audit import McpAuditLog
+from harborrag_mcp_server.configuration import McpConfiguration, McpConfigurationStore
 from harborrag_mcp_server.server.server import McpServer
 from harborrag_runtime.observability.access_telemetry import (
     KEY_ID_ATTRIBUTE,
@@ -506,6 +511,51 @@ async def test_an_unknown_tool_whose_audit_cannot_be_written_is_still_counted() 
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {**SEARCH, "project_ids": []},
+        {**SEARCH, "no_such_argument": 1},
+        {**SEARCH, "lane": "sparse", "score_threshold": 0.5},
+    ],
+    ids=["narrowing", "schema", "refused_by_the_tool"],
+)
+async def test_refused_arguments_are_not_recorded_as_allowed(
+    arguments: dict[str, object],
+) -> None:
+    """Kills: a call refused for its arguments recorded as ``allowed``, wherever it is refused."""
+    served = _served()
+
+    async with served.app.router.lifespan_context(served.app):  # type: ignore[attr-defined]
+        await _playground(served.app, served.access.keys["hr.user"], SEARCH_TOOL, arguments)
+
+    [record] = served.records.records
+    assert record.decision is AccessDecision.INVALID_REQUEST
+    assert record.key_id == served.access.store.key_id("hr.user")
+
+
+@pytest.mark.unit
+async def test_a_disabled_tool_is_not_recorded_as_allowed(tmp_path: Path) -> None:
+    """Kills: a call of a tool the operator turned off recorded as ``allowed``."""
+    access = canary_access()
+    records = RecordingAccessTelemetry()
+    _, registry = served_app(access, access_telemetry=records)
+    registry.configuration = McpConfigurationStore(
+        path=tmp_path / "mcp.yaml",
+        configuration=McpConfiguration.model_validate({"tools": {SEARCH_TOOL: {"enabled": False}}}),
+        specs=[tool.spec for tool in registry.tools or ()],
+        audit=McpAuditLog(),
+        environment={},
+    )
+    caller = await access.service.context_for_key(access.keys["hr.user"])
+
+    with pytest.raises(PermissionError, match="disabled"):
+        await registry.call_tool(SEARCH_TOOL, dict(SEARCH), caller=caller)
+
+    assert [record.decision for record in records.records] == [AccessDecision.INVALID_REQUEST]
+
+
+@pytest.mark.unit
 async def test_whoami_is_one_allowed_record() -> None:
     """A ``whoami`` call checks no tenant's data and still leaves one allowed record of its key.
 
@@ -572,6 +622,27 @@ async def test_unknown_and_closed_tools_leave_no_record() -> None:
     assert statuses == [422, 422]
     assert records.records == []
     assert _tool_calls(metrics) == {(UNKNOWN_TOOL, "refused"): 4}
+
+
+@pytest.mark.unit
+async def test_a_caller_refused_outside_a_scope_leaves_one_record() -> None:
+    """The playground route opens no scope, and its refusal is recorded all the same.
+
+    Kills: the refusal noted on no scope, so a permission outage there leaves no record.
+    """
+    records = RecordingAccessTelemetry()
+    registry = McpServer(
+        tools=[VectorSearchTool(reader=RecordingRetrieval())],
+        audit=McpAuditLog(),
+        access_telemetry=records,
+    )
+
+    await registry.refuse_unresolved_caller(
+        SEARCH_TOOL, SEARCH, HarborAuthorizationUnavailableError("down")
+    )
+
+    [record] = records.records
+    assert (record.operation, record.decision) == (SEARCH_TOOL, AccessDecision.UNAVAILABLE)
 
 
 @pytest.mark.unit

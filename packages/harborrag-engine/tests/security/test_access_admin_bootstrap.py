@@ -16,6 +16,7 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.access_admin import AuditAction, IssuedKey
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_B
+from harborrag_core.security.context import PLATFORM_TENANT_ID
 from harborrag_core.security.grants import Caller, CallerKind
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
@@ -79,6 +80,7 @@ ENTRIES: dict[str, Entry] = {
         "CANARY-CBTW ",
         "CANARY CBTW",
         "*",
+        PLATFORM_TENANT_ID,
         "T" * (TENANT_ID_LIMIT + 1),
         "CANARY-CBTW\x00",
         "CANARY\x7fCBTW",
@@ -93,6 +95,7 @@ ENTRIES: dict[str, Entry] = {
         "trailing-space",
         "inner-space",
         "all-tenants",
+        "platform",
         "129-chars",
         "nul",
         "delete",
@@ -113,6 +116,7 @@ async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
     - leading-space and trailing-space: the tenant stripped instead of refused, which
       bootstraps a second admin of ``CANARY-CBTW`` that MCP reads as the real tenant;
     - all-tenants: the ``*`` comparison removed;
+    - platform: the reserved tenant accepted, whose keys no tenant context can serve;
     - 129-chars: the length bound removed, which PostgreSQL refuses only after delivery;
     - nul and delete: control characters let through, since only whitespace was refused,
       so PostgreSQL refuses a NUL only after delivery;
@@ -134,6 +138,7 @@ async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
 
     assert raised.value.details == {"field": "tenant_id"}
     assert str(raised.value) == TENANT_ID_MESSAGE
+    assert "ASCII letters" in TENANT_ID_MESSAGE
     assert "invisible or control character" in TENANT_ID_MESSAGE
     assert deliveries.keys == []
     assert store_state(world.store) == before
