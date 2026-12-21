@@ -13,12 +13,14 @@ from harborrag_core.contracts.errors import (
     HarborNotFoundError,
     HarborValidationError,
 )
+from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.access_admin import AuditAction, IssuedKey
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_B
 from harborrag_core.security.context import PLATFORM_TENANT_ID
 from harborrag_core.security.grants import Caller, CallerKind
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
+from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
 
 from .admin_world import (
     BOOTSTRAP_EMAIL,
@@ -72,41 +74,29 @@ ENTRIES: dict[str, Entry] = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry", list(ENTRIES))
 @pytest.mark.parametrize(
-    "tenant_id",
+    ("tenant_id", "message"),
     [
-        "",
-        " CANARY-CBTW",
-        "CANARY-CBTW ",
-        "CANARY CBTW",
-        "*",
-        PLATFORM_TENANT_ID,
-        "T" * (TENANT_ID_LIMIT + 1),
-    ],
-    ids=[
-        "blank",
-        "leading-space",
-        "trailing-space",
-        "inner-space",
-        "all-tenants",
-        "platform",
-        "129-chars",
+        pytest.param("", TENANT_ID_MESSAGE, id="blank"),
+        pytest.param(" CANARY-CBTW", TENANT_ID_MESSAGE, id="leading-space"),
+        pytest.param("CANARY-CBTW ", TENANT_ID_MESSAGE, id="trailing-space"),
+        pytest.param("CANARY CBTW", TENANT_ID_MESSAGE, id="inner-space"),
+        pytest.param("*", TENANT_ID_MESSAGE, id="all-tenants"),
+        pytest.param(PLATFORM_TENANT_ID, TENANT_ID_MESSAGE, id="platform"),
+        pytest.param("T" * (TENANT_ID_LIMIT + 1), TENANT_ID_MESSAGE, id="129-chars"),
+        pytest.param("CANARY-CBTW\x00", TENANT_ID_CHARACTER_MESSAGE, id="nul"),
+        pytest.param("CANARY\x7fCBTW", TENANT_ID_CHARACTER_MESSAGE, id="delete"),
+        pytest.param("CANARY-CBTW\u200b", TENANT_ID_CHARACTER_MESSAGE, id="zero-width-space"),
+        pytest.param("\ufeffCANARY-CBTW", TENANT_ID_CHARACTER_MESSAGE, id="byte-order-mark"),
+        pytest.param("CANARY\u00adCBTW", TENANT_ID_CHARACTER_MESSAGE, id="soft-hyphen"),
+        pytest.param("CANARY-CBTW\ud800", TENANT_ID_CHARACTER_MESSAGE, id="lone-surrogate"),
     ],
 )
 async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
-    entry: str, tenant_id: str
+    entry: str, tenant_id: str, message: str
 ) -> None:
-    """A tenant ID HarborRAG would not accept elsewhere delivers nothing and writes nothing.
+    """Both entry points reject invisible characters consistently and enforce namespace rules.
 
-    Mutants killed, per case:
-
-    - blank and inner-space: the tenant check removed, so the store creates the tenant;
-    - leading-space and trailing-space: the tenant stripped instead of refused, which
-      bootstraps a second admin of ``CANARY-CBTW`` that MCP reads as the real tenant;
-    - all-tenants: the ``*`` comparison removed;
-    - platform: the reserved tenant accepted, whose keys no tenant context can serve;
-    - 129-chars: the length bound removed, which PostgreSQL refuses only after delivery.
-
-    For ``reissue`` the check removed answers 404 instead of 422.
+    Validation precedes key delivery, writes and the lookup of an admin for reissue.
     """
     world = _fresh_world()
     await bootstrap(world)
@@ -117,7 +107,9 @@ async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
         await ENTRIES[entry](world, TenantId(tenant_id), deliveries)
 
     assert raised.value.details == {"field": "tenant_id"}
-    assert "CANARY" not in str(raised.value)
+    assert str(raised.value) == message
+    assert "ASCII letters" in TENANT_ID_MESSAGE
+    assert "CANARY" not in message
     assert deliveries.keys == []
     assert store_state(world.store) == before
 

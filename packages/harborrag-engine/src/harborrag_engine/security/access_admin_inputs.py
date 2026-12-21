@@ -12,6 +12,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE, has_invisible_character
 from harborrag_core.schemas.ids import TenantId, new_group_id, new_user_id
 from harborrag_core.security.access_admin import (
     MAX_ADMIN_PAGE_LIMIT,
@@ -81,6 +82,8 @@ def check_tenant_id(tenant_id: TenantId) -> None:
     Args:
         tenant_id: Tenant named by the operator.
     """
+    if has_invisible_character(tenant_id):
+        raise invalid("tenant_id", TENANT_ID_CHARACTER_MESSAGE)
     try:
         tenant_namespace(tenant_id)
     except ValueError:

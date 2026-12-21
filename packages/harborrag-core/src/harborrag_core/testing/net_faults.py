@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from types import TracebackType
 from typing import Self
 from urllib.parse import urlsplit, urlunsplit
@@ -33,6 +33,7 @@ class SilentServer:
     """
 
     def __init__(self) -> None:
+        """Prepare to track accepted connections until the server shuts down."""
         self._server: asyncio.Server | None = None
         self._writers: list[asyncio.StreamWriter] = []
         self._released = asyncio.Event()
@@ -101,6 +102,7 @@ class SilentProxy(SilentServer):
     """
 
     def __init__(self, upstream_port: int, *, upstream_host: str = LOOPBACK) -> None:
+        """Forward traffic to the upstream until the test requests silence."""
         super().__init__()
         self._upstream_host = upstream_host
         self._upstream_port = upstream_port
@@ -158,6 +160,7 @@ class CuttableTcpProxy:
     """
 
     def __init__(self, upstream_host: str, upstream_port: int) -> None:
+        """Prepare a proxy that can drop active connections and reuse its port."""
         self._upstream_host = upstream_host
         self._upstream_port = upstream_port
         self._server: asyncio.Server | None = None
@@ -165,6 +168,7 @@ class CuttableTcpProxy:
         self._open: set[asyncio.WriteTransport] = set()
         self._handlers: set[asyncio.Task[object]] = set()
         self._cuts = 0
+        self._held_reply: asyncio.Event | None = None
 
     def __repr__(self) -> str:
         """Name the upstream and the listening port, and nothing else."""
@@ -209,12 +213,29 @@ class CuttableTcpProxy:
         del exc_type, exc, traceback
         await self.cut()
 
+    def hold_replies(self) -> asyncio.Event:
+        """Hold server bytes until the next cut.
+
+        Returns:
+            An event set when an upstream reply reaches the proxy, before the client
+            receives any of it. Wait for this event to cut an active request.
+        """
+        self._held_reply = asyncio.Event()
+        return self._held_reply
+
+    async def _before_reply(self) -> None:
+        """Let the test cut the connection while the reply is still in flight."""
+        if self._held_reply is not None:
+            self._held_reply.set()
+            await asyncio.Event().wait()  # cut() cancels and awaits the handler.
+
     async def cut(self) -> None:
         """Abort both legs of every open connection and refuse new ones until ``restore``.
 
         Returns once every handler task has ended and the listener is closed.
         """
         self._cuts += 1
+        self._held_reply = None
         server, self._server = self._server, None
         if server is not None:
             server.close()
@@ -266,7 +287,10 @@ class CuttableTcpProxy:
             return
         self._open.update(legs)
         try:
-            await asyncio.gather(_pipe(reader, upstream_writer), _pipe(upstream_reader, writer))
+            await asyncio.gather(
+                _pipe(reader, upstream_writer),
+                _pipe(upstream_reader, writer, before_forward=self._before_reply),
+            )
         finally:
             for leg in legs:
                 leg.close()
@@ -295,10 +319,17 @@ async def _cancel_and_await(handlers: Iterable[asyncio.Task[object]]) -> None:
     await asyncio.gather(*pending, return_exceptions=True)
 
 
-async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _pipe(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    *,
+    before_forward: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     """Copy bytes until the reader ends, then pass the end on; a reset ends it quietly."""
     with contextlib.suppress(ConnectionError):
         while data := await reader.read(READ_SIZE):
+            if before_forward is not None:
+                await before_forward()
             writer.write(data)
             await writer.drain()
         if writer.can_write_eof() and not writer.is_closing():

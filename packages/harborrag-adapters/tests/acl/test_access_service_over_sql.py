@@ -6,11 +6,14 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId
 from harborrag_core.security.access_rules import Action, CandidateRef
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
+    TENANT_B,
     canary_document_id,
     canary_source_id,
     canary_version_id,
@@ -18,6 +21,7 @@ from harborrag_core.security.canary_corpus import (
 from harborrag_core.security.grants import CallerAccess
 from harborrag_core.testing.access_fakes import KEY_LIFETIME
 from harborrag_engine.security import AccessRequest, AccessService, AccessServiceOptions
+from harborrag_engine.tools.access_arguments import access_request
 
 from .conftest import SQL_WORLD_BACKENDS, PermissionWorld
 
@@ -29,6 +33,7 @@ pytestmark = [
 
 CANDIDATES = 1000
 HR_SOURCES = frozenset({"cpm", "rhr"})
+SEARCH_TOOL = "vector_search"
 
 
 class FakeClock:
@@ -176,3 +181,32 @@ async def test_revoked_grant_invisible_after_ttl_over_sql(
     clock.advance(2)
     assert cpm not in _granted_source_ids(await service.context_for_key(raw))
     assert permission_world.round_trips() == before + 1
+
+
+async def test_a_tenant_with_a_control_character_is_refused_before_the_store(
+    permission_world: PermissionWorld,
+) -> None:
+    """A tool call naming a tenant with a NUL is refused as invalid, and the store is not read.
+
+    The caller reaches every tenant, so the tenant would be looked up. PostgreSQL text cannot
+    hold a NUL, so that lookup failed as an outage there, and as not found on SQLite. A
+    well-formed tenant reaches the store first, so the refusal is the argument check's.
+
+    Mutant killed: the tool's ``tenant_id`` passed on with its control characters.
+    """
+    await permission_world.grant_every_tenant("Engineering")
+    service = _service(permission_world, FakeClock())
+    caller = await service.context_for_key(permission_world.raw_keys["eng.user"])
+    reached = await service.check_request(
+        caller, access_request(SEARCH_TOOL, {"query": "q", "tenant_id": TENANT_B})
+    )
+    before = permission_world.round_trips()
+
+    with pytest.raises(HarborValidationError) as raised:
+        await service.check_request(
+            caller, access_request(SEARCH_TOOL, {"query": "q", "tenant_id": f"{TENANT_B}\x00"})
+        )
+
+    assert reached.tenant_id == TENANT_B
+    assert str(raised.value) == TENANT_ID_CHARACTER_MESSAGE
+    assert permission_world.round_trips() == before

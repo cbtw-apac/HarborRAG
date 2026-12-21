@@ -32,9 +32,26 @@ from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessScope
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.ingestion import EVIDENCE_INDEX, VectorProjectionPolicy
-from harborrag_engine.testing.retrieval_fakes import FakeVectorRepository, reader_access
+from harborrag_engine.testing.retrieval_fakes import (
+    FakeVectorRepository,
+    MixedVectorRepository,
+    TopologyVectors,
+    reader_access,
+)
 
 pytestmark = pytest.mark.acl
+
+VECTOR_CONTRACT_IMPLEMENTATIONS: tuple[str, ...] = (
+    "harborrag_adapters.repositories.vector.qdrant.repository:QdrantVectorRepository",
+    "harborrag_engine.testing.retrieval_fakes:FakeVectorRepository",
+    "harborrag_engine.testing.retrieval_fakes:MixedVectorRepository",
+    "harborrag_engine.testing.retrieval_fakes:TopologyVectors",
+)
+"""The ``module:Qualname`` of every vector read implementation the worlds run.
+
+The root coverage gate reads this tuple, so a new vector reader must be listed here or
+named there as a delegate.
+"""
 
 TENANT = TenantId("CANARY-CBTW")
 OTHER_TENANT = TenantId("CANARY-TENANT-B")
@@ -60,10 +77,14 @@ class VectorWorld(Protocol):
 
 
 class FakeWorld:
-    """``VectorWorld`` over the engine fake, whose store calls are its recorded reads."""
+    """``VectorWorld`` over an engine fake, whose store calls are its recorded reads.
 
-    def __init__(self) -> None:
-        self._fake = FakeVectorRepository()
+    Args:
+        fake_type: The engine fake, or a subclass of it, to run.
+    """
+
+    def __init__(self, fake_type: type[FakeVectorRepository] = FakeVectorRepository) -> None:
+        self._fake = fake_type()
 
     @property
     def repository(self) -> VectorRepositoryPort:
@@ -159,9 +180,22 @@ class QdrantWorld:
         return list(self._client.calls)
 
 
+FAKE_WORLDS: dict[str, type[FakeVectorRepository]] = {
+    "fake": FakeVectorRepository,
+    "mixed_fake": MixedVectorRepository,
+    "topology_fake": TopologyVectors,
+}
+"""The engine fake and its subclasses that override how it answers, by world name."""
+
+
+def qualified_name(repository_type: type) -> str:
+    """Return ``module:Qualname`` of a class, the key the coverage gate scans for."""
+    return f"{repository_type.__module__}:{repository_type.__qualname__}"
+
+
 @pytest_asyncio.fixture(
     params=[
-        pytest.param("fake", marks=pytest.mark.unit),
+        *(pytest.param(name, marks=pytest.mark.unit) for name in FAKE_WORLDS),
         pytest.param(
             "embedded",
             marks=[
@@ -173,14 +207,16 @@ class QdrantWorld:
     ]
 )
 async def world(request: pytest.FixtureRequest) -> AsyncIterator[VectorWorld]:
-    """Yield the parametrized repository: the fake, an embedded Qdrant or a Qdrant server.
+    """Yield the parametrized repository: a fake, an embedded Qdrant or a Qdrant server.
 
     The server parameter works in a fresh ``acl_<hex>`` namespace and deletes its index.
     """
+    if request.param in FAKE_WORLDS:
+        fake = FakeWorld(FAKE_WORLDS[request.param])
+        assert qualified_name(type(fake.repository)) in VECTOR_CONTRACT_IMPLEMENTATIONS
+        yield fake
+        return
     match request.param:
-        case "fake":
-            yield FakeWorld()
-            return
         case "embedded":
             config = QdrantVectorConfig(deployment=QdrantDeployment.EMBEDDED)
         case "server":
@@ -192,11 +228,25 @@ async def world(request: pytest.FixtureRequest) -> AsyncIterator[VectorWorld]:
         case other:
             raise ValueError(f"unknown vector world {other!r}")
     qdrant = QdrantWorld(config)
+    assert qualified_name(type(qdrant.repository)) in VECTOR_CONTRACT_IMPLEMENTATIONS
     await qdrant.open()
     try:
         yield qdrant
     finally:
         await qdrant.close()
+
+
+@pytest.mark.unit
+def test_the_worlds_run_every_listed_implementation() -> None:
+    """The fake and Qdrant worlds build exactly the listed classes.
+
+    Mutant killed: a listed class that no world runs, which the coverage gate would trust.
+    """
+    embedded = QdrantVectorConfig(deployment=QdrantDeployment.EMBEDDED)
+    fakes = {qualified_name(type(FakeWorld(fake).repository)) for fake in FAKE_WORLDS.values()}
+    built = {*fakes, qualified_name(type(QdrantWorld(embedded).repository))}
+
+    assert built == set(VECTOR_CONTRACT_IMPLEMENTATIONS)
 
 
 async def _search(repository: VectorRepositoryPort, access: VectorAccess) -> object:

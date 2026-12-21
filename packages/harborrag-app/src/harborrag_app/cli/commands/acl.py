@@ -145,7 +145,7 @@ def canary_reset(
             _report_unclosed_stores(outcome.unclosed, destination)
         return _summary(outcome.result, destination)
 
-    run_standalone(call, globals=resolved)
+    run_standalone(call, globals=resolved, tenant_scoped=False)
 
 
 def check_keys_destination(path: Path) -> None:

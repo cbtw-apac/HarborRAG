@@ -19,8 +19,17 @@ from harborrag_core.security.secret_refs import (
 )
 
 _CONTROL_CHARACTER_CATEGORY = "Cc"
+_INVISIBLE_CHARACTER_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+"""Control, format and surrogate characters, and line and paragraph separators."""
 _MAX_CONFIG_DEPTH = 32
 _MAX_CONFIG_ITEMS = 100_000
+
+TENANT_ID_CHARACTER_MESSAGE = "tenant_id must not hold an invisible or control character"
+"""The one refusal of a tenant ID that holds a character ``has_invisible_character`` finds.
+
+Domain records, the admin checks, HTTP and MCP all answer with it. It never holds the
+refused value.
+"""
 
 
 def require_id(value: str, *, label: str) -> None:
@@ -55,8 +64,40 @@ def require_source_item_id(value: str, *, label: str) -> None:
         raise ValueError(f"{label} id must be non-empty and contain no control characters.")
 
 
+def has_invisible_character(value: str) -> bool:
+    """Tell whether ``value`` holds a character that a tenant ID may not hold.
+
+    Those are control characters, NUL included; format characters such as a zero-width
+    space, a byte order mark or a soft hyphen; lone surrogates; and line and paragraph
+    separators. None of them prints, so a tenant ID holding one could pass for another,
+    and PostgreSQL text cannot hold a NUL.
+
+    Args:
+        value: Text to check, such as a tenant ID a caller sent.
+
+    Returns:
+        ``True`` when any character of ``value`` is in one of those Unicode categories.
+    """
+    return any(
+        unicodedata.category(character) in _INVISIBLE_CHARACTER_CATEGORIES for character in value
+    )
+
+
 def require_tenant_id(value: str) -> None:
-    """Reject a tenant ID that is empty or holds any whitespace."""
+    """Reject a tenant ID that is empty, or holds whitespace or an invisible character.
+
+    An invisible character, which ``has_invisible_character`` finds, is checked first and
+    refused with ``TENANT_ID_CHARACTER_MESSAGE``, so a tab or a line separator gets that
+    text rather than the whitespace one.
+
+    Args:
+        value: Tenant ID to check.
+
+    Raises:
+        ValueError: The ID holds an invisible character, is empty or holds whitespace.
+    """
+    if has_invisible_character(value):
+        raise ValueError(TENANT_ID_CHARACTER_MESSAGE)
     require_id(value, label="Tenant")
 
 

@@ -43,6 +43,7 @@ from harborrag_app.operations.schemas.connections import (
     ProjectWriteRequest,
 )
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborNotFoundError
+from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_runtime.application import AppResponse
 from harborrag_runtime.config.connectors.models.spec import ConnectionValidationError, FieldIssue
 
@@ -176,6 +177,49 @@ def test_an_unknown_profile_is_a_usage_error(
     without_file, _, _ = _run(capsys, "projects", "list", "--profile", "staging")
 
     assert (in_file, without_file) == (2, 2)
+    assert fake.calls == []
+
+
+@pytest.mark.acl
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(("flag", "acme\x1b[31m"), id="flag-escape"),
+        pytest.param(("environment", "acme\n"), id="environment-line-break"),
+        pytest.param(("profile", "acme\x00"), id="profile-nul"),
+        pytest.param(("profile", "acme\u200b"), id="profile-zero-width-space"),
+    ],
+)
+def test_a_tenant_with_an_invisible_character_is_refused_before_any_operation(
+    fake: FakeOperations,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[str, str],
+) -> None:
+    """A tenant from the flag, the environment or a profile gets the core tenant rule.
+
+    Each is a validation error on ``tenant_id`` that exits 2 before any operation, so a NUL
+    from a profile is the caller's error, not a key store that PostgreSQL answers as
+    unreachable.
+
+    Mutant killed: the CLI tenant passed on unchecked, which ran the operation with it.
+    """
+    source, tenant = case
+    argv = ["projects", "list"]
+    if source == "flag":
+        argv += ["--tenant", tenant]
+    elif source == "environment":
+        monkeypatch.setenv("HARBORRAG_TENANT_ID", tenant)
+    else:
+        argv += ["--config", _config(tmp_path, {"default": {"tenant": tenant}})]
+
+    code, _, err = _run(capsys, *argv, "-o", "json")
+
+    error = json.loads(err)["error"]
+    assert code == 2
+    assert (error["code"], error["message"]) == ("validation_error", TENANT_ID_CHARACTER_MESSAGE)
+    assert [item["field"] for item in error["details"]] == ["tenant_id"]
     assert fake.calls == []
 
 

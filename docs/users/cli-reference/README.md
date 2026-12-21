@@ -108,7 +108,10 @@ the three act in the same tenant unless you pass `--tenant`. An exported
 `HARBORRAG_TENANT_ID`, for example from sourcing the API's env file, therefore outranks
 a profile's `tenant`. The `HARBORRAG_TENANT_ID` line of a checkout's `env/.env.api` is
 the last default before `DEFAULT`: the CLI acts in the stack's tenant without exporting
-anything, and a profile's `tenant` still outranks it.
+anything, and a profile's `tenant` still outranks it. Commands that use the resolved
+tenant exit with code 2 if its ID contains whitespace, a control character or an
+invisible character such as a zero-width space. `auth keys revoke --key-id` and
+`acl canary-reset` ignore the default tenant.
 
 Three options belong to `harborrag` itself and go before the command: `--no-color` turns
 color off (as `NO_COLOR=1` does), `--project DIR` names a project directory (see
@@ -696,16 +699,16 @@ commands. A command prints the object itself, such as `{"key_id": …, "environm
 | `4` | The tenant already has an admin, or its email or group name is taken |
 | `6` | The key table is missing or behind, or the database is unreachable or refuses the write. `bootstrap-admin` then created nothing and removed the secret file |
 
- `list` defaults `--tenant` like the resource commands;
-see [Global options](#global-options).
-`bootstrap-admin` and `revoke` never default it: `bootstrap-admin` needs an explicit
-`--tenant`, so a forgotten tenant cannot mint a live key in the default tenant, and it
-refuses a tenant ID that is not 1 to 128 ASCII letters, digits, `.`, `_` or `-`, starting
-with a letter or digit. A well-formed but mistyped tenant ID still creates a new tenant,
-so check it before you run the command. `revoke` needs `--key-id` alone, or `--owner` together with an
-explicit `--tenant`, so revoking every key of an owner cannot hit a default tenant by
-accident. Both commands refuse a missing `--tenant` with exit 2. `--secret-output -` is
-refused, because the secret goes only to a file.
+`list` defaults `--tenant` like the resource commands. See [Global options](#global-options).
+`bootstrap-admin` requires an explicit `--tenant` so a forgotten tenant cannot mint a live
+key in the default tenant. Use 1 to 128 ASCII letters, digits, `.`, `_` or `-`, starting
+with a letter or digit. This excludes whitespace, invisible and control characters, and
+`*`. A well-formed but mistyped tenant ID still creates a new tenant, so check it before
+you run the command. `--secret-output -` is refused because the secret goes only to a file.
+
+`revoke` needs `--key-id` alone, or `--owner` together with an explicit `--tenant`.
+When revoking an owner's keys, a missing or empty `--tenant` exits with code 2 before
+any key is revoked.
 
 A key works only on servers with the `HARBORRAG_ENV` it was issued in. `bootstrap-admin`
 prints that environment, and warns when the variable is not set and the key is for `dev`.

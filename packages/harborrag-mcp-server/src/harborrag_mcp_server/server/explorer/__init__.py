@@ -24,6 +24,8 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from harborrag_core.contracts.access import access_outcome
+from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_engine.tools.access_arguments import named_tenant
 from harborrag_mcp_server.server.access_refusals import refusal_text
 from harborrag_mcp_server.server.explorer import views
 from harborrag_mcp_server.server.explorer.ui import ExplorerLayout, explorer_view, opening_tab
@@ -161,7 +163,9 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
     async def tenant_for(tenant_id: str, tool: str) -> str:
         """Return the call's tenant; a caller that cannot be resolved is audited and refused."""
         try:
-            return await _bound_tenant(tenant_id, callers)
+            return await _bound_tenant(tenant_id, callers, registry, tool)
+        except HarborValidationError as exc:
+            raise ToolError(str(exc)) from exc
         except Exception as exc:
             if access_outcome(exc) is None:
                 raise
@@ -401,12 +405,16 @@ def _search_result(  # noqa: PLR0913 - the fields of one search result
     }
 
 
-async def _bound_tenant(tenant_id: str, callers: "CallerSource") -> str:
-    """Return the typed tenant, else the own tenant of the caller ``callers`` resolves.
+async def _bound_tenant(
+    tenant_id: str, callers: "CallerSource", registry: "McpServer", tool: str
+) -> str:
+    """Validate the original argument before falling back to the caller's home tenant.
 
     Args:
         tenant_id: The tenant the call names, or an empty string.
         callers: Resolves the caller of the current call.
+        registry: Records invalid requests before a reader tool is called.
+        tool: Explorer tool the caller invoked.
 
     Returns:
         The tenant the call runs in. The reader tool's access check still decides
@@ -415,10 +423,19 @@ async def _bound_tenant(tenant_id: str, callers: "CallerSource") -> str:
     Raises:
         HarborAuthError: No key stands behind the call.
         HarborAuthorizationUnavailableError: The key's permissions could not be read.
+        HarborValidationError: The supplied tenant is malformed.
     """
-    tenant = tenant_id.strip()
-    if tenant:
-        return tenant
+    if tenant_id:
+        try:
+            tenant = named_tenant({"tenant_id": tenant_id})
+        except HarborValidationError as exc:
+            caller = await callers()
+            await asyncio.to_thread(
+                registry.audit_refusal, tool, {}, exc, principal_id=caller.caller.principal_id
+            )
+            raise
+        if tenant is not None:
+            return tenant
     access = await callers()
     return str(access.caller.tenant_id)
 

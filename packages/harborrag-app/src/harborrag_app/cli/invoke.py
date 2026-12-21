@@ -35,7 +35,12 @@ from harborrag_app.operations.errors import ErrorBody, error_body
 from harborrag_app.operations.local import LocalOperations
 from harborrag_app.operations.results import Accepted, Saved, Tagged
 from harborrag_app.operations.scope import Scope
-from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
+from harborrag_core.contracts.errors import (
+    HarborConfigurationError,
+    HarborUnavailableError,
+    HarborValidationError,
+)
+from harborrag_core.domain.validation import require_tenant_id
 from harborrag_core.observability.process_logging import (
     LEVEL_ENV_VAR,
     ROOT_LOGGER_NAME,
@@ -152,7 +157,7 @@ def run_operation(
 
 
 def run_standalone(
-    call: Callable[[], Coroutine[Any, Any, object]], *, globals: Globals
+    call: Callable[[], Coroutine[Any, Any, object]], *, globals: Globals, tenant_scoped: bool = True
 ) -> NoReturn:
     """Run a CLI-only command that needs no application service, and report it like an operation.
 
@@ -162,11 +167,12 @@ def run_standalone(
     Args:
         call: Does the work and returns the body, or raises ``ReportedError``.
         globals: The invocation's resolved global options.
+        tenant_scoped: Whether the command uses the resolved tenant.
 
     Raises:
         typer.Exit: Always: ``0`` after the body, else the failure's exit code; ``130`` on Ctrl-C.
     """
-    _execute(None, call, globals=globals, write=False)
+    _execute(None, call, globals=globals, write=False, tenant_scoped=tenant_scoped)
 
 
 def _execute(
@@ -175,6 +181,7 @@ def _execute(
     *,
     globals: Globals,
     write: bool,
+    tenant_scoped: bool = True,
 ) -> NoReturn:
     """Run ``work`` on an event loop, print its body or its error, and exit."""
     trace_id = uuid4().hex
@@ -183,6 +190,8 @@ def _execute(
         refuse_checkout_write()
     with _held_logs():
         try:
+            if tenant_scoped:
+                _check_tenant(globals.tenant)
             result = asyncio.run(work())
         except KeyboardInterrupt:
             raise typer.Exit(INTERRUPTED) from None
@@ -196,6 +205,26 @@ def _execute(
         if not (isinstance(result, Outcome) and result.body is None):
             _print_result(operation_id, result, globals=globals, trace_id=trace_id)
     raise typer.Exit(result.exit_code if isinstance(result, Outcome) else 0)
+
+
+def _check_tenant(tenant: str) -> None:
+    """Refuse a tenant that fails the core tenant ID rule, before any work runs.
+
+    The tenant may come from ``--tenant``, the environment, a profile or the stack's env
+    file. A NUL from a profile is then the caller's error, reported as a validation error,
+    never a store that reads as down.
+
+    Args:
+        tenant: The invocation's resolved tenant.
+
+    Raises:
+        HarborValidationError: ``tenant`` holds an invisible or control character, or
+            whitespace; ``details["field"]`` is ``tenant_id``.
+    """
+    try:
+        require_tenant_id(tenant)
+    except ValueError as error:
+        raise HarborValidationError(str(error), {"field": "tenant_id"}) from None
 
 
 def _print_result(
