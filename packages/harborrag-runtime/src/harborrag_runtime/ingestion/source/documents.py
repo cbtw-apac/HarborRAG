@@ -194,12 +194,18 @@ class SourceDocumentService:
             document_kind = connector_registry.get_definition(
                 identity.connector_type.value
             ).document_kind
-        title_value = (
-            source.metadata.get("title")
-            or source.metadata.get("filename")
-            or source.metadata.get("name")
+        title = next(
+            (
+                stripped
+                for candidate in (
+                    source.metadata.get("title"),
+                    source.metadata.get("filename"),
+                    source.metadata.get("name"),
+                )
+                if candidate is not None and (stripped := str(candidate).strip())
+            ),
+            None,
         )
-        title = str(title_value).strip() if title_value is not None else None
         return {
             "source_item_id": identity.source_item_id,
             "document_kind": document_kind,
