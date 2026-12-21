@@ -64,6 +64,11 @@ server, and give each deployment its own Temporal namespace.
 - Alerts for access drift and other final-check drops, with runbooks, and an Access row on the Online overview and MCP and retrieval dashboards. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
 - Troubleshooting explains how to find a connection or project removal that waits on a failing cleanup, and how to release it without leaving the removed content in Qdrant. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 
+#### harborrag
+
+- A check maps every known way around access control to the tests that prove it closed, and fails when a mapped test is missing or leaves the access-control test group. [#223](https://github.com/cbtw-apac/HarborRAG/pull/223)
+- Strict access-control test runs fail when a test layer is missing, when they run in parallel or when an access test skips itself, and `make acl-e2e` checks a development stack before it runs the end-to-end suites against it. [#223](https://github.com/cbtw-apac/HarborRAG/pull/223)
+
 ### Changed
 
 #### harborrag-app
