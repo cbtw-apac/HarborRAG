@@ -64,6 +64,12 @@ server, and give each deployment its own Temporal namespace.
 
 ### Changed
 
+#### Continuous integration
+
+- Draft pull requests check affected packages without starting database services. A new commit cancels older checks on the same pull request or development branch.
+- Full validation runs access-control tests once across three isolated jobs. Branches with a required merge queue can defer full validation to the queued commit.
+- Publication verifies the tagged commit and both distribution archives before the PyPI upload.
+
 #### harborrag-app
 
 - Ingestions started by a schedule report `triggered_by.principal_type` `schedule`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)

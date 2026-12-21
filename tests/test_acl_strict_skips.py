@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import re
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 import yaml
+from scripts import ci_plan, ci_summary
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 pytest_plugins = ["pytester"]
@@ -195,7 +196,13 @@ def test_acl_gates_coverage_reaches_the_coverage_gate() -> None:
     ]
 
     assert "--cov" in run_step["run"]
-    assert uploads == ["covdata-acl-${{ github.run_id }}"]
+    assert uploads == ["covdata-acl-${{ matrix.shard }}-${{ github.run_id }}"]
+    assert job["strategy"]["matrix"]["shard"] == ["adapters", "runtime", "remaining"]
+    assert run_step["env"]["COVERAGE_FILE"] == "covdata/coverage.acl-${{ matrix.shard }}"
+    assert (
+        "--ignore=packages/harborrag-adapters --ignore=packages/harborrag-runtime"
+        in run_step["run"]
+    )
     assert "acl-gates" in _needs(jobs["coverage-gate"])
 
 
@@ -211,22 +218,40 @@ def test_every_needs_entry_names_a_job() -> None:
     assert unknown == {}
 
 
-def test_test_summary_fails_when_any_job_fails() -> None:
-    """Kills the mutants that leave a job out of ``test-summary``.
-
-    An ``echo`` of a job's result is not enough: ``needs``, the ``if`` comparison
-    and ``overall_status`` must each name every other job.
-    """
+@pytest.mark.parametrize("scope", ["full", "integration", "affected", "draft", "tooling"])
+def test_test_summary_fails_when_any_job_fails(
+    scope: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the actual summary and website artifact for every upstream failure."""
     jobs = _jobs()
     summary = jobs[SUMMARY_JOB]
-    check, status = (step["run"] for step in summary["steps"][:2])
-    gated = set(jobs) - {SUMMARY_JOB}
+    check = summary["steps"][1]
+    assert check["env"]["JOB_RESULTS"] == "${{ toJSON(needs) }}"
+    assert check["run"] == "python3 -m scripts.ci_summary"
+    assert (
+        summary["if"]
+        == "always() && (github.event.action != 'edited' || github.event.changes.base)"
+    )
+    assert _needs(summary) == set(jobs) - {SUMMARY_JOB}
 
-    assert _needs(summary) == gated
-    for job in sorted(gated):
-        result = rf"needs\.{re.escape(job)}\.result"
-        assert re.search(result + r'\s*}}"\s*!=\s*"success"', check), job
-        assert re.search(result + r"\s*==\s*'success'", status), job
+    monkeypatch.chdir(tmp_path)
+    for name in ("GITHUB_RUN_ID", "GITHUB_SHA", "GITHUB_REF_NAME", "GITHUB_STEP_SUMMARY"):
+        monkeypatch.setenv(name, name)
+    needs: dict[str, Any] = {
+        job: {"result": value} for job, value in ci_plan.expected_results(scope).items()
+    }
+    needs["plan"]["outputs"] = {"scope": scope}
+    monkeypatch.setenv("JOB_RESULTS", json.dumps(needs))
+    ci_summary.main()
+    status = tmp_path / "test-results/status.json"
+    assert json.loads(status.read_text())["overall_status"] == "success"
+    for job, details in needs.items():
+        for result in {"success", "failure", "skipped", "cancelled"} - {details["result"]}:
+            altered = {**needs, job: {**details, "result": result}}
+            monkeypatch.setenv("JOB_RESULTS", json.dumps(altered))
+            with pytest.raises(SystemExit):
+                ci_summary.main()
+            assert json.loads(status.read_text())["overall_status"] == "failure"
 
 
 def _test_tree_files(*patterns: str) -> list[Path]:

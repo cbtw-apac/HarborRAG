@@ -2,90 +2,70 @@ name: Container Images
 
 on:
   push:
-    branches: [ main, dev/** ]
-    paths:
-      - deploy/docker/**
-      - packages/**
-      - config/**
-      - uv.lock
-      - pyproject.toml
-      - .dockerignore
-      - .github/workflows/images.yml
+    branches: [main, dev/**, release/**]
   pull_request:
-    paths:
-      - deploy/docker/**
-      - packages/**
-      - config/**
-      - uv.lock
-      - pyproject.toml
-      - .dockerignore
-      - .github/workflows/images.yml
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+  schedule:
+    - cron: "15 19 * * 5" # Saturday 02:15 Bangkok, clean rebuild
 
 permissions:
   contents: read
 
 concurrency:
-  group: images-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+         (github.event.action == 'edited' && !github.event.changes.base && github.run_id) ||
+         github.event.pull_request.number ||
+         (startsWith(github.ref, 'refs/heads/dev/') && github.ref) ||
+         github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' ||
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/dev/')) }}
 
 jobs:
-  mcp-image:
-    name: Build and check the MCP images
+  images:
+    name: >-
+      ${{ (github.event.pull_request.draft || (github.event.action == 'edited' && !github.event.changes.base))
+          && 'Images deferred' || 'Image Summary' }}
+    if: github.event.pull_request.draft != true && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - name: Build the MCP image
-        run: >-
-          docker build
-          --file deploy/docker/Dockerfile.mcp
-          --build-arg "HARBORRAG_GIT_REVISION=${GITHUB_SHA}"
-          --tag harborrag-mcp:ci
-          .
-      - name: Run the MCP handshake inside the image
-        run: docker run --rm --network none harborrag-mcp:ci --check
-      # The UI image is a layer on the MCP image, so it builds from the one above.
-      - name: Build the MCP UI image
-        run: >-
-          docker build
-          --file deploy/docker/Dockerfile.mcp-ui
-          --build-arg HARBORRAG_MCP_IMAGE=harborrag-mcp:ci
-          --tag harborrag-mcp-ui:ci
-          .
-      # --check, not --help: --help exits before the entrypoint verifies the ui extra.
-      - name: Run the MCP UI check inside the image
-        run: docker run --rm --network none harborrag-mcp-ui:ci --check
-
-  # Build each deployable image and run its code once without a network, so a
-  # missing dependency or a broken entrypoint fails here rather than at deploy.
-  # Dockerfile.temporal-worker.gpu is left out: it downloads CUDA torch, several GB.
-  service-image:
-    name: Build and check the ${{ matrix.image }} image
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Not harborrag_app.api.serve: it hands uvicorn the app as a string and
-          # imports neither FastAPI nor the routes.
-          - image: api
-            check: python -c "from harborrag_app.api.app import create_fastapi_app"
-          - image: cli
-            check: --help
-          - image: temporal-worker
-            check: python -c "import harborrag_runtime.temporal.worker"
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - id: plan
+        uses: ./.github/actions/plan
+      - name: Validate the image selection
+        env:
+          IMAGES: ${{ steps.plan.outputs.images }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          images = json.loads(os.environ["IMAGES"])
+          if not isinstance(images, list) or set(images) - {"api", "cli", "mcp", "temporal-worker"}:
+              raise SystemExit("Invalid image selection")
+          PY
+      # Reuse a builder and local layers for the selected images.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        if: steps.plan.outputs.images != '[]'
+      - uses: ./.github/actions/check-image
+        if: contains(fromJSON(steps.plan.outputs.images), 'api')
         with:
-          persist-credentials: false
-      - name: Build the ${{ matrix.image }} image
-        run: >-
-          docker build
-          --file deploy/docker/Dockerfile.${{ matrix.image }}
-          --tag harborrag-${{ matrix.image }}:ci
-          .
-      - name: Run the ${{ matrix.image }} image without a network
-        run: docker run --rm --network none harborrag-${{ matrix.image }}:ci ${{ matrix.check }}
+          image: api
+      - uses: ./.github/actions/check-image
+        if: contains(fromJSON(steps.plan.outputs.images), 'cli')
+        with:
+          image: cli
+      - uses: ./.github/actions/check-image
+        if: contains(fromJSON(steps.plan.outputs.images), 'mcp')
+        with:
+          image: mcp
+      - uses: ./.github/actions/check-image
+        if: contains(fromJSON(steps.plan.outputs.images), 'temporal-worker')
+        with:
+          image: temporal-worker
