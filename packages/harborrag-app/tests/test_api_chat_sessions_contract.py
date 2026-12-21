@@ -235,6 +235,10 @@ async def test_history_after_two_turns_is_newest_first_with_citations(
             "snippet": "Roll back to the previous release tag.",
             "url": "https://example.test/browse/DEMO-2",
             "page": None,
+            "document_version_id": None,
+            "document_kind": None,
+            "section_path": [],
+            "source_item_id": None,
         }
     ]
     assert items[2]["mode"] == "classic"

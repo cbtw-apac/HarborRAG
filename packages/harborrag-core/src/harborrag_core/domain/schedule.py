@@ -100,8 +100,8 @@ class Schedule:
     paused: SchedulePause | None = None
     consecutive_failures: int = 0
     next_run_at: datetime | None = None
-    last_run_at: datetime | None = None
-    last_success_at: datetime | None = None
+    last_run_at: datetime | None = field(default=None, kw_only=True)
+    last_success_at: datetime | None = field(default=None, kw_only=True)
     version: int = 1
     created_by: str = ""
     updated_by: str = ""
@@ -109,6 +109,7 @@ class Schedule:
     updated_at: datetime = field(default_factory=utc_now)
 
     def __post_init__(self) -> None:
+        """Validate the tenant, schedule ID and exclusive timetable choices."""
         require_tenant_id(self.tenant_id)
         if not SCHEDULE_ID_PATTERN.fullmatch(self.schedule_id):
             raise ValueError("schedule_id must match ^[a-z0-9][a-z0-9_-]{0,62}$")

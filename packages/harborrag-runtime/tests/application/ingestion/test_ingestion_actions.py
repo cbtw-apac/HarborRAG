@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -13,24 +12,31 @@ from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
 from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,
-    HarborConnectionError,
     IngestionActionStateError,
+    IngestionCursorError,
+    IngestionNotFoundError,
 )
 from harborrag_core.domain.connection import ConnectionBuilder
 from harborrag_core.domain.project import Project
 from harborrag_core.ingestion import IngestionTaskState, TaskDocumentResult
+from harborrag_core.schemas.ids import DocumentId
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
 from harborrag_engine.control_plane.connection_views import IngestionLinks
-from harborrag_engine.ingestion.operations import ACTION_WAIT_SECONDS, IngestionOperations
+from harborrag_engine.ingestion.operations import (
+    ACTION_WAIT_SECONDS,
+    ControlAction,
+    IngestionOperations,
+    IngestionRuns,
+)
 from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
 from harborrag_runtime.application.control_plane.connections import ConnectionService
 from harborrag_runtime.application.ingestion.service import IngestionApplicationService
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.errors import (
+    RuntimeConnectionError,
     WorkflowNotFoundError,
     WorkflowNotRunningError,
     WorkflowOperationError,
-    WorkflowSubmissionError,
 )
 from harborrag_runtime.execution.task_registry import IngestionTaskRegistry
 from harborrag_runtime.ingestion_contracts import IngestionExecutionStatus
@@ -55,7 +61,7 @@ class _Clock:
 
     def __init__(self) -> None:
         self.waits: list[float] = []
-        self.on_wait: Callable[[], Any] | None = None
+        self.on_wait: Callable[[], Awaitable[None]] | None = None
 
     async def sleep(self, seconds: float) -> None:
         self.waits.append(seconds)
@@ -66,8 +72,8 @@ class _Clock:
 def _operations(resources: _Resources, clock: _Clock) -> IngestionOperations:
     service, control, _ = resources
 
-    async def runs() -> Any:
-        return control.tasks
+    async def runs() -> IngestionRuns:
+        return IngestionTaskRegistry(control)
 
     return IngestionOperations(
         connections=lambda: FakeConnectionRepository(),
@@ -99,7 +105,7 @@ async def _finish_with_failures(
         await control.tasks.record_document_result(
             TaskDocumentResult(
                 task_id=task_id,
-                document_id=f"document:{index}",
+                document_id=DocumentId(f"document:{index}"),
                 status="failed",
                 result={
                     "safe_error_code": "vector_write_failed",
@@ -109,6 +115,91 @@ async def _finish_with_failures(
             )
         )
     await control.tasks.finalize(task_id, state, summary={"stage": "COMPLETED"})
+
+
+@pytest.mark.asyncio
+async def test_get_settles_a_workflow_terminated_outside_harborrag(
+    service_resources: _Resources,
+) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources)
+    temporal.statuses[task_id] = "terminated"
+
+    view = await _operations(service_resources, _Clock()).get(
+        tenant_id=_TENANT, ingestion_id=task_id
+    )
+
+    assert view["status"] == "cancelled"
+    assert view["finished_at"] is not None
+    assert view["error_category"] == "workflow_terminated"
+    stored = await control.tasks.get(task_id)
+    assert stored is not None
+    assert stored.status is IngestionTaskState.CANCELLED
+    assert stored.completed_at == view["finished_at"]
+
+
+@pytest.mark.asyncio
+async def test_get_does_not_settle_another_tenants_run(service_resources: _Resources) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources)
+    temporal.statuses[task_id] = "terminated"
+    with patch.object(temporal, "execution_status", wraps=temporal.execution_status) as lookup:
+        with pytest.raises(IngestionNotFoundError):
+            await _operations(service_resources, _Clock()).get(
+                tenant_id="OTHER", ingestion_id=task_id
+            )
+        lookup.assert_not_awaited()
+    stored = await control.tasks.get(task_id)
+    assert stored is not None and stored.status is IngestionTaskState.RUNNING
+
+
+@pytest.mark.asyncio
+async def test_get_retries_after_an_outage_and_skips_a_settled_run(
+    service_resources: _Resources,
+) -> None:
+    _, _, temporal = service_resources
+    task_id = await _start(service_resources)
+    operations = _operations(service_resources, _Clock())
+    temporal.statuses[task_id] = WorkflowOperationError("unavailable")
+
+    with patch.object(temporal, "execution_status", wraps=temporal.execution_status) as lookup:
+        active = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+        assert active["status"] == "running"
+        assert active["finished_at"] is None
+
+        temporal.statuses[task_id] = "terminated"
+        settled = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+        repeated = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+        assert lookup.await_count == 2
+
+    assert settled["status"] == repeated["status"] == "cancelled"
+    assert settled["finished_at"] == repeated["finished_at"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", [None, "invalid"])
+async def test_document_pages_leave_an_externally_terminated_run_untouched(
+    service_resources: _Resources, cursor: str | None
+) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources)
+    temporal.statuses[task_id] = "terminated"
+    operations = _operations(service_resources, _Clock())
+
+    with patch.object(temporal, "execution_status", wraps=temporal.execution_status) as lookup:
+        page = operations.documents(
+            tenant_id=_TENANT, ingestion_id=task_id, status="all", cursor=cursor, limit=10
+        )
+        if cursor is None:
+            assert await page == {"items": [], "next_cursor": None}
+        else:
+            with pytest.raises(IngestionCursorError):
+                await page
+        lookup.assert_not_awaited()
+
+    stored = await control.tasks.get(task_id)
+    assert stored is not None and stored.status is IngestionTaskState.RUNNING
+    assert stored.completed_at is None
 
 
 @pytest.mark.asyncio
@@ -124,9 +215,11 @@ async def test_pause_on_a_running_run_answers_with_the_paused_run(
 
     clock.on_wait = pause_takes_effect
 
-    view = await _operations(service_resources, clock).act(
-        tenant_id=_TENANT, ingestion_id=task_id, action="pause", actor="u_alex"
-    )
+    with patch.object(temporal, "execution_status", wraps=temporal.execution_status) as lookup:
+        view = await _operations(service_resources, clock).act(
+            tenant_id=_TENANT, ingestion_id=task_id, action="pause", actor="u_alex"
+        )
+        lookup.assert_not_awaited()
 
     assert view["status"] == "paused"
     assert view["ingestion_id"] == task_id
@@ -135,18 +228,23 @@ async def test_pause_on_a_running_run_answers_with_the_paused_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["pause", "cancel"])
 async def test_an_action_that_never_lands_answers_with_the_current_run_after_its_wait(
-    service_resources: _Resources,
+    service_resources: _Resources, action: ControlAction
 ) -> None:
+    _, _, temporal = service_resources
     task_id = await _start(service_resources)
     clock = _Clock()
 
-    view = await _operations(service_resources, clock).act(
-        tenant_id=_TENANT, ingestion_id=task_id, action="pause", actor="u_alex"
-    )
+    with patch.object(temporal, "execution_status", wraps=temporal.execution_status) as lookup:
+        view = await _operations(service_resources, clock).act(
+            tenant_id=_TENANT, ingestion_id=task_id, action=action, actor="u_alex"
+        )
+        # Cancel checks for external termination before sending the cancellation.
+        assert lookup.await_count == (1 if action == "cancel" else 0)
 
     assert view["status"] == "running"
-    assert sum(clock.waits) == ACTION_WAIT_SECONDS["pause"]
+    assert sum(clock.waits) == ACTION_WAIT_SECONDS[action]
     assert set(clock.waits) == {0.5}
 
 
@@ -163,9 +261,11 @@ async def test_resume_on_a_paused_run_answers_with_the_running_run(
 
     clock.on_wait = resume_takes_effect
 
-    view = await _operations(service_resources, clock).act(
-        tenant_id=_TENANT, ingestion_id=task_id, action="resume", actor="u_alex"
-    )
+    with patch.object(temporal, "execution_status", wraps=temporal.execution_status) as lookup:
+        view = await _operations(service_resources, clock).act(
+            tenant_id=_TENANT, ingestion_id=task_id, action="resume", actor="u_alex"
+        )
+        lookup.assert_not_awaited()
 
     assert view["status"] == "running"
     assert temporal.resumed == [task_id]
@@ -223,7 +323,7 @@ async def test_resume_on_a_running_run_without_a_pending_pause_is_an_invalid_sta
     ],
 )
 async def test_an_action_outside_the_state_table_is_a_conflict_and_changes_nothing(
-    service_resources: _Resources, action: str, state: IngestionTaskState
+    service_resources: _Resources, action: ControlAction, state: IngestionTaskState
 ) -> None:
     _, control, temporal = service_resources
     task_id = await _start(service_resources, state)
@@ -234,7 +334,7 @@ async def test_an_action_outside_the_state_table_is_a_conflict_and_changes_nothi
         await _operations(service_resources, _Clock()).act(
             tenant_id=_TENANT,
             ingestion_id=task_id,
-            action=action,  # type: ignore[arg-type]
+            action=action,
             actor="u_alex",
         )
 
@@ -305,14 +405,18 @@ async def test_cancelling_a_queued_run_whose_started_workflow_is_gone_records_th
 
 
 async def _queue_unstarted(resources: _Resources) -> str:
-    """Register a run whose workflow start failed, leaving it queued for recovery."""
+    """Register a run whose workflow start never reached Temporal, leaving it unclaimed and
+    queued for recovery.
+
+    The failure happens before the start call is attempted (the client never connects), so
+    the row's submission claim is released immediately, unlike a failure from the start call
+    itself -- which is ambiguous and keeps its claim until it goes stale.
+    """
     service, control, temporal = resources
-    temporal.start_ingestion = AsyncMock(  # type: ignore[method-assign]
-        side_effect=WorkflowSubmissionError("temporal unreachable")
-    )
-    with pytest.raises(HarborConnectionError):
-        await service.submit(public_ingestion_command(), idempotency_key=None)
-    del temporal.start_ingestion
+    unavailable = RuntimeConnectionError("Could not connect to Temporal gRPC frontend")
+    with patch.object(service, "_client_provider", AsyncMock(side_effect=unavailable)):
+        accepted = await service.submit(public_ingestion_command(), idempotency_key=None)
+    assert accepted["status"] == "PENDING"
     (task,) = await control.tasks.pending_submissions()
     temporal.statuses[task.task_id] = WorkflowNotFoundError("task not found")
     return task.task_id
@@ -381,13 +485,15 @@ async def test_retry_failures_starts_a_new_run_and_records_who_asked(
     task_id = await _start(service_resources)
     await _finish_with_failures(service_resources, task_id, IngestionTaskState.FAILED, 2)
 
-    view = await _operations(service_resources, _Clock()).retry_failures(
-        tenant_id=_TENANT,
-        ingestion_id=task_id,
-        actor="key_1",
-        actor_type="api_key",
-        document_ids=[],
-    )
+    with patch.object(temporal, "execution_status", wraps=temporal.execution_status) as lookup:
+        view = await _operations(service_resources, _Clock()).retry_failures(
+            tenant_id=_TENANT,
+            ingestion_id=task_id,
+            actor="key_1",
+            actor_type="api_key",
+            document_ids=[],
+        )
+        lookup.assert_not_awaited()
 
     assert view["ingestion_id"] != task_id
     assert view["status"] == "queued"
@@ -459,7 +565,7 @@ async def _retry_run(
     ],
 )
 async def test_pausing_or_resuming_a_retry_run_is_a_conflict_and_changes_nothing(
-    service_resources: _Resources, action: str, state: IngestionTaskState, wording: str
+    service_resources: _Resources, action: ControlAction, state: IngestionTaskState, wording: str
 ) -> None:
     _, control, temporal = service_resources
     retry_id = await _retry_run(service_resources, state)
@@ -468,7 +574,7 @@ async def test_pausing_or_resuming_a_retry_run_is_a_conflict_and_changes_nothing
         await _operations(service_resources, _Clock()).act(
             tenant_id=_TENANT,
             ingestion_id=retry_id,
-            action=action,  # type: ignore[arg-type]
+            action=action,
             actor="u_alex",
         )
 
@@ -523,11 +629,14 @@ async def test_cancelling_a_retry_run_whose_workflow_is_gone_records_the_cancell
 async def test_a_retry_run_whose_workflow_was_terminated_is_settled(
     service_resources: _Resources,
 ) -> None:
-    service, control, temporal = service_resources
+    _, control, temporal = service_resources
     retry_id = await _retry_run(service_resources)
     temporal.retry_statuses[retry_id] = "terminated"
 
-    assert await service.settle_if_ended(retry_id) is True
+    view = await _operations(service_resources, _Clock()).get(
+        tenant_id=_TENANT, ingestion_id=retry_id
+    )
+    assert view["status"] == "cancelled"
 
     stored = await control.tasks.get(retry_id)
     assert stored is not None and stored.status is IngestionTaskState.CANCELLED

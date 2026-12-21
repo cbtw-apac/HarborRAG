@@ -38,6 +38,7 @@ from harborrag_core.ingestion import IngestionTask
 from harborrag_core.ports.control_plane import ScheduleRepositoryPort
 from harborrag_engine.control_plane.connection_views import ANY_VERSION, ingestion_status
 from harborrag_runtime.composition import ControlPlaneRepositories
+from harborrag_runtime.errors import MissingOptionalDependencyError
 from harborrag_runtime.ingestion.connections import (
     ConnectionNotFoundError,
     ConnectionUnavailableError,
@@ -93,6 +94,7 @@ class ConnectionScheduleService:
         timers: Callable[[], Awaitable[ScheduleTimers]],
         slot_metrics: ScheduleSlotMetrics = SCHEDULE_SLOT_METRICS,
     ) -> None:
+        """Bind schedule operations to their control plane, run registry and timer engine."""
         self._control_plane = control_plane
         self._runs = runs
         self._starter = starter
@@ -123,18 +125,47 @@ class ConnectionScheduleService:
         (view,) = await self._views(key.tenant_id, [schedule], slot_limit=RECENT_SLOT_LIMIT)
         return view, schedule.version
 
-    async def reconcile_timers(self) -> int:
-        """Restore each stored schedule's timer from the database, across tenants."""
+    async def reconcile_timers(self, *, holder: str | None = None) -> int:
+        """Restore timers across tenants, renewing the startup lease before each page.
+
+        Args:
+            holder: API instance sharing the recovery work. Omit for a standalone pass.
+
+        Returns:
+            Number restored by this instance. A competing replica stops at a page boundary.
+
+        Raises:
+            HarborUnavailableError: One or more timers failed after all pages were attempted.
+        """
         schedules = self._schedules()
         after: tuple[str, str] | None = None
         count = 0
+        failures = 0
         while True:
+            if holder is not None and not await self._control_plane().leases.try_acquire(
+                "schedule_timer_recovery", holder, ttl_seconds=120
+            ):
+                return count
             keys = await schedules.reconciliation_page(after=after, limit=_RECONCILE_PAGE_SIZE)
             if not keys:
+                if failures:
+                    raise HarborUnavailableError(f"Could not restore {failures} schedule timers")
                 return count
             for tenant_id, schedule_id in keys:
-                await self._sync_timer(ScheduleKey(tenant_id, schedule_id))
-                count += 1
+                try:
+                    await self._sync_timer(ScheduleKey(tenant_id, schedule_id))
+                except (ImportError, MissingOptionalDependencyError):
+                    raise
+                except Exception as error:
+                    # Isolate a broken timer without hiding a failed page read.
+                    failures += 1
+                    logger.warning(
+                        "Schedule timer recovery failed schedule_id=%s error_type=%s",
+                        schedule_id,
+                        type(error).__name__,
+                    )
+                else:
+                    count += 1
             after = keys[-1]
 
     async def put(
@@ -434,17 +465,24 @@ class ConnectionScheduleService:
         if task is None or task.request.get("tenant_id") != key.tenant_id:
             return
         status = ingestion_status(task.status)
-        if status not in {"succeeded", "failed"}:
+        if task.submitted_at is None or status not in {"succeeded", "failed"}:
             return
         await self._count_run(
             key,
             failed=status == "failed",
             category=_error_category(task),
             completed_at=task.completed_at,
+            submitted_at=task.submitted_at,
         )
 
     async def _count_run(
-        self, key: ScheduleKey, *, failed: bool, category: str, completed_at: datetime | None = None
+        self,
+        key: ScheduleKey,
+        *,
+        failed: bool,
+        category: str,
+        completed_at: datetime | None = None,
+        submitted_at: datetime | None = None,
     ) -> None:
         """Count a run's outcome and pause the schedule as ``system`` at its failure limit."""
         failures = await self._schedules().record_run_outcome(
@@ -452,6 +490,7 @@ class ConnectionScheduleService:
             schedule_id=key.schedule_id,
             failed=failed,
             completed_at=completed_at,
+            submitted_at=submitted_at,
         )
         schedule = await self._schedules().get(tenant_id=key.tenant_id, schedule_id=key.schedule_id)
         if schedule is None or not _reached_failure_limit(schedule, failures):

@@ -27,6 +27,7 @@ class ChatExecutionOptions:
         project_ids: The projects a one-off question reads; a session reads its own.
         connections: Connection refs (``<project_id>/<connection_id>``) to narrow to.
         filters: Evidence filters for retrieval.
+        streaming: Request incremental model output when consuming live events.
         trace_id: The request's trace id; a new one when ``None``.
     """
 
@@ -40,3 +41,4 @@ class ChatExecutionOptions:
     connections: tuple[str, ...] = ()
     filters: Mapping[str, object] = field(default_factory=dict)
     trace_id: str | None = None
+    streaming: bool = True

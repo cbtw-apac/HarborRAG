@@ -229,11 +229,17 @@ naming are listed in
 
 ## Stream the answer
 
-`"stream": true` answers with `text/event-stream`. The stream is sent once the
-answer is complete: `response.started` (`session_id`, `mode`, `replayed`), one
-`response.output_text.delta` with the whole answer in `content`, then
-`response.completed` with the same body as JSON. A request that cannot be
-answered fails with an ordinary HTTP error before the stream opens.
+`"stream": true` answers with `text/event-stream`: `run.started`
+(`session_id`, `mode`, `replayed`), `retrieval.results` with the passages
+found, numbered by retrieval rank (a preview, not the final citation list),
+one `message.delta` per piece of the answer as the model generates it, one
+`citation` per source in its final citation order, `usage`, then
+`run.completed` with the same body as JSON. Validation, session admission and retrieval
+failures return an HTTP error before the stream opens. After retrieval,
+the server sends heartbeat comments while waiting for model output, including
+the first token. A model failure or timeout after the stream opens ends it
+with a numbered `error` event. The stream deadline includes admission time.
+Use `stream: false` for deployments without model streaming support.
 
 While the stream is open, the API runs the request's key check again at least every
 `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default), counted from the request's own
@@ -247,9 +253,6 @@ check covers the key and the tenant, not the projects the turn named:
   once that grant is revoked.
 - A key that loses grants in its own tenant keeps the stream. The answer was
   retrieved under the grants the key had when the turn started.
-
-The `response.*` event names are the 2.0 names and will change when streaming
-moves to its new event contract; do not build on them beyond this release.
 
 ## Retrieval and models
 

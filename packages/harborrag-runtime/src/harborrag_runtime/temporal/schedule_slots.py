@@ -52,6 +52,7 @@ _RETRY_THROUGH_AN_OUTAGE: Final = RetryPolicy(
 """Keeps trying for about two hours, because the outage that failed a start may last."""
 _SETTLE_FAILED_SLOT_PATCH: Final = "harborrag-settle-failed-slot"
 _SCHEDULED_START: Final = SearchAttributeKey.for_datetime("TemporalScheduledStartTime")
+_REFRESH_PATCH: Final = "harborrag-refresh-scheduled-run"
 _BUFFERED_START_PATCH: Final = "harborrag-schedule-buffered-start"
 
 
@@ -197,6 +198,11 @@ async def _wait_then_start(
 
 async def _follow(request: ScheduleSlotInput, ingestion_id: str) -> None:
     """Poll the run until it ends, then count it; continue as new to keep history short."""
+    # Native overlap skips have no workflow of their own to advance the cached time.
+    refresh = (
+        request.ingestion_id is None or request.follow_until is not None
+    ) and workflow.patched(_REFRESH_PATCH)
+    next_refresh = workflow.now() + LONGEST_POLL
     follow_until = request.follow_until or workflow.now() + LONGEST_FOLLOW
     delay = FIRST_POLL
     for _ in range(POLLS_PER_RUN):
@@ -216,7 +222,12 @@ async def _follow(request: ScheduleSlotInput, ingestion_id: str) -> None:
                 start_to_close_timeout=_ACTIVITY_TIMEOUT,
                 retry_policy=_RETRY_BRIEFLY,
             )
+            if refresh:
+                await _refresh_next_run(request)
             return
+        if refresh and workflow.now() >= next_refresh:
+            await _refresh_next_run(request)
+            next_refresh = workflow.now() + LONGEST_POLL
     workflow.continue_as_new(replace(request, ingestion_id=ingestion_id, follow_until=follow_until))
 
 
@@ -228,16 +239,15 @@ async def _run_slot(
     A retried start would find its own run and record a skip. A workflow that had already
     failed here when settling shipped keeps replaying the failure its history recorded.
     """
-    workflow_started_at = (
-        workflow.info().workflow_start_time if workflow.patched(_BUFFERED_START_PATCH) else None
-    )
     run = SlotRunInput(
         tenant_id=request.tenant_id,
         schedule_id=request.schedule_id,
         due_at=due_at,
         attempt=attempt.value,
         fired_at=workflow.now(),
-        workflow_started_at=workflow_started_at,
+        workflow_started_at=(
+            workflow.info().workflow_start_time if workflow.patched(_BUFFERED_START_PATCH) else None
+        ),
     )
     result: SlotRunResult
     try:
@@ -325,6 +335,7 @@ class ScheduleSlotActivities:
     """
 
     def __init__(self, schedules: ConnectionScheduleService) -> None:
+        """Delegate activity side effects to the schedule service."""
         self._schedules = schedules
 
     @activity.defn(name="harborrag.run_schedule_slot")

@@ -1,4 +1,4 @@
-"""Importing connectors.yaml into connections, once."""
+"""First import and startup refresh of environment-backed connections."""
 
 from __future__ import annotations
 
@@ -20,6 +20,9 @@ from harborrag_core.testing.control_plane_fakes import (
     FakeProjectRepository,
     FakeSettingsRepository,
 )
+from harborrag_runtime.application.composition.service import AppService
+from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
+from harborrag_runtime.composition import CompositionRoot
 from harborrag_runtime.config.connectors.importing import (
     IMPORT_MARKER_KEY,
     ConnectionImportService,
@@ -28,6 +31,7 @@ from harborrag_runtime.config.connectors.importing import (
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.execution.source_submission import prepare_source_submission
 from harborrag_runtime.ingestion.connections import ConnectionResolver, SourceLabelResolver
+from harborrag_runtime.testing.connection_fakes import JIRA_WRITE, connection_world
 
 from .conftest import REPO_ROOT
 
@@ -67,6 +71,17 @@ connectors:
       base_url: MISSING_BASE_URL
     secrets:
       token_env: JIRA_TOKEN
+"""
+_MAPPED_JIRA = """
+connectors:
+  jira-main:
+    provider: jira
+    environment:
+      base_url: JIRA_BASE_URL
+      project_keys: JIRA_PROJECT_KEY
+    secrets:
+      token_env: JIRA_TOKEN
+      email_env: JIRA_EMAIL
 """
 _ENVIRONMENT = {
     "JIRA_BASE_URL": "https://your-company.atlassian.net",
@@ -547,6 +562,245 @@ async def test_a_row_another_process_wrote_first_does_not_fail_the_import() -> N
 
     assert result.created == 2
     assert await connections.get_by_source_key(tenant_id="DEFAULT", source_key="broken")
+
+
+@pytest.mark.asyncio
+async def test_refresh_environment_updates_imported_connections_only(
+    stores: _Stores, tmp_path: Path
+) -> None:
+    """Leave operator-managed rows untouched during environment refresh."""
+    path = tmp_path / "connectors.yaml"
+    path.write_text(_LEGACY, encoding="utf-8")
+    service = _service(stores)
+    await service.apply(await service.plan(_LEGACY, tenant_id="DEFAULT"))
+    projects, connections = stores
+    env = {
+        **_ENVIRONMENT,
+        "JIRA_EMAIL": "new@acme.com",
+        "CONFLUENCE_EMAIL": "other@acme.com",
+    }
+    importer = ConnectionImportService(projects=projects, connections=connections, environ=env)
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 2
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
+    jira = await connections.get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert jira.credentials["email"] == env["JIRA_EMAIL"]
+    assert jira.credentials["base_url"] == env["JIRA_BASE_URL"]
+    assert jira.credentials["api_token"]["secret_ref"] == "env:JIRA_TOKEN"
+    assert jira.config == {"project_keys": ["ENG"]}
+    wiki = await connections.get_by_source_key(tenant_id="DEFAULT", source_key="Wiki.Main")
+    assert wiki.credentials["email"] == env["CONFLUENCE_EMAIL"]
+    await connections.put(ConnectionBuilder.from_existing(jira).actor("editor").build())
+    env["JIRA_EMAIL"] = "changed@acme.com"
+    del env["CONFLUENCE_EMAIL"]
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
+
+
+@pytest.mark.asyncio
+async def test_refresh_refuses_to_retarget_imported_token(stores: _Stores, tmp_path: Path) -> None:
+    """Keep stored secrets bound to their original endpoint."""
+    path = tmp_path / "connectors.yaml"
+    path.write_text(_LEGACY, encoding="utf-8")
+    service = _service(stores)
+    await service.apply(await service.plan(_LEGACY, tenant_id="DEFAULT"))
+    projects, connections = stores
+    env = {**_ENVIRONMENT, "JIRA_BASE_URL": "https://new.atlassian.net"}
+    importer = ConnectionImportService(projects=projects, connections=connections, environ=env)
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
+    jira = await connections.get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert jira.credentials["base_url"] == _ENVIRONMENT["JIRA_BASE_URL"]
+    assert jira.version == 1
+
+
+async def _import_mapped_jira(
+    stores: tuple[FakeProjectRepository, FakeConnectionRepository], path: Path, env: dict[str, str]
+) -> ConnectionImportService:
+    path.write_text(_MAPPED_JIRA, encoding="utf-8")
+    importer = ConnectionImportService(projects=stores[0], connections=stores[1], environ=env)
+    await importer.apply(await importer.plan(_MAPPED_JIRA, tenant_id="DEFAULT"))
+    return importer
+
+
+@pytest.mark.asyncio
+async def test_refresh_preserves_auth_alert_when_project_changes(
+    stores: _Stores, tmp_path: Path
+) -> None:
+    """Preserve the authentication warning while refreshing project filters."""
+    path = tmp_path / "connectors.yaml"
+    env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": "ENG"}
+    importer = await _import_mapped_jira(stores, path, env)
+    connections = stores[1]
+    detail = {"reason": "token rejected"}
+    await connections.set_status(
+        tenant_id="DEFAULT", source_key="jira-main", status="needs_reauth", detail=detail
+    )
+    env["JIRA_PROJECT_KEY"] = "OPS"
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 1
+    jira = await connections.get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert jira.config["project_keys"] == ["OPS"]
+    assert (jira.status, jira.status_detail) == ("needs_reauth", detail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", ["", "   ", ",", " , , "])
+async def test_refresh_never_removes_a_project_filter(
+    stores: _Stores, tmp_path: Path, empty: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Treat an empty mapped scope as missing input."""
+    path = tmp_path / "connectors.yaml"
+    env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": "ENG"}
+    importer = await _import_mapped_jira(stores, path, env)
+    env.update(JIRA_PROJECT_KEY=empty, JIRA_EMAIL="updated@acme.com")
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
+    assert "config.connector_refresh_incomplete source_key=jira-main" in caplog.text
+    assert env["JIRA_EMAIL"] not in caplog.text
+    jira = await stores[1].get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert jira.config["project_keys"] == ["ENG"]
+    assert jira.version == 1
+
+
+@pytest.mark.asyncio
+async def test_initial_empty_scope_can_recover_with_explicit_project_keys(
+    stores: _Stores, tmp_path: Path
+) -> None:
+    """Restore an incomplete import when explicit project keys become available."""
+    path = tmp_path / "connectors.yaml"
+    env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": " , "}
+    importer = await _import_mapped_jira(stores, path, env)
+    jira = await stores[1].get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert jira.status == "error"
+    env["JIRA_PROJECT_KEY"] = "ENG"
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 1
+    jira = await stores[1].get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert (jira.status, jira.config["project_keys"]) == ("active", ["ENG"])
+
+
+@pytest.mark.asyncio
+async def test_refresh_skips_an_entry_reassigned_to_another_project(
+    stores: _Stores, tmp_path: Path
+) -> None:
+    """Keep an existing entry bound to its original project."""
+    path = tmp_path / "connectors.yaml"
+    env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": "ENG"}
+    importer = await _import_mapped_jira(stores, path, env)
+    path.write_text(
+        _MAPPED_JIRA.replace("provider: jira", "provider: jira\n    project_id: other"),
+        encoding="utf-8",
+    )
+    env["JIRA_PROJECT_KEY"] = "OPS"
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
+    jira = await stores[1].get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert (jira.project_id, jira.config["project_keys"], jira.version) == ("default", ["ENG"], 1)
+
+
+@pytest.mark.asyncio
+async def test_refresh_normalizes_before_comparison_and_keeps_secret_metadata(
+    stores: _Stores, tmp_path: Path
+) -> None:
+    """Compare normalized credentials before issuing a versioned update."""
+    path = tmp_path / "connectors.yaml"
+    env = {**_ENVIRONMENT, "JIRA_PROJECT_KEY": "ENG", "JIRA_EMAIL": " bot@acme.com "}
+    importer = await _import_mapped_jira(stores, path, env)
+    original = await stores[1].get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
+    env.update(JIRA_EMAIL=" new@acme.com ", JIRA_BASE_URL=_ENVIRONMENT["JIRA_BASE_URL"] + "/")
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 1
+    updated = await stores[1].get_by_source_key(tenant_id="DEFAULT", source_key="jira-main")
+    assert updated.credentials == {**original.credentials, "email": "new@acme.com"}
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 0
+
+
+@pytest.mark.asyncio
+async def test_missing_endpoint_requires_an_explicit_credential_write(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Require fresh credentials when establishing a missing destination."""
+    path = tmp_path / "connectors.yaml"
+    world = connection_world([])
+    plane = world.control_plane
+    env = {"JIRA_PROJECT_KEY": "ENG", "JIRA_EMAIL": "bot@acme.com"}
+    importer = ConnectionImportService(
+        projects=plane.projects, connections=plane.connections, environ=env
+    )
+    path.write_text(_MAPPED_JIRA, encoding="utf-8")
+    await importer.apply(await importer.plan(_MAPPED_JIRA, tenant_id="acme"))
+    env["JIRA_BASE_URL"] = "https://acme.atlassian.net"
+    assert await importer.refresh_environment(path, tenant_id="acme") == 0
+    assert "connections update default/jira-main" in caplog.text
+    assert env["JIRA_EMAIL"] not in caplog.text
+    assert env["JIRA_BASE_URL"] not in caplog.text
+    key = ConnectionKey(tenant_id="acme", project_id="default", connection_id="jira-main")
+    await world.service.put(
+        key, JIRA_WRITE, actor="operator", origin="operator", expected_version=1
+    )
+    saved = await plane.connections.get_by_source_key(tenant_id="acme", source_key="jira-main")
+    assert saved is not None and saved.status == "active"
+    assert saved.credentials["base_url"] == env["JIRA_BASE_URL"]
+    assert await importer.refresh_environment(path, tenant_id="acme") == 0
+
+
+class _DamagedRowStore(FakeConnectionRepository):
+    """One unreadable database row followed by a healthy connection."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: list[str] = []
+        self.damaged = False
+
+    async def get_by_source_key(self, *, tenant_id: str, source_key: str) -> Connection | None:
+        self.reads.append(source_key)
+        if self.damaged and source_key == "jira-main":
+            raise ValueError("sensitive validation detail")
+        return await super().get_by_source_key(tenant_id=tenant_id, source_key=source_key)
+
+
+@pytest.mark.asyncio
+async def test_refresh_isolates_bad_rows_and_skips_unmapped_and_disabled_entries(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Continue refreshing valid mappings after an unreadable row."""
+    path = tmp_path / "connectors.yaml"
+    path.write_text(
+        _LEGACY + "  static:\n    provider: local\n    settings:\n      source_path: /data\n",
+        encoding="utf-8",
+    )
+    connections = _DamagedRowStore()
+    env = dict(_ENVIRONMENT)
+    importer = ConnectionImportService(
+        projects=FakeProjectRepository(), connections=connections, environ=env
+    )
+    await importer.apply(await importer.plan(_LEGACY, tenant_id="DEFAULT"))
+    connections.damaged = True
+    connections.reads.clear()
+    env["CONFLUENCE_EMAIL"] = "new@acme.com"
+    assert await importer.refresh_environment(path, tenant_id="DEFAULT") == 1
+    assert connections.reads == ["jira-main", "Wiki.Main", "broken"]
+    assert "sensitive validation detail" not in caplog.text
+    saved = await connections.get_by_source_key(tenant_id="DEFAULT", source_key="Wiki.Main")
+    assert saved is not None and saved.credentials["email"] == env["CONFLUENCE_EMAIL"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_api_startup_refresh_respects_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    """Apply the startup refresh switch to an already imported connection."""
+    path = tmp_path / "connectors.yaml"
+    path.write_text(_MAPPED_JIRA, encoding="utf-8")
+    for key, value in _ENVIRONMENT.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("JIRA_PROJECT_KEY", "ENG")
+    plane = connection_world([]).control_plane
+    settings = RuntimeSettings(
+        tenant_id="acme", connector_config_path=path, refresh_connector_environment=enabled
+    )
+    service = AppService(CompositionRoot(control_plane=plane, mode="test"), settings=settings)
+    assert await service.import_connectors_once() == 1
+    monkeypatch.setenv("JIRA_PROJECT_KEY", "OPS, QA")
+    assert await service.import_connectors_once() == int(enabled)
+    jira = await plane.connections.get_by_source_key(tenant_id="acme", source_key="jira-main")
+    assert jira is not None
+    assert jira.config["project_keys"] == (["OPS", "QA"] if enabled else ["ENG"])
 
 
 @pytest.mark.asyncio

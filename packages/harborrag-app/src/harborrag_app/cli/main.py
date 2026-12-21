@@ -29,6 +29,7 @@ from harborrag_app.cli.commands import (
     legacy,
     me,
     projects,
+    schedules,
     settings,
     source_types,
 )
@@ -177,6 +178,12 @@ app.add_typer(
     ingestions.app,
     name="ingestions",
     help="Start, follow and control ingestion runs.",
+    rich_help_panel=RESOURCES_PANEL,
+)
+app.add_typer(
+    schedules.app,
+    name="schedules",
+    help="Manage ingestion schedules.",
     rich_help_panel=RESOURCES_PANEL,
 )
 app.add_typer(

@@ -56,6 +56,7 @@ class RetrievalFacade:
     """
 
     def __init__(self, owner: _ReaderOwner) -> None:
+        """Bind the facade without opening the retrieval service."""
         self._owner = owner
 
     async def search(self, request: RetrievalRequest) -> RetrievalResponse:
@@ -134,6 +135,7 @@ class GraphFacade:
     """
 
     def __init__(self, owner: _ReaderOwner) -> None:
+        """Bind the facade without opening the retrieval service."""
         self._owner = owner
 
     async def search_triplets(
@@ -163,6 +165,7 @@ class KnowledgeFacade:
     """
 
     def __init__(self, owner: _ReaderOwner) -> None:
+        """Bind the facade without opening the retrieval service."""
         self._owner = owner
 
     async def list_documents(self, request: DocumentListRequest) -> DocumentListResponse:

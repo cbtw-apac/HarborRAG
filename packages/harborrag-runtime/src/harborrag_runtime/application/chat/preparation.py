@@ -16,7 +16,7 @@ from harborrag_core.models.chat import HarborChatRequest
 from harborrag_core.ports.config_store import ConfigProvider
 from harborrag_core.ports.conversation import ConversationHistoryRepository
 from harborrag_core.ports.usage import ModelUsageRepository
-from harborrag_engine.chat.scope import RetrievalScope
+from harborrag_engine.chat.scope import SOURCE_SCOPE_FILTER, RetrievalScope
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import MemoryContext
 from harborrag_runtime.sdk import HarborRAG
@@ -67,6 +67,30 @@ class PreparedTurn:
     request: HarborChatRequest
     results: tuple[RetrievalResult, ...]
     context: MemoryContext
+    allowed_source_scopes: frozenset[str] | None = None
+
+
+def _allowed_source_scopes(filters: Mapping[str, object]) -> frozenset[str] | None:
+    """Return the resolved source restriction, or None for tenant-wide access."""
+    value = filters.get(SOURCE_SCOPE_FILTER)
+    if isinstance(value, str):
+        return frozenset((value,))
+    return frozenset(value) if isinstance(value, list) else None
+
+
+@dataclass(frozen=True, slots=True)
+class TurnScope:
+    """What one turn may read, fixed when the turn is admitted.
+
+    Attributes:
+        retrieval: The caller's scope narrowed to the turn's projects and connections,
+            which retrieval searches.
+        fingerprint: ``caller_scope_fingerprint`` of the caller. The turn's answer is
+            stored under it, and only stored answers made under it reach the prompt.
+    """
+
+    retrieval: RetrievalScope
+    fingerprint: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +147,7 @@ async def prepare_turn(
         if identity.session_id is not None
         else empty_memory_context(query)
     )
+    allowed = _allowed_source_scopes(scope.retrieval.filters)
     response = await search_documents(
         resources.runtime(),
         context,
@@ -134,6 +159,14 @@ async def prepare_turn(
         response.results,
         minimum=resources.settings.chat_retrieval_min_relevance,
     )
+    if allowed is not None:
+        # Require positive scope membership before numbering or rendering any hit.
+        results = tuple(
+            result
+            for result in results
+            if isinstance(scope_id := result.metadata.get(SOURCE_SCOPE_FILTER), str)
+            and scope_id in allowed
+        )
     evidence = (
         ChatEvidence.prepare(
             replace(response, results=results),
@@ -155,4 +188,6 @@ async def prepare_turn(
         evidence=evidence,
         trace_id=options.trace_id,
     )
-    return PreparedTurn(request, evidence.passages if evidence is not None else results, context)
+    return PreparedTurn(
+        request, evidence.passages if evidence is not None else results, context, allowed
+    )

@@ -7,6 +7,8 @@ byte for byte.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncGenerator
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Header, Request, Response
@@ -17,9 +19,11 @@ from harborrag_app.api.capacity_dependency import ApiCapacityDependency
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.errors import documented_error_responses
 from harborrag_app.api.middleware import current_trace_id
-from harborrag_app.api.sse import rechecked_frames
+from harborrag_app.api.settings import ApiSettings
+from harborrag_app.api.sse import bounded_sse_frames, rechecked_frames, with_heartbeat
 from harborrag_app.operations.contract import route_kwargs
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest
+from harborrag_core.contracts.errors import HarborDeadlineExceeded
 
 from .sessions import router as session_router
 
@@ -47,9 +51,13 @@ COMPLETION_RESPONSES: dict[int | str, dict[str, object]] = {
             "text/event-stream": {
                 "schema": {
                     "type": "string",
-                    "description": "response.started, one response.output_text.delta with the "
-                    "answer, then response.completed with the JSON completion body; one error "
-                    "event instead when the key no longer passes its check",
+                    "description": "run.started, retrieval.results with the found passages "
+                    "numbered by retrieval rank (a preview, not the final citation list), "
+                    "message.delta for each piece of the answer, one citation per numbered "
+                    "source in its final citation order, usage, then run.completed with the "
+                    "JSON completion body. A turn that fails, or outlives the server's "
+                    "stream deadline, once frames are already on the wire ends with one "
+                    "in-band error event (code, message) instead of run.completed",
                 }
             }
         }
@@ -107,13 +115,45 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
     ] = None,
 ) -> Response:
     """Answer one question with numbered citations."""
-    completion = await operations.create_chat_completion(
-        scope, request, idempotency_key=idempotency_key, trace_id=current_trace_id(http)
-    )
+    settings: ApiSettings = http.app.state.settings
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settings.api_stream_timeout_seconds if request.stream else None
+    budget = asyncio.timeout_at(deadline)
+    try:
+        async with budget:
+            completion = await operations.create_chat_completion(
+                scope, request, idempotency_key=idempotency_key, trace_id=current_trace_id(http)
+            )
+    except TimeoutError as exc:
+        if not budget.expired():
+            raise
+        raise HarborDeadlineExceeded("The answer took too long to finish.") from exc
     replayed = str(completion.replayed).lower()
     if completion.events is not None:
+        assert deadline is not None
+        source = completion.events
+
+        async def _frames() -> AsyncGenerator[bytes, None]:
+            try:
+                async for frame in source:
+                    yield frame
+            finally:
+                aclose = getattr(source, "aclose", None)
+                if aclose is not None:
+                    await aclose()
+
+        events = with_heartbeat(
+            bounded_sse_frames(
+                _frames(),
+                timeout_seconds=max(deadline - loop.time(), 0.001),
+                error_message="The answer took too long to finish.",
+                number_timeout_event=True,
+                terminal_events=("run.completed", "error"),
+            ),
+            interval_seconds=settings.chat_stream_heartbeat_seconds,
+        )
         return StreamingResponse(
-            rechecked_frames(completion.events, recheck=recheck),
+            rechecked_frames(events, recheck=recheck),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-store",

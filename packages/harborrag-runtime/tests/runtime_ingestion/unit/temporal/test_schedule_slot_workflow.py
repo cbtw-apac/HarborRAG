@@ -105,6 +105,7 @@ class _Schedules:
 
 @pytest_asyncio.fixture
 async def environment() -> AsyncIterator[WorkflowEnvironment]:
+    """Provide a time-skipping server for workflow polling tests."""
     try:
         env = await WorkflowEnvironment.start_time_skipping()
     except Exception as error:  # pragma: no cover - depends on the test-server download
@@ -117,6 +118,7 @@ async def environment() -> AsyncIterator[WorkflowEnvironment]:
 
 @pytest_asyncio.fixture
 async def schedule_environment() -> AsyncIterator[WorkflowEnvironment]:
+    """Run overlap tests against a local Temporal server with native schedules."""
     try:
         env = await WorkflowEnvironment.start_local()
     except Exception as error:  # pragma: no cover - depends on the local server download
@@ -160,6 +162,7 @@ SLOT = ScheduleSlotInput(tenant_id="acme", schedule_id="nightly")
 async def test_temporal_schedule_skips_overlapping_slot(
     schedule_environment: WorkflowEnvironment,
 ) -> None:
+    """Observe native skips while the original workflow follows a running ingestion."""
     schedules = _Schedules(
         starts=[SlotStart("started", "ing_1")], polls_until_ended={"ing_1": 10_000}
     )
@@ -196,8 +199,18 @@ async def test_temporal_schedule_skips_overlapping_slot(
 async def test_temporal_schedule_runs_one_buffered_slot(
     schedule_environment: WorkflowEnvironment,
 ) -> None:
-    schedules = _Schedules(starts=[SlotStart("started", "ing_1"), SlotStart("skipped")])
+    """Execute a buffered firing once the first workflow completes."""
     timers = TemporalScheduleTimers(schedule_environment.client, task_queue=QUEUE)
+    next_runs: list[datetime] = []
+
+    class ObservedTimers(_Schedules):
+        async def refresh_next_run(self, key: ScheduleKey) -> None:
+            """Read the next real Temporal action each time the workflow refreshes."""
+            next_run = await timers.next_run_at(key.tenant_id, key.schedule_id)
+            assert next_run is not None
+            next_runs.append(next_run)
+
+    schedules = ObservedTimers(starts=[SlotStart("started", "ing_1"), SlotStart("skipped")])
     worker = asyncio.create_task(
         run_schedule_slot_worker(
             schedule_environment.client, schedules, task_queue=QUEUE, config=TemporalRuntimeConfig()
@@ -220,6 +233,8 @@ async def test_temporal_schedule_runs_one_buffered_slot(
             await asyncio.sleep(0.5)
         assert schedules.attempts[:2] == [SlotAttempt.DUE, SlotAttempt.DUE]
         assert schedules.finished == ["ing_1"]
+        assert len(next_runs) >= 2
+        assert next_runs[1] > next_runs[0]
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
@@ -230,6 +245,7 @@ async def test_temporal_schedule_runs_one_buffered_slot(
 async def test_a_started_slot_follows_its_run_and_counts_it_once(
     environment: WorkflowEnvironment,
 ) -> None:
+    """Refresh timer metadata at start and completion while counting the run once."""
     schedules = _Schedules(starts=[SlotStart("started", "ing_1")], polls_until_ended={"ing_1": 3})
 
     assert await _run(environment, schedules, SLOT) is None
@@ -237,12 +253,13 @@ async def test_a_started_slot_follows_its_run_and_counts_it_once(
     assert schedules.attempts == [SlotAttempt.DUE]
     assert schedules.checked == ["ing_1", "ing_1", "ing_1"]
     assert schedules.finished == ["ing_1"]
-    assert (schedules.refreshed, schedules.released) == (1, 0)
+    assert (schedules.refreshed, schedules.released) == (2, 0)
 
 
 async def test_a_queued_slot_starts_after_the_blocking_run_ends(
     environment: WorkflowEnvironment,
 ) -> None:
+    """Wait through successive blockers before following the accepted ingestion."""
     schedules = _Schedules(
         starts=[
             SlotStart("queued", "ing_busy"),
@@ -258,12 +275,13 @@ async def test_a_queued_slot_starts_after_the_blocking_run_ends(
     assert len(set(schedules.due_at)) == 1
     assert schedules.checked == ["ing_busy", "ing_busy", "ing_next", "ing_3"]
     assert schedules.finished == ["ing_3"]
-    assert (schedules.refreshed, schedules.released) == (1, 0)
+    assert (schedules.refreshed, schedules.released) == (2, 0)
 
 
 async def test_a_waiting_slot_gives_its_place_back_after_a_day(
     environment: WorkflowEnvironment,
 ) -> None:
+    """Release an abandoned queue reservation at its deadline."""
     schedules = _Schedules(
         starts=[SlotStart("queued", "ing_busy")], polls_until_ended={"ing_busy": 10_000}
     )
@@ -312,6 +330,7 @@ async def test_a_run_registered_by_a_failed_start_is_followed(
 async def test_a_start_that_fails_after_the_wait_is_settled_and_followed_too(
     environment: WorkflowEnvironment,
 ) -> None:
+    """Recover an accepted run after a queued start loses its response."""
     schedules = _Schedules(
         starts=[SlotStart("queued", "ing_busy"), RuntimeError("workflow service down")],
         settles=[SlotStart("started", "ing_2")],
@@ -326,6 +345,7 @@ async def test_a_start_that_fails_after_the_wait_is_settled_and_followed_too(
 async def test_a_waiting_slot_gives_its_place_back_when_nothing_can_be_recorded(
     environment: WorkflowEnvironment,
 ) -> None:
+    """Clear the reservation even when recovery cannot persist a slot."""
     down = RuntimeError("database down")
     schedules = _Schedules(
         starts=[SlotStart("queued", "ing_busy"), down], settles=[down] * SETTLE_ATTEMPTS
@@ -342,6 +362,7 @@ async def test_a_waiting_slot_gives_its_place_back_when_nothing_can_be_recorded(
 async def test_a_slot_that_did_not_start_ends(
     environment: WorkflowEnvironment, outcome: Any
 ) -> None:
+    """Bound refresh retries and avoid following an unstarted run."""
     schedules = _Schedules(starts=[SlotStart(outcome, "ing_busy")], refresh_fails=True)
 
     assert await _run(environment, schedules, SLOT) is None
@@ -351,6 +372,7 @@ async def test_a_slot_that_did_not_start_ends(
 
 
 async def test_a_triggered_run_is_followed_without_a_slot(environment: WorkflowEnvironment) -> None:
+    """Follow a manual trigger without producing a second slot."""
     schedules = _Schedules(polls_until_ended={"ing_manual": 2})
 
     assert (
@@ -365,6 +387,7 @@ async def test_a_triggered_run_is_followed_without_a_slot(environment: WorkflowE
 async def test_a_long_run_is_followed_across_continue_as_new(
     environment: WorkflowEnvironment,
 ) -> None:
+    """Retain the ingestion identity across workflow history rollover."""
     polls = POLLS_PER_RUN + 3
     schedules = _Schedules(polls_until_ended={"ing_long": polls})
 
@@ -374,3 +397,11 @@ async def test_a_long_run_is_followed_across_continue_as_new(
 
     assert len(schedules.checked) == polls
     assert schedules.finished == ["ing_long"]
+
+
+async def test_running_slot_refreshes_before_completion(environment: WorkflowEnvironment) -> None:
+    """Advance the cached firing during a run lasting several polling intervals."""
+    schedules = _Schedules(starts=[SlotStart("started", "ing_1")], polls_until_ended={"ing_1": 5})
+    assert await _run(environment, schedules, SLOT) is None
+    assert schedules.finished == ["ing_1"]
+    assert schedules.refreshed == 3

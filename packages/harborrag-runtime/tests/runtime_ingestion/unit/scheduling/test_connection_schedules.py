@@ -158,6 +158,7 @@ async def _put(world: _World, write: ScheduleWrite = WRITE, key: ScheduleKey = K
 
 
 async def test_put_creates_a_schedule_and_sets_its_timer() -> None:
+    """Publish the timer and return the first stored revision."""
     world = _world()
 
     view, version, created = await _put(world)
@@ -174,6 +175,7 @@ async def test_put_creates_a_schedule_and_sets_its_timer() -> None:
 
 
 async def test_reconcile_restores_timers_for_all_tenants_and_propagates_failures() -> None:
+    """Restore identical schedule IDs independently and report unavailable timers."""
     world = _world()
     await _put(world)
     other = replace(world.schedules.rows[(TENANT, "nightly")], tenant_id="other")
@@ -188,6 +190,7 @@ async def test_reconcile_restores_timers_for_all_tenants_and_propagates_failures
 
 
 async def test_buffered_slot_checks_worker_delay_not_temporal_buffer_delay() -> None:
+    """Apply the catch-up window to worker latency after Temporal releases a slot."""
     world = _world()
     await _put(world, replace(WRITE, if_running="queue"))
     started_at = DUE + timedelta(hours=2)
@@ -203,6 +206,7 @@ async def test_buffered_slot_checks_worker_delay_not_temporal_buffer_delay() -> 
 
 
 async def test_successful_run_records_completion_time() -> None:
+    """Expose the registry's completion time independently of the recorded start."""
     world = _world()
     await _put(world)
     await world.service.run_slot(KEY, due_at=DUE)
@@ -217,6 +221,7 @@ async def test_successful_run_records_completion_time() -> None:
 
 
 async def test_put_overwrite_keeps_the_pause_and_widens_the_catch_up_window() -> None:
+    """Preserve the pause while changing the timer policy."""
     world = _world()
     await _put(world)
     await world.service.pause(KEY, reason="maintenance", actor="u_ops")
@@ -231,6 +236,7 @@ async def test_put_overwrite_keeps_the_pause_and_widens_the_catch_up_window() ->
 
 
 async def test_put_stores_no_new_schedule_while_the_timer_is_unreachable() -> None:
+    """Leave no stored row when timer creation fails."""
     world = _world()
     world.timers.unreachable = True
 
@@ -241,6 +247,7 @@ async def test_put_stores_no_new_schedule_while_the_timer_is_unreachable() -> No
 
 
 async def test_put_leaves_a_stored_schedule_alone_while_the_timer_is_unreachable() -> None:
+    """Protect the previous configuration from a failed timer update."""
     world = _world()
     await _put(world)
     world.timers.unreachable = True
@@ -253,6 +260,7 @@ async def test_put_leaves_a_stored_schedule_alone_while_the_timer_is_unreachable
 
 
 async def test_put_keeps_its_stored_write_when_the_timer_drops_after_taking_it() -> None:
+    """Keep a committed write when a subsequent timer read fails."""
     world = _world()
     timed: list[int | None] = []
     put_timer = world.timers.put
@@ -277,6 +285,7 @@ async def test_put_keeps_its_stored_write_when_the_timer_drops_after_taking_it()
 async def test_put_sets_the_timer_back_when_the_store_fails_the_write(
     existing: bool, intervals: list[int]
 ) -> None:
+    """Recover the previous timer after a storage failure."""
     world = _world()
     if existing:
         await _put(world)
@@ -307,6 +316,7 @@ async def test_put_sets_the_timer_back_when_the_store_fails_the_write(
 async def test_put_refuses_a_failed_precondition_before_touching_the_timer(
     conditions: WriteConditions, error: type[Exception]
 ) -> None:
+    """Check conditional requests before sending timer commands."""
     world = _world()
     await _put(world)
     calls = list(world.timers.calls)
@@ -337,6 +347,7 @@ async def test_put_refuses_a_failed_precondition_before_touching_the_timer(
 async def test_put_refuses_a_timetable_that_breaks_a_rule(
     changes: dict[str, Any], fields: set[str]
 ) -> None:
+    """Reject invalid timetable combinations before writing."""
     world = _world()
 
     with pytest.raises(HarborValidationError) as raised:
@@ -348,6 +359,7 @@ async def test_put_refuses_a_timetable_that_breaks_a_rule(
 
 
 async def test_put_follows_the_tenant_min_interval() -> None:
+    """Respect each tenant's configured minimum period."""
     world = _world(min_interval="PT1M")
 
     _, _, created = await _put(world, replace(WRITE, interval="PT5M"))
@@ -356,6 +368,7 @@ async def test_put_follows_the_tenant_min_interval() -> None:
 
 
 async def test_put_refuses_a_connection_past_max_per_connection() -> None:
+    """Enforce the connection's schedule quota."""
     world = _world(max_per_connection=1)
     await _put(world)
 
@@ -378,6 +391,7 @@ async def test_put_refuses_a_connection_past_max_per_connection() -> None:
     ],
 )
 async def test_put_refuses_an_unknown_reference(changes: dict[str, str], field_name: str) -> None:
+    """Validate referenced projects and connections before writing."""
     world = _world()
 
     with pytest.raises(UnknownReferenceError) as raised:
@@ -387,6 +401,7 @@ async def test_put_refuses_an_unknown_reference(changes: dict[str, str], field_n
 
 
 async def test_put_refuses_a_connection_being_deleted() -> None:
+    """Prevent scheduling on a connection under removal."""
     world = _world(connection_status="deleting")
 
     with pytest.raises(ConnectionUnavailableError):
@@ -394,6 +409,7 @@ async def test_put_refuses_a_connection_being_deleted() -> None:
 
 
 async def test_put_with_if_match_any_needs_an_existing_schedule() -> None:
+    """Require a stored row for a wildcard match."""
     world = _world()
 
     with pytest.raises(HarborPreconditionFailedError):
@@ -409,6 +425,7 @@ async def test_put_with_if_match_any_needs_an_existing_schedule() -> None:
 
 
 async def test_pause_and_resume_are_idempotent_and_drive_the_timer() -> None:
+    """Avoid duplicate pause and resume transitions."""
     world = _world()
     await _put(world)
 
@@ -432,6 +449,7 @@ async def test_pause_and_resume_are_idempotent_and_drive_the_timer() -> None:
 
 
 async def test_pause_of_a_missing_schedule_is_not_found() -> None:
+    """Report a missing schedule when an operator tries to pause it."""
     world = _world()
 
     with pytest.raises(ScheduleNotFoundError):
@@ -441,6 +459,7 @@ async def test_pause_of_a_missing_schedule_is_not_found() -> None:
 
 
 async def test_trigger_records_a_manual_slot_and_follows_the_run_while_paused() -> None:
+    """Allow manual operation and track its outcome during a pause."""
     world = _world()
     await _put(world)
     await world.service.pause(KEY, reason=None, actor="u_ops")
@@ -456,6 +475,7 @@ async def test_trigger_records_a_manual_slot_and_follows_the_run_while_paused() 
 
 
 async def test_trigger_passes_a_starter_error_through_without_a_slot() -> None:
+    """Propagate submission failures without inventing a manual start."""
     world = _world()
     await _put(world)
     world.starter.errors.append(
@@ -469,6 +489,7 @@ async def test_trigger_passes_a_starter_error_through_without_a_slot() -> None:
 
 
 async def test_trigger_still_returns_the_run_when_it_cannot_be_followed() -> None:
+    """Return the accepted ingestion even if its follower is unavailable."""
     world = _world()
     await _put(world)
     world.timers.unreachable = True
@@ -488,6 +509,7 @@ def _slot_counts(metrics: ScheduleSlotMetrics) -> dict[tuple[str, str], float]:
 
 
 async def test_every_recorded_slot_is_counted_by_outcome_and_reason() -> None:
+    """Match slot counters to the recorded outcomes and reasons."""
     world = _world()
     await _put(world, replace(WRITE, if_running="queue"))
     busy = HarborAlreadyRunningError("busy", details={"ingestion_id": "ing_busy"})
@@ -509,6 +531,7 @@ async def test_every_recorded_slot_is_counted_by_outcome_and_reason() -> None:
 
 
 async def test_a_slot_skipped_while_disabled_is_counted_with_its_reason() -> None:
+    """Distinguish disabled scheduling from other reasons for skipping."""
     world = _world(enabled=False)
     await _put(world)
 
@@ -518,6 +541,7 @@ async def test_a_slot_skipped_while_disabled_is_counted_with_its_reason() -> Non
 
 
 async def test_run_slot_starts_the_schedule_operation() -> None:
+    """Submit the stored operation with the schedule's identity."""
     world = _world()
     await _put(world, replace(WRITE, mode="force"))
 
@@ -531,6 +555,7 @@ async def test_run_slot_starts_the_schedule_operation() -> None:
 
 
 async def test_run_slot_skips_while_schedules_are_disabled() -> None:
+    """Record disabled firings without submitting work."""
     world = _world(enabled=False)
     await _put(world)
 
@@ -550,6 +575,7 @@ async def test_run_slot_skips_while_schedules_are_disabled() -> None:
     ],
 )
 async def test_run_slot_records_why_a_run_could_not_start(error: Exception, reason: str) -> None:
+    """Expose the reason a due slot did not start."""
     world = _world()
     await _put(world)
     world.starter.errors.append(error)
@@ -563,6 +589,7 @@ async def test_run_slot_records_why_a_run_could_not_start(error: Exception, reas
 
 
 async def test_run_slot_skips_a_busy_connection_by_default() -> None:
+    """Skip overlapping connection runs under the default policy."""
     world = _world()
     await _put(world)
     world.starter.errors.append(
@@ -581,6 +608,7 @@ async def test_run_slot_skips_a_busy_connection_by_default() -> None:
 
 
 async def test_run_slot_queues_one_slot_and_requeues_it_without_a_new_record() -> None:
+    """Retain a single waiting slot through repeated busy responses."""
     world = _world()
     await _put(world, replace(WRITE, if_running="queue"))
     busy = HarborAlreadyRunningError("busy", details={"ingestion_id": "ing_busy"})
@@ -615,6 +643,7 @@ async def test_run_slot_queues_one_slot_and_requeues_it_without_a_new_record() -
 async def test_run_slot_ignores_a_due_slot_fired_after_its_catch_up_window(
     write: ScheduleWrite, late_by: timedelta, outcome: str
 ) -> None:
+    """Drop expired firings without recording a slot."""
     world = _world()
     await _put(world, write)
 
@@ -626,6 +655,7 @@ async def test_run_slot_ignores_a_due_slot_fired_after_its_catch_up_window(
 
 
 async def test_run_slot_gives_the_waiting_place_back_when_its_slot_cannot_be_recorded() -> None:
+    """Release the queue reservation when history persistence fails."""
     world = _world()
     await _put(world, replace(WRITE, if_running="queue"))
     world.starter.errors.append(
@@ -671,6 +701,7 @@ def _other_write(world: _World) -> Callable[[], None]:
 
 
 async def test_put_sets_the_timer_again_when_another_write_moved_the_version() -> None:
+    """Converge on the latest revision after a concurrent update."""
     world = _world()
     await _put(world)
     timed = _race_on_timer_put(world, 2, _other_write(world))
@@ -681,6 +712,7 @@ async def test_put_sets_the_timer_again_when_another_write_moved_the_version() -
 
 
 async def test_put_sets_the_timer_back_when_a_racing_write_refuses_its_own() -> None:
+    """Restore the committed timetable when a competing writer loses."""
     world = _world()
     await _put(world)
     timed = _race_on_timer_put(world, 1, _other_write(world))
@@ -697,6 +729,7 @@ async def test_put_sets_the_timer_back_when_a_racing_write_refuses_its_own() -> 
 
 
 async def test_put_removes_the_timer_when_a_racing_delete_removed_the_schedule() -> None:
+    """Remove the obsolete timer when deletion wins a race."""
     world = _world()
     await _put(world)
     _race_on_timer_put(world, 2, lambda: world.schedules.rows.pop((TENANT, "nightly")))
@@ -717,6 +750,7 @@ async def test_put_removes_the_timer_when_a_racing_delete_removed_the_schedule()
 async def test_put_removes_a_schedule_whose_connection_went_away_meanwhile(
     change: dict[str, str] | None, error: type[Exception]
 ) -> None:
+    """Clean up a schedule when its connection disappears during creation."""
     world = _world()
     connections = world.control_plane.connections.connections
 
@@ -736,6 +770,7 @@ async def test_put_removes_a_schedule_whose_connection_went_away_meanwhile(
 
 
 async def test_put_removes_a_schedule_for_a_removed_connection_while_the_timer_is_down() -> None:
+    """Remove the orphaned row even if timer cleanup fails."""
     world = _world()
     connections = world.control_plane.connections.connections
 
@@ -756,6 +791,7 @@ async def test_put_removes_a_schedule_for_a_removed_connection_while_the_timer_i
 
 @pytest.mark.parametrize("paused", [True, False])
 async def test_run_slot_ignores_a_paused_or_missing_schedule(paused: bool) -> None:
+    """Ignore deliveries for paused or removed schedules."""
     world = _world()
     if paused:
         await _put(world)
@@ -768,6 +804,7 @@ async def test_run_slot_ignores_a_paused_or_missing_schedule(paused: bool) -> No
 
 
 async def test_run_slot_counts_a_start_the_connection_refuses_as_a_failed_run() -> None:
+    """Count validation refusals toward automatic suspension."""
     world = _world()
     await _put(world, replace(WRITE, pause_after_failures=2))
     refused = ConnectionValidationError([FieldIssue("config.base_url", "missing")])
@@ -788,6 +825,7 @@ async def test_run_slot_counts_a_start_the_connection_refuses_as_a_failed_run() 
 
 
 async def test_finish_run_pauses_as_system_after_the_failure_limit() -> None:
+    """Record the system actor when consecutive failures reach the limit."""
     world = _world()
     await _put(world, replace(WRITE, pause_after_failures=2))
     world.runs.add("ing_1", IngestionTaskState.FAILED)
@@ -806,6 +844,7 @@ async def test_finish_run_pauses_as_system_after_the_failure_limit() -> None:
 
 
 async def test_finish_run_resets_on_success_and_ignores_cancelled_and_foreign_runs() -> None:
+    """Reset the streak only for a successful run from this tenant."""
     world = _world()
     await _put(world)
     world.runs.add("ing_failed", IngestionTaskState.FAILED)
@@ -826,6 +865,7 @@ async def test_finish_run_resets_on_success_and_ignores_cancelled_and_foreign_ru
 
 
 async def test_run_ended_reads_the_run_registry() -> None:
+    """Use registry state to decide whether polling should stop."""
     world = _world()
     world.runs.add("ing_running", IngestionTaskState.RUNNING)
     world.runs.add("ing_failed", IngestionTaskState.FAILED)
@@ -838,6 +878,7 @@ async def test_run_ended_reads_the_run_registry() -> None:
 
 
 async def test_remove_for_connection_removes_only_that_connections_schedules() -> None:
+    """Preserve unrelated schedules during connection cleanup."""
     world = _world()
     await _put(world)
     await _put(world, replace(WRITE, interval="PT2H"), key=ScheduleKey(TENANT, "hourly"))
@@ -853,6 +894,7 @@ async def test_remove_for_connection_removes_only_that_connections_schedules() -
 
 
 async def test_delete_removes_the_timer_then_the_schedule() -> None:
+    """Remove the timer before deleting its backing row."""
     world = _world()
     await _put(world)
 
@@ -865,6 +907,7 @@ async def test_delete_removes_the_timer_then_the_schedule() -> None:
 
 
 async def test_views_show_slot_runs_and_hide_next_run_while_disabled() -> None:
+    """Include current run status while suppressing disabled timer dates."""
     world = _world(enabled=False)
     await _put(world)
     world.schedules.slots[(TENANT, "nightly")] = [
@@ -894,6 +937,7 @@ async def _next_runs(connections: ConnectionService) -> dict[str, Any]:
 
 
 async def test_a_connection_shows_the_earliest_next_slot_of_its_active_schedules() -> None:
+    """Select the first active timetable across a connection's schedules."""
     world = _world(enabled=True)
     connections = world.connections()
     before = await _next_runs(connections)
@@ -917,6 +961,7 @@ async def test_a_connection_shows_the_earliest_next_slot_of_its_active_schedules
 
 
 async def test_a_connection_shows_no_next_slot_while_schedules_are_disabled() -> None:
+    """Suppress the connection's next run when scheduling is disabled."""
     world = _world(enabled=False)
     await _put(world)
     connections = world.connections()
@@ -926,3 +971,70 @@ async def test_a_connection_shows_no_next_slot_while_schedules_are_disabled() ->
     assert await world.schedules.get(tenant_id=TENANT, schedule_id="nightly") is not None
     assert read["next_run_at"] is None
     assert await _next_runs(connections) == {"demo-tickets": None, "demo-wiki": None}
+
+
+async def test_reconciliation_continues_across_pages_after_a_timer_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reach later tenants even when an earlier timer cannot be restored."""
+    world = _world()
+    await _put(world)
+    template = world.schedules.rows[(TENANT, "nightly")]
+    for index in range(101):
+        tenant = f"tenant-{index:03}"
+        world.schedules.rows[(tenant, "nightly")] = replace(template, tenant_id=tenant)
+    attempted: list[str] = []
+
+    async def restore(schedule: Schedule, *, catch_up_window_seconds: int) -> datetime:
+        attempted.append(schedule.tenant_id)
+        if schedule.tenant_id == "tenant-001":
+            raise HarborUnavailableError("timer rejected")
+        return NEXT_RUN
+
+    monkeypatch.setattr(world.timers, "put", restore)
+    with pytest.raises(HarborUnavailableError):
+        await world.service.reconcile_timers()
+    assert attempted == sorted(tenant for tenant, _ in world.schedules.rows)
+
+
+@pytest.mark.parametrize("status", [IngestionTaskState.COMPLETED, IngestionTaskState.FAILED])
+async def test_old_run_cannot_update_a_recreated_schedule(status: IngestionTaskState) -> None:
+    """An ingestion can outlive the schedule that submitted it."""
+    world = _world()
+    await _put(world)
+    await world.service.run_slot(KEY, due_at=DUE)
+    world.runs.add("ing_1", status, submitted_at=utc_now())
+    await world.service.delete(KEY)
+    await _put(world, replace(WRITE, connection_id="demo-wiki", pause_after_failures=1))
+    world.runs.tasks["ing_1"] = world.runs.tasks["ing_1"].model_copy(
+        update={"completed_at": utc_now()}
+    )
+    await world.service.finish_run(KEY, "ing_1")
+    view, _ = await world.service.get(KEY)
+    assert view["last_success_at"] is None
+    assert view["consecutive_failures"] == 0
+    assert view["state"] == "active"
+
+
+async def test_run_survives_an_ordinary_schedule_edit() -> None:
+    """Configuration edits preserve the schedule's creation time."""
+    world = _world()
+    await _put(world)
+    await world.service.run_slot(KEY, due_at=DUE)
+    world.runs.add("ing_1", IngestionTaskState.FAILED, submitted_at=utc_now())
+    await _put(world, replace(WRITE, interval="PT2H"))
+    await world.service.finish_run(KEY, "ing_1")
+    view, _ = await world.service.get(KEY)
+    assert view["consecutive_failures"] == 1
+
+
+async def test_reconciliation_coalesces_replica_startup() -> None:
+    """Only one startup pass writes the timers while its database lease is live."""
+    world = _world()
+    await _put(world)
+    world.timers.calls.clear()
+    assert await world.service.reconcile_timers(holder="first") == 1
+    assert await world.service.reconcile_timers(holder="second") == 0
+    assert len(world.timers.calls) == 1
+    await world.control_plane.leases.release("schedule_timer_recovery", "first")
+    assert await world.service.reconcile_timers(holder="second") == 1

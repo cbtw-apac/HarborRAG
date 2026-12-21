@@ -141,6 +141,20 @@ jobs:
       #   when loading a sharded checkpoint from an untrusted source; HarborRAG loads
       #   models from pinned Hugging Face releases.
       #   REMOVE when accelerate ships a fixed release and uv.lock picks it up.
+      #
+      # PYSEC-2026-4403 / GHSA-8w9h-qcf8-jg86 (hash collisions in loads() can
+      #   substitute one object key for another), PYSEC-2026-4405 /
+      #   GHSA-xx49-6mph-j9xm (use-after-free in loads() on a released memoryview),
+      #   PYSEC-2026-4404 / GHSA-gxwc-9pfr-x84p (heap buffer overflow in dumps()
+      #   when serializing strings followed by numbers) and PYSEC-2026-4406 /
+      #   GHSA-x24x-6cph-g679 (heap buffer overflow in dumps() when closing nested
+      #   arrays) - orjson. Each affects 3.13.0 with no fixed release; 3.13.0 is the
+      #   newest release on PyPI and is what uv.lock pins, so there is nothing to
+      #   upgrade to. Both IDs of each advisory are passed so the ignore
+      #   keeps matching whichever one OSV reports as primary. orjson is transitive
+      #   via langchain-text-splitters -> langchain-core -> langsmith (chunking
+      #   extra); HarborRAG never imports it directly.
+      #   REMOVE when orjson ships a fixed release and uv.lock picks it up.
       - name: Audit locked Python dependencies
         run: |
           uv export --frozen --all-packages --all-extras --no-dev \
@@ -150,7 +164,15 @@ jobs:
             --requirement /tmp/harborrag-audit-requirements.txt \
             --disable-pip --no-deps \
             --ignore-vuln CVE-2026-69112 \
-            --ignore-vuln GHSA-4j2p-28q2-5m79
+            --ignore-vuln GHSA-4j2p-28q2-5m79 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln GHSA-8w9h-qcf8-jg86 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln GHSA-xx49-6mph-j9xm \
+            --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln GHSA-gxwc-9pfr-x84p \
+            --ignore-vuln PYSEC-2026-4406 \
+            --ignore-vuln GHSA-x24x-6cph-g679
 
   # Branch rules require a check named build-test, so this job keeps that name and
   # passes only when every gate above passed.

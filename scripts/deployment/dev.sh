@@ -36,9 +36,11 @@ Commands:
                      accounts; reuse its image and never start a worker
   mcp-access         Set the passwords of the MCP server's read-only PostgreSQL logins
                      and create or refresh its MinIO user; 'up' and 'api' already run it
-  sharepoint-login [--logout] [--device cpu|gpu]
-                     Sign the worker in to SharePoint (auth_mode: device_code);
-                     the token stays in the harborrag-sharepoint-tokens volume
+  sharepoint-login [--tenant TENANT_ID] [--logout] [--device cpu|gpu]
+                     Sign the worker in to SharePoint (auth_mode: device_code) for
+                     the HarborRAG tenant that owns the connection (default: the
+                     worker's HARBORRAG_TENANT_ID); the token stays in the
+                     harborrag-sharepoint-tokens volume
 
 Environment file paths can be overridden with DATABASE_ENV_FILE,
 TEMPORAL_ENV_FILE, CONNECTOR_ENV_FILE, PARSER_ENV_FILE, MODEL_ENV_FILE,
@@ -559,6 +561,11 @@ case "${command}" in
         while [[ "$#" -gt 0 ]]; do
             case "$1" in
                 --logout) login_args+=(--logout) ;;
+                --tenant)
+                    [[ "$#" -ge 2 && -n "$2" ]] || fail "--tenant requires a HarborRAG tenant ID."
+                    login_args+=(--harborrag-tenant "$2")
+                    shift
+                    ;;
                 --device)
                     [[ "$#" -ge 2 ]] || fail "--device requires a value: cpu or gpu."
                     validate_device "$2"

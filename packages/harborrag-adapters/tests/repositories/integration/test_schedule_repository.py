@@ -78,6 +78,7 @@ async def _ids(
 
 @pytest.mark.asyncio
 async def test_put_creates_then_overwrite_keeps_runtime_state(sessions: SessionFactory) -> None:
+    """Keep runtime counters and creation metadata across configuration updates."""
     repository = SqlScheduleRepository(sessions)
     created, was_created = await repository.put(
         _schedule("nightly"), expected_version=None, create_only=True
@@ -130,6 +131,7 @@ async def test_put_creates_then_overwrite_keeps_runtime_state(sessions: SessionF
 
 @pytest.mark.asyncio
 async def test_reconciliation_pages_keys_across_tenants(sessions: SessionFactory) -> None:
+    """Walk the composite tenant and schedule cursor without gaps."""
     repository = SqlScheduleRepository(sessions)
     for tenant, name in (("acme", "b"), ("acme", "a"), ("other", "a")):
         await repository.put(
@@ -148,6 +150,7 @@ async def test_reconciliation_pages_keys_across_tenants(sessions: SessionFactory
 async def test_run_timestamps_record_only_started_slots_and_latest_success(
     sessions: SessionFactory,
 ) -> None:
+    """Exclude skips and retain the latest successful completion across late results."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
     await repository.record_slot(
@@ -181,6 +184,7 @@ async def test_run_timestamps_record_only_started_slots_and_latest_success(
 
 @pytest.mark.asyncio
 async def test_put_overwrite_keeps_a_pause(sessions: SessionFactory) -> None:
+    """Preserve an operator pause when replacing the timetable."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=False)
     await repository.set_paused(
@@ -198,6 +202,7 @@ async def test_put_overwrite_keeps_a_pause(sessions: SessionFactory) -> None:
 async def test_put_create_only_on_an_existing_schedule_is_refused(
     sessions: SessionFactory,
 ) -> None:
+    """Reject a second create without mutating the first row."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
 
@@ -210,6 +215,7 @@ async def test_put_create_only_on_an_existing_schedule_is_refused(
 
 @pytest.mark.asyncio
 async def test_put_checks_the_expected_version(sessions: SessionFactory) -> None:
+    """Enforce optimistic concurrency on updates and missing rows."""
     repository = SqlScheduleRepository(sessions)
     with pytest.raises(HarborPreconditionFailedError):
         await repository.put(_schedule("nightly"), expected_version=1, create_only=False)
@@ -227,6 +233,7 @@ async def test_put_checks_the_expected_version(sessions: SessionFactory) -> None
 
 @pytest.mark.asyncio
 async def test_page_walks_newest_first_with_a_cursor(sessions: SessionFactory) -> None:
+    """Traverse schedules in descending creation order without duplicates."""
     repository = SqlScheduleRepository(sessions)
     later = _CREATED + timedelta(minutes=5)
     for schedule in (
@@ -262,6 +269,7 @@ async def test_page_walks_newest_first_with_a_cursor(sessions: SessionFactory) -
 )
 @pytest.mark.asyncio
 async def test_page_refuses_a_malformed_cursor(sessions: SessionFactory, cursor: str) -> None:
+    """Reject cursors that cannot identify a page boundary."""
     repository = SqlScheduleRepository(sessions)
 
     with pytest.raises(HarborValidationError) as caught:
@@ -272,6 +280,7 @@ async def test_page_refuses_a_malformed_cursor(sessions: SessionFactory, cursor:
 
 @pytest.mark.asyncio
 async def test_page_applies_every_filter(sessions: SessionFactory) -> None:
+    """Apply tenant, connection, state and due time restrictions to the page."""
     repository = SqlScheduleRepository(sessions)
     for schedule in (
         _schedule("wiki-hourly"),
@@ -311,6 +320,7 @@ async def test_page_applies_every_filter(sessions: SessionFactory) -> None:
 async def test_set_paused_changes_state_once_and_resume_clears_failures(
     sessions: SessionFactory,
 ) -> None:
+    """Advance the revision only on transitions and reset failures on resume."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
     await repository.set_next_run_at(
@@ -354,6 +364,7 @@ async def test_set_paused_changes_state_once_and_resume_clears_failures(
 
 @pytest.mark.asyncio
 async def test_record_run_outcome_counts_failures_in_a_row(sessions: SessionFactory) -> None:
+    """Reset the failure streak after a successful run."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
 
@@ -371,6 +382,7 @@ async def test_record_run_outcome_counts_failures_in_a_row(sessions: SessionFact
 
 @pytest.mark.asyncio
 async def test_claim_queue_lets_one_slot_wait_until_released(sessions: SessionFactory) -> None:
+    """Reserve one waiting place until its owner releases it."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
 
@@ -387,6 +399,7 @@ async def test_claim_queue_lets_one_slot_wait_until_released(sessions: SessionFa
 async def test_claim_queue_takes_over_a_mark_older_than_the_wait_limit(
     sessions: SessionFactory,
 ) -> None:
+    """Reclaim abandoned queue reservations after their deadline."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
     assert await repository.claim_queue(tenant_id="acme", schedule_id="nightly")
@@ -404,6 +417,7 @@ async def test_claim_queue_takes_over_a_mark_older_than_the_wait_limit(
 
 @pytest.mark.asyncio
 async def test_runtime_writes_leave_the_version_alone(sessions: SessionFactory) -> None:
+    """Keep the configuration ETag stable across runtime updates."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
 
@@ -419,6 +433,7 @@ async def test_runtime_writes_leave_the_version_alone(sessions: SessionFactory) 
 
 @pytest.mark.asyncio
 async def test_record_slot_keeps_the_newest_slots(sessions: SessionFactory) -> None:
+    """Bound each schedule's history by pruning the oldest records."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
     await repository.put(_schedule("hourly"), expected_version=None, create_only=True)
@@ -444,6 +459,7 @@ async def test_record_slot_keeps_the_newest_slots(sessions: SessionFactory) -> N
 
 @pytest.mark.asyncio
 async def test_delete_removes_the_schedule_and_its_slots(sessions: SessionFactory) -> None:
+    """Remove child slots in the same operation as their schedule."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
     await repository.record_slot(tenant_id="acme", schedule_id="nightly", slot=_slot(0))
@@ -459,6 +475,7 @@ async def test_delete_removes_the_schedule_and_its_slots(sessions: SessionFactor
 
 @pytest.mark.asyncio
 async def test_list_for_connection_returns_only_that_connection(sessions: SessionFactory) -> None:
+    """Restrict the result to the requested project and connection."""
     repository = SqlScheduleRepository(sessions)
     for schedule in (
         _schedule("wiki-hourly"),
@@ -479,6 +496,7 @@ async def test_list_for_connection_returns_only_that_connection(sessions: Sessio
 async def test_next_runs_takes_the_earliest_active_slot_of_each_connection(
     sessions: SessionFactory,
 ) -> None:
+    """Ignore paused schedules when selecting the next connection run."""
     repository = SqlScheduleRepository(sessions)
     soon, later = _CREATED + timedelta(minutes=10), _CREATED + timedelta(hours=2)
     for schedule, next_run_at in (
@@ -515,6 +533,7 @@ async def test_next_runs_takes_the_earliest_active_slot_of_each_connection(
 
 @pytest.mark.asyncio
 async def test_each_tenant_sees_only_its_own_schedule(sessions: SessionFactory) -> None:
+    """Isolate identical schedule IDs belonging to different tenants."""
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
     await repository.put(
@@ -539,6 +558,7 @@ async def test_each_tenant_sees_only_its_own_schedule(sessions: SessionFactory) 
 
 
 def test_0057_schedule_run_times_round_trip(tmp_path: Path) -> None:
+    """Upgrade from the access fingerprint revision and remove only the new columns."""
     dsn = f"sqlite+aiosqlite:///{tmp_path / 'schedule-migration.db'}"
     config = _build_config(dsn)
     command.upgrade(config, "0056")
@@ -557,6 +577,7 @@ def test_0057_schedule_run_times_round_trip(tmp_path: Path) -> None:
 def test_0050_downgrade_drops_the_schedule_tables_and_upgrade_restores_them(
     tmp_path: Path,
 ) -> None:
+    """Check that the original schedule schema can be dropped and rebuilt."""
     dsn = f"sqlite+aiosqlite:///{tmp_path / 'control.db'}"
     run_migrations(dsn)
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'control.db'}")
@@ -571,3 +592,38 @@ def test_0050_downgrade_drops_the_schedule_tables_and_upgrade_restores_them(
         assert tables <= set(sa.inspect(engine).get_table_names())
     finally:
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_older_slot_recording_cannot_regress_last_run(sessions: SessionFactory) -> None:
+    """Simulate another writer committing a later timestamp before this slot."""
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+    later = datetime.now(UTC) + timedelta(days=1)
+    async with sessions.begin() as session:
+        await session.execute(sa.update(ScheduleRow).values(last_run_at=later))
+    await repository.record_slot(tenant_id="acme", schedule_id="nightly", slot=_slot(0))
+    stored = await repository.get(tenant_id="acme", schedule_id="nightly")
+    assert stored is not None and stored.last_run_at == later
+
+
+@pytest.mark.asyncio
+async def test_run_outcome_is_guarded_by_creation_time(sessions: SessionFactory) -> None:
+    """Ignore both stale outcomes even if the same tenant reuses a schedule ID."""
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+    old = _CREATED - timedelta(seconds=1)
+    for failed in (True, False):
+        assert (
+            await repository.record_run_outcome(
+                tenant_id="acme",
+                schedule_id="nightly",
+                submitted_at=old,
+                completed_at=_CREATED + timedelta(hours=1),
+                failed=failed,
+            )
+            == 0
+        )
+    stored = await repository.get(tenant_id="acme", schedule_id="nightly")
+    assert stored is not None and stored.last_success_at is None
+    assert stored.consecutive_failures == 0

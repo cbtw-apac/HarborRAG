@@ -112,6 +112,8 @@ class ApiSettings(BaseSettings):
             "error frame instead of a truncated body"
         ),
     )
+    # Keeps idle proxies/load balancers from closing a quiet chat SSE connection.
+    chat_stream_heartbeat_seconds: float = Field(default=15.0, ge=1.0, le=300.0)
     docs_enabled: bool = True
 
     @model_validator(mode="before")

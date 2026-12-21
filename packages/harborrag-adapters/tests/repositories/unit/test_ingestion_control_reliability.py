@@ -482,6 +482,51 @@ async def test_fail_if_unsubmitted_only_fails_unsubmitted_pending_tasks(
         assert submitted.summary == {"submission_state": "submitted"}
 
 
+@pytest.mark.asyncio
+async def test_cancel_if_unsubmitted_cancels_unconfirmed_pending_tasks_even_when_claimed(
+    tmp_path: Path,
+) -> None:
+    control_plane = make_control_plane(tmp_path)
+    async with control_plane:
+        markers: tuple[tuple[str, dict[str, object]], ...] = (
+            ("task-unsubmitted", {"stage": "QUEUED"}),
+            ("task-claimed", {}),
+            ("task-submitted", {"submission_state": "submitted"}),
+            ("task-executor", {"submission_state": "executor"}),
+            ("task-running", {}),
+        )
+        for task_id, summary in markers:
+            await _pending(control_plane, task_id, summary)
+        assert await control_plane.tasks.claim_submission("task-claimed") is not None
+        await control_plane.tasks.transition("task-running", IngestionTaskState.RUNNING)
+
+        outcomes = {
+            task_id: await control_plane.tasks.cancel_if_unsubmitted(
+                task_id, reason="workflow_not_found"
+            )
+            for task_id, _ in markers
+        }
+        missing = await control_plane.tasks.cancel_if_unsubmitted(
+            "task-missing", reason="workflow_not_found"
+        )
+
+        assert outcomes == {
+            "task-unsubmitted": IngestionTaskState.CANCELLED,
+            "task-claimed": IngestionTaskState.CANCELLED,
+            "task-submitted": IngestionTaskState.PENDING,
+            "task-executor": IngestionTaskState.PENDING,
+            "task-running": IngestionTaskState.RUNNING,
+        }
+        assert missing is None
+        cancelled = await control_plane.tasks.get("task-unsubmitted")
+        assert cancelled is not None
+        assert cancelled.summary == {"stage": "QUEUED", "error_code": "workflow_not_found"}
+        assert cancelled.completed_at is not None
+        submitted = await control_plane.tasks.get("task-submitted")
+        assert submitted is not None
+        assert submitted.summary == {"submission_state": "submitted"}
+
+
 async def _pending(control_plane, task_id: str, summary: dict[str, object]) -> None:
     await control_plane.tasks.create(
         IngestionTask(
