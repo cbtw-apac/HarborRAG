@@ -175,6 +175,46 @@ def test_missing_dsn_file_is_refused_before_any_directory_is_created(
     assert _row_counts(database) == before
 
 
+@pytest.mark.parametrize("tenant", ["", f"{TENANT}\n"])
+def test_revoke_owner_refuses_an_invalid_explicit_tenant(
+    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tenant: str
+) -> None:
+    """An empty explicit tenant must never redirect a bulk revocation to the default."""
+    output = tmp_path / "first.key"
+    bootstrap = _bootstrap(output, "-o", "json")
+    assert bootstrap.exit_code == 0
+    owner = "user:" + json.loads(bootstrap.stdout)["user_id"]
+    monkeypatch.setenv("HARBORRAG_TENANT_ID", TENANT)
+    result = CliRunner().invoke(
+        app, ["auth", "keys", "revoke", "--tenant", tenant, "--owner", owner, "--reason", "lost"]
+    )
+
+    assert result.exit_code == 2
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT revoked_at FROM acl_api_keys").fetchall() == [(None,)]
+
+
+def test_revoke_by_id_ignores_an_invalid_default_tenant(
+    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bad default must not prevent an operator revoking a lost key by ID."""
+    output = tmp_path / "first.key"
+    assert _bootstrap(output, "-o", "json").exit_code == 0
+    key_id = _written_key_id(output)
+    monkeypatch.setenv("HARBORRAG_TENANT_ID", "invalid\n")
+
+    result = CliRunner().invoke(
+        app, ["auth", "keys", "revoke", "--key-id", key_id, "--reason", "lost"]
+    )
+
+    assert result.exit_code == 0, result.stderr
+    with sqlite3.connect(database) as connection:
+        row = connection.execute(
+            "SELECT revoked_at FROM acl_api_keys WHERE key_id = ?", (key_id,)
+        ).fetchone()
+    assert row is not None and row[0] is not None
+
+
 def test_reissue_gives_the_existing_admin_a_new_key_after_its_key_was_revoked(
     database: Path, tmp_path: Path
 ) -> None:
@@ -747,8 +787,7 @@ def test_unknown_commit_outcome_keeps_the_file_and_names_the_key_and_the_check(
     caplog: pytest.LogCaptureFixture,
     failure: Exception,
 ) -> None:
-    """Mutants killed: the file removed although the commit may have succeeded, and the cause
-    left out of the debug log."""
+    """Keep the key file and log the cause when the commit may have succeeded."""
     caplog.set_level(logging.DEBUG, logger=CLI_BOUNDARY_LOGGER)
     _refuse_commit(monkeypatch, failure)
     output = tmp_path / "admin.key"

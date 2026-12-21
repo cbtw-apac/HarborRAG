@@ -108,9 +108,10 @@ the three act in the same tenant unless you pass `--tenant`. An exported
 `HARBORRAG_TENANT_ID`, for example from sourcing the API's env file, therefore outranks
 a profile's `tenant`. The `HARBORRAG_TENANT_ID` line of a checkout's `env/.env.api` is
 the last default before `DEFAULT`: the CLI acts in the stack's tenant without exporting
-anything, and a profile's `tenant` still outranks it. Whichever of them names the tenant,
-a tenant ID that holds whitespace or an invisible or control character, such as NUL or a
-zero-width space, exits 2 before the command runs.
+anything, and a profile's `tenant` still outranks it. Commands that use the resolved
+tenant exit with code 2 if its ID contains whitespace, a control character or an
+invisible character such as a zero-width space. `auth keys revoke --key-id` and
+`acl canary-reset` ignore the default tenant.
 
 Three options belong to `harborrag` itself and go before the command: `--no-color` turns
 color off (as `NO_COLOR=1` does), `--project DIR` names a project directory (see
@@ -705,9 +706,9 @@ with a letter or digit. This excludes whitespace, invisible and control characte
 `*`. A well-formed but mistyped tenant ID still creates a new tenant, so check it before
 you run the command. `--secret-output -` is refused because the secret goes only to a file.
 
-`revoke` needs `--key-id` alone, or `--owner` together with an explicit `--tenant`, so
-revoking every key of an owner cannot hit a default tenant by accident. Both commands
-exit with code 2 when a required `--tenant` is missing.
+`revoke` needs `--key-id` alone, or `--owner` together with an explicit `--tenant`.
+When revoking an owner's keys, a missing or empty `--tenant` exits with code 2 before
+any key is revoked.
 
 A key works only on servers with the `HARBORRAG_ENV` it was issued in. `bootstrap-admin`
 prints that environment, and warns when the variable is not set and the key is for `dev`.

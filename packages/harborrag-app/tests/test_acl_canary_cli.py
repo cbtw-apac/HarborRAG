@@ -272,12 +272,16 @@ def test_canary_reset_summary_names_tenants_counts_file_and_snapshot(
 
 
 def test_canary_reset_drives_the_stack_as_the_reset_operator(
-    reset: _Reset, served: _Served, capsys: pytest.CaptureFixture[str]
+    reset: _Reset,
+    served: _Served,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One reset runs over the local operations, for every tenant, as the CLI user.
 
     The operator string tells a reset from a manual key reissue in the audit log.
     """
+    monkeypatch.setenv("HARBORRAG_TENANT_ID", "unused\n")
     code, _, _ = _run(capsys, "--yes", "-o", "json")
 
     [(settings, sink, operator, tenants)] = reset.calls

@@ -22,11 +22,11 @@ INVISIBLE_CHARACTERS = pytest.mark.parametrize(
         "acme\x1b",
         "acme\x7f",
         "acme\x9f",
-        "acme​",
-        "﻿acme",
-        "ac­me",
-        "acme ",
-        "acme ",
+        "acme\u200b",
+        "\ufeffacme",
+        "ac\u00adme",
+        "acme\u2028",
+        "acme\u2029",
         "acme\ud800",
     ],
     ids=[
@@ -69,10 +69,10 @@ def test_a_domain_record_refuses_a_tenant_with_an_invisible_character(tenant_id:
 def test_the_invisible_character_refusal_has_one_text() -> None:
     """Kills a core text that drifts from the one HTTP and MCP answer with.
 
-    Only the whitespace rule, which runs first, has a text of its own.
+    An invisible character takes precedence over the ordinary whitespace check.
     """
     with pytest.raises(ValueError) as raised:
-        require_tenant_id("acme​")
+        require_tenant_id("acme\u200b")
 
     assert str(raised.value) == TENANT_ID_CHARACTER_MESSAGE
 

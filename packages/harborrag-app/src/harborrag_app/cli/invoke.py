@@ -157,7 +157,7 @@ def run_operation(
 
 
 def run_standalone(
-    call: Callable[[], Coroutine[Any, Any, object]], *, globals: Globals
+    call: Callable[[], Coroutine[Any, Any, object]], *, globals: Globals, tenant_scoped: bool = True
 ) -> NoReturn:
     """Run a CLI-only command that needs no application service, and report it like an operation.
 
@@ -167,11 +167,12 @@ def run_standalone(
     Args:
         call: Does the work and returns the body, or raises ``ReportedError``.
         globals: The invocation's resolved global options.
+        tenant_scoped: Whether the command uses the resolved tenant.
 
     Raises:
         typer.Exit: Always: ``0`` after the body, else the failure's exit code; ``130`` on Ctrl-C.
     """
-    _execute(None, call, globals=globals, write=False)
+    _execute(None, call, globals=globals, write=False, tenant_scoped=tenant_scoped)
 
 
 def _execute(
@@ -180,6 +181,7 @@ def _execute(
     *,
     globals: Globals,
     write: bool,
+    tenant_scoped: bool = True,
 ) -> NoReturn:
     """Run ``work`` on an event loop, print its body or its error, and exit."""
     trace_id = uuid4().hex
@@ -188,7 +190,8 @@ def _execute(
         refuse_checkout_write()
     with _held_logs():
         try:
-            _check_tenant(globals.tenant)
+            if tenant_scoped:
+                _check_tenant(globals.tenant)
             result = asyncio.run(work())
         except KeyboardInterrupt:
             raise typer.Exit(INTERRUPTED) from None
