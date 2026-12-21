@@ -16,16 +16,23 @@ from harborrag_runtime.testing.chat_fakes import (
     FakeRetrievalFacade,
     FakeRuntime,
     replayed,
+    tenant_reader,
 )
 
 pytestmark = pytest.mark.unit
 
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
+
 IDENTITY = ConversationIdentity("ACME", "reader-1", "session-1", "reader-1")
-OPTIONS = ChatExecutionOptions(session_id="session-1", user_id="reader-1")
+OPTIONS = ChatExecutionOptions(access=READER_ACCESS, session_id="session-1", user_id="reader-1")
 
 
 class FailingHistory(InMemoryConversationMemory):
+    """Conversation memory stand-in whose history read always fails."""
+
     async def recent_complete_messages(self, identity, *, limit=3):
+        """Raise as a down memory store would."""
         raise RuntimeError("memory store is down")
 
 
@@ -53,6 +60,7 @@ async def _service(
 
 @pytest.mark.asyncio
 async def test_retrieval_searches_the_raw_follow_up() -> None:
+    """Retrieval searches the follow-up question as the user typed it."""
     retrieval = FakeRetrievalFacade((_result("The Platform team owns releases."),))
     runtime = FakeRuntime(FakeChatFacade(), retrieval)
     service = await _service(runtime)
@@ -90,6 +98,7 @@ async def test_the_user_still_sees_their_own_question_in_the_prompt() -> None:
 
 @pytest.mark.asyncio
 async def test_retrieval_uses_the_raw_question_when_nothing_was_rewritten() -> None:
+    """With no rewrite, retrieval searches the raw question."""
     retrieval = FakeRetrievalFacade((_result("It ships weekly."),))
     runtime = FakeRuntime(FakeChatFacade(), retrieval)
     service = await _service(runtime)
@@ -109,6 +118,7 @@ async def test_retrieval_uses_the_raw_question_when_nothing_was_rewritten() -> N
 async def test_a_memory_failure_answers_from_retrieval_instead_of_failing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """A history read failure is logged and the turn still answers from retrieval."""
     retrieval = FakeRetrievalFacade((_result("It ships weekly."),))
     runtime = FakeRuntime(FakeChatFacade(), retrieval)
     service = await _service(runtime, FailingHistory())
@@ -136,6 +146,7 @@ async def test_a_memory_failure_answers_from_retrieval_instead_of_failing(
 
 @pytest.mark.asyncio
 async def test_the_window_is_replayed_across_turns_in_order() -> None:
+    """Earlier turns are replayed to the model in order on each new turn."""
     chat = FakeChatFacade()
     runtime = FakeRuntime(chat)
     service = await _service(runtime)

@@ -1,3 +1,5 @@
+"""Access service final check that re-verifies each candidate document before return."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,15 +9,15 @@ import pytest
 from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId
 from harborrag_core.security.access_rules import Action, CandidateRef
-from harborrag_core.security.context import AccessScope
-from harborrag_core.security.grants import CallerAccess
-from harborrag_core.testing.access_fakes import InMemoryAccessStore
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CanaryDocument,
     canary_document_id,
     canary_version_id,
 )
+from harborrag_core.security.context import AccessScope
+from harborrag_core.security.grants import CallerAccess
+from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security import (
     AccessRequest,
     AccessService,
@@ -28,6 +30,13 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 @dataclass(frozen=True)
 class Hit:
+    """A candidate hit for the final check.
+
+    Attributes:
+        label: Source, document name and version number of the hit.
+        ref: Document and version the hit points at.
+    """
+
     label: str
     ref: CandidateRef | None
 
@@ -62,6 +71,7 @@ async def _scope(store: InMemoryAccessStore, name: str) -> AccessScope:
 
 @pytest.fixture
 def store() -> InMemoryAccessStore:
+    """An in-memory access store built from the canary corpus."""
     built, _ = InMemoryAccessStore.from_corpus(CANARY_CORPUS)
     return built
 
@@ -72,6 +82,7 @@ def _service(store: InMemoryAccessStore) -> AccessService:
 
 @pytest.mark.asyncio
 async def test_final_check_keeps_order_one_lookup_two_drops(store: InMemoryAccessStore) -> None:
+    """The final check keeps permitted hits in order, drops the rest, in one facts lookup."""
     scope = await _scope(store, "hr.user")
     hits = [
         _hit(store, "rhr", "note-2.md", 1),
@@ -95,6 +106,7 @@ async def test_final_check_keeps_order_one_lookup_two_drops(store: InMemoryAcces
 
 @pytest.mark.asyncio
 async def test_final_check_all_valid_reports_no_drops(store: InMemoryAccessStore) -> None:
+    """When every hit is permitted, the final check keeps all of them and reports no drops."""
     scope = await _scope(store, "hr.user")
     hits = [_hit(store, "rhr", "note-2.md", 1), _hit(store, "cpm", "note-1.md", 1)]
 
@@ -106,6 +118,7 @@ async def test_final_check_all_valid_reports_no_drops(store: InMemoryAccessStore
 
 @pytest.mark.asyncio
 async def test_final_check_unknown_document_is_dropped(store: InMemoryAccessStore) -> None:
+    """A hit for a document the store does not know is dropped, and the valid one is kept."""
     scope = await _scope(store, "hr.user")
     ghost = Hit(
         "ghost",
@@ -121,6 +134,7 @@ async def test_final_check_unknown_document_is_dropped(store: InMemoryAccessStor
 
 @pytest.mark.asyncio
 async def test_final_check_nothing_scope_drops_everything(store: InMemoryAccessStore) -> None:
+    """A caller whose scope covers nothing has every hit dropped as out of scope."""
     scope = await _scope(store, "nogroup.user")
     hits = [_hit(store, "cpm", "note-1.md", 1), _hit(store, "rhr", "note-1.md", 1)]
 
@@ -134,6 +148,7 @@ async def test_final_check_nothing_scope_drops_everything(store: InMemoryAccessS
 async def test_final_check_duplicate_documents_make_one_lookup_with_distinct_ids(
     store: InMemoryAccessStore,
 ) -> None:
+    """Hits that repeat a document make one lookup with the distinct document IDs only."""
     scope = await _scope(store, "hr.user")
     first = _hit(store, "cpm", "note-1.md", 1)
     hits = [first, _hit(store, "cpm", "note-1.md", 1), _hit(store, "rhr", "note-1.md", 1)]
@@ -157,6 +172,7 @@ async def test_final_check_duplicate_documents_make_one_lookup_with_distinct_ids
 async def test_final_check_malformed_candidate_dropped_without_lookup(
     store: InMemoryAccessStore,
 ) -> None:
+    """Hits with no document reference are dropped as malformed without any store lookup."""
     scope = await _scope(store, "hr.user")
     store.calls["document_facts"] = 0
 
@@ -169,6 +185,7 @@ async def test_final_check_malformed_candidate_dropped_without_lookup(
 
 @pytest.mark.asyncio
 async def test_final_check_empty_candidates_make_no_lookup(store: InMemoryAccessStore) -> None:
+    """An empty candidate list returns nothing and makes no store lookup."""
     scope = await _scope(store, "hr.user")
     store.calls["document_facts"] = 0
 
@@ -180,9 +197,33 @@ async def test_final_check_empty_candidates_make_no_lookup(store: InMemoryAccess
 
 
 @pytest.mark.asyncio
+async def test_out_of_scope_beats_not_active_for_the_drop_reason(
+    store: InMemoryAccessStore,
+) -> None:
+    """A hit both outside the scope and superseded counts as out of scope, never as stale.
+
+    ``eng.user`` reaches neither ``cpm`` source, whose canary document has a superseded first
+    version. Out-of-scope drops are drift and alert at a higher severity than routine staleness.
+
+    Mutant killed: the ``_drop_reason`` checks swapped, so the version is compared first and the
+    drift is labelled as routine staleness.
+    """
+    scope = await _scope(store, "eng.user")
+    superseded = _hit(store, "cpm", "canary.md", 1)
+    active = canary_version_id(CanaryDocument("cpm", "canary.md", ""), 2)
+    assert store.document("cpm", "canary.md").active_version_id == active
+
+    result = await _service(store).final_check(scope, [superseded], ref=_ref_of)
+
+    assert result.kept == ()
+    assert dict(result.dropped) == {DropReason.OUT_OF_SCOPE: 1}
+
+
+@pytest.mark.asyncio
 async def test_final_check_store_unavailable_raises_and_returns_nothing(
     store: InMemoryAccessStore,
 ) -> None:
+    """A store outage in the final check raises the unavailable error and returns no hits."""
     scope = await _scope(store, "hr.user")
     hits = [_hit(store, "cpm", "note-1.md", 1)]
     store.fail = True

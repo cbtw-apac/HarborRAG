@@ -538,17 +538,17 @@ async def test_each_tenant_sees_only_its_own_schedule(sessions: SessionFactory) 
     )
 
 
-def test_0055_schedule_run_times_round_trip(tmp_path: Path) -> None:
+def test_0057_schedule_run_times_round_trip(tmp_path: Path) -> None:
     dsn = f"sqlite+aiosqlite:///{tmp_path / 'schedule-migration.db'}"
     config = _build_config(dsn)
-    command.upgrade(config, "0054")
+    command.upgrade(config, "0056")
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'schedule-migration.db'}")
     columns = {"last_run_at", "last_success_at"}
     try:
         assert not columns & {column["name"] for column in sa.inspect(engine).get_columns("schedules")}
-        command.upgrade(config, "0055")
+        command.upgrade(config, "0057")
         assert columns <= {column["name"] for column in sa.inspect(engine).get_columns("schedules")}
-        command.downgrade(config, "0054")
+        command.downgrade(config, "0056")
         assert not columns & {column["name"] for column in sa.inspect(engine).get_columns("schedules")}
     finally:
         engine.dispose()

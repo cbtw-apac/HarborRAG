@@ -9,10 +9,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from app_test_schedules import FakeScheduleService
 from fastapi.testclient import TestClient
-from test_api_admin_connections import _SECRET, _token
+from httpx import Response
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
@@ -57,33 +58,42 @@ _ROUTES = [
 
 @pytest.fixture
 def schedules() -> FakeScheduleService:
+    """The schedule service double that records each call."""
     return FakeScheduleService()
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, schedules: FakeScheduleService) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, schedules: FakeScheduleService, access: AccessFixture
+) -> Iterator[TestClient]:
+    """An ingestor's client of an app whose schedule service is ``schedules``."""
     service = MockAppService()
     service.schedule_service = schedules
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    settings = ApiSettings(auth_mode="hmac", auth_secret=_SECRET, http_rate_default=1000)
+    settings = ApiSettings(http_rate_default=1000)
     with TestClient(create_fastapi_app(settings)) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('editor', ['acme'])}"
+        test_client.headers.update(access.headers("acme.ingestor"))
         yield test_client
 
 
-def _error(response: Any) -> tuple[int, str]:
+def _error(response: Response) -> tuple[int, str]:
     return response.status_code, response.json()["error"]["code"]
 
 
 @pytest.mark.parametrize(("method", "path"), _ROUTES)
 def test_a_reader_is_refused_before_the_service(
-    client: TestClient, schedules: FakeScheduleService, method: str, path: str
+    client: TestClient,
+    schedules: FakeScheduleService,
+    method: str,
+    path: str,
+    access: AccessFixture,
 ) -> None:
+    """A reader's key gets 403 on every schedule route, before the service is called."""
     response = client.request(
         method,
         path,
         json=_BODY if method == "PUT" else None,
-        headers={"Authorization": f"Bearer {_token('reader', ['acme'])}"},
+        headers=access.headers("acme.reader"),
     )
 
     assert _error(response) == (403, "forbidden")
@@ -93,6 +103,7 @@ def test_a_reader_is_refused_before_the_service(
 def test_listing_passes_the_filters_and_the_page(
     client: TestClient, schedules: FakeScheduleService
 ) -> None:
+    """The list route passes every filter, the limit and the cursor to the service."""
     client.put(_PATH, json=_BODY)
 
     response = client.get(
@@ -138,6 +149,7 @@ def test_listing_passes_the_filters_and_the_page(
 def test_a_connection_ref_that_does_not_fit_is_refused(
     client: TestClient, schedules: FakeScheduleService, params: dict[str, str]
 ) -> None:
+    """A malformed or mismatched ``connection_ref`` fails on that field."""
     response = client.get(_LIST, params=params)
 
     assert _error(response) == (422, "validation_error")
@@ -146,15 +158,16 @@ def test_a_connection_ref_that_does_not_fit_is_refused(
 
 
 def test_put_creates_then_overwrites_with_a_new_etag(
-    client: TestClient, schedules: FakeScheduleService
+    client: TestClient, schedules: FakeScheduleService, access: AccessFixture
 ) -> None:
+    """A first PUT creates the schedule (201) and an ``If-Match`` PUT overwrites it (200)."""
     created = client.put(_PATH, json=_BODY)
     read = client.get(_PATH)
     overwritten = client.put(_PATH, json=_BODY, headers={"If-Match": created.headers["ETag"]})
 
     assert (created.status_code, created.headers["ETag"]) == (201, 'W/"rev-1"')
     assert created.json()["connection_ref"] == "demo/demo-tickets"
-    assert created.json()["created_by"] == "u_alex"
+    assert created.json()["created_by"] == access.principal_id("acme.ingestor")
     assert (read.status_code, read.headers["ETag"]) == (200, 'W/"rev-1"')
     assert read.json() == created.json()
     assert (overwritten.status_code, overwritten.headers["ETag"]) == (200, 'W/"rev-2"')
@@ -167,7 +180,7 @@ def test_put_creates_then_overwrites_with_a_new_etag(
             interval="PT1H",
             jitter="PT5M",
         ),
-        "actor": "u_alex",
+        "actor": access.principal_id("acme.ingestor"),
         "conditions": WriteConditions(),
     }
     assert schedules.calls[-1].arguments["conditions"] == WriteConditions(expected_version=1)
@@ -176,6 +189,7 @@ def test_put_creates_then_overwrites_with_a_new_etag(
 def test_if_none_match_on_a_taken_id_is_already_exists(
     client: TestClient, schedules: FakeScheduleService
 ) -> None:
+    """``If-None-Match: *`` on a taken ID is ``409 already_exists``."""
     client.put(_PATH, json=_BODY)
 
     response = client.put(_PATH, json=_BODY, headers={"If-None-Match": "*"})
@@ -187,6 +201,7 @@ def test_if_none_match_on_a_taken_id_is_already_exists(
 def test_a_stale_if_match_is_precondition_failed(
     client: TestClient, schedules: FakeScheduleService
 ) -> None:
+    """A stale ``If-Match`` is ``412 precondition_failed``."""
     client.put(_PATH, json=_BODY)
 
     response = client.put(_PATH, json=_BODY, headers={"If-Match": 'W/"rev-7"'})
@@ -201,11 +216,8 @@ def test_a_stale_if_match_is_precondition_failed(
         ({"cron": "0 2 * * *"}, "body"),
         ({"interval": None}, "body"),
         ({"operation": "start_permission_sync"}, "operation"),
-        ({"input": {**_BODY["input"], "item_refs": ["DEMO-1"]}}, "input.item_refs"),
-        (
-            {"input": {**_BODY["input"], "updated_after": "2026-12-01T00:00:00Z"}},
-            "input.updated_after",
-        ),
+        ({"input": {**_BODY["input"], "item_refs": ["DEMO-1"]}}, "input"),
+        ({"input": {**_BODY["input"], "updated_after": "2026-12-01T00:00:00Z"}}, "input"),
         ({"pause_after_failures": 21}, "pause_after_failures"),
         ({"pause_after_failures": -1}, "pause_after_failures"),
     ],
@@ -222,6 +234,10 @@ def test_a_stale_if_match_is_precondition_failed(
 def test_a_body_the_schema_refuses_never_reaches_the_service(
     client: TestClient, schedules: FakeScheduleService, change: dict[str, Any], field: str
 ) -> None:
+    """A body the schema refuses fails on its field and never reaches the service.
+
+    A key the input does not define, such as ``item_refs``, fails on its parent ``input``.
+    """
     response = client.put(_PATH, json={**_BODY, **change})
 
     assert _error(response) == (422, "validation_error")
@@ -230,6 +246,7 @@ def test_a_body_the_schema_refuses_never_reaches_the_service(
 
 
 def test_a_timetable_rule_lists_each_field(client: TestClient) -> None:
+    """A timetable that breaks several rules lists each failing field."""
     response = client.put(_PATH, json={**_BODY, "interval": "PT1M", "timezone": "Mars/Base"})
 
     assert _error(response) == (422, "validation_error")
@@ -281,6 +298,7 @@ def test_a_service_error_keeps_its_status_and_code(
     route: tuple[str, str],
     expected: tuple[int, str],
 ) -> None:
+    """Each schedule service error keeps its status, code and details."""
     schedules.error = error
     method, path = route
 
@@ -291,6 +309,7 @@ def test_a_service_error_keeps_its_status_and_code(
 
 
 def test_delete_answers_204_and_the_schedule_is_gone(client: TestClient) -> None:
+    """A DELETE answers 204 with no body, and the schedule then reads as 404."""
     client.put(_PATH, json=_BODY)
 
     deleted = client.delete(_PATH)
@@ -300,8 +319,9 @@ def test_delete_answers_204_and_the_schedule_is_gone(client: TestClient) -> None
 
 
 def test_pause_records_the_reason_and_resume_clears_the_pause(
-    client: TestClient, schedules: FakeScheduleService
+    client: TestClient, schedules: FakeScheduleService, access: AccessFixture
 ) -> None:
+    """A pause records its reason and author; a resume clears the pause."""
     client.put(_PATH, json=_BODY)
 
     paused = client.post(f"{_PATH}/pause", json={"reason": "Jira maintenance window"})
@@ -310,17 +330,21 @@ def test_pause_records_the_reason_and_resume_clears_the_pause(
     assert paused.status_code == 200
     assert paused.json()["state"] == "paused"
     assert paused.json()["paused"]["reason"] == "Jira maintenance window"
-    assert paused.json()["paused"]["by"] == "u_alex"
+    assert paused.json()["paused"]["by"] == access.principal_id("acme.ingestor")
     assert (resumed.status_code, resumed.json()["state"], resumed.json()["paused"]) == (
         200,
         "active",
         None,
     )
-    assert schedules.calls[-1].arguments == {"key": _KEY, "actor": "u_alex"}
+    assert schedules.calls[-1].arguments == {
+        "key": _KEY,
+        "actor": access.principal_id("acme.ingestor"),
+    }
     assert (paused.headers["ETag"], resumed.headers["ETag"]) == ('W/"rev-2"', 'W/"rev-3"')
 
 
 def test_the_etag_of_a_pause_lets_the_next_put_through(client: TestClient) -> None:
+    """The ETag a pause answers is current, so a PUT with it as ``If-Match`` succeeds."""
     client.put(_PATH, json=_BODY)
     paused = client.post(f"{_PATH}/pause")
 
@@ -330,18 +354,24 @@ def test_the_etag_of_a_pause_lets_the_next_put_through(client: TestClient) -> No
 
 
 def test_pause_without_a_body_passes_no_reason(
-    client: TestClient, schedules: FakeScheduleService
+    client: TestClient, schedules: FakeScheduleService, access: AccessFixture
 ) -> None:
+    """A pause with no body passes no reason to the service."""
     client.put(_PATH, json=_BODY)
 
     response = client.post(f"{_PATH}/pause")
 
     assert response.status_code == 200
     assert response.json()["state"] == "paused"
-    assert schedules.calls[-1].arguments == {"key": _KEY, "reason": None, "actor": "u_alex"}
+    assert schedules.calls[-1].arguments == {
+        "key": _KEY,
+        "reason": None,
+        "actor": access.principal_id("acme.ingestor"),
+    }
 
 
 def test_trigger_answers_202_with_the_run_acting_as_the_schedule(client: TestClient) -> None:
+    """A trigger answers 202 with the run's ``Location``, started by the schedule."""
     client.put(_PATH, json=_BODY)
 
     response = client.post(f"{_PATH}/trigger")
@@ -400,6 +430,7 @@ def test_schedule_reconciliation_retries_unavailable_timer(monkeypatch: pytest.M
 def test_the_slot_worker_restarts_only_after_a_failure(
     monkeypatch: pytest.MonkeyPatch, outcomes: tuple[BaseException | None, ...], starts: int
 ) -> None:
+    """The slot worker restarts after a failure, and stops on a return or a missing SDK."""
     monkeypatch.setattr(api_app, "_SCHEDULE_SLOT_RESTART_INTERVAL_SECONDS", 0)
     worker = _SlotWorker(*outcomes)
 

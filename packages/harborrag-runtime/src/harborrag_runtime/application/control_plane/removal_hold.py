@@ -6,7 +6,8 @@ before each step, and every ``REMOVAL_LEASE_RENEW_SECONDS`` while a step runs, a
 time re-reads the row: it goes on only while the row is still ``deleting`` for its job.
 Only the holder moves the row out of ``deleting``, so no other pass can still be removing
 a connection's data or secrets when a ``put`` revives it. A step that outlives a lost
-hold is cancelled. The one gap left is a process that stalls longer than the lease
+hold, or a renewal that failed, is cancelled, and the pass waits for it to stop before it
+lets the lease go. The one gap left is a process that stalls longer than the lease
 between two renewals: for that step it can overlap the next holder.
 """
 
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
+from harborrag_core.contracts.errors import HarborInUseError
 from harborrag_core.domain.connection import Connection, ConnectionStatus
 from harborrag_core.security.secret_refs import stored_refs
 from harborrag_runtime.composition import ControlPlaneRepositories
@@ -43,6 +45,15 @@ class RemovalFailure(StrEnum):
 
     RETRY = "retry"
     RESTORE = "restore"
+
+
+def removal_error(error: Exception) -> str:
+    """Return what a job records about a failed removal.
+
+    A refusal because something is still in use says what to release, in words written
+    here; of any other error only the type is safe to store.
+    """
+    return str(error) if isinstance(error, HarborInUseError) else type(error).__name__
 
 
 def removal_job_id(connection: Connection) -> str:
@@ -110,13 +121,12 @@ class RemovalHold:
         try:
             while not await _finished_within(task, REMOVAL_LEASE_RENEW_SECONDS):
                 if await self.current() is None:
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
                     return False
             await task
             return True
         finally:
             task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def retire_secrets(self, connection: Connection) -> None:
         """Retire the secrets of the connection and of every saved revision of it."""

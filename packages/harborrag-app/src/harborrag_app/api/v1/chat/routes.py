@@ -1,23 +1,24 @@
 """``POST /v1/chat/completions``: one cited answer, in a session or as a one-off question.
 
-The tenant comes from the credential (and ``X-Tenant-Id``), the session's owner from the
-verified user claim. A retry with the same ``Idempotency-Key`` and body replays the
-stored answer byte for byte.
+The tenant comes from the key (and ``X-Tenant-Id``), the session's owner from the
+key's user. A retry with the same ``Idempotency-Key`` and body replays the stored answer
+byte for byte.
 """
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Header, Request, Response
+from fastapi import APIRouter, Body, Header, Request, Response
 from fastapi.responses import StreamingResponse
 
-from harborrag_app.api.auth.access import require_role
+from harborrag_app.api.auth.access import StreamRecheckDependency
 from harborrag_app.api.capacity_dependency import ApiCapacityDependency
 from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.errors import documented_error_responses
 from harborrag_app.api.middleware import current_trace_id
-from harborrag_app.operations.contract import OPERATIONS, route_kwargs
+from harborrag_app.api.sse import rechecked_frames
+from harborrag_app.operations.contract import route_kwargs
 from harborrag_app.operations.schemas.chat import ChatCompletionRequest
 
 from .sessions import router as session_router
@@ -26,13 +27,17 @@ router = APIRouter(prefix="/chat", tags=["Chat"])
 
 ERROR_RESPONSES = documented_error_responses(
     {
-        404: "The session does not exist or is not the caller's (not_found)",
+        403: "Role too low (forbidden), or a filter that needs graph search, which is "
+        "closed (graph_search_closed)",
+        404: "The session is not the caller's, or a project or connection is unknown or "
+        "outside the key's grants (not_found)",
         409: "Another answer is being written in the session or with this Idempotency-Key "
         "(session_busy), nothing is indexed in the scope (no_indexed_content), or the "
         "request with this Idempotency-Key failed (invalid_state)",
-        422: "A field fails the schema (validation_error), a project or connection does not "
-        "exist (reference_not_found), mode advanced or auto (mode_unavailable), or a "
-        "connection outside the scope (connection_out_of_scope)",
+        422: "A field fails the schema (validation_error), mode advanced or auto "
+        "(mode_unavailable), a connection outside the scope's projects "
+        "(connection_out_of_scope), or an Idempotency-Key used with another body or other "
+        "grants (validation_error)",
         503: "No chat model answered (llm_unavailable), or a store is unavailable",
     }
 )
@@ -43,7 +48,8 @@ COMPLETION_RESPONSES: dict[int | str, dict[str, object]] = {
                 "schema": {
                     "type": "string",
                     "description": "response.started, one response.output_text.delta with the "
-                    "answer, then response.completed with the JSON completion body",
+                    "answer, then response.completed with the JSON completion body; one error "
+                    "event instead when the key no longer passes its check",
                 }
             }
         }
@@ -55,7 +61,6 @@ COMPLETION_RESPONSES: dict[int | str, dict[str, object]] = {
     "/completions",
     responses=ERROR_RESPONSES | COMPLETION_RESPONSES,
     **route_kwargs("create_chat_completion"),
-    dependencies=[Depends(require_role(OPERATIONS["create_chat_completion"].role, bucket="chat"))],
     summary="Ask a question",
     description="Answer in mode instant or classic, inside a session or as a one-off question "
     "(leave out session_id). The same Idempotency-Key and body within 24 h returns the "
@@ -68,7 +73,8 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
             openapi_examples={
                 "question": {
                     "summary": "Ask a one-off question",
-                    "description": "Answered over the whole tenant and not stored.",
+                    "description": "Answered from everything the key's grants cover in the "
+                    "tenant, and not stored.",
                     "value": {"message": "What changed in the release policy?", "stream": False},
                 },
                 "session_question": {
@@ -87,6 +93,7 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
     http: Request,
     operations: OperationsDependency,
     scope: ScopeDependency,
+    recheck: StreamRecheckDependency,
     _capacity: ApiCapacityDependency,
     idempotency_key: Annotated[
         str | None,
@@ -106,7 +113,7 @@ async def create_chat_completion(  # noqa: PLR0913 - the route's dependencies
     replayed = str(completion.replayed).lower()
     if completion.events is not None:
         return StreamingResponse(
-            completion.events,
+            rechecked_frames(completion.events, recheck=recheck),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-store",

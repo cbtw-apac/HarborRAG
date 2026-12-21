@@ -19,6 +19,7 @@ from harborrag_runtime.testing.chat_fakes import (
     FakeRetrievalFacade,
     FakeRuntime,
     FakeUsageRepository,
+    tenant_reader,
 )
 from harborrag_runtime.testing.chat_service_double import (
     ANSWER,
@@ -28,6 +29,9 @@ from harborrag_runtime.testing.chat_service_double import (
 )
 
 pytestmark = pytest.mark.unit
+
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
 
 TENANT = "ACME"
 READER = "reader-1"
@@ -53,7 +57,13 @@ async def _service(
                 ConversationIdentity(TENANT, READER, session_id, READER), project_id="demo"
             )
     catalog = FakeConnectionCatalog()
-    catalog.add("demo", "demo/demo-tickets", ("scope-demo-tickets",), documents=4)
+    catalog.add(
+        "demo",
+        "demo/demo-tickets",
+        ("scope-demo-tickets",),
+        source_id="src_demo_tickets",
+        documents=4,
+    )
     retrieval = FakeRetrievalFacade(PASSAGES)
     runtime = FakeRuntime(chat, retrieval)
     kwargs: dict[str, object] = {
@@ -77,12 +87,13 @@ def _ask(service: ChatApplicationService, session_id: str):  # type: ignore[no-u
         "Who has Go experience?",
         tenant_id=TENANT,
         principal_id=READER,
-        options=ChatExecutionOptions(session_id=session_id, user_id=READER),
+        options=ChatExecutionOptions(access=READER_ACCESS, session_id=session_id, user_id=READER),
     )
 
 
 @pytest.mark.asyncio
 async def test_a_second_turn_in_a_busy_session_is_refused_at_once() -> None:
+    """A second turn in a session that is answering is refused with a conflict."""
     hold = asyncio.Event()
     chat = FakeChatFacade(answer=ANSWER, hold=hold)
     service, _, _ = await _service(chat)
@@ -101,6 +112,7 @@ async def test_a_second_turn_in_a_busy_session_is_refused_at_once() -> None:
 
 @pytest.mark.asyncio
 async def test_another_session_answers_while_one_is_busy() -> None:
+    """A busy session does not block a different session."""
     hold = asyncio.Event()
     chat = FakeChatFacade(answer=ANSWER, hold=hold)
     service, _, _ = await _service(chat)
@@ -118,6 +130,7 @@ async def test_another_session_answers_while_one_is_busy() -> None:
 
 @pytest.mark.asyncio
 async def test_a_session_turn_reads_top_k_at_the_sessions_project_level() -> None:
+    """Each turn reads top-k from the session's project setting, so a change applies to the next turn."""
     provider = FakeConfigProvider({"project:demo": 2, "tenant": 7})
     service, _, retrieval = await _service(FakeChatFacade(answer=ANSWER), provider)
 
@@ -133,6 +146,7 @@ async def test_a_session_turn_reads_top_k_at_the_sessions_project_level() -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["", "  "])
 async def test_an_empty_answer_is_an_unavailable_model_and_stores_nothing(answer: str) -> None:
+    """An empty model answer raises the model-unavailable error and stores no messages."""
     service, memory, _ = await _service(FakeChatFacade(answer=answer))
 
     with pytest.raises(ChatModelUnavailableError):
@@ -144,6 +158,7 @@ async def test_an_empty_answer_is_an_unavailable_model_and_stores_nothing(answer
 
 @pytest.mark.asyncio
 async def test_another_worker_is_refused_through_the_shared_lease() -> None:
+    """A second worker sharing the memory store is refused by the session lease."""
     hold = asyncio.Event()
     chat = FakeChatFacade(answer=ANSWER, hold=hold)
     first, memory, _ = await _service(chat)
@@ -161,6 +176,7 @@ async def test_another_worker_is_refused_through_the_shared_lease() -> None:
 
 @pytest.mark.asyncio
 async def test_a_failed_turn_frees_the_session_for_the_next_one() -> None:
+    """A turn that fails releases the session so the next turn succeeds."""
     chat = FakeChatFacade(HarborChatConnectionError("provider unreachable"), answer=ANSWER)
     service, memory, _ = await _service(chat)
 
@@ -179,6 +195,7 @@ async def test_a_failed_turn_frees_the_session_for_the_next_one() -> None:
 
 @pytest.mark.asyncio
 async def test_an_empty_answer_still_records_what_its_model_calls_cost() -> None:
+    """An empty answer still records usage for the scope check and the answer call."""
     usage = FakeUsageRepository()
     service, _, _ = await _service(FakeChatFacade(answer=""), usage=usage)
 

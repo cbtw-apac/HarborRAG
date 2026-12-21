@@ -18,20 +18,22 @@ from harborrag_core.topology import (
 from harborrag_core.topology.records import TopologyBuildContent
 from harborrag_core.topology.resolution import ResolutionRequest
 from harborrag_runtime.topology.operations import _topology_content_digest
-from harborrag_runtime.topology.service import TopologyEnrichmentService, _failure_code
+from harborrag_runtime.topology.service import TopologyEnrichmentService, failure_code
 
 pytestmark = [pytest.mark.unit, pytest.mark.graybox]
 
 
 def test_failure_code_unwraps_groups_and_sanitized_model_errors():
+    """The failure code names the root error's class, not the wrapper's."""
     error = HarborChatStructuredOutputError(
         "structured response validation failed",
         original_exception=ValueError("private provider output"),
     )
-    assert _failure_code(ExceptionGroup("task group", [error])) == "ValueError"
+    assert failure_code(ExceptionGroup("task group", [error])) == "ValueError"
 
 
 def test_frozen_build_comparison_ignores_database_record_order():
+    """Two builds that differ only in record order have the same digest."""
     entity = ExtractedEntity(
         local_id="local",
         name="Harbor",
@@ -57,6 +59,7 @@ def test_frozen_build_comparison_ignores_database_record_order():
 
 @pytest.mark.asyncio
 async def test_publish_enqueues_enrich_verifies_then_exposes_evidence(tmp_path):
+    """A published document is enriched once and its mentions appear after acceptance."""
     async with Harness(tmp_path) as h:
         await h.publish()
         assert len(await h.control.topology.list_jobs("DEFAULT")) == 1
@@ -76,6 +79,7 @@ async def test_publish_enqueues_enrich_verifies_then_exposes_evidence(tmp_path):
 
 @pytest.mark.asyncio
 async def test_verification_failure_retries_from_frozen_extraction(tmp_path):
+    """A failed verification is retried from the saved extraction, with no model call."""
     async with Harness(tmp_path) as h:
         await h.publish()
         h.graph.valid = False
@@ -91,6 +95,7 @@ async def test_verification_failure_retries_from_frozen_extraction(tmp_path):
 
 @pytest.mark.asyncio
 async def test_retirement_during_graph_write_never_activates_old_build(tmp_path):
+    """A version retired while its build is written never gets that build accepted."""
     async with Harness(tmp_path) as h:
         await h.publish()
 
@@ -108,6 +113,7 @@ async def test_retirement_during_graph_write_never_activates_old_build(tmp_path)
 
 @pytest.mark.asyncio
 async def test_two_workers_only_one_claims_model_work(tmp_path):
+    """Two concurrent workers claim the job once and call the model once."""
     async with Harness(tmp_path) as h:
         await h.publish()
         results = await asyncio.gather(h.service.run_once("DEFAULT"), h.service.run_once("DEFAULT"))
@@ -117,6 +123,7 @@ async def test_two_workers_only_one_claims_model_work(tmp_path):
 
 @pytest.mark.asyncio
 async def test_empty_extraction_is_a_successful_checkpoint(tmp_path):
+    """An extraction that finds nothing is still an accepted, eligible build."""
     async with Harness(tmp_path) as h:
         h.model.output = ExtractionOutput(entities=(), assertions=())
         await h.publish()
@@ -130,6 +137,7 @@ async def test_empty_extraction_is_a_successful_checkpoint(tmp_path):
 
 @pytest.mark.asyncio
 async def test_policy_disable_during_extraction_prevents_exposure(tmp_path):
+    """A policy disabled during the graph write keeps the build from being accepted."""
     async with Harness(tmp_path) as h:
         await h.publish()
 
@@ -145,6 +153,7 @@ async def test_policy_disable_during_extraction_prevents_exposure(tmp_path):
 
 @pytest.mark.asyncio
 async def test_operation_deadline_stops_work_without_acceptance(tmp_path):
+    """A job that outlives its deadline fails and exposes nothing."""
     async with Harness(tmp_path) as h:
         await h.publish()
 
@@ -159,6 +168,7 @@ async def test_operation_deadline_stops_work_without_acceptance(tmp_path):
 
 @pytest.mark.asyncio
 async def test_rebuild_checks_frozen_manifest_without_calling_model(tmp_path, monkeypatch):
+    """A rebuild restores and verifies the projection from the frozen build alone."""
     from harborrag_runtime.topology import operations
 
     async with Harness(tmp_path) as h:
@@ -178,6 +188,7 @@ async def test_rebuild_checks_frozen_manifest_without_calling_model(tmp_path, mo
 
 @pytest.mark.asyncio
 async def test_pinned_factory_failure_prevents_model_and_projection(tmp_path):
+    """A model configuration that no longer matches fails the job before any work."""
     async with Harness(tmp_path) as h:
         await h.publish()
 
@@ -195,6 +206,7 @@ async def test_pinned_factory_failure_prevents_model_and_projection(tmp_path):
 
 @pytest.mark.asyncio
 async def test_audited_merge_and_revert_rebuild_without_reextraction(tmp_path):
+    """Merging and reverting entities rebuilds the affected builds with no new extraction."""
     async with Harness(tmp_path) as h:
         await h.publish(item="a")
         await h.service.run_once("DEFAULT")
@@ -255,6 +267,7 @@ async def test_audited_merge_and_revert_rebuild_without_reextraction(tmp_path):
 
 @pytest.mark.asyncio
 async def test_cancellation_releases_lease_for_checkpoint_recovery(tmp_path):
+    """A cancelled job releases its lease, and the next attempt reuses its checkpoints."""
     async with Harness(tmp_path) as h:
         await h.publish()
         writing = asyncio.Event()
@@ -277,6 +290,7 @@ async def test_cancellation_releases_lease_for_checkpoint_recovery(tmp_path):
 
 @pytest.mark.asyncio
 async def test_corrupted_canonical_chunks_never_reach_model(tmp_path):
+    """A chunk artifact that fails its integrity check is never sent to the model."""
     async with Harness(tmp_path) as h:
         version = await h.publish()
         snapshot = await h.control.document_versions.get_version(str(version.document_version_id))
@@ -291,6 +305,7 @@ async def test_corrupted_canonical_chunks_never_reach_model(tmp_path):
 
 @pytest.mark.asyncio
 async def test_navigation_route_records_are_not_extracted_as_evidence(tmp_path):
+    """Route records are left out of extraction; only evidence chunks are sent."""
     async with Harness(tmp_path) as h:
         await h.publish(include_route=True)
         result = await h.service.run_once("DEFAULT")

@@ -37,15 +37,18 @@ uv run harborrag me -o yaml
 ```
 
 ```yaml
-principal:
-  principal_type: user
-  principal_id: cli:alex
-  name: cli:alex
+principal: cli:alex
 tenant_id: DEFAULT
-tenants:
-- '*'
-role: owner
+mode: local
 ```
+
+`harborrag me` describes the local operator, not a key. Over HTTP, `GET /v1/me` describes
+the key that made the request: `principal_id`, `caller_kind`, `user_id` (`null` for a
+service key), `key_id`, `tenant_id`, `group_ids`, `grants` (each with `grant_id`,
+`group_id`, `tenant_id`, `project_id`, `source_id`, `all_tenants` and `role`), `role`,
+the highest role among the grants or `null`, and `legacy_owner`, the old owner such as
+`user-alex` that a key moved from an earlier release acts for, else `null`. It carries
+no name, email or key secret.
 
 ### Find the HTTP route of a command
 
@@ -506,21 +509,16 @@ error 422 validation_error: connection default/harborrag-workspace cannot run in
 
 ## Ask a grounded question
 
-`chat` calls `POST /v1/chat/completions` with `stream: false` and prints the answer with
-its numbered citations; `-o json` prints the completion body.
+`chat` runs the operation of `POST /v1/chat/completions` with `stream: false` and prints
+the answer with its numbered citations; `-o json` prints the completion body.
 
-The CLI reads the corpus mode from the API's env file, so it answers from the same
-documents as HTTP chat. The shipped `env-example/.env.api.example` sets
-`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-`HARBORRAG_CORPUS_SHARED_TENANT_ID=*`. From a checkout the CLI reads exactly
-those two lines of `env/.env.api` (the file named by `API_ENV_FILE` when you set it),
-plus the `HARBORRAG_TENANT_ID` line as its default tenant, and nothing else in that
-file. An exported variable outranks the file. With `*` every tenant reads its whole
-corpus; with one tenant named instead, only that tenant does and any other stays on
-`source_acl`, where a caller with no source permissions gets no sources. To return
-every tenant to `source_acl`, remove both lines and restart the API. An `env/.env.api` created from an older template has
-neither line: add them, then restart the API. `harborrag doctor` shows the
-`corpus mode` for the tenant the CLI acts in.
+The CLI takes no key. It reads as the local operator, a reader of the whole tenant the
+command acts in, whatever the corpus access mode. It reads the access database for the
+final access check on every passage and to look up the projects you name: with
+`HARBORRAG_ENV=dev`, the default, through the control database login, and with
+`staging` or `prod` through `HARBORRAG_ACCESS_DB_URL`, which must then be set. Content
+indexed before the upgrade to 2.1.0 is found only once `harborrag labels backfill` has
+labelled it.
 
 Ask:
 
@@ -530,7 +528,9 @@ uv run harborrag chat "Explain HarborRAG in one paragraph." -o json
 
 Without `--session-id` it asks a one-off question, which stores nothing;
 `--project-id` limits a one-off question to a project. `--session-id` continues a
-session created over HTTP. `--connection-ref` narrows the search to a connection, and
+session stored for `DEFAULT_USER`, the user the CLI acts as; a session created over HTTP
+belongs to its key's user and answers `404 not_found`, exit 3. `--connection-ref`
+narrows the search to a connection, and
 `--mode` picks `classic` (the default) or `instant`. `advanced` and `auto` pass
 validation but answer `422 mode_unavailable`, exit 2, until v2.1.0.
 
@@ -582,9 +582,10 @@ What to expect from a checkout:
   its line in `env/.env.database`. When it names a directory that does not exist on this
   machine, for example `/data/sources`, which only the containers have, the line also
   warns, because the API and workers resolve it in their own filesystem.
-- The `corpus mode` line names the mode chat uses for the tenant the command acts in. It
-  is `ok` for `tenant_shared` and warns for `source_acl`, where chat reads only the sources
-  the caller has permissions for. See [Ask a grounded question](#ask-a-grounded-question).
+- The `corpus mode` line names the corpus access mode that `HARBORRAG_CORPUS_ACCESS_MODE`
+  and `HARBORRAG_CORPUS_SHARED_TENANT_ID` give the tenant the command acts in. It is `ok`
+  for `tenant_shared` and warns for `source_acl`. `harborrag chat` does not use the mode;
+  see [Ask a grounded question](#ask-a-grounded-question).
 - The `control db` line warns, `using the local sqlite fallback, not the stack's Postgres`,
   while `HARBORRAG_CONTROL_DB_URL` is unset in a checkout; writes refuse that database, as
   [above](#run-from-a-repository-checkout) describes.
@@ -649,51 +650,74 @@ Boot-only keys are reported and skipped. `--prune` also removes stored overrides
 file lacks, at any level. An invalid file exits 2, naming the file and the key, and
 applies nothing.
 
-## Manage MCP reader keys
+<a name="manage-mcp-reader-keys" id="manage-mcp-reader-keys"></a>
+
+## Manage HarborRAG keys
 
 ```bash
-uv run harborrag auth keys create --tenant DEFAULT --owner user-alex --name alex-laptop --expires-in 7d
+uv run harborrag auth bootstrap-admin --tenant DEFAULT --email admin.user@example.com --name "Admin User" --expires-in 7d
+uv run harborrag auth bootstrap-admin --reissue --tenant DEFAULT --email admin.user@example.com --expires-in 7d --key-name admin-2
 uv run harborrag auth keys list --tenant DEFAULT
 uv run harborrag auth keys revoke --reason "laptop replaced" --key-id KEY_ID
 ```
 
-- `create` makes a hashed, tenant-bound reader key for an explicit `--tenant`, with a
-  lifetime such as `7d` or `12h`. The owner is `user-<name>` or `svc-<name>`. The
-  tenant must already be known: it holds a project, a connection or saved settings,
-  or has had an ingestion submitted. The secret goes only to a new file,
-  `~/.harborrag/keys/<name>.key` unless `--secret-output` names another, never to the
-  terminal. `--migrate` applies pending control-database migrations when the key table
-  is missing or behind. A freshly migrated database knows no tenant yet, so create a
-  project in the tenant before the first `create`.
-- `list` shows a tenant's keys with their state, never hashes or secrets.
+- `bootstrap-admin` creates a tenant's first admin, for an explicit `--tenant`: a user,
+  an admin group with an admin grant on the whole tenant, and the user's hashed,
+  tenant-bound key with a lifetime such as `7d` or `12h`. The secret goes only to a new
+  file, `~/.harborrag/keys/admin.key` unless `--key-name` or `--secret-output` names
+  another, never to the terminal. `--migrate` applies pending control-database
+  migrations. A second bootstrap of the same tenant is refused while any group holds an
+  admin grant on the whole tenant.
+- `bootstrap-admin --reissue` gives an existing admin a new personal key, when the old
+  one expired, was revoked or was lost. It revokes no key. The user named by `--email` must be in a
+  group with an admin grant on the whole tenant; nothing else is created. `--name` and
+  `--group-name` are refused with it, and an email that names no such admin exits 3.
+  Pass a new `--key-name` or `--secret-output`, because the first key's file usually
+  still exists.
+- `list` shows a tenant's keys with their state and owner, never hashes or secrets.
 - `revoke` revokes one key by ID, or with `--tenant` and `--owner` every active key of
-  one owner in a tenant. The reason is recorded in the audit trail.
+  one owner in a tenant. The owner is `user:<user_id>`, `group:<group_id>`, or the old
+  owner of a key moved from an earlier release, such as `user-alex`. The reason is
+  recorded on the key, and the audit log records who revoked it. The HTTP API may accept
+  the key for up to `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` more, 60 by default; restart it
+  to cut the key off at once.
 
-`auth keys` takes the global options and prints like the other commands. A command
-prints the object itself, such as `{"key_id": …, "secret_written_to": …}` for `create`
-and `{"keys": […]}` for `list`, in `-o table`, `json` or `yaml`. A failure is the common
-[error envelope](#read-errors-and-exit-codes) with its exit code: `1` for a management
-DSN file that is missing, unreadable, not a regular file, not UTF-8, empty or readable
-by other users, `2` for a policy violation such as
-a lifetime over the limit or an unknown tenant (`reference_not_found`), `3` for a key
-that does not exist, `4` when
-the database rejects the key row, and `6` when the key table is missing, behind or
-unreachable. `list` defaults `--tenant` like the resource commands; see
-[Global options](#global-options). `create` and `revoke` never default it: `create`
-needs an explicit `--tenant`, so a mistyped or forgotten tenant cannot mint a live key
-in the wrong tenant, and `revoke` needs `--key-id` alone, or `--owner` together with an
+`bootstrap-admin` and `auth keys` take the global options and print like the other
+commands. A command prints the object itself, such as `{"key_id": …, "environment": …,
+"secret_written_to": …}` for `bootstrap-admin` and `{"keys": […]}` for `list`, in
+`-o table`, `json` or `yaml`. A failure is the common
+[error envelope](#read-errors-and-exit-codes) with its exit code:
+
+| Exit code | Meaning |
+| --- | --- |
+| `1` | The management DSN file is missing, unreadable, not a regular file, not UTF-8, empty or readable by other users; the secret file could not be written; or the outcome of `bootstrap-admin` is unknown, and the message says how to check the key |
+| `2` | An option is missing or refused, such as a lifetime over the limit, an invalid email or a malformed tenant ID, or the secret file already exists. `bootstrap-admin` checks every option before it migrates or writes anything |
+| `3` | The key or the admin does not exist |
+| `4` | The tenant already has an admin, or its email or group name is taken |
+| `6` | The key table is missing or behind, or the database is unreachable or refuses the write. `bootstrap-admin` then created nothing and removed the secret file |
+
+ `list` defaults `--tenant` like the resource commands;
+see [Global options](#global-options).
+`bootstrap-admin` and `revoke` never default it: `bootstrap-admin` needs an explicit
+`--tenant`, so a forgotten tenant cannot mint a live key in the default tenant, and it
+refuses a tenant ID that is not 1 to 128 ASCII letters, digits, `.`, `_` or `-`, starting
+with a letter or digit. A well-formed but mistyped tenant ID still creates a new tenant,
+so check it before you run the command. `revoke` needs `--key-id` alone, or `--owner` together with an
 explicit `--tenant`, so revoking every key of an owner cannot hit a default tenant by
-accident; both refuse with exit 2. `--secret-output -` is refused, because the secret
-goes only to a file.
+accident. Both commands refuse a missing `--tenant` with exit 2. `--secret-output -` is
+refused, because the secret goes only to a file.
 
-`auth keys` reads the control database DSN from the file that
+A key works only on servers with the `HARBORRAG_ENV` it was issued in. `bootstrap-admin`
+prints that environment, and warns when the variable is not set and the key is for `dev`.
+
+`bootstrap-admin` and `auth keys` read the control database DSN from the file that
 `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names, so the DSN never appears in argv or shell
 history. The file must be readable only by you (mode `0600`), and its DSN wins over
 `HARBORRAG_CONTROL_DB_URL` and `env/.env.database`. Each command refuses to start
-without it, before it touches the filesystem. The operator notices of `auth keys` print
-on stderr only when the command succeeds, so a failure's stderr is the error envelope
-alone. The exception is the warning that the DSN names a local SQLite database, which
-prints at once so a failure on the wrong database carries its hint.
+without it, before it touches the filesystem. The operator notices of these commands
+print on stderr only when the command succeeds, so a failure's stderr is the error
+envelope alone. The exception is the warning that the DSN names a local SQLite database,
+which prints at once so a failure on the wrong database carries its hint.
 
 Lifetime limits, the key format and how the MCP server checks keys are in
-[Tenant-bound reader keys and shared corpus access](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access).
+[How HarborRAG keys work](../detailed-guides/mcp-server/server-operations.md#how-harborrag-keys-work).

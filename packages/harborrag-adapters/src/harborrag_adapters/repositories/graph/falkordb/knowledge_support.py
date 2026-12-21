@@ -10,6 +10,7 @@ from harborrag_adapters.repositories.graph.falkordb.mapping import FalkorDBMappe
 from harborrag_core.chunking import RelationType
 from harborrag_core.contracts.errors import HarborDeadlineExceeded
 from harborrag_core.ingestion import KnowledgeNodeKind
+from harborrag_core.ports.indexing import require_graph_access
 from harborrag_core.retrieval import GraphAccessScope
 from harborrag_core.retrieval.graph import GraphDocumentAccess
 
@@ -25,16 +26,20 @@ RELATION_IDENTIFIERS = {
     relation_type: FalkorDBMapper.safe_identifier(relation_type.value)
     for relation_type in RelationType
 }
+RELATIONSHIP_TYPES = tuple(sorted(set(RELATION_IDENTIFIERS.values())))
+"""Every knowledge relationship type once, in a stable order."""
 
-# A bounded traversal asks for more paths than nodes because one path contributes several
-# nodes and many paths revisit nodes already seen. Four paths per requested node keeps the
-# read wide enough to fill max_nodes after deduplication without unbounded fan-out.
 PATH_LIMIT_FACTOR = 4
+"""Paths read per requested node in a bounded traversal.
+
+One path contributes several nodes and many paths revisit nodes already seen. Four paths
+per requested node keeps the read wide enough to fill ``max_nodes`` after deduplication,
+without unbounded fan-out.
+"""
 
 
 def path_limit_for(max_nodes: int) -> int:
     """Return how many paths to read to satisfy a node-bounded traversal."""
-
     return max_nodes * PATH_LIMIT_FACTOR
 
 
@@ -49,12 +54,11 @@ def access_predicate(variable: str) -> str:
 
     When the readable documents are too many to list, ``$documents_by_source_scope``
     admits every document of the readable source scopes instead. That superset only
-    bounds the read: the caller still checks each returned document's permissions.
+    bounds the read: the caller still checks each returned document's permissions. No
+    parameter admits a record outside the allowlists.
     """
-
     return f"""(
-        $access_unrestricted
-        OR ({variable}.document_id IS NOT NULL
+        ({variable}.document_id IS NOT NULL
             AND {variable}.document_id IN $authorized_document_ids)
         OR ($documents_by_source_scope
             AND {variable}.document_id IS NOT NULL
@@ -74,16 +78,28 @@ def access_predicate(variable: str) -> str:
 
 
 def access_parameters(scope: GraphAccessScope | None) -> dict[str, Any]:
-    """Encode an absent legacy scope distinctly from an explicit deny-all scope."""
+    """Return the parameters ``access_predicate`` reads, or refuse an unfiltered read.
 
+    Every graph read builds these before its first statement, so a refused scope never
+    reaches FalkorDB. An empty scope reads nothing.
+
+    Args:
+        scope: The documents and source scopes the caller may read.
+
+    Returns:
+        The allowlists as Cypher parameters, never inlined into a statement.
+
+    Raises:
+        HarborAccessFilterRequiredError: ``scope`` is missing or tenant-shared.
+    """
+    granted = require_graph_access(scope)
     return {
-        "access_unrestricted": scope is None or scope.tenant_shared,
-        "authorized_document_ids": list(scope.document_ids) if scope is not None else [],
+        "authorized_document_ids": list(granted.document_ids),
         "documents_by_source_scope": (
-            scope is not None and scope.document_access == GraphDocumentAccess.BY_SOURCE_SCOPE
+            granted.document_access == GraphDocumentAccess.BY_SOURCE_SCOPE
         ),
-        "authorized_source_scope_ids": (list(scope.source_scope_ids) if scope is not None else []),
-        "tenant_visible": scope.tenant_visible if scope is not None else True,
+        "authorized_source_scope_ids": list(granted.source_scope_ids),
+        "tenant_visible": granted.tenant_visible,
     }
 
 
@@ -93,14 +109,20 @@ async def read_rows(
     parameters: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
     """Execute a read statement and decode it into plain row mappings."""
-
     return FalkorDBMapper.rows(await database.read(statement, parameters))
 
 
-# FalkorDB aborts a read that outlives its server-side TIMEOUT with a bare ResponseError
-# carrying exactly this text; the exception type is redis's generic one, so the message is
-# the only thing that distinguishes "too expensive" from a malformed query.
 _QUERY_TIMEOUT_MESSAGE = "query timed out"
+"""Text of the ``ResponseError`` FalkorDB raises when a read outlives its server TIMEOUT.
+
+The exception type is redis's generic one, so this text is the only thing that tells a
+too-expensive read apart from a malformed query.
+"""
+
+
+def is_query_timeout(error: Exception) -> bool:
+    """Report whether FalkorDB stopped the statement because it outlived its time limit."""
+    return _QUERY_TIMEOUT_MESSAGE in str(error).casefold()
 
 
 async def read_retrieval_rows(
@@ -117,11 +139,10 @@ async def read_retrieval_rows(
     because ingestion policy treats ``HarborDeadlineExceeded`` as transient and would
     start retrying reads whose failure classification has not changed.
     """
-
     try:
         return await read_rows(database, statement, parameters)
     except Exception as exc:
-        if _QUERY_TIMEOUT_MESSAGE in str(exc).casefold():
+        if is_query_timeout(exc):
             raise HarborDeadlineExceeded("graph query timed out") from exc
         raise
 
@@ -131,18 +152,17 @@ async def relationship_types_matching(
     predicate: str,
     parameters: Mapping[str, Any],
 ) -> tuple[str, ...]:
-    """The knowledge relationship types holding at least one ``relation`` that matches.
+    """Return the knowledge relationship types holding at least one matching ``relation``.
 
     An untyped ``()-[relation]->()`` pattern can use no relationship index, so it walks
     every edge in the graph -- once per document at ingestion, which makes a large
     source quadratic. Asking each type in one read lets every branch use that type's
     index, and the writes that follow touch only the types that hold something.
     """
-
     branches = [
         f"MATCH ()-[relation:{identifier}]->() WHERE {predicate} "
         f"RETURN '{identifier}' AS relationship_type, count(relation) AS relations"
-        for identifier in sorted(set(RELATION_IDENTIFIERS.values()))
+        for identifier in RELATIONSHIP_TYPES
     ]
     rows = await read_rows(database, "\nUNION ALL\n".join(branches), parameters)
     return tuple(sorted(str(row["relationship_type"]) for row in rows if int(row["relations"]) > 0))

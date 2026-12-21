@@ -1,15 +1,18 @@
-"""Bearer-token owner authentication for the local MCP HTTP boundary.
+"""Bearer-token authentication for the MCP HTTP side routes.
 
-Administering the server is a different permission from reading every tenant's
-data. Only the local owner token carries ``ADMIN_SCOPE``, and reader keys never do.
+Administering the server and reading data are separate permissions. Only the static
+owner token carries ``ADMIN_SCOPE``, and it reads no data. Reader keys never carry that
+scope, and what a key may read comes from its caller, never from token claims.
 """
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
 from harborrag_mcp_server.server.http_responses import error_response
 from harborrag_runtime.observability.mcp_telemetry import AuthFailureReason, shared_mcp_telemetry
 
@@ -21,8 +24,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("harborrag.mcp.server.http")
 
+READ_SCOPE = "mcp:read"
 ADMIN_SCOPE = "mcp:admin"
 _UNAUTHORIZED = 401
+_UNAUTHORIZED_BODY = json.dumps(
+    {"error": "invalid_token", "error_description": INVALID_KEY_MESSAGE}, separators=(",", ":")
+).encode()
+_UNAUTHORIZED_HEADERS = [
+    (b"content-type", b"application/json"),
+    (b"content-length", str(len(_UNAUTHORIZED_BODY)).encode()),
+    (b"www-authenticate", f'Bearer error="invalid_token", scope="{READ_SCOPE}"'.encode()),
+]
 
 type OwnerHandler = Callable[[Request, str], Awaitable[Response]]
 
@@ -52,17 +64,20 @@ READER_ROLES: frozenset[str] = frozenset({"reader", "owner"})
 async def authenticated_principal(
     request: Request, token_verifier: TokenVerifier, *, roles: frozenset[str]
 ) -> str:
-    """Authenticate the bearer and require one of ``roles``; record its grants on the request.
+    """Authenticate the bearer and require one of ``roles``; record the token on the request.
 
-    A reader key (``role: reader``, one tenant grant, no admin scope) may list and
-    run tools for its own tenant. Everything that changes the server stays owner-only.
+    A reader key (``role: reader``, no admin scope) may list and run tools for the
+    tenants its caller reaches. Everything that changes the server stays owner-only.
+    The verified token is kept as ``request.state.access_token``, with its role, scopes
+    and credential ID beside it.
 
-    A verifier that raises is treated as a rejected token, and only the exception
-    type is logged. A verifier is free to put the presented token into its message
-    or traceback, so logging either would leak the credential.
+    A missing and a rejected token get the same message, so a caller cannot tell
+    them apart. A verifier that raises is treated as a rejected token, and only the
+    exception type is logged. A verifier is free to put the presented token into its
+    message or traceback, so logging either would leak the credential.
 
     Args:
-        request: The request to authenticate. Its state receives the grants.
+        request: The request to authenticate. Its state receives the token.
         token_verifier: Checks the presented bearer token.
         roles: The roles allowed on this route.
 
@@ -75,7 +90,7 @@ async def authenticated_principal(
     token = bearer_token(request.headers.get("authorization", ""))
     if token is None:
         raise Unauthorized(
-            "missing bearer token", status_code=401, reason=AuthFailureReason.MISSING_BEARER
+            INVALID_KEY_MESSAGE, status_code=401, reason=AuthFailureReason.MISSING_BEARER
         )
     try:
         access = await token_verifier.verify_token(token)
@@ -83,7 +98,7 @@ async def authenticated_principal(
         logger.warning("Bearer token verification raised %s", type(exc).__name__)
         access = None
     if access is None:
-        raise Unauthorized("invalid bearer token", status_code=401)
+        raise Unauthorized(INVALID_KEY_MESSAGE, status_code=401)
     claims = access.claims or {}
     role = claims.get("role")
     if role not in roles:
@@ -97,8 +112,8 @@ async def authenticated_principal(
         raise Unauthorized(
             "owner role required", status_code=403, reason=AuthFailureReason.ROLE_DENIED
         )
+    request.state.access_token = access
     request.state.token_role = role
-    request.state.allowed_tenants = allowed_tenants(claims)
     request.state.token_scopes = frozenset(access.scopes or ())
     request.state.credential_id = credential_id(access)
     subject = claims.get("sub")
@@ -122,10 +137,12 @@ def bearer_token(authorization: str) -> str | None:
 
 
 class McpAuthRefusalCounter:
-    """ASGI middleware that counts MCP endpoint requests refused for a missing token.
+    """ASGI middleware that answers every 401 on the MCP endpoint the same way.
 
-    FastMCP answers a request to the MCP endpoint that has no bearer token with 401
-    before any HarborRAG code runs, so this counts it as ``missing_token``. The token
+    FastMCP answers a missing bearer token and a rejected one with different 401s,
+    before any HarborRAG code runs. This replaces each with one response, so a caller
+    cannot tell a missing key from an invalid, expired or revoked one, and drops the
+    original body. A tokenless request is counted as ``missing_token``. The token
     verifier counts rejected tokens, and the side routes count their own refusals.
 
     Args:
@@ -138,27 +155,43 @@ class McpAuthRefusalCounter:
         self._path = path.rstrip("/") or "/"
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Pass the request on, counting a 401 answer to a tokenless MCP request."""
-        if not self._is_tokenless_mcp_request(scope):
+        """Pass the request on, replacing a 401 answer to an MCP request with the one 401."""
+        if scope["type"] != "http" or scope["path"].rstrip("/") != self._path:
             await self._app(scope, receive, send)
             return
+        tokenless = _is_tokenless(scope)
+        replaced = False
 
-        async def counting_send(message: Message) -> None:
+        async def normalizing_send(message: Message) -> None:
+            nonlocal replaced
+            if replaced:
+                return
             if message["type"] == "http.response.start" and message["status"] == _UNAUTHORIZED:
-                shared_mcp_telemetry().record_auth_failure(AuthFailureReason.MISSING_BEARER)
+                replaced = True
+                if tokenless:
+                    shared_mcp_telemetry().record_auth_failure(AuthFailureReason.MISSING_BEARER)
+                await _send_unauthorized(send)
+                return
             await send(message)
 
-        await self._app(scope, receive, counting_send)
+        await self._app(scope, receive, normalizing_send)
 
-    def _is_tokenless_mcp_request(self, scope: Scope) -> bool:
-        """Whether ``scope`` is an HTTP request to the MCP endpoint without a bearer token."""
-        if scope["type"] != "http" or scope["path"].rstrip("/") != self._path:
-            return False
-        authorization = next(
-            (value.decode("latin-1") for key, value in scope["headers"] if key == b"authorization"),
-            "",
-        )
-        return bearer_token(authorization) is None
+
+def _is_tokenless(scope: Scope) -> bool:
+    """Whether the HTTP request in ``scope`` carries no bearer token."""
+    authorization = next(
+        (value.decode("latin-1") for key, value in scope["headers"] if key == b"authorization"),
+        "",
+    )
+    return bearer_token(authorization) is None
+
+
+async def _send_unauthorized(send: Send) -> None:
+    """Send the one 401 every refused MCP request gets."""
+    await send(
+        {"type": "http.response.start", "status": _UNAUTHORIZED, "headers": _UNAUTHORIZED_HEADERS}
+    )
+    await send({"type": "http.response.body", "body": _UNAUTHORIZED_BODY, "more_body": False})
 
 
 def credential_id(access: AccessToken) -> str:
@@ -172,78 +205,26 @@ def credential_id(access: AccessToken) -> str:
     return subject if isinstance(subject, str) and subject.strip() else "authenticated-unknown"
 
 
-def allowed_tenants(claims: Mapping[str, object]) -> frozenset[str]:
-    """Return canonical tenant grants from an authenticated token."""
-    raw_tenants = claims.get("tenants")
-    if not isinstance(raw_tenants, (list, tuple, set, frozenset)):
-        return frozenset()
-    return frozenset(
-        tenant.strip() for tenant in raw_tenants if isinstance(tenant, str) and tenant.strip()
-    )
-
-
-def authorize_claimed_tenant(claims: Mapping[str, object], tenant_id: str) -> None:
-    """Require a concrete tenant grant or an explicit global wildcard."""
-    tenant = tenant_id.strip()
-    grants = allowed_tenants(claims)
-    if "*" not in grants and tenant not in grants:
-        raise PermissionError("token is not authorized for the requested tenant")
-
-
-def _grants(request: Request) -> frozenset[str]:
-    """Return the tenant grants ``authenticated_principal`` recorded on the request."""
-    return getattr(request.state, "allowed_tenants", frozenset())
-
-
-def grants_any_tenant(request: Request) -> bool:
-    """Whether the token may name any tenant, not only the ones it lists."""
-    return "*" in _grants(request)
-
-
-def granted_tenants(request: Request) -> list[str]:
-    """List the tenants the token names, sorted, without the wildcard."""
-    return sorted(_grants(request) - {"*"})
-
-
-def request_tenant_default(request: Request) -> str | None:
-    """Return the single tenant a token is bound to, or ``None`` when unbound.
-
-    A token that grants exactly one tenant makes that tenant the implied scope of
-    a request naming none, which is how the MCP transport already binds a call.
-    """
-    grants = _grants(request)
-    if "*" in grants or len(grants) != 1:
-        return None
-    return next(iter(grants))
-
-
 def authorize_administration(request: Request) -> None:
-    """Require administration rights rather than a grant over every tenant.
+    """Require the admin scope that only the static owner token carries.
 
-    ``HARBORRAG_MCP_READER_TENANT_ID`` binds the local owner token to one tenant so
-    its *reads* stay inside that corpus. Asking for a wildcard tenant grant here
-    read that data scope as an admin demotion and locked the owner out of their own
-    configuration with a valid bearer token. Reader keys carry ``mcp:read`` alone
-    and are already refused by ``owner_only``, so global state stays owner-only.
+    Reader keys carry ``mcp:read`` alone and are already refused by ``owner_only``, so
+    this check also keeps a token that reaches the playground from administering.
+
+    Args:
+        request: A request ``authenticated_principal`` has authenticated.
+
+    Raises:
+        Unauthorized: The token lacks the admin scope.
     """
     scopes: frozenset[str] = getattr(request.state, "token_scopes", frozenset())
-    if ADMIN_SCOPE in scopes or grants_any_tenant(request):
+    if ADMIN_SCOPE in scopes:
         return
     raise Unauthorized(
         "token is not authorized to administer this server",
         status_code=403,
         reason=AuthFailureReason.ROLE_DENIED,
     )
-
-
-def authorize_request_tenant(request: Request, tenant_id: str) -> None:
-    """Authorize a custom HTTP request against grants set by ``owner_only``."""
-    if not grants_any_tenant(request) and tenant_id.strip() not in _grants(request):
-        raise Unauthorized(
-            "token is not authorized for the requested tenant",
-            status_code=403,
-            reason=AuthFailureReason.TENANT_DENIED,
-        )
 
 
 def owner_only(

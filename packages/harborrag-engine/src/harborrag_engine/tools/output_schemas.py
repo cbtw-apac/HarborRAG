@@ -18,7 +18,9 @@ required and which are merely optional:
 - ``RETRIEVAL_DIAGNOSTICS_SCHEMA`` -- ``RetrievalDiagnostics``
   (``harborrag_engine.retrieval.service.contracts``), including its nested
   ``graph_documents``/``related_results`` (``GraphDocumentSummary`` /
-  ``GraphResultNeighborhood``), which reuse the same node/relation projection.
+  ``GraphResultNeighborhood``), which reuse the same node/relation projection. Its
+  ``topology.mode`` is only ``flat``, the one mode ``vector_search`` accepts while graph
+  search is closed.
 
 ``entity_type`` is deliberately left as an open string (no ``enum``): unlike
 ``node_kind`` (a closed ``KnowledgeNodeKind`` StrEnum), ``GraphEntityType`` accepts
@@ -196,7 +198,7 @@ RETRIEVAL_DIAGNOSTICS_SCHEMA: dict[str, object] = {
         "topology": {
             "type": "object",
             "properties": {
-                "mode": {"type": "string", "enum": ["flat", "local_semantic"]},
+                "mode": {"type": "string", "enum": ["flat"]},
                 "fallback": {"type": ["string", "null"]},
                 "seed_entities": {"type": "integer"},
                 "assertions": {"type": "integer"},

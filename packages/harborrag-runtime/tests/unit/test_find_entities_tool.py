@@ -25,13 +25,17 @@ pytestmark = pytest.mark.unit
 
 
 class Retrieval:
+    """Retrieval reader that records entity requests and returns one truncated match."""
+
     def __init__(self) -> None:
         self.requests: list[EntityFindRequest] = []
 
     async def search(self, request: object) -> NoReturn:  # pragma: no cover - not exercised here
+        """Refuse: chunk search is not the tool under test."""
         raise AssertionError("search is not the tool under test")
 
     async def find_entities(self, request: EntityFindRequest) -> EntityFindResponse:
+        """Record the request and return one partially covered match."""
         self.requests.append(request)
         return EntityFindResponse(
             "entities-1",
@@ -88,6 +92,7 @@ async def test_the_tool_passes_facets_through_and_reports_partial_coverage() -> 
 
 @pytest.mark.asyncio
 async def test_bad_arguments_and_a_missing_backend_are_failures_not_exceptions() -> None:
+    """A blank query, an over-limit request and a missing backend return failures."""
     tool = FindEntitiesTool(retrieval=Retrieval(), references=KnowledgeReferenceStore())
     blank = await tool.call({"tenant_id": "AUTA-2", "query": "  "}, principal_id="p")
     assert blank["ok"] is False
@@ -101,25 +106,32 @@ async def test_bad_arguments_and_a_missing_backend_are_failures_not_exceptions()
 
 
 def test_the_tool_is_in_the_shared_catalog_and_read_only() -> None:
+    """The catalog's find_entities is read-only, needs only a query and takes facets."""
     tools = build_reader_tool_catalog(None, KnowledgeReferenceStore())
     spec = next(tool.spec for tool in tools if tool.spec.name == "find_entities")
     assert spec.behavior.read_only and spec.behavior.idempotent
-    assert set(spec.input_schema["required"]) == {"tenant_id", "query"}
+    assert spec.input_schema["required"] == ["query"]
+    assert "tenant_id" in spec.input_schema["properties"]
     assert "facets" in spec.input_schema["properties"]
 
 
 class Summaries:
+    """Summary authority that releases nothing."""
+
     async def entity_evidence(
         self, tenant_id: str, node_keys: tuple[str, ...], *, access: AccessContext
     ) -> dict[str, tuple[str, ...]]:
+        """Release no evidence."""
         return {}
 
     async def views(self, *args: object, **kwargs: object) -> dict[str, SummaryView]:
+        """Release no summary views."""
         return {}
 
 
 @pytest.mark.asyncio
 async def test_ranked_hits_carry_scope_and_coverage_and_drop_foreign_points() -> None:
+    """Ranked hits keep scope and coverage; other record kinds and repeats are dropped."""
     base = entity_hit("node-a")
     good = base.model_copy(update={"payload": {**base.payload, "coverage_mode": "complete"}})
     other = entity_hit("node-b")
@@ -142,6 +154,7 @@ class Unindexed(Retrieval):
     """A retrieval backend whose tenant has no entity index published yet."""
 
     async def find_entities(self, request: EntityFindRequest) -> EntityFindResponse:
+        """Record the request and report that no entity index exists."""
         self.requests.append(request)
         return EntityFindResponse("entities-2", (), reasons=(ENTITY_INDEX_UNAVAILABLE,))
 
@@ -160,6 +173,7 @@ async def test_a_missing_index_is_an_incomplete_answer_not_an_empty_one() -> Non
 
 
 def test_the_description_says_when_to_fall_back_to_chunk_search() -> None:
+    """The description names the missing-index reason, vector_search and list_sources."""
     tools = build_reader_tool_catalog(None, KnowledgeReferenceStore())
     spec = next(tool.spec for tool in tools if tool.spec.name == "find_entities")
     assert ENTITY_INDEX_UNAVAILABLE in spec.description
@@ -176,6 +190,7 @@ class Released:
     async def entity_evidence(
         self, tenant_id: str, node_keys: tuple[str, ...], *, access: AccessContext
     ) -> dict[str, tuple[str, ...]]:
+        """Return one evidence chunk for each released key."""
         return {key: ("chunk-" + key,) for key in node_keys if key in self.released}
 
     async def views(
@@ -186,6 +201,7 @@ class Released:
         access: AccessContext,
         source_scopes: dict[str, str] | None = None,
     ) -> dict[str, SummaryView]:
+        """Return a current summary card for each released key."""
         card = SummaryCard(
             description="Payments service runbook.",
             attributes=(SummaryAttribute(name="skill_set", values=("BE-Java",)),),
@@ -204,6 +220,7 @@ def _request(corpus_mode: str = "tenant_shared", limit: int = 5) -> EntityFindRe
 
 @pytest.mark.asyncio
 async def test_find_reports_a_tenant_without_an_entity_index() -> None:
+    """A tenant without an entity index gets no matches and the missing-index reason."""
     search = EntitySummarySearch(Released(set()), Vectors(), PROFILE)
     response = await search.find(
         _request(), "entities-x", (1.0, 0.0), StorageOperationContext.system("DEFAULT")
@@ -214,6 +231,7 @@ async def test_find_reports_a_tenant_without_an_entity_index() -> None:
 
 @pytest.mark.asyncio
 async def test_an_existing_index_with_no_match_is_a_complete_empty_answer() -> None:
+    """An index with no hit is a complete, untruncated empty answer."""
     vectors = Vectors(records={PROFILE.entity_index_name: {}}, hits=())
     search = EntitySummarySearch(Released(set()), vectors, PROFILE)
     response = await search.find(
@@ -224,6 +242,7 @@ async def test_an_existing_index_with_no_match_is_a_complete_empty_answer() -> N
 
 @pytest.mark.asyncio
 async def test_hits_with_no_released_summary_are_counted_on_a_shared_corpus() -> None:
+    """On a shared corpus, hits without a released summary are withheld and counted."""
     vectors = Vectors(
         records={PROFILE.entity_index_name: {}},
         hits=(entity_hit("node-a"), entity_hit("node-b"), entity_hit("node-c")),
@@ -267,6 +286,7 @@ async def test_unreleased_hits_stay_silent_under_source_acls() -> None:
 
 @pytest.mark.asyncio
 async def test_more_released_entities_than_the_limit_is_truncation() -> None:
+    """More released entities than the limit truncate the answer."""
     vectors = Vectors(
         records={PROFILE.entity_index_name: {}},
         hits=(entity_hit("node-a"), entity_hit("node-b"), entity_hit("node-c")),
@@ -311,6 +331,7 @@ async def test_find_under_source_acls_with_every_hit_withheld_reports_no_truncat
 
 @pytest.mark.asyncio
 async def test_find_under_source_acls_with_more_visible_hits_than_the_limit_is_truncated() -> None:
+    """Under source ACLs, more visible entities than the limit truncate the answer."""
     search = EntitySummarySearch(
         Released({"node-a", "node-b", "node-c"}),
         _ranked("node-a", "node-b", "node-c"),
@@ -364,4 +385,5 @@ class _Fixed(Retrieval):
         self.response = response
 
     async def find_entities(self, request: EntityFindRequest) -> EntityFindResponse:
+        """Return the fixed response."""
         return self.response

@@ -31,6 +31,8 @@ from harborrag_runtime.temporal.ingestion_activities import IngestionActivities
 from harborrag_runtime.temporal.schemas import SourceIngestionInput
 
 from ...fixtures.release import (
+    RELEASE_LABELS,
+    FixedLabelResolver,
     build_control_plane,
     build_release_resources,
     build_release_service,
@@ -90,6 +92,7 @@ def _source() -> SourceIngestionInput:
             sparse_encoder_profile="bm25-v1",
             graph_projection_version="graph-v1",
         ),
+        labels=RELEASE_LABELS,
     )
 
 
@@ -101,6 +104,7 @@ def _activities(
         source_plans=_NoPlans(),
         connector=connector_for_run,
         connection_health=ConnectionHealth(None),
+        source_labels=FixedLabelResolver(),
     )
     return IngestionActivities(cast(Any, runtime))
 
@@ -161,6 +165,7 @@ async def test_a_scan_cancelled_before_the_activity_hears_of_it_stops_the_walk_q
 async def test_a_cancelled_walk_stops_reading_the_source_after_the_item_in_hand(
     tmp_path: Path,
 ) -> None:
+    """A cancelled walk reads no item after the one it was holding."""
     reached = threading.Event()
     release = threading.Event()
 
@@ -246,6 +251,7 @@ async def test_a_cancelled_discovery_attempt_stops_quietly_and_the_cancel_closes
 async def test_a_conflict_in_a_run_that_is_not_cancelled_still_fails_loudly(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A conflict in a run nobody cancelled fails the attempt and is logged."""
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     async with control, resources.store:

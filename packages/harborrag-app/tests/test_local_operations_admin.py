@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 from app_test_fixtures import MockAppService
 
@@ -13,7 +11,6 @@ from harborrag_app.operations import (
     Saved,
     Scope,
     Tagged,
-    TenantForbiddenError,
 )
 from harborrag_app.operations.principal import Principal
 from harborrag_app.operations.schemas.connections import (
@@ -23,9 +20,11 @@ from harborrag_app.operations.schemas.connections import (
 )
 from harborrag_core.contracts.errors import (
     HarborAuthError,
+    HarborNotFoundError,
     HarborPreconditionFailedError,
     HarborValidationError,
 )
+from harborrag_core.domain.member import Role
 from harborrag_core.domain.project import Project
 from harborrag_runtime.application.control_plane.projects import ProjectService
 from harborrag_runtime.testing.connection_fakes import connection_world
@@ -67,12 +66,14 @@ class _AdminApp(MockAppService):
         return tenant_id == "acme"
 
 
-def _scope(role: Any = "editor", tenant_id: str = "acme") -> Scope:
+def _scope(role: Role = "editor", tenant_id: str = "acme") -> Scope:
+    """Build a scope for a principal with ``role`` that holds only the ``acme`` tenant."""
     return Scope(Principal("u_demo", role, frozenset({"acme"})), tenant_id)
 
 
 @pytest.fixture
 def operations() -> LocalOperations:
+    """Local operations over a mock app with real connection and project services."""
     return LocalOperations(_AdminApp())
 
 
@@ -80,6 +81,7 @@ def operations() -> LocalOperations:
 async def test_put_connection_creates_once_and_tags_each_revision(
     operations: LocalOperations,
 ) -> None:
+    """A connection is created once and every revision carries its entity tag."""
     created = await operations.put_connection(
         _scope(), _REF, _BODY, if_match=None, if_none_match="*"
     )
@@ -103,6 +105,7 @@ async def test_put_connection_creates_once_and_tags_each_revision(
 
 @pytest.mark.asyncio
 async def test_a_reader_may_not_list_connections(operations: LocalOperations) -> None:
+    """A reader is refused with a plain 403."""
     with pytest.raises(HarborAuthError) as refused:
         await operations.list_connections(
             _scope("reader"),
@@ -119,10 +122,11 @@ async def test_a_reader_may_not_list_connections(operations: LocalOperations) ->
 
 
 @pytest.mark.asyncio
-async def test_a_tenant_the_credential_does_not_hold_is_refused(
+async def test_a_tenant_the_credential_does_not_hold_looks_missing(
     operations: LocalOperations,
 ) -> None:
-    with pytest.raises(TenantForbiddenError):
+    """A tenant the principal does not hold looks like one that does not exist."""
+    with pytest.raises(HarborNotFoundError, match="^not found$"):
         await operations.list_connections(
             _scope("owner", tenant_id="DEFAULT"),
             project_id=None,
@@ -138,6 +142,7 @@ async def test_a_tenant_the_credential_does_not_hold_is_refused(
 async def test_put_project_maps_the_request_names_onto_the_service(
     operations: LocalOperations,
 ) -> None:
+    """The request body names map onto the project service's fields."""
     saved = await operations.put_project(
         _scope("admin"), "demo", _DEMO, if_match=None, if_none_match=None
     )
@@ -150,6 +155,7 @@ async def test_put_project_maps_the_request_names_onto_the_service(
 
 @pytest.mark.asyncio
 async def test_list_projects_wraps_each_service_page(operations: LocalOperations) -> None:
+    """A project page keeps its items and next cursor."""
     await operations.put_project(_scope("admin"), "demo", _DEMO, if_match=None, if_none_match=None)
 
     first = await operations.list_projects(_scope("admin"), q=None, limit=1, cursor=None)
@@ -168,6 +174,7 @@ async def test_list_projects_wraps_each_service_page(operations: LocalOperations
 async def test_an_unknown_source_type_category_is_a_validation_error(
     operations: LocalOperations,
 ) -> None:
+    """An unknown source type category is a validation error naming the field."""
     with pytest.raises(HarborValidationError) as caught:
         await operations.list_source_types(_scope(), category="chat")
 
@@ -176,6 +183,7 @@ async def test_an_unknown_source_type_category_is_a_validation_error(
 
 @pytest.mark.asyncio
 async def test_deleting_an_empty_project_starts_no_job(operations: LocalOperations) -> None:
+    """Deleting a project with no data returns no job."""
     await operations.put_project(_scope("admin"), "demo", _DEMO, if_match=None, if_none_match=None)
 
     assert await operations.delete_project(_scope("admin"), "demo", cascade=False) is None
@@ -183,6 +191,7 @@ async def test_deleting_an_empty_project_starts_no_job(operations: LocalOperatio
 
 @pytest.mark.asyncio
 async def test_tenant_has_data_asks_the_application_service_about_the_tenant() -> None:
+    """The tenant data question goes to the application service."""
     app = _AdminApp()
 
     assert await LocalOperations(app).tenant_has_data("acme") is True
@@ -192,6 +201,7 @@ async def test_tenant_has_data_asks_the_application_service_about_the_tenant() -
 
 @pytest.mark.asyncio
 async def test_tenants_with_data_lists_each_tenant_once_in_code_point_order() -> None:
+    """Each tenant with projects is listed once, in code point order."""
     from harborrag_runtime.application.control_plane.tenants import tenants_with_data
 
     world = connection_world(

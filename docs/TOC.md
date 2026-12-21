@@ -13,6 +13,7 @@
 - [Connections](users/connections.md)
 - [Ingestion Modes](users/ingestion-modes.md)
 - [Scheduled Ingestion](users/scheduled-ingestion.md)
+- [Administer Access](users/access-administration.md)
 - [Chat](users/chat/README.md)
   - [Chat Models](users/chat/models.md)
   - [Conversation Memory](users/chat/memory.md)

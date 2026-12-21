@@ -17,6 +17,12 @@ server, and give each deployment its own Temporal namespace.
 - Run a connection's ingestion on an interval or a cron timetable with `/v1/admin/schedules`. Create, update, pause, resume and delete schedules, and read each schedule's recent slots. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - Filter ingestions by `trigger` and `schedule_id`, and connections by `scheduled`. Each connection shows its `next_run_at`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Count the schedule slots each API replica records with `harborrag_schedule_slots_total` on the ops-port `/metrics`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- `harborrag auth bootstrap-admin` creates a tenant's first admin user, an admin group with an admin grant on the whole tenant, and a personal key written to a private file. With `--reissue` it gives an existing tenant admin a new key when the old one expired, was revoked or was lost. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- Manage users, groups, grants and API keys over HTTP, and check whether a person can see a document. [#187](https://github.com/cbtw-apac/HarborRAG/pull/187)
+- Label the data an earlier release indexed with its tenant, project and source, without re-embedding, and check that every stored point and graph record carries them. [#188](https://github.com/cbtw-apac/HarborRAG/pull/188)
+- Search over HTTP for the passages your key may read, optionally limited to projects or sources you name. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
+- An open chat or ingestion event stream checks its key again while it runs, and ends with an error event once the key no longer passes. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
+- Read one passage over HTTP by the ID a search returned; a passage your key may not read answers not found, like an unknown ID. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
 
 #### harborrag-adapters
 
@@ -30,6 +36,8 @@ server, and give each deployment its own Temporal namespace.
 - The API runs the schedule worker on the `harborrag-schedules` task queue, and each schedule fires through a Temporal Schedule. Turn scheduling on and set its limits with the `schedules.*` runtime settings. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
 - The Temporal UI's Current Details say when HarborRAG paused a source run, or is cancelling it, and how to resume a paused run. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - New settings for the read-only database login that permission lookups use, their timeout and how long a resolved key is reused. Outside `dev` the login is required once a later release starts reading permissions. [#178](https://github.com/cbtw-apac/HarborRAG/pull/178)
+- Set how long one FalkorDB command may run, so label checks on a large tenant can finish. [#188](https://github.com/cbtw-apac/HarborRAG/pull/188)
+- Set how many extra hits a search reads, so hits the access check removes rarely leave a page of results short. [#191](https://github.com/cbtw-apac/HarborRAG/pull/191)
 
 #### harborrag-core
 
@@ -38,6 +46,12 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-engine
 
 - The engine turns an API key into the caller's access, checks each request against it, and re-checks search results before they are returned. Nothing uses it yet. [#177](https://github.com/cbtw-apac/HarborRAG/pull/177)
+- The engine can add users and groups, change memberships, grant and revoke access, issue, rotate and revoke keys, and explain why a person or a key can or cannot read a document. Each change is checked against the caller's key and admin grants, again at the moment it is saved, and recorded in the audit log. Nothing calls it over HTTP yet. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+
+#### harborrag-mcp-server
+
+- Ask the `whoami` tool which key, groups and grants your MCP calls run with. [#196](https://github.com/cbtw-apac/HarborRAG/pull/196)
+- Narrow `vector_search` to the projects or sources you name. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 
 ### Changed
 
@@ -45,17 +59,76 @@ server, and give each deployment its own Temporal namespace.
 
 - Ingestions started by a schedule report `triggered_by.principal_type` `schedule`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** A `GET /v1/admin/ingestions` cursor issued before the upgrade is refused once with `422 validation_error`. Request the first page again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
-- **Breaking.** `harborrag auth keys` reads the control database DSN from the file `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names, which must be a regular file readable only by its owner, and refuses to start without it. `HARBORRAG_CONTROL_DB_URL` and `env/.env.database` no longer pick the database for these commands. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
-- **Breaking.** `auth keys create` issues a key only for a known tenant, one that holds a project, a connection or saved settings, or has had an ingestion submitted, and answers `422 reference_not_found` for any other. Owners must be `user-<name>` or `svc-<name>`; `team-<name>` is refused. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
+- **Breaking.** `harborrag auth keys` and `harborrag auth bootstrap-admin` read the control database DSN from the file `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` names, which must be a regular file readable only by its owner, and refuse to start without it. `HARBORRAG_CONTROL_DB_URL` and `env/.env.database` no longer pick the database for these commands. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
+- **Breaking.** A HarborRAG key is the only credential the API accepts, so sign-in tokens and the open development mode are gone and the API will not start while their settings are present. Only admin keys can be issued for now, so a client that managed connections or ingestions with an `editor` token must move to the CLI or a schedule. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
+- **Breaking.** The call that says who you are now describes the key that made the request, with its groups and grants. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
+- **Breaking.** Chat and the connection picker over HTTP are closed until access control covers them. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
+- **Breaking.** A tenant outside the key's grants now answers not found instead of forbidden. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
+- **Breaking.** Outside development, the API will not start without the read-only database login for permission lookups, or with a login that can change the access tables. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
+- A revoked key can keep working over HTTP for up to `HARBORRAG_ACCESS_CACHE_TTL_SECONDS`, 60 seconds by default, because the API no longer looks a key up on every call. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
+- A flood of invented API keys can no longer keep recently used keys from being checked. While one lasts, a key not used in the last hour may get `503 dependency_unavailable`. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
+- The API's published schema names each operation's access class, action and lowest key role. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
+- Runs started over HTTP record the API key as their trigger for every key, a personal one included, for now. [#183](https://github.com/cbtw-apac/HarborRAG/pull/183)
+- A change that would leave a tenant without an admin is refused. [#187](https://github.com/cbtw-apac/HarborRAG/pull/187)
+- Validation errors no longer repeat a submitted value or the name of an unknown field. [#187](https://github.com/cbtw-apac/HarborRAG/pull/187)
+- **Breaking.** Chat answers only from what your key may read: a project or connection outside its grants answers not found, and chat no longer reads the knowledge graph. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
+- **Breaking.** Chat from the command line reads the whole tenant it acts in, whatever the corpus-sharing settings, and outside development it needs the read-only access database login. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
+- Runs started with a personal key record its user; with a service key they record the key's group. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
+- **Breaking.** A session's history leaves out the text and citations of any answer given before your key's access changed, and of every answer stored before this release, and later turns no longer send those answers to the model. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
+- **Breaking.** The connection picker lists only the connections your key may read, and a project outside its grants answers not found. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
+- Search hits say where each passage sits in its document, such as its page or line range. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
 
 #### harborrag-core
 
 - **Breaking.** `ConnectionRepositoryPort.list` takes `scheduled`, and `LeaseRepositoryPort` gains `release`. Custom implementations must add them. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
-- **Breaking.** Every `ApiKeyReader` and `ApiKeyManager` method takes a `StorageOperationContext`: platform-scoped for `get_by_key_id` and `revoke`, scoped to the key's tenant for the rest. `ApiKeyManager` gains `get_by_key_id`, and the new `harborrag_core.ports.known_tenants.KnownTenants` port reports whether a tenant is known. `AccessContext` gains a `boundary` whose `platform` value goes with the reserved tenant `PLATFORM_TENANT_ID`. Custom implementations must accept and check the context. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174) [#177](https://github.com/cbtw-apac/HarborRAG/pull/177)
+- **Breaking.** Every `ApiKeyReader` and `ApiKeyManager` method takes a `StorageOperationContext`: platform-scoped for `get_by_key_id` and `revoke`, scoped to the key's tenant for the rest. `ApiKeyManager` gains `get_by_key_id` and loses `create`, because the access admin service issues keys, and the new `harborrag_core.ports.known_tenants.KnownTenants` port reports whether a tenant is known. `AccessContext` gains a `boundary` whose `platform` value goes with the reserved tenant `PLATFORM_TENANT_ID`. Custom implementations must accept and check the context. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174) [#177](https://github.com/cbtw-apac/HarborRAG/pull/177) [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- **Breaking.** Graph storage plug-ins must now accept source labels on every write. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
+- **Breaking.** Vector store plug-ins must take the caller's access on every search and refuse a call without it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- **Breaking.** Graph store plug-ins must refuse a traversal that carries no access scope. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
 
 #### harborrag-engine
 
-- **Breaking.** `ApiKeyManagementService` takes a `KnownTenants`, `list_keys` takes the `operator`, and the service raises `TenantNotFound` for an unknown tenant and `KeyNotFound` when revoking an unknown key ID. Keys issued in `staging` may live up to 90 days instead of 30. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174)
+- **Breaking.** `ApiKeyManagementService` no longer issues keys; `AccessAdminService` does. Its `list_keys` takes the `operator`, and `revoke_key` raises `KeyNotFound` for an unknown key ID. Keys issued in `staging` may live up to 90 days instead of 30. [#174](https://github.com/cbtw-apac/HarborRAG/pull/174) [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+
+#### harborrag-adapters
+
+- The upgrade moves every MCP key stored in the control database into the new access tables. Each key keeps its secret, its state and its old owner, and gets read access to its tenant. Keys in `config/mcp/keys.yaml` and the owner token do not move. The old key table then refuses every change, so a 2.0.1 `auth keys` command fails instead of reporting a revocation that has no effect. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- **Breaking.** The MCP server refuses to start when its database login can write to any table, or create objects in the database, temporary tables included, or in a schema. Before, it checked reads only. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+
+#### harborrag-runtime
+
+- **Breaking.** Deleting a project, or purging a connection, is refused while an access grant still names it or one of its sources; revoke those grants first. A delete without purge still works. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- Ingestion stamps the tenant, project and source on every document, chunk and graph record, and refuses an invalid source mapping. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
+- **Breaking.** An ingestion run started before the upgrade fails instead of indexing without labels. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
+- A new document version is published only when its document and every chunk carry the run's source labels. [#186](https://github.com/cbtw-apac/HarborRAG/pull/186)
+
+#### harborrag-engine
+
+- Every search reads only the projects and sources the caller may read, inside Qdrant's dense, sparse and fused queries, and leaves out a hit whose document is stale or outside the caller's access before anything uses it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- **Breaking.** A search with no access scope returns nothing, where it used to read the whole tenant. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- **Breaking.** Search no longer checks a document's own permission snapshot, in `source_acl` mode either. What the caller's grants cover decides, so do not grant a whole source to someone who may read only some of its documents. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- The new metric `harborrag_access_final_check_dropped_total` counts the search candidates the final access check drops, by reason. A drop for a label that disagrees with PostgreSQL also logs a warning. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- **Breaking.** Knowledge graph searches and the document and source listings refuse every call, from the MCP tools and the Python SDK alike, and so does a search that asks for the graph. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
+- Reading a passage, a document's context or its metadata by ID checks the caller's access at read time, and an item outside it answers exactly like one that does not exist. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
+
+#### Deployment
+
+- The development setup now gives the local MCP server a read-only database login for permission checks. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+
+#### harborrag-mcp-server
+
+- **Breaking.** Every MCP tool call runs for a HarborRAG key and reads only what its grants cover: stdio needs a key, the owner token reads nothing, the key file is gone, and refusals read as one short outcome. [#196](https://github.com/cbtw-apac/HarborRAG/pull/196)
+- A stdio MCP server refuses to start with a key issued for another environment, instead of failing every call. [#196](https://github.com/cbtw-apac/HarborRAG/pull/196)
+- **Breaking.** The MCP server serves five tools; the graph, entity and document-listing tools are hidden until they can respect a key's grants, and a call to one answers as an unknown tool. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- **Breaking.** `vector_search` searches passages only: its graph mode and graph observation option are gone. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- **Breaking.** The source list over MCP shows only the sources your key may read that have labelled documents, and gives the project and source IDs a search can narrow to. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- **Breaking.** The Explorer offers evidence search, reading and the source list only. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+
+### Removed
+
+#### harborrag-app
+
+- **Breaking.** `harborrag auth keys create` is removed; a tenant's first key comes from `harborrag auth bootstrap-admin`, and keys from earlier releases keep working as their old owner. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 
 ### Fixed
 
@@ -66,16 +139,40 @@ server, and give each deployment its own Temporal namespace.
 - Starting an ingestion right after the previous run ended no longer answers `409 already_running`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - `status=deleting` lists the connections being removed, and ingestion listings keep the runs of a deleted connection. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Deleting a connection, or a project with `cascade=true`, removes its schedules first. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- `harborrag_ingestion_source_last_run_status` and `harborrag_ingestion_source_last_success_timestamp_seconds` report each connection once. A failed backfill no longer keeps the *Source run failed* alert firing after later runs succeed, and neither does a deleted connection. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+
+#### harborrag-adapters
+
+- A source or project that is being removed takes no new access grant. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 
 #### harborrag-runtime
 
+- Deleting a connection twice no longer leaves the first delete unfinished: the second returns the same `job_id`, or `409 invalid_state` when it asks for a different `purge`. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- A purge checks for access grants again before it removes anything, so a grant added meanwhile no longer leaves a connection with its data gone and its row stuck. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- One project that cannot be deleted no longer stops the recovery of every other project delete, and its job records why. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- A removal that loses its database connection waits for its current step to stop before another process can take over. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- A scheduled slot that cannot start its run because the database or Temporal is down is recorded, with the new reason `start_failed`, instead of disappearing. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- The MCP server closes all its connections at shutdown even when an earlier one fails to close. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+
+#### Deployment
+
+- New alert *Ingestion worker down*. The other sync and schedule alerts read what the worker reports, so a stopped worker silenced them. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- The *Sync missed or stale* alert and the *Stale schedules* panel follow each schedule's own period. Weekly and weekday schedules, and schedules that are new or were just resumed, no longer raise false alarms. Schedules that run less than weekly are not covered. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 
 ### Security
 
 #### Deployment
 
 - **Breaking.** Migration `0051` lets the MCP server's PostgreSQL login read only an explicit list of tables, and the MCP server refuses to start while it can read any other. The migrating role needs `CREATEROLE`. Run the migration before deploying the new MCP server. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157)
+
+#### harborrag-engine
+
+- Citation locators that retrieval returns keep only the web page they link to, never a signature, a session ID, credentials, or an `s3://` or `file://` address. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
+
+#### harborrag-app
+
+- Citation links in search results, passages read by ID and chat answers keep only the web page they point to, never a signature or credentials, and a link to an object store is left out. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
 
 ### Known limitations
 

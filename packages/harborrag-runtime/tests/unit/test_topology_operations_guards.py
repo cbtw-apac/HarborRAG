@@ -7,12 +7,16 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from harborrag_core.contracts.errors import SourceLabelsInvalidError
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.topology import ExtractionProfile, TopologyPolicy
 from harborrag_core.topology.records import TopologyBuildContent
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.topology import operations
 
 pytestmark = pytest.mark.unit
+
+LABELS = SourceLabels("tenant", "prj_topology", "src_topology")
 
 
 def _connect(value):
@@ -35,6 +39,7 @@ class _StopWatching(Exception):
 
 @pytest.mark.asyncio
 async def test_configuring_a_disabled_policy_skips_model_pinning(monkeypatch):
+    """A disabled policy is stored without pinning a model configuration."""
     policy = TopologyPolicy(
         tenant_id="tenant", source_scope_id="scope", enabled=False, profile=_profile()
     )
@@ -74,6 +79,7 @@ def _worker_runtime(states):
 
 @pytest.mark.asyncio
 async def test_direct_run_reports_each_attempt_until_idle(monkeypatch):
+    """A direct run reports every attempt and stops at the first idle one."""
     runtime = _worker_runtime(["accepted", "failed", "idle"])
     monkeypatch.setattr(operations, "connect_topology_runtime", _connect(runtime))
     monkeypatch.setattr(operations, "asdict", lambda result: {"state": result.state})
@@ -86,6 +92,7 @@ async def test_direct_run_reports_each_attempt_until_idle(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_direct_run_stops_at_the_attempt_limit(monkeypatch):
+    """A direct run makes at most ``limit`` attempts."""
     runtime = _worker_runtime(["accepted", "accepted", "accepted"])
     monkeypatch.setattr(operations, "connect_topology_runtime", _connect(runtime))
     monkeypatch.setattr(operations, "asdict", lambda result: {"state": result.state})
@@ -98,6 +105,7 @@ async def test_direct_run_stops_at_the_attempt_limit(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_watch_mode_dispatches_derived_work_and_polls(monkeypatch):
+    """Watch mode dispatches derived work, then waits the poll interval."""
     runtime = _worker_runtime(["accepted", "idle"])
     monkeypatch.setattr(operations, "connect_topology_runtime", _connect(runtime))
     dispatcher = SimpleNamespace(run_page=AsyncMock())
@@ -117,22 +125,32 @@ async def test_watch_mode_dispatches_derived_work_and_polls(monkeypatch):
 
 
 def _frozen_build(chunk_ids=("chunk-1",)):
-    content = TopologyBuildContent(build_id="build", job_id="job", chunk_ids=chunk_ids)
+    """Return a build of ``document`` and the frozen artifact payload it was made from."""
+    content = TopologyBuildContent(
+        build_id="build", job_id="job", document_id="document", chunk_ids=chunk_ids
+    )
     payload = content.model_dump_json().encode()
     build = SimpleNamespace(
         artifact=SimpleNamespace(sha256=sha256(payload).hexdigest()),
+        document_id=content.document_id,
         model_dump=lambda exclude: content.model_dump(),
     )
     return build, payload
 
 
-def _rebuild_runtime(build, payload, lineage=True):
+def _rebuild_runtime(build, payload, *, lineage=True, stored_labels=None):
+    """Return a topology runtime double whose documents hold ``stored_labels``."""
     repo = SimpleNamespace(
         get_build_lineage=AsyncMock(return_value=object() if lineage else None),
         get_build=AsyncMock(return_value=build),
     )
+    versions = SimpleNamespace(
+        document_labels=AsyncMock(
+            return_value={"document": LABELS} if stored_labels is None else stored_labels
+        )
+    )
     return SimpleNamespace(
-        control=SimpleNamespace(topology=repo),
+        control=SimpleNamespace(topology=repo, document_versions=versions),
         artifact_reader=SimpleNamespace(get=AsyncMock(return_value=payload)),
         projection=SimpleNamespace(write=AsyncMock(), verify=AsyncMock(return_value=True)),
     )
@@ -140,6 +158,7 @@ def _rebuild_runtime(build, payload, lineage=True):
 
 @pytest.mark.asyncio
 async def test_rebuild_restores_a_matching_frozen_generation(monkeypatch):
+    """A rebuild writes and verifies the build with its document's stored labels."""
     build, payload = _frozen_build()
     runtime = _rebuild_runtime(build, payload)
     monkeypatch.setattr(operations, "connect_topology_runtime", _connect(runtime))
@@ -149,10 +168,30 @@ async def test_rebuild_restores_a_matching_frozen_generation(monkeypatch):
     assert result == {"build_id": "build", "verified": True, "eligible": True}
     runtime.projection.write.assert_awaited_once()
     assert runtime.projection.write.call_args.args == (build,)
+    assert runtime.projection.write.call_args.kwargs["labels"] == LABELS
+    assert runtime.projection.verify.call_args.kwargs["labels"] == LABELS
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_rebuild_of_an_unlabelled_document_writes_nothing(monkeypatch):
+    """A rebuild whose document has no stored labels fails before the graph write.
+
+    Mutant killed: the rebuild writing the build with no labels or with made-up ones.
+    """
+    build, payload = _frozen_build()
+    runtime = _rebuild_runtime(build, payload, stored_labels={})
+    monkeypatch.setattr(operations, "connect_topology_runtime", _connect(runtime))
+
+    with pytest.raises(SourceLabelsInvalidError):
+        await operations.rebuild(RuntimeSettings(), "tenant", "build")
+
+    runtime.projection.write.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_rebuild_refuses_ineligible_missing_tampered_or_diverged_builds(monkeypatch):
+    """A build that is not eligible, missing, tampered with or diverged is not written."""
     build, payload = _frozen_build()
     settings = RuntimeSettings()
 
@@ -198,6 +237,7 @@ def _inspect_repo(**overrides):
 )
 @pytest.mark.asyncio
 async def test_inspection_hides_every_unavailable_build_behind_one_error(monkeypatch, overrides):
+    """Every reason a build cannot be inspected answers with the same error."""
     repo = _inspect_repo(**overrides)
     monkeypatch.setattr(
         operations, "connect_topology_authority", _connect(SimpleNamespace(topology=repo))
@@ -214,6 +254,7 @@ async def test_inspection_hides_every_unavailable_build_behind_one_error(monkeyp
 
 @pytest.mark.asyncio
 async def test_inspection_returns_the_builder_result_after_both_acl_checks(monkeypatch):
+    """Inspection checks eligibility before and after building its result."""
     repo = _inspect_repo()
     monkeypatch.setattr(
         operations, "connect_topology_authority", _connect(SimpleNamespace(topology=repo))
@@ -234,6 +275,7 @@ async def test_inspection_returns_the_builder_result_after_both_acl_checks(monke
 
 
 def test_resolved_deployment_names_the_pinned_deployment(monkeypatch):
+    """A configuration matching the profile names its first deployment."""
     deployment = SimpleNamespace(
         name="primary", provider=SimpleNamespace(value="openai"), model="gpt-test"
     )
@@ -255,6 +297,8 @@ def test_resolved_deployment_names_the_pinned_deployment(monkeypatch):
 
 @pytest.mark.parametrize("error", [KeyError("model"), OSError("gone"), ValueError("drift")])
 def test_resolved_deployment_reports_no_match_when_configuration_drifted(monkeypatch, error):
+    """A configuration that cannot be read or pinned reports no match."""
+
     def fail(_path):
         raise error
 
@@ -280,5 +324,6 @@ def test_resolved_deployment_reports_no_match_when_configuration_drifted(monkeyp
 )
 @pytest.mark.asyncio
 async def test_offline_evaluation_rejects_out_of_bounds_input(payload, message):
+    """Evaluation input outside the size and unit bounds is refused."""
     with pytest.raises(ValueError, match=message):
         await operations.evaluate(payload)

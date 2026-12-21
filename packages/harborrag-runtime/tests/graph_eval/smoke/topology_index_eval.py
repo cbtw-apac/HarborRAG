@@ -32,6 +32,7 @@ from harborrag_adapters.repositories.graph.falkordb.topology import (  # noqa: E
     FalkorTopologyRepository,
 )
 from harborrag_core.ingestion import ArtifactReference  # noqa: E402
+from harborrag_core.ingestion.labels import SourceLabels  # noqa: E402
 from harborrag_core.storage import StorageOperationContext  # noqa: E402
 from harborrag_core.topology import (  # noqa: E402
     ChunkExtractionInput,
@@ -53,6 +54,8 @@ logger = logging.getLogger("harborrag.graph_eval.topology_index_eval")
 TENANT = "topology-eval-tenant-a"
 OTHER_TENANT = "topology-eval-tenant-b"
 PREFIX = "hr_topology_eval"
+LABELS = SourceLabels(TENANT, "prj_topology_eval", "src_topology_eval")
+"""Labels of the fixture build's document."""
 
 
 @dataclass(frozen=True)
@@ -62,6 +65,7 @@ class TopologyExperimentFactory:
     tenant_id: str = TENANT
 
     def build(self) -> DocumentTopologyBuild:
+        """Return the accepted fixture build."""
         inputs = tuple(
             ChunkExtractionInput(
                 chunk_id=f"chunk-{index}",
@@ -150,13 +154,17 @@ class TopologyExperimentFactory:
 
 
 class SummaryGenerator:
+    """Summary model double that describes every packet with one fixed sentence."""
+
     async def generate_usage(self, packets, **_):  # type: ignore[no-untyped-def]
+        """Return the fixed summary with empty usage and one call."""
         from harborrag_adapters.topology.descriptions import DescriptionRun
         from harborrag_core.models.chat import HarborChatUsage
 
         return DescriptionRun(await self.generate(packets), HarborChatUsage(), 1)
 
     async def generate(self, packets, **_):  # type: ignore[no-untyped-def]
+        """Return the fixed summary citing every packet."""
         return DescriptionOutput(
             description="Alpha depends on Beta in the architecture.",
             cited_packet_ids=tuple(packet.packet_id for packet in packets),
@@ -253,6 +261,7 @@ async def _quality(
 
 
 async def run() -> int:
+    """Write, verify, corrupt and repair the fixture build, and report every check."""
     config = build_config().model_copy(
         update={
             "tenant_isolation": True,
@@ -274,9 +283,9 @@ async def run() -> int:
         await repository.delete_build(build.build_id, context=context)
         await _cleanup_structure(repository, build, context)
         await _seed_structure(repository, build, context)
-        await repository.write(build, context=context)
+        await repository.write(build, labels=LABELS, context=context)
         await repository.write_parents(build, parents, context=context)
-        initial = await repository.verify(build, context=context)
+        initial = await repository.verify(build, labels=LABELS, context=context)
         parents_verified = await repository.verify_parents(build, parents, context=context)
         node_count, edge_count = await _counts(repository, build, context)
         quality = await _quality(repository, build, context)
@@ -291,7 +300,7 @@ async def run() -> int:
                 "record_key": "chunk-1",
             },
         )
-        corruption_detected = not await repository.verify(build, context=context)
+        corruption_detected = not await repository.verify(build, labels=LABELS, context=context)
         await repository.delete_build(build.build_id, context=context)
         retained = await read_rows(
             database,
@@ -299,10 +308,10 @@ async def run() -> int:
             "RETURN count(n) AS count",
             {"tenant_id": TENANT},
         )
-        await repository.write(build, context=context)
+        await repository.write(build, labels=LABELS, context=context)
         await repository.write_parents(build, parents, context=context)
         repair_verified = await repository.verify(
-            build, context=context
+            build, labels=LABELS, context=context
         ) and await repository.verify_parents(build, parents, context=context)
         await repository.database_for(other, write=True)
         foreign_nodes, foreign_edges = await _counts(repository, build, other)

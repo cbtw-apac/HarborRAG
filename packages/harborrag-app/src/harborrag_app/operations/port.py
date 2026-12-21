@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from harborrag_app.operations.etags import Preconditions
-from harborrag_app.operations.principal import Principal
 from harborrag_app.operations.results import Accepted, Saved, Tagged
 from harborrag_app.operations.schemas.chat import (
     ChatCompletionRequest,
@@ -39,6 +38,7 @@ from harborrag_app.operations.schemas.connections import (
     ProjectWriteRequest,
     SourceTypePage,
 )
+from harborrag_app.operations.schemas.evidence import EvidenceOut
 from harborrag_app.operations.schemas.ingestions import (
     FailurePage,
     FailureQuery,
@@ -50,7 +50,6 @@ from harborrag_app.operations.schemas.ingestions import (
     IngestionPage,
     RetryFailuresRequest,
 )
-from harborrag_app.operations.schemas.me import MeOut
 from harborrag_app.operations.schemas.schedules import (
     ScheduleListQuery,
     ScheduleOut,
@@ -58,6 +57,7 @@ from harborrag_app.operations.schemas.schedules import (
     SchedulePauseRequest,
     ScheduleWriteRequest,
 )
+from harborrag_app.operations.schemas.search import SearchRequest, SearchResponse
 from harborrag_app.operations.schemas.settings import SettingsOut, SettingsPatchOut
 from harborrag_app.operations.scope import ConnectionRef, Scope
 from harborrag_core.contracts.events import HarborEvent
@@ -69,7 +69,7 @@ from harborrag_runtime.application.control_plane.connection_models import WriteO
 class ChatCompletion:
     """One chat answer, whole or as a stream.
 
-    Args:
+    Attributes:
         body: The completion for ``stream=false``.
         events: The server-sent event frames for ``stream=true``.
         replayed: Whether the answer was replayed for a repeated ``Idempotency-Key``.
@@ -86,10 +86,6 @@ class Operations(Protocol):
     Each method refuses a caller below the role ``OPERATIONS`` lists for it, and one that
     does not hold the scope's tenant, before it reads or writes anything.
     """
-
-    async def me(self, principal: Principal, *, tenant_id: str | None) -> MeOut:
-        """Describe the caller's credential; ``tenant_id`` is ``None`` when none was picked."""
-        ...
 
     async def list_source_types(self, scope: Scope, *, category: str | None) -> SourceTypePage:
         """List the installed source types, optionally of one category."""
@@ -314,4 +310,12 @@ class Operations(Protocol):
         self, scope: Scope, session_id: str, *, cursor: str | None, limit: int
     ) -> MessageList:
         """List the messages of one of the caller's sessions."""
+        ...
+
+    async def search(self, scope: Scope, body: SearchRequest) -> SearchResponse:
+        """Return the passages the scope's key may read that answer the query."""
+        ...
+
+    async def read_evidence(self, scope: Scope, evidence_id: str) -> EvidenceOut:
+        """Return one passage the scope's key may read, by its ID."""
         ...

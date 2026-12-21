@@ -80,7 +80,7 @@ FIND_ENTITIES_SPEC = ToolSpec(
     "name.",
     {
         "type": "object",
-        "required": ["tenant_id", "query"],
+        "required": ["query"],
         "properties": {
             "tenant_id": TENANT_PROPERTY,
             "query": {"type": "string", "minLength": 1, "maxLength": 4000},

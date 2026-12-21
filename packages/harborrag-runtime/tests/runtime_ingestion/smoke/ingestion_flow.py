@@ -18,6 +18,7 @@ from redis.asyncio import Redis
 
 from harborrag_engine.retrieval import RetrievalLane
 from harborrag_engine.retrieval.service.contracts import RetrievalOptions
+from harborrag_engine.testing.retrieval_fakes import reader_access
 from harborrag_runtime.config.temporal import TemporalRuntimeConfig
 from harborrag_runtime.retrieval.composition import connect_retrieval_service
 from harborrag_runtime.temporal.client import (
@@ -32,6 +33,7 @@ from harborrag_runtime.temporal.schemas import (
 
 
 async def run_smoke() -> dict[str, object]:
+    """Ingest the smoke corpus, reindex it, and return what every store and lane observed."""
     configuration = load_smoke_configuration()
     run_token = uuid4().hex
     configuration = replace(
@@ -235,10 +237,8 @@ async def _retrieval_observations(
                 query,
                 tenant_id=TENANT_ID,
                 top_k=4,
-                options=RetrievalOptions(
-                    lane=lane,
-                    observe_graph=True,
-                ),
+                options=RetrievalOptions(lane=lane),
+                access=reader_access(TENANT_ID),
             )
             if not report.results:
                 raise AssertionError(f"{lane.value} retrieval returned no active result")
@@ -302,9 +302,10 @@ def _store_report(observation: StoreObservation) -> dict[str, object]:
 
 
 def main() -> int:
+    """Run the smoke and print its report; return 1 when it fails."""
     try:
         report = asyncio.run(run_smoke())
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - the script's top level prints the failure class
         print(f"Ingestion smoke failed: {type(error).__name__}")
         return 1
     print(json.dumps(report, indent=2, sort_keys=True))

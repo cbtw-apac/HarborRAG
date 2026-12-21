@@ -54,7 +54,6 @@ class ListDocumentsTool(ReaderTool):
         "catalog enforces a 10,000-document enumeration budget.",
         {
             "type": "object",
-            "required": ["tenant_id"],
             "properties": {
                 "tenant_id": TENANT_PROPERTY,
                 "cursor": {"type": "string", "pattern": "^cur_"},

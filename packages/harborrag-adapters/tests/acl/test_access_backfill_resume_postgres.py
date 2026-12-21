@@ -97,14 +97,14 @@ def test_interrupted_backfill_resumes_on_postgresql(
     database.execute(_CREATE_INTERRUPT_TRIGGER)
 
     with pytest.raises(DBAPIError, match="backfill interrupted"):
-        command.upgrade(config, "head")
+        command.upgrade(config, REVISION)
     after_interruption = (
         _revision(database),
         _labelled_documents(database),
         database.execute(_DOCUMENT_CONSTRAINT_STATES),
     )
     database.execute("DROP TRIGGER interrupt_backfill ON documents")
-    command.upgrade(config, "head")
+    command.upgrade(config, REVISION)
 
     assert after_interruption == (
         PREVIOUS_REVISION,

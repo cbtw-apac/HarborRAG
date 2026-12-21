@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from time import perf_counter
 
 from harborrag_core.ingestion.stages import DOCUMENT_STAGE_ORDER
@@ -21,11 +22,13 @@ logger = logging.getLogger("harborrag.engine.ingestion.release.pipeline")
 
 
 def tag_failure_stage(error: BaseException, stage: str) -> None:
-    """Record the failing stage on the original exception without ever raising."""
-    try:
-        error.harborrag_stage = stage  # type: ignore[attr-defined]
-    except Exception:  # noqa: BLE001 - exceptions with __slots__ reject attributes
-        pass
+    """Record the failing stage on the original exception without ever raising.
+
+    An exception that rejects new attributes, such as one with ``__slots__``, stays
+    untagged.
+    """
+    with suppress(AttributeError):
+        error.harborrag_stage = stage  # type: ignore[attr-defined]  # stage rides on the error
 
 
 class DocumentStagePipeline:
@@ -146,7 +149,7 @@ class DocumentStagePipeline:
     ) -> DocumentReleaseOutcome:
         """Resume the shared pipeline from a canonical candidate reference."""
         if not prepared.requires_processing:
-            outcome = await self.projections.publish_version(prepared)
+            outcome = await self.projections.publish_version(request, prepared)
             self._log_outcome(outcome)
             return outcome
         stage_functions = self.stage_functions()
@@ -188,7 +191,7 @@ class DocumentStagePipeline:
             )
         publish_started_at = perf_counter()
         try:
-            outcome = await self.projections.publish_version(prepared)
+            outcome = await self.projections.publish_version(request, prepared)
         except Exception as error:
             tag_failure_stage(error, "PublishVersion")
             logger.error(

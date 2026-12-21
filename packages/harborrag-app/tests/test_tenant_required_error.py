@@ -11,4 +11,5 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 
 def test_tenant_required_error_is_one_class_in_core_and_app() -> None:
+    """The app's tenant-required error is the very class defined in core."""
     assert AppTenantRequiredError is TenantRequiredError

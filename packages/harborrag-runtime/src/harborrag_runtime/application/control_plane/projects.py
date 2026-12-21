@@ -15,7 +15,6 @@ from dataclasses import replace
 from typing import Any, Final
 from uuid import uuid4
 
-from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,
     HarborConflictError,
@@ -29,14 +28,17 @@ from harborrag_core.domain.activity import ActivityEntry
 from harborrag_core.domain.connection import CONNECTION_ID_PATTERN, Connection, ConnectionStatus
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
+from harborrag_core.observability.log_events import FailureKind, log_failure
 from harborrag_engine.control_plane.connection_views import project_view, resolve_any_version
 from harborrag_runtime.composition import ControlPlaneRepositories
 from harborrag_runtime.config.connectors.models import ConnectionValidationError, FieldIssue
 
-from .connection_models import ConnectionRuns
+from .connection_models import ConnectionRuns, GrantsNaming
 from .connections import ConnectionService
 from .effect_recovery import log_activity
-from .removal_hold import RemovalFailure
+from .grant_guard import refuse_if_granted
+from .removal_hold import RemovalFailure, removal_error
+from .removal_pass import finished_job
 
 logger = logging.getLogger("harborrag.runtime.application.control_plane.projects")
 
@@ -59,6 +61,8 @@ class ProjectService:
         control_plane: Returns the control-plane repositories.
         runs: Returns the run registry of connections.
         connections: Connection service the removal cascade deletes through.
+        grants_naming: Names the access grants on a project or its sources, so a delete
+            they would block is refused up front; ``None`` when no access store is wired.
     """
 
     def __init__(
@@ -67,10 +71,12 @@ class ProjectService:
         control_plane: Callable[[], ControlPlaneRepositories],
         runs: Callable[[], Awaitable[ConnectionRuns]],
         connections: ConnectionService,
+        grants_naming: GrantsNaming | None = None,
     ) -> None:
         self._control_plane = control_plane
         self._runs = runs
         self._connections = connections
+        self._grants_naming = grants_naming
 
     async def list_page(
         self,
@@ -203,7 +209,10 @@ class ProjectService:
 
         Raises:
             HarborNotFoundError: No such project in the tenant.
-            HarborInUseError: It has connections and ``cascade`` is false.
+            HarborInUseError: It has connections and ``cascade`` is false, or access
+                grants name it or one of its sources; then ``details["grant_ids"]`` lists
+                them.
+            HarborAuthorizationUnavailableError: The grants could not be read.
             HarborAlreadyRunningError: One of its connections is ingesting.
             HarborUnavailableError: A connection deleted without purge could not be
                 purged, or a connection appeared meanwhile; the project is kept, so try
@@ -211,6 +220,7 @@ class ProjectService:
         """
         control_plane = self._control_plane()
         project = await self._require(tenant_id, project_id)
+        await refuse_if_granted(self._grants_naming, project)
         connections = await self._project_connections(project)
         if not connections:
             await self._purge_deleted_connections(project)
@@ -239,6 +249,11 @@ class ProjectService:
                 payload={"project": project_id, "actor": actor},
             )
         )
+        try:  # again, now that the running job stops the store from adding a grant
+            await refuse_if_granted(self._grants_naming, project)
+        except Exception as error:
+            await control_plane.jobs.save(finished_job(job, "failed", removal_error(error)))
+            raise
         for connection in [*await self._deleted_connections(project), *connections]:
             await self._connections.claim_removal(connection, job_id=job.id, purge=True)
         await self._record(project, "deleted", actor)
@@ -248,18 +263,39 @@ class ProjectService:
     async def finish_deletion(self, project: Project, *, job_id: str) -> None:
         """Remove every connection of the project, then the project itself.
 
-        The connections deleted without purge are purged first, then the live ones.
+        A pass removes nothing while an access grant names the project or one of its
+        sources. The connections deleted without purge are purged first, then the live ones.
         Each is claimed as ``deleting`` before its pass, so none can be revived or
         rewritten while it is removed; one that is ingesting, or already ``deleting``
-        for another removal, is left for the next pass. While any connection remains, the job stays running with its last error,
-        so the next start's ``resume_deletions`` tries again; it succeeds only once the
-        project row is gone.
+        for another removal, is left for the next pass. While any connection or the
+        project remains, the job stays running with its last error, so the next
+        ``resume_deletions`` tries again; it succeeds only once the project row is gone.
 
         Args:
             project: Project to remove.
             job_id: The ``delete_project`` job that records the outcome.
         """
+        try:
+            await self._remove(project, job_id=job_id)
+        except Exception as error:  # noqa: BLE001 - logged and recorded on the job
+            log_failure(
+                logger,
+                "control_plane.project_removal_failed",
+                error,
+                FailureKind.EXPECTED,
+                job_id=job_id,
+                tenant_id=project.tenant_id,
+                project_id=project.id,
+            )
+            jobs = self._control_plane().jobs
+            job = await jobs.get(job_id, tenant_ids=frozenset({project.tenant_id}))
+            if job is not None:
+                await jobs.save(replace(job, last_error=removal_error(error)))
+
+    async def _remove(self, project: Project, *, job_id: str) -> None:
+        """Run one pass of the cascade, and finish its job once nothing remains."""
         control_plane = self._control_plane()
+        await refuse_if_granted(self._grants_naming, project)
         for connection in await self._removable_connections(project):
             if connection.status != "deleting" and await self._connections.connection_busy(
                 project.tenant_id, connection.source_key
@@ -277,7 +313,7 @@ class ProjectService:
             return
         await control_plane.projects.delete(project.id, tenant_ids=frozenset({project.tenant_id}))
         if job is not None:
-            await control_plane.jobs.save(replace(job, status="succeeded", finished_at=utc_now()))
+            await control_plane.jobs.save(finished_job(job, "succeeded"))
 
     async def resume_deletions(self) -> int:
         """Finish every project cascade a previous process left running."""
@@ -294,9 +330,7 @@ class ProjectService:
             if project is not None:
                 await self.finish_deletion(project, job_id=job.id)
             else:
-                await control_plane.jobs.save(
-                    replace(job, status="succeeded", finished_at=utc_now(), last_error=None)
-                )
+                await control_plane.jobs.save(finished_job(job, "succeeded"))
         return len(jobs)
 
     async def _require(self, tenant_id: str, project_id: str) -> Project:
@@ -316,7 +350,7 @@ class ProjectService:
         return connections
 
     async def _deleted_connections(self, project: Project) -> list[Connection]:
-        """The project's connections deleted without purge, kept for their documents."""
+        """Return the project's connections deleted without purge, kept for their documents."""
         connections, _ = await self._control_plane().connections.list(
             tenant_ids=frozenset({project.tenant_id}), project_id=project.id, status="deleted"
         )

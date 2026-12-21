@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
-from harborrag_app.operations.schemas.common import ApiModel
+from harborrag_app.operations.schemas.common import ApiModel, RouteQuery
 from harborrag_app.operations.schemas.connections import ID_PATTERN
 
 ScheduleOperationName = Literal["start_ingestion"]
@@ -61,7 +61,7 @@ class ScheduleWriteRequest(ApiModel):
         "starts it when that run ends (one slot waits at most)",
     )
     catch_up: bool = Field(
-        False,
+        default=False,
         description="After downtime, run once for a slot missed within the last interval "
         "(24 h at most)",
     )
@@ -88,7 +88,7 @@ class SchedulePauseRequest(ApiModel):
     )
 
 
-class ScheduleListQuery(ApiModel):
+class ScheduleListQuery(RouteQuery):
     """Filters and paging for listing schedules."""
 
     project_id: str | None = None
@@ -135,7 +135,11 @@ class ScheduleSlotOut(BaseModel):
     outcome: Literal["started", "skipped", "queued"]
     reason: (
         Literal[
-            "already_running", "disabled_by_setting", "connection_deleting", "reference_not_found"
+            "already_running",
+            "disabled_by_setting",
+            "connection_deleting",
+            "reference_not_found",
+            "start_failed",
         ]
         | None
     ) = Field(

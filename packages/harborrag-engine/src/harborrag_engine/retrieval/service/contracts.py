@@ -29,6 +29,7 @@ from harborrag_core.ports.model_clients import (
 from harborrag_core.ports.storage import VectorRepositoryPort
 from harborrag_core.ports.summary_projection import SummaryReaderPort
 from harborrag_core.retrieval import (
+    GraphAccessScope,
     GraphNodeResolutionQuery,
     GraphNodeResolutionResult,
     GraphPathQuery,
@@ -47,6 +48,7 @@ from harborrag_core.topology.search import (
     TopologySearchPort,
 )
 from harborrag_engine.retrieval import RetrievalLane
+from harborrag_engine.security import AccessService, DropReason
 
 from .entity_summary import EntitySummarySearch
 
@@ -107,8 +109,8 @@ class RetrievalStep(StrEnum):
 class RetrievalTelemetry(Protocol):
     """Metrics and tracing surface consumed by retrieval."""
 
-    def record_stale_candidate_rejections(self, count: int) -> None:
-        """Count candidates dropped because their document version is no longer active."""
+    def record_final_check_drops(self, dropped: Mapping[DropReason, int]) -> None:
+        """Count the candidates the access final check dropped in one retrieval, by reason."""
         ...
 
     def retrieval_step(self, step: RetrievalStep) -> AbstractContextManager[object]:
@@ -119,16 +121,21 @@ class RetrievalTelemetry(Protocol):
 class KnowledgeGraphReader(Protocol):
     """Read-only knowledge graph, scoped by each call's storage context."""
 
-    async def traverse(
+    async def traverse(  # noqa: PLR0913 - mirrors KnowledgeGraphRepositoryPort
         self,
         start_node_key: str,
         *,
         max_depth: int,
         max_nodes: int,
         direction: str,
+        access_scope: GraphAccessScope,
         context: StorageOperationContext,
     ) -> KnowledgeGraphTraversal:
-        """Return the nodes and relations reachable from one node, within the bounds."""
+        """Return the nodes and relations reachable from one node, within the bounds.
+
+        Every node and relation of a walked path is inside ``access_scope``. A missing or
+        tenant-shared scope raises ``HarborAccessFilterRequiredError`` before any read.
+        """
         ...
 
     async def search_triplets(
@@ -197,14 +204,16 @@ class RetrievalDiagnostics:
     """What one retrieval found and dropped, for operators.
 
     Attributes:
-        candidate_hits: Candidates the vector search returned.
-        stale_candidates: Candidates dropped because their document has another
-            active version.
-        unpublished_candidates: Candidates dropped because their document has no
-            published version.
+        candidate_hits: Distinct candidates the search kept after its final check, less
+            any the check after loading found out of scope; out-of-scope hits never count.
+        stale_candidates: Candidates dropped because their version is not the
+            document's ACTIVE one.
+        unpublished_candidates: Candidates dropped because the permission store does
+            not know their document.
         malformed_candidates: Candidates dropped because their payload was malformed
             or could not be loaded.
-        search_window: Vector hits the search asked for to fill the page.
+        search_window: Vector hits the first pass of the search asked for. It depends on the
+            request alone, so it never shows that hidden documents matched.
         graph_nodes: Nodes the graph observation found.
         graph_relations: Relations the graph observation found.
         graph_truncated: The graph observation hit its bounds.
@@ -259,13 +268,15 @@ class RetrievalResources:
     Attributes:
         embed_client: Embeds the query for the dense lane.
         vector_repository: Vector store every lane searches.
-        active_versions: Resolves each document's active version, so candidates
-            from superseded versions are dropped.
+        active_versions: Resolves each document's active version for the topology
+            and graph lanes.
         chunk_reader: Reads chunk artifacts for the reader tools.
         sparse_encoder: Encodes the query for the sparse lane.
+        access: Final check every search candidate passes, in the widening loop and
+            again after loading, before any rerank or result. Every result the reader
+            tools read by ID passes it too.
         graph_repository: Knowledge graph for graph search and observation.
-        topology_repository: Topology store behind permission checks, topology
-            retrieval and the reader tools.
+        topology_repository: Topology store behind topology and graph retrieval.
         contextual_search: Contextual evidence search used by topology retrieval.
         document_snapshots: Document snapshots for the reader tools.
         source_catalog: Source catalog for the reader tools.
@@ -282,6 +293,7 @@ class RetrievalResources:
     active_versions: ActiveVersionResolver
     chunk_reader: ChunkArtifactReaderPort
     sparse_encoder: SparseQueryEncoder
+    access: AccessService
     graph_repository: KnowledgeGraphReader | None = None
     topology_repository: TopologySearchPort | None = None
     contextual_search: ContextualSearchPort | None = None
@@ -303,6 +315,9 @@ class RetrievalPolicy:
         dense_weight: Weight of the dense lane in hybrid fusion, from 0 to 1.
         semantic_weight: Weight of semantic similarity in topology retrieval, from 0 to 1.
         topology: Topology retrieval and evidence budget policy.
+        over_fetch_factor: Hits the first search pass reads per wanted passage, from 1
+            to 10, so candidates the final check drops rarely leave the page short.
+        object_store_hosts: Hosts whose links no citation may show.
     """
 
     embedding_model: str
@@ -311,9 +326,11 @@ class RetrievalPolicy:
     dense_weight: float = 0.7
     semantic_weight: float = 0.5
     topology: TopologyRetrievalPolicy = field(default_factory=TopologyRetrievalPolicy)
+    over_fetch_factor: int = 3
+    object_store_hosts: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
-        """Reject a blank model, a non-positive width and weights outside 0 to 1."""
+        """Reject a blank model, a non-positive width, weights outside 0 to 1 and a bad factor."""
         if not self.embedding_model.strip():
             raise ValueError("retrieval embedding model must be non-empty")
         if self.embedding_dimensions < 1:
@@ -322,6 +339,8 @@ class RetrievalPolicy:
             raise ValueError("retrieval dense weight must be between zero and one")
         if not 0 <= self.semantic_weight <= 1:
             raise ValueError("retrieval semantic weight must be between zero and one")
+        if not 1 <= self.over_fetch_factor <= 10:
+            raise ValueError("retrieval over-fetch factor must be between 1 and 10")
 
 
 @dataclass(frozen=True, slots=True)

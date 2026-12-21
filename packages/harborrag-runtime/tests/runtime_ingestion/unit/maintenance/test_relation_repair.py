@@ -31,12 +31,15 @@ from ...fixtures.release import (
     source_request,
 )
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.mark.asyncio
 async def test_relation_repair_bounds_document_concurrency(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Relation repair runs at most ``max_concurrency`` documents at once."""
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     connector = LinkedDocumentsConnector()
@@ -79,6 +82,7 @@ async def test_relation_repair_bounds_document_concurrency(
 async def test_source_batch_repairs_links_after_all_roots_publish(
     tmp_path: Path,
 ) -> None:
+    """A source run links its documents once every root has published."""
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     connector = LinkedDocumentsConnector()
@@ -111,6 +115,7 @@ async def test_source_batch_repairs_links_after_all_roots_publish(
 async def test_relation_repair_does_not_mutate_a_newer_active_version(
     tmp_path: Path,
 ) -> None:
+    """Repair of a stale plan writes nothing over a newer active version."""
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     connector = LinkedDocumentsConnector()
@@ -270,6 +275,7 @@ async def test_sequential_reindex_repairs_links_after_target_cleanup(
 async def test_link_target_reindex_does_not_change_source_version_artifacts(
     tmp_path: Path,
 ) -> None:
+    """Reindexing a link's target leaves the linking document's version as it was."""
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     connector = LinkedDocumentsConnector()
@@ -292,7 +298,7 @@ async def test_link_target_reindex_does_not_change_source_version_artifacts(
         target_profile = processing_profile().model_copy(
             update={"graph_projection_version": "graph-new-target"},
         )
-        await DocumentReindexService(dependencies).run(
+        reindexed = await DocumentReindexService(dependencies).run(
             ReindexRequest(
                 reindex_job_id="reindex-link-target",
                 tenant_id="default",
@@ -318,6 +324,7 @@ async def test_link_target_reindex_does_not_change_source_version_artifacts(
             tenant_id="default",
         )
 
+        assert reindexed.published_count == 1
         assert replayed_source.document_version_id == first_source.document_version_id
         assert repaired.resolved_relations == 1
         assert len(_links(resources)) == 1

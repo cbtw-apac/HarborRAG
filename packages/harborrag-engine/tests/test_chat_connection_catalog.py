@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from harborrag_core.domain.connection import Connection
+from harborrag_core.schemas.ids import ProjectId, SourceId
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
 from harborrag_engine.chat.scope import (
     ConnectionSources,
@@ -49,6 +50,11 @@ def _connection(project_id: str, connection_id: str, source_key: str, tenant: st
 
 @pytest.mark.asyncio
 async def test_a_projects_connections_are_read_by_their_source_key() -> None:
+    """Each connection carries its row's ID as the source its documents are labelled with.
+
+    Kills the mutant: the source taken from ``source_key``, which names no labelled source,
+    so every connection narrowing would answer not found.
+    """
     repository = FakeConnectionRepository()
     for connection in (
         _connection("demo", "tickets", "legacy-jira"),
@@ -67,8 +73,16 @@ async def test_a_projects_connections_are_read_by_their_source_key() -> None:
     found = await catalog.project_connections("ACME", "demo")
 
     assert found == (
-        ConnectionSources("demo/tickets", ("scope-a", "scope-b"), published=True),
-        ConnectionSources("demo/wiki", (), published=False),
+        ConnectionSources(
+            "demo/tickets",
+            SourceId("ACME-demo-tickets"),
+            ProjectId("demo"),
+            ("scope-a", "scope-b"),
+            published=True,
+        ),
+        ConnectionSources(
+            "demo/wiki", SourceId("ACME-demo-wiki"), ProjectId("demo"), (), published=False
+        ),
     )
     assert records.asked == [
         ("scopes", ("legacy-jira", "demo/wiki")),

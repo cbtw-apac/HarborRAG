@@ -2,8 +2,6 @@
 
 Each façade turns a transport-independent reader request into one
 ``RuntimeRetrievalService`` call and its response; no retrieval logic lives here.
-
-Start from: RetrievalFacade, KnowledgeFacade, GraphFacade.
 """
 
 from __future__ import annotations
@@ -35,12 +33,18 @@ from harborrag_core.contracts.reader import (
     SourceListResponse,
 )
 from harborrag_core.indexing import FilterOperator, VectorFilter, VectorFilterCondition
+from harborrag_engine.retrieval.access_guards import refuse_graph_search
 
 if TYPE_CHECKING:
+    from harborrag_core.security.context import AccessContext
+    from harborrag_core.security.grants import CallerAccess
     from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
+    from harborrag_engine.security.access_service import AccessRequest
 
 
 class _ReaderOwner(Protocol):
+    """The runtime that opens the retrieval service the façades call."""
+
     async def _retrieval_service(self) -> RuntimeRetrievalService: ...
 
 
@@ -91,13 +95,39 @@ class RetrievalFacade:
         )
 
     async def find_entities(self, request: EntityFindRequest) -> EntityFindResponse:
-        """Rank source entities for ``request``."""
+        """Have the service refuse ``request`` with ``GraphSearchClosedError``."""
         service = await self._owner._retrieval_service()
         return await service.find_entities(request)
 
+    async def check_request(self, caller: CallerAccess, request: AccessRequest) -> AccessContext:
+        """Decide what data ``caller`` may search, with the retrieval service's access service.
+
+        That service also runs the final check on every search, so the scope and the
+        check read the same permission store. Lookups of named projects and sources are
+        never cached.
+
+        Args:
+            caller: The caller, fresh from the key check of this request.
+            request: The action, tenant and named projects and sources.
+
+        Returns:
+            The caller, the tenant and the scope every later search must filter on.
+
+        Raises:
+            TenantRequiredError: The caller reaches every tenant and the request names none.
+            HarborNotFoundError: The tenant or a named item lies outside the grants.
+            HarborAuthError: The role is too low for the action (``forbidden`` is set).
+            HarborAuthorizationUnavailableError: The permission store could not be read.
+        """
+        service = await self._owner._retrieval_service()
+        return await service.access_service.check_request(caller, request)
+
 
 class GraphFacade:
-    """Knowledge-graph triplet, path and subgraph search.
+    """Knowledge-graph triplet, path and subgraph search, all refused for now.
+
+    Graph reads do not carry the caller's scope yet, so each search is refused before
+    the retrieval service is opened or any store is called.
 
     Args:
         owner: Runtime that opens the retrieval service on first use.
@@ -110,35 +140,19 @@ class GraphFacade:
         self,
         request: GraphTripletRequest,
     ) -> GraphTripletResponse:
-        """Return the triplets that match ``request``."""
-        service = await self._owner._retrieval_service()
-        result = await service.search_graph_triplets(request.query, access=request.access)
-        return GraphTripletResponse(
-            triplets=result.triplets,
-            diagnostics=asdict(result.diagnostics),
-        )
+        """Refuse a triplet search with ``GraphSearchClosedError``."""
+        refuse_graph_search()
 
     async def find_paths(self, request: GraphPathRequest) -> GraphPathResponse:
-        """Return the graph paths that match ``request``."""
-        service = await self._owner._retrieval_service()
-        result = await service.search_graph_paths(request.query, access=request.access)
-        return GraphPathResponse(
-            paths=result.paths,
-            diagnostics=asdict(result.diagnostics),
-        )
+        """Refuse a path search with ``GraphSearchClosedError``."""
+        refuse_graph_search()
 
     async def expand_subgraph(
         self,
         request: GraphSubgraphRequest,
     ) -> GraphSubgraphResponse:
-        """Return the subgraph around ``request``'s seed nodes."""
-        service = await self._owner._retrieval_service()
-        result = await service.search_graph_subgraph(request.query, access=request.access)
-        return GraphSubgraphResponse(
-            nodes=result.graph.nodes,
-            relations=result.graph.relations,
-            diagnostics=asdict(result.diagnostics),
-        )
+        """Refuse a subgraph search with ``GraphSearchClosedError``."""
+        refuse_graph_search()
 
 
 class KnowledgeFacade:
@@ -152,7 +166,7 @@ class KnowledgeFacade:
         self._owner = owner
 
     async def list_documents(self, request: DocumentListRequest) -> DocumentListResponse:
-        """Return one page of the documents the caller can read."""
+        """Have the service refuse ``request`` with ``ClosedUnderAclError``."""
         service = await self._owner._retrieval_service()
         return await service.list_documents(request)
 
@@ -169,14 +183,14 @@ class KnowledgeFacade:
         return await service.get_document_context(request)
 
     async def list_sources(self, request: SourceListRequest) -> SourceListResponse:
-        """Return one page of the source scopes the caller can read."""
+        """List the source scopes the caller's scope reaches."""
         service = await self._owner._retrieval_service()
         return await service.list_readable_sources(request)
 
     async def resolve_graph_nodes(
         self, request: GraphNodeResolveRequest
     ) -> GraphNodeResolveResponse:
-        """Return the graph nodes that ``request``'s selector matches."""
+        """Have the service refuse ``request`` with ``GraphSearchClosedError``."""
         service = await self._owner._retrieval_service()
         return await service.resolve_graph_nodes(request)
 
@@ -187,6 +201,7 @@ _RANGE_OPERATORS = {
     "lte": FilterOperator.LESS_THAN_OR_EQUAL,
     "lt": FilterOperator.LESS_THAN,
 }
+"""The range bounds a filter may name, and the operator each becomes."""
 
 
 def _build_vector_filter(filters: dict[str, object]) -> VectorFilter | None:
@@ -207,6 +222,7 @@ def _build_vector_filter(filters: dict[str, object]) -> VectorFilter | None:
 
 
 def _conditions(name: str, value: object) -> list[VectorFilterCondition]:
+    """Return the conditions of one filter, refusing a range without valid number bounds."""
     if isinstance(value, Mapping):
         conditions = []
         for bound, raw in value.items():

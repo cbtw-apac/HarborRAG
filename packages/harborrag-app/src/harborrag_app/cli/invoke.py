@@ -64,8 +64,8 @@ _CLICK_OUTCOMES = (click.ClickException, click.exceptions.Exit, click.exceptions
 class Outcome:
     """A command's result whose exit code depends on it, such as a followed run that failed.
 
-    Args:
-        body: Printed as the operation's body; ``None`` when the command has shown it already.
+    Attributes:
+        body: Printed as the operation's body, or ``None`` when the command has shown it.
         exit_code: Code to exit with once ``body`` is printed.
     """
 
@@ -74,7 +74,7 @@ class Outcome:
 
 
 def current_trace_id() -> str:
-    """The trace id of the invocation running, as its error report prints it.
+    """Return the trace id of the running invocation, as its error report prints it.
 
     Returns:
         The id ``run_operation`` minted, for an operation that records one with its result.
@@ -197,10 +197,16 @@ def _execute(
 def _print_result(
     operation_id: str | None, result: object, *, globals: Globals, trace_id: str
 ) -> None:
-    """Print a successful result; a failure here is reported as the print failing.
+    """Print a successful result, reporting a failure here as the print failing.
 
     The operation has already run, and a write is committed, so the error says so instead of
     reporting the operation as failed.
+
+    Args:
+        operation_id: Key of ``OPERATIONS`` that picks the response model, or ``None``.
+        result: What the operation returned.
+        globals: The invocation's resolved global options.
+        trace_id: The invocation's trace id, printed with an error.
 
     Raises:
         typer.Exit: ``1`` when the result could not be printed.
@@ -218,10 +224,10 @@ def _print_result(
 async def local_operations() -> AsyncIterator[LocalOperations]:
     """Build the application service, and close it once the caller is done.
 
-    runtime composition builds one.
+    Runtime composition builds the service.
 
     Yields:
-        The operations, run in this process over that service.
+        LocalOperations: The operations, run in this process over that service.
 
     Raises:
         LocalSetupError: Settings, composition or the control-plane readiness check failed;
@@ -243,12 +249,14 @@ def setup_error(cause: Exception) -> ErrorBody:
     """Map a failed local setup to ``error_body``'s status and code, with an actionable message.
 
     The setup reads only the operator's own configuration, so its message can say what to
-    fix: a settings ``ValidationError`` as ``loc: msg`` pairs without input values, a
-    ``HarborConfigurationError`` as its message, anything else as the usual message plus a
-    hint to rerun with ``HARBORRAG_LOG_LEVEL=DEBUG``.
+    fix. A settings ``ValidationError`` prints as ``loc: msg`` pairs without input values,
+    and a ``HarborConfigurationError`` as its message. Anything else prints the usual
+    message plus a hint to rerun with ``HARBORRAG_LOG_LEVEL=DEBUG``. The CLI also reports a
+    ``HarborConfigurationError`` raised later, such as the access database setting the
+    first chat reads, through this function.
 
     Args:
-        cause: The exception that stopped the setup.
+        cause: The exception that stopped the setup or the operation.
 
     Returns:
         The error to print.
@@ -285,14 +293,14 @@ def control_plane_failure(service: BaseAppService) -> AppResponse | None:
     """
     try:
         health = service.health()
-    except Exception:
+    except Exception:  # noqa: BLE001 - a health report that fails is not a broken control plane
         logger.debug("Control-plane readiness check unavailable", exc_info=True)
         return None
     if health.ok:
         return None
     logger.error("Control-plane readiness check failed: %s", _control_db_error(health))
     return AppResponse(
-        False, data={"error_type": "ControlPlaneUnavailable"}, error=CONTROL_PLANE_NOT_READY
+        ok=False, data={"error_type": "ControlPlaneUnavailable"}, error=CONTROL_PLANE_NOT_READY
     )
 
 
@@ -305,7 +313,7 @@ async def close(service: BaseAppService) -> None:
         result = aclose()
         if inspect.isawaitable(result):
             await result
-    except Exception:
+    except Exception:  # noqa: BLE001 - a failed close never hides the printed result
         logger.warning(
             "Closing the application service failed", exc_info=logger.isEnabledFor(logging.DEBUG)
         )
@@ -322,16 +330,26 @@ async def _run(call: OperationCall, *, globals: Globals, write: bool) -> object:
 
 
 def _reported(exc: Exception) -> ErrorBody:
-    """The error to print for a failed invocation."""
+    """Return the error to print for a failed invocation.
+
+    A ``HarborConfigurationError`` is the operator's own configuration in the CLI, so it
+    prints its message, as a failed setup does, instead of the opaque internal error. The
+    access database setting that the first chat reads is one such error.
+    """
     if isinstance(exc, ReportedError):
         return exc.error
     if isinstance(exc, LocalSetupError):
         return setup_error(exc.cause)
+    if isinstance(exc, HarborConfigurationError):
+        return setup_error(exc)
     return error_body(exc)
 
 
 def _unwrapped(result: object) -> object:
-    """The body of a ``Tagged``, ``Saved``, ``Accepted`` or ``Outcome``; any other result as is."""
+    """Return the body of a ``Tagged``, ``Saved``, ``Accepted`` or ``Outcome`` result.
+
+    Any other result is returned as it is.
+    """
     if isinstance(result, Tagged | Saved | Accepted | Outcome):
         return result.body
     return result
@@ -407,7 +425,7 @@ def _replay(held: _Held) -> None:
 
 
 def _cli_log_handlers() -> list[logging.Handler]:
-    """The stream handler the CLI's logging configuration installed, if any."""
+    """Return the stream handler the CLI's logging configuration installed, if any."""
     return [
         handler
         for handler in logging.getLogger(ROOT_LOGGER_NAME).handlers

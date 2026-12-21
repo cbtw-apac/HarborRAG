@@ -9,10 +9,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from app_test_access import KEY_FOR_ROLE, AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
+from httpx import Response
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from test_api_admin_connections import _BODY, _SECRET, _token
+from test_api_admin_connections import _BODY
 
 from harborrag_adapters.repositories.database.control_plane.config_store import SqlSettingsStore
 from harborrag_adapters.repositories.database.control_plane.engine import (
@@ -43,11 +45,12 @@ class _Env:
     client: TestClient
     store: SqlSettingsStore
     plane: ControlPlaneRepositories
+    access: AccessFixture
 
     def headers(self, role: str) -> dict[str, str]:
-        return {"Authorization": f"Bearer {_token(role, ['acme'])}", "X-Tenant-Id": "acme"}
+        return self.access.headers(f"acme.{KEY_FOR_ROLE[role]}", **{"X-Tenant-Id": "acme"})
 
-    def get(self, role: str = "admin", **params: Any) -> Any:
+    def get(self, role: str = "admin", **params: object) -> Response:
         return self.client.get(_URL, params=params, headers=self.headers(role))
 
     def patch(
@@ -56,8 +59,8 @@ class _Env:
         *,
         if_match: str | None = 'W/"rev-3"',
         role: str = "admin",
-        **params: Any,
-    ) -> Any:
+        **params: object,
+    ) -> Response:
         headers = self.headers(role)
         if if_match is not None:
             headers["If-Match"] = if_match
@@ -72,7 +75,8 @@ class _App(MockAppService):
 
 
 @pytest.fixture
-def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Env]:
+def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, access: AccessFixture) -> Iterator[_Env]:
+    """The settings environment: a migrated SQLite control plane with two acme projects."""
     dsn = f"sqlite+aiosqlite:///{tmp_path / 'control.db'}"
     run_migrations(dsn)
     engine = create_control_plane_engine(dsn)
@@ -90,9 +94,9 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Env]:
     service = SettingsService(control_plane=lambda: plane, registry=registry)
     app_service = _App(world, service)
     monkeypatch.setattr(api_app, "select_app_service", lambda: (app_service, "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as client:
-        admin = {"Authorization": f"Bearer {_token('admin', ['acme'])}", "X-Tenant-Id": "acme"}
+        admin = access.headers("acme.admin", **{"X-Tenant-Id": "acme"})
         for path, body in (
             ("demo/connections/demo-tickets", _RAISED_BODY),
             ("demo/connections/demo-wiki", _BODY),
@@ -103,7 +107,7 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Env]:
                 == 201
             )
         _seed(client, store)
-        yield _Env(client, store, plane)
+        yield _Env(client, store, plane, access)
 
 
 def _seed(client: TestClient, store: SqlSettingsStore) -> None:
@@ -120,11 +124,12 @@ def _seed(client: TestClient, store: SqlSettingsStore) -> None:
         )
 
 
-def _field(response: Any) -> str:
+def _field(response: Response) -> str:
     return response.json()["error"]["details"][0]["field"]
 
 
 def test_read_overrides_at_level(env: _Env) -> None:
+    """Reading a level without the effective view returns its own overrides, revision and ETag."""
     response = env.get(level="project:demo", effective="false")
 
     assert response.status_code == 200
@@ -139,6 +144,8 @@ def test_read_overrides_at_level(env: _Env) -> None:
 
 
 def test_effective_view_and_precedence(env: _Env) -> None:
+    """The effective view resolves keys by connection, project, tenant, then default."""
+
     def values(level: str) -> dict[str, Any]:
         return env.get(level=level, effective="true").json()["values"]
 
@@ -156,6 +163,7 @@ def test_effective_view_and_precedence(env: _Env) -> None:
 
 
 def test_roles_and_no_secret_in_responses(env: _Env) -> None:
+    """An editor reads connection settings only, a reader nothing, and no secret is returned."""
     responses = [env.get("editor", level=_TICKETS)]
     forbidden = [
         env.get("editor"),
@@ -173,6 +181,7 @@ def test_roles_and_no_secret_in_responses(env: _Env) -> None:
 
 
 def test_patch_applies_and_records_actor(env: _Env) -> None:
+    """A patch changes the value, reports the change and revision, and a re-read shows it."""
     response = env.patch({"chunking.max_tokens": 300}, level="project:demo")
 
     assert response.status_code == 200
@@ -189,7 +198,7 @@ def test_patch_applies_and_records_actor(env: _Env) -> None:
     assert reread.headers["ETag"] == 'W/"rev-4"'
     logged = env.client.portal.call(lambda: env.store.revision("acme", 4))  # type: ignore[union-attr]
     assert logged is not None
-    assert (logged.source, logged.created_by) == ("api", "u_alex")
+    assert (logged.source, logged.created_by) == ("api", env.access.principal_id("acme.admin"))
     assert (
         env.patch({"chunking.max_tokens": 200}, role="editor", level="project:demo").status_code
         == 403
@@ -197,6 +206,7 @@ def test_patch_applies_and_records_actor(env: _Env) -> None:
 
 
 def test_dry_run_changes_nothing(env: _Env) -> None:
+    """A dry-run patch reports the change but leaves the stored values and revision untouched."""
     response = env.patch({"chunking.max_tokens": 300}, level="project:demo", dry_run="true")
 
     assert response.status_code == 200
@@ -208,6 +218,7 @@ def test_dry_run_changes_nothing(env: _Env) -> None:
 
 
 def test_null_removes_override(env: _Env) -> None:
+    """Patching a key to null removes the override, so the value falls back to the tenant's."""
     response = env.patch({"chunking.max_tokens": None}, level="project:demo")
 
     assert response.status_code == 200
@@ -232,6 +243,7 @@ def test_null_removes_override(env: _Env) -> None:
 def test_validation_saves_nothing(
     env: _Env, body: dict[str, Any], level: str, if_match: str | None, field: str
 ) -> None:
+    """An invalid patch answers 422 on the offending field and the stored revision does not move."""
     response = env.patch(body, level=level, if_match=if_match)
 
     assert response.status_code == 422
@@ -241,6 +253,7 @@ def test_validation_saves_nothing(
 
 
 def test_stale_if_match_is_precondition_failed(env: _Env) -> None:
+    """A stale or malformed If-Match answers 412 and the stored revision does not move."""
     for if_match in ('W/"rev-2"', "garbage"):
         response = env.patch({"chunking.max_tokens": 300}, level="project:demo", if_match=if_match)
 
@@ -250,6 +263,7 @@ def test_stale_if_match_is_precondition_failed(env: _Env) -> None:
 
 
 def test_reindex_refused(env: _Env) -> None:
+    """A patch needing a reindex answers 409, the reindex flag answers 422, revision unchanged."""
     key = "models.embedding"
     refused = env.patch({key: "prov_openai:text-embedding-3-small"})
     flagged = env.patch({"chunking.max_tokens": 300}, level="project:demo", reindex="true")
@@ -262,6 +276,7 @@ def test_reindex_refused(env: _Env) -> None:
 
 
 def test_level_references(env: _Env) -> None:
+    """An unknown level answers 422 reference_not_found, and a malformed one validation_error."""
     missing = env.get(level="project:nope")
     missing_patch = env.patch({"chunking.max_tokens": 300}, level="connection:demo/nope")
     malformed = env.get(level="folder:x")
@@ -277,6 +292,7 @@ def test_level_references(env: _Env) -> None:
 
 
 def test_if_match_star_uses_current_revision(env: _Env) -> None:
+    """If-Match star lets a patch apply against the current revision."""
     response = env.patch({"chunking.max_tokens": 300}, level="project:demo", if_match="*")
 
     assert response.status_code == 200
@@ -284,6 +300,7 @@ def test_if_match_star_uses_current_revision(env: _Env) -> None:
 
 
 def test_patch_invalidates_cache(env: _Env) -> None:
+    """After a patch the cached effective settings show the new value, not the old one."""
     config = env.plane.config
     assert config is not None
     portal = env.client.portal
@@ -297,6 +314,7 @@ def test_patch_invalidates_cache(env: _Env) -> None:
 
 
 def test_schema_lists_registry_by_group(env: _Env) -> None:
+    """The schema endpoint lists the settings registry by group for an editor, 403 for a reader."""
     response = env.client.get(f"{_URL}/schema", headers=env.headers("editor"))
     denied = env.client.get(f"{_URL}/schema", headers=env.headers("reader"))
 

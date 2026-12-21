@@ -98,8 +98,8 @@ class SqlProjectRepository:
         """Delete the project row within ``tenant_ids`` (index tombstones are the engine's job).
 
         Raises:
-            HarborInUseError: A connection still references the project, for example one
-                created after the caller checked.
+            HarborInUseError: A connection or an access grant still references the
+                project, for example one created after the caller checked.
         """
         statement = sa.delete(ProjectRow).where(ProjectRow.id == project_id)
         if tenant_ids is not None:
@@ -108,4 +108,6 @@ class SqlProjectRepository:
             async with self.sessions.begin() as session:
                 await session.execute(statement)
         except IntegrityError as error:
-            raise HarborInUseError("the project still has connections") from error
+            raise HarborInUseError(
+                "a connection or an access grant still references the project"
+            ) from error

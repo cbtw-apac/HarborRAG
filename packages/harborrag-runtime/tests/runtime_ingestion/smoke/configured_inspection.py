@@ -16,16 +16,33 @@ from harborrag_core.chunking import ConnectorType
 from harborrag_core.ingestion import (
     DocumentIdentityBuilder,
 )
+from harborrag_core.retrieval import GraphAccessScope
+from harborrag_core.retrieval.graph import GraphDocumentAccess
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_engine.ingestion import EVIDENCE_INDEX
 from harborrag_engine.retrieval import RetrievalLane
 from harborrag_engine.retrieval.service.contracts import RetrievalOptions
+from harborrag_engine.testing.retrieval_fakes import reader_access
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.retrieval.composition import connect_retrieval_service
 
 
 @dataclass(frozen=True, slots=True)
 class ConfiguredInspectionRequest:
+    """What one configured-source smoke run inspects.
+
+    Attributes:
+        settings: Runtime settings of the stores under inspection.
+        task_id: Ingestion task whose documents are inspected.
+        tenant_id: Tenant the source was ingested for.
+        connector_type: Connector of the configured source.
+        connection_id: Connection of the configured source.
+        source_item_id: Root item every lane must retrieve.
+        dense_query: Query for the dense and hybrid lanes.
+        sparse_query: Query for the sparse lane.
+        expected_documents: Documents the task must have produced.
+    """
+
     settings: RuntimeSettings
     task_id: str
     tenant_id: str
@@ -41,7 +58,6 @@ async def inspect_configured_source(
     request: ConfiguredInspectionRequest,
 ) -> dict[str, object]:
     """Assert all stores agree while returning no source body text."""
-
     stores = ConfiguredStores.build(request.settings)
     await stores.connect()
     try:
@@ -71,7 +87,7 @@ async def inspect_configured_source(
             snapshots,
             context,
         )
-        point_report = await _inspect_points(
+        point_report, source_scope_ids = await _inspect_points(
             stores.vectors,
             versions=versions,
             context=context,
@@ -80,6 +96,10 @@ async def inspect_configured_source(
             stores,
             request,
             context,
+            access_scope=GraphAccessScope(
+                source_scope_ids=source_scope_ids,
+                document_access=GraphDocumentAccess.BY_SOURCE_SCOPE,
+            ),
         )
         retrieval = await _inspect_retrieval(
             request.settings,
@@ -108,7 +128,10 @@ async def _inspect_graph(
     stores: ConfiguredStores,
     request: ConfiguredInspectionRequest,
     context: StorageOperationContext,
+    *,
+    access_scope: GraphAccessScope,
 ):
+    """Walk the root document's graph inside ``access_scope`` and require it untruncated."""
     identities = DocumentIdentityBuilder()
     root_document_id = identities.document_id(
         tenant_id=request.tenant_id,
@@ -127,6 +150,7 @@ async def _inspect_graph(
         max_depth=3,
         max_nodes=300,
         direction="both",
+        access_scope=access_scope,
         context=context,
     )
     if traversal.truncated:
@@ -139,10 +163,12 @@ async def _inspect_points(
     *,
     versions: set[str],
     context: StorageOperationContext,
-) -> dict[str, object]:
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    """Return the evidence point report and the source scopes the points belong to."""
     counts: Counter[str] = Counter()
     dimensions: set[int] = set()
     sparse_terms: list[int] = []
+    source_scope_ids: set[str] = set()
     for collection in (EVIDENCE_INDEX,):
         cursor = None
         while True:
@@ -160,12 +186,13 @@ async def _inspect_points(
                 counts[collection] += 1
                 dimensions.add(len(point.vector))
                 sparse_terms.append(len(point.sparse_vector.indices))
+                source_scope_ids.add(str(point.payload["source_scope_id"]))
             cursor = page.next_cursor
             if cursor is None:
                 break
     if not counts[EVIDENCE_INDEX]:
         raise AssertionError("configured smoke requires evidence points")
-    return {
+    report: dict[str, object] = {
         "evidence_points": counts[EVIDENCE_INDEX],
         "dense_dimensions": sorted(dimensions),
         "sparse_term_range": [
@@ -173,6 +200,7 @@ async def _inspect_points(
             max(sparse_terms),
         ],
     }
+    return report, tuple(sorted(source_scope_ids))
 
 
 async def _inspect_retrieval(
@@ -195,10 +223,8 @@ async def _inspect_retrieval(
                 query,
                 tenant_id=tenant_id,
                 top_k=5,
-                options=RetrievalOptions(
-                    lane=lane,
-                    observe_graph=True,
-                ),
+                options=RetrievalOptions(lane=lane),
+                access=reader_access(tenant_id),
             )
             selected = [
                 result

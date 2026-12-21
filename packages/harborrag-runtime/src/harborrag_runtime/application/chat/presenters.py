@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from unicodedata import category
-from urllib.parse import urlsplit, urlunsplit
 
 from harborrag_core.domain.retrieval import RetrievalResult
+from harborrag_core.security.citation_links import safe_citation_uri
 
 
 def citation_data(result: RetrievalResult) -> dict[str, object]:
@@ -24,7 +24,8 @@ def citation_data(result: RetrievalResult) -> dict[str, object]:
     if section:
         citation["section_path"] = section
     locator = metadata.get("citation_locator")
-    location = _citation_location(locator) or citation_uri(locator)
+    uri = locator.get("uri") if isinstance(locator, dict) else None
+    location = _citation_location(locator) or safe_citation_uri(uri)
     if location is not None:
         citation["location"] = location
     return citation
@@ -75,32 +76,6 @@ def _citation_location(value: object) -> str | None:
         ):
             return f"{label} {start}" if start == end else f"{label}s {start}–{end}"
     return None
-
-
-def citation_uri(value: object) -> str | None:
-    """Expose a bounded source page when a chunk has no heading or page range."""
-    if not isinstance(value, dict):
-        return None
-    raw = value.get("uri")
-    if (
-        not isinstance(raw, str)
-        or len(raw) > 2048
-        or any(category(character).startswith("C") for character in raw)
-    ):
-        return None
-    try:
-        parsed = urlsplit(raw)
-    except ValueError:
-        return None
-    if (
-        parsed.scheme not in {"https", "http"}
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        return None
-    uri = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
-    return uri if len(uri) <= 1024 else None
 
 
 def cited_results(

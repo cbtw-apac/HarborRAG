@@ -9,15 +9,24 @@ from harborrag_runtime.application.chat import ChatApplicationService, ChatExecu
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRetrievalFacade, FakeRuntime
+from harborrag_runtime.testing.chat_fakes import (
+    FakeChatFacade,
+    FakeRetrievalFacade,
+    FakeRuntime,
+    tenant_reader,
+)
 
 pytestmark = pytest.mark.unit
 
+READER_ACCESS = tenant_reader("ACME")
+"""A person who may read the whole ACME tenant; the fake retrieval skips narrowing."""
+
 IDENTITY = ConversationIdentity("ACME", "reader", "session-title", DEFAULT_USER)
-OPTIONS = ChatExecutionOptions(session_id=IDENTITY.session_id)
+OPTIONS = ChatExecutionOptions(access=READER_ACCESS, session_id=IDENTITY.session_id)
 
 
 async def setup(chat: FakeChatFacade):
+    """Build a chat service over in-memory memory with one session, and return both."""
     memory = InMemoryConversationMemory()
     await memory.create(IDENTITY)
     runtime = FakeRuntime(chat, FakeRetrievalFacade())
@@ -51,6 +60,7 @@ async def test_title_is_generated_after_first_exchange_and_stays_stable():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("manual", ["Manual title", ""])
 async def test_manual_rename_or_clear_wins_before_generation(manual):
+    """A manual rename or clear made before the first turn is kept after the turn."""
     service, memory = await setup(FakeChatFacade())
     await memory.rename_conversation(IDENTITY, title=manual)
     result = await service.complete(
@@ -62,6 +72,7 @@ async def test_manual_rename_or_clear_wins_before_generation(manual):
 
 @pytest.mark.asyncio
 async def test_failed_generation_leaves_the_conversation_unnamed():
+    """A failed turn leaves the conversation without a title."""
     service, memory = await setup(FakeChatFacade(failure=RuntimeError("unavailable")))
     result = await service.complete(
         "First question", tenant_id="ACME", principal_id="reader", options=OPTIONS

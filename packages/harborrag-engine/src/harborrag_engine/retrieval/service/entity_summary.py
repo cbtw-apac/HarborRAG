@@ -40,6 +40,7 @@ from harborrag_core.topology.derived import (
     ENTITY_SUMMARY_RECORD_KIND,
     ContextualIndexProfile,
 )
+from harborrag_engine.retrieval.access_guards import caller_scope
 from harborrag_engine.retrieval.fusion import fuse_candidates
 
 from .source_fields import PayloadIndexCatalog
@@ -426,7 +427,13 @@ class EntitySummarySearch:
         *,
         limit: int | None,
     ) -> tuple[EntityHit, ...] | None:
-        """Rank entity hits, or return None when the tenant has no entity index."""
+        """Rank entity hits, or return None when the tenant has no entity index.
+
+        Entity points carry no source labels, so a caller with a scope ranks
+        nothing. One without a scope, or with one that reaches nothing, is refused
+        before any read.
+        """
+        access = caller_scope(context)
         index = self.profile.entity_index_name
         if not await self.vectors.index_exists(index, context=context):
             return None
@@ -448,6 +455,7 @@ class EntitySummarySearch:
                 or (_MAX_SELECTED_ENTITIES if facet_filter is not None else self.max_entities),
                 filters=filters,
             ),
+            access=access,
             context=context,
         )
         ranked: dict[str, EntityHit] = {}

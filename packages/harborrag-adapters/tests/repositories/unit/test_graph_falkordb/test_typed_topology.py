@@ -5,13 +5,18 @@ from copy import deepcopy
 import pytest
 
 from harborrag_adapters.repositories.graph.falkordb.typed_topology import TypedTopologyBuilder
+from harborrag_core.ingestion.labels import LABEL_PAYLOAD_KEYS, SourceLabels
+from harborrag_core.topology import DocumentTopologyBuild
 from harborrag_core.topology.derived import ChunkEnrichment
 
 from .fakes import FakeFalkorDBClient
-from .test_topology import CONTEXT, build, repository, result
+from .test_topology import CONTEXT, LABELS, build, repository, result
+
+pytestmark = pytest.mark.unit
 
 
-def typed_build():
+def typed_build() -> DocumentTopologyBuild:
+    """Return the v1 build as a semantic-v2 build with a qualified claim and a summary."""
     value = build()
     assertion = value.assertions[0]
     observation = assertion.observation.model_copy(
@@ -43,8 +48,9 @@ def typed_build():
     )
 
 
-def readback(value):
-    rows = TypedTopologyBuilder().build(value, "tenant-1")
+def readback(value, labels=LABELS):
+    """Return what the store reads back after writing the build's v2 rows."""
+    rows = TypedTopologyBuilder().build(value, "tenant-1", labels=labels)
     nodes = [{"properties": deepcopy(row)} for row in rows.nodes]
     edges = [
         {
@@ -66,10 +72,11 @@ def readback(value):
 
 @pytest.mark.asyncio
 async def test_repository_v2_writes_incidence_and_typed_edges_with_qualified_provenance():
+    """The v2 write keeps the claim's qualifiers on its typed edge and verifies."""
     value = typed_build()
     client = FakeFalkorDBClient()
     graph = repository(client)
-    await graph.write(value, context=CONTEXT)
+    await graph.write(value, labels=LABELS, context=CONTEXT)
     nodes = client.write_calls[0][1]["rows"]
     assert {row["kind"] for row in nodes} == {"chunk", "entity_view"}
     assert len(nodes) == 3
@@ -90,7 +97,33 @@ async def test_repository_v2_writes_incidence_and_typed_edges_with_qualified_pro
     assert "statement_text" not in relation  # Complete assertion remains canonical sidecar.
     actual_nodes, actual_edges = readback(value)
     client.read_results = [result(actual_nodes), result(actual_edges)]
-    assert await graph.verify(value, context=CONTEXT)
+    assert await graph.verify(value, labels=LABELS, context=CONTEXT)
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_v2_rows_carry_labels_and_verify_compares_them():
+    """Every v2 node row and edge property map carries the labels, and verify checks them.
+
+    Kills the mutant that adds the labels in ``write`` only, which fails every v2 build.
+    """
+    value = typed_build()
+    client = FakeFalkorDBClient()
+    graph = repository(client)
+
+    await graph.write(value, labels=LABELS, context=CONTEXT)
+
+    rows = [row for _, parameters in client.write_calls for row in parameters["rows"]]
+    stamped = [row.get("properties", row) for row in rows]
+    assert stamped
+    for row in stamped:
+        assert {key: row[key] for key in LABEL_PAYLOAD_KEYS} == LABELS.payload()
+    nodes, edges = readback(value)
+    client.read_results = [result(nodes), result(edges)]
+    assert await graph.verify(value, labels=LABELS, context=CONTEXT)
+    other = SourceLabels("tenant-1", "prj_other", "src_other")
+    client.read_results = [result(nodes), result(edges)]
+    assert not await graph.verify(value, labels=other, context=CONTEXT)
 
 
 @pytest.mark.asyncio
@@ -107,6 +140,7 @@ async def test_repository_v2_writes_incidence_and_typed_edges_with_qualified_pro
     ],
 )
 async def test_v2_verification_detects_exact_projection_corruption(corruption):
+    """Verify fails on any changed, missing, extra or foreign v2 node or edge."""
     value = typed_build()
     nodes, edges = readback(value)
     if corruption == "node_property":
@@ -125,7 +159,7 @@ async def test_v2_verification_detects_exact_projection_corruption(corruption):
         nodes.pop()
     client = FakeFalkorDBClient()
     client.read_results = [result(nodes), result(edges)]
-    assert not await repository(client).verify(value, context=CONTEXT)
+    assert not await repository(client).verify(value, labels=LABELS, context=CONTEXT)
 
 
 @pytest.mark.asyncio
@@ -139,17 +173,19 @@ async def test_v2_verification_detects_exact_projection_corruption(corruption):
     ],
 )
 async def test_v2_rejects_observations_outside_declared_source_manifest(field, replacement):
+    """A claim outside the build's document, version or chunks writes nothing."""
     value = typed_build()
     claim = value.assertions[0].model_copy(update={field: replacement})
     value = value.model_copy(update={"assertions": (claim,)})
     client = FakeFalkorDBClient()
     with pytest.raises(ValueError):
-        await repository(client).write(value, context=CONTEXT)
+        await repository(client).write(value, labels=LABELS, context=CONTEXT)
     assert not client.write_calls
 
 
 @pytest.mark.asyncio
 async def test_v2_rejects_unsafe_predicate_before_cypher_interpolation():
+    """A predicate that is not a safe relationship identifier writes nothing."""
     value = typed_build()
     claim = value.assertions[0]
     malicious = claim.observation.model_copy(update={"predicate": "owns]->() DELETE n //"})
@@ -158,11 +194,12 @@ async def test_v2_rejects_unsafe_predicate_before_cypher_interpolation():
     )
     client = FakeFalkorDBClient()
     with pytest.raises(ValueError, match="relationship identifier"):
-        await repository(client).write(value, context=CONTEXT)
+        await repository(client).write(value, labels=LABELS, context=CONTEXT)
     assert not client.write_calls
 
 
 def test_v2_rejects_conflicting_entity_types_and_duplicate_representations():
+    """One entity with two types, or a chunk summarised twice, is refused."""
     value = typed_build()
     first, second = value.mentions
     second = second.model_copy(
@@ -173,18 +210,23 @@ def test_v2_rejects_conflicting_entity_types_and_duplicate_representations():
     )
     with pytest.raises(ValueError, match="incompatible"):
         TypedTopologyBuilder().build(
-            value.model_copy(update={"mentions": (first, second)}), "tenant-1"
+            value.model_copy(update={"mentions": (first, second)}), "tenant-1", labels=LABELS
         )
     with pytest.raises(ValueError, match="representations"):
         TypedTopologyBuilder().build(
-            value.model_copy(update={"representations": value.representations * 2}), "tenant-1"
+            value.model_copy(update={"representations": value.representations * 2}),
+            "tenant-1",
+            labels=LABELS,
         )
 
 
 def test_v2_entity_views_are_deterministic_under_mention_input_order():
+    """The rows do not depend on the order the mentions arrive in."""
     value = typed_build()
-    first = TypedTopologyBuilder().build(value, "tenant-1")
+    first = TypedTopologyBuilder().build(value, "tenant-1", labels=LABELS)
     second = TypedTopologyBuilder().build(
-        value.model_copy(update={"mentions": tuple(reversed(value.mentions))}), "tenant-1"
+        value.model_copy(update={"mentions": tuple(reversed(value.mentions))}),
+        "tenant-1",
+        labels=LABELS,
     )
     assert first == second

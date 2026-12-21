@@ -1,3 +1,9 @@
+"""Read-back checks of the smoke run's vector points and graph projection.
+
+Every graph walk runs inside the source scopes the evidence points carry, because the
+graph refuses an unscoped read.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +18,8 @@ from harborrag_core.ingestion import (
     DocumentIdentityBuilder,
     reject_runtime_fields,
 )
+from harborrag_core.retrieval import GraphAccessScope
+from harborrag_core.retrieval.graph import GraphDocumentAccess
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import VectorIndexRecord
 from harborrag_engine.ingestion import EVIDENCE_INDEX
@@ -130,6 +138,19 @@ async def inspect_projections(
     versions: frozenset[str],
     context: StorageOperationContext,
 ) -> tuple[tuple[ChunkObservation, ...], tuple[GraphObservation, ...]]:
+    """Read the smoke run's vector points and graph back, and assert their content.
+
+    The graph is walked inside the source scopes the evidence points carry.
+
+    Args:
+        stores: Stores the run projected into.
+        documents: ``(document_id, document_version_id)`` of each published document.
+        versions: Active document versions whose points are read.
+        context: Storage context of the smoke tenant.
+
+    Returns:
+        The evidence chunks and each document's graph, as read back.
+    """
     points = await _projection_points(
         stores.vectors,
         versions=versions,
@@ -139,10 +160,23 @@ async def inspect_projections(
     graphs = await _graph_observations(
         stores.graph,
         documents=documents,
+        access_scope=_source_scope_access(points),
         context=context,
     )
     _assert_projection_content(chunks, graphs)
     return chunks, graphs
+
+
+def _source_scope_access(
+    points: tuple[tuple[str, VectorIndexRecord], ...],
+) -> GraphAccessScope:
+    """Return a graph scope admitting every document of the points' source scopes."""
+    return GraphAccessScope(
+        source_scope_ids=tuple(
+            sorted({str(point.payload["source_scope_id"]) for _, point in points})
+        ),
+        document_access=GraphDocumentAccess.BY_SOURCE_SCOPE,
+    )
 
 
 async def _projection_points(
@@ -204,6 +238,7 @@ async def _graph_observations(
     repository,
     *,
     documents: tuple[tuple[str, str], ...],
+    access_scope: GraphAccessScope,
     context: StorageOperationContext,
 ) -> tuple[GraphObservation, ...]:
     identities = DocumentIdentityBuilder()
@@ -220,6 +255,7 @@ async def _graph_observations(
                     max_depth=3,
                     max_nodes=200,
                     direction=direction,
+                    access_scope=access_scope,
                     context=context,
                 )
                 for direction in ("both", "outgoing", "incoming")

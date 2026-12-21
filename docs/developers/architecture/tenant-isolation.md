@@ -26,7 +26,7 @@ request must still use tenant-scoped repository operations.
 | --- | --- |
 | Explicit tenant scope in the CLI, SDK, HTTP API and MCP tools | Implemented |
 | `AccessContext` carrying principal and tenant through runtime and repository operations | Implemented |
-| API roles and tenant grants; development mode can run without authentication | Implemented |
+| HarborRAG keys on every `/v1` route, with roles and tenant grants | Implemented |
 | Tenant-specific MCP tool policy in `config/mcp/server.yaml` | Implemented |
 | Separate Qdrant collections and FalkorDB graph per tenant | Implemented |
 | Tenant in object keys and in ingestion documents, versions, sources and runs | Implemented |

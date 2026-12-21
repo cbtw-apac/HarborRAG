@@ -10,10 +10,12 @@ from app_test_fixtures import MockAppService
 from harborrag_core.contracts.errors import (
     CompletionInProgressError,
     HarborConflictError,
+    HarborNotFoundError,
     HarborValidationError,
     ModeUnavailableError,
-    UnknownReferenceError,
 )
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security.access_rules import scope_for
 from harborrag_runtime.application.chat.completion_request import (
     CompletionCaller,
     CompletionRequest,
@@ -22,11 +24,18 @@ from harborrag_runtime.application.chat.completion_request import (
 )
 from harborrag_runtime.application.chat.replay import CompletionAttempt
 from harborrag_runtime.application.chat.request_filters import FilterCondition, FilterGroup
+from harborrag_runtime.memory.access import MemoryAccess
+from harborrag_runtime.testing.chat_fakes import tenant_reader
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
-_CALLER = CompletionCaller("DEFAULT", "u_demo", "alex@example.com", "u_demo")
+_READER = tenant_reader("DEFAULT", user_id="usr_demo")
+_CALLER = CompletionCaller("DEFAULT", "u_demo", "alex@example.com", _READER)
 _HASH = "hash-of-the-body"
+_CLAIM_HASH = ReplayKey("concurrent-1", _HASH).claim_hash(
+    scope_for(_READER.grants, TenantId("DEFAULT")).fingerprint()
+)
+"""The hash a claim of ``_CALLER`` on the key is stored under, bound to its scope."""
 
 
 def _accepted(body: str) -> None:
@@ -39,9 +48,16 @@ def _rejected(body: str) -> None:
 
 @pytest.fixture
 def service() -> MockAppService:
+    """A chat app double with one known project and one connection in it."""
     double = MockAppService()
     double.known_projects = {"engineering"}
-    double.catalog.add("engineering", "engineering/jira-main", ("scope-jira",), documents=3)
+    double.catalog.add(
+        "engineering",
+        "engineering/jira-main",
+        ("scope-jira",),
+        source_id="src_jira_main",
+        documents=3,
+    )
     return double
 
 
@@ -70,6 +86,7 @@ def _connection_filter(op: str, value: object) -> FilterGroup:
 async def test_an_unavailable_mode_is_refused_before_any_model_call(
     service: MockAppService, mode: RequestedMode
 ) -> None:
+    """A mode this release does not serve is refused on the mode field, no model called."""
     with pytest.raises(ModeUnavailableError) as refused:
         await service.complete_chat_request(
             _request(mode=mode),
@@ -83,6 +100,7 @@ async def test_an_unavailable_mode_is_refused_before_any_model_call(
 
 
 async def test_the_mode_is_refused_before_the_filters_are_read(service: MockAppService) -> None:
+    """An unserved mode is the refusal even when the filters would be refused too."""
     either = FilterGroup("or", ())
 
     with pytest.raises(ModeUnavailableError):
@@ -95,6 +113,7 @@ async def test_the_mode_is_refused_before_the_filters_are_read(service: MockAppS
 
 
 async def test_an_or_filter_is_refused_on_the_filters_field(service: MockAppService) -> None:
+    """An ``or`` filter group is refused on the filters field, no model called."""
     with pytest.raises(HarborValidationError) as refused:
         await service.complete_chat_request(
             _request(filters=FilterGroup("or", ())),
@@ -110,6 +129,7 @@ async def test_an_or_filter_is_refused_on_the_filters_field(service: MockAppServ
 async def test_a_connection_filter_that_excludes_every_requested_connection_is_refused(
     service: MockAppService,
 ) -> None:
+    """A connection filter that keeps none of the requested connections is refused."""
     with pytest.raises(HarborValidationError) as refused:
         await service.complete_chat_request(
             _request(
@@ -127,6 +147,7 @@ async def test_a_connection_filter_that_excludes_every_requested_connection_is_r
 async def test_a_repeated_key_replays_the_stored_completion_without_a_model_call(
     service: MockAppService,
 ) -> None:
+    """A repeated idempotency key replays the stored body with no second model call."""
     replay = ReplayKey("request-1", _HASH)
 
     first = await service.complete_chat_request(
@@ -145,6 +166,7 @@ async def test_a_repeated_key_replays_the_stored_completion_without_a_model_call
 async def test_a_body_the_wire_model_rejects_is_never_stored_as_a_completed_answer(
     service: MockAppService,
 ) -> None:
+    """A body the wire model rejects marks the claim failed, so a retry is a conflict."""
     replay = ReplayKey("request-1", _HASH)
 
     with pytest.raises(ValueError, match="wire model"):
@@ -159,6 +181,7 @@ async def test_a_body_the_wire_model_rejects_is_never_stored_as_a_completed_answ
 
 
 async def test_a_key_reused_with_another_body_is_refused(service: MockAppService) -> None:
+    """An idempotency key reused with another body is refused on the key header."""
     await service.complete_chat_request(
         _request(), caller=_CALLER, replay=ReplayKey("request-1", _HASH), validate_body=_accepted
     )
@@ -175,8 +198,9 @@ async def test_a_key_reused_with_another_body_is_refused(service: MockAppService
 
 
 async def test_a_duplicate_while_the_first_runs_is_session_busy(service: MockAppService) -> None:
+    """A request on a key whose first claim still runs answers ``session_busy``."""
     first = CompletionAttempt(
-        service.conversations, "DEFAULT", "alex@example.com", "concurrent-1", _HASH
+        service.conversations, "DEFAULT", "alex@example.com", "concurrent-1", _CLAIM_HASH
     )
     assert await first.claim() is None
 
@@ -191,16 +215,13 @@ async def test_a_duplicate_while_the_first_runs_is_session_busy(service: MockApp
     assert busy.value.error_code == "session_busy"
 
 
-async def test_a_session_of_an_unknown_project_is_a_reference_error_naming_the_field(
+async def test_the_project_store_refuses_a_session_of_an_unknown_project(
     service: MockAppService,
 ) -> None:
-    with pytest.raises(UnknownReferenceError) as refused:
-        await service.start_chat_session(
-            tenant_id="DEFAULT",
-            principal_id="u_demo",
-            user_id="alex@example.com",
-            title=None,
-            project_id="nowhere",
-        )
+    """The project store refuses an unknown project; this double's retrieval skips narrowing."""
+    owner = MemoryAccess("DEFAULT", "u_demo", "alex@example.com", project_id="nowhere")
 
-    assert refused.value.details == {"field": "project_id"}
+    with pytest.raises(HarborNotFoundError, match="^Project was not found$"):
+        await service.start_chat_session(owner, title=None, caller=_READER)
+
+    assert service.conversation_sessions == set()

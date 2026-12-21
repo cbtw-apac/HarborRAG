@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
@@ -15,16 +16,21 @@ from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def service() -> MockAppService:
+    """A mock app service with no seeded projects."""
     return MockAppService()
 
 
 @pytest.fixture
-def client(monkeypatch, service: MockAppService) -> TestClient:
+def client(monkeypatch, service: MockAppService, access: AccessFixture) -> TestClient:
+    """A test client of the app, signed in as the default tenant's admin."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    with TestClient(create_fastapi_app(ApiSettings())) as test_client:
+    app = create_fastapi_app(ApiSettings())
+    with TestClient(app, headers=access.headers("DEFAULT.admin")) as test_client:
         yield test_client
 
 
@@ -47,6 +53,7 @@ def _session(client: TestClient, tenant: str = "DEFAULT") -> str:
 def test_a_stream_sends_the_answer_then_the_completion_stored_in_history(
     client: TestClient,
 ) -> None:
+    """A streamed completion sends started, text delta and completed events as an event stream."""
     session_id = _session(client)
 
     response = client.post(
@@ -73,6 +80,7 @@ def test_a_stream_sends_the_answer_then_the_completion_stored_in_history(
 
 
 def test_a_stream_refuses_an_empty_message_before_it_opens(client: TestClient) -> None:
+    """An empty message with stream on is refused with a JSON 422 before any stream opens."""
     response = client.post("/v1/chat/completions", json={"message": "", "stream": True})
 
     assert response.status_code == 422

@@ -3,10 +3,12 @@
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology.derived import DERIVED_VECTOR_PRODUCTS, ContextualIndexProfile
 from harborrag_core.topology.permissions import DerivedArtifactRecord
+from harborrag_engine.ingestion.release.models import stored_document_labels
 from harborrag_runtime.config.settings import RuntimeSettings
 
 from .composition import connect_topology_runtime
 from .embedding_profile import build_contextual_profile
+from .service import failure_code
 
 
 async def audit(
@@ -22,12 +24,16 @@ async def audit(
             try:
                 build = await repo.get_build(tenant_id, build_id)
                 valid = build is not None and await runtime.projection.verify(
-                    build, context=context
+                    build,
+                    labels=await stored_document_labels(
+                        runtime.control.document_versions, build.document_id
+                    ),
+                    context=context,
                 )
                 reports.append({"build_id": build_id, "verified": valid})
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - each build's failure is reported
                 reports.append(
-                    {"build_id": build_id, "verified": False, "error_code": type(error).__name__}
+                    {"build_id": build_id, "verified": False, "error_code": failure_code(error)}
                 )
         still_eligible = {
             build_id

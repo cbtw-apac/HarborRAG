@@ -12,7 +12,7 @@ pytestmark = pytest.mark.unit
 
 _PANELS = {
     "Setup and diagnostics": ["me", "doctor"],
-    "Access": ["auth"],
+    "Access": ["auth", "labels"],
     "Chat": ["chat"],
     "Resources": [
         "projects",
@@ -42,6 +42,7 @@ def _panels(help_text: str) -> dict[str, list[str]]:
 def test_each_command_is_listed_under_its_panel_in_order(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Each command is listed under its panel, and the panels keep their order."""
     monkeypatch.setenv("COLUMNS", "200")
 
     assert cli.main(["--help"]) == 0
@@ -55,6 +56,7 @@ def test_each_command_is_listed_under_its_panel_in_order(
 def test_no_operations_panel_remains(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """No Operations panel is shown."""
     monkeypatch.setenv("COLUMNS", "200")
 
     assert cli.main(["--help"]) == 0

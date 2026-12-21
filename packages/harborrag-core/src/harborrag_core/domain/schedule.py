@@ -21,7 +21,11 @@ IfRunning = Literal["skip", "queue"]
 ScheduleState = Literal["active", "paused"]
 SlotOutcome = Literal["started", "skipped", "queued"]
 SlotReason = Literal[
-    "already_running", "disabled_by_setting", "connection_deleting", "reference_not_found"
+    "already_running",
+    "disabled_by_setting",
+    "connection_deleting",
+    "reference_not_found",
+    "start_failed",
 ]
 
 SCHEDULE_ID_PATTERN = CONNECTION_ID_PATTERN

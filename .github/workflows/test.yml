@@ -174,9 +174,9 @@ jobs:
       # The first run collects only the integration directories: each of the eight
       # xdist workers collects what it is given, and the whole tree is ~10,000 tests.
       # tests/test_integration_job_scope.py keeps every integration test inside one.
-      # The MCP key repository tests are unmarked, so the package jobs run them on
-      # SQLite only; the second run adds their PostgreSQL variants. The ACL tests,
-      # PostgreSQL ones included, run once, in acl-gates.
+      # The MCP key repository tests are not marked integration, so the package jobs
+      # run them on SQLite only; the second run adds their PostgreSQL variants. The ACL
+      # tests, PostgreSQL ones included, run once, in acl-gates.
       - name: Run integration tests with coverage
         run: |
           shopt -s globstar
@@ -271,9 +271,9 @@ jobs:
           retention-days: 30
 
   acl-gates:
-    name: ACL gates (PostgreSQL)
+    name: ACL gates (PostgreSQL, Qdrant and FalkorDB)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     services:
       # Throwaway credentials for a service container that lives for this job only.
       postgres:
@@ -286,6 +286,19 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U harborrag_ci -d harborrag_acl"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      qdrant:
+        image: qdrant/qdrant:v1.18.3
+        ports:
+          - 6333:6333
+      falkordb:
+        image: falkordb/falkordb:v4.20.1
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
@@ -310,6 +323,8 @@ jobs:
         env:
           HARBORRAG_ACL_STRICT: "1"
           HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://harborrag_ci:harborrag-ci-only@127.0.0.1:5432/harborrag_acl
+          HARBORRAG_ACL_TEST_QDRANT_URL: http://127.0.0.1:6333
+          HARBORRAG_ACL_TEST_FALKORDB_URL: redis://127.0.0.1:6379
           COVERAGE_FILE: covdata/coverage.acl
         run: |
           mkdir -p covdata

@@ -12,8 +12,7 @@ from harborrag_core.ports.access import LoadedKey, PermissionReader
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, GroupId, ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import DenyReason, Narrowing, read_decision
 from harborrag_core.security.api_keys import hash_matches
-from harborrag_core.security.grants import Caller, CallerKind, GrantRole, ResourceRef, covers
-from harborrag_core.testing.acl_canary import (
+from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
     CANARY_ISSUED_AT,
@@ -28,6 +27,7 @@ from harborrag_core.testing.acl_canary import (
     canary_source_id,
     canary_version_id,
 )
+from harborrag_core.security.grants import Caller, CallerKind, GrantRole, ResourceRef, covers
 
 from .conftest import PermissionWorld
 
@@ -140,6 +140,23 @@ async def test_load_key_unknown_key_is_none(permission_world: PermissionWorld) -
     assert await permission_world.reader.load_key(ApiKeyId("0" * 24)) is None
 
 
+async def test_load_key_keeps_a_moved_keys_legacy_owner(
+    permission_world: PermissionWorld,
+) -> None:
+    """A key moved by migration 0055 loads with its old owner; every other key has none.
+
+    Kills the mutant: ``legacy_owner`` left out of the key statement, so a moved key acts as
+    its group over HTTP and its conversations are lost.
+    """
+    await permission_world.set_legacy_owner("workflow.service", "user-alex")
+
+    moved = await _load(permission_world, "workflow.service")
+    other = await _load(permission_world, "hr.user")
+
+    assert (moved.legacy_owner, other.legacy_owner) == ("user-alex", None)
+    assert moved.caller.id == permission_world.group_id("Workflow-Service")
+
+
 async def test_load_key_datetimes_are_timezone_aware(permission_world: PermissionWorld) -> None:
     """Expiry and revocation come back timezone-aware UTC, so the engine can compare them.
 
@@ -175,6 +192,29 @@ async def test_caller_grants_of_unknown_service_group_is_empty(
     stranger = Caller(CallerKind.SERVICE, GroupId("grp_unknown"), TENANT)
 
     assert await permission_world.reader.caller_grants(stranger) == (frozenset(), ())
+
+
+async def test_caller_grants_of_a_group_without_grants_names_the_group(
+    permission_world: PermissionWorld,
+) -> None:
+    """A group whose only grant is revoked still counts, as a service and for its members.
+
+    ``GET /v1/admin/grants?group_id=`` relies on this to tell an existing group, an empty
+    page, from an unknown one, a 404. Kills the mutant that reads the groups through an
+    inner join on their grants, which drops a group that holds none.
+    """
+    recruitment = permission_world.group_id("Recruitment")
+    await permission_world.revoke_grant("Recruitment", "rhr")
+    hr_user = await _load(permission_world, "hr.user")
+
+    as_service = await permission_world.reader.caller_grants(
+        Caller(CallerKind.SERVICE, recruitment, TENANT)
+    )
+    groups, grants = await permission_world.reader.caller_grants(hr_user.caller)
+
+    assert as_service == (frozenset({recruitment}), ())
+    assert groups == {permission_world.group_id("HR"), recruitment}
+    assert {grant.group_id for grant in grants} == {permission_world.group_id("HR")}
 
 
 @pytest.mark.parametrize("key_name", ["hr.user", "workflow.service"])
@@ -314,6 +354,36 @@ async def test_locate_reports_whether_the_request_tenant_exists(
     located = await permission_world.reader.locate(TenantId(tenant), Narrowing())
 
     assert located.tenant_exists is exists
+
+
+async def test_locate_finds_a_tenant_that_has_only_its_tenants_row(
+    permission_world: PermissionWorld,
+) -> None:
+    """A bootstrap leaves a new tenant with a ``tenants`` row and groups, but no project.
+
+    Kills the mutant that drops the ``tenants`` half of the ``tenant_exists`` OR.
+    """
+    tenant = TenantId("CANARY-ROW-ONLY")
+    assert not (await permission_world.reader.locate(tenant, Narrowing())).tenant_exists
+
+    await permission_world.add_tenant_row(tenant)
+
+    assert (await permission_world.reader.locate(tenant, Narrowing())).tenant_exists
+
+
+async def test_locate_finds_a_tenant_that_has_only_a_project(
+    permission_world: PermissionWorld,
+) -> None:
+    """A tenant whose projects predate the ``tenants`` table has no row of its own.
+
+    Kills the mutant that drops the ``projects`` half of the ``tenant_exists`` OR.
+    """
+    tenant = TenantId("CANARY-PROJECT-ONLY")
+    assert not (await permission_world.reader.locate(tenant, Narrowing())).tenant_exists
+
+    await permission_world.add_project(tenant, ProjectId("canary-project-only"))
+
+    assert (await permission_world.reader.locate(tenant, Narrowing())).tenant_exists
 
 
 async def test_document_facts_gives_active_version_and_skips_unknown(

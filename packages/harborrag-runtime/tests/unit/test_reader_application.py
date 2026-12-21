@@ -5,12 +5,15 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import SecretStr
 
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.contracts.tools import ToolInvocationContext
+from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext
 from harborrag_mcp_server.server import create_mcp_server
 from harborrag_runtime.composition.readers import ReaderApplication, open_reader_application
@@ -18,7 +21,7 @@ from harborrag_runtime.config.settings import RuntimeSettings
 
 pytestmark = pytest.mark.unit
 
-_POSTGRES_URL = "postgresql+asyncpg://reader:example@127.0.0.1:5432/harbor"
+_POSTGRES_URL = SecretStr("postgresql+asyncpg://reader:example@127.0.0.1:5432/harbor")
 _GRANT_CHECK = (
     "harborrag_adapters.repositories.database.control_plane.reader_grants."
     "tables_beyond_reader_grants"
@@ -27,13 +30,15 @@ _CONNECT_RETRIEVAL = "harborrag_runtime.retrieval.composition.connect_retrieval_
 
 
 def test_reader_import_does_not_load_optional_layers() -> None:
+    """The reader application builds twelve tools, MCP serves five, and no optional layer loads."""
     script = """
 import sys
 from harborrag_runtime.composition.readers import open_reader_application
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_mcp_server.server import McpServer
 application = open_reader_application(RuntimeSettings())
-assert len(McpServer(tools=application.tools).list_tools()) == 11
+assert len(application.tools) == 12
+assert len(McpServer(tools=application.tools).list_tools()) == 5
 assert all(getattr(tool, 'runtime', None) is None for tool in application.tools)
 for prefix in ('harborrag_runtime.memory', 'harborrag_runtime.chat',
                'harborrag_runtime.sdk',
@@ -46,6 +51,7 @@ for prefix in ('harborrag_runtime.memory', 'harborrag_runtime.chat',
 
 @pytest.mark.asyncio
 async def test_reader_application_closes_its_service_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Starting the reader application twice connects once, and closing closes the service once."""
     service = type("Service", (), {"aclose": AsyncMock()})()
     connect = AsyncMock(return_value=service)
     monkeypatch.setattr(_CONNECT_RETRIEVAL, connect)
@@ -77,8 +83,9 @@ def _postgres_application(
 async def test_reader_application_refuses_to_start_when_the_mcp_login_reads_other_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The reader application refuses to start when the MCP login reaches other tables."""
     application, _, connect = _postgres_application(
-        monkeypatch, beyond=("ingestion_tasks", "task_events")
+        monkeypatch, beyond=("ingestion_tasks", "write acl_api_keys", "database harbor")
     )
 
     try:
@@ -88,9 +95,15 @@ async def test_reader_application_refuses_to_start_when_the_mcp_login_reads_othe
         await application.aclose()
 
     message = str(refused.value)
-    assert message.startswith("Postgres login harborrag_mcp can read 2 tables outside")
+    assert message.startswith(
+        "Postgres login harborrag_mcp reaches 3 tables, databases or schemas beyond its "
+        "read-only MCP allow-list"
+    )
     assert "apply the control-plane migrations" in message
-    assert message.endswith(": ingestion_tasks, task_events")
+    assert message.endswith(
+        "remove the grant, membership or ownership behind each of: "
+        "ingestion_tasks, write acl_api_keys, database harbor"
+    )
     connect.assert_not_awaited()
 
 
@@ -98,6 +111,7 @@ async def test_reader_application_refuses_to_start_when_the_mcp_login_reads_othe
 async def test_reader_application_starts_when_the_mcp_login_reads_only_its_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The reader application starts after the grant check passes for the allow-listed tables."""
     application, check, connect = _postgres_application(monkeypatch, beyond=())
 
     try:
@@ -113,6 +127,7 @@ async def test_reader_application_starts_when_the_mcp_login_reads_only_its_table
 async def test_reader_application_checks_no_grants_over_sqlite(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Over SQLite the reader application does not check database grants."""
     check = AsyncMock(return_value=("ingestion_tasks",))
     monkeypatch.setattr(_GRANT_CHECK, check)
     monkeypatch.setattr(_CONNECT_RETRIEVAL, AsyncMock())
@@ -124,14 +139,165 @@ async def test_reader_application_checks_no_grants_over_sqlite(
     check.assert_not_awaited()
 
 
+_OPEN_ACCESS = "harborrag_runtime.composition.access.open_access_resources"
+
+
+def _access_resources(monkeypatch: pytest.MonkeyPatch, start: AsyncMock) -> SimpleNamespace:
+    """Make the next access composition return stand-in resources that start with ``start``."""
+    resources = SimpleNamespace(service=object(), start=start, aclose=AsyncMock())
+    monkeypatch.setattr(_OPEN_ACCESS, lambda settings: resources)
+    return resources
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_reader_application_shares_checks_and_closes_its_access_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The application exposes one access service, checks its login at start, then closes it.
+
+    Kills: an access login left unchecked at start, and its pool left open on close.
+    """
+    resources = _access_resources(monkeypatch, AsyncMock())
+    connect = AsyncMock(return_value=type("Service", (), {"aclose": AsyncMock()})())
+    monkeypatch.setattr(_CONNECT_RETRIEVAL, connect)
+    application = open_reader_application(RuntimeSettings())
+
+    await application.start()
+    await application.aclose()
+
+    assert application.access is resources.service
+    resources.start.assert_awaited_once()
+    resources.aclose.assert_awaited_once()
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_reader_application_closes_retrieval_before_the_access_pool_it_lends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing the application closes retrieval first, then the access pool retrieval borrows.
+
+    Kills: the access pool disposed while retrieval, whose checks read through it, is still open.
+    """
+    closed: list[str] = []
+    resources = _access_resources(monkeypatch, AsyncMock())
+    resources.aclose = AsyncMock(side_effect=lambda: closed.append("access"))
+    service = SimpleNamespace(aclose=AsyncMock(side_effect=lambda: closed.append("retrieval")))
+    monkeypatch.setattr(_CONNECT_RETRIEVAL, AsyncMock(return_value=service))
+    application = open_reader_application(RuntimeSettings())
+
+    await application.start()
+    await application.aclose()
+
+    assert closed == ["retrieval", "access"]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_reader_application_closes_the_access_pool_when_retrieval_fails_to_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retrieval close that fails still disposes of the access pool, and its error propagates.
+
+    Kills: the access close skipped after a retrieval close failure (the ``finally`` removed),
+    which leaks the access pool's connections at every shutdown whose retrieval close fails.
+    """
+    failure = ExceptionGroup("retrieval close failed", [ConnectionError("vector store")])
+    resources = _access_resources(monkeypatch, AsyncMock())
+    service = SimpleNamespace(aclose=AsyncMock(side_effect=failure))
+    monkeypatch.setattr(_CONNECT_RETRIEVAL, AsyncMock(return_value=service))
+    application = open_reader_application(RuntimeSettings())
+    await application.start()
+
+    with pytest.raises(ExceptionGroup) as raised:
+        await application.aclose()
+
+    assert raised.value is failure
+    service.aclose.assert_awaited_once()
+    resources.aclose.assert_awaited_once()
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["settings provider", "settings pool"])
+async def test_reader_application_closes_every_resource_after_a_failed_close(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """A settings provider or settings pool that fails to close still lets the rest close.
+
+    The resources close in their usual order, and the failure propagates once all have.
+
+    Kills: the close chain stopped at a failed settings provider close (no ``finally``
+    after it) or at a failed settings pool close (no ``finally`` after that), which
+    leaves retrieval and the access pool open at every such shutdown.
+    """
+    closed: list[str] = []
+    failure = ConnectionError(failing)
+
+    def closer(name: str) -> AsyncMock:
+        """Return a close that records ``name``, and raises when ``name`` is the failing one."""
+
+        def close() -> None:
+            closed.append(name)
+            if name == failing:
+                raise failure
+
+        return AsyncMock(side_effect=close)
+
+    resources = _access_resources(monkeypatch, AsyncMock())
+    resources.aclose = closer("access pool")
+    application, _, connect = _postgres_application(monkeypatch, beyond=())
+    connect.return_value = SimpleNamespace(aclose=closer("retrieval"))
+    await application.start()
+    assert application.config_provider is not None
+    monkeypatch.setattr(application.config_provider, "aclose", closer("settings provider"))
+    monkeypatch.setattr(
+        application, "_config_engine", SimpleNamespace(dispose=closer("settings pool"))
+    )
+
+    with pytest.raises(ConnectionError) as raised:
+        await application.aclose()
+
+    assert raised.value is failure
+    assert closed == ["settings provider", "settings pool", "retrieval", "access pool"]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_reader_application_refuses_a_writable_access_login_before_retrieval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An access login that can write to an access table stops the start before retrieval.
+
+    Kills: the access login's check run after retrieval connects, or not at all.
+    """
+    refusal = HarborConfigurationError("HARBORRAG_ACCESS_DB_URL names a login that can write")
+    _access_resources(monkeypatch, AsyncMock(side_effect=refusal))
+    connect = AsyncMock()
+    monkeypatch.setattr(_CONNECT_RETRIEVAL, connect)
+    application = open_reader_application(RuntimeSettings())
+
+    try:
+        with pytest.raises(HarborConfigurationError, match="HARBORRAG_ACCESS_DB_URL"):
+            await application.start()
+    finally:
+        await application.aclose()
+
+    connect.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_reader_invocation_uses_shared_execution_audit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """A reader tool call writes the shared execution audit without opening retrieval."""
     audit_path = tmp_path / "execution.jsonl"
     monkeypatch.setenv("HARBORRAG_TOOL_EXECUTION_AUDIT_PATH", str(audit_path))
     application = open_reader_application(RuntimeSettings())
-    context = ToolInvocationContext(AccessContext(principal_id="reader", tenant_id="acme"))
+    context = ToolInvocationContext(
+        AccessContext(principal_id="reader", tenant_id=TenantId("acme"))
+    )
 
     result = await application.invoker.invoke("describe_graph", {}, context=context)
 
@@ -142,6 +308,7 @@ async def test_reader_invocation_uses_shared_execution_audit(
 
 @pytest.mark.asyncio
 async def test_reader_application_offers_a_tenant_directory_only_over_postgres() -> None:
+    """The reader application offers a tenant directory over Postgres and none over SQLite."""
     over_postgres = open_reader_application(RuntimeSettings(control_db_url=_POSTGRES_URL))
     over_sqlite = open_reader_application(RuntimeSettings())
     try:
@@ -153,6 +320,7 @@ async def test_reader_application_offers_a_tenant_directory_only_over_postgres()
 
 
 def test_mcp_factory_uses_reader_application_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The MCP factory uses the reader application's tool catalog, not its own."""
     application = open_reader_application(RuntimeSettings())
 
     def unexpected_catalog(*args: object, **kwargs: object) -> None:

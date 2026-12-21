@@ -1,11 +1,12 @@
-"""Issue, list and revoke MCP reader keys.
+"""List and revoke API keys, and the helpers ``auth bootstrap-admin`` issues its key with.
 
-The secret is written once to a file the operator names, created with
-``O_EXCL`` and mode 0600, and never printed: terminal scrollback, shell
-recordings and CI logs all outlive a key's usefulness. The control database DSN is
-read from the file ``HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE`` names, so it never appears
-in argv or shell history. Operator notices go through the CLI log, which the kernel
-holds until the command succeeds, so a failure's stderr is its error report alone.
+A key's secret is written once to a file the operator names, created with ``O_EXCL``
+and mode 0600, and never printed: terminal scrollback, shell recordings and CI logs all
+outlive a key's usefulness. The control database DSN is read from the file
+``HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE`` names, so it never appears in argv or shell
+history. Operator notices go through the CLI log, which the kernel holds until the
+command succeeds, so a failure's stderr is its error report alone; only the local SQLite
+warning is released at once, because a failure on the wrong database needs that hint.
 """
 
 from __future__ import annotations
@@ -39,7 +40,6 @@ from harborrag_app.cli.invoke import (
     release_held_logs,
     run_standalone,
 )
-from harborrag_app.cli.project import invocation_path
 from harborrag_app.cli.typer_app import new_typer
 from harborrag_app.operations.errors import ErrorBody
 from harborrag_core.contracts.errors import HarborConfigurationError
@@ -48,17 +48,19 @@ from harborrag_core.invariants import HarborInvariantError
 if TYPE_CHECKING:
     from pydantic import ValidationError
 
+    from harborrag_runtime.config.settings import RuntimeSettings
+
 logger = logging.getLogger("harborrag.app.cli.auth_keys")
 
-app = new_typer(no_args_is_help=True, help="Hashed, tenant-bound MCP reader keys with a TTL.")
+app = new_typer(no_args_is_help=True, help="List and revoke hashed, tenant-bound API keys.")
 
-_DURATION_RE = re.compile(r"^(\d{1,6})([dhm])$")  # bounded: no OverflowError from timedelta
+_DURATION_RE = re.compile(r"^(\d{1,6})([dhm])$")
+"""At most six digits, so ``timedelta`` never overflows."""
 _UNITS = {"d": timedelta(days=1), "h": timedelta(hours=1), "m": timedelta(minutes=1)}
 
 
 def parse_duration(value: str) -> timedelta:
     """``90d``, ``12h`` or ``30m``; the key policy applies its own limits."""
-
     match = _DURATION_RE.fullmatch(value.strip())
     if match is None:
         raise typer.BadParameter("use a number followed by d, h or m, for example 30d or 12h")
@@ -71,7 +73,6 @@ def operator_identity() -> str:
     A user with no name, such as a container running as an arbitrary UID with no
     passwd entry, is recorded by its numeric ID instead of failing the command.
     """
-
     try:
         user = getpass.getuser()
     except (ImportError, KeyError, OSError):
@@ -84,7 +85,6 @@ DEFAULT_KEY_DIR = Path("~/.harborrag/keys")
 
 def default_secret_output(name: str) -> Path:
     """``~/.harborrag/keys/<name>.key``: private to the operator, created on demand."""
-
     return (DEFAULT_KEY_DIR / f"{name}.key").expanduser()
 
 
@@ -95,11 +95,14 @@ def check_secret_output(path: Path) -> None:
     is each missing directory above it: the common first run is a fresh operator
     machine, and the MCP server refuses to start when ``~/.harborrag``, its default
     audit directory, is open to other users. An existing directory keeps its mode.
-    One that other users can write to is still refused, and so is an existing file.
+    One that other users can write to is still refused, and so is an existing file or
+    symlink, even a dangling one.
     """
-
-    if path.exists():
-        raise typer.BadParameter(f"{path} already exists; choose a new file for the secret")
+    if os.path.lexists(path):
+        raise typer.BadParameter(
+            f"{path} already exists; remove it if a bootstrap that never completed left it, "
+            "or choose a new file with --secret-output"
+        )
     parent = path.resolve().parent
     if not parent.exists():
         try:
@@ -115,17 +118,48 @@ def check_secret_output(path: Path) -> None:
 
 
 def _make_private_directories(directory: Path) -> None:
-    """Create ``directory`` and each missing directory above it with mode 0700."""
+    """Create ``directory`` and each missing directory above it with mode 0700.
+
+    Each one is synced into its parent, so a secret written below survives a power loss.
+    """
     missing = [path for path in (directory, *directory.parents) if not path.exists()]
     for path in reversed(missing):
         path.mkdir(mode=0o700, exist_ok=True)
+        _sync_directory(path.parent)
 
 
 def write_secret_file(path: Path, secret: str) -> None:
-    # O_EXCL: fail if the file appeared meanwhile. 0600: owner-only from the start.
+    """Write ``secret`` to a new owner-only file and sync it, failing if the file exists.
+
+    The file and then its directory are synced before this returns, so a key committed
+    afterwards never outlives its secret in a power loss. A failure after the file was
+    created, the syncs included, removes it, so a retry is not blocked. A file that already
+    existed is never touched: ``O_EXCL`` fails before anything is removed.
+    """
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="ascii") as handle:
-        handle.write(secret + "\n")
+    try:
+        with os.fdopen(descriptor, "w", encoding="ascii") as handle:
+            handle.write(secret + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        _sync_directory(path.parent)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _sync_directory(directory: Path) -> None:
+    """Sync a directory so a file just created in it survives a power loss.
+
+    Does nothing on Windows, which has no ``O_DIRECTORY`` and cannot open a directory.
+    """
+    if not hasattr(os, "O_DIRECTORY"):
+        return
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 MANAGEMENT_DSN_FILE_ENV = "HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE"
@@ -149,7 +183,6 @@ def read_management_dsn() -> str:
             readable by other users, is unreadable, is not UTF-8 or is empty; reported
             as the operator's configuration error.
     """
-
     location = os.environ.get(MANAGEMENT_DSN_FILE_ENV, "").strip()
     if not location:
         raise LocalSetupError(
@@ -205,7 +238,7 @@ async def _guarded[T](operation: Awaitable[T]) -> T:
     exception reaches the error boundary, which reports it without its text.
     """
     from harborrag_core.ports.api_keys import AuthStoreUnavailable
-    from harborrag_engine.security import ApiKeyPolicyError, TenantNotFound
+    from harborrag_engine.security import ApiKeyPolicyError
     from harborrag_runtime.security.api_key_operations import (
         ApiKeyRejected,
         ApiKeySchemaBehind,
@@ -215,8 +248,6 @@ async def _guarded[T](operation: Awaitable[T]) -> T:
 
     try:
         return await operation
-    except TenantNotFound as error:
-        raise ReportedError(ErrorBody(422, "reference_not_found", str(error))) from error
     except ApiKeyPolicyError as error:
         raise ReportedError(ErrorBody(422, "validation_error", str(error))) from error
     except (ApiKeySchemaMissing, ApiKeySchemaBehind, ApiKeySchemaUnstamped) as error:
@@ -241,7 +272,6 @@ def settings_overrides(root: Path | None) -> dict[str, Any]:
     environment the server runs with; an exported variable wins. The control
     database never comes from the checkout: ``read_management_dsn`` supplies it.
     """
-
     from harborrag_runtime.config.checkout import checkout_environment_name
 
     overrides: dict[str, Any] = {}
@@ -257,18 +287,23 @@ def settings_overrides(root: Path | None) -> dict[str, Any]:
 _CONTROL_DB_VARIABLE = "HARBORRAG_CONTROL_DB_URL"
 
 
-def _settings() -> Any:
-    """Runtime settings for the control database, whose DSN is the management DSN file's.
+def runtime_settings() -> RuntimeSettings:
+    """Runtime settings for the control database, shared by the operator commands.
+
+    The DSN is the management DSN file's.
 
     A DSN that names SQLite is warned about at once: no MCP server reads a local
     SQLite file, so a failure on that database needs the hint.
+
+    Returns:
+        Settings read from the DSN file, the environment and, in a checkout, its
+        ``env/.env.api``.
 
     Raises:
         LocalSetupError: The DSN file or the settings are invalid; reported as the
             operator's configuration error. A rule the DSN breaks names the DSN file,
             since ``HARBORRAG_CONTROL_DB_URL`` has no effect here.
     """
-
     from pydantic import ValidationError
 
     from harborrag_app.cli.project import find_legacy_checkout
@@ -310,118 +345,9 @@ def _dsn_file_error(error: ValidationError) -> HarborConfigurationError | None:
     return None
 
 
-@app.command("create")
-def create(  # noqa: PLR0913 - one parameter per documented option, plus the global options
-    owner: Annotated[str, typer.Option("--owner", help="user-<name> or svc-<name>.")],
-    name: Annotated[str, typer.Option("--name", help="Device or workload, e.g. alex-laptop.")],
-    expires_in: Annotated[
-        str, typer.Option("--expires-in", help="Lifetime such as 30d or 12h; required.")
-    ],
-    secret_output: Annotated[
-        Path | None,
-        typer.Option(
-            "--secret-output",
-            callback=invocation_path(),
-            help="New file to receive the key (mode 0600); default ~/.harborrag/keys/<name>.key.",
-        ),
-    ] = None,
-    migrate: Annotated[
-        bool,
-        typer.Option(
-            "--migrate",
-            help="Apply pending control-plane migrations if the key table is missing.",
-        ),
-    ] = False,
-    tenant: Annotated[
-        str | None,
-        typer.Option(
-            "--tenant",
-            metavar="TENANT_ID",
-            help=(
-                "Tenant that owns the key; required. Never defaults: "
-                f"{TENANT_ENV} and the profile are ignored."
-            ),
-            rich_help_panel=GLOBAL_OPTIONS_PANEL,
-        ),
-    ] = None,
-    output: OutputOption = None,
-    profile: ProfileOption = None,
-    config: ConfigOption = None,
-    yes: YesOption = False,
-) -> None:
-    """Create a reader key for an explicit tenant; the secret goes only to the output file.
-
-    Prints the key's id, tenant, owner, name, expiry and the file holding the secret.
-    """
-
-    if tenant is None:
-        raise typer.BadParameter(
-            "pass an explicit --tenant; creating never uses the default tenant "
-            "or HARBORRAG_TENANT_ID"
-        )
-    resolved = current_globals(
-        tenant=tenant, output=output, profile=profile, config=config, yes=yes
-    )
-    lifetime = parse_duration(expires_in)
-    operator = operator_identity()
-
-    async def call() -> object:
-        from harborrag_engine.security import ApiKeyPolicyError, check_key_name
-        from harborrag_runtime.security import api_key_operations  # noqa: PLC0415
-
-        settings = _settings()  # refuse to start before touching the filesystem
-        try:
-            check_key_name(name)  # before the name becomes a path whose directories get created
-        except ApiKeyPolicyError as error:
-            raise ReportedError(ErrorBody(422, "validation_error", str(error))) from error
-        destination = secret_output or default_secret_output(name)
-        check_secret_output(destination)
-        if await _guarded(api_key_operations.ensure_key_schema(settings, migrate=migrate)):
-            logger.warning("applied the pending control-plane migrations")
-        created = await _guarded(
-            api_key_operations.create_key(
-                settings,
-                operator=operator,
-                tenant_id=resolved.tenant,
-                owner=owner,
-                name=name,
-                lifetime=lifetime,
-            )
-        )
-        try:
-            write_secret_file(destination, created.raw_key)
-        except OSError:
-            await _guarded(
-                api_key_operations.revoke_key(
-                    settings,
-                    operator=operator,
-                    key_id=created.key_id,
-                    reason="secret delivery failed",
-                )
-            )
-            raise ReportedError(
-                ErrorBody(
-                    500,
-                    "internal_error",
-                    "could not write the secret file; the key was revoked, "
-                    "fix the path and create a new one",
-                    {"key_id": created.key_id},
-                )
-            ) from None
-        return {
-            "key_id": created.key_id,
-            "tenant_id": created.tenant_id,
-            "owner": created.owner,
-            "name": created.name,
-            "expires_at": created.expires_at.isoformat(),
-            "secret_written_to": str(destination),
-        }
-
-    run_standalone(call, globals=resolved)
-
-
 @app.command("list")
 def list_keys(
+    *,
     tenant: TenantOption = None,
     output: OutputOption = None,
     profile: ProfileOption = None,
@@ -429,7 +355,6 @@ def list_keys(
     yes: YesOption = False,
 ) -> None:
     """List the tenant's keys with their state; never shows hashes or secrets."""
-
     resolved = current_globals(
         tenant=tenant, output=output, profile=profile, config=config, yes=yes
     )
@@ -438,9 +363,11 @@ def list_keys(
     async def call() -> object:
         from harborrag_runtime.security import api_key_operations  # noqa: PLC0415
 
-        settings = _settings()
+        settings = runtime_settings()
         await _guarded(
-            api_key_operations.ensure_key_schema(settings, migrate=False, require_head=False)
+            api_key_operations.ensure_key_schema(
+                settings, migrate=False, need=api_key_operations.KeySchemaNeed.KEYS_MOVED
+            )
         )
         keys = await _guarded(
             api_key_operations.list_keys(settings, operator=operator, tenant_id=resolved.tenant)
@@ -452,13 +379,22 @@ def list_keys(
 
 @app.command("revoke")
 def revoke(  # noqa: PLR0913 - the selectors plus the global options
-    reason: Annotated[str, typer.Option("--reason", help="Recorded in the audit trail.")],
+    *,
+    reason: Annotated[
+        str, typer.Option("--reason", help="Stored with the key, not in the audit log.")
+    ],
     key_id: Annotated[
         str | None, typer.Option("--key-id", help="One key; do not combine with --tenant.")
     ] = None,
     owner: Annotated[
         str | None,
-        typer.Option("--owner", help="Every active key of one owner; needs an explicit --tenant."),
+        typer.Option(
+            "--owner",
+            help=(
+                "Every active key of one owner: user:<user_id>, group:<group_id>, or a "
+                "migrated key's old owner; needs an explicit --tenant."
+            ),
+        ),
     ] = None,
     tenant: Annotated[
         str | None,
@@ -479,9 +415,9 @@ def revoke(  # noqa: PLR0913 - the selectors plus the global options
 ) -> None:
     """Revoke one key by id, or all active keys of an owner in a tenant (offboarding).
 
-    Pass --key-id alone, or --owner together with an explicit --tenant.
+    Pass --key-id alone, or --owner together with an explicit --tenant. The HTTP API may
+    accept the key for up to HARBORRAG_ACCESS_CACHE_TTL_SECONDS more, 60 by default.
     """
-
     by_id = key_id is not None and tenant is None and owner is None
     by_owner = key_id is None and tenant is not None and owner is not None
     if not (by_id or by_owner):
@@ -497,9 +433,11 @@ def revoke(  # noqa: PLR0913 - the selectors plus the global options
     async def call() -> object:
         from harborrag_runtime.security import api_key_operations  # noqa: PLC0415
 
-        settings = _settings()
+        settings = runtime_settings()
         await _guarded(
-            api_key_operations.ensure_key_schema(settings, migrate=False, require_head=False)
+            api_key_operations.ensure_key_schema(
+                settings, migrate=False, need=api_key_operations.KeySchemaNeed.KEYS_MOVED
+            )
         )
         if key_id is not None:
             outcome = await _guarded(

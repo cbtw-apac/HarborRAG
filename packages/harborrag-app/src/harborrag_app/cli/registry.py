@@ -13,7 +13,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 COMMAND_OPERATIONS: Mapping[str, str] = {
-    "me": "me",
     "projects list": "list_projects",
     "projects get": "get_project",
     "projects create": "put_project",
@@ -42,7 +41,32 @@ COMMAND_OPERATIONS: Mapping[str, str] = {
 }
 """The operationId each command calls, keyed by its path after ``harborrag``."""
 
+ACCESS_ADMIN_REASON = (
+    "Access administration is done over HTTP; "
+    "the CLI bootstraps the first admin and lists or revokes keys locally"
+)
+ACCESS_ADMIN_OPERATIONS = (
+    "create_user",
+    "list_users",
+    "create_group",
+    "list_groups",
+    "delete_group",
+    "add_member",
+    "list_members",
+    "remove_member",
+    "create_grant",
+    "list_grants",
+    "revoke_grant",
+    "issue_key",
+    "list_keys",
+    "revoke_key",
+    "explain_access",
+)
+
 HTTP_ONLY: Mapping[str, str] = {
+    "me": "Describes the presented API key; the CLI acts as the local operator",
+    "search": "Searches as the presented key; the CLI chats instead",
+    "read_evidence": "Reads a search hit's passage as the presented key; the CLI chats instead",
     "create_chat_session": "Chat sessions belong to the web chat; `chat --session-id` continues one",
     "list_chat_sessions": "Browsing chat history is a web console view",
     "list_conversation_messages": "Reading back a session's messages is a web console view",
@@ -56,17 +80,29 @@ HTTP_ONLY: Mapping[str, str] = {
     "pause_schedule": "Schedules are managed over HTTP; no `schedules` command yet",
     "resume_schedule": "Schedules are managed over HTTP; no `schedules` command yet",
     "trigger_schedule": "Schedules are managed over HTTP; no `schedules` command yet",
+    **dict.fromkeys(ACCESS_ADMIN_OPERATIONS, ACCESS_ADMIN_REASON),
     "healthz": "Liveness probe for the orchestrator",
     "readyz": "Readiness probe for the orchestrator; `doctor` runs the same checks locally",
 }
 """Operations with no command, by operationId, with the reason."""
 
 CLI_ONLY: Mapping[str, str] = {
+    "me": "Shows the local operator the CLI acts as",
     "doctor": "Checks the local project, configuration and services",
     "settings import": "Writes a settings file as one revision; no HTTP route in v2.0.0",
     "settings export": "Prints the stored overrides as a settings file; no HTTP route in v2.0.0",
-    "auth keys create": "MCP reader keys are managed from the CLI until v2.1.0",
-    "auth keys list": "MCP reader keys are managed from the CLI until v2.1.0",
-    "auth keys revoke": "MCP reader keys are managed from the CLI until v2.1.0",
+    "auth keys list": (
+        "The CLI lists keys from the local control database; over HTTP use GET /v1/admin/keys"
+    ),
+    "auth keys revoke": (
+        "The CLI revokes keys in the local control database; over HTTP use "
+        "DELETE /v1/admin/keys/{key_id}"
+    ),
+    "auth bootstrap-admin": "A tenant's first admin comes only from an operator command",
+    "labels backfill": "Labels stored points and graph records in place; an operator command",
+    "labels verify": (
+        "Checks stored points and graph records carry their labels; writes no label and "
+        "creates no collection"
+    ),
 }
 """Commands with no operation, by path after ``harborrag``, with the reason."""
