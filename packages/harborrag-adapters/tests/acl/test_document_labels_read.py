@@ -100,7 +100,7 @@ async def test_document_labels_leaves_out_unlabelled_and_unknown(stored: StoredD
     """
     labelled = [
         stored.world.document(source_key, CANARY_DOCUMENT_NAME)
-        for source_key in ("cpm", "arch", "tenantb")
+        for source_key in ("employees", "arch", "tenantb")
     ]
 
     labels = await stored.repository.document_labels(

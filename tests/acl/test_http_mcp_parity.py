@@ -58,7 +58,7 @@ ALL_DOCUMENT_IDS = frozenset(
     str(canary_document_id(document)) for document in CANARY_CORPUS.documents
 )
 CANARY_TOKEN = re.compile(r"CANARY(?:-[A-Z]+)+")
-"""A canary token, such as ``CANARY-CPM`` or ``CANARY-CPM-SUPERSEDED``, matched whole."""
+"""A canary token, such as ``CANARY-EMPLOYEES`` or ``CANARY-EMPLOYEES-SUPERSEDED``, matched whole."""
 GRANTED_NARROWINGS: tuple[tuple[Mapping[str, object], tuple[str, ...]], ...] = (
     ({"source_ids": [str(canary_source_id("tech"))]}, ("tech",)),
     ({"project_ids": [PROJECT_A]}, ("tech",)),
@@ -69,7 +69,7 @@ eng.user's grants cover the technical source of project A but not the project, s
 project A narrows to that one source.
 """
 REFUSED_NARROWINGS: tuple[Mapping[str, object], ...] = (
-    {"source_ids": [str(canary_source_id("cpm"))]},
+    {"source_ids": [str(canary_source_id("employees"))]},
     {"source_ids": ["src_random"]},
     {"project_ids": [PROJECT_B]},
 )
@@ -163,8 +163,8 @@ def _mentioned_documents(serialized: str) -> set[str]:
 def _tokens(serialized: str) -> set[str]:
     """Return every canary token in ``serialized``, with each token's shorter prefixes.
 
-    ``CANARY-CPM-SUPERSEDED`` also counts as ``CANARY-CPM``, so a ``never_find`` naming the
-    CPM canary catches a superseded CPM passage.
+    ``CANARY-EMPLOYEES-SUPERSEDED`` also counts as ``CANARY-EMPLOYEES``, so a ``never_find`` naming the
+    EMPLOYEES canary catches a superseded EMPLOYEES passage.
     """
     tokens: set[str] = set()
     for token in CANARY_TOKEN.findall(serialized):
@@ -291,7 +291,7 @@ async def test_eng_user_mcp_and_http_return_the_same_documents(
     Both answers hold exactly the technical and internal documents, the whole in-scope set,
     and neither names a canary eng.user must never find.
 
-    Kills: MCP building a whole-tenant context, so MCP finds CPM and HTTP does not.
+    Kills: MCP building a whole-tenant context, so MCP finds EMPLOYEES and HTTP does not.
     """
     expected = _expected(ENG_USER)
 
@@ -317,7 +317,7 @@ async def test_named_sources_and_projects_narrow_both_surfaces_alike(
     which is PostgreSQL in the ``server`` world.
 
     Kills: MCP ignoring the names, which returns the internal documents too; a partly
-    granted project widened to the whole project, which returns CPM and RHR documents; and
+    granted project widened to the whole project, which returns EMPLOYEES and RECRUITING documents; and
     narrowing resolved without the PostgreSQL ``locate``, which counts fewer than two
     lookups.
     """
@@ -338,7 +338,7 @@ async def test_naming_an_item_outside_the_grants_is_not_found_on_both_surfaces(
     world_reader: PermissionReader,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """eng.user naming CPM, a missing source or another tenant's project is not found alike.
+    """eng.user naming EMPLOYEES, a missing source or another tenant's project is not found alike.
 
     HTTP answers the 404 envelope and MCP the not-found text, after one lookup each in the
     permission store the world reads, and before any embedding or vector read.

@@ -44,7 +44,7 @@ from harborrag_core.schemas.ids import (
     new_grant_id,
 )
 from harborrag_core.security.access_rules import DocumentFacts
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT, CBTW
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT, TENANT_A
 from harborrag_core.security.grants import Grant, GrantRole, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_runtime.testing.acl_postgres import database_from_template, enable_login
@@ -226,7 +226,7 @@ class InMemoryWorld:
             Grant(
                 new_grant_id(),
                 group_id,
-                ResourceRef(TenantId(CBTW), all_tenants=True),
+                ResourceRef(TenantId(TENANT_A), all_tenants=True),
                 GrantRole.READER,
             )
         )

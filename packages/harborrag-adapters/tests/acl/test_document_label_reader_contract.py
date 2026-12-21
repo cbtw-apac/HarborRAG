@@ -39,7 +39,7 @@ from harborrag_core.ports.labels import DocumentLabelReaderPort, UnmappedConnect
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
-    CBTW,
+    TENANT_A,
     TENANT_B,
     canary_project_id,
     canary_source_id,
@@ -472,31 +472,31 @@ def _labels(source_key: str) -> SourceLabels:
 
 
 async def _seed(world: LabelWorld) -> None:
-    """Seed seven labelled documents in ``cpm`` and ``tech``, one unmapped, one in tenant B.
+    """Seed seven labelled documents in ``employees`` and ``tech``, one unmapped, one in tenant B.
 
-    ``doc-cpm-1`` has a retired and an active version, and ``build-tech-1`` lists a ``cpm``
+    ``doc-employees-1`` has a retired and an active version, and ``build-tech-1`` lists a ``employees``
     document among its inputs.
     """
-    for key in ("cpm", "tech", "tenantb"):
+    for key in ("employees", "tech", "tenantb"):
         await world.add_source(key, _labels(key))
     for number in range(1, 5):
         await world.add_document(
-            CBTW,
-            f"doc-cpm-{number}",
-            connection_id="cpm",
-            source_scope_id="scope-cpm-a" if number <= 2 else "scope-cpm-b",
-            labels=_labels("cpm"),
+            TENANT_A,
+            f"doc-employees-{number}",
+            connection_id="employees",
+            source_scope_id="scope-employees-a" if number <= 2 else "scope-employees-b",
+            labels=_labels("employees"),
         )
     for number in range(1, 4):
         await world.add_document(
-            CBTW,
+            TENANT_A,
             f"doc-tech-{number}",
             connection_id="tech",
             source_scope_id="scope-tech",
             labels=_labels("tech"),
         )
     await world.add_document(
-        CBTW, "doc-ghost-1", connection_id="ghost", source_scope_id="scope-ghost", labels=None
+        TENANT_A, "doc-ghost-1", connection_id="ghost", source_scope_id="scope-ghost", labels=None
     )
     await world.add_document(
         TENANT_B,
@@ -506,23 +506,23 @@ async def _seed(world: LabelWorld) -> None:
         labels=_labels("tenantb"),
     )
     await world.add_version(
-        CBTW, "ver-cpm-1a", document_id="doc-cpm-1", active=False, evidence_points=5
+        TENANT_A, "ver-employees-1a", document_id="doc-employees-1", active=False, evidence_points=5
     )
     await world.add_version(
-        CBTW, "ver-cpm-1b", document_id="doc-cpm-1", active=True, evidence_points=2
+        TENANT_A, "ver-employees-1b", document_id="doc-employees-1", active=True, evidence_points=2
     )
     await world.add_version(
-        CBTW, "ver-cpm-2a", document_id="doc-cpm-2", active=True, evidence_points=3
+        TENANT_A, "ver-employees-2a", document_id="doc-employees-2", active=True, evidence_points=3
     )
     await world.add_version(
-        CBTW, "ver-tech-1a", document_id="doc-tech-1", active=True, evidence_points=7
+        TENANT_A, "ver-tech-1a", document_id="doc-tech-1", active=True, evidence_points=7
     )
     await world.add_version(
         TENANT_B, "ver-tb-1a", document_id="doc-tenantb-1", active=True, evidence_points=1
     )
-    await world.add_build(CBTW, "build-cpm-1", document_id="doc-cpm-1")
+    await world.add_build(TENANT_A, "build-employees-1", document_id="doc-employees-1")
     await world.add_build(
-        CBTW, "build-tech-1", document_id="doc-tech-1", input_document_ids=["doc-cpm-2"]
+        TENANT_A, "build-tech-1", document_id="doc-tech-1", input_document_ids=["doc-employees-2"]
     )
     await world.add_build(TENANT_B, "build-tb-1", document_id="doc-tenantb-1")
 
@@ -537,11 +537,11 @@ async def test_summary_counts_documents_per_source_and_unmapped_per_connection(
     """
     await _seed(label_reader)
 
-    summary = await label_reader.reader.summary(CBTW)
+    summary = await label_reader.reader.summary(TENANT_A)
 
-    assert summary.tenant_id == CBTW
+    assert summary.tenant_id == TENANT_A
     assert [(s.labels, s.documents, s.source_scope_ids) for s in summary.sources] == [
-        (_labels("cpm"), 4, ("scope-cpm-a", "scope-cpm-b")),
+        (_labels("employees"), 4, ("scope-employees-a", "scope-employees-b")),
         (_labels("tech"), 3, ("scope-tech",)),
     ]
     assert summary.unmapped == (UnmappedConnection("ghost", 1),)
@@ -556,16 +556,16 @@ async def test_summary_lists_the_earlier_scopes_of_a_connection(label_reader: La
     verify; and another connection's, tenant's or unmapped connection's scope listed.
     """
     await _seed(label_reader)
-    await label_reader.add_scope(CBTW, "scope-cpm-a", connection_id="cpm")
-    await label_reader.add_scope(CBTW, "scope-cpm-earlier", connection_id="cpm")
-    await label_reader.add_scope(CBTW, "scope-ghost-earlier", connection_id="ghost")
+    await label_reader.add_scope(TENANT_A, "scope-employees-a", connection_id="employees")
+    await label_reader.add_scope(TENANT_A, "scope-employees-earlier", connection_id="employees")
+    await label_reader.add_scope(TENANT_A, "scope-ghost-earlier", connection_id="ghost")
     await label_reader.add_scope(TENANT_B, "scope-b-earlier", connection_id="tenantb")
 
-    everything = await label_reader.reader.summary(CBTW)
-    tech = await label_reader.reader.summary(CBTW, source_ids={_labels("tech").source_id})
+    everything = await label_reader.reader.summary(TENANT_A)
+    tech = await label_reader.reader.summary(TENANT_A, source_ids={_labels("tech").source_id})
 
     assert [s.source_scope_ids for s in everything.sources] == [
-        ("scope-cpm-a", "scope-cpm-b", "scope-cpm-earlier"),
+        ("scope-employees-a", "scope-employees-b", "scope-employees-earlier"),
         ("scope-tech",),
     ]
     assert [s.source_scope_ids for s in tech.sources] == [("scope-tech",)]
@@ -578,7 +578,7 @@ async def test_summary_filters_by_source_ids(label_reader: LabelWorld) -> None:
     """
     await _seed(label_reader)
 
-    summary = await label_reader.reader.summary(CBTW, source_ids={_labels("tech").source_id})
+    summary = await label_reader.reader.summary(TENANT_A, source_ids={_labels("tech").source_id})
 
     assert [s.labels for s in summary.sources] == [_labels("tech")]
     assert summary.unmapped == (UnmappedConnection("ghost", 1),)
@@ -595,7 +595,7 @@ async def test_page_walks_by_document_id_without_overlap_or_gap(label_reader: La
     after: str | None = None
     for _ in range(UNBOUNDED):
         page = await label_reader.reader.page(
-            CBTW, _labels("cpm").source_id, after=after, limit=PAGE_SIZE
+            TENANT_A, _labels("employees").source_id, after=after, limit=PAGE_SIZE
         )
         if not page.document_ids:
             assert page.next_after is None
@@ -606,7 +606,7 @@ async def test_page_walks_by_document_id_without_overlap_or_gap(label_reader: La
         if len(walked) > UNBOUNDED:
             break
 
-    assert walked == ["doc-cpm-1", "doc-cpm-2", "doc-cpm-3", "doc-cpm-4"]
+    assert walked == ["doc-employees-1", "doc-employees-2", "doc-employees-3", "doc-employees-4"]
 
 
 async def test_page_gives_every_version_and_counts_only_active_manifests(
@@ -620,11 +620,11 @@ async def test_page_gives_every_version_and_counts_only_active_manifests(
     await _seed(label_reader)
 
     page = await label_reader.reader.page(
-        CBTW, _labels("cpm").source_id, after=None, limit=UNBOUNDED
+        TENANT_A, _labels("employees").source_id, after=None, limit=UNBOUNDED
     )
 
-    assert page.version_ids == ("ver-cpm-1a", "ver-cpm-1b", "ver-cpm-2a")
-    assert page.active_version_ids == ("ver-cpm-1b", "ver-cpm-2a")
+    assert page.version_ids == ("ver-employees-1a", "ver-employees-1b", "ver-employees-2a")
+    assert page.active_version_ids == ("ver-employees-1b", "ver-employees-2a")
     assert page.expected_points == 5
 
 
@@ -634,18 +634,18 @@ async def test_page_gives_the_topology_builds_of_its_documents_only(
     """A build belongs to the document of its job, not to the documents it took as input.
 
     Mutant killed: builds selected through ``topology_build_documents``, which also lists a
-    build's input documents, so ``build-tech-1`` shows up in the ``cpm`` page.
+    build's input documents, so ``build-tech-1`` shows up in the ``employees`` page.
     """
     await _seed(label_reader)
 
-    cpm = await label_reader.reader.page(
-        CBTW, _labels("cpm").source_id, after=None, limit=UNBOUNDED
+    employees = await label_reader.reader.page(
+        TENANT_A, _labels("employees").source_id, after=None, limit=UNBOUNDED
     )
     tech = await label_reader.reader.page(
-        CBTW, _labels("tech").source_id, after=None, limit=UNBOUNDED
+        TENANT_A, _labels("tech").source_id, after=None, limit=UNBOUNDED
     )
 
-    assert cpm.build_ids == ("build-cpm-1",)
+    assert employees.build_ids == ("build-employees-1",)
     assert tech.build_ids == ("build-tech-1",)
 
 
@@ -653,12 +653,14 @@ async def test_page_never_crosses_tenants(label_reader: LabelWorld) -> None:
     """A source ID read under another tenant finds nothing, and each tenant sees its own.
 
     Mutant killed: the ``tenant_id`` predicate dropped from the page or the summary, which
-    shows ``cpm``'s documents to tenant B.
+    shows ``employees``'s documents to tenant B.
     """
     await _seed(label_reader)
     reader = label_reader.reader
 
-    foreign = await reader.page(TENANT_B, _labels("cpm").source_id, after=None, limit=UNBOUNDED)
+    foreign = await reader.page(
+        TENANT_B, _labels("employees").source_id, after=None, limit=UNBOUNDED
+    )
     own = await reader.page(TENANT_B, _labels("tenantb").source_id, after=None, limit=UNBOUNDED)
     summary = await reader.summary(TENANT_B)
 
@@ -680,11 +682,15 @@ async def test_tenant_exists_only_for_a_tenant_with_a_tenants_row(label_reader: 
     """
     await _seed(label_reader)
     await label_reader.add_document(
-        "CANARY-NO-ROW", "doc-no-row", connection_id="cpm", source_scope_id="scope-x", labels=None
+        "CANARY-NO-ROW",
+        "doc-no-row",
+        connection_id="employees",
+        source_scope_id="scope-x",
+        labels=None,
     )
     reader = label_reader.reader
 
-    assert await reader.tenant_exists(CBTW) is True
+    assert await reader.tenant_exists(TENANT_A) is True
     assert await reader.tenant_exists(TENANT_B) is True
     assert await reader.tenant_exists("CANARY-TYPO") is False
     assert await reader.tenant_exists("CANARY-NO-ROW") is False
@@ -696,25 +702,25 @@ async def test_fill_missing_uses_tenant_and_source_key_and_is_idempotent(
     """A document takes the labels of the same tenant's source whose key is its connection.
 
     Mutant killed: the join on ``connection_id`` alone, which gives tenant B's document the
-    labels of CBTW's ``cpm`` source.
+    labels of TENANT_A's ``employees`` source.
     """
     await _seed(label_reader)
     await label_reader.add_document(
-        CBTW, "doc-fill-1", connection_id="cpm", source_scope_id="scope-fill", labels=None
+        TENANT_A, "doc-fill-1", connection_id="employees", source_scope_id="scope-fill", labels=None
     )
     await label_reader.add_document(
-        TENANT_B, "doc-fill-b", connection_id="cpm", source_scope_id="scope-fill", labels=None
+        TENANT_B, "doc-fill-b", connection_id="employees", source_scope_id="scope-fill", labels=None
     )
     reader = label_reader.reader
 
     assert await reader.fill_missing(TENANT_B, limit=UNBOUNDED) == 0
     assert await label_reader.labels_of(TENANT_B, "doc-fill-b") is None
-    assert await reader.fill_missing(CBTW, limit=UNBOUNDED) == 1
-    assert await reader.fill_missing(CBTW, limit=UNBOUNDED) == 0
+    assert await reader.fill_missing(TENANT_A, limit=UNBOUNDED) == 1
+    assert await reader.fill_missing(TENANT_A, limit=UNBOUNDED) == 0
 
-    assert await label_reader.labels_of(CBTW, "doc-fill-1") == _labels("cpm")
-    assert await label_reader.labels_of(CBTW, "doc-ghost-1") is None
-    summary = await reader.summary(CBTW)
+    assert await label_reader.labels_of(TENANT_A, "doc-fill-1") == _labels("employees")
+    assert await label_reader.labels_of(TENANT_A, "doc-ghost-1") is None
+    summary = await reader.summary(TENANT_A)
     assert summary.sources[0].documents == 5
     assert summary.unmapped == (UnmappedConnection("ghost", 1),)
 
@@ -727,15 +733,15 @@ async def test_fill_missing_labels_at_most_limit_documents(label_reader: LabelWo
     await _seed(label_reader)
     for number in range(3):
         await label_reader.add_document(
-            CBTW,
+            TENANT_A,
             f"doc-fill-{number}",
             connection_id="tech",
             source_scope_id="scope-fill",
             labels=None,
         )
 
-    assert await label_reader.reader.fill_missing(CBTW, limit=2) == 2
-    assert await label_reader.reader.fill_missing(CBTW, limit=2) == 1
+    assert await label_reader.reader.fill_missing(TENANT_A, limit=2) == 2
+    assert await label_reader.reader.fill_missing(TENANT_A, limit=2) == 1
 
 
 async def test_reader_failure_raises_unavailable_not_empty(label_reader: LabelWorld) -> None:
@@ -749,10 +755,10 @@ async def test_reader_failure_raises_unavailable_not_empty(label_reader: LabelWo
     reader = label_reader.reader
 
     with pytest.raises(HarborUnavailableError):
-        await reader.tenant_exists(CBTW)
+        await reader.tenant_exists(TENANT_A)
     with pytest.raises(HarborUnavailableError):
-        await reader.summary(CBTW)
+        await reader.summary(TENANT_A)
     with pytest.raises(HarborUnavailableError):
-        await reader.page(CBTW, _labels("cpm").source_id, after=None, limit=PAGE_SIZE)
+        await reader.page(TENANT_A, _labels("employees").source_id, after=None, limit=PAGE_SIZE)
     with pytest.raises(HarborUnavailableError):
-        await reader.fill_missing(CBTW, limit=PAGE_SIZE)
+        await reader.fill_missing(TENANT_A, limit=PAGE_SIZE)

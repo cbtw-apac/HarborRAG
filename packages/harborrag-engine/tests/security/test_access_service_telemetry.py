@@ -17,8 +17,8 @@ from harborrag_core.security.api_keys import generate_key
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
-    CBTW,
     PROJECT_A,
+    TENANT_A,
     TENANT_B,
     canary_project_id,
 )
@@ -148,7 +148,7 @@ async def test_check_request_notes_the_caller_and_the_decided_tenant(
     assert record.key_id == store.key_id("hr.user")
     assert record.caller_kind is CallerKind.USER
     assert record.caller_id == store.user_id("hr.user")
-    assert record.tenant_id == CBTW
+    assert record.tenant_id == TENANT_A
     assert record.project_id == PROJECT_A
     assert record.grants_count == 3
     assert record.decision is AccessDecision.ALLOWED

@@ -205,7 +205,7 @@ HARBORRAG_ACL_TEST_FALKORDB_URL=redis://127.0.0.1:6379 \
 ### Reset the test tenants on a development stack
 
 `harborrag acl canary-reset --yes` puts the two test tenants of a running development stack,
-`CANARY-CBTW` and `CANARY-TENANT-B`, back to the canary corpus. It restores their users,
+`CANARY-TENANT-A` and `CANARY-TENANT-B`, back to the canary corpus. It restores their users,
 groups, memberships, grants and keys, and the projects, sources and documents the corpus
 names. It touches no other tenant.
 
@@ -300,7 +300,7 @@ expires. Both are UTC. Its shape:
   "environment": "dev",
   "issued_at": "<UTC time the reset started>",
   "expires_at": "<UTC time 7 days later>",
-  "tenants": ["CANARY-CBTW", "CANARY-TENANT-B"],
+  "tenants": ["CANARY-TENANT-A", "CANARY-TENANT-B"],
   "keys": {"<key name>": "<raw key>"},
   "admin_keys": {"<tenant>": "<raw key>"},
   "project_ids": {"<project key>": "<project id>"},
@@ -368,9 +368,9 @@ make acl-e2e PYTEST=.venv/bin/pytest
 The stack run skips the in-process checks and leaves PostgreSQL running by default.
 Strict mode treats those skips as failures. The demo changes grants and issues temporary
 keys. The suite records the existing IDs before each temporary write. If a response
-is lost, cleanup uses the admin lists to identify the new records and restores HR's CPM
-grant only if it is missing. If the admin API stays unreachable, reset the test tenants
-before rerunning. The stack retains audit history, the reusable user
+is lost, cleanup uses the admin lists to identify the new records and restores HR's grant on
+the `employees` source only if it is missing. If the admin API stays unreachable, reset the
+test tenants before rerunning. The stack retains audit history, the reusable user
 `demo.hr@example.com` and an answered chat session for `hr.user`.
 
 **Optional PostgreSQL outage.** This stops the entire database container, including any

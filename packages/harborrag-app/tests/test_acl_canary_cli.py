@@ -31,7 +31,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.ports.canary import CanarySourceSink
 from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CBTW, TENANT_B
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, TENANT_B
 from harborrag_engine.security import CanaryResetResult, CanarySnapshot
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.security import access_operations
@@ -40,17 +40,17 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 _SECRET_PREFIX = "hrk_"
 _OLD_KEYS = '{"version": 1, "keys": {"eng.user": "hrk_old_secret"}}\n'
-_FAILED_SOURCE = "canary source cpm: ingestion ing_4 ended failed with 0 failed items"
+_FAILED_SOURCE = "canary source employees: ingestion ing_4 ended failed with 0 failed items"
 _STARTED = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
 _UNWRITABLE = PermissionError(errno.EACCES, "Permission denied", "/hidden/.probe-name")
 _POSTGRES_URL = "postgresql+asyncpg://u:p@127.0.0.1:1/never"
 _SNAPSHOT = CanarySnapshot(
     users=frozenset({"acl.admin@example.com"}),
-    groups=frozenset({(CBTW, "ACL-Admins")}),
+    groups=frozenset({(TENANT_A, "ACL-Admins")}),
     memberships=frozenset(),
     grants=frozenset(),
     active_keys=frozenset(),
-    sources=frozenset({(CBTW, "canary-project-a", "cpm")}),
+    sources=frozenset({(TENANT_A, "canary-project-a", "employees")}),
 )
 
 
@@ -63,7 +63,10 @@ def _result() -> CanaryResetResult:
             }
         ),
         admin_keys=MappingProxyType(
-            {TenantId(TENANT_B): SecretStr("hrk_admin_b"), TenantId(CBTW): SecretStr("hrk_admin_a")}
+            {
+                TenantId(TENANT_B): SecretStr("hrk_admin_b"),
+                TenantId(TENANT_A): SecretStr("hrk_admin_a"),
+            }
         ),
         project_ids=MappingProxyType({p.key: ProjectId(p.key) for p in CANARY_CORPUS.projects}),
         source_ids=MappingProxyType(
@@ -246,9 +249,9 @@ def test_canary_reset_writes_a_0600_keys_file_and_prints_no_secret(
         "environment": "dev",
         "issued_at": "2026-12-01T09:30:00+00:00",
         "expires_at": "2026-12-08T09:30:00+00:00",
-        "tenants": [CBTW, TENANT_B],
+        "tenants": [TENANT_A, TENANT_B],
         "keys": {name: key.get_secret_value() for name, key in expected.keys.items()},
-        "admin_keys": {CBTW: "hrk_admin_a", TENANT_B: "hrk_admin_b"},
+        "admin_keys": {TENANT_A: "hrk_admin_a", TENANT_B: "hrk_admin_b"},
         "project_ids": dict(expected.project_ids),
         "source_ids": dict(expected.source_ids),
         "snapshot": _SNAPSHOT.digest(),
@@ -264,7 +267,7 @@ def test_canary_reset_summary_names_tenants_counts_file_and_snapshot(
 
     assert code == 0
     assert json.loads(out) == {
-        "tenants": [CBTW, TENANT_B],
+        "tenants": [TENANT_A, TENANT_B],
         "counts": {"keys": 6, "admin_keys": 2, "project_ids": 3, "source_ids": 6},
         "keys_file": str(_keys_file(cli_project)),
         "snapshot": _SNAPSHOT.digest(),
@@ -718,17 +721,20 @@ def test_canary_reset_refuses_a_keys_folder_it_cannot_write(
 ) -> None:
     """A keys folder this user cannot write exits 2 before the reset revokes any key.
 
-    The error names the folder and the reason, not the check's own file. Mutant killed:
-    the write check removed, so the reset runs and its keys are lost at the write.
+    The error names the folder and the reason, not the check's own file. The error panel
+    is read with its borders and line breaks flattened, because Rich wraps the reason
+    wherever the temporary path's length puts it. Mutant killed: the write check removed,
+    so the reset runs and its keys are lost at the write.
     """
     folder = _keys_file(cli_project).parent
     _refusing_mkstemp(monkeypatch, folder)
 
     code, _, err = _run(capsys, "--yes", "-o", "json")
+    message = " ".join(err.replace("│", " ").split())
 
     assert code == 2
-    assert "--keys-out" in err and str(folder) in err
-    assert "PermissionError: Permission denied" in err and ".probe-name" not in err
+    assert "--keys-out" in message and str(folder) in message
+    assert "PermissionError: Permission denied" in message and ".probe-name" not in message
     assert (reset.calls, served.opened) == ([], 0)
     assert not _keys_file(cli_project).exists()
 
@@ -912,10 +918,13 @@ def test_preflight_rejects_linked_canary_paths(
     target = outside / "private"
     target.write_text("original", encoding="utf-8")
     root = cli_project / "docs" / CANARY_FOLDER
-    source = root / CBTW / "cpm"
-    link = {"root": root, "tenant": root / CBTW, "source": source, "file": source / "canary.md"}[
-        component
-    ]
+    source = root / TENANT_A / "employees"
+    link = {
+        "root": root,
+        "tenant": root / TENANT_A,
+        "source": source,
+        "file": source / "canary.md",
+    }[component]
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(target if component == "file" else outside)
     code, _, err = _run(capsys, "--yes", "-o", "json")

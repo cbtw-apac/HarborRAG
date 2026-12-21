@@ -62,9 +62,9 @@ from harborrag_core.security.api_keys import generate_key
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
-    CBTW,
     PROJECT_A,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     canary_project_id,
 )
@@ -78,7 +78,7 @@ from .sql_world import SqlCanaryWorld
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
 ON_EVERY_STORE = pytest.mark.parametrize("world_backend", WORLD_BACKENDS, indirect=True)
-CBTW_ID = TenantId(CBTW)
+TENANT_A_ID = TenantId(TENANT_A)
 AT = CANARY_ISSUED_AT + timedelta(days=1)
 OPERATOR = AuditActor.system("test-operator")
 ADMINS = "ACL-Admins"
@@ -101,18 +101,18 @@ def _key_issue(owner: Caller) -> KeyIssue:
 
 
 def _new_group() -> NewGroup:
-    return NewGroup(CBTW_ID, new_group_id(), "Support")
+    return NewGroup(TENANT_A_ID, new_group_id(), "Support")
 
 
 async def _add_second_admin(store: AccessAdminStore) -> None:
     """Give the tenant another admin, in its own group, so that ``acl.admin`` may be removed."""
-    user = NewUser(CBTW_ID, new_user_id(), "second.admin@example.com", "Synthetic Person")
-    group = NewGroup(CBTW_ID, new_group_id(), "Second-Admins")
+    user = NewUser(TENANT_A_ID, new_user_id(), "second.admin@example.com", "Synthetic Person")
+    group = NewGroup(TENANT_A_ID, new_group_id(), "Second-Admins")
     for change in (
         user,
         group,
-        _admin_grant(group.group_id, ResourceRef(CBTW_ID)),
-        NewMembership(CBTW_ID, group.group_id, user.user_id),
+        _admin_grant(group.group_id, ResourceRef(TENANT_A_ID)),
+        NewMembership(TENANT_A_ID, group.group_id, user.user_id),
     ):
         await store.apply(change, actor=OPERATOR, at=AT)
 
@@ -141,11 +141,11 @@ async def test_an_actor_removed_from_its_admin_group_cannot_put_itself_back(
     """Kills the mutant: ``apply`` trusting the grants the service read before the removal."""
     actor, admins = _actor(admin_world), admin_world.group_id(ADMINS)
     user_id = admin_world.user_id("acl.admin")
-    removal = MembershipRemoval(CBTW_ID, admins, user_id)
+    removal = MembershipRemoval(TENANT_A_ID, admins, user_id)
     await _add_second_admin(admin_world.store)
     await admin_world.store.apply(removal, actor=OPERATOR, at=AT)
 
-    refusal = await _refused(admin_world, NewMembership(CBTW_ID, admins, user_id), actor)
+    refusal = await _refused(admin_world, NewMembership(TENANT_A_ID, admins, user_id), actor)
 
     assert refusal.forbidden
 
@@ -157,12 +157,12 @@ async def test_an_actor_whose_grant_was_revoked_cannot_grant_it_again(
     """Kills the mutant: the re-check reading memberships only, not the groups' grants."""
     actor, admins = _actor(admin_world), admin_world.group_id(ADMINS)
     await _add_second_admin(admin_world.store)
-    held = await admin_world.store.list_grants(CBTW_ID, group_id=admins, limit=100, after=None)
+    held = await admin_world.store.list_grants(TENANT_A_ID, group_id=admins, limit=100, after=None)
     for grant in held.items:
-        revocation = GrantRevocation(CBTW_ID, grant.grant_id)
+        revocation = GrantRevocation(TENANT_A_ID, grant.grant_id)
         await admin_world.store.apply(revocation, actor=OPERATOR, at=AT)
 
-    refusal = await _refused(admin_world, _admin_grant(admins, ResourceRef(CBTW_ID)), actor)
+    refusal = await _refused(admin_world, _admin_grant(admins, ResourceRef(TENANT_A_ID)), actor)
 
     assert refusal.forbidden
 
@@ -171,7 +171,7 @@ async def test_an_actor_whose_grant_was_revoked_cannot_grant_it_again(
 async def test_a_revoked_key_changes_nothing(admin_world: AdminWorld) -> None:
     """Kills the mutant: only the grants re-checked, so a revoked key still issues keys."""
     actor = _actor(admin_world)
-    revocation = KeyRevocation(CBTW_ID, admin_world.key_id("acl.admin"), "laptop lost")
+    revocation = KeyRevocation(TENANT_A_ID, admin_world.key_id("acl.admin"), "laptop lost")
     await admin_world.store.apply(revocation, actor=OPERATOR, at=AT)
 
     refusal = await _refused(admin_world, _new_group(), actor)
@@ -210,7 +210,7 @@ async def test_a_tenants_admin_changes_nothing_in_another_tenant(admin_world: Ad
 
 async def _give_all_tenants(world: AdminWorld, group_id: GroupId) -> None:
     """Give a group an admin grant on all tenants, as only an operator can."""
-    target = ResourceRef(CBTW_ID, all_tenants=True)
+    target = ResourceRef(TENANT_A_ID, all_tenants=True)
     await world.seed_grant(Grant(new_grant_id(), group_id, target, GrantRole.ADMIN))
 
 
@@ -223,14 +223,14 @@ async def test_an_all_tenants_admin_that_was_removed_cannot_put_itself_back(
     The service checked it as an ALL admin before the removal. Kills the mutant: only the
     actor's tenant grant re-checked, so it regains every tenant.
     """
-    actor, everywhere = _actor(admin_world), NewGroup(CBTW_ID, new_group_id(), "All-Admins")
-    joins = NewMembership(CBTW_ID, everywhere.group_id, admin_world.user_id("acl.admin"))
+    actor, everywhere = _actor(admin_world), NewGroup(TENANT_A_ID, new_group_id(), "All-Admins")
+    joins = NewMembership(TENANT_A_ID, everywhere.group_id, admin_world.user_id("acl.admin"))
     await admin_world.store.apply(everywhere, actor=OPERATOR, at=AT)
     await _give_all_tenants(admin_world, everywhere.group_id)
     await admin_world.store.apply(joins, actor=OPERATOR, at=AT)
-    invited = NewMembership(CBTW_ID, everywhere.group_id, admin_world.user_id("nogroup.user"))
+    invited = NewMembership(TENANT_A_ID, everywhere.group_id, admin_world.user_id("nogroup.user"))
     assert await admin_world.store.apply(invited, actor=actor, at=AT)
-    removal = MembershipRemoval(CBTW_ID, everywhere.group_id, joins.user_id)
+    removal = MembershipRemoval(TENANT_A_ID, everywhere.group_id, joins.user_id)
     await admin_world.store.apply(removal, actor=OPERATOR, at=AT)
 
     await _not_found(admin_world, joins, actor)
@@ -247,20 +247,20 @@ async def test_a_tenant_admin_changes_nothing_of_a_principal_that_gained_all_ten
     """
     actor, readers = _actor(admin_world), admin_world.group_id("HR")
     member, key_id = admin_world.user_id("hr.user"), admin_world.key_id("hr.user")
-    owner = Caller(CallerKind.USER, member, CBTW_ID)
-    held = await admin_world.store.list_grants(CBTW_ID, group_id=readers, limit=9, after=None)
-    internal = ResourceRef(CBTW_ID, canary_project_id(PROJECT_INTERNAL))
+    owner = Caller(CallerKind.USER, member, TENANT_A_ID)
+    held = await admin_world.store.list_grants(TENANT_A_ID, group_id=readers, limit=9, after=None)
+    internal = ResourceRef(TENANT_A_ID, canary_project_id(PROJECT_INTERNAL))
     await _give_all_tenants(admin_world, readers)
 
     for change in (
-        NewMembership(CBTW_ID, readers, admin_world.user_id("nogroup.user")),
-        MembershipRemoval(CBTW_ID, readers, member),
-        GroupDeletion(CBTW_ID, readers),
+        NewMembership(TENANT_A_ID, readers, admin_world.user_id("nogroup.user")),
+        MembershipRemoval(TENANT_A_ID, readers, member),
+        GroupDeletion(TENANT_A_ID, readers),
         _admin_grant(readers, internal),
-        GrantRevocation(CBTW_ID, held.items[0].grant_id),
+        GrantRevocation(TENANT_A_ID, held.items[0].grant_id),
         _key_issue(owner),
-        KeyRevocation(CBTW_ID, key_id, "left"),
-        KeyRotation(CBTW_ID, key_id, _key_issue(owner), grace_ends_at=AT),
+        KeyRevocation(TENANT_A_ID, key_id, "left"),
+        KeyRotation(TENANT_A_ID, key_id, _key_issue(owner), grace_ends_at=AT),
     ):
         await _not_found(admin_world, change, actor)
 
@@ -273,28 +273,28 @@ async def test_a_project_admin_is_held_to_its_project(admin_world: AdminWorld) -
     project; and a grant, or a stored grant to revoke, checked against nothing.
     """
     group_id, user_id = new_group_id(), admin_world.user_id("nogroup.user")
-    project_a = ResourceRef(CBTW_ID, canary_project_id(PROJECT_A))
-    internal = ResourceRef(CBTW_ID, canary_project_id(PROJECT_INTERNAL))
+    project_a = ResourceRef(TENANT_A_ID, canary_project_id(PROJECT_A))
+    internal = ResourceRef(TENANT_A_ID, canary_project_id(PROJECT_INTERNAL))
     for setup in (
-        NewGroup(CBTW_ID, group_id, "Project-A-Admins"),
-        NewMembership(CBTW_ID, group_id, user_id),
+        NewGroup(TENANT_A_ID, group_id, "Project-A-Admins"),
+        NewMembership(TENANT_A_ID, group_id, user_id),
         _admin_grant(group_id, project_a),
     ):
         await admin_world.store.apply(setup, actor=OPERATOR, at=AT)
     actor = _actor(admin_world, "nogroup.user")
     readers = admin_world.group_id("HR")
     own_project = NewGrant(Grant(new_grant_id(), readers, project_a, GrantRole.READER))
-    wider = NewGroup(CBTW_ID, new_group_id(), "Wider")
+    wider = NewGroup(TENANT_A_ID, new_group_id(), "Wider")
     elsewhere = NewGrant(Grant(new_grant_id(), readers, internal, GrantRole.READER))
 
     assert await admin_world.store.apply(own_project, actor=actor, at=AT)
     assert await admin_world.store.apply(
-        GrantRevocation(CBTW_ID, own_project.grant.grant_id), actor=actor, at=AT
+        GrantRevocation(TENANT_A_ID, own_project.grant.grant_id), actor=actor, at=AT
     )
     assert (await _refused(admin_world, elsewhere, actor)).forbidden
     assert (await _refused(admin_world, wider, actor)).forbidden
     await admin_world.store.apply(elsewhere, actor=OPERATOR, at=AT)
-    revocation = GrantRevocation(CBTW_ID, elsewhere.grant.grant_id)
+    revocation = GrantRevocation(TENANT_A_ID, elsewhere.grant.grant_id)
     assert (await _refused(admin_world, revocation, actor)).forbidden
 
 
@@ -309,15 +309,15 @@ async def test_a_key_rotated_as_soon_as_it_is_issued_still_ends(
     used to fail as a missing reference and leave the old key live. Kills the mutant: the
     grace end stored as it is.
     """
-    owner = Caller(CallerKind.USER, admin_world.user_id("nogroup.user"), CBTW_ID)
+    owner = Caller(CallerKind.USER, admin_world.user_id("nogroup.user"), TENANT_A_ID)
     old, new = _key_issue(owner), _key_issue(owner)
     await admin_world.store.apply(old, actor=OPERATOR, at=AT)
     rotated_at = AT - timedelta(seconds=behind)
-    rotation = KeyRotation(CBTW_ID, old.key_id, new, grace_ends_at=rotated_at)
+    rotation = KeyRotation(TENANT_A_ID, old.key_id, new, grace_ends_at=rotated_at)
 
     assert await admin_world.store.apply(rotation, actor=OPERATOR, at=rotated_at)
 
-    ended = await admin_world.store.find_key(CBTW_ID, old.key_id)
+    ended = await admin_world.store.find_key(TENANT_A_ID, old.key_id)
     assert ended is not None
     assert AT < ended.expires_at <= AT + timedelta(seconds=1)
 
@@ -372,7 +372,9 @@ async def test_an_admin_being_removed_cannot_land_a_change_behind_the_removal(
         held = _HeldStore(create_session_factory(engine))
         store = SqlAccessAdminStore(create_session_factory(engine))
         admins, user_id = world.group_id(ADMINS), world.user_id("acl.admin")
-        (grant,) = (await store.list_grants(CBTW_ID, group_id=admins, limit=9, after=None)).items
+        (grant,) = (
+            await store.list_grants(TENANT_A_ID, group_id=admins, limit=9, after=None)
+        ).items
         removal, undo = _removal_and_undo(taken_away, admins, user_id, grant)
         await _add_second_admin(store)
         async with asyncio.timeout(HANG_GUARD_SECONDS):
@@ -386,7 +388,7 @@ async def test_an_admin_being_removed_cannot_land_a_change_behind_the_removal(
                 await undoing
 
         reader = SqlPermissionReader(engine, timeout=timedelta(seconds=5))
-        _, grants = await reader.caller_grants(Caller(CallerKind.USER, user_id, CBTW_ID))
+        _, grants = await reader.caller_grants(Caller(CallerKind.USER, user_id, TENANT_A_ID))
         assert isinstance(refusal.value, HarborAuthError)
         assert refusal.value.forbidden
         assert grants == ()
@@ -415,7 +417,7 @@ async def test_a_key_that_expires_while_its_change_waits_changes_nothing(
         async with asyncio.timeout(HANG_GUARD_SECONDS):
             first = asyncio.create_task(held.apply(_new_group(), actor=OPERATOR, at=AT))
             await held.written.wait()
-            late = NewGroup(CBTW_ID, new_group_id(), "Late")
+            late = NewGroup(TENANT_A_ID, new_group_id(), "Late")
             waiting = asyncio.create_task(store.apply(late, actor=_actor(world), at=AT))
             await _wait_until_blocked(engine)
             await asyncio.sleep(0.4)
@@ -435,10 +437,10 @@ def _removal_and_undo(
     """Return how an admin loses its access, and the change with which it would take it back."""
     if taken_away == "membership":
         return (
-            MembershipRemoval(CBTW_ID, admins, user_id),
-            NewMembership(CBTW_ID, admins, user_id),
+            MembershipRemoval(TENANT_A_ID, admins, user_id),
+            NewMembership(TENANT_A_ID, admins, user_id),
         )
-    return GrantRevocation(CBTW_ID, grant.grant_id), _admin_grant(admins, grant.target)
+    return GrantRevocation(TENANT_A_ID, grant.grant_id), _admin_grant(admins, grant.target)
 
 
 @pytest.mark.integration
@@ -458,21 +460,21 @@ async def test_revoking_an_owner_reaches_the_key_a_rotation_is_replacing(
         )
         sessions = create_session_factory(engine)
         held, manager = _HeldStore(sessions), SqlApiKeyManager(sessions)
-        owner = Caller(CallerKind.USER, world.user_id("hr.user"), CBTW_ID)
+        owner = Caller(CallerKind.USER, world.user_id("hr.user"), TENANT_A_ID)
         old_key, new = world.key_id("hr.user"), _key_issue(owner)
-        rotation = KeyRotation(CBTW_ID, old_key, new, grace_ends_at=AT + timedelta(days=1))
+        rotation = KeyRotation(TENANT_A_ID, old_key, new, grace_ends_at=AT + timedelta(days=1))
         async with asyncio.timeout(HANG_GUARD_SECONDS):
             rotating = asyncio.create_task(held.apply(rotation, actor=_actor(world), at=AT))
             await held.written.wait()
             revoking = asyncio.create_task(
                 manager.revoke_by_owner(
-                    CBTW_ID,
+                    TENANT_A_ID,
                     owner.principal_id,
                     at=AT,
                     by="op",
                     reason="left",
                     context=StorageOperationContext.for_access(
-                        AccessContext(principal_id="op", tenant_id=CBTW_ID)
+                        AccessContext(principal_id="op", tenant_id=TENANT_A_ID)
                     ),
                 )
             )
@@ -504,8 +506,8 @@ async def test_a_member_added_to_a_group_being_deleted_names_the_group(
         sessions = create_session_factory(engine)
         held, store, group = _HeldStore(sessions), SqlAccessAdminStore(sessions), _new_group()
         await store.apply(group, actor=OPERATOR, at=AT)
-        deletion = GroupDeletion(CBTW_ID, group.group_id)
-        member = NewMembership(CBTW_ID, group.group_id, world.user_id("nogroup.user"))
+        deletion = GroupDeletion(TENANT_A_ID, group.group_id)
+        member = NewMembership(TENANT_A_ID, group.group_id, world.user_id("nogroup.user"))
         async with asyncio.timeout(HANG_GUARD_SECONDS):
             deleting = asyncio.create_task(held.apply(deletion, actor=OPERATOR, at=AT))
             await held.written.wait()

@@ -27,9 +27,9 @@ from harborrag_core.security.access_admin import MAX_ADMIN_PAGE_LIMIT
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
-    CBTW,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     CanaryGrant,
     CanaryGroup,
@@ -42,7 +42,7 @@ from harborrag_core.security.grants import CallerKind, GrantRole
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 ADMIN = "/v1/admin"
-CPM_SOURCE = canary_source_id("cpm")
+EMPLOYEES_SOURCE = canary_source_id("employees")
 UNKNOWN_USER_ID = "usr_" + "0" * 32
 UNKNOWN_GROUP_ID = "grp_" + "0" * 32
 UNKNOWN_DOCUMENT_ID = "doc_canary_unknown"
@@ -51,15 +51,15 @@ LISTS_CORPUS = replace(
     CANARY_CORPUS,
     groups=(
         *CANARY_CORPUS.groups,
-        CanaryGroup("Internal-Admins", CBTW),
-        CanaryGroup("Architects", CBTW),
-        CanaryGroup("Grantless", CBTW),
+        CanaryGroup("Internal-Admins", TENANT_A),
+        CanaryGroup("Architects", TENANT_A),
+        CanaryGroup("Grantless", TENANT_A),
         CanaryGroup("B-Admins", TENANT_B),
     ),
     grants=(
         *CANARY_CORPUS.grants,
-        CanaryGrant("Internal-Admins", GrantRole.ADMIN, CBTW, project_key=PROJECT_INTERNAL),
-        CanaryGrant("Architects", GrantRole.READER, CBTW, source_key="arch"),
+        CanaryGrant("Internal-Admins", GrantRole.ADMIN, TENANT_A, project_key=PROJECT_INTERNAL),
+        CanaryGrant("Architects", GrantRole.READER, TENANT_A, source_key="arch"),
         CanaryGrant("B-Admins", GrantRole.ADMIN, TENANT_B),
     ),
     keys=(
@@ -67,7 +67,7 @@ LISTS_CORPUS = replace(
         CanaryKey(
             "internal.admin",
             CallerKind.USER,
-            CBTW,
+            TENANT_A,
             ("Internal-Admins",),
             "internal.admin@example.com",
         ),
@@ -176,9 +176,9 @@ def _listed_grants(response: Response) -> set[tuple[str, str | None, str | None,
     }
 
 
-def _cpm_document_id(access: AccessFixture) -> str:
-    """Return the ID of the CPM source's canary document."""
-    return access.store.document("cpm", CANARY_DOCUMENT_NAME).document_id
+def _employees_document_id(access: AccessFixture) -> str:
+    """Return the ID of the EMPLOYEES source's canary document."""
+    return access.store.document("employees", CANARY_DOCUMENT_NAME).document_id
 
 
 def _explain(client: TestClient, access: AccessFixture, user_id: str, document_id: str) -> Response:
@@ -188,50 +188,66 @@ def _explain(client: TestClient, access: AccessFixture, user_id: str, document_i
     )
 
 
-def test_explain_eng_user_cpm_not_allowed_no_grant(
+def test_explain_eng_user_employees_not_allowed_no_grant(
     client: TestClient, access: AccessFixture
 ) -> None:
-    """Explain denies eng.user the CPM canary and names no grant.
+    """Explain denies eng.user the EMPLOYEES canary and names no grant.
 
     Mutant killed: ``explain`` deciding with the actor's grants instead of the subject's,
     which would allow it through acl.admin's tenant admin grant.
     """
-    response = _explain(client, access, access.store.user_id("eng.user"), _cpm_document_id(access))
+    response = _explain(
+        client, access, access.store.user_id("eng.user"), _employees_document_id(access)
+    )
 
     assert response.status_code == 200, response.text
     assert response.json() == {
         "allowed": False,
         "grant_id": None,
         "labels": {
-            "tenant_id": "CANARY-CBTW",
+            "tenant_id": "CANARY-TENANT-A",
             "project_id": "canary-project-a",
-            "source_id": "src_canary_cpm",
+            "source_id": "src_canary_employees",
         },
     }
 
 
-def test_explain_hr_user_cpm_names_hr_cpm_grant(client: TestClient, access: AccessFixture) -> None:
-    """Explain allows hr.user the CPM canary through HR's CPM grant, not an RHR one.
+def test_explain_hr_user_employees_names_hr_employees_grant(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """Explain allows hr.user the EMPLOYEES canary through HR's EMPLOYEES grant, not an RECRUITING one.
 
-    hr.user's RHR grants, HR's and Recruitment's, have lower grant IDs than the CPM grant.
+    hr.user's RECRUITING grants, HR's and Recruitment's, have lower grant IDs than the EMPLOYEES grant.
     Mutant killed: ``explain`` naming the subject's lowest grant ID whatever it covers,
-    which would name an RHR grant.
+    which would name an RECRUITING grant.
     """
     me = client.get("/v1/me", headers=access.headers("hr.user"))
     assert me.status_code == 200, me.text
     grants = me.json()["grants"]
-    [hr_cpm] = [grant["grant_id"] for grant in grants if grant["source_id"] == CPM_SOURCE]
-    rhr = [grant["grant_id"] for grant in grants if grant["source_id"] == canary_source_id("rhr")]
+    [hr_employees] = [
+        grant["grant_id"] for grant in grants if grant["source_id"] == EMPLOYEES_SOURCE
+    ]
+    recruiting = [
+        grant["grant_id"]
+        for grant in grants
+        if grant["source_id"] == canary_source_id("recruiting")
+    ]
 
-    response = _explain(client, access, access.store.user_id("hr.user"), _cpm_document_id(access))
+    response = _explain(
+        client, access, access.store.user_id("hr.user"), _employees_document_id(access)
+    )
 
-    assert len(rhr) == 2
-    assert max(rhr) < hr_cpm
+    assert len(recruiting) == 2
+    assert max(recruiting) < hr_employees
     assert response.status_code == 200, response.text
     assert response.json() == {
         "allowed": True,
-        "grant_id": hr_cpm,
-        "labels": {"tenant_id": CBTW, "project_id": "canary-project-a", "source_id": CPM_SOURCE},
+        "grant_id": hr_employees,
+        "labels": {
+            "tenant_id": TENANT_A,
+            "project_id": "canary-project-a",
+            "source_id": EMPLOYEES_SOURCE,
+        },
     }
 
 
@@ -241,9 +257,9 @@ def _explain_target(case: str, access: AccessFixture) -> tuple[str, str]:
     eng_user = store.user_id("eng.user")
     match case:
         case "unknown_user":
-            return UNKNOWN_USER_ID, _cpm_document_id(access)
+            return UNKNOWN_USER_ID, _employees_document_id(access)
         case "tenantb_user":
-            return store.user_id("tenantb.user"), _cpm_document_id(access)
+            return store.user_id("tenantb.user"), _employees_document_id(access)
         case "unknown_document":
             return eng_user, UNKNOWN_DOCUMENT_ID
         case "tenantb_document":
@@ -271,7 +287,7 @@ def test_explain_unknown_or_foreign_subject_or_document_is_identical_404(
 
 
 def test_lists_are_cut_to_the_callers_grants(client: TestClient, access: AccessFixture) -> None:
-    """acl.admin lists CANARY-CBTW's rows only, and a project admin only its covered grants.
+    """acl.admin lists CANARY-TENANT-A's rows only, and a project admin only its covered grants.
 
     TENANT-B has users, groups, members, grants and keys of its own. The project admin's
     covered grants include those of Engineering and Architects, groups it is not in.
@@ -279,7 +295,7 @@ def test_lists_are_cut_to_the_callers_grants(client: TestClient, access: AccessF
     tenant's group, and a grant list without the coverage check or of the caller's own
     grants only.
     """
-    cbtw = _tenant_rows(access, CBTW)
+    tenant_a = _tenant_rows(access, TENANT_A)
     hr_group = access.store.group_id("HR")
     b_staff = access.store.group_id("B-Staff")
 
@@ -292,13 +308,13 @@ def test_lists_are_cut_to_the_callers_grants(client: TestClient, access: AccessF
     all_grants = _get(client, access, "acl.admin", "/grants")
     project_grants = _get(client, access, "internal.admin", "/grants")
 
-    assert listed == cbtw
+    assert listed == tenant_a
     assert _page_ids(members, "user_id") == [access.store.user_id("hr.user")]
     assert foreign_members.status_code == 404
     assert envelope(foreign_members) == NOT_FOUND
-    assert _listed_grants(all_grants) == _grant_rows(access, CBTW)
-    assert _listed_grants(project_grants) == _grant_rows(access, CBTW, PROJECT_INTERNAL)
-    assert len(_grant_rows(access, CBTW, PROJECT_INTERNAL)) == 3
+    assert _listed_grants(all_grants) == _grant_rows(access, TENANT_A)
+    assert _listed_grants(project_grants) == _grant_rows(access, TENANT_A, PROJECT_INTERNAL)
+    assert len(_grant_rows(access, TENANT_A, PROJECT_INTERNAL)) == 3
     assert not [name for name in TENANT_B_NAMES if name in all_grants.text]
 
 
@@ -378,12 +394,12 @@ def test_list_paging_caps_limit_and_reads_a_foreign_cursor_as_a_position(
     """``?limit=101`` and a made-up cursor are 422s; another tenant's cursor reveals nothing.
 
     Ruling PR6-R2: a cursor is only a position. TENANT-B's admin pages its two users one
-    at a time, and acl.admin replays that cursor: the page holds exactly CANARY-CBTW's
+    at a time, and acl.admin replays that cursor: the page holds exactly CANARY-TENANT-A's
     users after it, possibly none, and no TENANT-B row. Mutants killed: the cursor decoded
     into a cross-tenant read, which lists TENANT-B's other user; the page size left
     uncapped by both the query and the service; and a cursor of any shape accepted.
     """
-    cbtw_users = _tenant_rows(access, CBTW)["/users"]
+    tenant_a_users = _tenant_rows(access, TENANT_A)["/users"]
     tenant_b_users = _tenant_rows(access, TENANT_B)["/users"]
 
     too_big = _get(client, access, "acl.admin", "/users", limit=101)
@@ -400,7 +416,7 @@ def test_list_paging_caps_limit_and_reads_a_foreign_cursor_as_a_position(
     assert "made-up-cursor" not in made_up.text
     assert cursor == tenant_b_users[0]
     replayed_ids = _page_ids(replayed, "user_id")
-    assert replayed_ids == [user_id for user_id in cbtw_users if user_id > cursor]
+    assert replayed_ids == [user_id for user_id in tenant_a_users if user_id > cursor]
     assert not set(replayed_ids) & set(tenant_b_users)
 
 
@@ -410,18 +426,18 @@ def test_list_paging_replays_a_well_formed_cursor_naming_no_row_as_a_position(
     """A well-formed ``usr_`` cursor of no row pages after it within the actor's tenant.
 
     Ruling PR6-R2. acl.admin replays ``usr_`` and 32 zeros, which sorts before every ID:
-    the page holds every CANARY-CBTW user and no TENANT-B row. Mutant killed: a foreign
+    the page holds every CANARY-TENANT-A user and no TENANT-B row. Mutant killed: a foreign
     cursor ending the list or restarting at page 1, which answers an empty page or
     changes the rows.
     """
-    cbtw_users = _tenant_rows(access, CBTW)["/users"]
+    tenant_a_users = _tenant_rows(access, TENANT_A)["/users"]
     tenant_b_users = _tenant_rows(access, TENANT_B)["/users"]
 
     replayed = _get(client, access, "acl.admin", "/users", cursor=UNKNOWN_USER_ID)
 
     assert replayed.status_code == 200, replayed.text
     replayed_ids = _page_ids(replayed, "user_id")
-    assert replayed_ids == cbtw_users
+    assert replayed_ids == tenant_a_users
     assert not set(replayed_ids) & set(tenant_b_users)
 
 

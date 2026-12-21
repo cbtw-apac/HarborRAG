@@ -23,7 +23,7 @@ from harborrag_adapters.repositories.database.control_plane.permission_reader im
 )
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import Narrowing
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
@@ -95,7 +95,7 @@ async def test_access_engine_never_pings_a_pooled_connection(
     reader = SqlPermissionReader(engine, timeout=LOOKUP_TIMEOUT)
     try:
         for _ in range(3):
-            assert (await reader.locate(TenantId(CBTW), Narrowing())).tenant_exists is False
+            assert (await reader.locate(TenantId(TENANT_A), Narrowing())).tenant_exists is False
         pool = engine.sync_engine.pool
         assert isinstance(pool, QueuePool)
         pooled = pool.checkedin()
@@ -174,7 +174,7 @@ async def test_lookups_prepare_each_statement_once_at_any_list_size(
         warm_up = len(prepared)
         for size in (1, 7, 8, 999, 1000):
             await reader.document_facts(_document_ids(size))
-            await reader.locate(TenantId(CBTW), _narrowing(size))
+            await reader.locate(TenantId(TENANT_A), _narrowing(size))
         pool = engine.sync_engine.pool
         assert isinstance(pool, QueuePool)
         pooled = pool.checkedin()

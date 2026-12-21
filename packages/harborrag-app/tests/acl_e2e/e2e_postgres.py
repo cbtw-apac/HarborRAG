@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from e2e_target import REQUEST_TIMEOUT_SECONDS, wait_for
 from sqlalchemy import URL, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from harborrag_adapters.repositories.database.control_plane.engine import (
@@ -28,7 +28,7 @@ from harborrag_adapters.repositories.database.control_plane.permission_reader im
 )
 from harborrag_core.contracts.access import CallerSummary
 from harborrag_core.security.api_keys import hash_matches, parse_key
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 
 POSTGRES_STOP_VARIABLE = "HARBORRAG_E2E_POSTGRES_STOP_COMMAND"
 POSTGRES_START_VARIABLE = "HARBORRAG_E2E_POSTGRES_START_COMMAND"
@@ -86,11 +86,11 @@ async def require_stack_identity(
     async with aclosing(SqlPermissionReader(owner, timeout=timedelta(seconds=5))) as reader:
         stored = await reader.load_key(me.key_id)
     if (
-        me.tenant_id != CBTW
+        me.tenant_id != TENANT_A
         or me.key_id != parsed.key_id
         or stored is None
         or stored.environment != "dev"
-        or stored.caller.tenant_id != CBTW
+        or stored.caller.tenant_id != TENANT_A
         or stored.caller.principal_id != me.principal_id
         or stored.revoked_at is not None
         or stored.expires_at <= datetime.now(UTC)
@@ -101,6 +101,9 @@ async def require_stack_identity(
 
 def checked_container_id(database: URL, inspection: str) -> str:
     """Pin a running, restartable container to the control database's loopback port.
+
+    A port published on every interface counts, as ``0.0.0.0``, ``::`` or the empty
+    ``HostIp`` that ``docker run -p 5432:5432`` records.
 
     Raises:
         ValueError: The mapping is missing, ambiguous or unsafe to restart.
@@ -119,7 +122,7 @@ def checked_container_id(database: URL, inspection: str) -> str:
         "service",
     }:
         raise ValueError("The outage requires a single loopback PostgreSQL address")
-    addresses = {"::", "::1"} if database.host == "::1" else {"0.0.0.0", "127.0.0.1"}
+    addresses = {"", "::", "::1"} if database.host == "::1" else {"", "0.0.0.0", "127.0.0.1"}
     for binding in json.loads(ports) or []:
         if binding["HostIp"] in addresses and binding["HostPort"] == str(database.port or 5432):
             return container_id
@@ -152,31 +155,56 @@ async def _docker(*args: str) -> str:
 async def stack_postgres_stopped(
     api_url: str, owner: AsyncEngine, container: str
 ) -> AsyncIterator[None]:
-    """Restart the verified container on exit and wait for both SQL and API readiness."""
-    import asyncpg
+    """Restart the verified container on exit and wait for both SQL and API readiness.
 
+    When the block fails, its own error is raised even if the restart fails too; the
+    restart failure is added to it as a note that names only the error's type, so a leak
+    the block found is never hidden behind a Docker or readiness error.
+    """
     inspection = await _docker("inspect", "--type", "container", "--format", INSPECT, container)
     container_id = checked_container_id(owner.url, inspection)
     try:
         await _docker("stop", container_id)
         yield
-    finally:
-        await _docker("start", container_id)
-        async with httpx.AsyncClient(base_url=api_url, timeout=REQUEST_TIMEOUT_SECONDS) as client:
+    except BaseException as failure:
+        try:
+            await _restart(api_url, owner, container_id)
+        except Exception as restart:
+            failure.add_note(
+                f"Restarting PostgreSQL after the failure also failed: {type(restart).__name__}"
+            )
+        raise
+    await _restart(api_url, owner, container_id)
 
-            async def ready() -> bool:
-                try:
-                    # PostgreSQL can answer the readiness probe's SSLRequest while
-                    # still refusing authenticated sessions during startup.
-                    async with owner.connect() as connection:
-                        await connection.execute(select(1))
-                    return (await client.get("/readyz")).status_code == httpx.codes.OK
-                except (
-                    asyncpg.CannotConnectNowError,
-                    OperationalError,
-                    OSError,
-                    httpx.TransportError,
-                ):
-                    return False
 
-            await wait_for(ready, within=READY_AFTER_START, what="SQL and /readyz recovery")
+async def _restart(api_url: str, owner: AsyncEngine, container_id: str) -> None:
+    """Start the stopped container and wait until both SQL and ``/readyz`` answer."""
+    import asyncpg
+
+    await _docker("start", container_id)
+    async with httpx.AsyncClient(base_url=api_url, timeout=REQUEST_TIMEOUT_SECONDS) as client:
+
+        async def ready() -> bool:
+            """Tell whether SQL and ``/readyz`` answer, retrying what a restart raises.
+
+            SQLAlchemy passes a connect error on unwrapped. PostgreSQL can answer the
+            readiness probe's SSLRequest while it still refuses sessions with
+            ``CannotConnectNowError``. A socket the server or Docker's port proxy drops
+            raises ``OSError``, or ``ConnectionDoesNotExistError`` when it is lost
+            mid-handshake. A failed query raises a ``DBAPIError``. A refused password or
+            an unknown database still fails at once.
+            """
+            try:
+                async with owner.connect() as connection:
+                    await connection.execute(select(1))
+                return (await client.get("/readyz")).status_code == httpx.codes.OK
+            except (
+                asyncpg.CannotConnectNowError,
+                asyncpg.ConnectionDoesNotExistError,
+                DBAPIError,
+                OSError,
+                httpx.TransportError,
+            ):
+                return False
+
+        await wait_for(ready, within=READY_AFTER_START, what="SQL and /readyz recovery")

@@ -75,8 +75,14 @@ REMOVED_VARIABLES = (
     "HARBORRAG_LOCAL_SOURCE_ROOT",
     "HARBORRAG_TENANT_ID",
     "HARBORRAG_INGESTION_TENANT_ID",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_HEADERS",
 )
-"""Variables a developer's shell may export that would reach another service or tenant."""
+"""Variables a developer's shell may export that would reach another service or tenant.
+
+The OTLP endpoint alone turns on the telemetry export ``create_fastapi_app`` installs, and
+the headers carry the collector's credentials, so building the app installs no exporter.
+"""
 
 
 @dataclass(frozen=True)

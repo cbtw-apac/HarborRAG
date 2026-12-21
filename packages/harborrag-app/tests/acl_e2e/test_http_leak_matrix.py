@@ -1,7 +1,7 @@
 """Every HTTP route, sent by every canary key, answers its expected status and leaks nothing.
 
 The matrix sends ``MATRIX_REQUESTS`` as each column of ``COLUMNS``: the six corpus keys, no
-key, a key with a wrong secret, and tenantb.user naming CANARY-CBTW. Each cell must answer
+key, a key with a wrong secret, and tenantb.user naming CANARY-TENANT-A. Each cell must answer
 the status ``e2e_expected`` gives, with its error code, and no body may hold a token or note
 the column must never find. The corpus has no ingestor key, so the matrix cannot tell the
 ingestor-level admin routes from the admin-level ones; the key-check tests cover roles with
@@ -43,7 +43,7 @@ from harborrag_app.api.auth.access import api_routes
 from harborrag_app.operations.contract import OPERATIONS, PUBLIC_ROUTE_PATHS
 from harborrag_app.operations.scope import UNAUTHENTICATED
 from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 
 pytestmark = [
     pytest.mark.e2e,
@@ -80,6 +80,16 @@ BURST = 40
 """Requests per burst, over any limit the rate test meets."""
 WINDOW_CLEARS = timedelta(seconds=5)
 """How long a full one-second rate window may take to let a caller through again."""
+UNSAFE_SWEEP_TIMEOUT_SECONDS = 900
+"""How long the unsafe-request test may take on a stack, which paces it and runs a model.
+
+It sends 36 requests as each of 9 columns, 324 in all. The pacer holds the 180 search,
+chat-completion, ingestion, failure and schedule requests 1.2 s apart, 216 s in all. The
+other 144 go at 8 a second, under 20 s, and the two snapshots send about 22 reads. The 11
+chat completions that answer 200 run the stack's model, each for at most the 30 s read
+timeout, 330 s in all. The slowest run that can pass is under 600 s; the limit adds half
+again.
+"""
 ADMIN_ROUTE = "/v1/admin/users"
 METRICS_PATH = "/metrics"
 
@@ -283,7 +293,7 @@ async def test_malformed_tenant_requires_a_valid_key(
     over_long = await target.send(
         column, replace(request, headers={**request.headers, "X-Tenant-Id": "T" * 129})
     )
-    nul = await target.send(column, request, params={"tenant_id": f"{CBTW}\x00"})
+    nul = await target.send(column, request, params={"tenant_id": f"{TENANT_A}\x00"})
 
     if column in {Column.NO_KEY, Column.BAD_KEY}:
         for response in (over_long, nul):
@@ -312,6 +322,7 @@ async def test_malformed_json_is_422_before_authentication(
     assert envelope(response)["code"] == "validation_error"
 
 
+@pytest.mark.timeout(UNSAFE_SWEEP_TIMEOUT_SECONDS)
 async def test_unsafe_matrix_requests_change_nothing(target: E2eTarget) -> None:
     """Every matrix request that is not a GET, sent as every column, changes no record.
 
@@ -343,7 +354,7 @@ async def test_unsafe_matrix_requests_change_nothing(target: E2eTarget) -> None:
 
 async def _state(target: E2eTarget) -> Mapping[str, object]:
     """Return every record a refused or safe request could change, as the target shows it."""
-    admin = target.client(CBTW)
+    admin = target.client(TENANT_A)
     settings = await admin.get("/v1/admin/settings")
     settings.raise_for_status()
     return {
@@ -405,7 +416,7 @@ async def test_refusals_are_never_rate_limited(target: E2eTarget) -> None:
         for key_name, path, headers in (
             ("eng.user", ADMIN_ROUTE, {}),
             ("nogroup.user", ADMIN_ROUTE, {}),
-            ("tenantb.user", "/v1/me", {"X-Tenant-Id": CBTW}),
+            ("tenantb.user", "/v1/me", {"X-Tenant-Id": TENANT_A}),
         ):
             client = target.burst_client(key_name)
             allowed = await _statuses(client, "/v1/me")

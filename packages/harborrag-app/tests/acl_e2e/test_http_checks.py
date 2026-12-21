@@ -5,10 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import Mock
 
+import e2e_in_process as in_process
+import e2e_postgres
+import e2e_stack
 import httpx
 import pytest
 import test_http_leak_matrix as matrix
@@ -25,9 +30,11 @@ from e2e_postgres import (
     POSTGRES_STOP_VARIABLE,
     checked_container_id,
     postgres_container,
+    stack_postgres_stopped,
 )
-from e2e_stack import StackStores
+from e2e_stack import MCP_URL_VARIABLE, StackStores, project_environment
 from e2e_target import Column, E2eMode, E2eTarget, wait_for
+from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_HEADERS
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -35,6 +42,11 @@ from opentelemetry.trace import Status, StatusCode
 from sqlalchemy import make_url
 
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, canary_documents
+from harborrag_runtime.observability.export import (
+    ENDPOINT_ENV_VAR,
+    SDK_DISABLED_ENV_VAR,
+    export_enabled,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -227,3 +239,91 @@ def test_outage_pins_restartable_container_to_the_database() -> None:
     for state in ("true ephemeral", "true persistent-tmpfs", "false persistent"):
         with pytest.raises(ValueError, match="running PostgreSQL"):
             checked_container_id(database, f"{CONTAINER_ID} {state} {PORTS}")
+
+
+def test_outage_accepts_a_port_published_on_every_interface() -> None:
+    """Accept the empty HostIp that ``docker run -p 5433:5432`` records, on its port only."""
+    everywhere = json.dumps([{"HostIp": "", "HostPort": "5433"}])
+    inspection = f"{CONTAINER_ID} true persistent {everywhere}"
+    database = make_url("postgresql+asyncpg://127.0.0.1:5433/acl")
+    assert checked_container_id(database, inspection) == CONTAINER_ID
+    with pytest.raises(ValueError, match="fixed port"):
+        checked_container_id(database.set(port=5432), inspection)
+
+
+@pytest.fixture
+def failing_restart(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Answer Docker as a restartable container whose ``docker start`` fails; return its owner."""
+
+    async def docker(*args: str) -> str:
+        if args[0] == "start":
+            raise RuntimeError("Docker start failed with status 1")
+        return f"{CONTAINER_ID} true persistent {PORTS}" if args[0] == "inspect" else ""
+
+    monkeypatch.setattr(e2e_postgres, "_docker", docker)
+    return Mock(url=make_url("postgresql+asyncpg://127.0.0.1:5433/acl"))
+
+
+@pytest.mark.asyncio
+async def test_outage_failed_restart_keeps_the_tests_own_failure(failing_restart: Mock) -> None:
+    """A failing test's error stays on top when the restart after it fails too.
+
+    Mutant killed: a restart in ``finally`` whose Docker error replaces the leak the test
+    found.
+    """
+    with pytest.raises(AssertionError, match="leaked CANARY-EMPLOYEES") as failure:
+        async with stack_postgres_stopped("http://test", failing_restart, "review-pg"):
+            raise AssertionError("leaked CANARY-EMPLOYEES")
+
+    assert failure.value.__notes__ == [
+        "Restarting PostgreSQL after the failure also failed: RuntimeError"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_outage_failed_restart_after_a_passing_test_fails(failing_restart: Mock) -> None:
+    """A restart that fails after a passing test fails the test, so the outage is not missed."""
+    with pytest.raises(RuntimeError, match="start failed"):
+        async with stack_postgres_stopped("http://test", failing_restart, "review-pg"):
+            pass
+
+
+def test_project_environment_reads_env_files_then_puts_os_environ_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stack run reads its env-file values in the block, and no later test sees them.
+
+    Mutant killed: env files loaded for the whole session, so tests of every package run
+    with the development stack's variables.
+    """
+    monkeypatch.delenv(MCP_URL_VARIABLE, raising=False)
+
+    def load(root: Path) -> tuple[Path, ...]:
+        os.environ[MCP_URL_VARIABLE] = "http://127.0.0.1:1/mcp"
+        return ()
+
+    monkeypatch.setattr(e2e_stack, "load_project_environment", load)
+
+    with project_environment() as environ:
+        assert environ[MCP_URL_VARIABLE] == "http://127.0.0.1:1/mcp"
+
+    assert MCP_URL_VARIABLE not in os.environ
+
+
+def test_in_process_environment_with_shell_otlp_endpoint_disables_export(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The in-process app never exports telemetry to the collector a developer's shell names."""
+    monkeypatch.setenv(ENDPOINT_ENV_VAR, "http://127.0.0.1:1")
+    monkeypatch.setenv(OTEL_EXPORTER_OTLP_HEADERS, "authorization=synthetic-token")
+    monkeypatch.delenv(SDK_DISABLED_ENV_VAR, raising=False)
+    assert export_enabled()
+    environment = in_process._environment(
+        tmp_path,
+        owner_url="postgresql+asyncpg://owner@127.0.0.1:1/acl",
+        qdrant_url="http://127.0.0.1:1",
+        closed=1,
+    )
+    in_process.apply_environment(monkeypatch, environment)
+    assert not export_enabled()
+    assert OTEL_EXPORTER_OTLP_HEADERS not in os.environ

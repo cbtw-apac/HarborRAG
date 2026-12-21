@@ -26,7 +26,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 from harborrag_runtime.observability import http_tracing
 
 pytestmark = [
@@ -119,7 +119,7 @@ async def _exercise(target: E2eTarget) -> None:
         users = await client.get("/v1/admin/users")
         expected = {Column.ADMIN: 200, Column.NO_GROUP: 404}
         assert users.status_code == expected.get(Column(key_name), 403)
-    admin = target.client(CBTW)
+    admin = target.client(TENANT_A)
     async with AsyncExitStack() as undo:
         name = f"Telemetry-{secrets.token_hex(4)}"
         await track_creation(undo, admin, "groups", "group_id", name=name)

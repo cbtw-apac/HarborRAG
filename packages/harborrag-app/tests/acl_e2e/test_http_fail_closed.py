@@ -13,7 +13,6 @@ security test names the mutant it kills.
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
@@ -25,19 +24,19 @@ from e2e_admin import issue_temporary_key
 from e2e_checks import assert_outage_response
 from e2e_in_process import in_process_stores, service_proxy
 from e2e_postgres import require_stack_identity, stack_owner
-from e2e_stack import MCP_URL_VARIABLE, mcp_search
+from e2e_stack import StackStores, mcp_search
 from e2e_target import (
     KEY_NAMES,
     MATRIX_QUERY,
     MATRIX_REQUESTS,
     Column,
-    E2eMode,
     E2eTarget,
+    canary_tokens,
     wait_for,
 )
 
 from harborrag_app.operations.contract import OPERATIONS
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 
 pytestmark = [
     pytest.mark.e2e,
@@ -118,22 +117,55 @@ async def _check_outage_round(target: E2eTarget, *, allow_cached: bool) -> None:
 
 
 async def _wait_for_mcp(target: E2eTarget, url: str) -> None:
-    """Verify every key's search and retry only keys that have yet to recover."""
+    """Verify every key's search and retry only keys that have yet to recover.
+
+    A search is tried again only after an error a recovering stack causes. While
+    PostgreSQL comes back, the server can answer 401 to a key it cannot check, which the
+    MCP SDK raises as ``MCPError``. A lost connection raises an ``httpx2.TransportError``,
+    from the HTTP library the MCP client uses, which fastmcp wraps in a ``RuntimeError``
+    while it connects. Any other error, a bare ``RuntimeError`` included, fails at once.
+    A wait that runs out names the type of the last error it retried.
+    """
+    import httpx2
+    from mcp import MCPError
+
+    retried = (MCPError, httpx2.TransportError, OSError)
     pending = set(KEY_NAMES)
+    last_error: BaseException | None = None
 
     async def ready() -> bool:
+        nonlocal last_error
         for name in sorted(pending):
             try:
                 result = await mcp_search(url, target.keys[name])
-            except (httpx.TransportError, OSError):
+            except (*retried, RuntimeError) as error:
+                cause = _connect_cause(error)
+                if not isinstance(cause, retried):
+                    raise
+                last_error = cause
                 return False
             if result.healthy_for(name):
                 pending.remove(name)
         return not pending
 
-    await wait_for(
-        ready, within=RECOVERY + target.cache_ttl, what="MCP search working for every key"
-    )
+    try:
+        await wait_for(
+            ready, within=RECOVERY + target.cache_ttl, what="MCP search working for every key"
+        )
+    except AssertionError as failure:
+        if last_error is not None:
+            detail = type(last_error).__name__
+            if isinstance(last_error, MCPError):
+                detail += f" with code {last_error.code}"
+            failure.add_note(f"The last MCP error retried was {detail}")
+        raise
+
+
+def _connect_cause(error: Exception) -> BaseException:
+    """Return the error under fastmcp's ``RuntimeError`` for a failed connect, else ``error``."""
+    if isinstance(error, RuntimeError) and error.__cause__ is not None:
+        return error.__cause__
+    return error
 
 
 # Allow one TTL, Docker operations, three rounds of MCP calls, SQL and HTTP recovery.
@@ -153,7 +185,7 @@ async def test_demo_postgres_stopped_every_key_503_never_unfiltered(target: E2eT
     outage = target.postgres_stopped()
     for key_name in KEY_NAMES:
         assert (await target.client(key_name).get("/v1/me")).status_code == httpx.codes.OK
-    mcp_url = os.environ.get(MCP_URL_VARIABLE) if target.mode is E2eMode.STACK else None
+    mcp_url = target.stores.mcp_url if isinstance(target.stores, StackStores) else None
     if mcp_url:
         await _wait_for_mcp(target, mcp_url)
 
@@ -202,13 +234,15 @@ async def test_every_protected_operation_fails_closed_when_postgres_is_cut(
 
 
 async def _searches_again(target: E2eTarget) -> None:
-    """Wait until hr.user's search finds its CPM canary again."""
+    """Wait until hr.user's search finds its EMPLOYEES canary again, not the superseded one."""
 
     async def found() -> bool:
         response = await target.client("hr.user").post(
-            "/v1/search", json={"query": "CANARY-CPM", "top_k": 50}
+            "/v1/search", json={"query": "CANARY-EMPLOYEES", "top_k": 50}
         )
-        return response.status_code == httpx.codes.OK and "CANARY-CPM" in response.text
+        return response.status_code == httpx.codes.OK and "CANARY-EMPLOYEES" in canary_tokens(
+            response.text
+        )
 
     await wait_for(found, within=RECOVERY, what="search working again")
 
@@ -241,7 +275,7 @@ async def _fresh_key(
     target: E2eTarget, undo: AsyncExitStack, email: str, name: str
 ) -> httpx.AsyncClient:
     """Issue a new key to the user with ``email``, revoked when ``undo`` closes."""
-    admin = target.client(CBTW)
+    admin = target.client(TENANT_A)
     issued = await issue_temporary_key(
         undo, admin, target.references.user_ids[email], f"{name}-{time.monotonic_ns()}"
     )

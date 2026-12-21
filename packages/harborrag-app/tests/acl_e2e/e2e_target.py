@@ -30,11 +30,11 @@ import httpx
 from harborrag_core.models.embed import EmbeddingInput
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
+    TENANT_A,
 )
 
 REQUEST_TIMEOUT_SECONDS = 30.0
@@ -47,8 +47,8 @@ FACET_FILTER: Mapping[str, object] = MappingProxyType(
     {"and": [{"field": "facet.skill", "op": "eq", "value": "python"}]}
 )
 """A filter on a graph facet, which needs graph search; graph search is closed."""
-INVISIBLE_TENANT = f"{CBTW}\u200b"
-"""CANARY-CBTW with a zero-width space, refused after authentication."""
+INVISIBLE_TENANT = f"{TENANT_A}\u200b"
+"""CANARY-TENANT-A with a zero-width space, refused after authentication."""
 
 
 class E2eMode(StrEnum):
@@ -69,7 +69,7 @@ class Column(StrEnum):
     ADMIN = "acl.admin"
     NO_GROUP = "nogroup.user"
     SERVICE = "workflow.service"
-    TENANT_B_AS_CBTW = "tenantb.user-names-cbtw"
+    TENANT_B_AS_TENANT_A = "tenantb.user-names-tenant-a"
 
 
 COLUMNS = tuple(Column)
@@ -98,15 +98,15 @@ PROJECT_SOURCES: Mapping[str, frozenset[str]] = MappingProxyType(
     }
 )
 """The sources of each corpus project, by project key."""
-CONTENT_TOKENS = ALL_CANARIES | {STALE_CPM_TOKEN}
+CONTENT_TOKENS = ALL_CANARIES | {STALE_EMPLOYEES_TOKEN}
 """Every token that marks document text: each source's canary and the superseded one."""
 CANARY_TOKEN = re.compile(r"CANARY(?:-[A-Z]+)+")
-"""A canary token matched whole, so CANARY-CPM is not found inside CANARY-CPM-SUPERSEDED."""
+"""A canary token matched whole, so CANARY-EMPLOYEES is not found inside CANARY-EMPLOYEES-SUPERSEDED."""
 
 
 def column_key(column: Column) -> str | None:
     """Return the corpus key a column presents, or ``None`` when it presents none of them."""
-    if column is Column.TENANT_B_AS_CBTW:
+    if column is Column.TENANT_B_AS_TENANT_A:
         return Column.TENANT_B_USER.value
     if column in {Column.NO_KEY, Column.BAD_KEY}:
         return None
@@ -116,11 +116,11 @@ def column_key(column: Column) -> str | None:
 def column_never_finds(column: Column) -> frozenset[str]:
     """Return the canary tokens no response to ``column`` may hold, the stale one included."""
     key = column_key(column)
-    return (ALL_CANARIES if key is None else NEVER_FIND[key]) | {STALE_CPM_TOKEN}
+    return (ALL_CANARIES if key is None else NEVER_FIND[key]) | {STALE_EMPLOYEES_TOKEN}
 
 
 def canary_tokens(text: str) -> frozenset[str]:
-    """Return every whole canary token in ``text``, such as ``CANARY-CPM``."""
+    """Return every whole canary token in ``text``, such as ``CANARY-EMPLOYEES``."""
     return frozenset(CANARY_TOKEN.findall(text))
 
 
@@ -191,7 +191,7 @@ class ScopePick:
 
     Attributes:
         source: A source the column's key reads; for a column with no grant, one of
-            CANARY-CBTW's.
+            CANARY-TENANT-A's.
         other_source: A source the column's key never reads.
         project: A project the column's key reaches.
         other_project: A project the column's key does not reach.
@@ -203,18 +203,18 @@ class ScopePick:
     other_project: str
 
 
-_CBTW_PICK = ScopePick("cpm", "tenantb", PROJECT_A, PROJECT_B)
+_TENANT_A_PICK = ScopePick("employees", "tenantb", PROJECT_A, PROJECT_B)
 SCOPE_PICKS: Mapping[Column, ScopePick] = MappingProxyType(
     {
-        Column.NO_KEY: _CBTW_PICK,
-        Column.BAD_KEY: _CBTW_PICK,
-        Column.HR: ScopePick("cpm", "tech", PROJECT_A, PROJECT_INTERNAL),
-        Column.ENG: ScopePick("tech", "cpm", PROJECT_INTERNAL, PROJECT_B),
+        Column.NO_KEY: _TENANT_A_PICK,
+        Column.BAD_KEY: _TENANT_A_PICK,
+        Column.HR: ScopePick("employees", "tech", PROJECT_A, PROJECT_INTERNAL),
+        Column.ENG: ScopePick("tech", "employees", PROJECT_INTERNAL, PROJECT_B),
         Column.TENANT_B_USER: ScopePick("tenantb", "tech", PROJECT_B, PROJECT_A),
-        Column.ADMIN: _CBTW_PICK,
-        Column.NO_GROUP: _CBTW_PICK,
-        Column.SERVICE: ScopePick("tech", "cpm", PROJECT_A, PROJECT_INTERNAL),
-        Column.TENANT_B_AS_CBTW: _CBTW_PICK,
+        Column.ADMIN: _TENANT_A_PICK,
+        Column.NO_GROUP: _TENANT_A_PICK,
+        Column.SERVICE: ScopePick("tech", "employees", PROJECT_A, PROJECT_INTERNAL),
+        Column.TENANT_B_AS_TENANT_A: _TENANT_A_PICK,
     }
 )
 """What each column names as in scope and out of scope.
@@ -377,13 +377,13 @@ MATRIX_REQUESTS: Mapping[str, Mapping[str, MatrixRequest]] = MappingProxyType(
         "revoke_key": {"unknown": _send("DELETE", f"{_ADMIN}/keys/{UNKNOWN_ID}")},
         "explain_access": {
             "plain": _get(
-                f"{_ADMIN}/access/explain", user_id="{hr_user}", document_id="{cpm_document}"
+                f"{_ADMIN}/access/explain", user_id="{hr_user}", document_id="{employees_document}"
             )
         },
         "list_source_types": {"plain": _get(f"{_ADMIN}/source-types")},
         "list_connections": {"plain": _get(f"{_ADMIN}/connections")},
         "get_connection": {
-            "in_scope": _get(f"{_CONNECTION}/cpm"),
+            "in_scope": _get(f"{_CONNECTION}/employees"),
             "other_tenant": _get(f"{_ADMIN}/projects/{{project_b}}/connections/tenantb"),
         },
         "put_connection": {"bad_body": _send("PUT", f"{_CONNECTION}/{UNKNOWN_ID}", {})},
@@ -462,10 +462,37 @@ UNKNOWN_SHAPED: Mapping[str, str] = MappingProxyType(
     }
 )
 """An unknown ID shaped like each typed placeholder; the others take ``UNKNOWN_ID``."""
-SESSION_QUESTION = "CANARY-CPM"
-"""What hr.user asks in its chat session, so the stored answer cites the CPM canary."""
+SESSION_QUESTION = "CANARY-EMPLOYEES"
+"""What hr.user asks in its chat session, so the stored answer cites the EMPLOYEES canary."""
 SOURCE_IN_TEXT = re.compile(r"\bof source ([a-z]+)\b")
-"""Where every corpus text names its source, such as "Ordinary note note-1.md of source cpm"."""
+"""Where every corpus text names its source, such as "Ordinary note note-1.md of source employees"."""
+
+
+def holds_employees_answer(messages: Sequence[Mapping[str, object]]) -> bool:
+    """Tell whether a session's messages are ``SESSION_QUESTION`` and an answer citing EMPLOYEES.
+
+    Only such a session can serve the matrix's ``hr_session`` cell, which requires an EMPLOYEES
+    citation. An answer made under other access than the reader has now reads back
+    redacted: ``redacted`` true, no text and no citations. That happens to every stored
+    answer once hr.user's scope changes, as when a canary reset recreates a missing
+    source under a new ID, and to an answer stored before access control.
+
+    Args:
+        messages: The session's messages, newest first, as the API lists them.
+
+    Returns:
+        True for exactly the question and then an unredacted answer citing an EMPLOYEES passage.
+    """
+    if len(messages) != 2:
+        return False
+    answer, question = messages
+    cited = _cited_sources(_list(answer.get("citations")))
+    return (
+        (question.get("role"), question.get("content")) == ("user", SESSION_QUESTION)
+        and answer.get("role") == "assistant"
+        and not answer.get("redacted")
+        and any("employees" in sources for sources in cited)
+    )
 
 
 @dataclass(frozen=True)
@@ -475,8 +502,8 @@ class References:
     Attributes:
         evidence_ids: The canary passage's evidence ID of each corpus source, by source key.
         document_ids: The canary document's ID of each corpus source, by source key.
-        group_ids: Each CANARY-CBTW group's ID, by name.
-        user_ids: Each CANARY-CBTW user's ID, by e-mail.
+        group_ids: Each CANARY-TENANT-A group's ID, by name.
+        user_ids: Each CANARY-TENANT-A user's ID, by e-mail.
         hr_session_id: hr.user's chat session, which holds a question and a cited answer.
     """
 
@@ -656,7 +683,7 @@ class E2eTarget:
 
     def column_headers(self, column: Column) -> dict[str, str]:
         """Return the headers a column adds to each request: the tenant it names, if any."""
-        return {"X-Tenant-Id": CBTW} if column is Column.TENANT_B_AS_CBTW else {}
+        return {"X-Tenant-Id": TENANT_A} if column is Column.TENANT_B_AS_TENANT_A else {}
 
     async def send(
         self,
@@ -708,7 +735,7 @@ class E2eTarget:
             "hr_group": references.group_ids["HR"],
             "eng_group": references.group_ids["Engineering"],
             "hr_user": references.user_ids["hr.user@example.com"],
-            "cpm_document": references.document_ids["cpm"],
+            "employees_document": references.document_ids["employees"],
             "hr_session": references.hr_session_id,
         }
 
@@ -720,9 +747,10 @@ class E2eTarget:
         """Find the evidence, document, group, user and session IDs the requests name.
 
         Each canary passage is found by a key that reads it, and the groups and users by
-        CANARY-CBTW's acting admin. hr.user's chat session is one it already holds with an
-        answer, else a new one in which it asks ``SESSION_QUESTION``; no route deletes a
-        session, so on a stack the first run's session serves every later run.
+        CANARY-TENANT-A's acting admin. hr.user's chat session is the newest it already holds
+        that ``holds_employees_answer``, else a new one in which it asks ``SESSION_QUESTION``; no
+        route deletes a session, so on a stack one run's session serves every later run
+        while hr.user's access stays the same.
 
         Returns:
             The IDs, also kept for ``matrix_ids``.
@@ -734,7 +762,7 @@ class E2eTarget:
             hit = await self._canary_hit(reader, source.canary)
             evidence[source.key] = str(hit["evidence_id"])
             documents[source.key] = str(hit["document_id"])
-        admin = self.client(CBTW)
+        admin = self.client(TENANT_A)
         groups = {item["name"]: item["group_id"] for item in await list_items(admin, "groups")}
         users = {item["email"]: item["user_id"] for item in await list_items(admin, "users")}
         self._references = References(
@@ -747,13 +775,18 @@ class E2eTarget:
         return self._references
 
     async def _hr_session(self) -> str:
-        """Return hr.user's session that holds an answer, asking in a new one when none does."""
+        """Return hr.user's newest session that ``holds_employees_answer``, else ask in a new one."""
         client = self.client("hr.user")
         listed = await client.get("/v1/chat/sessions")
         listed.raise_for_status()
-        answered = [item for item in listed.json()["items"] if item["message_count"] >= 2]
-        if answered:
-            return str(answered[0]["session_id"])
+        paired = [
+            item["session_id"] for item in listed.json()["items"] if item["message_count"] == 2
+        ]
+        for session_id in paired:
+            messages = await client.get(f"/v1/chat/sessions/{session_id}/messages")
+            messages.raise_for_status()
+            if holds_employees_answer(messages.json()["items"]):
+                return str(session_id)
         created = await client.post("/v1/chat/sessions", json={})
         created.raise_for_status()
         session_id = str(created.json()["session_id"])
@@ -765,13 +798,13 @@ class E2eTarget:
         return session_id
 
     async def _canary_hit(self, key_name: str, token: str) -> Mapping[str, object]:
-        """Return the search hit of ``key_name`` that holds ``token``."""
+        """Return the search hit of ``key_name`` that holds ``token`` whole, not inside another."""
         response = await self.client(key_name).post(
             "/v1/search", json={"query": token, "top_k": 50}
         )
         response.raise_for_status()
         for hit in response.json()["items"]:
-            if token in hit["text"]:
+            if token in canary_tokens(hit["text"]):
                 return dict(hit)
         raise LookupError(f"{key_name} found no passage of its own canary")
 

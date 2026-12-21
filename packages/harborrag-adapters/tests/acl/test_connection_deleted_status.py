@@ -29,12 +29,12 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.domain.connection import Connection, ConnectionBuilder
 from harborrag_core.domain.project import Project
 from harborrag_core.ports.control_plane import ConnectionRepositoryPort
-from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, canary_project_id
+from harborrag_core.security.canary_corpus import PROJECT_A, TENANT_A, canary_project_id
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-SCOPE = frozenset({CBTW})
+SCOPE = frozenset({TENANT_A})
 DELETE_DETAIL = {"job_id": "job_0123456789abcdef"}
 
 
@@ -44,7 +44,7 @@ def _connection(
     """Build a new connection of project A, with a pinned ``source_key`` when given."""
     builder = (
         ConnectionBuilder.for_new(
-            tenant_id=CBTW, project_id=canary_project_id(PROJECT_A), connection_id=connection_id
+            tenant_id=TENANT_A, project_id=canary_project_id(PROJECT_A), connection_id=connection_id
         )
         .source_type(source_type)
         .credentials({"base_url": "https://example.atlassian.net"})
@@ -61,7 +61,7 @@ async def _delete_without_purge(
 ) -> None:
     """Mark the connection ``deleted``, as a removal without purge ends."""
     await connections.set_status(
-        tenant_id=CBTW, source_key=connection.source_key, status="deleted", detail=DELETE_DETAIL
+        tenant_id=TENANT_A, source_key=connection.source_key, status="deleted", detail=DELETE_DETAIL
     )
 
 
@@ -84,7 +84,7 @@ async def connections(
     sessions = create_session_factory(engine)
     project_id = canary_project_id(PROJECT_A)
     await SqlProjectRepository(sessions).create(
-        Project(id=project_id, tenant_id=CBTW, name="Project A", collection=project_id)
+        Project(id=project_id, tenant_id=TENANT_A, name="Project A", collection=project_id)
     )
     try:
         yield SqlConnectionRepository(sessions)
@@ -100,8 +100,8 @@ async def test_deleted_connection_is_hidden_from_get_list_and_source_key_lookup(
     Kills the mutants that drop the ``deleted`` filter from ``get``, ``get_by_source_key``,
     ``get_by_id`` or the unfiltered ``list``.
     """
-    deleted, _ = await connections.put(_connection("cpm"))
-    live, _ = await connections.put(_connection("rhr"))
+    deleted, _ = await connections.put(_connection("employees"))
+    live, _ = await connections.put(_connection("recruiting"))
     await _delete_without_purge(connections, deleted)
 
     listed, _ = await connections.list(tenant_ids=SCOPE)
@@ -109,12 +109,13 @@ async def test_deleted_connection_is_hidden_from_get_list_and_source_key_lookup(
 
     assert (
         await connections.get(
-            tenant_id=CBTW, project_id=deleted.project_id, connection_id=deleted.connection_id
+            tenant_id=TENANT_A, project_id=deleted.project_id, connection_id=deleted.connection_id
         )
         is None
     )
     assert (
-        await connections.get_by_source_key(tenant_id=CBTW, source_key=deleted.source_key) is None
+        await connections.get_by_source_key(tenant_id=TENANT_A, source_key=deleted.source_key)
+        is None
     )
     assert await connections.get_by_id(deleted.id, tenant_ids=SCOPE) is None
     assert await connections.get_by_id(deleted.id, tenant_ids=None) is None
@@ -126,8 +127,8 @@ async def test_list_with_status_deleted_still_returns_it(
     connections: ConnectionRepositoryPort,
 ) -> None:
     """Asking for status ``deleted`` lists the hidden row with its removal detail."""
-    deleted, _ = await connections.put(_connection("cpm"))
-    await connections.put(_connection("rhr"))
+    deleted, _ = await connections.put(_connection("employees"))
+    await connections.put(_connection("recruiting"))
     await _delete_without_purge(connections, deleted)
 
     listed, _ = await connections.list(
@@ -150,12 +151,12 @@ async def test_put_over_deleted_connection_revives_same_source_id(
     with "already exists") or insert a second row (it collides on
     ``uq_sources_connection``).
     """
-    deleted, _ = await connections.put(_connection("cpm"))
+    deleted, _ = await connections.put(_connection("employees"))
     await _delete_without_purge(connections, deleted)
 
     with pytest.raises(HarborPreconditionFailedError, match="does not exist"):
-        await connections.put(_connection("cpm"), expected_version=deleted.version)
-    revived, outcome = await connections.put(_connection("cpm"), create_only=True)
+        await connections.put(_connection("employees"), expected_version=deleted.version)
+    revived, outcome = await connections.put(_connection("employees"), create_only=True)
 
     assert outcome == "created"
     assert (revived.id, revived.source_key) == (deleted.id, deleted.source_key)
@@ -163,7 +164,7 @@ async def test_put_over_deleted_connection_revives_same_source_id(
     assert revived.version > deleted.version
     assert (
         await connections.get(
-            tenant_id=CBTW, project_id=deleted.project_id, connection_id=deleted.connection_id
+            tenant_id=TENANT_A, project_id=deleted.project_id, connection_id=deleted.connection_id
         )
         == revived
     )
@@ -178,11 +179,11 @@ async def test_reviving_with_another_source_type_is_refused(
     Kills the mutant that drops the revival's ``source_type`` check, whose overwrite
     turns the hidden Jira row into a Confluence one.
     """
-    deleted, _ = await connections.put(_connection("cpm"))
+    deleted, _ = await connections.put(_connection("employees"))
     await _delete_without_purge(connections, deleted)
 
     with pytest.raises(HarborImmutableFieldError, match="purge=true") as refused:
-        await connections.put(_connection("cpm", source_type="confluence"))
+        await connections.put(_connection("employees", source_type="confluence"))
 
     kept, _ = await connections.list(tenant_ids=SCOPE, status="deleted")
     assert refused.value.details == {"field": "source_type"}
@@ -199,11 +200,11 @@ async def test_source_key_of_deleted_connection_stays_taken(
     Kills the fake mutant that checks ``source_key`` collisions only among live rows,
     which the SQL unique key ``uq_sources_source_key`` would contradict.
     """
-    deleted, _ = await connections.put(_connection("cpm", source_key="jira-main"))
+    deleted, _ = await connections.put(_connection("employees", source_key="jira-main"))
     await _delete_without_purge(connections, deleted)
 
     with pytest.raises(HarborConflictError):
-        await connections.put(_connection("rhr", source_key="jira-main"))
+        await connections.put(_connection("recruiting", source_key="jira-main"))
 
     listed, _ = await connections.list(tenant_ids=SCOPE)
     assert listed == []
@@ -218,9 +219,9 @@ async def test_put_never_writes_over_a_connection_being_deleted(
     put. Kills the mutant that drops the status condition from the swap: the put
     would bring the claimed row back to ``active`` while its removal runs.
     """
-    stored, _ = await connections.put(_connection("cpm"))
+    stored, _ = await connections.put(_connection("employees"))
     claimed = await connections.set_status(
-        tenant_id=CBTW,
+        tenant_id=TENANT_A,
         source_key=stored.source_key,
         status="deleting",
         detail=DELETE_DETAIL,
@@ -228,9 +229,9 @@ async def test_put_never_writes_over_a_connection_being_deleted(
     )
 
     with pytest.raises(HarborPreconditionFailedError):
-        await connections.put(_connection("cpm"), expected_version=stored.version)
+        await connections.put(_connection("employees"), expected_version=stored.version)
 
-    kept = await connections.get_by_source_key(tenant_id=CBTW, source_key=stored.source_key)
+    kept = await connections.get_by_source_key(tenant_id=TENANT_A, source_key=stored.source_key)
     assert claimed
     assert kept is not None and (kept.status, kept.version) == ("deleting", stored.version)
 
@@ -243,9 +244,9 @@ async def test_delete_only_from_keeps_a_row_in_another_status(
     Kills the mutant that ignores ``only_from`` in ``delete``: a purge that ends after
     the connection came back would drop the live row.
     """
-    stored, _ = await connections.put(_connection("cpm"))
+    stored, _ = await connections.put(_connection("employees"))
     identity = {
-        "tenant_id": CBTW,
+        "tenant_id": TENANT_A,
         "project_id": stored.project_id,
         "connection_id": stored.connection_id,
     }
@@ -253,7 +254,7 @@ async def test_delete_only_from_keeps_a_row_in_another_status(
     await connections.delete(**identity, only_from=frozenset({"deleting"}))
     kept = await connections.get(**identity)
     await connections.set_status(
-        tenant_id=CBTW, source_key=stored.source_key, status="deleting", detail=DELETE_DETAIL
+        tenant_id=TENANT_A, source_key=stored.source_key, status="deleting", detail=DELETE_DETAIL
     )
     await connections.delete(**identity, only_from=frozenset({"deleting"}))
 

@@ -33,7 +33,7 @@ from harborrag_adapters.repositories.database.control_plane.permission_reader im
 from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, ProjectId, TenantId, UserId
 from harborrag_core.security.access_rules import Narrowing
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT, CBTW
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_ISSUED_AT, TENANT_A
 from harborrag_core.security.grants import Caller, CallerKind
 from harborrag_core.testing.net_faults import CuttableTcpProxy, SilentProxy, SilentServer
 
@@ -76,10 +76,10 @@ def _lookup(reader: SqlPermissionReader, method: str) -> Callable[[], Awaitable[
     calls: dict[str, Callable[[], Awaitable[object]]] = {
         "load_key": lambda: reader.load_key(ApiKeyId("0" * 24)),
         "caller_grants": lambda: reader.caller_grants(
-            Caller(CallerKind.USER, UserId("usr_outage"), TenantId(CBTW))
+            Caller(CallerKind.USER, UserId("usr_outage"), TenantId(TENANT_A))
         ),
         "locate": lambda: reader.locate(
-            TenantId(CBTW), Narrowing(project_ids=frozenset({ProjectId("prj_outage")}))
+            TenantId(TENANT_A), Narrowing(project_ids=frozenset({ProjectId("prj_outage")}))
         ),
         "document_facts": lambda: reader.document_facts([DocumentId("doc_outage")]),
     }

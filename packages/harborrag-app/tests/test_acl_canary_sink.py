@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 from canary_stack import (
-    CPM,
     DOCUMENTS,
+    EMPLOYEES,
     PROJECT,
     SOURCE_FOLDER,
     TENANT,
@@ -46,11 +46,11 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.ports.canary import SinkSource
 from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
-from harborrag_core.security.canary_corpus import CBTW, CanaryDocument, CanaryProject
+from harborrag_core.security.canary_corpus import TENANT_A, CanaryDocument, CanaryProject
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-_OLD_NOTE = CanaryDocument("cpm", "old-note.md", "Retired note of source cpm.")
+_OLD_NOTE = CanaryDocument("employees", "old-note.md", "Retired note of source employees.")
 _WORKER_PATH = f"/data/sources/{SOURCE_FOLDER}"
 _CONFIG = {"source_path": _WORKER_PATH, "fail_on_error": True, "checksum_mode": "sha256"}
 
@@ -124,7 +124,7 @@ async def _no_pause(seconds: float) -> None:
 
 async def _ready_source(sink: OperationsSourceSink) -> SinkSource:
     await sink.ensure_project(PROJECT)
-    return await sink.ensure_source(CPM, tenant_id=TENANT)
+    return await sink.ensure_source(EMPLOYEES, tenant_id=TENANT)
 
 
 async def _bounded[T](call: Coroutine[Any, Any, T]) -> T:
@@ -137,7 +137,7 @@ _GUARDED: dict[str, Callable[[OperationsSourceSink, TenantId], Coroutine[Any, An
     "ensure_project": lambda sink, tenant: sink.ensure_project(
         CanaryProject(PROJECT.key, PROJECT.display_name, tenant)
     ),
-    "ensure_source": lambda sink, tenant: sink.ensure_source(CPM, tenant_id=tenant),
+    "ensure_source": lambda sink, tenant: sink.ensure_source(EMPLOYEES, tenant_id=tenant),
     "remove_source": lambda sink, tenant: sink.remove_source(sink_source(), tenant_id=tenant),
     "ingest": lambda sink, tenant: sink.ingest(sink_source(), DOCUMENTS, tenant_id=tenant),
 }
@@ -214,12 +214,12 @@ async def test_sink_points_the_connection_at_the_worker_path_and_returns_its_sou
     """
     await sink.ensure_project(PROJECT)
 
-    source = await sink.ensure_source(CPM, tenant_id=TENANT)
+    source = await sink.ensure_source(EMPLOYEES, tenant_id=TENANT)
 
     [put] = [call for call in stack.calls if call.operation_id == "put_connection"]
     scope, ref, body = put.args
     assert isinstance(scope, Scope) and isinstance(body, ConnectionWriteRequest)
-    assert (scope.tenant_id, ref) == (CBTW, ConnectionRef(PROJECT.key, "cpm"))
+    assert (scope.tenant_id, ref) == (TENANT_A, ConnectionRef(PROJECT.key, "employees"))
     assert body.source_type == "local_file"
     assert body.config == {
         "source_path": f"/data/sources/{SOURCE_FOLDER}",
@@ -227,7 +227,7 @@ async def test_sink_points_the_connection_at_the_worker_path_and_returns_its_sou
         "checksum_mode": "sha256",
     }
     assert put.kwargs == {"if_match": None, "if_none_match": "*", "origin": "operator"}
-    assert source == SinkSource("cpm", ProjectId(PROJECT.key), SourceId("src_cpm"))
+    assert source == SinkSource("employees", ProjectId(PROJECT.key), SourceId("src_employees"))
 
 
 @pytest.mark.asyncio
@@ -246,7 +246,7 @@ async def test_sink_ensures_a_project_once(sink: OperationsSourceSink, stack: St
 async def test_sink_ensures_a_source_once(sink: OperationsSourceSink, stack: Stack) -> None:
     """A second ``ensure_source`` reads the connection and writes nothing."""
     first = await _ready_source(sink)
-    second = await sink.ensure_source(CPM, tenant_id=TENANT)
+    second = await sink.ensure_source(EMPLOYEES, tenant_id=TENANT)
 
     assert first == second
     assert stack.operation_ids().count("put_connection") == 1
@@ -258,7 +258,7 @@ async def test_sink_refuses_a_source_before_its_project(
 ) -> None:
     """A source of a missing project is an unknown reference to ``project_id``."""
     with pytest.raises(UnknownReferenceError) as refused:
-        await sink.ensure_source(CPM, tenant_id=TENANT)
+        await sink.ensure_source(EMPLOYEES, tenant_id=TENANT)
 
     assert refused.value.details == {"field": "project_id"}
     assert isinstance(refused.value.__cause__, HarborNotFoundError)
@@ -274,14 +274,14 @@ async def test_sink_lists_every_connection_across_pages(
     reset's guard.
     """
     stack.page_size = 2
-    for key in ("arch", "cpm", "extra"):
-        stack.add_connection(CBTW, PROJECT.key, key)
-    stack.held[(CBTW, PROJECT.key, "extra")].removal_polls = 5
+    for key in ("arch", "employees", "extra"):
+        stack.add_connection(TENANT_A, PROJECT.key, key)
+    stack.held[(TENANT_A, PROJECT.key, "extra")].removal_polls = 5
     stack.add_connection("CANARY-TENANT-B", "canary-project-b", "tenantb")
 
     sources = await sink.sources(TENANT)
 
-    assert sources == tuple(sink_source(key) for key in ("arch", "cpm", "extra"))
+    assert sources == tuple(sink_source(key) for key in ("arch", "employees", "extra"))
     listed = [call for call in stack.calls if call.operation_id == "list_connections"]
     assert [call.kwargs["cursor"] for call in listed] == [None, "2"]
     assert all(call.kwargs["status"] is None for call in listed)
@@ -341,7 +341,9 @@ async def test_sink_runs_again_until_the_deleted_file_is_retired(
 
     assert stack.operation_ids().count("start_ingestion") - starts == 2
     assert not (host_root / SOURCE_FOLDER / _OLD_NOTE.name).exists()
-    assert set(stack.held[(CBTW, PROJECT.key, "cpm")].active) == {d.name for d in DOCUMENTS}
+    assert set(stack.held[(TENANT_A, PROJECT.key, "employees")].active) == {
+        d.name for d in DOCUMENTS
+    }
 
 
 @pytest.mark.asyncio
@@ -359,7 +361,7 @@ async def test_sink_raises_when_the_source_still_holds_another_document(
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm")
+    _assert_names_only(str(raised.value), "employees")
     assert stack.operation_ids().count("start_ingestion") == 3
 
 
@@ -378,7 +380,7 @@ async def test_sink_raises_when_the_source_holds_fewer_documents_than_files(
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
     message = str(raised.value)
-    _assert_names_only(message, "cpm", "holds 2 documents after ingestion ing_1, not 3")
+    _assert_names_only(message, "employees", "holds 2 documents after ingestion ing_1, not 3")
     assert stack.operation_ids().count("start_ingestion") == 1
 
 
@@ -396,7 +398,7 @@ async def test_sink_raises_when_a_run_does_not_find_every_file(
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "ingestion ing_1 found 2 files", "not 3")
+    _assert_names_only(str(raised.value), "employees", "ingestion ing_1 found 2 files", "not 3")
     assert stack.operation_ids().count("start_ingestion") == 1
 
 
@@ -415,7 +417,7 @@ async def test_sink_raises_naming_the_connection_when_the_run_fails(
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "ing_1", status)
+    _assert_names_only(str(raised.value), "employees", "ing_1", status)
 
 
 @pytest.mark.asyncio
@@ -432,7 +434,7 @@ async def test_sink_raises_naming_the_connection_when_the_run_is_partial(
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "ing_1", "parse_error")
+    _assert_names_only(str(raised.value), "employees", "ing_1", "parse_error")
 
 
 @pytest.mark.asyncio
@@ -450,10 +452,12 @@ async def test_sink_raises_when_the_source_has_no_searchable_document(
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm")
+    _assert_names_only(str(raised.value), "employees")
     searches = [call.args[1] for call in stack.calls if call.operation_id == "search"]
     assert [request.query for request in searches] == [d.text for d in DOCUMENTS]
-    assert {(tuple(r.source_ids or ()), r.lane) for r in searches} == {(("src_cpm",), "sparse")}
+    assert {(tuple(r.source_ids or ()), r.lane) for r in searches} == {
+        (("src_employees",), "sparse")
+    }
 
 
 @pytest.mark.asyncio
@@ -468,7 +472,7 @@ async def test_sink_names_the_source_when_the_tenant_has_nothing_indexed(
     with pytest.raises(HarborNoIndexedContentError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm")
+    _assert_names_only(str(raised.value), "employees")
     assert raised.value.__cause__ is cause
 
 
@@ -484,7 +488,7 @@ async def test_sink_names_the_source_when_an_ingestion_is_already_running(
     with pytest.raises(HarborAlreadyRunningError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm")
+    _assert_names_only(str(raised.value), "employees")
     assert raised.value.details == {"ingestion_id": "ing_9"}
     assert raised.value.__cause__ is cause
 
@@ -503,7 +507,9 @@ async def test_sink_gives_up_after_its_deadline(stack: Stack, host_root: Path) -
         await _bounded(sink.ingest(source, DOCUMENTS, tenant_id=TENANT))
 
     message = str(raised.value)
-    _assert_names_only(message, "cpm", f"harborrag ingestions cancel ing_1 --tenant {CBTW}")
+    _assert_names_only(
+        message, "employees", f"harborrag ingestions cancel ing_1 --tenant {TENANT_A}"
+    )
 
 
 @pytest.mark.asyncio
@@ -520,9 +526,9 @@ async def test_sink_removal_purges_the_connection_and_its_files(
 
     assert stack.operation_ids() == ["delete_connection"] + ["get_connection"] * 3
     assert stack.calls[0].kwargs == {"purge": True}
-    assert (CBTW, PROJECT.key, "cpm") not in stack.held
+    assert (TENANT_A, PROJECT.key, "employees") not in stack.held
     assert not (host_root / SOURCE_FOLDER).exists()
-    assert (host_root / CANARY_FOLDER / CBTW).is_dir()
+    assert (host_root / CANARY_FOLDER / TENANT_A).is_dir()
 
 
 @pytest.mark.asyncio
@@ -542,7 +548,7 @@ async def test_sink_removal_gives_up_naming_the_job_when_the_row_stays_deleting(
     with pytest.raises(HarborDeadlineExceeded) as raised:
         await _bounded(sink.remove_source(source, tenant_id=TENANT))
 
-    _assert_names_only(str(raised.value), "cpm", "job_7")
+    _assert_names_only(str(raised.value), "employees", "job_7")
     assert stack.operation_ids().count("delete_connection") == 1
     assert (host_root / SOURCE_FOLDER).is_dir()
 
@@ -577,7 +583,7 @@ async def test_sink_removal_refused_while_a_grant_names_the_source_keeps_its_fil
     ("source", "documents"),
     [
         pytest.param(sink_source("../escape"), DOCUMENTS, id="source-key"),
-        pytest.param(sink_source(), (CanaryDocument("cpm", "../escape.md", "x"),), id="name"),
+        pytest.param(sink_source(), (CanaryDocument("employees", "../escape.md", "x"),), id="name"),
     ],
 )
 @pytest.mark.asyncio
@@ -615,7 +621,7 @@ async def test_sink_raises_when_the_workers_see_an_empty_folder_while_the_count_
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "ingestion ing_2 found 0 files", "not 3")
+    _assert_names_only(str(raised.value), "employees", "ingestion ing_2 found 0 files", "not 3")
 
 
 @pytest.mark.asyncio
@@ -636,7 +642,7 @@ async def test_sink_raises_when_the_runs_index_fewer_files_than_it_changed(
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, changed, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "indexed 0 of the 3 files")
+    _assert_names_only(str(raised.value), "employees", "indexed 0 of the 3 files")
 
 
 @pytest.mark.asyncio
@@ -656,7 +662,7 @@ async def test_sink_raises_when_the_index_keeps_a_document_s_old_text(
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, changed, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "current text of 2 of its 3 documents")
+    _assert_names_only(str(raised.value), "employees", "current text of 2 of its 3 documents")
 
 
 @pytest.mark.asyncio
@@ -673,7 +679,7 @@ async def test_sink_raises_when_one_document_is_not_searchable(
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "current text of 2 of its 3 documents")
+    _assert_names_only(str(raised.value), "employees", "current text of 2 of its 3 documents")
 
 
 @pytest.mark.asyncio
@@ -685,12 +691,12 @@ async def test_sink_refuses_a_held_connection_being_removed(
     Mutant killed: the connection reused, so its run fails after the keys are revoked.
     """
     await sink.ensure_project(PROJECT)
-    stack.add_connection(CBTW, PROJECT.key, "cpm", config=_CONFIG).status = "deleting"
+    stack.add_connection(TENANT_A, PROJECT.key, "employees", config=_CONFIG).status = "deleting"
 
     with pytest.raises(HarborConflictError) as raised:
-        await sink.ensure_source(CPM, tenant_id=TENANT)
+        await sink.ensure_source(EMPLOYEES, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "being removed", "harborrag connections get")
+    _assert_names_only(str(raised.value), "employees", "being removed", "harborrag connections get")
     assert "put_connection" not in stack.operation_ids()
 
 
@@ -703,12 +709,14 @@ async def test_sink_refuses_a_held_connection_of_another_source_type(
     Mutant killed: any source type reused, so the reset ingests from another system.
     """
     await sink.ensure_project(PROJECT)
-    stack.add_connection(CBTW, PROJECT.key, "cpm", source_type="confluence", config=_CONFIG)
+    stack.add_connection(
+        TENANT_A, PROJECT.key, "employees", source_type="confluence", config=_CONFIG
+    )
 
     with pytest.raises(HarborConflictError) as raised:
-        await sink.ensure_source(CPM, tenant_id=TENANT)
+        await sink.ensure_source(EMPLOYEES, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "confluence", "harborrag connections delete")
+    _assert_names_only(str(raised.value), "employees", "confluence", "harborrag connections delete")
     assert "put_connection" not in stack.operation_ids()
 
 
@@ -781,15 +789,17 @@ async def test_sink_puts_back_a_held_connection_whose_settings_differ(
     unreadable files; and the repair sent without the version read.
     """
     await sink.ensure_project(PROJECT)
-    held = stack.add_connection(CBTW, PROJECT.key, "cpm", config={**_CONFIG, setting: held_value})
+    held = stack.add_connection(
+        TENANT_A, PROJECT.key, "employees", config={**_CONFIG, setting: held_value}
+    )
     etag = held.etag
 
-    source = await sink.ensure_source(CPM, tenant_id=TENANT)
+    source = await sink.ensure_source(EMPLOYEES, tenant_id=TENANT)
 
     [put] = [call for call in stack.calls if call.operation_id == "put_connection"]
     assert put.args[2].config == _CONFIG
     assert put.kwargs == {"if_match": etag, "if_none_match": None, "origin": "operator"}
-    assert source == SinkSource("cpm", ProjectId(PROJECT.key), SourceId("src_cpm"))
+    assert source == SinkSource("employees", ProjectId(PROJECT.key), SourceId("src_employees"))
 
 
 @pytest.mark.asyncio
@@ -802,13 +812,15 @@ async def test_sink_refuses_a_repair_when_the_connection_changed_meanwhile(
     settings.
     """
     await sink.ensure_project(PROJECT)
-    stack.add_connection(CBTW, PROJECT.key, "cpm", config={**_CONFIG, "fail_on_error": False})
+    stack.add_connection(
+        TENANT_A, PROJECT.key, "employees", config={**_CONFIG, "fail_on_error": False}
+    )
     stack.errors["put_connection"] = HarborPreconditionFailedError("the connection changed")
 
     with pytest.raises(HarborPreconditionFailedError) as raised:
-        await sink.ensure_source(CPM, tenant_id=TENANT)
+        await sink.ensure_source(EMPLOYEES, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "reset again")
+    _assert_names_only(str(raised.value), "employees", "reset again")
 
 
 @pytest.mark.parametrize("problem", ["cannot create", "foreign entry"])
@@ -837,9 +849,9 @@ async def test_sink_refuses_a_source_folder_it_cannot_write(
     del stack.calls[:]
 
     with pytest.raises(HarborUnavailableError) as raised:
-        await sink.ensure_source(CPM, tenant_id=TENANT)
+        await sink.ensure_source(EMPLOYEES, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", str(folder), "PermissionError")
+    _assert_names_only(str(raised.value), "employees", str(folder), "PermissionError")
     assert ".probe" not in str(raised.value)
     assert stack.calls == []
 
@@ -858,7 +870,7 @@ async def test_sink_reports_a_failed_file_write_naming_the_source_and_folder(
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "IsADirectoryError")
+    _assert_names_only(str(raised.value), "employees", "IsADirectoryError")
 
 
 @pytest.mark.asyncio
@@ -869,13 +881,13 @@ async def test_sink_lists_connections_of_every_type_and_project(
 
     Mutants killed: the listing narrowed to local-file connections, or to one project.
     """
-    stack.add_connection(CBTW, PROJECT.key, "cpm")
-    stack.add_connection(CBTW, PROJECT.key, "wiki", source_type="confluence")
-    stack.add_connection(CBTW, "another-project", "notes")
+    stack.add_connection(TENANT_A, PROJECT.key, "employees")
+    stack.add_connection(TENANT_A, PROJECT.key, "wiki", source_type="confluence")
+    stack.add_connection(TENANT_A, "another-project", "notes")
 
     sources = await sink.sources(TENANT)
 
-    assert {source.source_key for source in sources} == {"cpm", "wiki", "notes"}
+    assert {source.source_key for source in sources} == {"employees", "wiki", "notes"}
 
 
 @pytest.mark.asyncio
@@ -891,7 +903,7 @@ async def test_sink_ingest_into_a_source_the_stack_does_not_hold_writes_nothing(
     with pytest.raises(HarborNotFoundError) as raised:
         await sink.ingest(sink_source(), DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "not held by the stack")
+    _assert_names_only(str(raised.value), "employees", "not held by the stack")
     assert not (host_root / SOURCE_FOLDER).exists()
     assert "start_ingestion" not in stack.operation_ids()
 
@@ -910,7 +922,7 @@ async def test_sink_names_the_source_when_its_run_cannot_find_it(
     with pytest.raises(HarborNotFoundError) as raised:
         await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
 
-    _assert_names_only(str(raised.value), "cpm", "not held by the stack")
+    _assert_names_only(str(raised.value), "employees", "not held by the stack")
 
 
 @pytest.mark.parametrize(
@@ -936,7 +948,7 @@ async def test_sink_gives_up_on_a_read_that_never_answers(
     with pytest.raises(HarborDeadlineExceeded) as raised:
         await _bounded(sink.ingest(source, DOCUMENTS, tenant_id=TENANT))
 
-    _assert_names_only(str(raised.value), "cpm", late)
+    _assert_names_only(str(raised.value), "employees", late)
 
 
 @pytest.mark.asyncio
@@ -960,5 +972,5 @@ async def test_sink_starts_no_run_once_its_deadline_has_passed(
     with pytest.raises(HarborDeadlineExceeded) as raised:
         await _bounded(late.ingest(source, DOCUMENTS, tenant_id=TENANT))
 
-    _assert_names_only(str(raised.value), "cpm", "before its next ingestion could start")
+    _assert_names_only(str(raised.value), "employees", "before its next ingestion could start")
     assert stack.operation_ids().count("start_ingestion") - starts == 1
