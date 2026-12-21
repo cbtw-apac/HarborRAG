@@ -60,7 +60,8 @@ uv run python release.py --publish --verbose
 Publishing changes no repository files. Before it does anything, it checks that:
 
 - the worktree is clean and on `main`, with `main` up to date and no unpushed commits;
-- the required workflows passed on the current commit;
+- Quality Gates, Test and Coverage, API Contract and Container Images passed on the
+  `main` push for the current commit;
 - every package has the same version;
 - the changelog has a section for that version;
 - no release tag for that version exists yet;
@@ -68,8 +69,13 @@ Publishing changes no repository files. Before it does anything, it checks that:
 
 After you confirm, it creates and pushes one annotated tag per package, named
 `<package-name>-v<version>`, and creates a GitHub release for each tag. Each release starts
-`.github/workflows/publish.yml`, which reads the package name from the tag and publishes that
-package. The `harborrag-v<version>` release also starts `.github/workflows/docs-dispatch.yml`,
+`.github/workflows/publish.yml`. The workflow independently checks the four push runs
+on the tagged commit. It compares the tag, package version, prerelease flag and built archive
+metadata, then installs the wheel with its workspace dependencies in a clean environment.
+Only the publishing job has OIDC access. It downloads the verified wheel and source archive
+from the same run and uploads both to PyPI.
+
+The `harborrag-v<version>` release also starts `.github/workflows/docs-dispatch.yml`,
 which notifies the separate documentation-site repository; the site is built and deployed there.
 
 ## 4. First publication of a package name

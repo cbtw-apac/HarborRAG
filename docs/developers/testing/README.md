@@ -181,9 +181,11 @@ python packages/harborrag-runtime/tests/graph_eval/smoke/graph_health.py
 
 ## ACL release gates
 
-The access-control tests carry the `acl` marker beside their layer marker. The `acl-gates`
-job in `.github/workflows/test.yml` runs all of them, serially, against throwaway PostgreSQL
-15, Qdrant 1.18.3 and FalkorDB 4.20.1 service containers, with `HARBORRAG_ACL_STRICT=1`. In
+The access-control tests carry the `acl` marker beside their layer marker. On full runs the
+`acl-gates` matrix handles adapters, runtime and the remaining ACL tests in three isolated
+jobs. Package and website jobs exclude the same marker to avoid repeating these tests. Each runs
+serially with its own throwaway PostgreSQL 15, Qdrant 1.18.3 and FalkorDB 4.20.1 containers.
+PostgreSQL roles are shared within a server, so keep `-n 0` and `HARBORRAG_ACL_STRICT=1`. In
 that mode a skipped `acl` test fails the run, so a missing backend cannot pass unnoticed.
 Without it, a test whose backend variable is unset fails when `CI` is set and is skipped
 otherwise.
@@ -311,7 +313,94 @@ expires. Both are UTC. Its shape:
 
 The full local quality set is listed in
 [Quality gates](../../../CONTRIBUTING.md#quality-gates), and the docs-site build and checks in
-[Documentation changes](../../../CONTRIBUTING.md#documentation-changes). CI runs the quality
-set, one test job per package, and a combined 90% coverage gate. Website tests are part of
-the test workflow, so a documentation-only change can fail on broken page discovery or
-rendering.
+[Documentation changes](../../../CONTRIBUTING.md#documentation-changes).
+Website tests run on every pull request, including documentation changes.
+
+## CI scope and schedules
+
+Open a draft pull request for fast feedback while committing frequently. Feature pushes
+alone do not start CI. A new commit cancels older runs of the same pull request. Pushes
+to each `dev/**` branch also supersede older pushes to that branch. Each push to `main`
+or `release/**` keeps its own run so a release can verify its exact commit.
+
+| Event | Validation |
+| --- | --- |
+| Draft opened or updated | Lint, types, website and release tooling, affected package tests without service containers |
+| Ready PR to `main`, `release/**` or an unknown target | Full |
+| Ready PR to `dev/**` | Full unless an active ruleset requires the merge queue and Test Summary |
+| Ready PR to a queued development branch or stacked target | Affected packages and relevant integration tests, with full checks for sensitive or shared changes |
+| Merge group, manual test run or push to a landing branch | Full |
+
+Changing a draft to ready for review starts fresh checks. Further commits on a ready
+pull request follow the same rules. Changing the target branch recalculates test scope.
+Title and description edits do not restart tests. Only changing the
+`contract-break-approved` label reruns the API check among label changes.
+
+**Full** runs install the wheels in clean environments, test all packages, run integration
+and strict ACL tests, and enforce 90% combined coverage. **Affected** runs include downstream
+consumers and optional dependencies. They add the **integration** suite if the selected
+packages contain integration tests. **Tooling** changes in a reduced run can omit package
+tests for docs, the website, TypeScript and selected root Markdown files. The website and
+release tools retain their own coverage floors. A missing diff, shared input, migration
+or security change selects every package. Drafts still defer service containers.
+
+A stacked target starts with `feat/`, `feature/`, `fix/`, `bugfix/`, `chore/`, `docs/`
+or `HARBORRAG-`. The target branch determines scope, regardless of the source branch.
+Public forks run the same PR checks without repository secrets.
+
+Ready PRs also check locked dependencies and build the TypeScript client from the API
+contract. Image builds share a runner and a cache per image. A change to an individual
+Dockerfile or app source selects the relevant images. Test-only and docs-only changes
+can skip builds, except for the root README that the Dockerfiles copy. The MCP check
+includes its UI. Landing branch pushes and merge groups build every CPU image.
+
+Open **Test Summary** or **Draft tests** for selected scope and elapsed and aggregate
+runner seconds for completed jobs. Parallel jobs overlap, so the sum can exceed elapsed
+time. Test reports include duration, skips and failures. JUnit XML is retained for five
+days. Treat all logs and test artifacts as public.
+
+### Maintainer rollout
+
+Apply the workflow changes to each maintained branch. Confirm that a ready pull request
+reports `build-test`, `Test Summary`, `Contract Summary` and `Image Summary` before requiring
+these checks in GitHub branch protection. Draft checks have different names.
+
+For busy development branches, a GitHub ruleset can require a merge queue and the
+`Test Summary` status check. CI reads the active branch rules on ready PRs. If it cannot
+confirm both requirements it runs the full suite on the PR. Every merge group runs full
+validation against its queued commit. Verify that the four checks appear on a merge
+group before relying on the queue. Workflow edits do not change GitHub branch settings.
+
+The scheduled workflows run from `main`. Times below are Bangkok time (UTC+7).
+
+| When | Check |
+| --- | --- |
+| Saturday 01:15 | Locked Python dependency audit |
+| Saturday 02:15 | Clean CPU container builds and offline smoke tests |
+| Saturday 03:15 | Local model load and ingestion performance checks |
+| Sunday 02:30 | Bare-wheel installation on Python 3.13 and 3.14 using fresh dependencies |
+| Sunday 03:15 | Optional model provider smoke tests |
+| Sunday 08:00 | Incremental code review on maintained branches |
+| First day of the month 09:00 | Full code review on the primary development branch |
+| Second day of the month 04:15 | SQLite snapshot restore, migration and recovery tests |
+
+The workspace lock targets Python 3.12. Use **Extended checks** to repeat a compatibility,
+performance or recovery run manually. For paid provider smoke checks, first restrict the
+`provider-smoke` environment to `main`. Set its `PROVIDER_SMOKE_ENV` secret to the
+[model smoke settings](#real-system-smoke-checks)
+for a test account with limited quota, then set the repository variable
+`ENABLE_PROVIDER_SMOKE` to `true`. The workflow suppresses provider output.
+
+### Scheduled review privacy
+
+Set `OCR_REPORT_PUBLIC_KEY` to a maintainer's ASCII-armored OpenPGP public encryption key
+before running the scheduled review. Keep the private key offline. The workflow requires
+the public key and only uploads an encrypted `review.gpg` artifact for 14 days.
+Download it on a trusted machine and run `gpg --decrypt review.gpg` privately.
+Follow the [security policy](../../../SECURITY.md) for suspected vulnerabilities.
+
+The weekly review defaults to `main` and the primary development branch. Set
+`OCR_SWEEP_BRANCH` to choose the primary branch for the monthly scan (default
+`dev/v2.1.0`). To override the weekly list, set `OCR_SWEEP_BRANCHES` to a JSON array
+that includes the primary branch. Manual runs start on `main` and can select one of
+the maintained branches. An incomplete scan leaves the marker unchanged.

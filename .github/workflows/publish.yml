@@ -1,7 +1,6 @@
 name: Publish Packages to PyPI
 
-# "published", not "created": saving a draft release fires "created" too, and only a
-# published release should reach PyPI.
+# Publish stable releases and prereleases, including releases published from drafts.
 on:
   release:
     types: [published]
@@ -30,21 +29,68 @@ jobs:
           PACKAGE="${TAG_NAME%-v*}"
           case "$PACKAGE" in
             harborrag-core|harborrag-adapters|harborrag-engine|harborrag-runtime|harborrag-app|harborrag-mcp-server|harborrag)
-              echo "package=$PACKAGE" >> $GITHUB_OUTPUT
-              echo "publish=true" >> $GITHUB_OUTPUT
+              echo "package=$PACKAGE" >> "$GITHUB_OUTPUT"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Tag '$TAG_NAME' does not match a known package, skipping publish"
-              echo "package=" >> $GITHUB_OUTPUT
-              echo "publish=false" >> $GITHUB_OUTPUT
+              echo "package=" >> "$GITHUB_OUTPUT"
+              echo "publish=false" >> "$GITHUB_OUTPUT"
               ;;
           esac
+
+  verify-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: determine-package
+    if: needs.determine-package.outputs.publish == 'true'
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE: ${{ needs.determine-package.outputs.package }}
+      TAG_NAME: ${{ github.event.release.tag_name }}
+      PRERELEASE: ${{ github.event.release.prerelease }}
+    steps:
+      - name: Verify the latest main push checks for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for workflow in quality-gates test contract images; do
+            url="repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yml/runs"
+            result=$(gh api "$url?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" \
+              --jq '.workflow_runs[0].conclusion // "missing"')
+            if [[ "$result" != success ]]; then
+              echo "::error::$workflow did not pass on the release commit ($result)"
+              exit 1
+            fi
+          done
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-uv
+      - name: Build distributions and check the exact wheel alongside its workspace dependencies
+        run: |
+          uv build --package "$PACKAGE" --out-dir release-dist
+          uv run --no-project --with packaging==26.3 python scripts/check_release_dist.py
+          uv build --all-packages --wheel --out-dir dist
+          cp release-dist/*.whl dist/
+          python scripts/check_package_install.py "$PACKAGE" --wheel-dir dist
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: verified-${{ github.run_id }}
+          path: |
+            release-dist/*.whl
+            release-dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 5
+          overwrite: true
 
   publish-package:
     name: Publish ${{ needs.determine-package.outputs.package }} to PyPI
     runs-on: ubuntu-latest
-    needs: determine-package
-    if: needs.determine-package.outputs.publish == 'true'
+    needs: [determine-package, verify-package]
     timeout-minutes: 15
     environment:
       name: ${{ vars.PYPI_ENVIRONMENT || 'pypi-publish' }}
@@ -53,25 +99,15 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          persist-credentials: false
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
-        with:
-          python-version: "3.12"
-
-      - name: Build package
-        run: |
-          cd packages/${{ needs.determine-package.outputs.package }}
-          uv build --out-dir dist/
-
+          name: verified-${{ github.run_id }}
+          path: dist
       - name: Publish package to PyPI
         id: publish_package
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
         with:
-          packages-dir: packages/${{ needs.determine-package.outputs.package }}/dist/
+          packages-dir: dist/
 
       - name: Notify teams on success
         if: ${{ steps.publish_package.conclusion == 'success' }}

@@ -22,7 +22,8 @@ def _workflow(name: str) -> dict[str, object]:
 
 def test_every_third_party_action_is_pinned_to_a_commit() -> None:
     unpinned: list[str] = []
-    for path in sorted(WORKFLOWS.glob("*.yml")):
+    actions = ROOT / ".github/actions"
+    for path in [*sorted(WORKFLOWS.glob("*.yml")), *sorted(actions.glob("*/action.yml"))]:
         content = path.read_text(encoding="utf-8")
         for reference in ACTION_USE.findall(content):
             if COMMIT_SHA.fullmatch(reference) is None:
@@ -56,3 +57,55 @@ def test_python_lock_is_audited_in_quality_gates() -> None:
 
     assert "uv export --frozen --all-packages --all-extras --no-dev" in workflow
     assert "uvx --from pip-audit==2.10.1 pip-audit" in workflow
+
+
+def test_privileged_publish_job_only_downloads_verified_artifacts() -> None:
+    jobs = _workflow("publish.yml")["jobs"]
+    verify = jobs["verify-package"]
+    publish = jobs["publish-package"]
+    assert "verify-package" in publish["needs"]
+    assert "id-token" not in verify["permissions"]
+    assert publish["permissions"]["id-token"] == "write"
+    checks = verify["steps"][0]["run"]
+    assert "event=push&branch=main&head_sha=$GITHUB_SHA" in checks
+    assert "quality-gates test contract images" in checks
+    assert "check_release_dist.py" in verify["steps"][-2]["run"]
+    assert "check_package_install.py" in verify["steps"][-2]["run"]
+    assert publish["steps"][0]["uses"].startswith("actions/download-artifact@")
+    assert publish["steps"][0]["with"]["name"] == verify["steps"][-1]["with"]["name"]
+    assert not any("checkout@" in step.get("uses", "") for step in publish["steps"])
+
+
+def test_review_details_stay_out_of_issues_and_plaintext_artifacts() -> None:
+    sweep = _workflow("ocr-sweep.yml")["jobs"]["sweep"]
+    assert "issues" not in sweep["permissions"]
+    assert "OCR_LLM_TOKEN" not in sweep["env"]
+    assert "gh issue create" not in str(sweep)
+    uploads = [
+        step["with"]["path"] for step in sweep["steps"] if "upload-artifact" in step.get("uses", "")
+    ]
+    assert uploads == ["${{ runner.temp }}/review.gpg"]
+    assert "--encrypt result.json" in str(sweep)
+
+
+def test_only_trusted_automation_uses_secrets() -> None:
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        workflow = _workflow(path.name)
+        events = workflow[True]
+        assert "pull_request_target" not in events
+        if "pull_request" in events:
+            assert "secrets." not in path.read_text(encoding="utf-8")
+            assert workflow["permissions"] == {"contents": "read"}
+    providers = _workflow("extended.yml")["jobs"]["providers"]
+    assert "refs/heads/main" in providers["if"]
+    assert "ENABLE_PROVIDER_SMOKE" in providers["if"]
+
+
+def test_workspace_sync_checks_the_committed_lockfile() -> None:
+    setup = (ROOT / ".github/actions/setup-uv/action.yml").read_text()
+    assert "uv lock --check" in setup
+    assert "uv sync --locked" in setup
+    for path in WORKFLOWS.glob("*.yml"):
+        for line in path.read_text().splitlines():
+            if "uv sync " in line:
+                assert "uv sync --locked" in line, path
