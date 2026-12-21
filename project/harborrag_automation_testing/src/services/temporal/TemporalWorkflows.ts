@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import type { APIRequestContext } from '@playwright/test';
 import { config } from '../../config/env';
 
@@ -48,3 +49,41 @@ export async function describeWorkflow(request: APIRequestContext, workflowId: s
 export function describeSourceWorkflow(request: APIRequestContext, ingestionId: string): Promise<TemporalWorkflow | null> {
   return describeWorkflow(request, sourceWorkflowId(ingestionId));
 }
+
+/**
+ * Skips of a finished source workflow, by reason code (skipped_by_reason of the workflow result). The API does not
+ * return these reasons, so they are read from the completed event of the workflow history. Returns null while the
+ * workflow has no completed event.
+ */
+export async function sourceSkipReasons(
+  request: APIRequestContext,
+  ingestionId: string
+): Promise<Record<string, number> | null> {
+  const workflow = await describeSourceWorkflow(request, ingestionId);
+  if (!workflow) return null;
+  const uiUrl = config.temporal.uiUrl.replace(/\/$/, '');
+  const response = await request.get(
+    `${uiUrl}/api/v1/namespaces/${config.temporal.namespace}/workflows/${workflow.workflowId}/history?execution.runId=${workflow.runId}`,
+    { failOnStatusCode: false }
+  );
+  if (!response.ok()) throw new Error(`Temporal history answered HTTP ${response.status()}`);
+  const body = (await response.json()) as {
+    history?: { events?: TemporalHistoryEvent[] };
+    events?: TemporalHistoryEvent[];
+  };
+  const events = body.history?.events ?? body.events ?? [];
+  const completed = events.find((event) => event.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED');
+  if (!completed) return null;
+  for (const payload of completed.workflowExecutionCompletedEventAttributes?.result?.payloads ?? []) {
+    const decoded = JSON.parse(Buffer.from(payload.data, 'base64').toString('utf8')) as Record<string, unknown>;
+    if (decoded && typeof decoded === 'object' && 'skipped_by_reason' in decoded) {
+      return decoded.skipped_by_reason as Record<string, number>;
+    }
+  }
+  return null;
+}
+
+type TemporalHistoryEvent = {
+  eventType: string;
+  workflowExecutionCompletedEventAttributes?: { result?: { payloads?: { data: string }[] } };
+};
