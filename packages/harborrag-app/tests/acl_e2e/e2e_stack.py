@@ -2,8 +2,8 @@
 
 The stack mode reads the keys ``harborrag acl canary-reset --yes`` wrote, and the owner
 login, the Qdrant URL and the namespace prefix from the checkout's settings, loaded as the
-CLI loads them. Every client is paced under the stack's rate limits. Stopping PostgreSQL
-runs the stop and start commands without a shell and waits for ``/readyz`` after. No URL,
+CLI loads them. Every client is paced under the stack's rate limits. An optional outage
+restarts one verified development container and waits for ``/readyz`` afterward. No URL,
 key or command output is printed.
 
 Typical usage example:
@@ -17,9 +17,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shlex
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -29,24 +28,22 @@ from typing import Protocol
 
 import httpx
 import sqlalchemy as sa
+from e2e_postgres import (
+    postgres_container,
+    require_stack_identity,
+    stack_owner,
+    stack_postgres_stopped,
+)
 from e2e_target import (
     MATRIX_QUERY,
-    REQUEST_TIMEOUT_SECONDS,
     CorpusIds,
     Credentials,
     E2eEndpoint,
     E2eMode,
     E2eTarget,
-    wait_for,
 )
-from fastmcp import Client
-from fastmcp.client.transports import StreamableHttpTransport
-from mcp.types import TextContent
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from harborrag_adapters.repositories.database.control_plane.engine import (
-    create_control_plane_engine,
-)
 from harborrag_adapters.repositories.database.control_plane.schemas_access import AclAuditLogRow
 from harborrag_adapters.repositories.vector.qdrant import QdrantVectorConfig, QdrantVectorRepository
 from harborrag_app.cli.environment import load_project_environment
@@ -57,26 +54,14 @@ from harborrag_engine.ingestion import EVIDENCE_INDEX
 from harborrag_runtime.config.settings import RuntimeSettings
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
-"""The checkout root, where a relative keys file and the stop and start commands resolve."""
+"""The checkout root, where a relative keys file resolves."""
 API_URL_VARIABLE = "HARBORRAG_E2E_API_URL"
 """Set to a running API's base URL to run the suites against that stack."""
 MCP_URL_VARIABLE = "HARBORRAG_E2E_MCP_URL"
 """The stack's MCP endpoint; when set, the outage test also checks the MCP tool calls."""
 KEYS_FILE_VARIABLE = "HARBORRAG_E2E_KEYS_FILE"
-POSTGRES_STOP_VARIABLE = "HARBORRAG_E2E_POSTGRES_STOP_COMMAND"
-POSTGRES_START_VARIABLE = "HARBORRAG_E2E_POSTGRES_START_COMMAND"
 DEFAULT_KEYS_FILE = Path(".harborrag/acl-canary/keys.json")
 """Where ``harborrag acl canary-reset --yes`` writes its keys, under the checkout root."""
-_COMPOSE = (
-    "docker compose --env-file env/.env.database -f deploy/compose/docker-compose.database.yml"
-)
-DEFAULT_POSTGRES_STOP_COMMAND = f"{_COMPOSE} stop postgres"
-DEFAULT_POSTGRES_START_COMMAND = f"{_COMPOSE} start postgres"
-READY_AFTER_START = timedelta(minutes=5)
-"""How long the stack may take to answer ``/readyz`` again after PostgreSQL restarts.
-
-Temporal shares the PostgreSQL container, so readiness waits on it too.
-"""
 KEY_NAMES = tuple(key.name for key in CANARY_CORPUS.keys)
 SCAN_PAGE = 256
 """Points read per page when a tenant's points are counted or sampled."""
@@ -86,7 +71,6 @@ NOT_THE_STACKS_DATABASE = (
 )
 """The refusal when the checkout's settings name a database the canary reset did not fill."""
 MCP_SEARCH_TOOL = "vector_search"
-MCP_UNAVAILABLE_PREFIX = "unavailable:"
 
 
 class CanaryCounts(Protocol):
@@ -108,7 +92,7 @@ class StackStores:
         api_url: The API's base URL, polled for ``/readyz`` after a restart.
         vectors: The stack's Qdrant, under its namespace prefix.
         owner: An engine on the stack's control database as its owner.
-        commands: The PostgreSQL stop and start commands.
+        container: The explicitly selected PostgreSQL container, if outage tests are enabled.
     """
 
     def __init__(
@@ -116,12 +100,13 @@ class StackStores:
         api_url: str,
         vectors: QdrantVectorRepository,
         owner: AsyncEngine,
-        commands: tuple[list[str], list[str]],
+        container: str | None,
     ) -> None:
+        """Bind the stack's stores and optional outage target to its API."""
         self._api_url = api_url
         self._vectors = vectors
         self._owner = owner
-        self._commands = commands
+        self._container = container
 
     async def point_count(self, tenant_id: str) -> int:
         """Return how many evidence points the tenant's collection holds."""
@@ -142,7 +127,7 @@ class StackStores:
 
     def postgres_stopped(self) -> AbstractAsyncContextManager[None]:
         """Stop the stack's PostgreSQL for the block, then start it and wait until ready."""
-        return stack_postgres_stopped(self._api_url, self._commands)
+        return stack_postgres_stopped(self._api_url, self._owner, self._container)
 
     def qdrant_stopped(self) -> AbstractAsyncContextManager[None]:
         """Refuse: the stack's Qdrant is not cut by these suites.
@@ -155,7 +140,7 @@ class StackStores:
         """
         raise RuntimeError("the Qdrant cut runs in process only")
 
-    def embedded_inputs(self) -> Sequence[str] | None:
+    def embedded_inputs(self) -> None:
         """Return ``None``: the stack's embedder is out of reach."""
         return None
 
@@ -201,20 +186,23 @@ async def stack_target(
     Yields:
         E2eTarget: The target, after its references were looked up.
     """
+    container = postgres_container(environ)
     keys_file = read_keys_file(keys_file_path(environ))
     async with AsyncExitStack() as stack:
         stack.callback(_restore_environment, dict(os.environ))
         load_project_environment(REPOSITORY_ROOT)
         settings = RuntimeSettings()
+        if settings.env != "dev":
+            raise ValueError("Stack ACL tests require a development environment")
         owner_dsn = settings.control_db_url.get_secret_value()
         if not owner_dsn.startswith("postgresql"):
             raise ValueError(NOT_THE_STACKS_DATABASE)
         vectors = QdrantVectorRepository(_vector_config(settings))
         await vectors.connect()
         stack.push_async_callback(vectors.close)
-        owner = create_control_plane_engine(owner_dsn)
+        owner = stack_owner(owner_dsn)
         stack.push_async_callback(owner.dispose)
-        stores = StackStores(api_url, vectors, owner, postgres_commands(environ))
+        stores = StackStores(api_url, vectors, owner, container)
         await require_canary_data(stores)
         target = E2eTarget(
             E2eMode.STACK,
@@ -229,6 +217,7 @@ async def stack_target(
             stores,
         )
         stack.push_async_callback(target.aclose)
+        await require_stack_identity(owner, target.client("hr.user"), target.keys["hr.user"])
         await target.look_up_references()
         yield target
 
@@ -270,6 +259,10 @@ async def mcp_search_text(mcp_url: str, raw_key: str) -> str:
     Returns:
         The text of the call's content blocks, joined; an error text starts with its code.
     """
+    from fastmcp import Client
+    from fastmcp.client.transports import StreamableHttpTransport
+    from mcp.types import TextContent
+
     transport = StreamableHttpTransport(mcp_url, headers={"Authorization": f"Bearer {raw_key}"})
     async with Client(transport) as client:
         result = await client.call_tool(
@@ -290,10 +283,19 @@ class KeysFile:
     """
 
     def __init__(self, payload: Mapping[str, object], *, now: datetime) -> None:
+        """Validate the reset and retain its keys and corpus IDs."""
         if payload.get("version") != 1 or payload.get("environment") != "dev":
             raise ValueError("the keys file is not a version 1 dev keys file")
         expires_at = payload.get("expires_at")
-        if isinstance(expires_at, str) and datetime.fromisoformat(expires_at) <= now:
+        if not isinstance(expires_at, str):
+            raise ValueError("the keys file lacks an expiry")
+        try:
+            expiry = datetime.fromisoformat(expires_at)
+        except ValueError:
+            raise ValueError("the keys file has an invalid expiry") from None
+        if expiry.tzinfo is None:
+            raise ValueError("the keys file expiry requires a timezone")
+        if expiry <= now:
             raise ValueError("the keys in the keys file have expired; reset the test tenants again")
         self.keys = _strings(payload, "keys")
         self.admin_keys = _strings(payload, "admin_keys")
@@ -384,6 +386,7 @@ class PacedTransport(httpx.AsyncBaseTransport):
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
+        """Start each client's request windows empty."""
         self._inner = inner
         self._pacing = pacing
         self._clock = clock
@@ -429,54 +432,3 @@ def _room_after(now: float, seconds: float, limit: int, sent: list[tuple[float, 
     if len(recent) < limit:
         return 0.0
     return recent[len(recent) - limit] + seconds - now
-
-
-def postgres_commands(environ: Mapping[str, str] = os.environ) -> tuple[list[str], list[str]]:
-    """Return the stack's PostgreSQL stop and start commands, split without a shell."""
-    stop = environ.get(POSTGRES_STOP_VARIABLE) or DEFAULT_POSTGRES_STOP_COMMAND
-    start = environ.get(POSTGRES_START_VARIABLE) or DEFAULT_POSTGRES_START_COMMAND
-    return shlex.split(stop), shlex.split(start)
-
-
-async def run_command(command: Sequence[str]) -> None:
-    """Run one command from the checkout root, without a shell.
-
-    Args:
-        command: The program and its arguments.
-
-    Raises:
-        RuntimeError: The command exited with a status other than 0.
-    """
-    process = await asyncio.create_subprocess_exec(*command, cwd=REPOSITORY_ROOT)
-    if await process.wait() != 0:
-        raise RuntimeError(f"{command[0]} exited with status {process.returncode}")
-
-
-@asynccontextmanager
-async def stack_postgres_stopped(
-    api_url: str, commands: tuple[list[str], list[str]]
-) -> AsyncIterator[None]:
-    """Stop the stack's PostgreSQL for the block, start it again and wait for ``/readyz``.
-
-    Args:
-        api_url: The API's base URL.
-        commands: The stop and the start command.
-
-    Yields:
-        None: While PostgreSQL is stopped.
-    """
-    stop, start = commands
-    try:
-        await run_command(stop)
-        yield
-    finally:
-        await run_command(start)
-        async with httpx.AsyncClient(base_url=api_url, timeout=REQUEST_TIMEOUT_SECONDS) as client:
-
-            async def ready() -> bool:
-                try:
-                    return (await client.get("/readyz")).status_code == httpx.codes.OK
-                except httpx.TransportError:
-                    return False
-
-            await wait_for(ready, within=READY_AFTER_START, what="/readyz answering 200")

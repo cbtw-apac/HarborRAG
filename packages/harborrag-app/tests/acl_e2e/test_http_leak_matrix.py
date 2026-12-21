@@ -11,13 +11,17 @@ test names the mutant it kills.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import timedelta
 
 import httpx
 import pytest
-from e2e_expected import EXPECTED_STATUS, expected_code, expected_sources, expected_status
+from app_test_access import envelope
+from e2e_checks import assert_sources, document_markers
+from e2e_expected import CONTENT_ROUTES, EXPECTED_STATUS, expected_code, expected_status
 from e2e_in_process import METRICS_SCRAPE_TOKEN, OPS_PORT, closed_port, in_process_stores
 from e2e_target import (
     COLUMNS,
@@ -29,7 +33,6 @@ from e2e_target import (
     E2eTarget,
     MatrixRequest,
     content_tokens,
-    item_sources,
     leaked_tokens,
     list_items,
     wait_for,
@@ -86,13 +89,6 @@ def _first_request(operation: str) -> MatrixRequest:
     return next(iter(MATRIX_REQUESTS[operation].values()))
 
 
-def _envelope(response: httpx.Response) -> Mapping[str, object]:
-    """Return a response's error envelope without its trace ID."""
-    error = dict(response.json()["error"])
-    error.pop("trace_id", None)
-    return error
-
-
 def _error_code(response: httpx.Response) -> object:
     """Return the code of a response's error envelope, or ``None`` when it has none."""
     if response.status_code < httpx.codes.BAD_REQUEST:
@@ -106,7 +102,7 @@ def _error_code(response: httpx.Response) -> object:
 
 def _fields(response: httpx.Response) -> list[object]:
     """Return the field each detail of a response's error envelope names."""
-    details = _envelope(response)["details"]
+    details = envelope(response)["details"]
     return [detail["field"] for detail in details] if isinstance(details, list) else []
 
 
@@ -131,11 +127,12 @@ async def _check_cell(
     if code is not None:
         assert actual_code == code, f"{where}: code {actual_code}, expected {code}"
     if expected == httpx.codes.UNAUTHORIZED:
-        assert _envelope(response) == UNAUTHENTICATED_ENVELOPE, where
+        assert envelope(response) == UNAUTHENTICATED_ENVELOPE, where
     if expected == httpx.codes.NOT_FOUND:
         await _assert_answers_as_unknown(target, cell, column, response)
     if expected == httpx.codes.OK:
-        _assert_sources(cell, column, response)
+        if operation in CONTENT_ROUTES:
+            assert_sources(cell, column, response.json())
         _assert_only_the_owner_lists_the_session(target, cell, column, response)
 
 
@@ -152,32 +149,13 @@ async def _assert_answers_as_unknown(
     if request.filled(named) == request.filled(unknown):
         return
     twin = await target.send(column, request, ids=unknown)
-    message = str(_envelope(response)["message"])
+    message = str(envelope(response)["message"])
     for name in sorted(named, key=lambda name: len(named[name]), reverse=True):
         message = message.replace(named[name], unknown[name])
-    assert (twin.status_code, {**_envelope(response), "message": message}) == (
+    assert (twin.status_code, {**envelope(response), "message": message}) == (
         httpx.codes.NOT_FOUND,
-        _envelope(twin),
+        envelope(twin),
     ), f"{cell[0]} ({cell[1]}) as {column} answers unlike an unknown ID"
-
-
-def _assert_sources(cell: tuple[str, str], column: Column, response: httpx.Response) -> None:
-    """Require each hit, citation or connection of a success to name one expected source.
-
-    A result that names no source, or more than one, fails: it is not a corpus result of
-    the key's grants, whatever else the body holds. The results together must also name
-    every source the rule requires.
-    """
-    rule = expected_sources(*cell, column)
-    if rule is None:
-        return
-    per_result = item_sources(cell[0], response.json())
-    where = f"{cell[0]} ({cell[1]}) as {column}"
-    unnamed = [index for index, sources in enumerate(per_result) if len(sources) != 1]
-    assert unnamed == [], f"{where}: results {unnamed} name no source or more than one"
-    found = frozenset().union(*per_result)
-    assert found <= rule.allowed, f"{where} answered from {sorted(found - rule.allowed)}"
-    assert rule.required <= found, f"{where} lacks {sorted(rule.required - found)}"
 
 
 def _assert_only_the_owner_lists_the_session(
@@ -218,6 +196,35 @@ async def test_leak_matrix(target: E2eTarget, operation: str, variant: str, colu
     await _check_cell(target, (operation, variant), column, response)
 
 
+@pytest.mark.parametrize("column", COLUMNS)
+async def test_streamed_chat_respects_project_scope(target: E2eTarget, column: Column) -> None:
+    """Detect foreign text in an SSE delta even when the final citations are correct."""
+    cell = ("create_chat_completion", "in_scope")
+    request = MATRIX_REQUESTS[cell[0]][cell[1]]
+    assert isinstance(request.body, Mapping)
+    response = await target.send(column, replace(request, body={**request.body, "stream": True}))
+    if expected_status(*cell, column, target.mode) != httpx.codes.OK:
+        await _check_cell(target, cell, column, response)
+        return
+
+    assert response.status_code == httpx.codes.OK
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert not leaked_tokens(column, response.text)
+    events = [
+        line.removeprefix("event: ") for line in response.iter_lines() if line.startswith("event: ")
+    ]
+    data = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.iter_lines()
+        if line.startswith("data: ")
+    ]
+    assert events == ["response.started", "response.output_text.delta", "response.completed"]
+    started, delta, completed = data
+    assert not document_markers(json.dumps(started))
+    assert delta == {"content": completed["answer"]}
+    assert_sources(cell, column, completed)
+
+
 @pytest.mark.parametrize(("operation", "column"), CLOSED_CELLS)
 async def test_closed_graph_search_answers_403_to_every_key(
     target: E2eTarget, operation: str, column: Column
@@ -236,65 +243,70 @@ async def test_closed_graph_search_answers_403_to_every_key(
 
 
 @pytest.mark.parametrize(("operation", "column"), V1_CELLS)
-async def test_invisible_tenant_is_refused_before_the_key_check(
+async def test_authentication_precedes_invisible_tenant_validation(
     target: E2eTarget, operation: str, column: Column
 ) -> None:
-    """A tenant ID with an invisible character answers 422 on every route, for every caller.
+    """Require 401 for missing or bad keys and 422 for an authenticated malformed tenant.
 
-    The tenant rule runs before the key check, so a caller with no key gets the same 422
-    as the tenant admin, and nothing is looked up.
-
-    Mutants killed: the invisible-character check dropped from the HTTP tenant rule, which
-    answers 404 or an outage; the key check moved before the tenant rule, which answers
-    401 to the columns with no valid key.
+    This catches both validation before authentication and a missing character check.
     """
     response = await target.send(
         column, _first_request(operation), params={"tenant_id": INVISIBLE_TENANT}
     )
 
+    assert not content_tokens(response.text)
+    if column in {Column.NO_KEY, Column.BAD_KEY}:
+        assert response.status_code == httpx.codes.UNAUTHORIZED
+        assert envelope(response) == UNAUTHENTICATED_ENVELOPE
+        return
     assert response.status_code == httpx.codes.UNPROCESSABLE_ENTITY, (
         f"{operation} as {column}: {response.status_code}"
     )
-    envelope = _envelope(response)
-    assert (envelope["code"], envelope["message"]) == (
+    error = envelope(response)
+    assert (error["code"], error["message"]) == (
         "validation_error",
         TENANT_ID_CHARACTER_MESSAGE,
     )
     assert _fields(response) == ["tenant_id"]
-    assert content_tokens(response.text) == frozenset()
 
 
 @pytest.mark.parametrize("operation", sorted(OPERATIONS))
-async def test_malformed_requests_are_422_before_the_key_check(
+@pytest.mark.parametrize("column", [Column.NO_KEY, Column.BAD_KEY, Column.HR])
+async def test_malformed_tenant_requires_a_valid_key(
+    target: E2eTarget, operation: str, column: Column
+) -> None:
+    """Catch a dropped tenant length or NUL check and disclosure before authentication."""
+    request = _first_request(operation)
+    over_long = await target.send(
+        column, replace(request, headers={**request.headers, "X-Tenant-Id": "T" * 129})
+    )
+    nul = await target.send(column, request, params={"tenant_id": f"{CBTW}\x00"})
+
+    if column in {Column.NO_KEY, Column.BAD_KEY}:
+        for response in (over_long, nul):
+            assert response.status_code == httpx.codes.UNAUTHORIZED
+            assert envelope(response) == UNAUTHENTICATED_ENVELOPE
+        return
+    assert (over_long.status_code, _fields(over_long)) == (422, ["X-Tenant-Id"])
+    assert (nul.status_code, envelope(nul)["message"]) == (422, TENANT_ID_CHARACTER_MESSAGE)
+
+
+@pytest.mark.parametrize(
+    "operation", sorted(name for name in OPERATIONS if _first_request(name).body is not None)
+)
+async def test_malformed_json_is_422_before_authentication(
     target: E2eTarget, operation: str
 ) -> None:
-    """With no key, an over-long tenant, a NUL tenant and a body that is not JSON get 422.
-
-    These answers come before the key check by design: they reveal only the public
-    schema. A route that takes no body is sent only the two tenant cases.
-
-    Mutants killed: the 128-character limit dropped from the tenant header, which answers
-    401; the invisible-character check dropped, which passes a NUL tenant on.
-    """
-    client = target.client(None)
+    """Pin FastAPI's JSON parsing order independently of tenant validation."""
     request = _first_request(operation).filled(target.matrix_ids(Column.NO_KEY))
-    takes_body = request.body is not None
-    over_long = await client.request(
-        request.method, request.path, headers={"X-Tenant-Id": "T" * 129}, json=request.body
+    response = await target.client(None).request(
+        request.method,
+        request.path,
+        content=b"{not json",
+        headers={"Content-Type": "application/json"},
     )
-    nul = await client.request(request.method, request.path, params={"tenant_id": f"{CBTW}\x00"})
-
-    assert (over_long.status_code, _fields(over_long)) == (422, ["X-Tenant-Id"])
-    assert (nul.status_code, _envelope(nul)["message"]) == (422, TENANT_ID_CHARACTER_MESSAGE)
-    if takes_body:
-        not_json = await client.request(
-            request.method,
-            request.path,
-            content=b"{not json",
-            headers={"Content-Type": "application/json"},
-        )
-        assert not_json.status_code == httpx.codes.UNPROCESSABLE_ENTITY, operation
-        assert _envelope(not_json)["code"] == "validation_error"
+    assert response.status_code == httpx.codes.UNPROCESSABLE_ENTITY
+    assert envelope(response)["code"] == "validation_error"
 
 
 async def test_unsafe_matrix_requests_change_nothing(target: E2eTarget) -> None:

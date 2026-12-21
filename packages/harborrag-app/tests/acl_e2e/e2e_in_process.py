@@ -23,6 +23,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -35,6 +36,7 @@ from pydantic import SecretStr
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
+from harborrag_core.models.embed import EmbeddingInput
 from harborrag_core.security.access_admin import AuditAction
 from harborrag_core.testing.net_faults import CuttableTcpProxy
 from harborrag_engine.security.access_admin_service import AccessAdminService
@@ -42,6 +44,7 @@ from harborrag_runtime.application.composition.factories import AppServiceFactor
 from harborrag_runtime.application.composition.service import AppService
 from harborrag_runtime.composition.control_plane import CompositionRoot
 from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.sdk import HarborRAG
 from harborrag_runtime.testing.acl_live_world import (
     CanaryEndpoints,
     LiveCanaryWorld,
@@ -142,8 +145,8 @@ class InProcessStores:
         finally:
             await self.qdrant.restore()
 
-    def embedded_inputs(self) -> Sequence[str] | None:
-        """Return every text the world embedded so far, documents and queries alike."""
+    def embedded_inputs(self) -> Sequence[EmbeddingInput]:
+        """Return all embedding inputs, including any token sequences."""
         return list(self.world.embed.inputs)
 
     @contextmanager
@@ -253,7 +256,9 @@ async def _app_service(owner_url: str, world: LiveCanaryWorld, chat: FakeChatFac
         access_cache_ttl_seconds=int(IN_PROCESS_CACHE_TTL.total_seconds()),
     )
     composition = await asyncio.to_thread(CompositionRoot.production, settings)
-    runtime = world.runtime(chat)
+    # The factory requires the concrete SDK. The canary double supplies only the
+    # chat, retrieval, knowledge and configuration interfaces these routes use.
+    runtime = cast(HarborRAG, world.runtime(chat))
     return AppService(
         composition,
         settings,
@@ -261,7 +266,7 @@ async def _app_service(owner_url: str, world: LiveCanaryWorld, chat: FakeChatFac
     )
 
 
-def _proxy(url: str) -> CuttableTcpProxy:
+def service_proxy(url: str) -> CuttableTcpProxy:
     """Return a proxy to the host and port of ``url``, not yet started."""
     parts = urlsplit(url)
     if parts.hostname is None or parts.port is None:
@@ -285,8 +290,8 @@ async def in_process_target(services: LiveServices, folder: Path) -> AsyncIterat
             database_from_template(services.postgres_admin_url, services.postgres_template)
         )
         search_url = await enable_search_login(owner_url)
-        postgres = await stack.enter_async_context(_proxy(search_url))
-        qdrant = await stack.enter_async_context(_proxy(services.qdrant_url))
+        postgres = await stack.enter_async_context(service_proxy(search_url))
+        qdrant = await stack.enter_async_context(service_proxy(services.qdrant_url))
         qdrant_url = qdrant.url_for(services.qdrant_url)
         closed = stack.enter_context(closed_port())
         environment = _environment(

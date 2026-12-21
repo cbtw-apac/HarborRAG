@@ -28,6 +28,7 @@ from typing import Protocol
 
 import httpx
 
+from harborrag_core.models.embed import EmbeddingInput
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CBTW,
@@ -48,7 +49,7 @@ FACET_FILTER: Mapping[str, object] = MappingProxyType(
 )
 """A filter on a graph facet, which needs graph search; graph search is closed."""
 INVISIBLE_TENANT = f"{CBTW}\u200b"
-"""CANARY-CBTW with a zero-width space, which the tenant rule refuses before the key check."""
+"""CANARY-CBTW with a zero-width space, refused after authentication."""
 
 
 class E2eMode(StrEnum):
@@ -510,8 +511,8 @@ class E2eStores(Protocol):
         """Stop Qdrant for the block, and bring it back after."""
         ...
 
-    def embedded_inputs(self) -> Sequence[str] | None:
-        """Return every text embedded so far, or ``None`` where it cannot be seen."""
+    def embedded_inputs(self) -> Sequence[EmbeddingInput] | None:
+        """Return all embedding inputs so far, or ``None`` where they cannot be seen."""
         ...
 
 
@@ -573,6 +574,7 @@ class E2eTarget:
         endpoint: E2eEndpoint,
         stores: E2eStores,
     ) -> None:
+        """Keep a snapshot of the credentials and open clients on first use."""
         self.mode = mode
         self._keys = MappingProxyType(dict(credentials.keys))
         self._admin_keys = MappingProxyType(dict(credentials.admin_keys))
@@ -794,8 +796,8 @@ class E2eTarget:
         """Cut Qdrant for the block; in process only."""
         return self._stores.qdrant_stopped()
 
-    def embedded_inputs(self) -> Sequence[str] | None:
-        """Return every text embedded so far in process, or ``None`` on a stack."""
+    def embedded_inputs(self) -> Sequence[EmbeddingInput] | None:
+        """Return all embedding inputs so far in process, or ``None`` on a stack."""
         return self._stores.embedded_inputs()
 
     async def aclose(self) -> None:

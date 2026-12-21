@@ -4,8 +4,8 @@ Each test follows one step an operator shows: the bootstrap admin key, people, g
 grants and keys made through the admin API, who each key is, what each key finds, the 404
 for what a key may not see, the 403 for a reader on an admin route, and what a revoked
 grant and a revoked key stop within the cache TTL. A test that changes access puts it back
-before it ends; a user it created stays, because no route deletes users. Every name a
-test creates carries a run token, so a second run never collides with the first. Each
+before it ends. The demo user stays because no route deletes users. Group and key names
+carry a run token, so a second run never collides with the first. Each
 security test names the mutant it kills.
 """
 
@@ -19,6 +19,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
+from app_test_access import envelope
 from e2e_target import (
     KEY_NAMES,
     MUST_FIND,
@@ -90,13 +91,6 @@ async def _removed(client: httpx.AsyncClient, path: str) -> None:
         path.split("/")[3],
         response.status_code,
     )
-
-
-def _envelope(response: httpx.Response) -> dict[str, object]:
-    """Return a response's error envelope without its trace ID."""
-    error = dict(response.json()["error"])
-    error.pop("trace_id", None)
-    return error
 
 
 async def test_demo_bootstrap_admin_key_works(target: E2eTarget) -> None:
@@ -267,7 +261,7 @@ async def test_demo_ungranted_project_and_other_tenant_are_404(
     named, random = await _not_found_pair(target, item)
 
     assert (named.status_code, random.status_code) == (404, 404)
-    assert _envelope(named) == _envelope(random)
+    assert envelope(named) == envelope(random)
     assert "CANARY-" not in named.text
 
 
@@ -286,9 +280,13 @@ async def test_demo_reader_key_on_admin_route_is_403(target: E2eTarget) -> None:
         f"{ADMIN}/grants", json={"group_id": recruitment, "role": "reader"}
     )
 
-    assert response.status_code == httpx.codes.FORBIDDEN
-    assert _envelope(response)["code"] == "forbidden"
-    assert await target.audit_count() == before
+    async with AsyncExitStack() as undo:
+        if response.status_code == httpx.codes.CREATED:
+            grant_id = response.json()["grant_id"]
+            undo.push_async_callback(_removed, _admin(target), f"{ADMIN}/grants/{grant_id}")
+        assert response.status_code == httpx.codes.FORBIDDEN
+        assert envelope(response)["code"] == "forbidden"
+        assert await target.audit_count() == before
 
 
 async def _hr_cpm_grant_id(target: E2eTarget) -> str:
@@ -326,6 +324,8 @@ async def _regrant_hr_cpm(target: E2eTarget) -> None:
     )
 
 
+# Both removal and restoration can take the full 60-second TTL plus polling slack.
+@pytest.mark.timeout(180)
 async def test_demo_revoke_hr_cpm_grant_drops_cpm_within_ttl_no_reembed_one_audit_row(
     target: E2eTarget,
 ) -> None:
@@ -408,7 +408,7 @@ async def test_demo_revoked_key_401_within_ttl(target: E2eTarget) -> None:
         if not revoked:
             await _removed(_admin(target), path)
     assert search.status_code == httpx.codes.UNAUTHORIZED
-    assert _envelope(search) == {
+    assert envelope(search) == {
         "code": "unauthenticated",
         "message": "missing or invalid credentials",
         "details": None,

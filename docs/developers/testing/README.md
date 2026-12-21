@@ -323,23 +323,70 @@ key is in `e2e_expected.py`, and the one request the matrix sends to each route 
 `MATRIX_REQUESTS` in `e2e_target.py`. A new route needs an entry in both, or
 `test_http_matrix_tables.py` fails.
 
-Apart from the checks in `test_http_matrix_tables.py`, these tests carry the `e2e` and `acl`
-markers, so a plain package run leaves them out and the `acl-gates` job runs them. They
-serve the app in the test process over the canary corpus, reset into a copy of the
-disposable PostgreSQL's template and into the disposable Qdrant, behind proxies the outage
-tests cut. Every other service the app could reach is a closed port. To run them alone:
+Missing or invalid keys receive 401 before tenant validation. With a valid key an invisible,
+overlong or NUL-containing tenant receives 422. A malformed JSON body receives 422 during
+parsing, before authentication. The suite checks project scope in both JSON and streamed
+chat answers, including the text of the answer and its citations.
+
+| Check | In process | Development stack |
+| --- | --- | --- |
+| HTTP matrix, chat sessions and grant demo | Yes | Yes |
+| PostgreSQL outage | Search login proxy | Optional container restart |
+| Qdrant outage, cache isolation and captured logs and traces | Yes | No |
+| MCP search during a PostgreSQL outage | No | Optional |
+
+#### Run in process
+
+The unit tests in `test_http_matrix_tables.py` and `test_http_checks.py` need no services.
+The other tests carry the `e2e` and `acl` markers. The `acl-gates` job and `make acl-e2e`
+run them serially. Leave `HARBORRAG_E2E_API_URL` unset. Use disposable PostgreSQL and Qdrant
+instances. The tests create databases and change login roles on the PostgreSQL server.
+They use a private Qdrant namespace and simulate outages by cutting local proxies.
 
 ```bash
-HARBORRAG_ACL_STRICT=1 \
-HARBORRAG_ACL_TEST_POSTGRES_URL=postgresql+asyncpg://<user>:<password>@127.0.0.1:5432/harborrag_acl \
-HARBORRAG_ACL_TEST_QDRANT_URL=http://127.0.0.1:6333 \
-  .venv/bin/python -m pytest packages/harborrag-app/tests/acl_e2e -m "e2e and acl" -n 0 -p no:cacheprovider
+export HARBORRAG_ACL_TEST_POSTGRES_URL='postgresql+asyncpg://<user>:<password>@127.0.0.1:5432/harborrag_acl'
+export HARBORRAG_ACL_TEST_QDRANT_URL=http://127.0.0.1:6333
+make acl-e2e PYTEST=.venv/bin/pytest
 ```
 
-One canary world serves the whole run. A test that changes access, such as one that revokes
-a grant, puts it back before it ends. Two records stay, because no route deletes them: one
-fixed demo user, `demo.hr@example.com`, which every run reuses, and one chat session of
-`hr.user` holding a question and its cited answer, which later runs also reuse.
+#### Run on a development stack
+
+Use an isolated development stack. [Reset the test tenants](#reset-the-test-tenants-on-a-development-stack)
+first. Set `HARBORRAG_CONTROL_DB_URL`, `HARBORRAG_QDRANT_URL` and
+`HARBORRAG_STORAGE_NAMESPACE_PREFIX` to the same stores used by that API. Set
+`HARBORRAG_E2E_KEYS_FILE` if the reset used a custom keys file. Relative paths resolve
+from the checkout root. Match `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` to the API if it
+differs from the 60-second default.
+
+```bash
+unset HARBORRAG_ACL_STRICT HARBORRAG_E2E_POSTGRES_STOP_COMMAND HARBORRAG_E2E_POSTGRES_START_COMMAND
+export HARBORRAG_E2E_API_URL=http://127.0.0.1:8000
+make acl-e2e PYTEST=.venv/bin/pytest
+```
+
+The stack run skips the in-process checks and leaves PostgreSQL running by default.
+Strict mode treats those skips as failures. The demo changes grants and issues temporary
+keys. Cleanup restores access. The stack retains audit history, the reusable user
+`demo.hr@example.com` and an answered chat session for `hr.user`.
+
+**Optional PostgreSQL outage.** This stops the entire database container, including any
+Temporal databases it hosts. Use only a dedicated test container whose data survives a
+restart. The test requires the local default Docker context, a fixed loopback port for
+PostgreSQL and a running container without `--rm` or `tmpfs` mounts. Replace
+`acl-test-postgres` with its name. Both commands must name the same container.
+Other command forms are refused.
+
+```bash
+HARBORRAG_E2E_POSTGRES_STOP_COMMAND='docker stop acl-test-postgres' \
+HARBORRAG_E2E_POSTGRES_START_COMMAND='docker start acl-test-postgres' \
+  make acl-e2e PYTEST=.venv/bin/pytest
+```
+
+Set `HARBORRAG_E2E_MCP_URL` to include the stack's MCP search during this outage. The
+suite checks the API caller against the control database and verifies the container's
+published port. It restarts the same container by ID and waits for SQL and `/readyz`.
+After a hard interruption, check that the container is running and reset the test tenants
+before repeating the run.
 
 ## Quality and documentation checks
 

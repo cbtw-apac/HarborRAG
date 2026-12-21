@@ -26,13 +26,10 @@ from e2e_expected import (
 )
 from e2e_in_process import IN_PROCESS_CACHE_TTL
 from e2e_stack import (
-    DEFAULT_POSTGRES_START_COMMAND,
-    POSTGRES_STOP_VARIABLE,
     REPOSITORY_ROOT,
     PacedTransport,
     Pacing,
     keys_file_path,
-    postgres_commands,
     read_keys_file,
     require_canary_data,
 )
@@ -295,11 +292,22 @@ def test_keys_file_is_read_before_it_expires(keys_file: Path) -> None:
     ("changes", "message"),
     [
         ({"expires_at": "2026-12-01T12:00:00+00:00"}, "expired"),
+        ({"expires_at": None}, "lacks an expiry"),
+        ({"expires_at": "malformed"}, "invalid expiry"),
+        ({"expires_at": "2026-12-08T00:00:00"}, "timezone"),
         ({"environment": "prod"}, "dev keys file"),
         ({"keys": {"hr.user": "synthetic"}}, "lacks corpus keys"),
         ({"admin_keys": "synthetic"}, "mapping of strings"),
     ],
-    ids=["expired", "not-dev", "missing-keys", "malformed"],
+    ids=[
+        "expired",
+        "missing-expiry",
+        "invalid-expiry",
+        "naive-expiry",
+        "not-dev",
+        "missing-keys",
+        "malformed",
+    ],
 )
 def test_keys_file_is_refused_when_stale_or_foreign(
     keys_file: Path, changes: dict[str, object], message: str
@@ -322,15 +330,12 @@ def test_keys_file_resolves_at_the_checkout_root(
 ) -> None:
     """A relative keys file is read under the checkout root, wherever pytest started.
 
-    The root holds the compose file the stop and start commands name.
-
     Mutants killed: a relative keys file read from the working directory; a checkout root
     one folder off, where the commands' relative paths name nothing.
     """
     monkeypatch.chdir(tmp_path)
 
     assert (REPOSITORY_ROOT / "pyproject.toml").is_file()
-    assert (REPOSITORY_ROOT / "deploy/compose/docker-compose.database.yml").is_file()
     assert keys_file_path({}) == REPOSITORY_ROOT / ".harborrag/acl-canary/keys.json"
     assert (
         keys_file_path({"HARBORRAG_E2E_KEYS_FILE": "other.json"}) == REPOSITORY_ROOT / "other.json"
@@ -338,18 +343,7 @@ def test_keys_file_resolves_at_the_checkout_root(
     assert keys_file_path({"HARBORRAG_E2E_KEYS_FILE": "/abs/keys.json"}) == Path("/abs/keys.json")
 
 
-def test_postgres_commands_split_without_a_shell() -> None:
-    """The stop and start commands are split into arguments, never run through a shell.
-
-    Mutant killed: a command split on spaces, which breaks a quoted argument.
-    """
-    stop, start = postgres_commands({POSTGRES_STOP_VARIABLE: "docker stop 'pg one'"})
-
-    assert stop == ["docker", "stop", "pg one"]
-    assert start == DEFAULT_POSTGRES_START_COMMAND.split()
-
-
-class _CountedStores:
+class CountedStores:
     """Stores that report fixed audit and point counts, for the stack's data check.
 
     Args:
@@ -358,6 +352,7 @@ class _CountedStores:
     """
 
     def __init__(self, audit_rows: int, points: int) -> None:
+        """Set the counts returned by the two store probes."""
         self._audit_rows = audit_rows
         self._points = points
 
@@ -387,15 +382,16 @@ async def test_stack_run_refuses_stores_the_canary_reset_never_filled(
     passes untested.
     """
     with pytest.raises(ValueError, match=message):
-        await require_canary_data(_CountedStores(audit_rows, points))
+        await require_canary_data(CountedStores(audit_rows, points))
 
-    await require_canary_data(_CountedStores(4, 9))
+    await require_canary_data(CountedStores(4, 9))
 
 
-class _Clock:
+class Clock:
     """A monotonic clock that moves only when the transport sleeps."""
 
     def __init__(self) -> None:
+        """Start at zero with no recorded sleeps."""
         self.now = 0.0
         self.slept: list[float] = []
 
@@ -409,7 +405,7 @@ class _Clock:
         self.now += seconds
 
 
-class _Answer(httpx.AsyncBaseTransport):
+class Answer(httpx.AsyncBaseTransport):
     """A transport that answers 200 to every request."""
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -423,9 +419,9 @@ async def test_paced_transport_keeps_under_every_window() -> None:
 
     Mutant killed: pacing that ignores the chat rate, so a stack run's chat cells answer 429.
     """
-    clock = _Clock()
+    clock = Clock()
     transport = PacedTransport(
-        _Answer(),
+        Answer(),
         Pacing(per_second=10, chat_per_second=1, per_minute=3),
         clock=clock,
         sleep=clock.sleep,
@@ -440,7 +436,7 @@ async def test_paced_transport_keeps_under_every_window() -> None:
 
     assert sent[:5] == [0.0, 0.0, 0.0, 0.0, 1.0]
     assert sent[6] >= 60.0
-    slow = PacedTransport(_Answer(), Pacing(per_second=2), clock=clock, sleep=clock.sleep)
+    slow = PacedTransport(Answer(), Pacing(per_second=2), clock=clock, sleep=clock.sleep)
     started = clock.now
     for _ in range(3):
         await slow.handle_async_request(httpx.Request("GET", "http://stack/v1/me"))
@@ -487,7 +483,8 @@ def test_expected_sources_follow_the_grants_and_the_names(
     rule = expected_sources(operation, variant, column)
 
     assert rule is not None
-    assert (rule.allowed, rule.required) == (allowed, required)
+    assert rule.allowed == frozenset(allowed)
+    assert rule.required == frozenset(required)
 
 
 def test_each_result_names_its_own_sources() -> None:
