@@ -126,6 +126,7 @@ class VectorProjectionBuilder:
             "connector_type": chunk.connector_type.value,
             "document_kind": chunk.document_kind.value,
             "source_scope_id": chunk.source_scope_id,
+            "connection_id": chunk.connection_id,
             "source_item_id": chunk.source_item_id,
             "language": chunk.language,
             "content": chunk.content,

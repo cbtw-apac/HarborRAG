@@ -26,6 +26,15 @@ MAX_SCHEDULE_INTERVAL_SECONDS = 86_400
 
 Applies = Literal["live", "next_ingestion", "reindex"]
 
+RETIRED_PARSER_SETTINGS = frozenset(
+    {
+        "capture.max_pdf_pages",
+        "parsing.pdf_parser",
+        "parsing.ocr.enabled",
+        "parsing.ocr.languages",
+    }
+)
+
 BOOT_ONLY_PREFIXES: tuple[str, ...] = (
     "database.",
     "redis.",
@@ -41,7 +50,6 @@ BOOT_ONLY_PREFIXES: tuple[str, ...] = (
 GROUP_TITLES: Mapping[str, str] = {
     "retrieval": "Retrieval",
     "capture": "Capture",
-    "parsing": "Parsing",
     "chunking": "Chunking",
     "embedding": "Embedding",
     "ingestion": "Ingestion",
@@ -112,13 +120,6 @@ class CaptureGroup(StrictModel):
         description="File extensions a capture will fetch, from the shared capture types",
         json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
     )
-    max_pdf_pages: int = Field(
-        200,
-        ge=1,
-        le=2000,
-        description="Largest page count a PDF may have before it is rejected",
-        json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
-    )
 
     @field_validator("file_types")
     @classmethod
@@ -134,32 +135,6 @@ def _dotted_extension(value: str) -> str:
     """Return ``value`` lowercased with exactly one leading dot, so ``PDF`` becomes ``.pdf``."""
     stripped = value.strip().lower()
     return stripped if stripped.startswith(".") else f".{stripped}"
-
-
-class OcrSettings(StrictModel):
-    """OCR settings nested under ``parsing.ocr``."""
-
-    enabled: bool = Field(
-        default=True,
-        description="Run OCR on scanned PDFs and image documents",
-        json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
-    )
-    languages: list[str] = Field(
-        ["en"],
-        description="Languages the OCR engine recognizes",
-        json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
-    )
-
-
-class ParsingGroup(StrictModel):
-    """Parsing settings."""
-
-    pdf_parser: Literal["liteparse", "docling"] = Field(
-        "liteparse",
-        description="Engine that parses PDF documents",
-        json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
-    )
-    ocr: OcrSettings = Field(default_factory=lambda: OcrSettings(enabled=True, languages=["en"]))
 
 
 class ChunkingGroup(StrictModel):
@@ -298,7 +273,6 @@ class SchedulesGroup(StrictModel):
 SETTINGS_GROUPS: Mapping[str, type[StrictModel]] = {
     "retrieval": RetrievalGroup,
     "capture": CaptureGroup,
-    "parsing": ParsingGroup,
     "chunking": ChunkingGroup,
     "embedding": EmbeddingGroup,
     "ingestion": IngestionGroup,

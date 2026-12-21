@@ -22,7 +22,7 @@ CONTENT_EXPAND = (
     "body.storage,body.export_view,version,metadata.labels,history,space,"
     "extensions.position,ancestors,children.page,history.contributors.publishers.users"
 )
-CLOUD_CONTENT_EXPAND = f"body.atlas_doc_format,{CONTENT_EXPAND}"
+CLOUD_CONTENT_EXPAND = f"body.atlas_doc_format,history.ownedBy,{CONTENT_EXPAND}"
 LIGHT_EXPAND = "version,metadata.labels,space"
 DESCRIPTOR_EXPAND = "version,metadata.labels,history,space,ancestors,children.page"
 COMMENT_EXPAND = "body.storage,history"

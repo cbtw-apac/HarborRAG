@@ -82,6 +82,16 @@ class Citation(ApiModel):
     snippet: VerbatimText = Field(description="The cited passage, up to about 300 characters")
     url: str | None = Field(description="Link to the original item")
     page: int | None = Field(description="Page in an attachment")
+    document_version_id: str | None = Field(
+        default=None, description="Version of the source document this chunk was indexed from"
+    )
+    document_kind: str | None = Field(default=None, description="The source document's kind")
+    section_path: list[str] = Field(
+        default_factory=list, description="Heading trail of the cited passage, root first"
+    )
+    source_item_id: str | None = Field(
+        default=None, description="Identifier of the source item the chunk came from"
+    )
 
 
 class Message(ApiModel):
@@ -230,6 +240,12 @@ class Usage(ApiModel):
     completion_tokens: int = Field(ge=0)
     reasoning_tokens: int = Field(ge=0)
     cost_usd: float | None
+    citations_dropped: int = Field(
+        default=0,
+        ge=0,
+        description="Markers removed from the answer: invented (naming no retrieved passage) "
+        "or naming a passage outside the turn's allowed source scopes",
+    )
 
 
 class ChatCompletionResponse(ApiModel):

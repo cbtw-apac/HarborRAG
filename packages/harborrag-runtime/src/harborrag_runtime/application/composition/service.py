@@ -19,7 +19,10 @@ from harborrag_engine.ingestion.failure_inbox import FailureInboxService
 from harborrag_engine.ingestion.operations import IngestionOperations
 from harborrag_engine.ingestion.presenters import STATUS_NAMES, TERMINAL_STATES
 from harborrag_runtime.composition import CompositionRoot, ControlPlaneRepositories
-from harborrag_runtime.config.connectors.importing import import_connectors_once
+from harborrag_runtime.config.connectors.importing import (
+    ConnectionImportService,
+    import_connectors_once,
+)
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config_store.defaults import registry_for
 from harborrag_runtime.memory.administration import MemoryAdministrationService
@@ -284,7 +287,16 @@ class AppService(
             connections=control_plane.connections,
             settings=control_plane.settings,
         )
-        return len(plan.writes) if plan is not None else 0
+        if plan is not None:
+            return len(plan.writes)
+        if not self._settings.refresh_connector_environment:
+            return 0
+        importer = ConnectionImportService(
+            projects=control_plane.projects, connections=control_plane.connections
+        )
+        return await importer.refresh_environment(
+            self._settings.connector_config_path, tenant_id=self._settings.tenant_id
+        )
 
     async def seed_settings_once(self) -> SeedOutcome:
         """Seed ``config/settings.yaml`` into an empty settings log, else report drift."""

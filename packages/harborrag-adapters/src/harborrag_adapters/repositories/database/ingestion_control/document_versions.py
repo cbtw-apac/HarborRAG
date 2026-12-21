@@ -14,6 +14,7 @@ from harborrag_core.contracts import (
     HarborNotFoundError,
     HarborValidationError,
 )
+from harborrag_core.domain.document_ref import DocumentIdentity
 from harborrag_core.ingestion import (
     ActiveDocumentVersion,
     ActiveSourceDocument,
@@ -317,6 +318,14 @@ class DocumentVersionRepository:
         document_ids: Sequence[str],
     ) -> dict[str, ActiveDocumentVersion]:
         return await self._reader.active_versions(document_ids)
+
+    async def document_identities(
+        self,
+        tenant_id: str,
+        document_ids: Sequence[str],
+        parent_source_keys: Sequence[str] = (),
+    ) -> dict[str, DocumentIdentity]:
+        return await self._reader.document_identities(tenant_id, document_ids, parent_source_keys)
 
     async def get_version(
         self,
