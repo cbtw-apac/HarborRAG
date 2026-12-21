@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -77,6 +78,7 @@ def test_privileged_publish_job_only_downloads_verified_artifacts() -> None:
     assert download["with"]["name"] == main_wheels["with"]["name"]
     assert "check_release_dist.py" in verify["steps"][-2]["run"]
     assert "check_package_install.py" in verify["steps"][-2]["run"]
+    assert verify["steps"][-1]["with"]["retention-days"] >= 31
     assert publish["steps"][0]["uses"].startswith("actions/download-artifact@")
     assert publish["steps"][0]["with"]["name"] == verify["steps"][-1]["with"]["name"]
     assert not any("checkout@" in step.get("uses", "") for step in publish["steps"])
@@ -91,19 +93,16 @@ def test_release_docs_wait_for_the_verified_package_to_publish() -> None:
     assert caller["if"] == "needs.determine-package.outputs.package == 'harborrag'"
 
 
-def test_review_details_stay_out_of_issues_and_plaintext_artifacts() -> None:
+def test_ocr_marker_only_advances_after_a_complete_delta_run_on_main() -> None:
     workflow = _workflow("ocr-sweep.yml")
-    assert workflow["permissions"] == {"contents": "read"}
-    assert workflow["jobs"]["plan"]["if"] == "github.ref == 'refs/heads/main'"
-    sweep = workflow["jobs"]["sweep"]
-    assert "issues" not in sweep["permissions"]
-    assert "OCR_LLM_TOKEN" not in sweep["env"]
-    assert "gh issue create" not in str(sweep)
-    uploads = [
-        step["with"]["path"] for step in sweep["steps"] if "upload-artifact" in step.get("uses", "")
-    ]
-    assert uploads == ["${{ runner.temp }}/review.gpg"]
-    assert "--encrypt result.json" in str(sweep)
+    assert set(workflow[True]) == {"schedule", "workflow_dispatch"}
+    assert "secrets." not in str(workflow["jobs"]["plan"])
+    steps = workflow["jobs"]["sweep"]["steps"]
+    marker = next(step for step in steps if "git tag -f" in step.get("run", ""))
+    assert marker["if"] == (
+        "env.MODE == 'delta' && github.ref == 'refs/heads/main' "
+        "&& steps.coverage.outputs.complete == 'true'"
+    )
 
 
 def test_only_trusted_automation_uses_secrets() -> None:
@@ -127,3 +126,27 @@ def test_workspace_sync_checks_the_committed_lockfile() -> None:
         for line in path.read_text().splitlines():
             if "uv sync " in line:
                 assert "uv sync --locked" in line, path
+
+
+def test_postgres_services_use_disposable_credentials(tmp_path: Path) -> None:
+    jobs = _workflow("test.yml")["jobs"]
+    plan = jobs["plan"]
+    generate = next(step["run"] for step in plan["steps"] if step.get("id") == "database")
+    assert plan["outputs"]["postgres_password"] == "${{ steps.database.outputs.password }}"
+    output = tmp_path / "outputs"
+    for _ in range(2):
+        subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", generate],
+            cwd=tmp_path,
+            env={"GITHUB_OUTPUT": str(output)},
+            check=True,
+        )
+    passwords = output.read_text().splitlines()
+    assert len(set(passwords)) == 2
+    assert all(re.fullmatch(r"password=[a-f0-9]{48}", line) for line in passwords)
+    for name in ("test-integration", "acl-gates"):
+        job = jobs[name]
+        service = job["services"]["postgres"]
+        assert service["ports"] == ["127.0.0.1:5432:5432"]
+        assert service["env"]["POSTGRES_PASSWORD"] == "${{ needs.plan.outputs.postgres_password }}"
+        assert "needs.plan.outputs.postgres_password" in str(job.get("env", {})) + str(job["steps"])

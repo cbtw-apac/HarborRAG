@@ -76,7 +76,14 @@ For seven days, the verification job can reuse dependency wheels from the succes
 `main` test run for the same commit. If the artifact is unavailable, it rebuilds the
 workspace wheels. It always builds and tests the package being published.
 Only the publishing job has OIDC access. It downloads the verified wheel and source archive
-from the same run and uploads both to PyPI.
+from the same run and uploads both to PyPI. Verification requests 35 days of artifact
+retention to cover the environment approval window, subject to repository limits.
+
+The CLI finishes when the GitHub releases are ready. Confirm each package's upload in
+[Publish Packages to PyPI](https://github.com/cbtw-apac/HarborRAG/actions/workflows/publish.yml).
+If a check fails, inspect that package's run and correct the cause before retrying.
+Rerun the failed jobs in GitHub Actions. If the verified files have expired, rerun
+verification as well. Running the CLI again does not republish existing releases.
 
 After the `harborrag-v<version>` package is published successfully, the publishing
 workflow calls `.github/workflows/docs-dispatch.yml` to notify the documentation-site

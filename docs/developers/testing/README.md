@@ -341,6 +341,9 @@ strict ACL tests. The coverage gate combines their test data and enforces 90% co
 On full PRs targeting `main` and pushes to `main`, the per-package XML and HTML reports
 use that same combined data.
 
+On reduced runs, the website and release tooling job also runs the root ACL unit
+tests. Integration, end-to-end and smoke tests stay out of this job.
+
 **Affected** runs include downstream consumers and optional dependencies. The
 **integration** job runs only the selected packages’ integration tests. It starts
 PostgreSQL and tests PostgreSQL key storage only when adapters are selected.
@@ -364,6 +367,7 @@ Dockerfile or app source selects the relevant images. Test-only and docs-only ch
 can skip builds, except for the root README that the Dockerfiles copy. The MCP check
 includes its UI. Landing branch pushes and merge groups build every CPU image.
 
+The coverage page distinguishes a full pass from a successful run of selected checks.
 Open **Test Summary** or **Draft tests** for selected scope and elapsed and aggregate
 runner seconds for completed jobs. Parallel jobs overlap, so the sum can exceed elapsed
 time. Test reports include duration, skips and failures. JUnit XML is retained for five
@@ -390,8 +394,8 @@ The scheduled workflows run from `main`. Times below are Bangkok time (UTC+7).
 | Saturday 03:15 | Local model load and ingestion performance checks |
 | Sunday 02:30 | Bare-wheel installation on Python 3.13 and 3.14 using fresh dependencies |
 | Sunday 03:15 | Optional model provider smoke tests |
-| Sunday 08:00 | Incremental code review on maintained branches |
-| First day of the month 09:00 | Full code review on the primary development branch |
+| Sunday 08:00 | Incremental code review on `main` and the active development branch |
+| First day of the month 09:00 | Full code review on the active development branch |
 | Second day of the month 04:15 | SQLite snapshot restore, migration and recovery tests |
 
 The workspace lock targets Python 3.12. Use **Extended checks** to repeat a compatibility,
@@ -401,19 +405,19 @@ performance or recovery run manually. For paid provider smoke checks, first rest
 for a test account with limited quota, then set the repository variable
 `ENABLE_PROVIDER_SMOKE` to `true`. The workflow suppresses provider output.
 
-### Scheduled review privacy
+### Scheduled code review
 
-Set `OCR_REPORT_PUBLIC_KEY` to a maintainer's ASCII-armored OpenPGP public encryption key
-before running the scheduled review. Keep the private key offline. The workflow requires
-the public key and only uploads an encrypted `review.gpg` artifact for 14 days.
-Download it on a trusted machine and run `gpg --decrypt review.gpg` privately.
-Follow the [security policy](../../../SECURITY.md) for suspected vulnerabilities.
+Treat review output as public. The workflow uploads unencrypted `result.json` and can
+open an issue containing high and critical findings, including findings from partial
+reviews. Logs can include unreviewed file paths. Follow the
+[security policy](../../../SECURITY.md) for suspected vulnerabilities.
 
-The weekly review defaults to `main` and the primary development branch. Set
-`OCR_SWEEP_BRANCH` to choose the primary branch for the monthly scan (default
-`dev/v2.1.0`). To override the weekly list, set `OCR_SWEEP_BRANCHES` to a JSON array
-that includes the primary branch. Only `main` and numeric development branches such as
-`dev/v2.1.0` are accepted. Manual runs start on `main` and can select one maintained
-branch. A missing or unusable key stops the workflow before a scan starts.
-Review summaries show counts only. An incomplete scan or exhausted budget leaves the
-marker unchanged so the next incremental scan retries the missed work.
+Weekly reviews compare `main` and the active development branch against their review
+baselines. The monthly full scan targets the active development branch. Set
+`OCR_SWEEP_BRANCH` to choose it explicitly. Otherwise the workflow selects the most
+recently updated `dev/v*` branch by commit date and falls back to `main` if none exists.
+A manual run can select a single branch. Use a trusted workflow ref because the run
+uses its review rules and both jobs have write access to repository contents and issues.
+
+Only a complete or unchanged incremental review running from `main` can advance the
+marker. Failed items leave the marker unchanged for the next incremental review.

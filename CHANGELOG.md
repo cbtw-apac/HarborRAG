@@ -68,7 +68,7 @@ server, and give each deployment its own Temporal namespace.
 
 - Draft pull requests check affected packages without starting database services. A new commit cancels older checks on the same pull request or development branch.
 - Full validation runs access-control tests once across three isolated jobs. Branches with a required merge queue can defer full validation to the queued commit.
-- Publication verifies the tagged commit and both distribution archives before the PyPI upload. Scheduled code reviews encrypt their reports for maintainers.
+- Publication verifies the tagged commit and both distribution archives before the PyPI upload.
 
 #### harborrag-app
 

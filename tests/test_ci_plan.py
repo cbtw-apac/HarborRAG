@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 import yaml
@@ -280,3 +281,40 @@ def test_failed_plan_still_publishes_failure_status(tmp_path: Path, outputs: dic
     assert status["overall_status"] == "failure"
     assert status["installed_wheels_status"] == "skipped"
     assert "plan: failure" in summary.read_text()
+
+
+@pytest.mark.parametrize("scope", ["full", "draft", "affected", "integration", "tooling"])
+def test_root_acl_cases_only_move_to_the_strict_shard_on_full_runs(
+    tmp_path: Path, scope: str
+) -> None:
+    website = yaml.safe_load((WORKFLOWS / "test.yml").read_text())["jobs"]["test-website"]
+    step = next(s for s in website["steps"] if "pytest tests/" in s.get("run", ""))
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_markers.py").write_text(
+        "import pytest\n"
+        "def test_regular(): pass\n"
+        "@pytest.mark.acl\ndef test_acl(): pass\n"
+        "@pytest.mark.integration\ndef test_live(): assert False\n"
+        "@pytest.mark.e2e\ndef test_e2e(): assert False\n"
+        "@pytest.mark.smoke\ndef test_smoke(): assert False\n"
+    )
+    script = step["run"].replace("uv run --no-sync python", '"$PYTHON"')
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "SCOPE": scope,
+            "PYTHON": sys.executable,
+            "GITHUB_WORKSPACE": str(tmp_path),
+            "COVERAGE_FILE": str(tmp_path / ".coverage"),
+        },
+        check=True,
+    )
+    cases = ElementTree.parse(tmp_path / "junit/website.xml").iter("testcase")
+    assert {case.attrib["name"] for case in cases} == (
+        {"test_regular"} if scope == "full" else {"test_regular", "test_acl"}
+    )
+    assert website["needs"] == "plan"
+    assert step["env"]["SCOPE"] == "${{ needs.plan.outputs.scope }}"

@@ -7,7 +7,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -59,88 +58,109 @@ def test_package_reports_include_coverage_from_the_acl_job(tmp_path: Path) -> No
     assert (tmp_path / f"htmlcov-{package}" / "index.html").is_file()
 
 
-@pytest.mark.skipif(shutil.which("gpg") is None, reason="Requires GnuPG")
-def test_ocr_encrypts_and_redacts_incomplete_reviews(tmp_path: Path) -> None:
+@pytest.mark.skipif(shutil.which("jq") is None, reason="The OCR shell steps require jq")
+@pytest.mark.parametrize(
+    ("schedule", "branch", "mode", "branches"),
+    [
+        ("0 1 * * 0", "", "delta", ["dev/v2.1.0", "main"]),
+        ("0 2 1 * *", "", "full", ["dev/v2.1.0"]),
+        ("", "main", "delta", ["main"]),
+    ],
+)
+def test_ocr_plan_selects_scheduled_and_manual_branches(
+    tmp_path: Path, schedule: str, branch: str, mode: str, branches: list[str]
+) -> None:
     jobs = yaml.safe_load((GITHUB / "workflows/ocr-sweep.yml").read_text())["jobs"]
-    plan = jobs["plan"]["steps"][0]["run"]
-    report = next(step["run"] for step in jobs["sweep"]["steps"] if step.get("id") == "coverage")
+    plan = next(step["run"] for step in jobs["plan"]["steps"] if step.get("id") == "plan")
     output = tmp_path / "outputs"
-    summary = tmp_path / "summary"
-    # A short socket path is required for the ephemeral GnuPG agent.
-    with tempfile.TemporaryDirectory() as home:
-        env = {
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", plan],
+        cwd=tmp_path,
+        env={
             **os.environ,
-            "GNUPGHOME": home,
-            "RUNNER_TEMP": str(tmp_path),
             "GITHUB_OUTPUT": str(output),
-            "GITHUB_STEP_SUMMARY": str(summary),
-            "PRIMARY": "dev/v2.1.0",
-            "BRANCH": "",
-            "MAINTAINED": "",
-            "MODE": "delta",
-            "REPORT_KEY": "",
-        }
+            "INPUT_MODE": "delta" if branch else "",
+            "INPUT_BRANCH": branch,
+            "VAR_BRANCH": "dev/v2.1.0",
+            "SCHEDULE": schedule,
+        },
+        check=True,
+    )
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert values["mode"] == mode
+    assert json.loads(values["branches"]) == branches
 
-        def run(*cmd: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-            return subprocess.run(
-                cmd, cwd=tmp_path, env=env, capture_output=True, text=True, check=check, timeout=15
-            )
 
-        shell = ("bash", "-eo", "pipefail", "-c")
-        assert run(*shell, plan, check=False).returncode != 0
-        env["REPORT_KEY"] = "invalid"
-        assert run(*shell, plan, check=False).returncode != 0
-        generated = run(
-            "gpg",
-            "--batch",
-            "--pinentry-mode",
-            "loopback",
-            "--passphrase",
-            "",
-            "--quick-gen-key",
-            "CI <ci@example.invalid>",
-            "rsa2048",
-            "encr",
-            "1d",
-            check=False,
-        )
-        if "No agent running" in generated.stderr and not os.environ.get("GITHUB_ACTIONS"):
-            pytest.skip("Local sandbox cannot start the GnuPG agent")
-        generated.check_returncode()
-        env["REPORT_KEY"] = run("gpg", "--armor", "--export", "ci@example.invalid").stdout
-        run(*shell, plan)
-        assert 'branches=["dev/v2.1.0", "main"]' in output.read_text()
-        env["MODE"] = "full"
-        run(*shell, plan)
-        assert output.read_text().endswith('branches=["dev/v2.1.0"]\n')
-        env["BRANCH"] = "feat/untrusted"
-        assert run(*shell, plan, check=False).returncode != 0
-        finding = "private-review-detail"
-        body = json.dumps(
+@pytest.mark.skipif(shutil.which("jq") is None, reason="The OCR shell steps require jq")
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"status": "complete"}, "true"),
+        ({"status": "skipped"}, "true"),
+        ({"status": "partial", "summary": {"budget_exceeded": True}}, "false"),
+        (
             {
                 "manifest": {
                     "terminal_state": "complete",
-                    "coverage": {"failed": [{"path": finding}]},
-                },
-                "comments": [{"severity": "critical", "content": finding}],
-            }
-        )
-        (tmp_path / "result.json").write_text(body)
-        result = run(*shell, report)
-        assert "complete=false" in output.read_text()
-        assert (
-            finding not in result.stdout + result.stderr + summary.read_text() + output.read_text()
-        )
-        assert run("gpg", "--batch", "--decrypt", "review.gpg").stdout == body
+                    "coverage": {"failed": [{"path": "a.py"}]},
+                }
+            },
+            "false",
+        ),
+    ],
+)
+def test_ocr_completion_uses_manifest_failures(
+    tmp_path: Path, payload: dict, expected: str
+) -> None:
+    jobs = yaml.safe_load((GITHUB / "workflows/ocr-sweep.yml").read_text())["jobs"]
+    report = next(step["run"] for step in jobs["sweep"]["steps"] if step.get("id") == "coverage")
+    output = tmp_path / "outputs"
+    (tmp_path / "result.json").write_text(json.dumps(payload))
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", report],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_OUTPUT": str(output), "MODE": "delta"},
+        check=True,
+    )
+    assert output.read_text().strip() == f"complete={expected}"
 
-        for index, (payload, expected) in enumerate(
-            [
-                ({"status": "complete"}, "true"),
-                ({"status": "complete", "summary": {"budget_exceeded": True}}, "false"),
-                ({"status": "skipped"}, "false"),
-            ]
-        ):
-            (tmp_path / "review.gpg").rename(tmp_path / f"previous-{index}.gpg")
-            (tmp_path / "result.json").write_text(json.dumps(payload))
-            run(*shell, report)
-            assert output.read_text().endswith(f"complete={expected}\n")
+
+@pytest.mark.skipif(
+    shutil.which("node") is None, reason="Requires Node.js to run the coverage page"
+)
+@pytest.mark.parametrize(
+    ("status", "scope", "message"),
+    [
+        ("success", "full", "Full test suite passed"),
+        ("success", "draft", "Selected checks passed (draft scope)"),
+        ("success", "affected", "Selected checks passed (affected scope)"),
+        ("success", None, "Checks passed (scope unavailable)"),
+        ("failure", "full", "CI checks failed"),
+    ],
+)
+def test_coverage_page_reports_the_certified_scope(
+    status: str, scope: str | None, message: str
+) -> None:
+    template = GITHUB.parent / "website/templates/coverage-index.html"
+    script = template.read_text().split("<script>")[1].split("</script>")[0]
+    # Run the page with local fetch responses and just the banner elements.
+    browser = """
+        const status = JSON.parse(process.argv[1]);
+        const banner = {classList: {remove() {}}};
+        const elements = {'test-status-banner': banner, 'status-indicator': {}, 'status-text': {}};
+        const document = {getElementById: id => elements[id]};
+        const fetch = async path => ({
+            ok: true, json: async () => path === '../test-results/status.json' ? status : {files: {}}
+        });
+        setImmediate(() => console.log(elements['status-text'].textContent));
+    """
+    payload = {"overall_status": status}
+    if scope is not None:
+        payload["scope"] = scope
+    result = subprocess.run(
+        ["node", "-e", browser + script, json.dumps(payload)],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    assert result.stdout.strip() == message

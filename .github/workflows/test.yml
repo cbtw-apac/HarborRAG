@@ -38,6 +38,7 @@ jobs:
     outputs:
       scope: ${{ steps.plan.outputs.scope }}
       packages: ${{ steps.plan.outputs.packages }}
+      postgres_password: ${{ steps.database.outputs.password }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -62,6 +63,17 @@ jobs:
         uses: ./.github/actions/plan
         env:
           BRANCH_RULES: ${{ steps.queue.outputs.rules }}
+
+      # Generate a disposable password here before GitHub starts the service containers.
+      - name: Generate PostgreSQL test password
+        id: database
+        if: >-
+          steps.plan.outputs.scope == 'full' ||
+          (steps.plan.outputs.scope == 'integration' &&
+           contains(fromJSON(steps.plan.outputs.packages), 'harborrag-adapters'))
+        run: |
+          password=$(openssl rand -hex 24)
+          echo "password=$password" >> "$GITHUB_OUTPUT"
 
   build-wheels:
     name: Verify workspace wheels
@@ -171,9 +183,9 @@ jobs:
         # Only the adapters integration suite needs a database server.
         image: ${{ contains(fromJSON(needs.plan.outputs.packages), 'harborrag-adapters') && 'postgres:15.19-alpine' || '' }}
         env:
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_PASSWORD: ${{ needs.plan.outputs.postgres_password }}
         ports:
-          - 5432:5432
+          - 127.0.0.1:5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
@@ -182,7 +194,9 @@ jobs:
     env:
       # A disposable server: migration 0051 creates cluster-wide roles, and the tests
       # need CREATEDB and CREATEROLE, so this must never point at a stack's database.
-      HARBORRAG_TEST_POSTGRES_URL: ${{ contains(fromJSON(needs.plan.outputs.packages), 'harborrag-adapters') && 'postgresql+asyncpg://postgres:postgres@localhost:5432/postgres' || '' }}
+      HARBORRAG_TEST_POSTGRES_URL: >-
+        ${{ needs.plan.outputs.postgres_password &&
+            format('postgresql+asyncpg://postgres:{0}@127.0.0.1:5432/postgres', needs.plan.outputs.postgres_password) || '' }}
       COVERAGE_FILE: covdata/coverage.integration
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -293,7 +307,7 @@ jobs:
           packages: ${{ join(fromJSON(needs.plan.outputs.packages), ' ') }}
 
   test-website:
-    if: github.event.action != 'edited' || github.event.changes.base
+    needs: plan
     name: Test Website Build System
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -307,10 +321,16 @@ jobs:
           sync: standard
 
       - name: Run website and release tooling tests with coverage
+        env:
+          SCOPE: ${{ needs.plan.outputs.scope }}
         run: |
-          # Add website directory to Python path and run tests
+          # Only full runs collect root ACL tests in the strict remaining shard.
+          markers="not integration and not e2e and not smoke"
+          if [[ "$SCOPE" == full ]]; then
+            markers+=" and not acl"
+          fi
           export PYTHONPATH="${PYTHONPATH}:$GITHUB_WORKSPACE/website"
-          uv run --no-sync python -m pytest tests/ -m "not integration and not e2e and not smoke and not acl" --junitxml=junit/website.xml --cov=website --cov=release_support --cov-report= --cov-fail-under=0 -q --durations=25
+          uv run --no-sync python -m pytest tests/ -m "$markers" --junitxml=junit/website.xml --cov=website --cov=release_support --cov-report= --cov-fail-under=0 -q --durations=25
 
       - uses: ./.github/actions/pytest-results
         if: always() && hashFiles('junit/*.xml') != ''
@@ -356,10 +376,10 @@ jobs:
         image: postgres:15.19-alpine
         env:
           POSTGRES_USER: harborrag_ci
-          POSTGRES_PASSWORD: harborrag-ci-only
+          POSTGRES_PASSWORD: ${{ needs.plan.outputs.postgres_password }}
           POSTGRES_DB: harborrag_acl
         ports:
-          - 5432:5432
+          - 127.0.0.1:5432:5432
         options: >-
           --tmpfs /var/lib/postgresql/data:rw,size=2g
           --health-cmd "pg_isready -U harborrag_ci -d harborrag_acl"
@@ -395,7 +415,7 @@ jobs:
       - name: Run the ACL group with coverage
         env:
           HARBORRAG_ACL_STRICT: "1"
-          HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://harborrag_ci:harborrag-ci-only@127.0.0.1:5432/harborrag_acl
+          HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://harborrag_ci:${{ needs.plan.outputs.postgres_password }}@127.0.0.1:5432/harborrag_acl
           HARBORRAG_ACL_TEST_QDRANT_URL: http://127.0.0.1:6333
           HARBORRAG_ACL_TEST_FALKORDB_URL: redis://127.0.0.1:6379
           SHARD: ${{ matrix.shard }}

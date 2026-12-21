@@ -107,7 +107,8 @@ jobs:
             release-dist/*.whl
             release-dist/*.tar.gz
           if-no-files-found: error
-          retention-days: 5
+          # Keep the verified files available throughout the environment approval window.
+          retention-days: 35
           overwrite: true
 
   publish-package:
