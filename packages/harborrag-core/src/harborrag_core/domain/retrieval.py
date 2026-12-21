@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .document_ref import DocumentRef
+
 
 @dataclass(slots=True)
 class RetrievalQuery:
@@ -25,3 +27,7 @@ class RetrievalResult:
     # Kept last with a default so the positional shape of the existing fields
     # is unchanged -- callers construct this positionally.
     relevance: float | None = None
+    # The document this chunk comes from. Set by the retrieval service once the
+    # results are authorized, with one lookup for the whole batch, and before the
+    # passage budget is spent, so the budget counts it.
+    document: DocumentRef | None = None

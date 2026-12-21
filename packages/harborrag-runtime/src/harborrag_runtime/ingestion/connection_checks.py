@@ -101,6 +101,7 @@ class CheckStep(ABC):
     """One link of the chain; it records its checks and says whether to go on."""
 
     def __init__(self, successor: CheckStep | None = None) -> None:
+        """Continue with the successor only after this check passes."""
         self._successor = successor
 
     def handle(self, connector: HarborConnector, report: ConnectionTestReport) -> None:
@@ -156,6 +157,7 @@ class PreviewStep(CheckStep):
     implied: tuple[CheckName, ...] = ("reachable", "auth", "permissions")
 
     def __init__(self, successor: CheckStep | None = None, *, size: int = PREVIEW_SIZE) -> None:
+        """Limit the preview to the first ``size`` source records."""
         super().__init__(successor)
         self._size = size
 
@@ -192,15 +194,15 @@ def classify(error: BaseException, *, default: CheckName) -> tuple[CheckName, Er
 
     An error with no HTTP status means the source never answered, so it fails
     ``reachable`` whichever step raised it, as does a blocked private address,
-    whose message is HarborRAG's own. A rate limit is reported as one whatever
-    its status, since GitHub answers a secondary limit with 403. Any other 403
+    whose guidance comes from the destination policy. A rate limit is reported
+    regardless of status, since GitHub answers a secondary limit with 403. Any other 403
     or 404 fails ``permissions``, as does another 4xx the error marks as not
     retryable, such as a 400 or 422: the source answered and refused the request.
     """
     status = getattr(error, "status_code", None)
     prefix = f"{status} from the source: " if status else ""
     if isinstance(error, BlockedDestinationError):
-        return "reachable", "unreachable", str(error)
+        return "reachable", "unreachable", error.safe_detail or "the destination is blocked"
     if isinstance(error, SourceAuthenticationError):
         return "auth", "auth_invalid", f"{prefix}the credentials were rejected"
     if isinstance(error, RateLimitError):

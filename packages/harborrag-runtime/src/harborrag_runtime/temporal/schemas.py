@@ -291,6 +291,7 @@ class SourceFailureInput:
 
     task_id: str
     error_code: str
+    detail: str | None = None
 
     def __post_init__(self) -> None:
         if not self.task_id.strip() or not self.error_code.strip():

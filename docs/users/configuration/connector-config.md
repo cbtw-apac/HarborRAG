@@ -1,9 +1,9 @@
 # Connector Configuration
 
 `config/sources/connectors.yaml` declares the data sources HarborRAG imports as
-connections when the API starts for the first time. After that, the service ignores
-the file: manage connections through the API or the `harborrag connections` commands,
-as [Connections](../connections.md) describes. `harborrag doctor` and the Python
+connections when the API starts for the first time. On later starts, the development
+Compose API rereads the file to [refresh environment-backed settings](../connections.md#refresh-imported-connections).
+Use the API or `harborrag connections` for other changes. `harborrag doctor` and the Python
 loader ([Load and build](#load-and-build)) still read the file.
 
 This page covers the file's format and each provider's options. The shipped
@@ -24,8 +24,8 @@ database, with runs and settings. A failed import is recorded and never retried.
 | --- | --- |
 | Entry key, such as `jira-main` | Becomes a connection in project `default` of the tenant `HARBORRAG_TENANT_ID` names (`DEFAULT` unless set). The key is the `source_key`, and the `connection_id` when it is a valid id (otherwise a slug of the key). `jira-main` becomes `default/jira-main`, the ref `harborrag ingestions start` takes. |
 | `enabled: false` | Skipped. |
-| `environment:` values | Read once and stored with the connection. |
-| `secrets:` values | Stored as references to their variable. The process running the ingestion reads the variable at the start of every run, so a new token takes effect without another import. |
+| `environment:` values | Read and stored with the connection. Startup refresh can update them later. |
+| `secrets:` values | Secret fields such as tokens are stored as references and resolved by the worker at run time. Non-secret fields such as account emails are stored as values and can refresh at startup. |
 | An unset variable | The entry is still imported, with status `error`. Fix it with `harborrag connections update` or the API; see [Connection status](../connections.md#connection-status). |
 
 ## Supported providers
@@ -205,6 +205,7 @@ connectors:
 | Option | Meaning |
 | --- | --- |
 | `site_url` | Site to read |
+| `site_id` | Graph site ID, instead of `site_url`. When both are set, they must name the same site, or the connection fails to connect. |
 | `auth_mode` | `client_credentials` (app secret), `device_code` ([Delegated sign-in](#delegated-sign-in)) or `access_token`. When left out: `access_token` if a token is set, else `client_credentials`. Delegated access is never inferred. |
 | `tenant_id`, `client_id` | Microsoft Entra tenant and app. Not secret, so `environment:` (`tenant_id: MICROSOFT_TENANT_ID`) works as well as `secrets:`. |
 | `client_secret` | App secret for `client_credentials`; `device_code` uses none |
@@ -254,7 +255,10 @@ that user can read. Microsoft describes the flow in
    `--token-cache-path`.
 4. Step 2 serves only `harborrag ingestions start --inline`. The Temporal worker
    (`harborrag ingestions start`) cannot read your home folder, so sign it in with
-   `scripts/deployment/dev.sh sharepoint-login` (`--device gpu` for the GPU worker).
+   `scripts/deployment/dev.sh sharepoint-login --tenant <harborrag-tenant>` (`--device gpu`
+   for the GPU worker). Without `--tenant`, the sign-in is stored for the worker's
+   `HARBORRAG_TENANT_ID` (`DEFAULT`), so sign in once for each tenant that has a
+   device-code connection.
    The token is kept in the `harborrag-sharepoint-tokens` Docker volume, read and
    rotated by every worker replica. If the worker image predates this command, run
    `dev.sh worker --build` first.

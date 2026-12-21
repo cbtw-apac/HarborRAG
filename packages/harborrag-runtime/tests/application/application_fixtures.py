@@ -159,6 +159,23 @@ class FakeTaskRegistry:
         )
         return IngestionTaskState.FAILED
 
+    async def cancel_if_unsubmitted(
+        self, task_id: str, *, reason: str
+    ) -> IngestionTaskState | None:
+        task = self.tasks.get(task_id)
+        if task is None:
+            return None
+        if task.status is not IngestionTaskState.PENDING or task.summary.get(
+            "submission_state"
+        ) in {"submitted", "executor"}:
+            return task.status
+        summary = {**task.summary, "error_code": reason}
+        self.transitions.append((task_id, IngestionTaskState.CANCELLED, summary))
+        self.tasks[task_id] = task.model_copy(
+            update={"status": IngestionTaskState.CANCELLED, "summary": summary}
+        )
+        return IngestionTaskState.CANCELLED
+
     async def append_task_event(self, task_id: str, event: HarborEvent) -> HarborEvent:
         self.events.append((task_id, event))
         return event

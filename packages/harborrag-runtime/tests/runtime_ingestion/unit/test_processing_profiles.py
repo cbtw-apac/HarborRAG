@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -90,7 +91,9 @@ def test_processing_profile_uses_custom_config_and_changes_admission_fingerprint
     tmp_path: Path,
 ) -> None:
     parser = tmp_path / "parsers.yaml"
-    parser.write_text("version: 1\n", encoding="utf-8")
+    parser.write_text(
+        "version: 1\nparsers: {pdf: {parser: pdf, settings: {profile: fast}}}\n", encoding="utf-8"
+    )
     settings = RuntimeSettings(parser_config_path=parser)
     default = build_processing_profile(settings)
     custom = build_processing_profile(
@@ -114,3 +117,38 @@ def test_build_processing_profile_missing_parser_catalog_is_a_configuration_erro
         build_processing_profile(RuntimeSettings(parser_config_path=missing_catalog))
 
     assert str(missing_catalog) in str(error.value)
+
+
+def test_parser_identity_follows_the_loaded_catalog_across_replacements(tmp_path: Path) -> None:
+    first = tmp_path / "first.yaml"
+    second = tmp_path / "second.yaml"
+    link = tmp_path / "parsers.yaml"
+    original = b"version: 1\r\nparsers: {pdf: {parser: pdf, settings: {profile: fast}}}\r\n"
+    first.write_bytes(original)
+    second.write_bytes(original + b"# replacement\n")
+    link.symlink_to(first)
+    settings = RuntimeSettings(parser_config_path=link)
+    settings.parser_catalog.build_harbor_parser()
+    replacement = tmp_path / "next"
+    replacement.symlink_to(second)
+    replacement.replace(link)
+    expected = "parser-" + sha256(original).hexdigest()[:16]
+    assert build_processing_profile(settings).parser_profile == expected
+    restarted = RuntimeSettings(parser_config_path=link)
+    updated = build_processing_profile(restarted).parser_profile
+    assert updated != expected
+    second.write_bytes(original)
+    assert build_processing_profile(restarted).parser_profile == updated
+    assert (
+        build_processing_profile(RuntimeSettings(parser_config_path=link)).parser_profile
+        == expected
+    )
+
+
+def test_missing_catalog_can_recover_before_first_load(tmp_path: Path) -> None:
+    path = tmp_path / "parsers.yaml"
+    settings = RuntimeSettings(parser_config_path=path)
+    with pytest.raises(ParserConfigurationError):
+        build_processing_profile(settings)
+    path.write_text("version: 1\nparsers: {pdf: {parser: pdf, settings: {profile: fast}}}\n")
+    assert build_processing_profile(settings).parser_profile.startswith("parser-")

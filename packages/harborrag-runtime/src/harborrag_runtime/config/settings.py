@@ -11,8 +11,9 @@ import logging
 import os
 import re
 from decimal import Decimal
+from functools import cached_property
 from pathlib import Path
-from typing import Literal, LiteralString
+from typing import TYPE_CHECKING, Literal, LiteralString
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -29,6 +30,9 @@ from harborrag_core.storage import (
 )
 from harborrag_core.summary_cards import SUMMARY_DESCRIPTION_MAX_WORDS
 from harborrag_core.topology.retrieval_policy import TopologyRetrievalPolicy
+
+if TYPE_CHECKING:
+    from harborrag_runtime.config.parsers import ParserCatalog
 
 _SHARED_TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
@@ -127,6 +131,14 @@ class RuntimeSettings(BaseSettings):
     grafana_url: str | None = None
     temporal_allow_insecure_remote: bool = False
     temporal_health_timeout_seconds: float = Field(default=5.0, gt=0)
+    ingestion_submission_timeout_seconds: float = Field(
+        default=1800.0,
+        gt=0,
+        description=(
+            "How long a queued run may wait for its workflow start before the outbox fails it "
+            "as dependency_unavailable instead of starting it once Temporal is back."
+        ),
+    )
     temporal_max_concurrent_activities: int = Field(default=2, ge=1, le=1000)
     temporal_max_concurrent_workflow_tasks: int = Field(default=4, ge=1, le=1000)
     temporal_max_concurrent_activity_polls: int = Field(default=2, ge=1, le=100)
@@ -158,6 +170,7 @@ class RuntimeSettings(BaseSettings):
         default="harborrag-connector-rate",
         pattern=r"^[A-Za-z0-9._-]+$",
     )
+    refresh_connector_environment: bool = False
     connector_config_path: Path = Path("config/sources/connectors.yaml")
     settings_seed_path: Path = Path("config/settings.yaml")
     parser_config_path: Path = Path("config/ingestion/parsers.yaml")
@@ -320,6 +333,13 @@ class RuntimeSettings(BaseSettings):
     topology_retrieval_policy: TopologyRetrievalPolicy = Field(
         default_factory=TopologyRetrievalPolicy
     )
+
+    @cached_property
+    def parser_catalog(self) -> ParserCatalog:
+        """The catalog and processing identity pinned at this runtime's first successful load."""
+        from harborrag_runtime.config.parsers import load_parser_catalog
+
+        return load_parser_catalog(self.parser_config_path)
 
     @field_validator("retired_version_retention_days", mode="before")
     @classmethod

@@ -329,3 +329,28 @@ def test_the_config_group_is_gone(
     assert code == 2
     assert captured.out == ""
     assert "No such command 'config'" in captured.err
+
+
+def test_upgrade_from_stored_parser_overrides(
+    world: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Round-trip a migrated database and a pre-upgrade file without writing a revision."""
+    world.seed(_STORED)
+    world.store_unregistered("parsing.ocr.enabled", False)
+    world.store_unregistered("capture.max_pdf_pages", 10)
+    assert world.overrides() == {_KEY: 384}
+    exported = world.directory / "export.yaml"
+    code, _, _ = _run(capsys, "export", "--file", str(exported))
+    assert code == 0
+    assert exported.read_text(encoding="utf-8") == _STORED
+    code, result = _json(capsys, "import", str(exported), "--apply", "--prune")
+    assert code == 0
+    assert result["changes"] == []
+    legacy = world.file(_STORED + "parsing.ocr.enabled: false\ncapture.max_pdf_pages: 10\n")
+    code, result = _json(capsys, "import", str(legacy), "--apply", "--prune")
+    assert code == 0
+    assert result["skipped"] == [
+        {"level": "tenant", "key": key, "reason": "retired"}
+        for key in ("capture.max_pdf_pages", "parsing.ocr.enabled")
+    ]
+    assert world.revision() == 3
