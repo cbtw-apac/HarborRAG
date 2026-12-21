@@ -3,8 +3,9 @@
 It also serves the disposable services the live ACL tests of every package share, and a
 SQLite database migrated once per session for the SQL tests to copy. A live fixture skips
 without its service, or fails under CI, inside the fixture, so the strict ACL hook sees the
-skip. Heavy imports stay inside the fixtures, and no fixture prints a URL, since each one
-carries a password.
+skip. A strict run of the whole ``acl`` group must also hold a test of every required layer
+and run on one process. Heavy imports stay inside the fixtures, and no fixture prints a URL, since
+each one carries a password.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from collections.abc import AsyncIterator, Coroutine, Generator, Iterator, Mapping
+from collections.abc import AsyncIterator, Coroutine, Generator, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,9 +35,21 @@ LIVE_URL_VARIABLES = (
 
 The PostgreSQL login may create databases and change roles.
 """
+ACL_REQUIRED_LAYERS = ("unit", "contract", "integration", "graybox", "chaos", "e2e")
+"""The layers a strict run of the whole ``acl`` group must select at least one test of."""
+ACL_LAYERS_ENV = "HARBORRAG_ACL_REQUIRED_LAYERS"
+"""Names, comma-separated, the layers a strict run requires; unset, it requires all of them.
+
+A CI shard that runs part of the group names the layers its part holds.
+"""
 
 _ACL_MARKER = "acl"
 _STRICT_ON = "1"
+_XDIST_REFUSAL = f"run the acl group under {ACL_STRICT_ENV}=1 with -n 0"
+_MISSING_LAYERS = "the acl group selected no test of these layers: "
+_BAD_LAYERS = (
+    f"{ACL_LAYERS_ENV} must be a comma-separated list of {', '.join(ACL_REQUIRED_LAYERS)}; it is "
+)
 _POSTGRES_URL, _QDRANT_URL, _FALKORDB_URL = LIVE_URL_VARIABLES
 _TEMPLATE_PREFIX = "harborrag_acl_template_"
 
@@ -51,15 +64,16 @@ def _import_langchain_without_transformers() -> None:
     a LangChain model, which no test uses. Hiding the module makes the import
     raise ImportError, which LangChain records once and handles; the block is
     lifted straight after, so Docling and anything else can still import
-    ``transformers`` normally.
+    ``transformers`` normally. An install without LangChain has nothing to
+    pre-import.
     """
     if "transformers" in sys.modules:
         return
-    sys.modules["transformers"] = None  # type: ignore[assignment]
+    sys.modules["transformers"] = None  # type: ignore[assignment]  # None blocks the import
     try:
         import langchain_core.language_models.base  # noqa: F401
     except ImportError:
-        pass  # LangChain is optional for some installs; nothing to pre-import.
+        pass
     finally:
         if sys.modules.get("transformers", ...) is None:
             del sys.modules["transformers"]
@@ -100,6 +114,100 @@ def pytest_runtest_makereport(
     fail_skipped_acl_test(
         item, outcome.get_result(), strict=os.environ.get(ACL_STRICT_ENV) == _STRICT_ON
     )
+
+
+def _strict_acl_group(config: pytest.Config) -> bool:
+    """Tell whether this run is the whole ``acl`` group, ``-m acl`` exactly, in strict mode."""
+    return (
+        os.environ.get(ACL_STRICT_ENV) == _STRICT_ON and config.getoption("markexpr") == _ACL_MARKER
+    )
+
+
+def required_acl_layers(environ: Mapping[str, str] = os.environ) -> tuple[str, ...]:
+    """Return the layers that ``HARBORRAG_ACL_REQUIRED_LAYERS`` names.
+
+    Unset, it names every layer. The result follows the order of ``ACL_REQUIRED_LAYERS``,
+    and spaces around a name are allowed.
+
+    Args:
+        environ: Where to read the setting.
+
+    Returns:
+        The layers a strict run of the whole ``acl`` group must select a test of.
+
+    Raises:
+        pytest.UsageError: The setting is empty, holds an empty name or names an unknown layer.
+    """
+    value = environ.get(ACL_LAYERS_ENV)
+    if value is None:
+        return ACL_REQUIRED_LAYERS
+    names = {name.strip() for name in value.split(",")}
+    if not names <= set(ACL_REQUIRED_LAYERS):
+        raise pytest.UsageError(_BAD_LAYERS + repr(value))
+    return tuple(layer for layer in ACL_REQUIRED_LAYERS if layer in names)
+
+
+def missing_acl_layers(
+    items: Sequence[pytest.Item], *, required: Sequence[str] = ACL_REQUIRED_LAYERS
+) -> tuple[str, ...]:
+    """Return the ``required`` layers that no item carries, in their order.
+
+    Args:
+        items: The tests the run selected.
+        required: The layers the run must hold.
+
+    Returns:
+        The layers without a selected test; empty when every layer has one.
+    """
+    return tuple(
+        layer
+        for layer in required
+        if not any(item.get_closest_marker(layer) is not None for item in items)
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Refuse a strict ``acl`` group run on xdist workers or with a bad layer setting.
+
+    The layer check needs every selected test in one process, and the PostgreSQL fixtures
+    create server-wide roles that parallel workers would race on. The layer setting is
+    checked here, so a bad value stops the run before the long collection.
+
+    Args:
+        config: The run's configuration, read for ``-m`` and ``-n``.
+
+    Raises:
+        pytest.UsageError: The strict ``acl`` group was started with ``-n`` other than 0,
+            or ``HARBORRAG_ACL_REQUIRED_LAYERS`` is malformed.
+    """
+    if not _strict_acl_group(config):
+        return
+    if config.getoption("numprocesses", None):
+        raise pytest.UsageError(_XDIST_REFUSAL)
+    required_acl_layers()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Fail a strict ``acl`` group run that selected no test of a required layer.
+
+    It applies only to ``-m acl`` exactly with ``HARBORRAG_ACL_STRICT=1``, and requires the
+    layers ``HARBORRAG_ACL_REQUIRED_LAYERS`` names, all of them when it is unset. A narrowed
+    run, such as one with ``-k``, ``--lf``, ``--deselect`` or a subset of the paths, can miss
+    a layer and fail too, so leave strict mode off for partial runs. xdist workers are left
+    alone, since ``pytest_configure`` refuses a strict run on them.
+
+    Args:
+        session: The run, holding the selected tests.
+
+    Raises:
+        pytest.UsageError: A required layer has no selected test; the message names it.
+    """
+    if hasattr(session.config, "workerinput") or not _strict_acl_group(session.config):
+        return
+    missing = missing_acl_layers(session.items, required=required_acl_layers())
+    if missing:
+        raise pytest.UsageError(_MISSING_LAYERS + ", ".join(missing))
 
 
 def require_live_url(variable: str, *, environ: Mapping[str, str] = os.environ) -> str:

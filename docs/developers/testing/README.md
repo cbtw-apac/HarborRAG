@@ -200,6 +200,27 @@ HARBORRAG_ACL_TEST_FALKORDB_URL=redis://127.0.0.1:6379 \
   uv run python -m pytest packages tests -m acl -n 0 -p no:cacheprovider
 ```
 
+In strict mode, a run of `-m acl` must also select at least one test of each layer: `unit`,
+`contract`, `integration`, `graybox`, `chaos` and `e2e`. A missing layer stops the run with a
+usage error that names it, and so does any `-n` other than `-n 0`. A narrowed run, such as
+one with `-k`, `--lf` or a subset of the paths, can miss a layer too, so leave
+`HARBORRAG_ACL_STRICT` unset when you run part of the group. A CI shard that runs part of
+the group sets `HARBORRAG_ACL_REQUIRED_LAYERS` to the layers its part holds, such as
+`unit,contract`, and the check then requires only those. An empty value or an unknown layer
+name stops a strict run with a usage error.
+
+A module that skips itself while pytest imports it never reaches the strict check, because
+pytest drops the whole module. `tests/test_acl_strict_skips.py` therefore fails when a module
+that holds an `acl` test calls `pytest.importorskip` or `pytest.skip` outside a test, or when
+an `acl` test, class or `pytest.param` case carries a `skip` or `skipif` mark. Skip inside the
+test body instead, where strict mode turns the skip into a failure.
+
+`BYPASS_TESTS` in `packages/harborrag-core/src/harborrag_core/testing/acl_bypass.py` maps
+each bypass attempt the access-control requirements list to the tests that prove it closed.
+`tests/test_acl_bypass_coverage.py` fails when a row names no test, or names a test that no
+longer exists or carries no `acl` marker. When you rename, move or delete a mapped test, edit
+its row in `acl_bypass.py` in the same change.
+
 ### Reset the test tenants on a development stack
 
 `harborrag acl canary-reset --yes` puts the two test tenants of a running development stack,
@@ -314,13 +335,77 @@ tests cut. Every other service the app could reach is a closed port. To run them
 HARBORRAG_ACL_STRICT=1 \
 HARBORRAG_ACL_TEST_POSTGRES_URL=postgresql+asyncpg://<user>:<password>@127.0.0.1:5432/harborrag_acl \
 HARBORRAG_ACL_TEST_QDRANT_URL=http://127.0.0.1:6333 \
-  .venv/bin/python -m pytest packages/harborrag-app/tests/acl_e2e -m "e2e and acl" -n 0 -p no:cacheprovider
+  uv run python -m pytest packages/harborrag-app/tests/acl_e2e -m "e2e and acl" -n 0 -p no:cacheprovider
 ```
 
 One canary world serves the whole run. A test that changes access, such as one that revokes
 a grant, puts it back before it ends. Two records stay, because no route deletes them: one
 fixed demo user, `demo.hr@example.com`, which every run reuses, and one chat session of
 `hr.user` holding a question and its cited answer, which later runs also reuse.
+
+### Run the end-to-end suites against a development stack
+
+`make acl-e2e` runs the HTTP end-to-end suites and the HTTP and MCP parity suite in
+`tests/acl` against a running development stack instead of the in-process app. The stack
+must run images built from your checkout. From the checkout root:
+
+```bash
+uv run make acl-e2e
+```
+
+It runs three steps and stops at the first one that fails:
+
+1. `scripts/acl_e2e_preflight.py` checks the stack and changes nothing. It reads your env
+   files as the CLI does. It exits with code 2 and one line that says what to fix when:
+   - `HARBORRAG_ENV` is not `dev`, exported or in `env/.env.api`;
+   - the API's `/readyz` does not answer 200;
+   - the MCP server's `/healthz` does not answer 200;
+   - `HARBORRAG_CONTROL_DB_URL` does not name the stack's PostgreSQL;
+   - that database's Alembic revision is not your checkout's newest one, so the images
+     were built from other code;
+   - `HARBORRAG_LOCAL_SOURCE_ROOT` is not set.
+
+   Its HTTP requests stay on this machine. The database it reads is whichever one
+   `HARBORRAG_CONTROL_DB_URL` names, and it never prints that URL. Rebuild the images with
+   `scripts/deployment/dev.sh up --build`, or start the MCP server with
+   `scripts/deployment/mcp.sh --build --http`, as the line says. A database at a revision
+   your checkout does not have is ahead of it, and rebuilding from your checkout cannot fix
+   that. Rebuild the stack from a checkout at that revision, or restore the database backup.
+2. `harborrag acl canary-reset --yes` puts the test tenants back to the canary corpus and
+   writes a new keys file, as described in
+   [Reset the test tenants on a development stack](#reset-the-test-tenants-on-a-development-stack).
+3. pytest runs the tests marked `e2e` and `acl` in `packages/harborrag-app/tests/acl_e2e`
+   and `tests/acl`, serially, with strict mode off. The tests that need the in-process app
+   skip on a stack.
+
+The suites read these variables in stack mode:
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `HARBORRAG_E2E_API_URL` | `http://127.0.0.1:8000` | The API's base URL. When it is set, the HTTP suites run against the stack |
+| `HARBORRAG_E2E_MCP_URL` | `http://127.0.0.1:8010/mcp` | The MCP endpoint. The parity suite runs on the stack only when both URLs are set |
+| `HARBORRAG_E2E_KEYS_FILE` | `.harborrag/acl-canary/keys.json` | The keys file of the last reset, relative to the checkout root |
+| `HARBORRAG_E2E_POSTGRES_STOP_COMMAND` | `docker compose --env-file env/.env.database -f deploy/compose/docker-compose.database.yml stop postgres` | How the outage test stops the stack's PostgreSQL |
+| `HARBORRAG_E2E_POSTGRES_START_COMMAND` | The same command, ending in `start postgres` | How the outage test starts it again |
+
+`make acl-e2e` sets the two URLs to their defaults unless you exported them. To run the
+suites without `make`, run the same three steps from the checkout root. Each runs only when
+the one before it succeeded:
+
+```bash
+uv run python scripts/acl_e2e_preflight.py \
+  && uv run harborrag acl canary-reset --yes \
+  && HARBORRAG_ACL_STRICT=0 \
+    HARBORRAG_E2E_API_URL="${HARBORRAG_E2E_API_URL:-http://127.0.0.1:8000}" \
+    HARBORRAG_E2E_MCP_URL="${HARBORRAG_E2E_MCP_URL:-http://127.0.0.1:8010/mcp}" \
+    uv run python -m pytest packages/harborrag-app/tests/acl_e2e tests/acl -m "e2e and acl" -n 0 -p no:cacheprovider
+```
+
+The outage test stops the stack's PostgreSQL, which also stops Temporal, because the two
+share the container. It then starts PostgreSQL again and waits up to five minutes for
+`/readyz` to answer 200. The rate-limit test expects the stack's default limit of 10
+requests per second per caller, `HARBORRAG_HTTP_RATE_DEFAULT=10`, and fails on a stack with a
+higher limit.
 
 ## Quality and documentation checks
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 import pytest
@@ -27,9 +27,11 @@ from acl_support import (
     RecordingTool,
     canary_access,
     mcp_client,
+    reader_callers,
     served_app,
+    tenant_reader,
 )
-from fastmcp import FastMCP
+from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
@@ -38,14 +40,21 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
+from test_reader_tools import FakeReaderKnowledge
 
 from harborrag_core.contracts.access import AccessOutcome
-from harborrag_core.contracts.errors import TenantRequiredError
+from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError, TenantRequiredError
 from harborrag_core.contracts.tools import BaseTool
 from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import TenantId, new_grant_id
 from harborrag_core.security.canary_corpus import CBTW, TENANT_B
-from harborrag_core.security.grants import CallerKind, Grant, GrantRole, ResourceRef
+from harborrag_core.security.grants import (
+    CallerAccess,
+    CallerKind,
+    Grant,
+    GrantRole,
+    ResourceRef,
+)
 from harborrag_engine.tools.vector_search import VectorSearchTool
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import McpConfiguration, McpConfigurationStore
@@ -654,3 +663,112 @@ async def test_explorer_refuses_the_owner_token(arguments: Mapping[str, object])
     assert retrieval.requests == []
     assert ("unauthenticated", "HarborAuthError") in _explorer_refusals(registry)
     assert {principal for principal, _ in _explorer_refusals(registry)} == {"unauthenticated"}
+
+
+@dataclass
+class _ReaderRuntime:
+    """Reader services whose searches find nothing and whose listings are recorded.
+
+    Attributes:
+        retrieval: Records each search.
+        knowledge: Records each read and listing, and answers with fixtures.
+    """
+
+    retrieval: RecordingRetrieval = field(default_factory=RecordingRetrieval)
+    knowledge: FakeReaderKnowledge = field(default_factory=FakeReaderKnowledge)
+
+
+def _reader_registry(runtime: _ReaderRuntime, access: CanaryAccess) -> McpServer:
+    """Serve the default reader catalog over ``runtime``, checking keys against ``access``."""
+    return McpServer(runtime=runtime, audit=McpAuditLog(), access=access.service)
+
+
+def _audited(registry: McpServer, tool: str) -> list[dict[str, object]]:
+    """Return the audit records of ``tool``, in order."""
+    return [entry for entry in registry.audit.entries if entry["tool"] == tool]
+
+
+async def test_a_tenantless_backend_call_needs_a_caller() -> None:
+    """Without a caller, a backend call that names no tenant is refused and audited.
+
+    Kills: the refusal left out of the audit trail, and the error's own message sent
+    instead of the fixed refusal text.
+    """
+    pytest.importorskip("prefab_ui")
+    runtime = _ReaderRuntime()
+    registry = _reader_registry(runtime, tenant_reader("tenant-1", "acme"))
+    explorer = create_explorer_server(registry=registry, allow_unauthenticated_local=True)
+    async with Client(explorer) as client:
+        result = await client.call_tool(
+            "explorer_browse", {"kind": "sources"}, raise_on_error=False
+        )
+
+    assert result.is_error is True
+    assert result.content[0].text == "unauthenticated: invalid API key"
+    assert runtime.knowledge.source_requests == []
+    assert [
+        (entry["principal_id"], entry.get("error_type"))
+        for entry in _audited(registry, "explorer_browse")
+    ] == [("unauthenticated", None), ("unauthenticated", "HarborAuthError")]
+
+
+async def test_a_refusal_group_from_the_caller_source_is_refused_and_audited() -> None:
+    """A group holding an access error from the caller source answers as its refusal.
+
+    Kills: the Explorer classifying the caller's refusal by an exception type tuple, which
+    lets the group escape unaudited instead of answering ``unavailable``.
+    """
+    pytest.importorskip("prefab_ui")
+    runtime = _ReaderRuntime()
+    registry = _reader_registry(runtime, tenant_reader("tenant-1", "acme"))
+
+    async def callers() -> CallerAccess:
+        raise ExceptionGroup("task group", [HarborAuthorizationUnavailableError("tenant-1")])
+
+    explorer = create_explorer_server(
+        registry=registry, callers=callers, allow_unauthenticated_local=True
+    )
+    async with Client(explorer) as client:
+        result = await client.call_tool(
+            "explorer_browse", {"kind": "sources"}, raise_on_error=False
+        )
+
+    assert result.is_error is True
+    assert result.content[0].text == "unavailable: permissions could not be read; retry later"
+    assert runtime.knowledge.source_requests == []
+    assert [
+        (entry["principal_id"], entry.get("error_type"))
+        for entry in _audited(registry, "explorer_browse")
+    ] == [("unauthenticated", None), ("unauthenticated", "ExceptionGroup")]
+
+
+async def test_the_callers_tenant_fills_a_tenantless_call_and_cannot_be_widened() -> None:
+    """A tenantless call runs in the caller's own tenant, and a tenant outside it is refused.
+
+    Kills: the Explorer reading the tenant from token claims, and a typed tenant trusted
+    without the access check.
+    """
+    pytest.importorskip("prefab_ui")
+    keys = tenant_reader("tenant-1")
+    runtime = _ReaderRuntime()
+    registry = _reader_registry(runtime, keys)
+    explorer = create_explorer_server(
+        registry=registry, callers=reader_callers(keys), allow_unauthenticated_local=True
+    )
+    async with Client(explorer) as client:
+        listed = await client.call_tool("explorer_browse", {"kind": "sources"})
+        refused = await client.call_tool(
+            "explorer_browse", {"kind": "sources", "tenant_id": "tenant-2"}, raise_on_error=False
+        )
+
+    assert listed.structured_content["rows"][0]["name"] == "Local source 1"
+    assert refused.is_error is True
+    assert refused.content[0].text == "not_found: not found"
+    (request,) = runtime.knowledge.source_requests
+    assert request.access.tenant_id == "tenant-1"
+    refusals = [
+        entry
+        for entry in _audited(registry, "list_sources")
+        if entry.get("error_type") == "HarborNotFoundError"
+    ]
+    assert refusals, "a refused explorer call must leave an audit record"

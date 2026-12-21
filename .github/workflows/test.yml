@@ -286,7 +286,9 @@ jobs:
           exit 1
 
       # -n 0: the PostgreSQL fixtures create server-wide roles, so xdist workers
-      # must not run them side by side. Strict mode fails any skipped acl test.
+      # must not run them side by side; strict mode refuses any other -n. Strict
+      # mode also fails any skipped acl test, and a run that selects no test of
+      # one of the layers unit, contract, integration, graybox, chaos and e2e.
       - name: Run the ACL group
         env:
           HARBORRAG_ACL_STRICT: "1"
