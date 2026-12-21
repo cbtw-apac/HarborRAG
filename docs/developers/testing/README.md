@@ -336,20 +336,30 @@ pull request follow the same rules. Changing the target branch recalculates test
 Title and description edits do not restart tests. Only changing the
 `contract-break-approved` label reruns the API check among label changes.
 
-**Full** runs install the wheels in clean environments, test all packages, run integration
-and strict ACL tests, and enforce 90% combined coverage. **Affected** runs include downstream
-consumers and optional dependencies. They add the **integration** suite if the selected
-packages contain integration tests. **Tooling** changes in a reduced run can omit package
-tests for docs, the website, TypeScript and selected root Markdown files. The website and
-release tools retain their own coverage floors. A missing diff, shared input, migration
-or security change selects every package. Drafts still defer service containers.
+**Full** runs verify wheels in clean environments alongside package, integration and
+strict ACL tests. The coverage gate combines their test data and enforces 90% coverage.
+On full PRs targeting `main` and pushes to `main`, the per-package XML and HTML reports
+use that same combined data.
+
+**Affected** runs include downstream consumers and optional dependencies. The
+**integration** job runs only the selected packages’ integration tests. It starts
+PostgreSQL and tests PostgreSQL key storage only when adapters are selected.
+**Tooling** changes in a reduced run can omit package tests for docs, the website,
+TypeScript and selected root Markdown files. The website and release tools retain their
+own coverage floors. A missing diff, shared input, migration or security change selects
+every package. This includes the API router, dependency wiring and MCP server entry
+point. Drafts still defer service containers.
 
 A stacked target starts with `feat/`, `feature/`, `fix/`, `bugfix/`, `chore/`, `docs/`
 or `HARBORRAG-`. The target branch determines scope, regardless of the source branch.
 Public forks run the same PR checks without repository secrets.
 
 Ready PRs also check locked dependencies and build the TypeScript client from the API
-contract. Image builds share a runner and a cache per image. A change to an individual
+contract. Merge groups compare the queued schema with the group's base commit.
+The `contract-break-approved` label applies only to an individual PR. The queue always
+checks the combined change.
+
+Image builds share a runner and a cache per image. A change to an individual
 Dockerfile or app source selects the relevant images. Test-only and docs-only changes
 can skip builds, except for the root README that the Dockerfiles copy. The MCP check
 includes its UI. Landing branch pushes and merge groups build every CPU image.
@@ -402,5 +412,8 @@ Follow the [security policy](../../../SECURITY.md) for suspected vulnerabilities
 The weekly review defaults to `main` and the primary development branch. Set
 `OCR_SWEEP_BRANCH` to choose the primary branch for the monthly scan (default
 `dev/v2.1.0`). To override the weekly list, set `OCR_SWEEP_BRANCHES` to a JSON array
-that includes the primary branch. Manual runs start on `main` and can select one of
-the maintained branches. An incomplete scan leaves the marker unchanged.
+that includes the primary branch. Only `main` and numeric development branches such as
+`dev/v2.1.0` are accepted. Manual runs start on `main` and can select one maintained
+branch. A missing or unusable key stops the workflow before a scan starts.
+Review summaries show counts only. An incomplete scan or exhausted budget leaves the
+marker unchanged so the next incremental scan retries the missed work.

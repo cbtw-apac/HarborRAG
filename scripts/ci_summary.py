@@ -12,11 +12,16 @@ def main() -> None:
     """Check every upstream job, including the scope decision itself."""
     needs = json.loads(os.environ["JOB_RESULTS"])
     actual = {job: details["result"] for job, details in needs.items()}
-    scope = needs["plan"]["outputs"].get("scope", "")
-    passed = actual == expected_results(scope)
+    outputs = needs.get("plan", {}).get("outputs") or {}
+    scope = outputs.get("scope") or "unknown"
+    try:
+        expected = expected_results(scope)
+    except ValueError:
+        # A failed or cancelled plan may produce no outputs. Still publish its status.
+        expected = None
+    passed = actual == expected
     status = {
-        **{key: actual[job] for job, key in STATUS_KEYS.items()},
-        "installed_wheels_status": actual["plan"] if scope == "full" else "skipped",
+        **{key: actual.get(job, "skipped") for job, key in STATUS_KEYS.items()},
         "scope": scope,
         "overall_status": "success" if passed else "failure",
         "run_id": os.environ["GITHUB_RUN_ID"],
@@ -34,8 +39,10 @@ def main() -> None:
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(report)
     print(report)
+    if expected is None:
+        raise SystemExit("Missing or invalid CI scope")
     if not passed:
-        raise SystemExit(f"Expected job results: {expected_results(scope)}")
+        raise SystemExit(f"Expected job results: {expected}")
 
 
 if __name__ == "__main__":

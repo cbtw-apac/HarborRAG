@@ -31,10 +31,10 @@ env:
 
 jobs:
   plan:
-    name: Select tests and verify wheels for full runs
+    name: Select tests
     if: github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     outputs:
       scope: ${{ steps.plan.outputs.scope }}
       packages: ${{ steps.plan.outputs.packages }}
@@ -62,15 +62,23 @@ jobs:
         uses: ./.github/actions/plan
         env:
           BRANCH_RULES: ${{ steps.queue.outputs.rules }}
+
+  build-wheels:
+    name: Verify workspace wheels
+    needs: plan
+    if: needs.plan.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-uv
-        if: steps.plan.outputs.scope == 'full'
       - name: Build workspace wheels
-        if: steps.plan.outputs.scope == 'full'
         run: uv build --all-packages --wheel --out-dir dist
       # Each check installs one wheel into its own fresh environment, so one job
       # covers every package; every package is checked even after a failure.
       - name: Install each wheel bare
-        if: steps.plan.outputs.scope == 'full'
         run: |
           failed=()
           for package in harborrag-core harborrag-adapters harborrag-engine harborrag-runtime \
@@ -83,6 +91,16 @@ jobs:
             echo "::error::Bare wheel install failed: ${failed[*]}"
             exit 1
           fi
+
+      # The release workflow can reuse dependencies only from a successful main push.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: workspace-wheels-${{ github.sha }}
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   test-packages:
     needs: plan
@@ -141,39 +159,17 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
-      - name: Generate coverage reports
-        if: |
-          (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') ||
-          (github.event_name == 'push' && github.ref_name == 'main')
-        env:
-          COVERAGE_FILE: covdata/coverage.${{ matrix.package }}
-          PACKAGE: ${{ matrix.package }}
-        run: |
-          uv run coverage xml --include="packages/$PACKAGE/src/*" -o "coverage-$PACKAGE.xml" --fail-under=0
-          uv run coverage html --include="packages/$PACKAGE/src/*" -d "htmlcov-$PACKAGE" --fail-under=0
-
-      - name: Upload coverage artifact
-        if: |
-          (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') ||
-          (github.event_name == 'push' && github.ref_name == 'main')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: coverage-${{ matrix.package }}-${{ github.run_id }}
-          path: |
-            htmlcov-${{ matrix.package }}
-            coverage-${{ matrix.package }}.xml
-          retention-days: 30
-
   # The default marker filter leaves integration tests out of the package jobs.
   test-integration:
     needs: plan
     if: needs.plan.outputs.scope == 'full' || needs.plan.outputs.scope == 'integration'
-    name: Integration tests (SQLite and PostgreSQL)
+    name: Integration tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:15.19-alpine
+        # Only the adapters integration suite needs a database server.
+        image: ${{ contains(fromJSON(needs.plan.outputs.packages), 'harborrag-adapters') && 'postgres:15.19-alpine' || '' }}
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -186,7 +182,7 @@ jobs:
     env:
       # A disposable server: migration 0051 creates cluster-wide roles, and the tests
       # need CREATEDB and CREATEROLE, so this must never point at a stack's database.
-      HARBORRAG_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
+      HARBORRAG_TEST_POSTGRES_URL: ${{ contains(fromJSON(needs.plan.outputs.packages), 'harborrag-adapters') && 'postgresql+asyncpg://postgres:postgres@localhost:5432/postgres' || '' }}
       COVERAGE_FILE: covdata/coverage.integration
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -205,9 +201,20 @@ jobs:
       # tests, PostgreSQL ones included, run once, in acl-gates.
       - name: Run integration tests
         env:
+          PACKAGES: ${{ join(fromJSON(needs.plan.outputs.packages), ' ') }}
           SCOPE: ${{ needs.plan.outputs.scope }}
         run: |
-          shopt -s globstar
+          shopt -s globstar nullglob
+          read -ra packages <<< "$PACKAGES"
+          targets=()
+          for package in "${packages[@]}"; do
+            targets+=("packages/$package/tests"/**/integration/)
+          done
+          # An empty pytest argument list would collect the entire workspace.
+          if (( ${#targets[@]} == 0 )); then
+            echo "::error::No integration suites in the selected packages"
+            exit 1
+          fi
           coverage=()
           append=()
           if [[ "$SCOPE" == full ]]; then
@@ -215,9 +222,11 @@ jobs:
             coverage=(--cov --cov-report= --cov-fail-under=0)
             append=(--cov-append)
           fi
-          uv run --no-sync python -m pytest packages/*/tests/**/integration/ -m "integration and not acl" --junitxml=junit/integration.xml -q --durations=25 "${coverage[@]}"
-          uv run --no-sync python -m pytest packages/harborrag-adapters/tests/repositories/integration/test_mcp_api_keys_repository.py \
-            -k postgresql --junitxml=junit/postgresql.xml -n 2 -q "${coverage[@]}" "${append[@]}"
+          uv run --no-sync python -m pytest "${targets[@]}" -m "integration and not acl" --junitxml=junit/integration.xml -q --durations=25 "${coverage[@]}"
+          if [[ " $PACKAGES " == *" harborrag-adapters "* ]]; then
+            uv run --no-sync python -m pytest packages/harborrag-adapters/tests/repositories/integration/test_mcp_api_keys_repository.py \
+              -k postgresql --junitxml=junit/postgresql.xml -n 2 -q "${coverage[@]}" "${append[@]}"
+          fi
 
       - uses: ./.github/actions/pytest-results
         if: always() && hashFiles('junit/*.xml') != ''
@@ -256,7 +265,15 @@ jobs:
       # The data files are read by the coverage version that wrote them, taken from
       # uv.lock, so the workspace does not need installing. fail_under = 90 comes from
       # [tool.coverage.report] in pyproject.toml, the threshold `make coverage` applies.
+      - name: Install locked coverage on Python 3.12
+        run: |
+          COVERAGE_VERSION=$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'coverage'))")
+          uv venv --python 3.12
+          uv pip install "coverage==$COVERAGE_VERSION"
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+
       - name: Combine and enforce coverage
+        id: combined
         env:
           SUITES: ${{ join(fromJSON(needs.plan.outputs.packages), ' ') }}
         run: |
@@ -264,9 +281,16 @@ jobs:
           for suite in "${suites[@]}" integration acl-adapters acl-runtime acl-remaining; do
             test -s "covdata/coverage.$suite" || { echo "::error::Missing coverage for $suite"; exit 1; }
           done
-          COVERAGE_VERSION=$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'coverage'))")
-          uvx --from "coverage==${COVERAGE_VERSION}" coverage combine covdata/coverage.*
-          uvx --from "coverage==${COVERAGE_VERSION}" coverage report
+          coverage combine covdata/coverage.*
+          coverage report
+
+      # Publish the same per-package artifacts, including ACL and integration hits.
+      - uses: ./.github/actions/coverage-reports
+        if: >-
+          (github.event_name == 'pull_request' && github.base_ref == 'main') ||
+          (github.event_name == 'push' && github.ref_name == 'main')
+        with:
+          packages: ${{ join(fromJSON(needs.plan.outputs.packages), ' ') }}
 
   test-website:
     if: github.event.action != 'edited' || github.event.changes.base
@@ -410,7 +434,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [plan, test-packages, test-integration, coverage-gate, test-website, acl-gates]
+    needs: [plan, build-wheels, test-packages, test-integration, coverage-gate, test-website, acl-gates]
     if: always() && (github.event.action != 'edited' || github.event.changes.base)
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

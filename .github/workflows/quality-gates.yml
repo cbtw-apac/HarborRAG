@@ -5,7 +5,7 @@ on:
   push:
     branches: [ main, dev/**, release/** ]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -15,6 +15,7 @@ on:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name }}-${{
+         (github.event.action == 'edited' && !github.event.changes.base && github.run_id) ||
          github.event.pull_request.number ||
          (startsWith(github.ref, 'refs/heads/dev/') && github.ref) ||
          github.run_id }}
@@ -28,7 +29,7 @@ permissions:
 # The gates run as parallel jobs so one failure does not hide the others' results.
 jobs:
   lint:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && (github.event.action != 'edited' || github.event.changes.base)
     name: Lint and architecture
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -89,7 +90,7 @@ jobs:
         run: uv run make compile
 
   typecheck:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && (github.event.action != 'edited' || github.event.changes.base)
     name: Type check
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -120,7 +121,7 @@ jobs:
         run: uv run make typecheck
 
   audit:
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && (github.event.action != 'edited' || github.event.changes.base)
     name: Dependency audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -159,11 +160,13 @@ jobs:
   # Branch rules require a check named build-test, so this job keeps that name and
   # passes only when every gate above passed.
   build-test:
-    name: ${{ github.event.pull_request.draft && 'Draft quality' || 'build-test' }}
+    name: >-
+      ${{ (github.event.action == 'edited' && !github.event.changes.base) && 'Quality deferred' ||
+          github.event.pull_request.draft && 'Draft quality' || 'build-test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [lint, typecheck, audit]
-    if: always() && github.event_name != 'schedule'
+    if: always() && github.event_name != 'schedule' && (github.event.action != 'edited' || github.event.changes.base)
     steps:
       - name: Every planned gate passed
         env:

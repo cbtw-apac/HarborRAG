@@ -72,11 +72,16 @@ After you confirm, it creates and pushes one annotated tag per package, named
 `.github/workflows/publish.yml`. The workflow independently checks the four push runs
 on the tagged commit. It compares the tag, package version, prerelease flag and built archive
 metadata, then installs the wheel with its workspace dependencies in a clean environment.
+For seven days, the verification job can reuse dependency wheels from the successful
+`main` test run for the same commit. If the artifact is unavailable, it rebuilds the
+workspace wheels. It always builds and tests the package being published.
 Only the publishing job has OIDC access. It downloads the verified wheel and source archive
 from the same run and uploads both to PyPI.
 
-The `harborrag-v<version>` release also starts `.github/workflows/docs-dispatch.yml`,
-which notifies the separate documentation-site repository; the site is built and deployed there.
+After the `harborrag-v<version>` package is published successfully, the publishing
+workflow calls `.github/workflows/docs-dispatch.yml` to notify the documentation-site
+repository. That repository builds and deploys the site. A failed verification or
+publication sends no release notification.
 
 ## 4. First publication of a package name
 

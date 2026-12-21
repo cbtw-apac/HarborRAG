@@ -14,7 +14,14 @@ STACKED = ("feat/", "feature/", "fix/", "bugfix/", "chore/", "docs/", "HARBORRAG
 SENSITIVE = re.compile(
     r"acl|access|auth|secur|permission|migrat|secret|conftest|tenant|canary|policy|rls", re.I
 )
+# These modules wire up authorization without naming it in their paths.
+ACCESS_ENTRY_POINTS = {
+    "packages/harborrag-app/src/harborrag_app/api/router.py",
+    "packages/harborrag-app/src/harborrag_app/api/dependencies.py",
+    "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/server.py",
+}
 STATUS_KEYS = {
+    "build-wheels": "installed_wheels_status",
     "test-packages": "packages_status",
     "test-integration": "integration_status",
     "coverage-gate": "coverage_status",
@@ -70,7 +77,7 @@ def build_images(paths: list[str]) -> list[str]:
     all_images = ["api", "cli", "mcp", "temporal-worker"]
     if not paths:
         return all_images
-    selected = set()
+    selected: set[str] = set()
     for path in paths:
         if (tooling(path) and path != "README.md") or path.startswith(("tests/", "scripts/")):
             continue
@@ -109,6 +116,8 @@ def scope(
         return fallback
     changed = set()
     for path in paths:
+        if path in ACCESS_ENTRY_POINTS:
+            return fallback
         if tooling(path):
             continue
         match = re.fullmatch(r"packages/([^/]+)/(?:src|tests)/.+", path)
@@ -132,6 +141,7 @@ def expected_results(kind: str) -> dict[str, str]:
         raise ValueError("Missing or invalid CI scope")
     return {
         "plan": "success",
+        "build-wheels": "success" if kind == "full" else "skipped",
         "test-website": "success",
         "test-packages": "skipped" if kind == "tooling" else "success",
         "test-integration": "success" if kind in {"full", "integration"} else "skipped",

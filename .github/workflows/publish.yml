@@ -53,16 +53,22 @@ jobs:
       PRERELEASE: ${{ github.event.release.prerelease }}
     steps:
       - name: Verify the latest main push checks for the tagged commit
+        id: checks
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for workflow in quality-gates test contract images; do
             url="repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yml/runs"
-            result=$(gh api "$url?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" \
-              --jq '.workflow_runs[0].conclusion // "missing"')
+            run=$(gh api "$url?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" \
+              --jq '.workflow_runs[0] | [(.conclusion // "missing"), .id] | @tsv')
+            read -r result run_id <<< "$run"
             if [[ "$result" != success ]]; then
               echo "::error::$workflow did not pass on the release commit ($result)"
               exit 1
+            fi
+            if [[ "$workflow" == test ]]; then
+              [[ "$run_id" =~ ^[0-9]+$ ]]
+              echo "test_run_id=$run_id" >> "$GITHUB_OUTPUT"
             fi
           done
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -70,11 +76,28 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-uv
+      - name: Retrieve workspace dependencies from the verified main run
+        id: wheels
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        continue-on-error: true # Older or expired artifacts fall back to a clean build.
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.checks.outputs.test_run_id }}
+          name: workspace-wheels-${{ github.sha }}
+          path: ${{ runner.temp }}/workspace-wheels
       - name: Build distributions and check the exact wheel alongside its workspace dependencies
+        env:
+          WHEELS_RESULT: ${{ steps.wheels.outcome }}
         run: |
           uv build --package "$PACKAGE" --out-dir release-dist
           uv run --no-project --with packaging==26.3 python scripts/check_release_dist.py
-          uv build --all-packages --wheel --out-dir dist
+          if [[ "$WHEELS_RESULT" == success ]]; then
+            mkdir dist
+            cp "$RUNNER_TEMP"/workspace-wheels/*.whl dist/
+          else
+            uv build --all-packages --wheel --out-dir dist
+          fi
+          # Always test the wheel built for this release, even on a cache hit.
           cp release-dist/*.whl dist/
           python scripts/check_package_install.py "$PACKAGE" --wheel-dir dist
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -189,3 +212,11 @@ jobs:
             }')
           curl --fail --silent --show-error --max-time 30 \
             -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$WEBHOOK"
+
+  release-docs:
+    needs: [determine-package, publish-package]
+    if: needs.determine-package.outputs.package == 'harborrag'
+    uses: ./.github/workflows/docs-dispatch.yml
+    secrets:
+      DOCS_DISPATCH_TOKEN: ${{ secrets.DOCS_DISPATCH_TOKEN }}
+      DEV_TEAMS_WEBHOOK_URL: ${{ secrets.DEV_TEAMS_WEBHOOK_URL }}

@@ -49,7 +49,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 2
+          # A multi-PR group's base need not be a direct parent.
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
           persist-credentials: false
 
       - uses: ./.github/actions/setup-uv
@@ -78,9 +79,12 @@ jobs:
           path: openapi.json
 
       - name: Export OpenAPI (base)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: |
-          git worktree add --detach /tmp/base "${{ github.event.pull_request.base.sha }}"
+          test -n "$BASE_SHA"
+          git worktree add --detach /tmp/base "$BASE_SHA"
           if [ -f /tmp/base/packages/harborrag-app/src/harborrag_app/api/export_openapi.py ]; then
             uv venv /tmp/base-venv
             # The base schema is generated with the base branch's locked versions; a
@@ -113,6 +117,9 @@ jobs:
                 -e "/tmp/base[api,control-plane]"
             fi
             /tmp/base-venv/bin/python -m harborrag_app.api.export_openapi > /tmp/openapi-base.json
+          elif [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            echo "::error::Missing merge group baseline exporter"
+            exit 1
           else
             echo '{}' > /tmp/openapi-base.json
             echo "base branch has no contract yet — skipping diff baseline"
@@ -120,16 +127,17 @@ jobs:
 
       - name: Breaking-change gate (oasdiff)
         if: >-
-          github.event_name == 'pull_request' &&
-          !contains(github.event.pull_request.labels.*.name, 'contract-break-approved')
+          github.event_name == 'merge_group' ||
+          (github.event_name == 'pull_request' &&
+           !contains(github.event.pull_request.labels.*.name, 'contract-break-approved'))
         run: |
-          if [ "$(cat /tmp/openapi-base.json)" = "{}" ]; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$(cat /tmp/openapi-base.json)" == "{}" ]]; then
             echo "no baseline — gate skipped"
             exit 0
           fi
-          docker run --rm \
+          docker run --rm --network none \
             -v /tmp/openapi-base.json:/base.json:ro \
-            -v ${{ github.workspace }}/openapi.json:/head.json:ro \
+            -v "$GITHUB_WORKSPACE/openapi.json:/head.json:ro" \
             tufin/oasdiff:v1.23.0 breaking /base.json /head.json --fail-on ERR
 
       # Build the client directly from this job’s exported schema.

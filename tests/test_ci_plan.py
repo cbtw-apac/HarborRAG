@@ -1,6 +1,9 @@
 """Regression tests for GitHub Actions scope and required job results."""
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -83,6 +86,7 @@ def test_summaries_only_accept_planned_skips() -> None:
             assert set(expected.values()) == {"success"}
         assert (expected["test-packages"] == "success") == (scope != "tooling")
         assert (expected["test-integration"] == "success") == (scope in {"full", "integration"})
+        assert (expected["build-wheels"] == "success") == (scope == "full")
         assert (expected["acl-gates"] == "success") == (scope == "full")
         assert (expected["coverage-gate"] == "success") == (scope == "full")
     with pytest.raises(ValueError):
@@ -185,13 +189,24 @@ def test_frequent_pr_updates_cancel_old_work_and_gate_the_queued_commit() -> Non
         workflow = yaml.safe_load((WORKFLOWS / f"{name}.yml").read_text())
         assert workflow[True]["merge_group"]["types"] == ["checks_requested"]
         triggers = workflow[True]["pull_request"]["types"]
-        assert {"ready_for_review", "converted_to_draft", "synchronize"} <= set(triggers)
+        assert {"ready_for_review", "converted_to_draft", "synchronize", "edited"} <= set(triggers)
         concurrency = workflow["concurrency"]
         assert "github.event.pull_request.number" in concurrency["group"]
         assert "refs/heads/dev/" in concurrency["group"]
         assert "refs/heads/dev/" in concurrency["cancel-in-progress"]
         assert "github.event_name == 'pull_request'" in concurrency["cancel-in-progress"]
         assert "refs/heads/main" not in concurrency["cancel-in-progress"]
+
+
+def test_merge_groups_compare_the_queue_base_without_pr_label_waivers() -> None:
+    job = yaml.safe_load((WORKFLOWS / "contract.yml").read_text())["jobs"]["contract"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    export = steps["Export OpenAPI (base)"]
+    assert "github.event.merge_group.base_sha" in export["env"]["BASE_SHA"]
+    assert "github.event_name == 'merge_group'" in export["if"]
+    assert steps["Breaking-change gate (oasdiff)"]["if"].startswith(
+        "github.event_name == 'merge_group' ||"
+    )
 
 
 def test_acl_and_default_suites_are_disjoint_on_full_runs() -> None:
@@ -223,3 +238,45 @@ def test_only_defer_with_both_active_rules(tmp_path: Path) -> None:
     checks["parameters"]["required_status_checks"][0]["context"] = "Other"
     path.write_text(json.dumps([queue, checks]))
     assert not ci_plan.queue_enforced(str(path))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/harborrag-app/src/harborrag_app/api/router.py",
+        "packages/harborrag-app/src/harborrag_app/api/dependencies.py",
+        "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/server.py",
+    ],
+)
+def test_access_entry_points_cannot_skip_strict_checks(path: str) -> None:
+    assert (ROOT / path).is_file()
+    for branch in ("feat/base", "dev/v2.1.0"):
+        assert ci_plan.scope(branch, [path], queued=True) == ("full", ci_plan.packages())
+        assert ci_plan.scope(branch, [path], draft=True) == ("draft", ci_plan.packages())
+
+
+@pytest.mark.parametrize("outputs", [None, {}, {"scope": "unknown"}])
+def test_failed_plan_still_publishes_failure_status(tmp_path: Path, outputs: dict | None) -> None:
+    plan = {"result": "failure"}
+    if outputs is not None:
+        plan["outputs"] = outputs
+    summary = tmp_path / "summary"
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.ci_summary"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(ROOT),
+            "JOB_RESULTS": json.dumps({"plan": plan}),
+            "GITHUB_RUN_ID": "1",
+            "GITHUB_SHA": "abc",
+            "GITHUB_REF_NAME": "main",
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
+        check=False,
+    )
+    assert result.returncode == 1
+    status = json.loads((tmp_path / "test-results/status.json").read_text())
+    assert status["overall_status"] == "failure"
+    assert status["installed_wheels_status"] == "skipped"
+    assert "plan: failure" in summary.read_text()

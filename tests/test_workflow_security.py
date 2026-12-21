@@ -69,6 +69,12 @@ def test_privileged_publish_job_only_downloads_verified_artifacts() -> None:
     checks = verify["steps"][0]["run"]
     assert "event=push&branch=main&head_sha=$GITHUB_SHA" in checks
     assert "quality-gates test contract images" in checks
+    main_wheels = _workflow("test.yml")["jobs"]["build-wheels"]["steps"][-1]
+    assert "github.event_name == 'push'" in main_wheels["if"]
+    assert "refs/heads/main" in main_wheels["if"]
+    download = next(step for step in verify["steps"] if step.get("id") == "wheels")
+    assert download["with"]["run-id"] == "${{ steps.checks.outputs.test_run_id }}"
+    assert download["with"]["name"] == main_wheels["with"]["name"]
     assert "check_release_dist.py" in verify["steps"][-2]["run"]
     assert "check_package_install.py" in verify["steps"][-2]["run"]
     assert publish["steps"][0]["uses"].startswith("actions/download-artifact@")
@@ -76,8 +82,20 @@ def test_privileged_publish_job_only_downloads_verified_artifacts() -> None:
     assert not any("checkout@" in step.get("uses", "") for step in publish["steps"])
 
 
+def test_release_docs_wait_for_the_verified_package_to_publish() -> None:
+    triggers = _workflow("docs-dispatch.yml")[True]
+    assert set(triggers) == {"push", "workflow_dispatch", "workflow_call"}
+    caller = _workflow("publish.yml")["jobs"]["release-docs"]
+    assert caller["uses"] == "./.github/workflows/docs-dispatch.yml"
+    assert "publish-package" in caller["needs"]
+    assert caller["if"] == "needs.determine-package.outputs.package == 'harborrag'"
+
+
 def test_review_details_stay_out_of_issues_and_plaintext_artifacts() -> None:
-    sweep = _workflow("ocr-sweep.yml")["jobs"]["sweep"]
+    workflow = _workflow("ocr-sweep.yml")
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["jobs"]["plan"]["if"] == "github.ref == 'refs/heads/main'"
+    sweep = workflow["jobs"]["sweep"]
     assert "issues" not in sweep["permissions"]
     assert "OCR_LLM_TOKEN" not in sweep["env"]
     assert "gh issue create" not in str(sweep)
