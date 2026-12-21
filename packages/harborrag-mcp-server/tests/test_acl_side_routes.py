@@ -379,11 +379,13 @@ async def test_tool_catalog_answers_an_outage_as_unavailable() -> None:
 @pytest.mark.parametrize(
     ("named", "message"),
     [
-        ("*", "tenant_id must name one tenant, not *"),
-        ("t" * 129, "tenant_id must be at most 128 characters"),
+        pytest.param("*", "tenant_id must name one tenant, not *", id="wildcard"),
+        pytest.param("t" * 129, "tenant_id must be at most 128 characters", id="too-long"),
         pytest.param(f"{TENANT_B}\x00", TENANT_ID_CHARACTER_MESSAGE, id="nul"),
         pytest.param(f"{TENANT_B}\x1f", TENANT_ID_CHARACTER_MESSAGE, id="trailing-unit-sep"),
         pytest.param(f"{TENANT_B}\u2028", TENANT_ID_CHARACTER_MESSAGE, id="line-separator"),
+        pytest.param("CANARY TENANT-B", TENANT_ID_CHARACTER_MESSAGE, id="inner-space"),
+        pytest.param(f" {TENANT_B} ", TENANT_ID_CHARACTER_MESSAGE, id="padded"),
     ],
 )
 async def test_tool_catalog_refuses_a_tenant_a_tool_call_would_refuse(
@@ -393,8 +395,9 @@ async def test_tool_catalog_refuses_a_tenant_a_tool_call_would_refuse(
 
     The key reaches every tenant, so a tenant that got through would be looked up.
 
-    Kills: the catalog passing ``*``, an over-long tenant or one holding a control character
-    to the access check, which gave a key 404 and the owner a catalog labelled with it.
+    Kills: the catalog passing ``*``, an over-long tenant, or one holding whitespace or a
+    control character, to the access check, which gave a key 404 and the owner a catalog
+    labelled with it; a padded tenant stripped and listed.
     """
     access = canary_access()
     _seed_all_tenants_grant(access, "HR")
@@ -562,6 +565,49 @@ async def test_explorer_refuses_an_all_tenants_key_that_names_no_tenant() -> Non
         if entry.get("error_type") == TenantRequiredError.__name__
     ]
     assert refusals == [(EXPLORER_SEARCH, f"user:{user_id}"), (EXPLORER_OPEN, f"user:{user_id}")]
+
+
+async def test_explorer_refuses_a_padded_tenant_as_mcp_does() -> None:
+    """The Explorer passes a typed tenant on as sent, so its reader tool refuses a padded one.
+
+    Kills: the Explorer stripping a typed tenant before the reader tool checks it, which
+    searches the caller's own tenant where ``/mcp`` and the HTTP API refuse the call.
+    """
+    pytest.importorskip("prefab_ui")
+    access = canary_access()
+    retrieval = RecordingRetrieval()
+    app, _ = _explorer_app(access, VectorSearchTool(reader=retrieval))
+
+    async with app.router.lifespan_context(app):
+        async with mcp_client(app, f"Bearer {access.keys['hr.user']}") as client:
+            with pytest.raises(ToolError) as raised:
+                await client.call_tool(
+                    EXPLORER_SEARCH, {"query": "harbor", "tenant_id": f" {CBTW} "}
+                )
+
+    assert str(raised.value) == TENANT_ID_CHARACTER_MESSAGE
+    assert retrieval.requests == []
+
+
+async def test_explorer_refuses_a_whitespace_only_tenant_as_mcp_does() -> None:
+    """The Explorer refuses a typed tenant of only spaces and searches no tenant for it.
+
+    Kills: the Explorer reading a whitespace-only typed tenant as naming no tenant, which
+    searches the caller's own tenant where ``/mcp`` and the HTTP API refuse the call.
+    """
+    pytest.importorskip("prefab_ui")
+    access = canary_access()
+    retrieval = RecordingRetrieval()
+    app, _ = _explorer_app(access, VectorSearchTool(reader=retrieval))
+
+    async with app.router.lifespan_context(app):
+        async with mcp_client(app, f"Bearer {access.keys['hr.user']}") as client:
+            answer = await client.call_tool(
+                EXPLORER_SEARCH, {"query": "harbor", "tenant_id": "   "}, raise_on_error=False
+            )
+
+    assert retrieval.requests == []
+    assert (answer.is_error, _text(answer)) == (True, TENANT_ID_CHARACTER_MESSAGE)
 
 
 async def test_explorer_opened_on_a_typed_tenant_without_a_query_reads_nothing() -> None:

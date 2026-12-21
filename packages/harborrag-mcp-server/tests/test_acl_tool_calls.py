@@ -362,7 +362,7 @@ async def test_identity_arguments_are_refused_before_the_tool_runs() -> None:
 async def test_migrated_all_tenants_key_naming_another_tenant_is_not_found() -> None:
     """A key migration 0055 moved off ``"*"`` reads its own tenant whole and no other.
 
-    Kills: the legacy ``"*"`` and ``tenant_shared`` path.
+    Kills: the legacy ``"*"`` path, which read every tenant.
     """
     corpus = dataclasses.replace(
         CANARY_CORPUS,
@@ -739,8 +739,7 @@ async def test_a_refusal_group_from_the_access_check_is_refused_and_audited() ->
     assert recording.contexts == []
 
 
-@pytest.mark.parametrize("tenant", ["*", " * "])
-async def test_wildcard_tenant_is_refused_as_invalid_before_the_access_check(tenant: str) -> None:
+async def test_wildcard_tenant_is_refused_as_invalid_before_the_access_check() -> None:
     """``"*"`` is not a tenant: it is refused as an invalid argument before any access read.
 
     Kills: ``"*"`` reaching ``check_request`` as a literal tenant, and the refusal masked by
@@ -752,9 +751,9 @@ async def test_wildcard_tenant_is_refused_as_invalid_before_the_access_check(ten
     async with app.router.lifespan_context(app):  # type: ignore[attr-defined]
         async with mcp_client(app, _bearer(access.keys["hr.user"])) as client:
             with pytest.raises(ToolError) as raised:
-                await client.call_tool(RECORDING_PROBE, {"tenant_id": tenant})
+                await client.call_tool(RECORDING_PROBE, {"tenant_id": "*"})
         playground = await _playground(
-            app, access.keys["hr.user"], RECORDING_PROBE, {"tenant_id": tenant}
+            app, access.keys["hr.user"], RECORDING_PROBE, {"tenant_id": "*"}
         )
 
     assert str(raised.value) == "tenant_id must name one tenant, not *"
@@ -775,19 +774,21 @@ async def test_wildcard_tenant_is_refused_as_invalid_before_the_access_check(ten
         pytest.param("t" * 129 + "\x00", TENANT_ID_CHARACTER_MESSAGE, id="over-long-with-nul"),
         pytest.param(f"{TENANT_B}\u2028", TENANT_ID_CHARACTER_MESSAGE, id="line-separator"),
         pytest.param(f"{TENANT_B}\u200b", TENANT_ID_CHARACTER_MESSAGE, id="zero-width-space"),
+        pytest.param(f" {TENANT_B} ", TENANT_ID_CHARACTER_MESSAGE, id="padded"),
+        pytest.param("CANARY TENANT-B", TENANT_ID_CHARACTER_MESSAGE, id="inner-space"),
     ],
 )
-async def test_tenant_argument_is_capped_and_free_of_control_characters(
+async def test_tenant_argument_is_capped_and_free_of_refused_characters(
     tenant: str, message: str
 ) -> None:
-    """A tenant over the advertised 128 characters, or with a control character, is refused.
+    """A tenant over the advertised 128 characters, or with a refused character, is refused.
 
     The key reaches every tenant, so a tenant that got through would be looked up.
 
     Kills: ``maxLength`` dropped from the schema; a longer tenant, or one holding a NUL
-    that PostgreSQL answers as an outage, reaching the access check; a trailing control
-    character or line separator stripped away instead of refused, as HTTP refuses it; a
-    format character such as a zero-width space let through.
+    that PostgreSQL answers as an outage, reaching the access check; padding, a trailing
+    control character or a line separator stripped away instead of refused, as HTTP
+    refuses it; a format character such as a zero-width space let through.
     """
     access = canary_access()
     _seed_all_tenants_grant(access, "HR")

@@ -43,7 +43,6 @@ _VERIFIER = StaticTokenVerifier(
             "client_id": "harborrag-local",
             "sub": "harborrag-local",
             "role": "owner",
-            "tenants": ["*"],
             "scopes": ["mcp:read", "mcp:admin"],
         },
         READER_TOKEN: {

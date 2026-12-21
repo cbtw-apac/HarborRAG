@@ -177,8 +177,8 @@ tenants that `config/mcp/server.yaml` overrides. If the database does not
 answer within two seconds, the list holds the settings tenants only and the
 server logs a warning. A tenant outside a key's grants answers `404`, like one
 that does not exist, and a `tenant_id` of `*`, longer than 128 characters or
-holding an invisible or control character, such as NUL or a zero-width space,
-answers `422`.
+holding whitespace or an invisible or control character, such as NUL or a
+zero-width space, answers `422`.
 
 The page loads that tenant's effective catalog and builds argument controls
 from each tool's JSON schema. A tool run goes through the same configuration,
@@ -229,8 +229,8 @@ Inside your repository checkout, create the tenant's first admin, who gets
 the first key. `auth bootstrap-admin` requires `--tenant`, `--email`,
 `--name` (the admin's display name) and `--expires-in`. `--tenant` names the
 tenant the key may read and never defaults. A tenant ID that is blank, holds
-a space or an invisible or control character, is longer than 128 characters or
-is `*` is refused with exit code 2 before anything is written. A well-formed
+whitespace or an invisible or control character, is longer than 128 characters
+or is `*` is refused with exit code 2 before anything is written. A well-formed
 but mistyped tenant ID creates a new tenant with a live admin key, so check the
 ID before you run the command:
 
@@ -380,6 +380,9 @@ a value that is not secret, such as a host name or an environment:
 
 - `HARBORRAG_MCP_KEY_STORE` is set to anything but `postgres`.
 - `HARBORRAG_MCP_READER_TENANT_ID` has a value.
+- `HARBORRAG_CORPUS_ACCESS_MODE` or `HARBORRAG_CORPUS_SHARED_TENANT_ID` has a
+  value, whatever the case of its name. Both were removed in 2.1.0; see
+  [Remove the shared-tenant settings](../../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
 - A stdio server's `HARBORRAG_MCP_API_KEY` is missing, is not a HarborRAG key,
   or holds a key issued for another environment than the server's
   `HARBORRAG_ENV`. The line names both environments.
@@ -391,14 +394,15 @@ A preflight that loads its settings but cannot reach a backend or read the
 permission store prints its one line and exits with status `1`. `mcp.sh`
 exits with status `2` in both cases.
 
-### Shared corpus access
+<a name="shared-corpus-access" id="shared-corpus-access"></a>
+
+### What an MCP call reads
 
 An MCP call reads only the projects and sources its key's grants cover, in the
-tenant the call resolves to. The corpus mode settings,
-`HARBORRAG_CORPUS_ACCESS_MODE` and `HARBORRAG_CORPUS_SHARED_TENANT_ID`, do not
-change what the MCP server reads. Run `whoami` to see a key's grants,
-`list_sources` for the sources they reach, and search over MCP or
-`POST /v1/search` for the passages they cover.
+tenant the call resolves to. For a group to read a whole tenant, give it a reader
+grant on the tenant; see [Administer access](../../access-administration.md).
+Run `whoami` to see a key's grants, `list_sources` for the sources they reach,
+and search over MCP or `POST /v1/search` for the passages they cover.
 
 Both HTTP modes bind to loopback; put TLS and any remote access at a reverse
 proxy on the same host, and list the proxy's host name in

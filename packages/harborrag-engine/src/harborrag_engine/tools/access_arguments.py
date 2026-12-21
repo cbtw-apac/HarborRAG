@@ -15,16 +15,13 @@ from types import MappingProxyType
 from typing import TypeGuard
 
 from harborrag_core.contracts.errors import HarborValidationError
-from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE, has_invisible_character
+from harborrag_core.domain.validation import require_tenant_id
 from harborrag_core.schemas.ids import RESOURCE_ID_PATTERN, ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import Action, Narrowing
-from harborrag_core.security.context import ALL_TENANTS
-from harborrag_engine.security.access_admin_inputs import MAX_TENANT_ID_LENGTH
 from harborrag_engine.security.access_service import AccessRequest
 
 from .describe_graph import DescribeGraphTool
 from .reader_catalog import FETCH_EVIDENCE_SPEC, GET_DOCUMENT_CONTEXT_SPEC
-from .retrieval_inputs import optional_text
 from .whoami import WHOAMI_TOOL
 
 _TENANT_ARGUMENT = "tenant_id"
@@ -116,8 +113,8 @@ def access_request(tool_name: str, arguments: Mapping[str, object]) -> AccessReq
         named projects and sources.
 
     Raises:
-        HarborValidationError: ``tenant_id`` is present but is not a string of 1 to 128
-            characters once stripped, or it is ``*``. Or a narrowing list is present but is
+        HarborValidationError: ``tenant_id`` is present but is not a string that core's
+            ``require_tenant_id`` accepts as sent. Or a narrowing list is present but is
             not a list of 1 to 20 unique IDs, each matching ``RESOURCE_ID_PATTERN`` in at
             most 128 characters as sent; the message names the argument and never a value.
     """
@@ -184,14 +181,13 @@ def _malformed(name: str) -> HarborValidationError:
 
 
 def named_tenant(arguments: Mapping[str, object]) -> TenantId | None:
-    """Return the stripped tenant the arguments name, or ``None`` when they name none.
+    """Return the tenant the arguments name, or ``None`` when they name none.
 
-    ``*`` once meant every tenant. It is refused, so it never reaches the access check as
-    a literal tenant. An invisible or control character, which ``has_invisible_character``
-    finds, is refused before stripping, with the text the HTTP API uses, so a trailing line
-    break or line separator is refused rather than dropped. PostgreSQL would fail a NUL's
-    lookup as an outage. Any other surface that takes a tenant from a caller, such as a
-    query parameter, checks it here too.
+    The tenant must pass core's ``require_tenant_id`` as sent, as it must on the HTTP API.
+    A padded one is refused, never stripped. So ``*``, which once meant every tenant, never
+    reaches the access check as a literal tenant, and neither does an ID no tenant can
+    have. Any other surface that takes a tenant from a caller, such as a query parameter,
+    checks it here too.
 
     Args:
         arguments: The caller's arguments or query parameters; only ``tenant_id`` is read.
@@ -200,19 +196,16 @@ def named_tenant(arguments: Mapping[str, object]) -> TenantId | None:
         The named tenant, or ``None`` when ``tenant_id`` is absent.
 
     Raises:
-        HarborValidationError: ``tenant_id`` is present but holds an invisible or control
-            character, is not a string of 1 to 128 characters once stripped, or is ``*``.
+        HarborValidationError: ``tenant_id`` is present but is not a string, or
+            ``require_tenant_id`` refuses it, whose message the error carries.
     """
-    raw = arguments.get(_TENANT_ARGUMENT)
-    if isinstance(raw, str) and has_invisible_character(raw):
-        raise HarborValidationError(TENANT_ID_CHARACTER_MESSAGE)
-    named = optional_text(arguments, _TENANT_ARGUMENT)
+    named = arguments.get(_TENANT_ARGUMENT)
     if named is None:
         return None
-    if named == ALL_TENANTS:
-        raise HarborValidationError(f"{_TENANT_ARGUMENT} must name one tenant, not {ALL_TENANTS}")
-    if len(named) > MAX_TENANT_ID_LENGTH:
-        raise HarborValidationError(
-            f"{_TENANT_ARGUMENT} must be at most {MAX_TENANT_ID_LENGTH} characters"
-        )
+    if not isinstance(named, str):
+        raise HarborValidationError("tenant_id must be a string when provided")
+    try:
+        require_tenant_id(named)
+    except ValueError as error:
+        raise HarborValidationError(str(error)) from None
     return TenantId(named)

@@ -420,12 +420,12 @@ async def _call_tenant(
 ) -> str:
     """Return the tenant of one Explorer call, or refuse the call as ``/mcp`` would.
 
-    A typed tenant is returned as it is, and the reader tool's access check decides
-    whether the caller reaches it. With none, the caller is resolved and its own tenant
-    returned, unless its grants reach every tenant, as on ``/mcp``. A refusal is counted,
-    audited and left as the call's access decision record, under the caller when one was
-    resolved. A call that goes on leaves no record here, because its reader tool leaves
-    one, and an error that is no refusal propagates with no record.
+    A typed tenant is returned as sent, and the reader tool's access check decides whether
+    it is valid and whether the caller reaches it. With none, the caller is resolved and
+    its own tenant returned, unless its grants reach every tenant, as on ``/mcp``. A
+    refusal is counted, audited and left as the call's access decision record, under the
+    caller when one was resolved. A call that goes on leaves no record here, because its
+    reader tool leaves one, and an error that is no refusal propagates with no record.
 
     Args:
         registry: The registry that counts and audits the refusal.
@@ -441,9 +441,8 @@ async def _call_tenant(
             or it reaches every tenant and the call names none. The text is the refusal's
             outcome and fixed message.
     """
-    typed = tenant_id.strip()
-    if typed:
-        return typed
+    if tenant_id:
+        return tenant_id
     async with access_decision(registry.access_telemetry, transport=Transport.MCP):
         try:
             access = await callers()

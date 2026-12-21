@@ -28,7 +28,6 @@ from harborrag_core.contracts.errors import (
     HarborValidationError,
 )
 from harborrag_core.contracts.tools import BaseTool, ToolInvocationContext, ToolSpec
-from harborrag_core.domain.validation import has_invisible_character
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.security import AccessContext
 from harborrag_engine.security import Transport, access_decision, note_caller, note_refusal
@@ -283,7 +282,7 @@ class McpServer(BaseMcpServer):
             ExceptionGroup: The tool raised a group that holds one of these refusals. It
                 is audited and counted as the most restrictive refusal in it.
         """
-        payload = _stripped_tenant(arguments)
+        payload = dict(arguments or {})
         tool = await self._served_or_refused(name, payload, caller=caller, context=context)
         with self._observed(name, _home_tenant(caller, context)) as call:
             async with self._decided(name, caller=caller, context=context):
@@ -504,7 +503,7 @@ class McpServer(BaseMcpServer):
 
         Args:
             name: The tool the call names.
-            payload: The call's arguments, with the tenant stripped.
+            payload: The call's arguments.
             caller: The verified key holder behind the call.
 
         Returns:
@@ -725,19 +724,6 @@ def _caller_correctable[E: Exception](exc: E) -> E:
 def _refused(exc: BaseException) -> bool:
     """Whether ``exc`` refused the call, rather than failed it; an outage is a failure."""
     return is_caller_correctable(exc) or access_outcome(exc) in _CALLER_REFUSALS
-
-
-def _stripped_tenant(arguments: Mapping[str, object] | None) -> dict[str, object]:
-    """Copy the arguments with a string ``tenant_id`` stripped, so every check sees one value.
-
-    A tenant that holds an invisible or control character is kept as sent, so the access
-    request refuses it instead of stripping a trailing line break or separator away.
-    """
-    payload = dict(arguments or {})
-    tenant = payload.get(_TENANT_ARGUMENT)
-    if isinstance(tenant, str) and not has_invisible_character(tenant):
-        payload[_TENANT_ARGUMENT] = tenant.strip()
-    return payload
 
 
 def _declares_tenant(spec: ToolSpec) -> bool:

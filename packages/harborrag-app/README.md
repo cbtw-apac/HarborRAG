@@ -101,14 +101,12 @@ for both kinds, their fields, and monitoring.
 `harborrag chat` calls `POST /v1/chat/completions`: it retrieves the passages that match a
 question and answers with numbered citations.
 
-The CLI reads the corpus mode from the API's env file, so it answers from the same
-documents as HTTP chat. The shipped `env-example/.env.api.example` sets
-`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and `HARBORRAG_CORPUS_SHARED_TENANT_ID=*` (every tenant),
-and from a checkout the CLI reads exactly those two lines of `env/.env.api` (the file named
-by `API_ENV_FILE` when you set it), and nothing else in that file. An exported variable
-outranks the file. Remove both lines to return every tenant to `source_acl`, where a caller
-with no source permissions gets no sources; an `env/.env.api` created from an older
-template has neither line, so add them and restart the API.
+The CLI takes no key and reads as the local operator, a reader of the whole tenant the
+command acts in. HTTP chat answers only from what the caller's key may read. The
+shared-tenant corpus settings were removed in 2.1.0, and every process refuses to start
+while one is set. The
+[2.1.0 upgrade guide](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/upgrading/2.1.0.md#9-remove-the-shared-tenant-settings)
+says what to remove.
 
 Ask:
 

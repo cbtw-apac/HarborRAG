@@ -24,8 +24,6 @@ from .api_key_service import (
     MIN_LIFETIME,
     ApiKeyManagementService,
     ApiKeyPolicyError,
-    ApiKeyVerificationService,
-    VerifiedKey,
 )
 from .canary_reset import (
     CANARY_ADMIN_KEY_NAME,
@@ -73,13 +71,11 @@ __all__ = [
     "MIN_LIFETIME",
     "ApiKeyManagementService",
     "ApiKeyPolicyError",
-    "ApiKeyVerificationService",
     "ContextCache",
     "DecisionRecord",
     "DropReason",
     "FinalCheck",
     "Transport",
-    "VerifiedKey",
     "access_decision",
     "check_reset_allowed",
     "current_operation",

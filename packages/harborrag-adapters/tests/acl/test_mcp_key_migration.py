@@ -13,11 +13,6 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy.exc import IntegrityError
 
-from harborrag_adapters.repositories.database.control_plane.engine import (
-    create_control_plane_engine,
-    create_session_factory,
-)
-from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import SqlApiKeyReader
 from harborrag_adapters.repositories.database.control_plane.migrations import _build_config
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
     SqlPermissionReader,
@@ -30,13 +25,7 @@ from harborrag_core.security.access_rules import Action
 from harborrag_core.security.api_keys import NewKey, generate_key
 from harborrag_core.security.context import AccessContext, ScopeCoverage
 from harborrag_core.security.grants import Caller, CallerAccess, CallerKind, GrantRole
-from harborrag_engine.security import (
-    AccessRequest,
-    AccessService,
-    AccessServiceOptions,
-    ApiKeyVerificationService,
-    VerifiedKey,
-)
+from harborrag_engine.security import AccessRequest, AccessService, AccessServiceOptions
 
 from .conftest import SQL_WORLD_BACKENDS
 from .sync_database import SyncDatabase
@@ -182,17 +171,6 @@ def _key_table_schema(database: SyncDatabase) -> dict[str, list[str]]:
     return database.inspect(read)
 
 
-async def _verified_key(dsn: str, raw_key: str) -> VerifiedKey | None:
-    """Verify ``raw_key`` at ``NOW`` through the key reader, as the MCP server and API do."""
-    engine = create_control_plane_engine(dsn)
-    try:
-        reader = SqlApiKeyReader(create_session_factory(engine))
-        service = ApiKeyVerificationService(reader, environment="dev", clock=lambda: NOW)
-        return await service.verify_key(raw_key)
-    finally:
-        await engine.dispose()
-
-
 async def _search_access(dsn: str, raw_key: str) -> tuple[CallerAccess, AccessContext]:
     """Resolve ``raw_key`` over the SQL reader at ``NOW``, then check a search with it."""
     engine = create_access_engine(dsn, lookup_timeout=LOOKUP_TIMEOUT)
@@ -255,23 +233,21 @@ def test_key_moves_with_same_hash_into_its_owner_group(previous_database: _Migra
 def test_migrated_raw_key_still_verifies_and_reaches_its_tenant(
     previous_database: _Migrated,
 ) -> None:
-    """A raw key issued before 0055 still verifies as its old owner and searches its tenant.
+    """A raw key issued before 0055 still resolves as its old owner and searches its tenant.
 
-    Covers the key verifier of the MCP server and the API, and the access
-    service, which acts for the key's owner group. Kills the mutants: the hash
-    recomputed, and the key ID changed, either of which leaves the raw key unknown; and
-    ``legacy_owner`` ignored by the verifier, which answers ``group:<id>``.
+    Covers the access service the MCP server and the API check keys with, which acts for
+    the key's owner group and keeps its old owner. Kills the mutants: the hash recomputed,
+    and the key ID changed, either of which leaves the raw key unknown; and
+    ``legacy_owner`` not copied, which orphans the old owner's conversations.
     """
     database, config = previous_database
     issued = generate_key("dev")
     _insert(database, "mcp_api_keys", [_mcp_key(issued, BOT)])
 
     command.upgrade(config, REVISION)
-    verified = asyncio.run(_verified_key(database.dsn, issued.raw_key))
     access, context = asyncio.run(_search_access(database.dsn, issued.raw_key))
 
-    assert verified is not None
-    assert (verified.key_id, verified.tenant_id, verified.owner) == (issued.key_id, DEFAULT, BOT)
+    assert access.legacy_owner == BOT
     assert access.caller == Caller(CallerKind.SERVICE, GroupId(BOT_GROUP_ID), DEFAULT)
     assert access.key_id == issued.key_id
     assert context.scope is not None

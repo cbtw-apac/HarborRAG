@@ -51,7 +51,7 @@ You should get a JSON answer with `answer`, `citations` and `usage`; see
 [Read the answer](#read-the-answer).
 If `citations` is empty although content is ingested, check what the key's grants cover
 with `GET /v1/me`: a key whose grants cover nothing in the tenant gets an answer with no
-citations, and no search runs. The corpus access mode no longer changes what chat reads.
+citations, and no search runs.
 See [Troubleshooting](../troubleshooting/README.md#retrieval-chat-and-mcp).
 
 Every call needs `--header 'Authorization: Bearer <key>'`, on the development stack too.
@@ -328,7 +328,7 @@ uv run harborrag chat "Explain the last point." --session-id <session-id> -o jso
 
 What the command reads:
 
-- Every document of the tenant, whatever the corpus access mode. Content indexed before
+- Every document of the tenant. Content indexed before
   the upgrade to 2.1.0 is found only once the labels backfill has labelled it; until
   then the answer has no citations.
 - The access database, for the final access check on every passage and to look up the

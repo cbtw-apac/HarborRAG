@@ -1,9 +1,8 @@
-"""Authenticated principal and the RBAC role ladder (ST4, plan §8.1).
+"""Authenticated principal and the RBAC role ladder.
 
-Role itself is owned by harborrag_core.domain.member — the single source of
-truth shared with the members table; this module only adds ordering. Over HTTP the
-principal is built from a verified API key by ``principal_for``; nothing here reads a
-request.
+Role itself is owned by ``harborrag_core.domain.member``, the single source of truth shared
+with the members table. This module only adds ordering. Over HTTP the principal is built
+from a verified API key by ``principal_for``. Nothing here reads a request.
 """
 
 from __future__ import annotations
@@ -32,7 +31,8 @@ class Principal:
     Attributes:
         subject: Authenticated subject of the credential.
         role: Effective role after the credential's role is applied.
-        tenant_ids: Tenants the credential may act in.
+        tenant_ids: Tenants the credential may act in, each named. No value stands for
+            every tenant.
         token_kind: Credential kind: ``api_key`` for a HarborRAG key, the only HTTP
             credential, and ``cli`` for the local operator.
         user_id: Trusted end user behind the credential; callers without one, such as
@@ -58,8 +58,8 @@ class Principal:
         return "api_key" if self.token_kind == "api_key" else "user"
 
     def can_access_tenant(self, tenant_id: str) -> bool:
-        """Return whether the principal may act on the tenant."""
-        return "*" in self.tenant_ids or tenant_id in self.tenant_ids
+        """Return whether ``tenant_id`` is one of the tenants the principal names."""
+        return tenant_id in self.tenant_ids
 
 
 def authorize_role(principal: Principal, minimum: Role) -> None:

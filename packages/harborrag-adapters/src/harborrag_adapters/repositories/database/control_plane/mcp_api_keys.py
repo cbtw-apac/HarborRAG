@@ -1,10 +1,9 @@
-"""SQL implementations of the API key ports, over ``acl_api_keys``.
+"""SQL implementation of the API key port, over ``acl_api_keys``.
 
 A key that migration 0055 moved keeps its old owner, ``legacy_owner``, so it still acts
 for the owner its conversations and memories belong to. Every other key's owner is
-``user:<user_id>`` or ``group:<group_id>``, read from the key row alone: the MCP login
-may read no other access table. Each revocation writes one ``acl_audit_log`` row that
-names the operator and never the reason.
+``user:<user_id>`` or ``group:<group_id>``, read from the key row alone. Each revocation
+writes one ``acl_audit_log`` row that names the operator and never the reason.
 """
 
 from __future__ import annotations
@@ -135,20 +134,25 @@ def _audit_revocations(
 
 
 @dataclass(slots=True)
-class SqlApiKeyReader:
-    """ApiKeyReader over ``acl_api_keys``: one primary-key lookup, never cached.
+class SqlApiKeyManager:
+    """ApiKeyManager over ``acl_api_keys``.
+
+    Each revocation commits with its audit row. Store failures raise
+    ``AuthStoreUnavailable``.
 
     Attributes:
-        sessions: Session factory on a login that may read ``acl_api_keys``.
+        sessions: Session factory on the owner login.
     """
 
     sessions: SessionFactory
 
     async def get_by_key_id(self, key_id: str) -> ApiKeyRecord | None:
-        """Return the stored key with this ID, read from its row alone.
+        """Return the stored key with this ID, in any tenant, revoked and expired included.
+
+        ``auth keys revoke`` reads it to tell an unknown key from one already revoked.
 
         Args:
-            key_id: Public identifier taken from the presented key.
+            key_id: Public identifier of the key.
 
         Returns:
             The key, or ``None`` when no key has this ID.
@@ -162,19 +166,6 @@ class SqlApiKeyReader:
                     sa.select(AclApiKeyRow).where(AclApiKeyRow.key_id == key_id)
                 )
         return _to_record(row) if row is not None else None
-
-
-@dataclass(slots=True)
-class SqlApiKeyManager:
-    """ApiKeyManager over ``acl_api_keys``; each revocation commits with its audit row.
-
-    Store failures raise ``AuthStoreUnavailable`` like the reader.
-
-    Attributes:
-        sessions: Session factory on the owner login.
-    """
-
-    sessions: SessionFactory
 
     async def revoke(self, key_id: str, *, at: datetime, by: str, reason: str) -> bool:
         """Revoke one key, in any tenant, unless it is already revoked.

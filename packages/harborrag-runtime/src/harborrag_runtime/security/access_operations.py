@@ -75,7 +75,8 @@ async def bootstrap_admin(
         HarborAlreadyExistsError: The tenant already has an admin, or the email or group
             name is taken.
         HarborValidationError: A field of the request is out of bounds, such as a tenant
-            ID that is blank, holds whitespace, is longer than 128 characters or is ``*``.
+            ID that is blank, holds whitespace or an invisible or control character, is
+            longer than 128 characters or is ``*``.
     """
     resources = open_access_admin(settings, forget_key=_forget_nothing)
     try:

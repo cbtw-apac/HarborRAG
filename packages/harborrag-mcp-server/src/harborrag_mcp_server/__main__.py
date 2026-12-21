@@ -138,14 +138,18 @@ def _reject_interactive_stdio(parser: argparse.ArgumentParser, stdin: _TerminalS
 
 
 def _refuse_removed_settings(parser: argparse.ArgumentParser) -> None:
-    """Refuse to start while a setting of the removed key file or tenant binding is set.
+    """Refuse to start while a setting of a removed feature is set.
 
-    Both would otherwise be ignored without a word, while an operator believes they apply.
+    The key file, the owner token's tenant binding and the shared-tenant corpus access were
+    removed, and an operator may believe their settings still apply. The refusal runs first,
+    so ``--check``, which builds no settings, and ``--preflight`` refuse too.
     ``HARBORRAG_MCP_KEY_STORE`` may still say ``postgres``.
 
     Args:
         parser: Reports the refusal and exits with status 2.
     """
+    from harborrag_runtime.config.settings import reject_removed_access_variables
+
     store = os.environ.get(_KEY_STORE_VARIABLE, "").strip()
     if store and store != _KEY_STORE:
         parser.error(
@@ -157,6 +161,10 @@ def _refuse_removed_settings(parser: argparse.ArgumentParser) -> None:
             f"{_READER_TENANT_VARIABLE} was removed: the owner token reads no data, and a "
             "HarborRAG key's grants decide which tenants it reads; remove the setting"
         )
+    try:
+        reject_removed_access_variables(os.environ)
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 def _stdio_caller(

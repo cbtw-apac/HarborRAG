@@ -285,14 +285,14 @@ async def revoke_key(
         create_session_factory,
     )
     from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
-        SqlApiKeyReader,
+        SqlApiKeyManager,
     )
 
     service, engine = await _service(settings)
     try:
         if await service.revoke_key(operator=operator, key_id=key_id, reason=reason):
             return "revoked"
-        known = await SqlApiKeyReader(create_session_factory(engine)).get_by_key_id(key_id)
+        known = await SqlApiKeyManager(create_session_factory(engine)).get_by_key_id(key_id)
         return "not_found" if known is None else "already_revoked"
     finally:
         await engine.dispose()

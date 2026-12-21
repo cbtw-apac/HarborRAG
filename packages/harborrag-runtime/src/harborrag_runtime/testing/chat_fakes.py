@@ -8,8 +8,8 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import timedelta
-from types import SimpleNamespace
 
 from harborrag_core.base import utc_now
 from harborrag_core.config_store import SettingsLevel
@@ -49,7 +49,11 @@ from harborrag_runtime.sdk import RetrievalLane
 
 
 class FakeUsageRepository:
-    """``ModelUsageRepository`` double that records, or refuses to record."""
+    """``ModelUsageRepository`` double that records, or refuses to record.
+
+    Args:
+        failure: Error every ``record`` raises instead of storing, or ``None`` to store.
+    """
 
     def __init__(self, failure: Exception | None = None) -> None:
         self.failure = failure
@@ -84,34 +88,50 @@ class FakeUsageRepository:
         )
 
 
-class FakeChatFacade:
-    """A chat model that answers scope-gate calls with ``scope`` and every other call with ``answer``.
+@dataclass(frozen=True, slots=True)
+class ChatScript:
+    """What a ``FakeChatFacade`` answers, and how it fails.
 
-    Gate calls are recorded in ``gate_requests`` and answer calls in ``requests``, so a
-    test can tell which of a turn's model calls happened. ``failure`` fails both.
-    ``hold`` keeps every answer call waiting until it is set; ``answering`` is set as
-    soon as one is waiting. Citations are reported only for the sources an answer cites, so a
-    test that needs them must have the model actually cite. ``validated`` holds
-    ``(model, tenant_id)`` for every validation the app asked the runtime for, and
-    ``allowed_models`` the names this fake accepts.
+    Attributes:
+        failure: Error every completion raises, gate calls included, or ``None``.
+        stream_failure: Error a stream raises after its first chunk, or ``None``.
+        cost: Estimated cost each answer reports, or ``None``.
+        answer: Text of every answer.
+        scope: Scope every gate call answers.
+        hold: Event every answer call waits for before it returns, or ``None``.
     """
 
-    def __init__(  # noqa: PLR0913 - one behaviour of the fake per argument
-        self,
-        failure: Exception | None = None,
-        *,
-        stream_failure: Exception | None = None,
-        cost: float | None = None,
-        answer: str = "Hello",
-        scope: str = "knowledge",
-        hold: asyncio.Event | None = None,
-    ) -> None:
-        self.answer = answer
-        self.failure = failure
-        self.stream_failure = stream_failure
-        self.cost = cost
-        self.scope = scope
-        self.hold = hold
+    failure: Exception | None = None
+    stream_failure: Exception | None = None
+    cost: float | None = None
+    answer: str = "Hello"
+    scope: str = "knowledge"
+    hold: asyncio.Event | None = None
+
+
+class FakeChatFacade:
+    """A chat model that answers scope-gate calls with ``scope`` and others with ``answer``.
+
+    Gate calls are recorded in ``gate_requests`` and answer calls in ``requests``, so a
+    test can tell which of a turn's model calls happened. ``answering`` is set as soon as
+    an answer call waits on ``hold``. Citations are reported only for the sources an answer
+    cites, so a test that needs them must have the model actually cite. ``validated`` holds
+    ``(model, tenant_id)`` for every validation the app asked the runtime for, and
+    ``allowed_models`` the names this fake accepts. Each field of the script is copied to an
+    attribute of the same name, which a test may change between calls.
+
+    Args:
+        script: What the model answers and how it fails; the defaults when ``None``.
+    """
+
+    def __init__(self, script: ChatScript | None = None) -> None:
+        script = script or ChatScript()
+        self.answer = script.answer
+        self.failure = script.failure
+        self.stream_failure = script.stream_failure
+        self.cost = script.cost
+        self.scope = script.scope
+        self.hold = script.hold
         self.answering = asyncio.Event()
         self.request: HarborChatRequest | None = None
         self.requests: list[HarborChatRequest] = []
@@ -199,13 +219,13 @@ class FakeChatFacade:
 
 
 def replayed(request: HarborChatRequest) -> list[str]:
-    """Message contents, with the final turn reduced to the question it carries.
+    """Return the message contents, the last one reduced to the question it carries.
 
-    Everything before the last message is replayed history, compared
-    verbatim -- that is what a window assertion is about. The last message is
-    the assembled prompt, whose wording (evidence framing, routing guidance)
-    belongs to the prompt layer and has its own tests; comparing it verbatim
-    here would make every window test a prompt test too.
+    Everything before the last message is replayed history, compared verbatim, which is
+    what a window assertion is about. The last message is the assembled prompt, whose
+    wording, such as evidence framing and routing guidance, belongs to the prompt layer and
+    has its own tests. Comparing it verbatim here would make every window test a prompt
+    test too.
     """
     contents = [str(message.content) for message in request.messages]
     contents[-1] = contents[-1].rsplit("Question: ", 1)[-1].strip()
@@ -219,6 +239,10 @@ class FakeRetrievalFacade:
     the lookups that narrow to named projects and sources, so a named item outside the
     grants is never refused here. ACL tests use the real facade of
     ``CanarySearchWorld.runtime`` instead.
+
+    Args:
+        results: Results every search returns.
+        diagnostics: Diagnostics every search returns, or none when ``None``.
     """
 
     def __init__(
@@ -296,26 +320,6 @@ def graph_diagnostics(*node_keys: str) -> dict[str, object]:
     }
 
 
-def fake_runtime_config(
-    *,
-    corpus_access_mode: str = "source_acl",
-    corpus_shared_tenant_id: str | None = None,
-) -> SimpleNamespace:
-    """Build the slice of ``RuntimeSettings`` chat retrieval reads off the runtime.
-
-    Chat resolves a turn's corpus mode from ``runtime.config.runtime``, so any
-    double standing in for the runtime has to carry it. The defaults mirror ``RuntimeSettings``: a tenant is
-    ``source_acl`` unless it is *the* shared one, and there is no shared tenant
-    unless a deployment names one.
-    """
-    return SimpleNamespace(
-        runtime=SimpleNamespace(
-            corpus_access_mode=corpus_access_mode,
-            corpus_shared_tenant_id=corpus_shared_tenant_id,
-        )
-    )
-
-
 class FakeKnowledgeFacade:
     """A knowledge facade that finds no chunk and records each evidence read.
 
@@ -340,15 +344,14 @@ class FakeKnowledgeFacade:
 
 
 class FakeRuntime:
-    """The runtime handle chat reads: a chat facade, retrieval and knowledge facades, a config.
+    """The runtime handle chat reads, with a chat facade and retrieval and knowledge facades.
 
     Args:
         chat: Chat model double.
-        retrieval: Retrieval facade; a ``FakeRetrievalFacade`` when ``None``. A test passes
+        retrieval: Retrieval facade, a ``FakeRetrievalFacade`` when ``None``. A test passes
             another, such as the real facade the canary search world builds.
-        knowledge: Knowledge facade for evidence reads by ID; a ``FakeKnowledgeFacade`` when
+        knowledge: Knowledge facade for evidence reads by ID, a ``FakeKnowledgeFacade`` when
             ``None``.
-        config: The settings slice chat reads; ``fake_runtime_config()`` when ``None``.
     """
 
     def __init__(
@@ -357,12 +360,10 @@ class FakeRuntime:
         retrieval: FakeRetrievalFacade | RetrievalFacade | None = None,
         *,
         knowledge: FakeKnowledgeFacade | KnowledgeFacade | None = None,
-        config: SimpleNamespace | None = None,
     ) -> None:
         self.chat = chat
         self.retrieval = retrieval or FakeRetrievalFacade()
         self.knowledge = knowledge or FakeKnowledgeFacade()
-        self.config = config or fake_runtime_config()
 
     async def aclose(self) -> None:
         """Do nothing."""
@@ -370,7 +371,12 @@ class FakeRuntime:
 
 
 class FakeConfigProvider:
-    """Resolves ``retrieval.top_k`` and ``retrieval.rerank`` by level label, project before tenant."""
+    """Resolves ``retrieval.top_k`` and ``retrieval.rerank`` by level, project before tenant.
+
+    Args:
+        overrides: ``retrieval.top_k`` by level label.
+        rerank: ``retrieval.rerank`` by level label.
+    """
 
     def __init__(
         self, overrides: dict[str, int] | None = None, rerank: dict[str, bool] | None = None

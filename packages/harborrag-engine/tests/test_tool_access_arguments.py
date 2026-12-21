@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import Action, Narrowing, required_role
 from harborrag_core.security.grants import GrantRole
@@ -53,22 +54,41 @@ def test_access_request_without_tenant_names_none() -> None:
     assert access_request("vector_search", {"query": "q"}) == AccessRequest(Action.SEARCH)
 
 
-def test_access_request_strips_and_passes_the_named_tenant() -> None:
+def test_access_request_passes_the_named_tenant() -> None:
     """Kills: the argument being ignored, hiding the not-found of a foreign tenant."""
-    request = access_request("vector_search", {"query": "q", "tenant_id": " CANARY-TENANT-B "})
+    request = access_request("vector_search", {"query": "q", "tenant_id": "CANARY-TENANT-B"})
 
     assert request == AccessRequest(Action.SEARCH, TenantId("CANARY-TENANT-B"))
 
 
 @pytest.mark.parametrize(
-    "tenant_id",
-    ["", "   ", 7, "x" * 129, "*", " * "],
-    ids=["empty", "blank", "number", "too_long", "wildcard", "padded_wildcard"],
+    ("tenant_id", "message"),
+    [
+        pytest.param("", "tenant_id must not be empty", id="empty"),
+        pytest.param(7, "tenant_id must be a string when provided", id="number"),
+        pytest.param("x" * 129, "tenant_id must be at most 128 characters", id="too_long"),
+        pytest.param("*", "tenant_id must name one tenant, not *", id="wildcard"),
+        pytest.param("   ", TENANT_ID_CHARACTER_MESSAGE, id="blank"),
+        pytest.param(" CANARY-TENANT-B", TENANT_ID_CHARACTER_MESSAGE, id="leading_space"),
+        pytest.param("CANARY-TENANT-B ", TENANT_ID_CHARACTER_MESSAGE, id="trailing_space"),
+        pytest.param(" * ", TENANT_ID_CHARACTER_MESSAGE, id="padded_wildcard"),
+        pytest.param("CANARY TENANT-B", TENANT_ID_CHARACTER_MESSAGE, id="inner_space"),
+        pytest.param("CANARY-\tTENANT-B", TENANT_ID_CHARACTER_MESSAGE, id="inner_tab"),
+        pytest.param("CANARY-TENANT-B\u00a0", TENANT_ID_CHARACTER_MESSAGE, id="no_break_space"),
+        pytest.param("CANARY-TENANT-B\u200b", TENANT_ID_CHARACTER_MESSAGE, id="zero_width_space"),
+    ],
 )
-def test_access_request_rejects_a_malformed_tenant(tenant_id: object) -> None:
-    """Kills: ``TenantId("")``, a number, an over-long ID or ``*`` reaching ``check_request``."""
-    with pytest.raises(HarborValidationError):
+def test_access_request_rejects_a_malformed_tenant(tenant_id: object, message: str) -> None:
+    """Every tenant a tenant record refuses is refused as sent, with core's text.
+
+    Kills: a blank, numeric, over-long, spaced or ``*`` tenant reaching ``check_request``,
+    which answers not found for an ID no tenant can hold; a padded tenant stripped and
+    searched, where the HTTP API refuses it.
+    """
+    with pytest.raises(HarborValidationError) as raised:
         access_request("vector_search", {"query": "q", "tenant_id": tenant_id})
+
+    assert str(raised.value) == message
 
 
 def test_access_request_ignores_identity_arguments() -> None:

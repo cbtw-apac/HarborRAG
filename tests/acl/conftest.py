@@ -50,6 +50,8 @@ SHELL_VARIABLES = (
     "HARBORRAG_MCP_KEY_STORE",
     "HARBORRAG_MCP_KEYS_PATH",
     "HARBORRAG_MCP_READER_TENANT_ID",
+    "HARBORRAG_CORPUS_ACCESS_MODE",
+    "HARBORRAG_CORPUS_SHARED_TENANT_ID",
 )
 """Variables a developer's shell may export that change how the app or MCP server starts."""
 APP_ENVIRONMENT = {

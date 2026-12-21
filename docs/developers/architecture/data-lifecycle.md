@@ -80,8 +80,8 @@ or chat over HTTP or `harborrag chat`; neither the HTTP API nor the CLI has a re
 command or route of its own. Every request follows the same direct path:
 
 1. The entry point builds the query and the required access context.
-2. Under the default `source_acl` access mode, canonical document permissions produce an
-   allowlist that constrains vector ranking.
+2. The caller's access scope, the projects and sources its grants reach, filters the
+   candidates before vector ranking.
 3. The retrieval engine queries Qdrant in the dense, sparse or hybrid lane.
 4. Each candidate's `document_version_id` is checked against the active-version state in
    PostgreSQL.
@@ -128,11 +128,11 @@ changes the authority model above.
   `vector_search` tool does not. See
   [Rerank chat retrieval](../../users/configuration/runtime-settings.md#rerank-chat-retrieval).
 - Query rewriting is an engine port, `QueryRewriter`, that no runtime path wires yet.
-- Connectors do not synchronize permission snapshots, and 2.0.0 has no command, route or
-  tool that imports them (the runtime function `import_permissions` in
-  `harborrag_runtime/topology/security_operations.py` has no operator entry point); a tenant
-  whose corpus is deliberately shared uses `tenant_shared` instead. See
-  [Shared corpus access](../../users/detailed-guides/mcp-server/server-operations.md#shared-corpus-access).
+- Connectors do not synchronize permission snapshots, and no command, route or tool imports
+  them (the runtime function `import_permissions` in
+  `harborrag_runtime/topology/security_operations.py` has no operator entry point). A group
+  that should read a whole tenant gets a reader grant on the tenant instead. See
+  [Administer access](../../users/access-administration.md).
 - Cleanup and relationship repair can be eventually consistent after a safe publication.
 - Production identity, TLS, network isolation, secret delivery, backups, observability and
   capacity policy remain deployment responsibilities; see

@@ -26,12 +26,22 @@ SHELL_VARIABLES = (
     "HARBORRAG_INGESTION_TENANT_ID",
     "HARBORRAG_AUTH_MODE",
     "HARBORRAG_AUTH_SECRET",
+    "HARBORRAG_CORPUS_ACCESS_MODE",
+    "HARBORRAG_CORPUS_SHARED_TENANT_ID",
 )
+"""Variables a developer's shell may export that change how the API or the CLI starts.
+
+The last four belong to the sign-in modes and the shared-tenant access removed in 2.1.0,
+and each refuses the start.
+"""
 
 
 @pytest.fixture
 def access() -> AccessFixture:
-    """Keys of the DEFAULT, acme and globex role groups; a module needing others overrides it."""
+    """Return keys of the DEFAULT, acme and globex role groups.
+
+    A module that needs other keys overrides this fixture.
+    """
     return access_fixture(tenant_roles_corpus())
 
 
@@ -62,17 +72,13 @@ def _isolated_application_environment(
 ) -> None:
     """Use a loopback host, dev keys and a durable database isolated to each test.
 
-    Drops the variables a developer's shell may export (``SHELL_VARIABLES``), and pins
-    ``COLUMNS`` so Rich does not wrap usage boxes at a narrow terminal's width; a test
-    that needs one of them sets it. The rate limits are lifted because most tests call
-    with one key; tests that need limits set them.
+    Drops the variables in ``SHELL_VARIABLES`` and pins ``COLUMNS``, so Rich does not wrap
+    usage boxes at a narrow terminal's width. A test that needs one of them sets it. The
+    rate limits are lifted because most tests call with one key.
 
-    Depends on ``_restore_process_environment`` so that fixture snapshots the
-    environment *before* these variables are set. Without the ordering its
-    snapshot included this test's own tmp-path database URL, and because its
-    teardown can run after monkeypatch has already undone the set, it put the
-    stale value back permanently -- leaking one test's temporary database into
-    every suite that ran afterwards.
+    Depends on ``_restore_process_environment``, so that fixture snapshots the environment
+    before these variables are set. Otherwise its teardown could put this test's temporary
+    database URL back for every later test.
     """
     for name in SHELL_VARIABLES:
         monkeypatch.delenv(name, raising=False)
@@ -118,11 +124,9 @@ def _restore_working_directory() -> Iterator[None]:
 def cli_project(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Run `cli.main` inside a project of this test's own.
 
-    Without this the CLI's project gate rejects the command, and the tests only passed
-    because a repository checkout supplies catalogs from the CWD -- which made them pass
-    from the repository root and fail from ``packages/harborrag-app`` (how CI runs them).
-    ``HARBORRAG_PROJECT`` selects the project explicitly, so discovery neither walks up out
-    of ``tmp_path`` nor depends on where pytest was started.
+    Without a project the CLI's project gate rejects the command. ``HARBORRAG_PROJECT``
+    selects it explicitly, so discovery neither walks up out of ``tmp_path`` nor depends
+    on where pytest was started.
     """
     root = tmp_path / "project"
     root.mkdir()
@@ -136,10 +140,8 @@ def _reset_active_project(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test starts without a project activated by a previous `cli.main` call.
 
     Resets the activated project, the directory it was activated from and the stack tenant
-    the environment load recorded.
-    `monkeypatch.setattr` rather than a plain assignment: if any is ever renamed,
-    this raises instead of quietly creating a new attribute and letting every test share
-    process-level activation state again.
+    the environment load recorded. ``monkeypatch.setattr`` raises if one of them is renamed,
+    where a plain assignment would quietly create a new attribute.
     """
     monkeypatch.setattr(project_module, "_ACTIVE", None)
     monkeypatch.setattr(project_module, "_INVOCATION", None)

@@ -254,8 +254,9 @@ class AccessAdminService:
             The new IDs and the key, with the raw key shown this once.
 
         Raises:
-            HarborValidationError: The tenant ID is blank, holds whitespace, is longer than
-                128 characters or is ``*``; ``details["field"]`` is ``tenant_id``.
+            HarborValidationError: The tenant ID is blank, holds whitespace or an invisible
+                or control character, is longer than 128 characters or is ``*``;
+                ``details["field"]`` is ``tenant_id``.
             HarborAlreadyExistsError: The tenant already has a tenant-wide admin grant, or the
                 email or group name is taken.
         """
@@ -303,8 +304,9 @@ class AccessAdminService:
             The key, with the raw key shown this once.
 
         Raises:
-            HarborValidationError: The tenant ID is blank, holds whitespace, is longer than
-                128 characters or is ``*``; ``details["field"]`` is ``tenant_id``.
+            HarborValidationError: The tenant ID is blank, holds whitespace or an invisible
+                or control character, is longer than 128 characters or is ``*``;
+                ``details["field"]`` is ``tenant_id``.
             HarborNotFoundError: No user of the tenant has this email and an admin grant on
                 the whole tenant; the same error whichever part is missing.
         """

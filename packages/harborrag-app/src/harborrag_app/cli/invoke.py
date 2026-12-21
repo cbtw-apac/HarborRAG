@@ -211,8 +211,9 @@ def _check_tenant(tenant: str) -> None:
         tenant: The invocation's resolved tenant.
 
     Raises:
-        HarborValidationError: ``tenant`` holds an invisible or control character, or
-            whitespace; ``details["field"]`` is ``tenant_id``.
+        HarborValidationError: ``tenant`` is empty, holds whitespace or an invisible or
+            control character, is ``*`` or is longer than 128 characters;
+            ``details["field"]`` is ``tenant_id``.
     """
     try:
         require_tenant_id(tenant)

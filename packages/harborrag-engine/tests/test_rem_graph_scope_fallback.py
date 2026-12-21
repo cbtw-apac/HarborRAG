@@ -201,7 +201,7 @@ RELATIONS = (
 
 def _admitted(record: GraphNodeRecord | GraphEdgeRecord, scope: GraphAccessScope | None) -> bool:
     """The FalkorDB ``access_predicate``, for the records this corpus holds."""
-    if scope is None or scope.tenant_shared:
+    if scope is None:
         return True
     if record.document_id is not None:
         by_source = scope.document_access == "by_source_scope"

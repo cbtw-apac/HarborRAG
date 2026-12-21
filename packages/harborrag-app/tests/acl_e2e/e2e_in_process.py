@@ -49,7 +49,7 @@ from harborrag_runtime.testing.acl_live_world import (
     live_canary_world,
 )
 from harborrag_runtime.testing.acl_postgres import database_from_template, enable_search_login
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade
+from harborrag_runtime.testing.chat_fakes import ChatScript, FakeChatFacade
 
 IN_PROCESS_CACHE_TTL = timedelta(seconds=2)
 """How long the in-process key check reuses a resolved context."""
@@ -298,7 +298,7 @@ async def in_process_target(services: LiveServices, folder: Path) -> AsyncIterat
                 options=LiveWorldOptions(cache_ttl=IN_PROCESS_CACHE_TTL),
             )
         )
-        chat = FakeChatFacade(answer=CHAT_ANSWER)
+        chat = FakeChatFacade(ChatScript(answer=CHAT_ANSWER))
         with pytest.MonkeyPatch.context() as patch:
             apply_environment(patch, environment)
             app = _serve(patch, await _app_service(owner_url, world, chat), world)

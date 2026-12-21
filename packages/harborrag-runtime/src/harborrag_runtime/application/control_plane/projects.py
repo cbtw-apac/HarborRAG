@@ -145,7 +145,8 @@ class ProjectService:
         Raises:
             ConnectionValidationError: ``project_id`` breaks the id pattern.
             HarborValidationError: ``name`` is blank.
-            ProjectIdTakenError: Another tenant already uses ``project_id``.
+            ProjectIdTakenError: Another tenant already uses ``project_id``, or a stored row
+                holds it that no longer builds as a project, such as one in tenant ``*``.
             HarborPreconditionFailedError: ``If-Match`` or ``If-None-Match`` does not hold.
         """
         if not CONNECTION_ID_PATTERN.fullmatch(project_id):
@@ -155,7 +156,10 @@ class ProjectService:
         if not name.strip():
             raise HarborValidationError("name must not be empty")
         projects = self._control_plane().projects
-        existing = await projects.get(project_id, tenant_ids=None)
+        try:
+            existing = await projects.get(project_id, tenant_ids=None)
+        except (TypeError, ValueError):
+            raise ProjectIdTakenError(f"project id {project_id!r} is already used") from None
         if existing is not None and existing.tenant_id != tenant_id:
             raise ProjectIdTakenError(f"project id {project_id!r} is already used")
         if existing is None:

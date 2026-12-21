@@ -47,11 +47,14 @@ from harborrag import (
     IngestionRequest,
     RetrievalRequest,
 )
+from harborrag_core.schemas.ids import TenantId
+from harborrag_core.security import AccessScope
 
 
 async def main() -> None:
+    tenant = TenantId("DEFAULT")
     access = AccessContext(
-        principal_id="user-1", tenant_id="DEFAULT", corpus_mode="tenant_shared"
+        principal_id="user-1", tenant_id=tenant, scope=AccessScope.whole_tenant(tenant)
     )
 
     config = HarborRAGConfig(execution_mode=ExecutionMode.TEMPORAL)
@@ -102,10 +105,8 @@ passages.
   data; see [Tenant and workspace status](../configuration/workspace-mode.md). The SDK
   trusts the context it is given, so your application must authenticate the caller and
   check its tenant before it builds one.
-- `corpus_mode="tenant_shared"` lets this caller read every published document of the
-  tenant. Without it, the search returns only documents the caller has imported
-  permission snapshots for, which is nothing on a fresh stack; see
-  [Retrieval](#retrieval).
+- `scope=AccessScope.whole_tenant(tenant)` lets this caller read every document of the
+  tenant. Without a scope, the search returns nothing; see [Retrieval](#retrieval).
 - `harborrag-workspace` is the `source_key` of the shipped local-folder connection when
   it was imported from `config/sources/connectors.yaml`. On a stack whose connections
   existed before database migration 0041, the key is `default/harborrag-workspace`.
@@ -182,7 +183,6 @@ response = await harbor.retrieval.search(
         query="how is chunking configured",
         top_k=10,
         lane=RetrievalLane.HYBRID,
-        observe_graph=True,
     )
 )
 print(response.lane, response.request_id)
@@ -193,12 +193,17 @@ Lanes are `DENSE`, `SPARSE` and `HYBRID` (the default). Results resolve against 
 authoritative active document version, so a superseded version is never returned, even
 while a reindex is in flight.
 
-`AccessContext.corpus_mode` decides which documents the search may return. The default,
-`source_acl`, returns only documents the principal has current permission snapshots
-for, so a fresh corpus without imported permissions returns nothing. Pass
-`corpus_mode="tenant_shared"` only when your application has decided that the caller may
-read every published document of the tenant. See
-[Tenant and workspace status](../configuration/workspace-mode.md).
+`AccessContext.scope` decides which documents the search may return.
+`AccessScope.whole_tenant(tenant)` reads the whole tenant. A partial scope, with
+`coverage=ScopeCoverage.PARTIAL` and `project_ids` or `source_ids`, reads only those
+projects and sources. A context without a scope reads nothing. The SDK trusts the scope it
+is given, so set it from your application's own authorization. `AccessContext` no longer
+takes `corpus_mode`, and passing it raises a `ValidationError`. See
+[Read access inside a tenant](../configuration/workspace-mode.md#read-access-inside-a-tenant).
+
+Graph search is closed in this release. `observe_graph=True`, a graph `mode` or a
+`facet.*` filter raises `GraphSearchClosedError`; see
+[Call the API with a key](../upgrading/2.1.0.md#6-call-the-api-with-a-key).
 
 `rerank=True` reorders the passages with the `rerank` model of
 `config/models/models.yaml`: retrieval fetches a larger pool, keeps the first `top_k` in
@@ -207,7 +212,8 @@ request only; the `retrieval.rerank` runtime setting is read by chat, not by the
 Without a `rerank` section, the request is served in retrieval order and a warning is
 logged. See [Rerank chat retrieval](../configuration/runtime-settings.md#rerank-chat-retrieval).
 
-`harbor.retrieval.find_entities(...)` ranks source entities instead of passages.
+`harbor.retrieval.find_entities(...)` ranks source entities instead of passages. It reads
+the knowledge graph, so in this release it raises `GraphSearchClosedError`.
 
 ## Graph
 
@@ -219,7 +225,9 @@ triplets = await harbor.graph.search_triplets(
 )
 ```
 
-A triplet query needs at least one of `subject`, `predicate` or `object`.
+Graph search is closed in this release, so each graph call raises
+`GraphSearchClosedError`. A triplet query needs at least one of `subject`, `predicate` or
+`object`.
 `harbor.graph.find_paths(GraphPathRequest(...))` and
 `harbor.graph.expand_subgraph(GraphSubgraphRequest(...))` follow the same pattern with
 `GraphPathQuery` and `GraphSubgraphQuery`. Each request takes the access context and a

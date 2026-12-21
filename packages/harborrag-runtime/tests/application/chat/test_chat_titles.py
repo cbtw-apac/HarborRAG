@@ -10,6 +10,7 @@ from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeRetrievalFacade,
     FakeRuntime,
@@ -73,7 +74,7 @@ async def test_manual_rename_or_clear_wins_before_generation(manual):
 @pytest.mark.asyncio
 async def test_failed_generation_leaves_the_conversation_unnamed():
     """A failed turn leaves the conversation without a title."""
-    service, memory = await setup(FakeChatFacade(failure=RuntimeError("unavailable")))
+    service, memory = await setup(FakeChatFacade(ChatScript(failure=RuntimeError("unavailable"))))
     result = await service.complete(
         "First question", tenant_id="ACME", principal_id="reader", options=OPTIONS
     )

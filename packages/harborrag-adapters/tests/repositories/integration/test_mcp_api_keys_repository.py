@@ -16,7 +16,6 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
 )
 from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
     SqlApiKeyManager,
-    SqlApiKeyReader,
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
 from harborrag_adapters.repositories.database.control_plane.schemas_access import (
@@ -80,7 +79,6 @@ async def _add_key(sessions: SessionFactory, key_id: str, **columns: object) -> 
 async def test_revoke_is_recorded_once_and_keeps_the_first_reason(sessions: SessionFactory) -> None:
     """A second revocation and an unknown key change nothing; the first revocation stays."""
     manager = SqlApiKeyManager(sessions)
-    reader = SqlApiKeyReader(sessions)
     key_id = "0123456789abcdef01234567"
     await _add_key(sessions, key_id)
 
@@ -88,14 +86,14 @@ async def test_revoke_is_recorded_once_and_keeps_the_first_reason(sessions: Sess
     assert not await manager.revoke(key_id, at=NOW, by="op", reason="again")
     assert not await manager.revoke("f" * 24, at=NOW, by="op", reason="unknown")
 
-    stored = await reader.get_by_key_id(key_id)
+    stored = await manager.get_by_key_id(key_id)
     assert stored is not None
     assert (stored.revoked_at, stored.revoked_by, stored.revocation_reason) == (
         NOW,
         "op",
         "laptop lost",
     )
-    assert await reader.get_by_key_id("f" * 24) is None
+    assert await manager.get_by_key_id("f" * 24) is None
 
 
 async def test_revoke_by_owner_returns_only_the_keys_it_changed(sessions: SessionFactory) -> None:
@@ -128,24 +126,28 @@ async def test_revoke_by_owner_returns_only_the_keys_it_changed(sessions: Sessio
     assert {record.key_id for record in listed if record.revoked_at is None} == {"d" * 24, "e" * 24}
 
 
-async def test_reader_reports_an_unreachable_store_as_unavailable(tmp_path: Path) -> None:
-    """A database without the key table denies, as an outage rather than a bad key."""
+async def test_lookup_reports_an_unreachable_store_as_unavailable(tmp_path: Path) -> None:
+    """A database without the key table is an outage, never an unknown key.
+
+    Kills the mutant: a failed lookup answered ``None``, which ``auth keys revoke`` would
+    report as ``not_found``.
+    """
     engine = create_control_plane_engine(f"sqlite+aiosqlite:///{tmp_path}/empty.db")
-    reader = SqlApiKeyReader(create_session_factory(engine))
+    manager = SqlApiKeyManager(create_session_factory(engine))
     try:
         with pytest.raises(AuthStoreUnavailable):
-            await reader.get_by_key_id("0123456789abcdef01234567")
+            await manager.get_by_key_id("0123456789abcdef01234567")
     finally:
         await engine.dispose()
 
 
 async def test_a_refused_connection_is_reported_as_unavailable() -> None:
-    """A refused connection raises ``OSError``, not ``SQLAlchemyError``, and still denies."""
+    """A refused connection raises ``OSError``, not ``SQLAlchemyError``, and is an outage."""
     engine = create_control_plane_engine("postgresql+asyncpg://u:p@127.0.0.1:1/db")
-    reader = SqlApiKeyReader(create_session_factory(engine))
+    manager = SqlApiKeyManager(create_session_factory(engine))
     try:
         with pytest.raises(AuthStoreUnavailable):
-            await reader.get_by_key_id("0123456789abcdef01234567")
+            await manager.get_by_key_id("0123456789abcdef01234567")
     finally:
         await engine.dispose()
 

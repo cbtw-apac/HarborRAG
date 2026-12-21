@@ -25,7 +25,7 @@ from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.models.chat import HarborChatRequest, HarborChatResponse
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security.access_service import AccessService, AccessServiceOptions
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
+from harborrag_runtime.testing.chat_fakes import ChatScript, FakeChatFacade, FakeRuntime
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -117,7 +117,9 @@ def test_chat_stream_of_a_key_revoked_during_the_turn_sends_only_the_error_frame
             return response
 
     service = MockAppService()
-    service.use_runtime(FakeRuntime(_RevokedWhileAnswering(answer="DEMO-1 [1]"), service.retrieval))
+    service.use_runtime(
+        FakeRuntime(_RevokedWhileAnswering(ChatScript(answer="DEMO-1 [1]")), service.retrieval)
+    )
 
     with _client(service, monkeypatch) as client:
         response = client.post(

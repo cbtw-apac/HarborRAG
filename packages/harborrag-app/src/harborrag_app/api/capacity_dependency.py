@@ -14,7 +14,7 @@ from harborrag_app.operations.principal import Principal
 from harborrag_core.contracts.errors import HarborConnectionError, HarborDeadlineExceeded
 
 from .capacity import ApiCapacityLimiter
-from .capacity_scope import SHARED_TENANT_KEY, CapacityScope
+from .capacity_scope import MULTI_TENANT_CAPACITY_KEY, CapacityScope
 from .settings import ApiSettings
 
 logger = logging.getLogger("harborrag.app.api.capacity")
@@ -24,12 +24,18 @@ def capacity_scope_for(principal: Principal) -> CapacityScope:
     """Charge a request to its user, its credential, and its tenant.
 
     The key check gives every HTTP principal exactly one tenant, the one the request
-    acts in, and that tenant is the key. A principal that holds several tenants falls
-    back to one shared pool. A key per combination of tenants would give its holder a
-    private aggregate ceiling.
+    acts in, and that tenant is the key. A principal that holds any other number of
+    tenants falls back to one shared pool. A key per combination of tenants would give its
+    holder a private aggregate ceiling.
+
+    Args:
+        principal: The caller the key check verified.
+
+    Returns:
+        The user, credential and tenant buckets the request is charged to.
     """
     tenant_ids = principal.tenant_ids
-    tenant_id = next(iter(tenant_ids)) if len(tenant_ids) == 1 else SHARED_TENANT_KEY
+    tenant_id = next(iter(tenant_ids)) if len(tenant_ids) == 1 else MULTI_TENANT_CAPACITY_KEY
     return CapacityScope(
         tenant_id=tenant_id,
         principal_id=principal.subject,

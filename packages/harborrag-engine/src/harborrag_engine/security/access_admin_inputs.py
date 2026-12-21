@@ -20,23 +20,16 @@ from harborrag_core.security.access_admin import (
     NewUser,
     normalize_email,
 )
-from harborrag_core.security.context import ALL_TENANTS
 from harborrag_core.security.grants import ResourceRef
 
 from .api_key_service import KEY_NAME_RE
 
 ALL_TENANT_GRANT_MESSAGE = "all-tenant grants cannot be created"
 OTHER_TENANT_GRANT_MESSAGE = "grants on another tenant cannot be created"
-TENANT_ID_MESSAGE = (
-    "tenant_id must be 1 to 128 characters with no whitespace and no invisible or control "
-    "character, and not '*'"
-)
 MAX_REASON_LENGTH = 256
 MAX_DISPLAY_NAME_LENGTH = 256
 MAX_OPERATOR_LENGTH = 143
 """The 160-character audit actor column minus the 17-character ``system:bootstrap:`` prefix."""
-MAX_TENANT_ID_LENGTH = 128
-"""The length of every tenant ID column."""
 
 
 def invalid(field: str, message: str) -> HarborValidationError:
@@ -55,9 +48,8 @@ def invalid(field: str, message: str) -> HarborValidationError:
 def check_tenant_id(tenant_id: TenantId) -> None:
     """Refuse a tenant ID that the rest of HarborRAG would not accept as one tenant.
 
-    The ID must be 1 to 128 characters with no whitespace and no invisible or control
-    character anywhere, as every tenant column and domain record requires, and must not be
-    ``*``, which reads as every tenant. A padded ID is refused rather than stripped, so it never names a second
+    The rule and its messages are core's ``require_tenant_id``, which every domain record
+    follows. A padded ID is refused rather than stripped, so it never names a second
     tenant that looks like the first.
 
     Args:
@@ -65,10 +57,8 @@ def check_tenant_id(tenant_id: TenantId) -> None:
     """
     try:
         require_tenant_id(tenant_id)
-    except ValueError:
-        raise invalid("tenant_id", TENANT_ID_MESSAGE) from None
-    if tenant_id == ALL_TENANTS or len(tenant_id) > MAX_TENANT_ID_LENGTH:
-        raise invalid("tenant_id", TENANT_ID_MESSAGE)
+    except ValueError as error:
+        raise invalid("tenant_id", str(error)) from None
 
 
 def checked_email(raw: str) -> str:

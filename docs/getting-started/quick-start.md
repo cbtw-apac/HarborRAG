@@ -234,7 +234,7 @@ titles below it.
 <summary>If the answer has no citations</summary>
 
 `harborrag chat` reads every published document of the tenant it acts in, `DEFAULT`
-here, whatever the corpus access mode. Check that the ingestion in step 5 succeeded in
+here. Check that the ingestion in step 5 succeeded in
 the same tenant. A local stack whose documents were indexed before 2.1.0 finds them only
 once they are labelled:
 

@@ -497,7 +497,7 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
         pytest.param(
             {"tenant_id": "T" * 129},
             {},
-            ("tenant_id is longer than 128 characters", "tenant_id"),
+            ("tenant_id must be at most 128 characters", "tenant_id"),
             id="over-long-query",
         ),
         pytest.param(
@@ -527,7 +527,7 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
         pytest.param(
             {},
             {"X-Tenant-Id": "T" * 129},
-            ("X-Tenant-Id is longer than 128 characters", "X-Tenant-Id"),
+            ("tenant_id must be at most 128 characters", "X-Tenant-Id"),
             id="over-long-header",
         ),
         pytest.param(
@@ -548,6 +548,42 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
             (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
             id="zero-width-space-in-query",
         ),
+        pytest.param(
+            {"tenant_id": f" {TENANT_B} "},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="padded-query",
+        ),
+        pytest.param(
+            {"tenant_id": " "},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="whitespace-only-query",
+        ),
+        pytest.param(
+            {},
+            {"X-Tenant-Id": "CANARY TENANT-B"},
+            (TENANT_ID_CHARACTER_MESSAGE, "X-Tenant-Id"),
+            id="inner-space-in-header",
+        ),
+        pytest.param(
+            {"tenant_id": f"{TENANT_B}\u00a0"},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="no-break-space-in-query",
+        ),
+        pytest.param(
+            {"tenant_id": "*"},
+            {},
+            ("tenant_id must name one tenant, not *", "tenant_id"),
+            id="wildcard-query",
+        ),
+        pytest.param(
+            {},
+            {"X-Tenant-Id": "*"},
+            ("tenant_id must name one tenant, not *", "X-Tenant-Id"),
+            id="wildcard-header",
+        ),
     ],
 )
 def test_malformed_tenant_is_refused_before_the_access_check(
@@ -557,16 +593,18 @@ def test_malformed_tenant_is_refused_before_the_access_check(
     headers: dict[str, str],
     expected: tuple[str, str],
 ) -> None:
-    """A tenant over 128 characters or holding an invisible character answers 422 unread.
+    """A tenant no tenant record accepts answers 422 unread, with the text MCP gives.
 
     The key reaches every tenant, so a malformed tenant that got through would be looked
     up in the permission store, where PostgreSQL cannot hold a NUL.
 
     Mutants killed: the 128-character limit lost when the query parameter left the
     signature; a control character, NUL included, passed on as a tenant, which gave 404
-    here and an outage on PostgreSQL; format characters and line separators passed on;
-    the header's length checked before its characters, which answers a NUL with the
-    length text.
+    here and an outage on PostgreSQL; format characters, line separators and spaces passed
+    on; ``*`` passed on, which fails the access scope and answers 500; the header's length
+    checked before its characters, which answers a NUL with the length text; a
+    whitespace-only tenant read as naming none, which reads the key's own tenant where MCP
+    refuses the call.
     """
     access.store.seed_grant(
         Grant(
