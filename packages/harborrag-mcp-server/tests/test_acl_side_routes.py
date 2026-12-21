@@ -412,6 +412,39 @@ async def test_explorer_binds_the_callers_tenant() -> None:
     assert str(raised.value) == NOT_FOUND_TEXT
 
 
+@pytest.mark.parametrize(
+    ("tool", "tenant"),
+    [
+        ("explorer_search", f"{CBTW}\n"),
+        ("explorer_search", f"\t{CBTW}"),
+        ("explorer_search", "\x1f"),
+        ("open_explorer", f"{CBTW}\u2028"),
+        ("open_explorer", f"{CBTW}\u200b"),
+    ],
+)
+async def test_explorer_rejects_invisible_characters_before_binding(tool: str, tenant: str) -> None:
+    """A malformed tenant cannot turn into a valid search or an implicit home tenant."""
+    pytest.importorskip("prefab_ui")
+    access = canary_access()
+    retrieval = RecordingRetrieval()
+    app, registry = _explorer_app(access, VectorSearchTool(reader=retrieval))
+    arguments = {"tenant_id": tenant}
+    if tool == "explorer_search":
+        arguments["query"] = CANARY_QUERY
+
+    async with app.router.lifespan_context(app):
+        async with mcp_client(app, f"Bearer {access.keys['hr.user']}") as client:
+            with pytest.raises(ToolError) as raised:
+                await client.call_tool(tool, arguments)
+
+    assert str(raised.value) == TENANT_ID_CHARACTER_MESSAGE
+    assert retrieval.requests == []
+    assert access.store.calls["locate"] == 0
+    [(principal, _), (actor, error)] = _explorer_refusals(registry)
+    assert principal == actor != "unauthenticated"
+    assert error == "HarborValidationError"
+
+
 def _explorer_refusals(registry: McpServer) -> list[tuple[object, object]]:
     """Return the principal and error type of each audit record, in order."""
     return [(entry["principal_id"], entry.get("error_type")) for entry in registry.audit.entries]

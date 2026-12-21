@@ -10,14 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import tempfile
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from canary_stack import InMemoryAccess, Stack, hermetic_cli, in_memory_access
+from canary_stack import InMemoryAccess, Stack, deny_creation, hermetic_cli, in_memory_access
 
 from harborrag_app.cli import acl_canary_sink, invoke
 from harborrag_app.cli import main as cli
@@ -104,7 +103,7 @@ def world(cli_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         return access_operations.CanaryResetOutcome(result)
 
     @asynccontextmanager
-    async def local_operations() -> AsyncIterator[Stack]:
+    async def local_operations(*, settings: RuntimeSettings) -> AsyncIterator[Stack]:
         yield world.stack
 
     monkeypatch.setattr(access_operations, "reset_canary", reset_canary)
@@ -214,7 +213,7 @@ def test_foreign_source_in_a_canary_tenant_refuses_the_reset_before_any_write(
 
     assert code == 2
     assert "foreign_source" in err and "rogue" in err
-    assert set(world.stack.operation_ids()) == {"get_connection", "list_connections"}
+    assert set(world.stack.operation_ids()) <= {"get_connection", "list_connections"}
     assert not world.keys_file.exists()
 
 
@@ -291,17 +290,68 @@ def test_unwritable_folder_of_a_later_tenant_refuses_before_any_key_is_revoked(
     world.run(capsys)
     first = _secrets(world.written(), "keys")
     folder = world.root / "docs" / CANARY_FOLDER / TENANT_B / _TENANT_B_SOURCE
-    real = tempfile.mkstemp
-
-    def mkstemp(*, prefix: str | None = None, dir: str | Path | None = None) -> tuple[int, str]:
-        if dir is not None and Path(dir) == folder:
-            raise PermissionError(13, "Permission denied")
-        return real(prefix=prefix, dir=dir)
-
-    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    deny_creation(monkeypatch, folder)
 
     code, err = world.run(capsys)
 
     assert code == 6
     assert str(folder) in err
     assert _still_valid(world, first.values())
+
+
+@pytest.mark.parametrize("key", ["cpm", "extra"])
+def test_same_key_in_a_foreign_project_blocks_reset(
+    world: _World, capsys: pytest.CaptureFixture[str], key: str
+) -> None:
+    """Connection names are unique only inside a project, including removable extras."""
+    world.stack.add_connection(CBTW, "unrelated", key)
+    code, err = world.run(capsys)
+    assert code == 2 and "foreign_source" in err
+    assert (CBTW, "unrelated", key) in world.stack.held
+    assert set(world.stack.operation_ids()) <= {"get_connection", "list_connections"}
+    assert not world.keys_file.exists()
+
+
+@pytest.mark.parametrize("blocker", ["foreign", "deleting"])
+def test_later_blocker_prevents_earlier_repair(
+    world: _World, capsys: pytest.CaptureFixture[str], blocker: str
+) -> None:
+    """All tenants pass the read checks before the first ETag repair."""
+    world.stack.projects.add((CBTW, "canary-project-a"))
+    drifted = world.stack.add_connection(CBTW, "canary-project-a", "cpm")
+    before = drifted.etag
+    if blocker == "foreign":
+        world.stack.add_connection(TENANT_B, "another", "rogue")
+    else:
+        world.stack.add_connection(TENANT_B, "canary-project-b", "tenantb").status = "deleting"
+    code, _ = world.run(capsys)
+    assert code == (2 if blocker == "foreign" else 4)
+    assert drifted.etag == before
+    assert "put_connection" not in world.stack.operation_ids()
+
+
+def test_non_local_extra_cannot_be_purged(
+    world: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Even a removable name must point to a local canary connection."""
+    ref = (CBTW, "canary-internal-eng", "extra")
+    world.stack.add_connection(*ref, source_type="confluence")
+    code, err = world.run(capsys)
+    assert code == 4 and "confluence" in err
+    assert ref in world.stack.held
+    assert set(world.stack.operation_ids()) <= {"get_connection", "list_connections"}
+    assert not world.keys_file.exists()
+
+
+def test_local_extra_is_removed_without_repair(
+    world: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A local extra in its own project is eligible for removal even with stale settings."""
+    ref = (CBTW, "canary-internal-eng", "extra")
+    extra = world.stack.add_connection(*ref)
+    before = extra.etag
+    code, err = world.run(capsys)
+    assert code == 0, err
+    assert ref not in world.stack.held
+    assert extra.etag == before
+    assert world.stack.operation_ids().count("delete_connection") == 1

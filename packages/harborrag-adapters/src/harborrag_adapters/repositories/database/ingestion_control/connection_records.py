@@ -15,6 +15,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
+from harborrag_core.contracts.errors import HarborConflictError
 from harborrag_core.ingestion import CleanupJobState, IngestionTask, IngestionTaskState
 
 from .schema import (
@@ -51,10 +52,15 @@ class ConnectionPurgeCounts:
     tasks: int
 
 
+class UnfinishedCleanupError(HarborConflictError):
+    """A purge must wait for projection cleanup to finish."""
+
+
 class ConnectionRecordRepository:
     """Documents, scopes and runs of one connection."""
 
     def __init__(self, client: SQLAlchemyDBClient) -> None:
+        """Use the control plane's shared client for all connection records."""
         self._client = client
 
     async def active_document_ids(self, *, tenant_id: str, connection_id: str) -> list[str]:
@@ -73,13 +79,33 @@ class ConnectionRecordRepository:
 
     async def document_ids(self, *, tenant_id: str, connection_id: str) -> list[str]:
         """Every document of the connection, the ones already retired included."""
-        statement = (
-            select(DOCUMENTS.c.document_id)
-            .where(DOCUMENTS.c.tenant_id == tenant_id, DOCUMENTS.c.connection_id == connection_id)
-            .order_by(DOCUMENTS.c.document_id)
+        statement = _connection_documents(tenant_id, connection_id).order_by(
+            DOCUMENTS.c.document_id
         )
         async with self._client.sessions() as session:
             return [str(value) for value in (await session.execute(statement)).scalars()]
+
+    async def unfinished_document_ids(
+        self, *, tenant_id: str, connection_id: str, limit: int
+    ) -> list[str]:
+        """Return one bounded batch of documents with outstanding jobs, including running jobs.
+
+        Read the first batch again after cleanup. Finished jobs leave the result set.
+
+        Raises:
+            ValueError: The batch size is less than one.
+        """
+        if limit < 1:
+            raise ValueError("cleanup batch size must be positive")
+        documents = _connection_documents(tenant_id, connection_id)
+        statement = (
+            _unfinished_documents(documents)
+            .distinct()
+            .order_by(PROJECTION_CLEANUP_JOBS.c.document_id)
+            .limit(limit)
+        )
+        async with self._client.sessions() as session:
+            return list(await session.scalars(statement))
 
     async def document_count(self, *, tenant_id: str, connection_id: str) -> int:
         """How many of the connection's documents are published."""
@@ -183,11 +209,9 @@ class ConnectionRecordRepository:
         restore and summary processing take the locks they share with the purge in that
         order, whether summaries are on or off, so none of them can deadlock with it.
 
-        Run the documents' pending and failed cleanup first. Once the documents are gone,
-        nothing finds those jobs again, and their points stay. A job a worker is running
-        keeps its row and manifest. A worker that completes it deletes the points and leaves
-        only those two rows, as orphan rows with no document. A worker that fails leaves a
-        failed job that nothing runs again, so its points stay.
+        Raises:
+            UnfinishedCleanupError: A pending, running or failed job still needs the
+                document and its manifest. The removal can retry once cleanup finishes.
         """
         jobs = PROJECTION_CLEANUP_JOBS
         manifests = PROJECTION_MANIFESTS
@@ -195,17 +219,12 @@ class ConnectionRecordRepository:
             SOURCE_SCOPES.c.tenant_id == tenant_id,
             SOURCE_SCOPES.c.connection_id == connection_id,
         )
-        documents = select(DOCUMENTS.c.document_id).where(
-            DOCUMENTS.c.tenant_id == tenant_id,
-            DOCUMENTS.c.connection_id == connection_id,
-        )
-        unfinished_job = exists().where(
-            jobs.c.document_version_id == manifests.c.document_version_id,
-            jobs.c.status.not_in(_FINISHED_CLEANUP_STATES),
-        )
+        documents = _connection_documents(tenant_id, connection_id)
         async with self._client.sessions.begin() as session:
             await lock_summary_tenant(session, tenant_id)
             await _lock_documents_and_versions(session, documents)
+            if await session.scalar(select(_unfinished_documents(documents).exists())):
+                raise UnfinishedCleanupError("projection cleanup is still outstanding")
             tasks = await session.execute(
                 delete(INGESTION_TASKS).where(
                     INGESTION_TASKS.c.tenant_id == tenant_id,
@@ -219,9 +238,7 @@ class ConnectionRecordRepository:
                 )
             )
             await session.execute(
-                delete(manifests).where(
-                    manifests.c.document_id.in_(documents.scalar_subquery()), ~unfinished_job
-                )
+                delete(manifests).where(manifests.c.document_id.in_(documents.scalar_subquery()))
             )
             await session.execute(
                 delete(SUMMARY_SCOPES).where(
@@ -274,7 +291,24 @@ def _rowcount(result: Result[Any]) -> int:
     return int(cast(CursorResult[Any], result).rowcount or 0)
 
 
-async def _lock_documents_and_versions(session: AsyncSession, documents: Select[Any]) -> None:
+def _connection_documents(tenant_id: str, connection_id: str) -> Select[tuple[str]]:
+    return select(DOCUMENTS.c.document_id).where(
+        DOCUMENTS.c.tenant_id == tenant_id,
+        DOCUMENTS.c.connection_id == connection_id,
+    )
+
+
+def _unfinished_documents(documents: Select[tuple[str]]) -> Select[tuple[str]]:
+    jobs = PROJECTION_CLEANUP_JOBS
+    return select(jobs.c.document_id).where(
+        jobs.c.document_id.in_(documents),
+        jobs.c.status.not_in(_FINISHED_CLEANUP_STATES),
+    )
+
+
+async def _lock_documents_and_versions(
+    session: AsyncSession, documents: Select[tuple[str]]
+) -> None:
     """Lock the selected documents, then their versions, in the order other writers use.
 
     Rows are locked in key order, documents by ID as topology reconcile locks them, so

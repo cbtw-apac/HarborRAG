@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pytest
 from test_retrieval_final_check import (
@@ -17,9 +17,13 @@ from test_retrieval_final_check import (
     _visible,
 )
 
+from harborrag_core.models.rerank import HarborRerankRequest
 from harborrag_core.schemas.ids import ApiKeyId
+from harborrag_engine.retrieval.service.contracts import RetrievalOptions
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
 from harborrag_engine.security import (
+    AccessService,
+    AccessServiceOptions,
     ContextCache,
     DecisionRecord,
     DropReason,
@@ -27,6 +31,7 @@ from harborrag_engine.security import (
     access_decision,
     note_final_check,
 )
+from harborrag_engine.testing.retrieval_fakes import policy, resources
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -149,6 +154,56 @@ async def test_search_drop_counts_reach_the_record() -> None:
     assert retrieval_telemetry.drops == [{DropReason.NOT_ACTIVE: 5}]
 
 
+class RerankerDownError(RuntimeError):
+    """A rerank model that does not answer."""
+
+
+class FailingRerankClient:
+    """A rerank client whose every call fails."""
+
+    async def arerank(self, *, request: HarborRerankRequest) -> None:
+        """Fail to rerank."""
+        raise RerankerDownError
+
+
+@pytest.mark.asyncio
+async def test_a_failed_rerank_still_leaves_the_final_checks_counts() -> None:
+    """The final check is done before the reranker runs, so its counts stand when that fails.
+
+    Kills: the counts noted after the rerank, which records a request that dropped
+    candidates as one that checked none, and hides those drops from the drift alert.
+    """
+    retrieval_telemetry = RecordingTelemetry()
+    store = _store(10, superseded=range(2))
+    service = RuntimeRetrievalService(
+        resources=replace(
+            resources(
+                vectors=RankedVectors(_hit(index) for index in range(10)),
+                access=AccessService(store, AccessServiceOptions(environment="dev")),
+            ),
+            rerank_client=FailingRerankClient(),  # type: ignore[arg-type]  # structural double
+        ),
+        policy=policy(),
+        telemetry=retrieval_telemetry,
+    )
+    telemetry = RecordingAccessTelemetry()
+
+    with pytest.raises(RerankerDownError):
+        async with access_decision(telemetry, transport=Transport.SDK, operation="search"):
+            await service.retrieve(
+                "timeouts",
+                tenant_id="tenant-1",
+                top_k=3,
+                options=RetrievalOptions(rerank=True),
+                access=ACCESS,
+            )
+
+    [record] = telemetry.records
+    assert record.dropped == {DropReason.NOT_ACTIVE: 2}
+    assert record.candidates_after_count > 0
+    assert retrieval_telemetry.drops == [{DropReason.NOT_ACTIVE: 2}]
+
+
 @pytest.mark.asyncio
 async def test_failing_access_telemetry_leaves_the_search_answer_unchanged() -> None:
     """Kills: ``record_decision`` unguarded on scope exit; ``note_final_check`` unguarded.
@@ -220,3 +275,26 @@ async def test_failing_drop_counter_leaves_the_answer_and_the_record_counts(
         ("WARNING", "CounterDownError")
     ]
     assert COUNTER_MESSAGE not in caplog.text
+
+
+class _RaisingHandler(logging.Handler):
+    """A host's log handler that lets its own failure out."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Fail to write the record."""
+        raise CounterDownError(COUNTER_MESSAGE)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_drop_counter_and_log_handler_leave_the_answer() -> None:
+    """Kills: the warning about a failed count unguarded, so its handler aborts the search."""
+    _, _, service = _widening_search(FailingDropCounter())
+    logger = logging.getLogger(RETRIEVAL_LOGGER)
+    handler = _RaisingHandler(level=logging.WARNING)
+    logger.addHandler(handler)
+    try:
+        report = await service.retrieve("timeouts", tenant_id="tenant-1", top_k=10, access=ACCESS)
+    finally:
+        logger.removeHandler(handler)
+
+    assert len(report.results) == 10

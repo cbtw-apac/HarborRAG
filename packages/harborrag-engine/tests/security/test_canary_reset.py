@@ -954,3 +954,16 @@ async def test_reset_logs_counts_per_tenant_without_keys_or_emails(
     assert "hrk_" not in logged
     assert "@example.com" not in logged
     assert done[0].__dict__["keys_issued"] == 5
+
+
+@pytest.mark.parametrize("key", ["extra", "cpm"])
+@pytest.mark.asyncio
+async def test_project_mismatch_refuses_a_known_source_key(key: str) -> None:
+    """A matching key alone cannot establish ownership when sink IDs differ."""
+    world = _reset_world()
+    world.sink.add_foreign_source(CBTW, key)
+    before = _untouched(world)
+    with pytest.raises(CanaryResetRefusedError) as refused:
+        await world.reset()
+    assert refused.value.reason is CanaryRefusal.FOREIGN_SOURCE
+    _assert_untouched(world, before)

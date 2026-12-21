@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Itera
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 from uuid import uuid4
 
@@ -51,6 +52,7 @@ from harborrag_runtime.application.errors import validation_error_detail
 
 if TYPE_CHECKING:
     from harborrag_runtime.application.composition.service import AppService
+    from harborrag_runtime.config.settings import RuntimeSettings
 
 type OperationCall = Callable[[LocalOperations, Scope], Awaitable[object]]
 
@@ -112,6 +114,7 @@ class ReportedError(Exception):
     """
 
     def __init__(self, error: ErrorBody) -> None:
+        """Expose only the public error code as the exception message."""
         super().__init__(error.code)
         self.error = error
 
@@ -124,6 +127,7 @@ class LocalSetupError(Exception):
     """
 
     def __init__(self, cause: Exception) -> None:
+        """Keep the cause for classification without printing its message."""
         super().__init__(type(cause).__name__)
         self.cause = cause
 
@@ -153,7 +157,7 @@ def run_operation(
 
 
 def run_standalone(
-    call: Callable[[], Coroutine[Any, Any, object]], *, globals: Globals
+    call: Callable[[], Coroutine[Any, Any, object]], *, globals: Globals, tenant_scoped: bool = True
 ) -> NoReturn:
     """Run a CLI-only command that needs no application service, and report it like an operation.
 
@@ -163,11 +167,12 @@ def run_standalone(
     Args:
         call: Does the work and returns the body, or raises ``ReportedError``.
         globals: The invocation's resolved global options.
+        tenant_scoped: Whether the command uses the resolved tenant.
 
     Raises:
         typer.Exit: Always: ``0`` after the body, else the failure's exit code; ``130`` on Ctrl-C.
     """
-    _execute(None, call, globals=globals, write=False)
+    _execute(None, call, globals=globals, write=False, tenant_scoped=tenant_scoped)
 
 
 def _execute(
@@ -176,6 +181,7 @@ def _execute(
     *,
     globals: Globals,
     write: bool,
+    tenant_scoped: bool = True,
 ) -> NoReturn:
     """Run ``work`` on an event loop, print its body or its error, and exit."""
     trace_id = uuid4().hex
@@ -184,7 +190,8 @@ def _execute(
         refuse_checkout_write()
     with _held_logs():
         try:
-            _check_tenant(globals.tenant)
+            if tenant_scoped:
+                _check_tenant(globals.tenant)
             result = asyncio.run(work())
         except KeyboardInterrupt:
             raise typer.Exit(INTERRUPTED) from None
@@ -247,10 +254,14 @@ def _print_result(
 
 
 @asynccontextmanager
-async def local_operations() -> AsyncIterator[LocalOperations]:
+async def local_operations(
+    *, settings: RuntimeSettings | None = None
+) -> AsyncIterator[LocalOperations]:
     """Build the application service, and close it once the caller is done.
 
-    Runtime composition builds the service.
+    Args:
+        settings: Validated settings to share with other parts of the command.
+            By default runtime composition reads the environment.
 
     Yields:
         LocalOperations: The operations, run in this process over that service.
@@ -260,7 +271,12 @@ async def local_operations() -> AsyncIterator[LocalOperations]:
             its ``cause`` is a ``HarborUnavailableError`` when the control plane is not ready.
     """
     try:
-        service = await build_service(runtime_app_service)
+        factory = (
+            runtime_app_service
+            if settings is None
+            else partial(runtime_app_service, settings=settings)
+        )
+        service = await build_service(factory)
     except Exception as exc:
         raise LocalSetupError(exc) from exc
     try:

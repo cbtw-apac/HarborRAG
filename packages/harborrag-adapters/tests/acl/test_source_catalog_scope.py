@@ -446,6 +446,39 @@ async def test_unlabelled_documents_are_never_listed(catalog: CatalogWorld, key_
 
 
 @ON_SQL
+async def test_pages_of_one_row_list_every_source_of_a_shared_scope(catalog: CatalogWorld) -> None:
+    """Paging row by row lists what one page lists, when two sources share a scope.
+
+    Kills: a cursor of the scope alone, which skips the scope's other rows when a page ends
+    inside it.
+    """
+    owner = catalog.sql_owner()
+    await _move_documents(owner, "rhr", "scope-shared")
+    await _move_documents(owner, "cpm", "scope-shared")
+    access = _access(AccessScope.whole_tenant(TenantId(CBTW)))
+    full = await _listed(catalog, access)
+    paged: list[ReadableSource] = []
+    last: ReadableSource | None = None
+    while len(paged) <= len(full):
+        page = await catalog.catalog.list_readable_sources(
+            SourceCatalogQuery(
+                tenant_id=str(access.tenant_id),
+                access=access,
+                after_source_scope_id=last.source_scope_id if last else None,
+                after_labels=(_labels(last).project_id, _labels(last).source_id) if last else None,
+                limit=1,
+            )
+        )
+        if not page:
+            break
+        (last,) = page
+        paged.append(last)
+
+    assert len({source.source_scope_id for source in full}) < len(full)
+    assert tuple(paged) == full
+
+
+@ON_SQL
 async def test_each_listed_scope_carries_its_own_labels(catalog: CatalogWorld) -> None:
     """A source scope whose documents carry two label pairs is listed once per pair.
 

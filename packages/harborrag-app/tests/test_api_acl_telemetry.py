@@ -35,7 +35,7 @@ from harborrag_app.api.middleware import AccessDecisionMiddleware
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.base import utc_now
 from harborrag_core.models.errors import HarborChatConnectionError
-from harborrag_core.security.canary_corpus import CBTW, canary_source_id
+from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, canary_source_id
 from harborrag_core.security.grants import CallerKind
 from harborrag_engine.security import (
     AccessDecision,
@@ -292,6 +292,82 @@ async def test_missing_key_is_one_unauthenticated_record_without_a_key_id(
     assert record.operation == "me"
     assert record.decision is AccessDecision.UNAUTHENTICATED
     assert record.key_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_bad_tenant_from_a_valid_key_is_not_recorded_as_an_outage(
+    client: AsyncClient, world: CanarySearchWorld, recording: RecordingAccessTelemetry
+) -> None:
+    """A verified key whose request names two tenants leaves a record of that key.
+
+    Mutant killed: the caller noted only by the access check, which the 422 comes before, so
+    any client raises the outage series while the permission store is healthy.
+    """
+    response = await client.get(
+        "/v1/me",
+        params={"tenant_id": "tenant-b"},
+        headers={**bearer(world.keys["hr.user"]), "X-Tenant-Id": "tenant-a"},
+    )
+
+    assert response.status_code == 422, response.text
+    record = _only_record(recording)
+    assert record.decision is AccessDecision.INVALID_REQUEST
+    assert record.key_id == world.store.key_id("hr.user")
+    assert record.tenant_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_chat_connection_outside_the_grants_is_an_access_refusal(
+    client: AsyncClient, world: CanarySearchWorld, recording: RecordingAccessTelemetry
+) -> None:
+    """eng.user may read part of the project, but not the source of the connection it names.
+
+    Kills: the connection's own narrowing check, which runs after the project's, recorded
+    as ``allowed``.
+    """
+    body = {"message": "q", "mode": "instant", "connections": [f"{PROJECT_A}/cpm"]}
+
+    response = await _post(client, world, "eng.user", CHAT_PATH, body)
+
+    assert response.status_code == 404, response.text
+    record = _only_record(recording)
+    assert record.decision is AccessDecision.NOT_FOUND
+    assert record.key_id == world.store.key_id("eng.user")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "status", "decision"),
+    [
+        ({"message": "q", "session_id": "ses_unknown"}, 404, AccessDecision.ALLOWED),
+        ({"message": ""}, 422, AccessDecision.INVALID_REQUEST),
+        (
+            {"message": "q", "filters": {"or": [{"field": "source", "op": "eq", "value": "x"}]}},
+            422,
+            AccessDecision.INVALID_REQUEST,
+        ),
+    ],
+    ids=["unknown_session", "bad_body", "unsupported_filter"],
+)
+async def test_a_wrong_id_or_argument_is_no_access_refusal(  # noqa: PLR0913 - fixtures and case
+    client: AsyncClient,
+    world: CanarySearchWorld,
+    recording: RecordingAccessTelemetry,
+    body: dict[str, Any],
+    status: int,
+    decision: AccessDecision,
+) -> None:
+    """A chat the access check let through is never recorded as an access ``not_found``.
+
+    Kills: an unknown session ID counted as a refusal, and a request refused for its body
+    counted as ``allowed``.
+    """
+    response = await _post(client, world, "hr.user", CHAT_PATH, body)
+
+    assert response.status_code == status, response.text
+    record = _only_record(recording)
+    assert record.decision is decision
+    assert record.key_id == world.store.key_id("hr.user")
 
 
 @pytest.mark.asyncio

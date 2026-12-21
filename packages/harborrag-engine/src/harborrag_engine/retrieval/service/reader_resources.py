@@ -26,6 +26,7 @@ class ReaderResources:
         sources: Readable source catalog, when configured.
         graph: Knowledge graph, when configured.
         summaries: Summary views, when configured.
+        object_store_hosts: Hosts whose links no citation may show.
     """
 
     vectors: VectorRepositoryPort
@@ -36,3 +37,4 @@ class ReaderResources:
     sources: SourceCatalogReader | None
     graph: KnowledgeGraphReader | None
     summaries: SummaryReaderPort | None = None
+    object_store_hosts: frozenset[str] = frozenset()

@@ -222,22 +222,32 @@ def create_local_token_verifier(token: str) -> TokenVerifier:
     )
 
 
-def create_api_key_owner_verifier(*, bearer_token: str | None) -> TokenVerifier | None:
+def create_api_key_owner_verifier(
+    *, bearer_token: str | None, acknowledgement: str | None
+) -> TokenVerifier | None:
     """Return the owner token's verifier to accept beside the keys, or ``None`` for none.
 
     ``api_key`` mode serves remote callers through a TLS proxy, so the loopback bind no
-    longer limits who can present the static owner token. The token reads no data, so
-    accepting it there exposes the server's configuration and, through the tool catalog
-    route, the list of tenant IDs, never their data.
+    longer limits who can present the static owner token. It is shared, never expires and
+    cannot be revoked, and it lists every tenant and edits the configuration for all of
+    them, so an operator has to ask for it. It never reads a tenant's data.
 
     Args:
         bearer_token: ``HARBORRAG_MCP_BEARER_TOKEN``, or ``None`` when unset.
+        acknowledgement: The value of ``HARBORRAG_MCP_ALLOW_OWNER_TOKEN``; only ``true``
+            accepts the token. Without it a set token is ignored with a warning.
 
     Returns:
-        The owner token's verifier, or ``None`` when no owner token is set.
+        The owner token's verifier, or ``None`` when none is set or accepted.
     """
     token = (bearer_token or "").strip()
     if not token:
+        return None
+    if (acknowledgement or "").strip().lower() != "true":
+        logger.warning(
+            "HARBORRAG_MCP_BEARER_TOKEN is ignored in api_key mode; set "
+            "HARBORRAG_MCP_ALLOW_OWNER_TOKEN=true to let its holder administer every tenant"
+        )
         return None
     return create_local_token_verifier(validate_bearer_token(token))
 

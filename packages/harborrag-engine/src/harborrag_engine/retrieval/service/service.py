@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Mapping
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import replace
 from time import perf_counter
 from types import MappingProxyType
@@ -148,6 +148,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 sources=resources.source_catalog,
                 graph=resources.graph_repository,
                 summaries=resources.summary_repository,
+                object_store_hosts=policy.object_store_hosts,
             )
         )
         self._topology = TopologyRetrieval(
@@ -364,6 +365,9 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             loaded_check = await self._access.final_check(
                 scope, tuple(candidate for candidate, _ in loaded), ref=candidate_ref
             )
+            drops = _request_drops(search.drops, loaded_check.dropped)
+            note_final_check(kept=len(loaded_check.kept), dropped=drops)
+            _count_drops(self._telemetry, drops)
             kept_ids = {str(candidate.id) for candidate in loaded_check.kept}
             distinct, late_duplicates = collapse_duplicates(
                 [result for candidate, result in loaded if str(candidate.id) in kept_ids],
@@ -385,14 +389,11 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             observation = GraphObservation()
         duration_ms = (perf_counter() - started) * 1_000
         diagnostics = search.diagnostics
-        drops = _request_drops(search.drops, loaded_check.dropped)
         stale_count, unpublished_count, malformed_drops = public_drop_counts(drops)
         malformed_count = malformed_drops + load_failures
         candidate_hits = len(search.candidates) - loaded_check.dropped.get(
             DropReason.OUT_OF_SCOPE, 0
         )
-        note_final_check(kept=len(loaded_check.kept), dropped=drops)
-        _count_drops(self._telemetry, drops)
         logger.info(
             "Completed authoritative retrieval",
             extra={
@@ -509,19 +510,20 @@ def _count_drops(telemetry: RetrievalTelemetry, drops: Mapping[DropReason, int])
     """Count one retrieval's final-check drops, logging a failed count by its error type only.
 
     Catches every ``Exception`` (BLE001) because a telemetry sink can fail in any way, and a
-    failed count must never change the search's answer. The error's message is never logged,
-    because it can carry content.
+    failed count must never change the search's answer, nor must a log handler that raises.
+    The error's message is never logged, because it can carry content.
     """
     try:
         telemetry.record_final_check_drops(drops)
     except Exception as error:  # noqa: BLE001
-        log_event(
-            logger,
-            TELEMETRY_FAILED_EVENT,
-            level=logging.WARNING,
-            recording_kind=_DROP_COUNT_RECORDING,
-            error_type=type(error).__name__,
-        )
+        with suppress(Exception):
+            log_event(
+                logger,
+                TELEMETRY_FAILED_EVENT,
+                level=logging.WARNING,
+                recording_kind=_DROP_COUNT_RECORDING,
+                error_type=type(error).__name__,
+            )
 
 
 def _request_drops(*checks: Mapping[DropReason, int]) -> Mapping[DropReason, int]:

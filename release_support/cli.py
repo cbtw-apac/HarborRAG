@@ -198,7 +198,11 @@ def _publish_release(*, dry_run: bool) -> None:
     token = get_github_token()
     for package_name in packages:
         create_github_release(package_name, current_version, token)
-    click.echo(f"\nPublished HarborRAG {current_version} across all public packages.")
+    click.echo(
+        f"\nGitHub releases are ready for HarborRAG {current_version}. "
+        "Confirm PyPI publication for each package in GitHub Actions "
+        "(Publish Packages to PyPI)."
+    )
 
 
 @click.command()
@@ -214,7 +218,7 @@ def _publish_release(*, dry_run: bool) -> None:
 @click.option(
     "--publish",
     is_flag=True,
-    help="Publish the already-reviewed version on main without changing files.",
+    help="Create GitHub releases on main to start PyPI publication without changing files.",
 )
 @click.option(
     "--bump",

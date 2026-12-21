@@ -1,13 +1,11 @@
 """AccessAdminStore over the access tables, for the owner login.
 
-Each ``apply`` runs in one session transaction: it checks the change's tenant and
-references, writes the change, then adds its one audit row, and any refusal rolls every
-write back. On PostgreSQL every transaction, reads included, starts with a lock wait and a
-statement deadline, so no call waits without bound on a row another change holds. On
-PostgreSQL the checks run inside the database transaction. On SQLite, which
-is for development only, the driver opens the database transaction at the first write, so
-the checks are not serialized against other writers; the foreign keys still refuse a write
-that a concurrent change made invalid. No message and no chained traceback carries a bound
+Each ``apply`` runs in one session transaction: it locks the change's tenant, checks the
+actor's key and grants and the change's references, writes the change, then adds its one
+audit row, and any refusal rolls every write back. The lock comes first, so the checks of
+one change see every earlier change of the tenant. On PostgreSQL every transaction, reads
+included, starts with a lock wait and a statement deadline, so no call waits without bound
+on a row another change holds. No message and no chained traceback carries a bound
 value: an ``IntegrityError`` that gets past the checks, as in a race, becomes
 ``UnknownReferenceError`` ``from None``, with no field. Each listing is one SELECT
 keyed by ID. On PostgreSQL the IDs compare under ``COLLATE "C"``, so pages follow the same
@@ -24,7 +22,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable, Generator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+from time import monotonic
 from typing import Any, NamedTuple, assert_never
 
 import sqlalchemy as sa
@@ -38,6 +37,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from harborrag_adapters.repositories.backends.sqlalchemy import UTCDateTime
 from harborrag_core.contracts.errors import (
+    AccessChangeNotAppliedError,
     HarborAlreadyExistsError,
     HarborAuthorizationUnavailableError,
     HarborError,
@@ -56,6 +56,7 @@ from harborrag_core.schemas.ids import (
 )
 from harborrag_core.security.access_admin import (
     LAST_ADMIN_MESSAGE,
+    SHORTEST_KEY_LIFE,
     AccessChange,
     AdminPage,
     AuditActor,
@@ -73,12 +74,20 @@ from harborrag_core.security.access_admin import (
     NewUser,
     TenantBootstrap,
     UserRecord,
+    require_current_admin,
+    require_reach,
     tenant_of,
 )
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
 
 from .access_admin_audit import audit_row
-from .schemas import Base, ProjectRow, SourceRow
+from .permission_reader import (
+    _caller_statement,
+    _groups_and_grants,
+    _key_statement,
+    _loaded_key,
+)
+from .schemas import Base, JobRow, ProjectRow, SourceRow
 from .schemas_access import (
     AclApiKeyRow,
     AclAuditLogRow,
@@ -88,6 +97,7 @@ from .schemas_access import (
     AclUserRow,
     TenantRow,
 )
+from .tenant_lock import lock_tenant
 
 UNAVAILABLE_MESSAGE = "access store unavailable"
 RACE_MESSAGE = "the change names a missing or mismatched reference"
@@ -175,20 +185,14 @@ class SqlAccessAdminStore:
     """AccessAdminStore over the control-plane database, through the owner login.
 
     ``apply`` checks before it writes, in the order the in-memory store does, so both
-    report the same error for the same change. Bootstraps of one tenant take turns on its
-    ``tenants`` row: ``SELECT ... FOR UPDATE`` on PostgreSQL, and on SQLite the single
-    writer, because a bootstrap's first statement is a write. A member removal and a grant
-    revocation take ``FOR NO KEY UPDATE`` on that row before they write, so inserting a
-    user or group, which takes only ``FOR KEY SHARE``, does not wait. They then check that
-    they did not take
-    the tenant's last admins away, so two such changes that each cut one of the last two
-    admins cannot both pass. On SQLite the change's first write takes the single writer
-    lock before that check. On PostgreSQL a group deletion locks the group row with
-    ``FOR UPDATE`` before it counts what still uses it. SQLite takes no lock there; a
-    concurrent member, grant or key makes the foreign key refuse the deletion as an
-    unattributed ``UnknownReferenceError``. On PostgreSQL a statement waits at most 2 s
-    for a lock and runs at most 5 s, then the call fails with
-    ``HarborAuthorizationUnavailableError`` and writes nothing.
+    report the same error for the same change. Changes of one tenant take turns on its
+    ``tenants`` row: see ``lock_tenant``, and a bootstrap, which may create the row, locks
+    it with ``FOR UPDATE``. A member removal and a grant revocation check under that lock
+    that they did not take the tenant's last admins away, so two such changes that each cut
+    one of the last two admins cannot both pass. On PostgreSQL a group deletion also locks
+    the group row with ``FOR UPDATE`` before it counts what still uses it. On PostgreSQL a
+    statement waits at most 2 s for a lock and runs at most 5 s, then a change fails with
+    ``AccessChangeNotAppliedError`` and writes nothing.
 
     Attributes:
         sessions: Session factory on the owner login, from ``create_session_factory``.
@@ -211,9 +215,17 @@ class SqlAccessAdminStore:
 
     async def apply(self, change: AccessChange, *, actor: AuditActor, at: datetime) -> bool:
         """Apply one change and its audit row in one transaction."""
-        with _store_errors():
-            async with self._transaction() as session:
-                return await _ChangeWriter(session, actor, at).apply(change)
+        committing = False
+        try:
+            with _store_errors():
+                async with self._transaction() as session:
+                    applied = await _ChangeWriter(session, actor, at).apply(change)
+                    committing = True
+        except HarborAuthorizationUnavailableError as error:
+            if committing:
+                raise
+            raise AccessChangeNotAppliedError(UNAVAILABLE_MESSAGE) from error.__cause__
+        return applied
 
     async def find_grant(self, tenant_id: TenantId, grant_id: GrantId) -> Grant | None:
         """Return the tenant's grant with this ID, or ``None``."""
@@ -360,11 +372,14 @@ class _ChangeWriter:
     at: datetime
 
     async def apply(self, change: AccessChange) -> bool:
-        """Check the tenant of any change but a bootstrap, then dispatch by kind."""
+        """Lock the tenant and re-check the actor, but for a bootstrap, then dispatch by kind."""
         if isinstance(change, TenantBootstrap):
             await self._bootstrap(change)
             return True
-        await self._check_tenant(tenant_of(change))
+        started = monotonic()
+        if not await lock_tenant(self.session, tenant_of(change)):
+            raise _unknown("tenant not found", "tenant_id")
+        await self._check_actor(change, self.at + timedelta(seconds=monotonic() - started))
         match change:
             case NewUser() | NewGroup() | NewMembership() | MembershipRemoval() | GroupDeletion():
                 await self._apply_people(change)
@@ -452,8 +467,7 @@ class _ChangeWriter:
         await self._audit(change)
 
     async def _remove_member(self, change: MembershipRemoval) -> None:
-        """Lock the tenant, delete the membership, then refuse if no tenant admin is left."""
-        await self._lock_tenant(change.tenant_id)
+        """Delete the membership, then refuse if no tenant admin is left."""
         statement = (
             sa.delete(AclGroupMembershipRow)
             .where(
@@ -475,8 +489,7 @@ class _ChangeWriter:
             raise _last_admin(change.group_id, [change.user_id])
 
     async def _revoke_grant(self, change: GrantRevocation) -> None:
-        """Lock the tenant, delete the grant, then refuse if no tenant admin is left."""
-        await self._lock_tenant(change.tenant_id)
+        """Delete the grant, then refuse if no tenant admin is left."""
         statement = (
             sa.delete(AclGrantRow)
             .where(
@@ -511,20 +524,6 @@ class _ChangeWriter:
         )
         if members:
             raise _last_admin(group_id, members)
-
-    async def _lock_tenant(self, tenant_id: TenantId) -> None:
-        """Hold the tenant row until commit, so changes that can cut an admin take turns.
-
-        The lock is ``FOR NO KEY UPDATE``: two removals wait for each other, but the
-        ``FOR KEY SHARE`` that inserting a user or group takes on the tenant row does not
-        wait. Only PostgreSQL takes the lock. SQLite ignores it, and its single writer
-        already serializes the checks, which run after the change's first write.
-        """
-        await self.session.execute(
-            sa.select(TenantRow.tenant_id)
-            .where(TenantRow.tenant_id == tenant_id)
-            .with_for_update(key_share=True)
-        )
 
     async def _has_tenant_admin(self, tenant_id: TenantId) -> bool:
         """Tell whether a user of the tenant is in a group holding ADMIN on the whole tenant."""
@@ -597,16 +596,25 @@ class _ChangeWriter:
         raise HarborNotFoundError(NOT_FOUND_MESSAGE)
 
     async def _shorten_old_key(self, change: KeyRotation) -> None:
-        """End a live key at the earlier of its expiry and the grace end, or raise not found."""
-        grace_ends_at = sa.literal(change.grace_ends_at, UTCDateTime())
+        """End a live key at the earlier of its expiry and the grace end, or raise not found.
+
+        The key must expire after it was created, so a grace that ends no later than that,
+        as when this process's clock is behind the issuer's, ends just after it.
+        """
+        live = (
+            AclApiKeyRow.key_id == change.old_key_id,
+            AclApiKeyRow.tenant_id == change.tenant_id,
+            AclApiKeyRow.revoked_at.is_(None),
+            AclApiKeyRow.expires_at > self.at,
+        )
+        created_at = await self.session.scalar(sa.select(AclApiKeyRow.created_at).where(*live))
+        if created_at is None:
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
+        ends_at = max(change.grace_ends_at, created_at + SHORTEST_KEY_LIFE)
+        grace_ends_at = sa.literal(ends_at, UTCDateTime())
         statement = (
             sa.update(AclApiKeyRow)
-            .where(
-                AclApiKeyRow.key_id == change.old_key_id,
-                AclApiKeyRow.tenant_id == change.tenant_id,
-                AclApiKeyRow.revoked_at.is_(None),
-                AclApiKeyRow.expires_at > self.at,
-            )
+            .where(*live)
             .values(
                 expires_at=sa.case(
                     (AclApiKeyRow.expires_at < grace_ends_at, AclApiKeyRow.expires_at),
@@ -619,11 +627,55 @@ class _ChangeWriter:
         if (await self.session.execute(statement)).first() is None:
             raise HarborNotFoundError(NOT_FOUND_MESSAGE)
 
-    async def _check_tenant(self, tenant_id: TenantId) -> None:
-        if not await self._exists(
-            sa.select(TenantRow.tenant_id).where(TenantRow.tenant_id == tenant_id)
-        ):
-            raise _unknown("tenant not found", "tenant_id")
+    async def _check_actor(self, change: AccessChange, now: datetime) -> None:
+        """Refuse an actor without the key, admin grant or reach it needs now.
+
+        Runs after the tenant lock, so it reads every change the tenant committed before.
+        A system actor has no key and is not checked.
+        """
+        if self.actor.key_id is None:
+            return
+        rows = (await self.session.execute(_key_statement(self.actor.key_id))).all()
+        target, principal = await self._named(change)
+        actor_grants = require_current_admin(self.actor, _loaded_key(rows), target, now)
+        if principal is not None:
+            held = (await self.session.execute(_caller_statement(principal))).all()
+            require_reach(actor_grants, _groups_and_grants(held)[1])
+
+    async def _named(self, change: AccessChange) -> tuple[ResourceRef, Caller | None]:
+        """Return what the actor must administer, and the group or key owner the change names."""
+        tenant_id = tenant_of(change)
+        tenant = ResourceRef(tenant_id)
+        match change:
+            case NewGrant():
+                return change.grant.target, _group_caller(tenant_id, change.grant.group_id)
+            case GrantRevocation():
+                stored_grant = sa.select(*_GRANT_COLUMNS).where(
+                    AclGrantRow.grant_id == change.grant_id, AclGrantRow.tenant_id == tenant_id
+                )
+                grant = _grant(await self._one_or_not_found(stored_grant))
+                return grant.target, _group_caller(tenant_id, grant.group_id)
+            case NewMembership() | MembershipRemoval() | GroupDeletion():
+                return tenant, _group_caller(tenant_id, change.group_id)
+            case KeyIssue():
+                return tenant, change.owner
+            case KeyRevocation() | KeyRotation():
+                key_id = change.key_id if isinstance(change, KeyRevocation) else change.old_key_id
+                stored_key = sa.select(*_KEY_COLUMNS).where(
+                    AclApiKeyRow.key_id == key_id, AclApiKeyRow.tenant_id == tenant_id
+                )
+                return tenant, _key_record(await self._one_or_not_found(stored_key)).owner
+            case NewUser() | NewGroup() | TenantBootstrap():
+                return tenant, None
+            case _:
+                assert_never(change)
+
+    async def _one_or_not_found(self, statement: sa.Select[Any]) -> sa.Row[Any]:
+        """Return the one row ``statement`` selects, or raise the one not-found error."""
+        row = (await self.session.execute(statement)).one_or_none()
+        if row is None:
+            raise HarborNotFoundError(NOT_FOUND_MESSAGE)
+        return row
 
     async def _check_group(self, tenant_id: TenantId, group_id: GroupId) -> None:
         if not await self._group_exists(tenant_id, group_id):
@@ -645,23 +697,47 @@ class _ChangeWriter:
             raise _unknown("key owner not found in tenant", "owner")
 
     async def _check_grant_target(self, grant: Grant) -> None:
-        """Check the group, then the project, then the source under that project."""
+        """Check the group, then the project, then the source under that project.
+
+        A project or source whose removal is under way takes no new grant, because the
+        grant would keep the row after its data is gone. The source is read ``FOR SHARE``
+        on PostgreSQL: a removal claims it with an update, so either the claim waits and
+        its check then finds this grant, or this read waits and finds the claim.
+        """
         target = grant.target
         await self._check_group(target.tenant_id, grant.group_id)
-        if target.project_id is not None and not await self._exists(
+        if target.project_id is not None:
+            await self._check_grant_project(target.tenant_id, target.project_id)
+        if target.source_id is None:
+            return
+        source = sa.select(SourceRow.status).where(
+            SourceRow.id == target.source_id,
+            SourceRow.project_id == target.project_id,
+            SourceRow.tenant_id == target.tenant_id,
+        )
+        status = await self.session.scalar(source.with_for_update(read=True))
+        if status is None:
+            raise _unknown("source not found in the project of the tenant", "source_id")
+        if status == "deleting":
+            raise _unknown("source is being removed", "source_id")
+
+    async def _check_grant_project(self, tenant_id: TenantId, project_id: ProjectId) -> None:
+        """Check that the project exists and no cascade is removing it."""
+        if not await self._exists(
             sa.select(ProjectRow.id).where(
-                ProjectRow.id == target.project_id, ProjectRow.tenant_id == target.tenant_id
+                ProjectRow.id == project_id, ProjectRow.tenant_id == tenant_id
             )
         ):
             raise _unknown("project not found in tenant", "project_id")
-        if target.source_id is not None and not await self._exists(
-            sa.select(SourceRow.id).where(
-                SourceRow.id == target.source_id,
-                SourceRow.project_id == target.project_id,
-                SourceRow.tenant_id == target.tenant_id,
+        if await self._exists(
+            sa.select(JobRow.id).where(
+                JobRow.project_id == project_id,
+                JobRow.tenant_id == tenant_id,
+                JobRow.job_type == "delete_project",
+                JobRow.status == "running",
             )
         ):
-            raise _unknown("source not found in the project of the tenant", "source_id")
+            raise _unknown("project is being removed", "project_id")
 
     async def _insert_user(self, change: NewUser) -> None:
         values = {
@@ -803,6 +879,11 @@ class _ChangeWriter:
                 AclUserRow.user_id == user_id, AclUserRow.tenant_id == tenant_id
             )
         )
+
+
+def _group_caller(tenant_id: TenantId, group_id: GroupId) -> Caller:
+    """Return a group as the principal a service key of it acts as."""
+    return Caller(CallerKind.SERVICE, group_id, tenant_id)
 
 
 def _unknown(message: str, field: str) -> UnknownReferenceError:

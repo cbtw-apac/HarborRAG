@@ -1,16 +1,21 @@
 """Turns a presented API key into the access context the rules work from.
 
 A key is checked against the permission store, then its context is cached for at
-most 60 seconds, so a revoked grant stops counting within a minute. Nothing here
-logs or reports the key or its hash. Search results are re-checked against the
-permission store before anything else sees them.
+most 60 seconds, so a revoked key or grant stops counting within a minute in every
+process; ``forget_key`` drops a key from this process's cache at once. A rejected key is
+remembered for a few seconds, and keys not verified lately share a few store reads, so a
+flood of bad keys cannot keep the store from everyone else. Nothing here logs or reports
+the key or its hash. Search results are re-checked against the permission store before
+anything else sees them.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -20,11 +25,14 @@ from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import (
     HarborAuthError,
     HarborNotFoundError,
+    KeyChecksBusyError,
     TenantRequiredError,
 )
 from harborrag_core.ports.access import LoadedKey, PermissionReader
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, TenantId
 from harborrag_core.security.access_rules import (
+    FORBIDDEN_MESSAGE,
+    INVALID_KEY_MESSAGE,
     NOT_FOUND_MESSAGE,
     Action,
     ActionOutcome,
@@ -45,14 +53,20 @@ from harborrag_engine.security.decision import (
     AccessTelemetry,
     ContextCache,
     note_caller,
+    note_check_refusal,
     note_context,
     report_context_lookup,
 )
 
 MAX_CACHE_TTL = timedelta(seconds=60)
-UNKNOWN_KEY_TTL = timedelta(seconds=5)
-INVALID_KEY_MESSAGE = "invalid API key"
-FORBIDDEN_MESSAGE = "forbidden"
+REJECTED_KEY_TTL = timedelta(seconds=5)
+"""How long a key ID that was unknown, or a stored key that was refused, is not read again."""
+VERIFIED_KEY_TTL = timedelta(hours=1)
+"""How long after it last passed the check a key reads the store without sharing a place."""
+UNVERIFIED_KEY_READS = 3
+"""Most store reads at once for keys not verified lately; well below the access pool's size."""
+UNVERIFIED_KEY_WAIT = timedelta(seconds=1)
+"""Longest a key not verified lately waits for one of the ``UNVERIFIED_KEY_READS`` places."""
 
 
 @dataclass(frozen=True)
@@ -176,6 +190,10 @@ class AccessService:
         self._telemetry = telemetry
         self._contexts = _TtlCache[CallerAccess](options.cache_size, monotonic)
         self._unknown_key_ids = _TtlCache[str](options.cache_size, monotonic)
+        self._rejected_keys = _TtlCache[LoadedKey](options.cache_size, monotonic)
+        self._verified_keys = _TtlCache[ApiKeyId](options.cache_size, monotonic)
+        self._unverified_reads = asyncio.Semaphore(UNVERIFIED_KEY_READS)
+        self._forget_count = 0
 
     @property
     def cache_ttl(self) -> timedelta:
@@ -186,10 +204,12 @@ class AccessService:
         """Return who the key acts for and what its groups may do.
 
         The context is reused for up to the cache time, or until the key itself
-        expires if that comes first. Store failures are never cached. A lookup that
-        returns is timed into the telemetry as a cache hit or miss. A rejected or
-        failed one is not, since the request's decision record carries it. A telemetry
-        failure is logged and never changes the answer.
+        expires if that comes first. A key revoked after its context was cached keeps
+        working until the entry expires, unless ``forget_key`` drops it in this process.
+        Store failures are never cached. A lookup that returns is timed into the telemetry
+        as a cache hit or miss. A rejected or failed one is not, since the request's
+        decision record carries it. A telemetry failure is logged and never changes the
+        answer.
 
         Args:
             raw_key: The key exactly as the caller presented it.
@@ -200,7 +220,8 @@ class AccessService:
         Raises:
             HarborAuthError: The key is malformed, unknown, wrong, revoked, expired
                 or for another environment; the message is the same in every case.
-            HarborAuthorizationUnavailableError: The permission store could not be read.
+            HarborAuthorizationUnavailableError: The permission store could not be read,
+                or too many keys not verified lately are waiting to read it.
         """
         started = time.perf_counter()
         access, cache = await self._resolve_key(raw_key)
@@ -221,15 +242,18 @@ class AccessService:
             if cached.key_expires_at <= self._clock():
                 raise _invalid_key()
             return cached, ContextCache.HIT
-        if self._unknown_key_ids.get(parsed.key_id) is not None:
+        if self._was_rejected(parsed.key_id, raw_key):
             raise _invalid_key()
-        loaded = await self._reader.load_key(ApiKeyId(parsed.key_id))
+        forget_count_at_load = self._forget_count
+        loaded = await self._load_key(ApiKeyId(parsed.key_id), cache_key)
         if loaded is None:
-            self._unknown_key_ids.put(parsed.key_id, parsed.key_id, lifetime=UNKNOWN_KEY_TTL)
+            self._unknown_key_ids.put(parsed.key_id, parsed.key_id, lifetime=REJECTED_KEY_TTL)
             raise _invalid_key()
         now = self._clock()
         if not self._is_usable(loaded, raw_key, now):
+            self._rejected_keys.put(parsed.key_id, loaded, lifetime=REJECTED_KEY_TTL)
             raise _invalid_key()
+        self._verified_keys.put(cache_key, loaded.key_id, lifetime=VERIFIED_KEY_TTL)
         access = CallerAccess(
             caller=loaded.caller,
             key_id=loaded.key_id,
@@ -238,8 +262,9 @@ class AccessService:
             key_expires_at=loaded.expires_at,
             legacy_owner=loaded.legacy_owner,
         )
-        lifetime = min(self._options.cache_ttl, loaded.expires_at - now)
-        self._contexts.put(cache_key, access, lifetime=lifetime)
+        if self._forget_count == forget_count_at_load:
+            lifetime = min(self._options.cache_ttl, loaded.expires_at - now)
+            self._contexts.put(cache_key, access, lifetime=lifetime)
         return access, ContextCache.MISS
 
     async def check_request(self, access: CallerAccess, request: AccessRequest) -> AccessContext:
@@ -267,6 +292,14 @@ class AccessService:
             HarborAuthorizationUnavailableError: The permission store could not be read.
         """
         note_caller(access)
+        try:
+            return await self._decide(access, request)
+        except Exception as error:
+            note_check_refusal(error)
+            raise
+
+    async def _decide(self, access: CallerAccess, request: AccessRequest) -> AccessContext:
+        """Build the context ``check_request`` allows, or raise its refusal."""
         tenant = _chosen_tenant(access, request)
         scope = scope_for(access.grants, tenant)
         narrowing = request.narrowing
@@ -335,14 +368,50 @@ class AccessService:
     def forget_key(self, key_id: ApiKeyId) -> None:
         """Drop every cached context of a key, for example after it is revoked here.
 
-        Only this process's cache is cleared. A load already in flight may still cache the
-        old context, which then lives at most ``cache_ttl``, and so may a context other
-        processes cached before the change.
+        Only this process's cache is cleared; another process keeps a context it cached
+        before the change for at most ``cache_ttl``. A load already in flight here is
+        answered but not cached, so it cannot bring the old context back.
 
         Args:
             key_id: Key whose cached contexts to drop.
         """
+        self._forget_count += 1
         self._contexts.discard_where(lambda access: access.key_id == key_id)
+
+    def _was_rejected(self, key_id: str, raw_key: str) -> bool:
+        """Tell whether the key is still known to be bad, without reading the store.
+
+        A stored key that was refused is compared again, so a guess at its secret never
+        shuts out the holder of the right one.
+        """
+        if self._unknown_key_ids.get(key_id) is not None:
+            return True
+        rejected = self._rejected_keys.get(key_id)
+        return rejected is not None and not self._is_usable(rejected, raw_key, self._clock())
+
+    async def _load_key(self, key_id: ApiKeyId, cache_key: str) -> LoadedKey | None:
+        """Read the key from the store, in a shared place unless it was verified lately.
+
+        Anyone can send invented keys, and each one costs a read. Only callers without a
+        recently verified key compete with them.
+        """
+        if self._verified_keys.get(cache_key) is not None:
+            return await self._reader.load_key(key_id)
+        async with self._unverified_read():
+            return await self._reader.load_key(key_id)
+
+    @asynccontextmanager
+    async def _unverified_read(self) -> AsyncIterator[None]:
+        """Hold one of the ``UNVERIFIED_KEY_READS`` places, or fail as unavailable."""
+        try:
+            async with asyncio.timeout(UNVERIFIED_KEY_WAIT.total_seconds()):
+                await self._unverified_reads.acquire()
+        except TimeoutError as exc:
+            raise KeyChecksBusyError("too many key checks are waiting") from exc
+        try:
+            yield
+        finally:
+            self._unverified_reads.release()
 
     def _is_usable(self, loaded: LoadedKey, raw_key: str, now: datetime) -> bool:
         """Tell whether the stored key matches, is unrevoked, unexpired and in this environment."""

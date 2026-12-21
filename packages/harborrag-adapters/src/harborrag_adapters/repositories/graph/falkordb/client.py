@@ -181,11 +181,23 @@ class FalkorDBClient(AsyncLifecycle):
                 else:
                     await self.raw.list_graphs()
 
-    async def write(self, statement: str, parameters: Mapping[str, Any]) -> object:
-        """Execute one parameterized FalkorDB write query."""
+    async def write(
+        self, statement: str, parameters: Mapping[str, Any], *, timeout_ms: int | None = None
+    ) -> object:
+        """Execute one parameterized FalkorDB write query.
+
+        Args:
+            statement: Cypher statement; every value travels in ``parameters``.
+            parameters: Values of the statement's parameters.
+            timeout_ms: Time limit of this query in milliseconds; None keeps the server's.
+
+        Returns:
+            The vendor's query result.
+        """
+        limit = {} if timeout_ms is None else {"timeout": timeout_ms}
         async with self._operation_slots:
             with self._translated("write"):
-                return await self.graph.query(statement, params=dict(parameters))
+                return await self.graph.query(statement, params=dict(parameters), **limit)
 
     async def read(
         self, statement: str, parameters: Mapping[str, Any], *, timeout_ms: int | None = None

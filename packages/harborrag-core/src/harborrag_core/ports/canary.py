@@ -24,11 +24,14 @@ class SinkSource:
         source_key: The source's key; for a corpus source, its corpus key.
         project_id: ID of the project that holds the source.
         source_id: ID that access grants name.
+        project_key: Corpus project key when the sink uses a different project ID.
+            Leave unset only when the project ID itself identifies the project key.
     """
 
     source_key: str
     project_id: ProjectId
     source_id: SourceId
+    project_key: str | None = None
 
 
 @runtime_checkable

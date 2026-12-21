@@ -23,6 +23,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp
 
 from harborrag_core.ports.source_freshness import SourceFreshness
+from harborrag_runtime.observability.access_telemetry import FINAL_CHECK_DROPS
 from harborrag_runtime.observability.http_tracing import ServerSpan, server_span
 from harborrag_runtime.observability.schedule_metrics import SCHEDULE_SLOT_METRICS
 
@@ -38,8 +39,8 @@ _SOURCE_LABELS = ("tenant", "source_scope_id", "connector_type")
 class ApiMetrics:
     """API, process and source freshness metrics isolated from the module-global registry.
 
-    The schedule slot counter is the process's own, because the slot worker runs in
-    this process and counts into it.
+    The schedule slot and final-check drop counters are the process's own, because the slot
+    worker and the searches run in this process and count into them.
 
     Args:
         version: The API release, exported as ``harborrag_api_info``.
@@ -53,6 +54,7 @@ class ApiMetrics:
         self._source_freshness = _SourceFreshnessCollector()
         self.registry.register(self._source_freshness)
         self.registry.register(SCHEDULE_SLOT_METRICS)
+        self.registry.register(FINAL_CHECK_DROPS)
 
         self._info = Gauge(
             "harborrag_api_info",

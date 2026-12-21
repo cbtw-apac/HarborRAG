@@ -90,13 +90,17 @@ def test_migration_grants_exactly_the_mirrored_tables_and_columns() -> None:
 
 
 def test_migration_never_grants_users_or_audit_log() -> None:
-    """Kills the mutants ``acl_users`` or ``acl_audit_log`` added to the frozen list."""
+    """Kills the mutants ``acl_users`` or ``acl_audit_log`` added to the frozen list.
+
+    The check that PUBLIC holds nothing on the access tables names both tables, so
+    only a GRANT on either counts.
+    """
     upgrade = _sql("upgrade")
 
     for table in ("acl_users", "acl_audit_log"):
         assert table in ACL_TABLES
         assert table not in ACL_READER_TABLES
-        assert not re.search(rf"\b{table}\b", upgrade)
+        assert not re.search(rf"\bGRANT \w+(?: \([^)]*\))? ON TABLE public\.{table}\b", upgrade)
 
 
 def test_projects_sources_and_documents_get_column_grants_only() -> None:

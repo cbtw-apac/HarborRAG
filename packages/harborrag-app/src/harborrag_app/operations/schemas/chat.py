@@ -14,7 +14,6 @@ from typing import Annotated, Any, Literal
 from pydantic import ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from harborrag_app.operations.schemas.common import ApiModel, VerbatimText
-from harborrag_core.schemas.ids import RESOURCE_ID_PATTERN
 
 MAX_TITLE_INPUT = 1_000
 """Input-hygiene cap on a session title, well above the stored length; the domain trims and truncates titles."""
@@ -104,8 +103,11 @@ class Message(ApiModel):
     )
 
 
+PROJECT_REF_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+MAX_PROJECT_REF_LENGTH = 128
 ProjectRef = Annotated[
-    str, StringConstraints(min_length=1, max_length=128, pattern=RESOURCE_ID_PATTERN)
+    str,
+    StringConstraints(min_length=1, max_length=MAX_PROJECT_REF_LENGTH, pattern=PROJECT_REF_PATTERN),
 ]
 """A project ID, as ``projects.id`` holds it."""
 ConnectionRef = Annotated[

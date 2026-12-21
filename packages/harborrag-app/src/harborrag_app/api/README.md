@@ -122,14 +122,18 @@ key check also reads.
 | `POST` `GET` | `/v1/admin/keys` | `admin`, `admin` | Issue a key to a user or a service group (`201`, `Cache-Control: no-store`, secret shown once); list keys without secrets |
 | `DELETE` | `/v1/admin/keys/{key_id}` | `admin`, `admin` | Revoke a key (`204`), always allowed, with the fixed reason "revoked through the admin API" |
 | `GET` | `/v1/admin/access/explain` | `admin`, `admin` | Whether `user_id` may read `document_id` now, and by which grant |
-| `GET` | `/v1/projects/{project_id}/connections` | `protected`, `reader` | The project's connections whose source the key's grants cover; `404 not_found` for a project outside the grants, and `422 validation_error` for a `project_id` that a search's `project_ids` would refuse |
+| `GET` | `/v1/projects/{project_id}/connections` | `protected`, `reader` | The project's connections whose source the key's grants cover; `404 not_found` for a project outside the grants |
 | `POST` `GET` | `/v1/chat/sessions` | `protected`, `reader` | Create a session scoped to one project for its life (`404 not_found` for a project that does not exist or lies outside the key's grants, and no session is created); list the caller's own, newest first, `q` searches titles |
 | `GET` | `/v1/chat/sessions/{session_id}/messages` | `protected`, `reader` | A session's messages, newest first, with citations, `trace_id` and `redacted`; an answer made under other access than the key has in the tenant now comes back with empty `content`, no citations and `redacted: true`. `404 not_found` for another reader's session |
 | `POST` | `/v1/chat/completions` | `protected`, `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off, reading only what the key's grants cover and never the knowledge graph; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE. A project or connection outside the grants is `404 not_found`, and a `facet.*` filter `403 graph_search_closed` |
 
 A search hit's `citation.locator`, a passage's `citation_locator` and a chat citation's
-`url` keep a source link only when it is a plain `http` or `https` page, without its query
-or fragment; any other link is left out. A locator holds only that `uri`, the
+`url` keep a source link only when it is a plain `http` or `https` page, without a signature
+or fragment. Any other link is left out, and so is a link to the host of
+`HARBORRAG_OBJECT_STORE_ENDPOINT_URL`, to Amazon S3, Google Cloud Storage or Azure Blob
+Storage, or with an object-store signature. The whole host counts, on any port and with
+its subdomains, so give the object store a name that no source site shares. A second,
+public name of the same store is not known to HarborRAG. A locator holds only that `uri`, the
 `source_element_ids` and the line, offset or page ranges.
 
 The calls of the users, groups, grants and keys routes are in
@@ -212,7 +216,10 @@ Each route checks, in order, the key, the tenant and the key's role; a failed ch
 reaches the handler:
 
 - A missing, invalid, expired or revoked key is `401 unauthenticated` with
-  `WWW-Authenticate: Bearer`, and one message whatever check failed.
+  `WWW-Authenticate: Bearer`, and one message whatever check failed. A revoked key can
+  keep working for up to `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60).
+- A tenant over 128 characters, or a header and query that disagree, is
+  `422 validation_error`.
 - A key belongs to one tenant, and a request that names none acts in it. A request names
   a tenant with `X-Tenant-Id` or `?tenant_id=`. Naming another tenant is `404 not_found`
   unless the key's grants span every tenant, and such a key that names none gets
@@ -224,7 +231,9 @@ reaches the handler:
   management routes (`/v1/admin/*`) need a tenant-wide grant of the route's role, so a
   project-scoped ingestor or admin gets `403 forbidden` on them for now.
 - Permissions that cannot be read are `503 dependency_unavailable`; there is no
-  unrestricted fallback.
+  unrestricted fallback. Keys not verified in the last hour share a few lookups at a time,
+  so a flood of invented keys cannot hold every database connection; one that waits over a
+  second for its turn gets the same `503`.
 
 ### `GET /v1/me`
 

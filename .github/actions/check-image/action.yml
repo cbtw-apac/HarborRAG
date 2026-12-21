@@ -1,0 +1,49 @@
+name: Check CPU image
+description: Build one image on the shared builder and verify it without a network.
+inputs:
+  image:
+    description: Image name and Dockerfile suffix
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build and load the image
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+      with:
+        context: .
+        file: deploy/docker/Dockerfile.${{ inputs.image }}
+        build-args: HARBORRAG_GIT_REVISION=${{ github.sha }}
+        tags: harborrag-${{ inputs.image }}:ci
+        load: true
+        no-cache: ${{ github.event_name == 'schedule' }}
+        cache-from: type=gha,scope=${{ inputs.image }}
+        cache-to: type=gha,mode=max,scope=${{ inputs.image }},ignore-error=true
+    - name: Smoke-test without a network
+      env:
+        IMAGE: ${{ inputs.image }}
+      shell: bash
+      run: |
+        case "$IMAGE" in
+          api) args=(python -c "from harborrag_app.api.app import create_fastapi_app") ;;
+          cli) args=(--help) ;;
+          mcp) args=(--check) ;;
+          temporal-worker) args=(python -c "import harborrag_runtime.temporal.worker") ;;
+          *) exit 1 ;;
+        esac
+        docker run --rm --network none "harborrag-$IMAGE:ci" "${args[@]}"
+    # The UI image is a layer on the MCP image, so it builds from the one above.
+    - name: Build the MCP UI image
+      if: inputs.image == 'mcp'
+      shell: bash
+      run: >-
+        docker build --builder default
+        --file deploy/docker/Dockerfile.mcp-ui
+        --build-arg HARBORRAG_MCP_IMAGE=harborrag-mcp:ci
+        --build-arg "HARBORRAG_GIT_REVISION=${GITHUB_SHA}"
+        --tag harborrag-mcp-ui:ci
+        .
+    # --check, not --help: --help exits before the entrypoint verifies the ui extra.
+    - name: Run the MCP UI check inside the image
+      if: inputs.image == 'mcp'
+      shell: bash
+      run: docker run --rm --network none harborrag-mcp-ui:ci --check

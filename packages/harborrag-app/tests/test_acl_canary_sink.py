@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import os
 import shutil
 import stat
-import tempfile
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from datetime import timedelta
@@ -23,10 +21,10 @@ from canary_stack import (
     TENANT,
     WORKER_ROOT,
     Stack,
+    deny_creation,
     sink_source,
 )
 
-from harborrag_app.cli import acl_canary_sink
 from harborrag_app.cli.acl_canary_sink import CANARY_FOLDER, OperationsSourceSink, SinkPolling
 from harborrag_app.operations import ConnectionRef, Scope
 from harborrag_app.operations.schemas.connections import (
@@ -736,7 +734,7 @@ async def test_sink_check_of_held_sources_refuses_an_unusable_one_in_any_tenant(
         await sink.check_held_sources()
 
     _assert_names_only(str(raised.value), "tenantb", "reset again")
-    assert set(stack.operation_ids()) == {"get_connection"}
+    assert set(stack.operation_ids()) == {"get_connection", "list_connections"}
 
 
 @pytest.mark.asyncio
@@ -831,12 +829,11 @@ async def test_sink_refuses_a_source_folder_it_cannot_write(
     await sink.ensure_project(PROJECT)
     folder = host_root / SOURCE_FOLDER
     if problem == "cannot create":
-        failure = PermissionError(errno.EACCES, "Permission denied", str(folder / ".probe"))
-        monkeypatch.setattr(tempfile, "mkstemp", lambda **_: (_ for _ in ()).throw(failure))
+        deny_creation(monkeypatch, folder)
     else:
         folder.mkdir(parents=True)
         (folder / DOCUMENTS[0].name).write_text("left by another user", encoding="utf-8")
-        monkeypatch.setattr(acl_canary_sink.os, "geteuid", lambda: os.getuid() + 1)
+        monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
     del stack.calls[:]
 
     with pytest.raises(HarborUnavailableError) as raised:

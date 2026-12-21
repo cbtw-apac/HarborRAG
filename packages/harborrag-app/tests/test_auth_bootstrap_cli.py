@@ -5,14 +5,18 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import logging
 import os
 import sqlite3
 import stat
+import traceback
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from click.testing import Result
 from typer.testing import CliRunner
 
 from harborrag_adapters.repositories.database.control_plane.access_admin_store import (
@@ -20,7 +24,7 @@ from harborrag_adapters.repositories.database.control_plane.access_admin_store i
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
 from harborrag_app.cli.commands import auth_bootstrap, auth_keys
-from harborrag_app.cli.main import app
+from harborrag_app.cli.main import app, main
 from harborrag_core.contracts.errors import (
     HarborAlreadyExistsError,
     HarborAuthorizationUnavailableError,
@@ -28,12 +32,15 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.api_keys import parse_key
+from harborrag_core.security.context import PLATFORM_TENANT_ID
 from harborrag_engine.security import BootstrapRequest
+from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.security import access_operations, api_key_operations
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 TENANT = "CANARY-CBTW"
+CLI_BOUNDARY_LOGGER = "harborrag.app.cli.invoke"
 ACL_TABLES = (
     "tenants",
     "acl_users",
@@ -49,6 +56,7 @@ PRINTED_FIELDS = {
     "group_id",
     "grant_id",
     "key_id",
+    "environment",
     "expires_at",
     "secret_written_to",
 }
@@ -57,6 +65,15 @@ PRINTED_FIELDS = {
 @pytest.fixture(autouse=True)
 def _no_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("harborrag_app.cli.project.find_legacy_checkout", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _management_dsn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Name the test's control database in the DSN file every command refuses to start without."""
+    dsn_file = tmp_path / "management.dsn"
+    dsn_file.write_text(os.environ["HARBORRAG_CONTROL_DB_URL"], encoding="utf-8")
+    dsn_file.chmod(0o600)
+    monkeypatch.setenv(auth_keys.MANAGEMENT_DSN_FILE_ENV, str(dsn_file))
 
 
 @pytest.fixture
@@ -99,8 +116,8 @@ def _audit_actions(database: Path) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize(
     "tenant",
-    ["", " CANARY-CBTW", "CANARY-CBTW ", "*", "T" * 129],
-    ids=["blank", "leading-space", "trailing-space", "all-tenants", "129-chars"],
+    ["", " CANARY-CBTW", "CANARY-CBTW ", "*", PLATFORM_TENANT_ID, "T" * 129],
+    ids=["blank", "leading-space", "trailing-space", "all-tenants", "platform", "129-chars"],
 )
 def test_malformed_tenant_is_refused_before_any_file_or_row(
     database: Path, tmp_path: Path, tenant: str
@@ -142,6 +159,62 @@ def test_bad_key_name_is_refused_before_any_directory_is_created(
     assert not output.parent.exists()
 
 
+def test_missing_dsn_file_is_refused_before_any_directory_is_created(
+    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutant killed: the DSN file read only after the destination's directories exist."""
+    monkeypatch.delenv(auth_keys.MANAGEMENT_DSN_FILE_ENV)
+    output = tmp_path / "refused" / "admin.key"
+    before = _row_counts(database)
+
+    result = _bootstrap(output, "-o", "json")
+
+    assert result.exit_code == 1
+    assert auth_keys.MANAGEMENT_DSN_FILE_ENV in _error(result)["message"]
+    assert not output.parent.exists()
+    assert _row_counts(database) == before
+
+
+@pytest.mark.parametrize("tenant", ["", f"{TENANT}\n"])
+def test_revoke_owner_refuses_an_invalid_explicit_tenant(
+    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tenant: str
+) -> None:
+    """An empty explicit tenant must never redirect a bulk revocation to the default."""
+    output = tmp_path / "first.key"
+    bootstrap = _bootstrap(output, "-o", "json")
+    assert bootstrap.exit_code == 0
+    owner = "user:" + json.loads(bootstrap.stdout)["user_id"]
+    monkeypatch.setenv("HARBORRAG_TENANT_ID", TENANT)
+    result = CliRunner().invoke(
+        app, ["auth", "keys", "revoke", "--tenant", tenant, "--owner", owner, "--reason", "lost"]
+    )
+
+    assert result.exit_code == 2
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT revoked_at FROM acl_api_keys").fetchall() == [(None,)]
+
+
+def test_revoke_by_id_ignores_an_invalid_default_tenant(
+    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bad default must not prevent an operator revoking a lost key by ID."""
+    output = tmp_path / "first.key"
+    assert _bootstrap(output, "-o", "json").exit_code == 0
+    key_id = _written_key_id(output)
+    monkeypatch.setenv("HARBORRAG_TENANT_ID", "invalid\n")
+
+    result = CliRunner().invoke(
+        app, ["auth", "keys", "revoke", "--key-id", key_id, "--reason", "lost"]
+    )
+
+    assert result.exit_code == 0, result.stderr
+    with sqlite3.connect(database) as connection:
+        row = connection.execute(
+            "SELECT revoked_at FROM acl_api_keys WHERE key_id = ?", (key_id,)
+        ).fetchone()
+    assert row is not None and row[0] is not None
+
+
 def test_reissue_gives_the_existing_admin_a_new_key_after_its_key_was_revoked(
     database: Path, tmp_path: Path
 ) -> None:
@@ -167,7 +240,7 @@ def test_reissue_gives_the_existing_admin_a_new_key_after_its_key_was_revoked(
     assert stat.S_IMODE(output.stat().st_mode) == 0o600
     printed = json.loads(result.stdout)
     assert printed["key_id"] == _written_key_id(output)
-    assert set(printed) == {"tenant_id", "user_id", "key_id", "expires_at", "secret_written_to"}
+    assert set(printed) == PRINTED_FIELDS - {"group_id", "grant_id"}
     counts = _row_counts(database)
     assert (counts["acl_users"], counts["acl_api_keys"]) == (1, 2)
     action, actor = _audit_actions(database)[-1]
@@ -359,16 +432,109 @@ def test_migrate_flag_reaches_the_schema_check_before_the_bootstrap(
 
 
 def test_failed_bootstrap_after_migrating_leaves_stderr_as_the_error_envelope(
-    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    cli_project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Mutant killed: the held migration notice is printed although the command failed."""
-    monkeypatch.delenv("HARBORRAG_LOG_LEVEL", raising=False)
-    monkeypatch.setattr(api_key_operations, "ensure_key_schema", AsyncMock(return_value=True))
+    """The whole command, with the CLI's own log handler, prints nothing but the envelope.
 
-    result = _bootstrap(tmp_path / "admin.key", "--migrate", "-o", "json", email="not-an-email")
+    The settings are stubbed, because the SQLite warning of real ones releases the held
+    notices. Mutant killed: the held migration notice released although the command failed.
+    """
+    monkeypatch.chdir(cli_project)
+    monkeypatch.delenv("HARBORRAG_LOG_LEVEL", raising=False)
+    monkeypatch.setattr(logging.getLogger("harborrag"), "handlers", [])
+    settings = RuntimeSettings(control_db_url="postgresql+asyncpg://u:p@localhost/d", env="dev")
+    monkeypatch.setattr(auth_bootstrap, "runtime_settings", lambda: settings)
+    monkeypatch.setattr(api_key_operations, "ensure_key_schema", AsyncMock(return_value=True))
+    refusal = AsyncMock(side_effect=HarborAlreadyExistsError("taken", existing_id="x"))
+    monkeypatch.setattr(access_operations, "bootstrap_admin", refusal)
+    arguments = ["auth", "bootstrap-admin", "--tenant", TENANT, "--email", "a@example.com"]
+    arguments += ["--name", "Admin", "--expires-in", "1d", "--migrate", "-o", "json"]
+    capsys.readouterr()
+
+    code = main([*arguments, "--secret-output", str(tmp_path / "admin.key")])
+
+    assert code == 4
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "already_exists"
+
+
+@pytest.mark.parametrize("command", [_bootstrap, _reissue], ids=["bootstrap", "reissue"])
+@pytest.mark.parametrize(
+    ("field", "extra"),
+    [
+        ("email", ("--email", "not-an-email")),
+        ("lifetime", ("--expires-in", "8d")),
+        ("lifetime", ("--expires-in", "59m")),
+    ],
+    ids=["email", "lifetime-too-long", "lifetime-too-short"],
+)
+def test_a_request_the_service_would_refuse_is_refused_before_migrating(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: Callable[..., Result],
+    field: str,
+    extra: tuple[str, ...],
+) -> None:
+    """A typo in an option neither migrates the control database nor creates a directory.
+
+    Mutant killed: the request checked only by the service, after ``--migrate`` ran.
+    """
+    ensure = AsyncMock(return_value=True)
+    monkeypatch.setattr(api_key_operations, "ensure_key_schema", ensure)
+    output = tmp_path / "refused" / "admin.key"
+
+    result = command(output, "--migrate", "-o", "json", *extra)
 
     assert result.exit_code == 2
-    assert _error(result)["code"] == "validation_error"
+    assert [item["field"] for item in _error(result)["details"]] == [field]
+    ensure.assert_not_awaited()
+    assert not output.parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("option", "field"), [("--name", "display_name"), ("--group-name", "group_name")]
+)
+def test_a_blank_name_is_refused_before_migrating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, field: str
+) -> None:
+    """Mutant killed: the two names that only a bootstrap takes left out of the early check."""
+    ensure = AsyncMock(return_value=True)
+    monkeypatch.setattr(api_key_operations, "ensure_key_schema", ensure)
+
+    result = _bootstrap(tmp_path / "admin.key", "--migrate", "-o", "json", option, " ")
+
+    assert result.exit_code == 2
+    assert [item["field"] for item in _error(result)["details"]] == [field]
+    ensure.assert_not_awaited()
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["named", "defaulted"])
+def test_the_keys_environment_is_printed_and_a_defaulted_one_is_pointed_out(
+    database: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    named: bool,
+) -> None:
+    """A production server refuses a ``dev`` key, so a forgotten variable must show.
+
+    Mutants killed: the environment not printed, and the notice missing or given always.
+    """
+    if named:
+        monkeypatch.setenv("HARBORRAG_ENV", "dev")
+    else:
+        monkeypatch.delenv("HARBORRAG_ENV", raising=False)
+
+    output = tmp_path / "admin.key"
+
+    result = _bootstrap(output, "-o", "json")
+
+    assert result.exit_code == 0, result.stderr
+    environment = json.loads(result.stdout)["environment"]
+    assert output.read_text(encoding="ascii").startswith(f"hrk_{environment}_v1_")
+    assert ("HARBORRAG_ENV is not set" in caplog.text) is not named
 
 
 def test_dangling_symlink_output_is_refused_before_touching_store(
@@ -461,6 +627,51 @@ def test_a_failed_directory_sync_removes_the_file(
     assert not output.exists()
 
 
+def test_each_directory_the_command_creates_is_synced_into_its_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a new machine the secret's whole path survives a power loss, not only its last part.
+
+    Mutant killed: only the secret's own directory synced, so ``~/.harborrag`` can vanish
+    with the one copy of a committed key's secret.
+    """
+    synced: list[int] = []
+    real_fsync = os.fsync
+
+    def record(descriptor: int) -> None:
+        synced.append(os.fstat(descriptor).st_ino)
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", record)
+
+    auth_keys.check_secret_output(tmp_path / ".harborrag" / "keys" / "admin.key")
+
+    assert synced == [tmp_path.stat().st_ino, (tmp_path / ".harborrag").stat().st_ino]
+
+
+def test_a_platform_that_cannot_open_a_directory_still_gets_its_secret_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to open a directory, so its sync is skipped there.
+
+    Mutant killed: the directory synced on every platform, so no bootstrap can deliver.
+    """
+    real_open = os.open
+
+    def refuse_directories(path: Path, flags: int, mode: int = 0o777) -> int:
+        if Path(path).is_dir():
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_open(path, flags, mode)
+
+    monkeypatch.delattr(os, "O_DIRECTORY")
+    monkeypatch.setattr(os, "open", refuse_directories)
+    output = tmp_path / "admin.key"
+
+    auth_keys.write_secret_file(output, "hrk_x")
+
+    assert output.read_text(encoding="ascii") == "hrk_x\n"
+
+
 def test_a_file_this_run_did_not_create_is_never_removed(tmp_path: Path) -> None:
     """Mutant killed: cleanup runs for an O_EXCL collision and deletes someone else's file."""
     output = tmp_path / "admin.key"
@@ -526,6 +737,38 @@ def test_commit_definitively_refused_after_the_file_was_written_removes_the_file
     assert "hrk_" not in result.stderr
 
 
+def _logged_traceback(caplog: pytest.LogCaptureFixture) -> str:
+    """Return the traceback the CLI's error boundary logged, not what a driver logged."""
+    (failure,) = [record for record in caplog.records if record.name == CLI_BOUNDARY_LOGGER]
+    assert failure.exc_info is not None
+    return "".join(traceback.format_exception(failure.exc_info[1]))
+
+
+def test_a_store_failure_before_the_commit_removes_the_file_and_is_unavailable(
+    database: Path,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A login that may not write, or a lock that timed out, leaves nothing to check by hand.
+
+    Mutants killed: the failure reported as an unknown outcome, which keeps the secret of
+    a key that never existed and tells the operator to look for it; and its cause lost.
+    """
+    caplog.set_level(logging.DEBUG, logger=CLI_BOUNDARY_LOGGER)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE acl_audit_log")
+    output = tmp_path / "admin.key"
+
+    result = _bootstrap(output, "-o", "json")
+
+    assert result.exit_code == 6, result.stderr
+    assert _error(result)["code"] == "dependency_unavailable"
+    assert "nothing was created" in _error(result)["message"]
+    assert not output.exists()
+    assert "no such table: acl_audit_log" in _logged_traceback(caplog)
+    assert "hrk_" not in _logged_traceback(caplog) + result.stderr
+
+
 def _written_key_id(output: Path) -> str:
     parsed = parse_key(output.read_text(encoding="ascii").strip())
     assert parsed is not None
@@ -538,9 +781,14 @@ def _written_key_id(output: Path) -> str:
     ids=["store_unavailable", "connection_lost"],
 )
 def test_unknown_commit_outcome_keeps_the_file_and_names_the_key_and_the_check(
-    database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+    database: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: Exception,
 ) -> None:
-    """Mutant killed: the file is removed although the commit may have succeeded."""
+    """Keep the key file and log the cause when the commit may have succeeded."""
+    caplog.set_level(logging.DEBUG, logger=CLI_BOUNDARY_LOGGER)
     _refuse_commit(monkeypatch, failure)
     output = tmp_path / "admin.key"
 
@@ -552,7 +800,11 @@ def test_unknown_commit_outcome_keeps_the_file_and_names_the_key_and_the_check(
     assert error["details"] == {"key_id": key_id, "secret_written_to": str(output)}
     assert "unknown" in error["message"]
     assert f"harborrag auth keys list --tenant {TENANT}" in error["message"]
-    assert "hrk_" not in result.stderr
+    assert "may still be finishing" in error["message"]
+    assert "new --secret-output" in error["message"]
+    assert "delete the file and" not in error["message"]
+    assert f"{type(failure).__name__}: {failure}" in _logged_traceback(caplog)
+    assert "hrk_" not in _logged_traceback(caplog) + result.stderr
 
 
 def test_interrupt_during_the_commit_keeps_the_file_and_logs_the_key_id(
@@ -661,14 +913,14 @@ def test_output_appearing_after_the_check_writes_nothing_and_is_left_untouched(
     output = tmp_path / "admin.key"
     target = tmp_path / "elsewhere.key"
 
-    def plant() -> str:
+    async def plant(*args: object, **kwargs: object) -> bool:
         if planted == "file":
             output.write_text("keep me\n", encoding="ascii")
         else:
             output.symlink_to(target)
-        return "op@host"
+        return False
 
-    monkeypatch.setattr(auth_bootstrap, "operator_identity", plant)
+    monkeypatch.setattr(api_key_operations, "ensure_key_schema", plant)
     before = _row_counts(database)
 
     result = _bootstrap(output, "-o", "json")

@@ -106,8 +106,6 @@ LEAK_TOKENS = frozenset({*(source.canary for source in CANARY_CORPUS.sources), S
 """Every canary token and the superseded CPM version's token."""
 SIGNED_URI = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
 """A presigned object-store link, as an ingested locator could hold one."""
-UNSIGNED_URI = "https://minio.example.test/artifacts/k"
-"""``SIGNED_URI`` without its query, which is what a citation may show."""
 S3_URI = "s3://canary-artifacts/chunks/tech.jsonl"
 """An object-store address, which a citation never shows."""
 OBJECT_STORE_MARKERS = ("X-Amz-Signature", "X-Amz-Credential", "s3://", "file://")
@@ -297,18 +295,18 @@ async def test_bypass_picker_on_an_ungranted_or_unknown_project_is_identical_404
     ["p" * 129, "%1C", "-leading-dash"],
     ids=["too_long", "separator", "leading_dash"],
 )
-async def test_picker_refuses_a_project_id_a_search_would_refuse(
+async def test_a_project_id_no_project_can_have_is_not_found_without_a_lookup(
     client: AsyncClient, world: CanarySearchWorld, service: _PickerApp, project_id: str
 ) -> None:
-    """A project ID outside a search's ``project_ids`` rule is a 422 before the access check.
+    """An ID outside a search's ``project_ids`` rule gets the one 404 before the access check.
 
-    Mutant killed: the picker's path taking any string, which passes up to the server's URL
-    limit to the permission store's lookup and answers 404.
+    Mutants killed: the ID passed to the permission store's lookup, up to the server's URL
+    limit; and a 422, which breaks clients of the earlier release that read a 404.
     """
     response = await _picker(client, world, "hr.user", project_id)
 
-    assert response.status_code == 422, response.text
-    assert response.json()["error"]["code"] == "validation_error"
+    assert response.status_code == 404, response.text
+    assert envelope(response) == NOT_FOUND
     assert service.access_requests == []
     assert world.raw_calls == []
 
@@ -549,11 +547,11 @@ async def test_new_turn_prompt_leaves_out_answers_made_before_a_grant_change(
 
     hr.user's first answer quotes the CPM canary. HR then loses its CPM grant, the access
     cache expires, and hr.user asks again in classic mode. Neither the scope check nor the
-    answer prompt holds the earlier answer or the canary; both still hold the earlier
-    question.
+    answer prompt holds the earlier answer or the canary. The answer prompt leaves the
+    earlier question out too, because a question alone breaks the order of turns.
 
-    Mutant killed: the history read without the fingerprint check, which replays the
-    earlier answer, CPM text included, to the model.
+    Mutants killed: the history read without the fingerprint check, which replays the
+    earlier answer, CPM text included, to the model; and the question sent without it.
     """
     service.chat.answer = QUOTING_ANSWER
     session_id = await _session(client, world, "hr.user")
@@ -567,8 +565,8 @@ async def test_new_turn_prompt_leaves_out_answers_made_before_a_grant_change(
     for prompt in (gate_prompt, answer_prompt):
         assert CPM_CANARY not in prompt
         assert first["answer"] not in prompt
-        assert QUESTION in prompt
         assert FOLLOW_UP in prompt
+    assert QUESTION not in answer_prompt
     assert RHR_CANARY in answer_prompt
 
 
@@ -602,8 +600,7 @@ async def test_new_turn_prompt_leaves_out_answers_written_before_acl(
 ) -> None:
     """An answer stored with no fingerprint never reaches the model in a later turn.
 
-    The answer stored after it under hr.user's current fingerprint does, and so do both
-    questions.
+    The exchange stored after it under hr.user's current fingerprint does.
 
     Mutant killed: a missing fingerprint treated as a match, which replays every answer
     written before access control to the model.
@@ -626,11 +623,12 @@ async def test_new_turn_prompt_leaves_out_answers_written_before_acl(
 
     await _follow_up(client, world, session_id)
 
-    for prompt in _last_prompts(service):
+    gate_prompt, answer_prompt = _last_prompts(service)
+    for prompt in (gate_prompt, answer_prompt):
         assert PRE_ACL_ANSWER not in prompt
         assert CURRENT_ANSWER in prompt
-        assert QUESTION in prompt
         assert SECOND_QUESTION in prompt
+    assert QUESTION not in answer_prompt
 
 
 async def _evidence(
@@ -683,7 +681,7 @@ async def test_bypass_evidence_by_id_outside_grants_matches_unknown(
 async def test_evidence_by_id_inside_grants_returns_text_and_a_safe_locator(
     linked_client: AsyncClient, linked_world: CanarySearchWorld
 ) -> None:
-    """hr.user reads the CPM canary chunk whole, and its presigned link comes back without query.
+    """hr.user reads the CPM canary chunk whole, and its presigned link is left out.
 
     Mutants killed: both sanitizing layers removed, the engine reader's and the response
     schema's, which returns the signature; the final check dropping a chunk the key may read.
@@ -702,10 +700,9 @@ async def test_evidence_by_id_inside_grants_returns_text_and_a_safe_locator(
         "text": document.text,
         "document_title": CANARY_DOCUMENT_NAME,
         "section_path": [CANARY_DOCUMENT_NAME],
-        "citation_locator": {"uri": UNSIGNED_URI, "source_element_ids": []},
+        "citation_locator": {"source_element_ids": []},
     }
     assert CPM_CANARY in response.json()["text"]
-    assert "?" not in response.json()["citation_locator"]["uri"]
 
 
 @pytest.mark.asyncio
@@ -804,14 +801,10 @@ async def _chat_reads(
 async def _history_reads(
     client: AsyncClient, world: CanarySearchWorld, key_name: str
 ) -> list[Response]:
-    """Ask ``URL_QUESTION`` in a new session, then read the session's messages back.
-
-    A key the session route refuses gets only that refusal.
-    """
+    """Ask ``URL_QUESTION`` in a new session, then read the session's messages back."""
     headers = bearer(world.keys[key_name])
     created = await client.post(SESSIONS_PATH, json={}, headers=headers)
-    if created.status_code != 201:
-        return [created]
+    assert created.status_code == 201, created.text
     session_id = str(created.json()["session_id"])
     asked = await client.post(
         CHAT_PATH,
@@ -819,7 +812,7 @@ async def _history_reads(
         headers=headers,
     )
     history = await client.get(f"{SESSIONS_PATH}/{session_id}/messages", headers=headers)
-    return [created, asked, history]
+    return [asked, history]
 
 
 URL_READS: dict[str, Callable[[AsyncClient, CanarySearchWorld, str], Awaitable[list[Response]]]] = {
@@ -864,9 +857,11 @@ async def test_bypass_no_object_storage_url_in_any_response(
 
     The CPM chunks cite a presigned link and the TECH chunks an ``s3://`` address. Search,
     evidence by ID, chat and a session's history show each link as an http or https page
-    without query or fragment, or not at all. A key that may not read CPM never sees the
-    object-store host. Search and evidence by ID still show the canary text the key may
-    read.
+    without query or fragment, or not at all, and never the object-store host.
+
+    Each response still shows the canary text the key may read, cited or whole, so a failed
+    request or an answer without citations does not pass. Only an evidence read of a source
+    the key may not read is refused.
 
     Mutant killed: one route mapping the raw locator, such as the evidence route.
     """
@@ -874,18 +869,20 @@ async def test_bypass_no_object_storage_url_in_any_response(
     responses = await URL_READS[route](linked_client, linked_world, key_name)
     text = "\n".join(response.text for response in responses)
     links = [link for response in responses for link in _links(response.json())]
-    readable = _readable(key_name)
+    expected = _readable(key_name) & {CPM_CANARY, TECH_CANARY}
 
+    if route == "evidence":
+        assert [response.status_code for response in responses] == [
+            200 if token in expected else 404 for token in (CPM_CANARY, TECH_CANARY)
+        ]
+    else:
+        assert {response.status_code for response in responses} == {200}
+        for response in responses:
+            assert {token for token in expected if token not in response.text} == set()
+    assert {token for token in expected if token not in text} == set()
     assert {marker for marker in OBJECT_STORE_MARKERS if marker in text} == set()
     assert {link for link in links if not _is_bare_web_page(link)} == set()
-    if CPM_CANARY in readable:
-        assert {link for link in links if "minio" in link} <= {UNSIGNED_URI}
-    else:
-        assert "minio" not in text
-    if route in {"search", "evidence"}:
-        assert {
-            token for token in readable & {CPM_CANARY, TECH_CANARY} if token not in text
-        } == set()
+    assert "minio" not in text
 
 
 @pytest.mark.asyncio
@@ -938,7 +935,7 @@ def test_evidence_openapi_documents_every_error() -> None:
     assert (operation["x-access"], operation["x-action"]) == ("protected", "read_document")
     assert operation["x-min-role"] == "reader"
     responses = operation["responses"]
-    for status in ("401", "404", "422", "503"):
+    for status in ("401", "404", "422", "503", "504"):
         assert responses[status]["content"]["application/json"]["schema"] == {
             "$ref": "#/components/schemas/Error"
         }, status

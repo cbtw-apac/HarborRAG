@@ -79,6 +79,7 @@ _QDRANT_CASES = [
     (_http(429), HarborStorageRateLimitError, True),
     (_http(400), HarborStorageValidationError, False),
     (_http(422), HarborStorageValidationError, False),
+    (_grpc(grpc.StatusCode.RESOURCE_EXHAUSTED), HarborStorageRateLimitError, True),
     (_grpc(grpc.StatusCode.UNAVAILABLE), HarborStorageConnectionError, True),
     (_grpc(grpc.StatusCode.DEADLINE_EXCEEDED), HarborStorageTimeoutError, True),
     (_grpc(grpc.StatusCode.INVALID_ARGUMENT), HarborStorageValidationError, False),
