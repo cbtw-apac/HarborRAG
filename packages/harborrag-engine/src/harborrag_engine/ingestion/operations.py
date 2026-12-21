@@ -470,7 +470,9 @@ async def _tenant_run(runs: IngestionRuns, *, tenant_id: str, ingestion_id: str)
 def _document_item(result: StoredTaskDocumentResult) -> dict[str, Any]:
     document_id = str(result.document_id)
     base = {
-        "document_ref": str(result.result.get("source_item_id") or document_id),
+        "document_ref": str(
+            result.result.get("title") or result.result.get("source_item_id") or document_id
+        ),
         "document_id": document_id,
         # TODO: record per-document duration so duration_ms can be filled.
         "duration_ms": None,

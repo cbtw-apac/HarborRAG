@@ -316,7 +316,9 @@ def _failure_item(failure: StoredFailure, index: Mapping[str, Connection]) -> di
         "failure_id": failure_id(failure.task_id, failure.document_id),
         "ingestion_id": failure.task_id,
         "connection_ref": connection.ref if connection is not None else failure.source_key,
-        "document_ref": str(result.get("source_item_id") or failure.document_id),
+        "document_ref": str(
+            result.get("title") or result.get("source_item_id") or failure.document_id
+        ),
         "stage": spec_stage(stage if isinstance(stage, str) else None),
         "error_category": category,
         "message": f"Document ingestion failed: {category}",
