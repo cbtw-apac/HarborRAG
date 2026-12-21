@@ -86,11 +86,12 @@ server, and give each deployment its own Temporal namespace.
 - A change that would leave a tenant without an admin is refused. [#187](https://github.com/cbtw-apac/HarborRAG/pull/187)
 - Validation errors no longer repeat a submitted value or the name of an unknown field. [#187](https://github.com/cbtw-apac/HarborRAG/pull/187)
 - **Breaking.** Chat answers only from what your key may read: a project or connection outside its grants answers not found, and chat no longer reads the knowledge graph. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
-- **Breaking.** Chat from the command line reads the whole tenant it acts in, whatever the corpus-sharing settings, and outside development it needs the read-only access database login. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
+- **Breaking.** Chat from the command line reads the whole tenant it acts in, and outside development it needs the read-only access database login. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - Runs started with a personal key record its user; with a service key they record the key's group. [#192](https://github.com/cbtw-apac/HarborRAG/pull/192)
 - **Breaking.** A session's history leaves out the text and citations of any answer given before your key's access changed, and of every answer stored before this release, and later turns no longer send those answers to the model. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
 - **Breaking.** The connection picker lists only the connections your key may read, and a project outside its grants answers not found. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
 - Search hits say where each passage sits in its document, such as its page or line range. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
+- **Breaking.** A tenant ID with whitespace or an invisible or control character is refused as invalid over HTTP instead of answering not found, and the command line refuses the wildcard tenant, and any other tenant ID a tenant record would refuse, before the command runs. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
 #### harborrag-core
 
@@ -99,6 +100,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** Graph storage plug-ins must now accept source labels on every write. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - **Breaking.** Vector store plug-ins must take the caller's access on every search and refuse a call without it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 - **Breaking.** Graph store plug-ins must refuse a traversal that carries no access scope. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
+- **Breaking.** The Python SDK's access context and scope refuse a tenant ID that a tenant record would refuse, such as the wildcard or one with whitespace. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
 #### harborrag-adapters
 
@@ -111,6 +113,8 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** An ingestion run started before the upgrade fails instead of indexing without labels. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - A new document version is published only when its document and every chunk carry the run's source labels. [#186](https://github.com/cbtw-apac/HarborRAG/pull/186)
 - The final-check drop counter replaces the old stale-candidate rejection counter. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- **Breaking.** Rows that an older command line stored in the wildcard tenant belong to no tenant any more: listings skip them with a warning, and the upgrade guide shows how to remove them. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
+- Background summaries need only their own approval, which covers every source with published documents in the worker's tenant, so a worker that set it without the old corpus setting now starts and summarizes. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
 #### harborrag-engine
 
@@ -122,6 +126,7 @@ server, and give each deployment its own Temporal namespace.
 #### Deployment
 
 - The development setup now gives the local MCP server a read-only database login for permission checks. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
+- The Compose worker now receives the summary processing revision, so changing it takes effect. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
 #### harborrag-mcp-server
 
@@ -131,12 +136,26 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** `vector_search` searches passages only: its graph mode and graph observation option are gone. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - **Breaking.** The source list over MCP shows only the sources your key may read that have labelled documents, and gives the project and source IDs a search can narrow to. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - **Breaking.** The Explorer offers evidence search, reading and the source list only. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- **Breaking.** A tenant ID with whitespace or an invisible or control character is refused as invalid instead of trimmed or looked up, as the HTTP API refuses it. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
 ### Removed
 
 #### harborrag-app
 
 - **Breaking.** `harborrag auth keys create` is removed; a tenant's first key comes from `harborrag auth bootstrap-admin`, and keys from earlier releases keep working as their old owner. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- The doctor no longer reports a corpus mode, and the command line no longer reads the removed settings from the API env file. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
+
+#### harborrag-runtime
+
+- **Breaking.** The shared-tenant corpus settings are gone: every service refuses to start while one is still set, and a group that should read a whole tenant needs a tenant-wide reader grant. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
+
+#### harborrag-core
+
+- **Breaking.** The Python SDK's access context no longer takes a corpus mode, and the shared-tenant helpers are gone; give each request a scope instead. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
+
+#### harborrag-engine
+
+- **Breaking.** The old API key verifier is gone; keys are checked only through the access service. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
 ### Fixed
 
