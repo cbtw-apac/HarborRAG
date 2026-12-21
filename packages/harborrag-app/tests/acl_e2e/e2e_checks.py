@@ -10,10 +10,19 @@ import json
 import logging
 from collections.abc import Mapping
 from copy import copy
+from dataclasses import dataclass
 
 import httpx
 from e2e_expected import expected_sources
-from e2e_target import Column, content_tokens, item_sources, text_sources
+from e2e_target import (
+    MUST_FIND,
+    READABLE_SOURCES,
+    Column,
+    content_tokens,
+    item_sources,
+    leaked_tokens,
+    text_sources,
+)
 from opentelemetry.sdk.trace import ReadableSpan
 
 from harborrag_core.security.canary_corpus import CANARY_CORPUS
@@ -21,14 +30,18 @@ from harborrag_core.security.canary_corpus import CANARY_CORPUS
 UNAVAILABLE = "dependency_unavailable"
 MCP_UNAVAILABLE_PREFIX = "unavailable:"
 STANDARD_RECORD_FIELDS = frozenset(logging.makeLogRecord({}).__dict__) | {"message", "asctime"}
-NOTE_MARKERS = {
-    doc.text: f"{doc.source_key}/{doc.name}" for doc in CANARY_CORPUS.documents if not doc.is_canary
-}
+NOTES = tuple(doc for doc in CANARY_CORPUS.documents if not doc.is_canary)
 
 
-def document_markers(text: str) -> set[str]:
-    """Identify live and stale canaries and ordinary corpus notes in a payload."""
-    return set(content_tokens(text)) | {name for note, name in NOTE_MARKERS.items() if note in text}
+def document_markers(text: str, *, column: Column | None = None) -> set[str]:
+    """Identify disallowed canaries and ordinary notes, denying all by default."""
+    allowed = READABLE_SOURCES.get(column.value, frozenset()) if column else frozenset()
+    tokens = content_tokens(text) if column is None else leaked_tokens(column, text)
+    return set(tokens) | {
+        f"{doc.source_key}/{doc.name}"
+        for doc in NOTES
+        if doc.source_key not in allowed and doc.text in text
+    }
 
 
 def assert_sources(cell: tuple[str, str], column: Column, body: Mapping[str, object]) -> None:
@@ -69,11 +82,42 @@ def assert_outage_response(
     assert body["error"]["code"] == UNAVAILABLE, where
 
 
-def assert_mcp_outage(text: str) -> None:
-    """Require an unavailable tool answer free of corpus content."""
-    markers = document_markers(text)
-    assert not markers, f"MCP outage exposed {sorted(markers)}"
-    assert text.startswith(MCP_UNAVAILABLE_PREFIX), "MCP search did not report an outage"
+@dataclass(frozen=True, repr=False)
+class McpSearch:
+    """The error flag and both result channels of one MCP vector search.
+
+    Attributes:
+        is_error: Whether the tool reported an error.
+        text: Joined text blocks.
+        structured: Structured result when present.
+    """
+
+    is_error: bool
+    text: str
+    structured: Mapping[str, object] | None
+
+    def healthy_for(self, key: str) -> bool:
+        """Require a readable canary, or an empty success for a caller without grants."""
+        if self.is_error or not self.structured or self.structured.get("ok") is not True:
+            return False
+        hits = self.structured.get("results")
+        if not isinstance(hits, list):
+            return False
+        text = self.text + json.dumps(self.structured, ensure_ascii=False)
+        leaked = document_markers(text, column=Column(key))
+        assert not leaked, f"MCP search as {key} leaked {sorted(leaked)}"
+        if not MUST_FIND[key]:
+            return not hits
+        return bool(content_tokens(json.dumps(hits, ensure_ascii=False)) & MUST_FIND[key])
+
+    def assert_unavailable(self) -> None:
+        """Require an unavailable tool error free of text or structured results."""
+        markers = document_markers(self.text)
+        assert not markers, f"MCP outage exposed {sorted(markers)}"
+        assert self.is_error and self.text.startswith(MCP_UNAVAILABLE_PREFIX), (
+            "MCP search did not report an outage"
+        )
+        assert self.structured is None, "MCP outage returned structured results"
 
 
 def record_texts(record: logging.LogRecord) -> list[str]:

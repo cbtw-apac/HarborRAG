@@ -14,8 +14,10 @@ from __future__ import annotations
 import logging
 import secrets
 from collections.abc import Iterator
+from contextlib import AsyncExitStack
 
 import pytest
+from e2e_admin import created, track_creation
 from e2e_checks import record_texts, span_texts, telemetry_leaks
 from e2e_in_process import in_process_stores
 from e2e_target import KEY_NAMES, MATRIX_QUERY, SCOPE_PICKS, Column, E2eTarget
@@ -118,12 +120,10 @@ async def _exercise(target: E2eTarget) -> None:
         expected = {Column.ADMIN: 200, Column.NO_GROUP: 404}
         assert users.status_code == expected.get(Column(key_name), 403)
     admin = target.client(CBTW)
-    created = await admin.post(
-        "/v1/admin/groups", json={"name": f"Telemetry-{secrets.token_hex(4)}"}
-    )
-    assert created.status_code == 201, created.status_code
-    removed = await admin.delete(f"/v1/admin/groups/{created.json()['group_id']}")
-    assert removed.status_code == 204, removed.status_code
+    async with AsyncExitStack() as undo:
+        name = f"Telemetry-{secrets.token_hex(4)}"
+        await track_creation(undo, admin, "groups", "group_id", name=name)
+        created(await admin.post("/v1/admin/groups", json={"name": name}), "group_id")
     for column in (Column.NO_KEY, Column.BAD_KEY):
         assert (await target.column_client(column).get("/v1/me")).status_code == 401
 
@@ -147,7 +147,9 @@ async def test_bypass_restricted_text_absent_from_logs_and_traces(
     secrets_by_name = _secrets(target)
     spans = server_spans.get_finished_spans()
     assert harborrag_records, "no record was captured"
-    assert len(spans) == 3 * len(KEY_NAMES) + 4, "expected one server span per request"
+    # Each key makes three requests. Group cleanup adds two list calls to the
+    # create and delete, and the two invalid credentials each make one request.
+    assert len(spans) == 3 * len(KEY_NAMES) + 6, "expected one server span per request"
     in_records = {
         found
         for record in harborrag_records

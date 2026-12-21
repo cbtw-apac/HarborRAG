@@ -312,8 +312,9 @@ expires. Both are UTC. Its shape:
 ### The HTTP end-to-end suites
 
 `packages/harborrag-app/tests/acl_e2e/` sends a request to every HTTP route the API serves,
-with every canary key. Each answer must have its expected status, and no body may hold a
-canary token the key must never find. A 404 must read exactly as the answer to the same
+with every canary key. Each answer must have its expected status. Every response, including
+an error, is checked for forbidden canary tokens and ordinary corpus notes.
+A 404 must read exactly as the answer to the same
 request naming unknown IDs. Every passage, citation or listed connection must name exactly
 one source, a source the key reads, and the one source or project the request names when it
 names one. A passage that names no source fails, whatever the other passages hold. The same
@@ -332,7 +333,7 @@ chat answers, including the text of the answer and its citations.
 | --- | --- | --- |
 | HTTP matrix, chat sessions and grant demo | Yes | Yes |
 | PostgreSQL outage | Search login proxy | Optional container restart |
-| Qdrant outage, cache isolation and captured logs and traces | Yes | No |
+| Qdrant outage, cache isolation, interrupted writes and captured logs and traces | Yes | No |
 | MCP search during a PostgreSQL outage | No | Optional |
 
 #### Run in process
@@ -366,7 +367,10 @@ make acl-e2e PYTEST=.venv/bin/pytest
 
 The stack run skips the in-process checks and leaves PostgreSQL running by default.
 Strict mode treats those skips as failures. The demo changes grants and issues temporary
-keys. Cleanup restores access. The stack retains audit history, the reusable user
+keys. The suite records the existing IDs before each temporary write. If a response
+is lost, cleanup uses the admin lists to identify the new records and restores HR's CPM
+grant only if it is missing. If the admin API stays unreachable, reset the test tenants
+before rerunning. The stack retains audit history, the reusable user
 `demo.hr@example.com` and an answered chat session for `hr.user`.
 
 **Optional PostgreSQL outage.** This stops the entire database container, including any
@@ -382,9 +386,11 @@ HARBORRAG_E2E_POSTGRES_START_COMMAND='docker start acl-test-postgres' \
   make acl-e2e PYTEST=.venv/bin/pytest
 ```
 
-Set `HARBORRAG_E2E_MCP_URL` to include the stack's MCP search during this outage. The
-suite checks the API caller against the control database and verifies the container's
-published port. It restarts the same container by ID and waits for SQL and `/readyz`.
+Set `HARBORRAG_E2E_MCP_URL` to include MCP search in the outage test. Each key must
+return its expected search results before the stop and after recovery, and a tool error
+without document content while PostgreSQL is down. The suite checks the API caller
+against the control database and verifies the container's published port. It restarts
+the same container by ID and waits for SQL and `/readyz`.
 After a hard interruption, check that the container is running and reset the test tenants
 before repeating the run.
 

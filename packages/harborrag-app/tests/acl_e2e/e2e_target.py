@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
@@ -881,8 +880,19 @@ async def wait_for(
     Raises:
         AssertionError: The state did not hold in time.
     """
-    deadline = time.monotonic() + within.total_seconds()
-    while not await condition():
-        if time.monotonic() > deadline:
-            raise AssertionError(f"{what} did not happen within {within}")
-        await asyncio.sleep(min(0.25, within.total_seconds() / 8))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + within.total_seconds()
+    timeout = asyncio.timeout_at(deadline)
+    try:
+        async with timeout:
+            while loop.time() < deadline:
+                if await condition():
+                    # A probe may finish late even after it receives cancellation.
+                    if loop.time() <= deadline:
+                        return
+                    break
+                await asyncio.sleep(min(0.25, within.total_seconds() / 8))
+    except TimeoutError:
+        if not timeout.expired():
+            raise
+    raise AssertionError(f"{what} did not happen within {within}")

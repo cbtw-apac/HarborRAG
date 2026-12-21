@@ -21,10 +21,11 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from e2e_checks import assert_mcp_outage, assert_outage_response
+from e2e_admin import issue_temporary_key
+from e2e_checks import assert_outage_response
 from e2e_in_process import in_process_stores, service_proxy
 from e2e_postgres import require_stack_identity, stack_owner
-from e2e_stack import MCP_URL_VARIABLE, mcp_search_text
+from e2e_stack import MCP_URL_VARIABLE, mcp_search
 from e2e_target import (
     KEY_NAMES,
     MATRIX_QUERY,
@@ -116,8 +117,27 @@ async def _check_outage_round(target: E2eTarget, *, allow_cached: bool) -> None:
             assert search.json()["items"] == []
 
 
-# Allow one full TTL, Docker operations, MCP calls, five minutes for readiness and recovery.
-@pytest.mark.timeout(720)
+async def _wait_for_mcp(target: E2eTarget, url: str) -> None:
+    """Verify every key's search and retry only keys that have yet to recover."""
+    pending = set(KEY_NAMES)
+
+    async def ready() -> bool:
+        for name in sorted(pending):
+            try:
+                result = await mcp_search(url, target.keys[name])
+            except (httpx.TransportError, OSError):
+                return False
+            if result.healthy_for(name):
+                pending.remove(name)
+        return not pending
+
+    await wait_for(
+        ready, within=RECOVERY + target.cache_ttl, what="MCP search working for every key"
+    )
+
+
+# Allow one TTL, Docker operations, three rounds of MCP calls, SQL and HTTP recovery.
+@pytest.mark.timeout(900)
 async def test_demo_postgres_stopped_every_key_503_never_unfiltered(target: E2eTarget) -> None:
     """While the permission store is down, no key ever gets an unfiltered or stale answer.
 
@@ -125,16 +145,19 @@ async def test_demo_postgres_stopped_every_key_503_never_unfiltered(target: E2eT
     token the key must never find, and a search 200 holds no hit. After that every key
     gets 503 on both who-am-I and search, with no ``items``. On a stack with
     ``HARBORRAG_E2E_MCP_URL`` set, every key's MCP ``vector_search`` then answers
-    ``unavailable:``.
+    ``unavailable:``. The same searches must work before the cut and after recovery.
 
     Mutant killed: an outage answered from a fallback that skips the permission check,
     which returns hits the key may not read.
     """
+    outage = target.postgres_stopped()
     for key_name in KEY_NAMES:
         assert (await target.client(key_name).get("/v1/me")).status_code == httpx.codes.OK
     mcp_url = os.environ.get(MCP_URL_VARIABLE) if target.mode is E2eMode.STACK else None
+    if mcp_url:
+        await _wait_for_mcp(target, mcp_url)
 
-    async with target.postgres_stopped():
+    async with outage:
         until = time.monotonic() + (target.cache_ttl + EXPIRY_SLACK).total_seconds()
         while time.monotonic() < until:
             await _check_outage_round(target, allow_cached=True)
@@ -142,8 +165,11 @@ async def test_demo_postgres_stopped_every_key_503_never_unfiltered(target: E2eT
         if mcp_url:
             async with asyncio.timeout(90):
                 for key_name in KEY_NAMES:
-                    assert_mcp_outage(await mcp_search_text(mcp_url, target.keys[key_name]))
+                    result = await mcp_search(mcp_url, target.keys[key_name])
+                    result.assert_unavailable()
     await _wait_until_every_key_answers(target)
+    if mcp_url:
+        await _wait_for_mcp(target, mcp_url)
 
 
 async def test_every_protected_operation_fails_closed_when_postgres_is_cut(
@@ -216,23 +242,10 @@ async def _fresh_key(
 ) -> httpx.AsyncClient:
     """Issue a new key to the user with ``email``, revoked when ``undo`` closes."""
     admin = target.client(CBTW)
-    response = await admin.post(
-        "/v1/admin/keys",
-        json={
-            "user_id": target.references.user_ids[email],
-            "name": f"{name}-{time.monotonic_ns()}",
-            "expires_in_days": 1,
-        },
+    issued = await issue_temporary_key(
+        undo, admin, target.references.user_ids[email], f"{name}-{time.monotonic_ns()}"
     )
-    assert response.status_code == httpx.codes.CREATED, response.status_code
-    issued = response.json()
-    undo.push_async_callback(_revoke, admin, issued["key_id"])
     return target.client(None, raw_authorization=f"Bearer {issued['secret']}")
-
-
-async def _revoke(admin: httpx.AsyncClient, key_id: str) -> None:
-    """Revoke one key and require 204."""
-    assert (await admin.delete(f"/v1/admin/keys/{key_id}")).status_code == httpx.codes.NO_CONTENT
 
 
 async def test_cached_context_keeps_admin_and_chat_session_routes_answering_for_one_ttl(

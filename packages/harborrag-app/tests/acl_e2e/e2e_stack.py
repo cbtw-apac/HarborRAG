@@ -27,8 +27,11 @@ from types import MappingProxyType
 from typing import Protocol
 
 import httpx
+import pytest
 import sqlalchemy as sa
+from e2e_checks import McpSearch
 from e2e_postgres import (
+    PAIR_ERROR,
     postgres_container,
     require_stack_identity,
     stack_owner,
@@ -126,7 +129,9 @@ class StackStores:
             return int((await connection.execute(statement)).scalar_one())
 
     def postgres_stopped(self) -> AbstractAsyncContextManager[None]:
-        """Stop the stack's PostgreSQL for the block, then start it and wait until ready."""
+        """Skip disabled outages before the test sends any credentials to MCP."""
+        if self._container is None:
+            pytest.skip("Stack PostgreSQL outage disabled. " + PAIR_ERROR)
         return stack_postgres_stopped(self._api_url, self._owner, self._container)
 
     def qdrant_stopped(self) -> AbstractAsyncContextManager[None]:
@@ -249,15 +254,15 @@ async def require_canary_data(stores: CanaryCounts) -> None:
         )
 
 
-async def mcp_search_text(mcp_url: str, raw_key: str) -> str:
-    """Call the stack's MCP ``vector_search`` once with ``raw_key`` and return its text.
+async def mcp_search(mcp_url: str, raw_key: str) -> McpSearch:
+    """Call the stack's MCP ``vector_search`` once with ``raw_key``.
 
     Args:
         mcp_url: The stack's MCP endpoint.
         raw_key: The key to present; never printed.
 
     Returns:
-        The text of the call's content blocks, joined; an error text starts with its code.
+        The tool error flag, text and structured result.
     """
     from fastmcp import Client
     from fastmcp.client.transports import StreamableHttpTransport
@@ -266,9 +271,10 @@ async def mcp_search_text(mcp_url: str, raw_key: str) -> str:
     transport = StreamableHttpTransport(mcp_url, headers={"Authorization": f"Bearer {raw_key}"})
     async with Client(transport) as client:
         result = await client.call_tool(
-            MCP_SEARCH_TOOL, {"query": MATRIX_QUERY}, raise_on_error=False
+            MCP_SEARCH_TOOL, {"query": MATRIX_QUERY, "top_k": 20}, raise_on_error=False
         )
-    return "".join(block.text for block in result.content if isinstance(block, TextContent))
+    text = "".join(block.text for block in result.content if isinstance(block, TextContent))
+    return McpSearch(result.is_error, text, result.structured_content)
 
 
 class KeysFile:

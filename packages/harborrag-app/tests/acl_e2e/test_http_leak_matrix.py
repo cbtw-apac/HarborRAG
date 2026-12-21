@@ -2,7 +2,7 @@
 
 The matrix sends ``MATRIX_REQUESTS`` as each column of ``COLUMNS``: the six corpus keys, no
 key, a key with a wrong secret, and tenantb.user naming CANARY-CBTW. Each cell must answer
-the status ``e2e_expected`` gives, with its error code, and no body may hold a canary token
+the status ``e2e_expected`` gives, with its error code, and no body may hold a token or note
 the column must never find. The corpus has no ingestor key, so the matrix cannot tell the
 ingestor-level admin routes from the admin-level ones; the key-check tests cover roles with
 their own corpus. The other tests pin product decisions every route shares. Each security
@@ -11,6 +11,7 @@ test names the mutant it kills.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
@@ -33,7 +34,6 @@ from e2e_target import (
     E2eTarget,
     MatrixRequest,
     content_tokens,
-    leaked_tokens,
     list_items,
     wait_for,
 )
@@ -117,8 +117,11 @@ async def _check_cell(
     operation, variant = cell
     expected = expected_status(operation, variant, column, target.mode)
     where = f"{operation} ({variant}) as {column}"
-    leaked = leaked_tokens(column, response.text)
-    assert leaked == [], f"{where} leaked {leaked}"
+    text = response.text
+    if response.headers.get("content-type", "").startswith("application/json") and text:
+        text = json.dumps(response.json(), ensure_ascii=False)
+    leaked = document_markers(text, column=column)
+    assert not leaked, f"{where} leaked {sorted(leaked)}"
     code = expected_code(operation, variant, expected)
     actual_code = _error_code(response)
     assert response.status_code == expected, (
@@ -209,7 +212,7 @@ async def test_streamed_chat_respects_project_scope(target: E2eTarget, column: C
 
     assert response.status_code == httpx.codes.OK
     assert response.headers["content-type"].startswith("text/event-stream")
-    assert not leaked_tokens(column, response.text)
+    assert not document_markers(response.text, column=column)
     events = [
         line.removeprefix("event: ") for line in response.iter_lines() if line.startswith("event: ")
     ]
@@ -366,8 +369,10 @@ async def _row_counts(target: E2eTarget) -> Mapping[str, int] | None:
 
 
 async def _statuses(client: httpx.AsyncClient, path: str, **headers: str) -> list[int]:
-    """Send ``BURST`` GETs of ``path`` one after another and return their statuses."""
-    return [(await client.get(path, headers=headers)).status_code for _ in range(BURST)]
+    """Send one concurrent burst so round-trip latency cannot pace the requests."""
+    async with asyncio.TaskGroup() as group:
+        requests = [group.create_task(client.get(path, headers=headers)) for _ in range(BURST)]
+    return [request.result().status_code for request in requests]
 
 
 def _answers_ok(client: httpx.AsyncClient) -> Callable[[], Awaitable[bool]]:

@@ -15,7 +15,6 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
-import pytest
 from e2e_target import REQUEST_TIMEOUT_SECONDS, wait_for
 from sqlalchemy import URL, select
 from sqlalchemy.exc import OperationalError
@@ -151,11 +150,9 @@ async def _docker(*args: str) -> str:
 
 @asynccontextmanager
 async def stack_postgres_stopped(
-    api_url: str, owner: AsyncEngine, container: str | None
+    api_url: str, owner: AsyncEngine, container: str
 ) -> AsyncIterator[None]:
     """Restart the verified container on exit and wait for both SQL and API readiness."""
-    if container is None:
-        pytest.skip("Stack PostgreSQL outage disabled. " + PAIR_ERROR)
     import asyncpg
 
     inspection = await _docker("inspect", "--type", "container", "--format", INSPECT, container)
@@ -182,5 +179,4 @@ async def stack_postgres_stopped(
                 ):
                     return False
 
-            async with asyncio.timeout(READY_AFTER_START.total_seconds()):
-                await wait_for(ready, within=READY_AFTER_START, what="SQL and /readyz recovery")
+            await wait_for(ready, within=READY_AFTER_START, what="SQL and /readyz recovery")
