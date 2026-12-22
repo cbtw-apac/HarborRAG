@@ -51,6 +51,7 @@ from harborrag_mcp_server.server.request_limits import (
     limit_requests,
 )
 from harborrag_mcp_server.server.server import is_caller_correctable
+from harborrag_runtime.observability.mcp_telemetry import UNKNOWN_TOOL
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -528,7 +529,8 @@ def _call_tool_handler(
     ``call_tool`` raises before the tool runs are the caller's to correct, so they are
     answered in full with 422 or 403. A failure inside the tool is answered with its
     exception type only, and logged with the tool's name and where it was raised,
-    without any exception message.
+    without any exception message. A name no tool of the registry has is logged as
+    ``unknown``, because it is text the caller typed.
     """
 
     @reader_or_owner(token_verifier)
@@ -558,7 +560,7 @@ def _call_tool_handler(
                 return error_response(str(exc), status_code=refused)
             logger.error(
                 "MCP playground tool %s failed with %s\n%s",
-                name,
+                _catalog_name(registry, name),
                 type(exc).__name__,
                 _message_free_traceback(exc),
             )
@@ -569,6 +571,11 @@ def _call_tool_handler(
         return configuration_response({"name": name, "result": result})
 
     return call_tool
+
+
+def _catalog_name(registry: McpServer, name: str) -> str:
+    """Return ``name`` when it is a tool of the registry's catalog, else ``unknown``."""
+    return name if any(spec.name == name for spec in registry.catalog_specs()) else UNKNOWN_TOOL
 
 
 def _message_free_traceback(error: BaseException) -> str:

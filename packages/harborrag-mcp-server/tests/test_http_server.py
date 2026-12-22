@@ -14,6 +14,7 @@ from acl_support import (
     CanaryAccess,
     CountingTenantDirectory,
     canary_access,
+    served_app,
     tenant_reader,
 )
 from catalog_support import EXPECTED_READER_TOOLS
@@ -773,6 +774,65 @@ async def test_tool_playground_masks_and_logs_a_failure_inside_the_tool(
     assert raised.__name__ in logged
     assert "ConnectionError" in logged
     assert "test_http_server.py" in logged
+
+
+class _UnwritableAudit(McpAuditLog):
+    """An audit trail whose every attempt fails to be written."""
+
+    def start(
+        self,
+        tool: str,
+        arguments: dict[str, object],
+        *,
+        principal_id: str,
+        tenant_id: str | None = None,
+    ) -> str:
+        """Fail to record the attempt, as a full disk does."""
+        del tool, arguments, principal_id, tenant_id
+        raise OSError("no space left on the audit volume")
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("typed", "logged"),
+    [
+        ("SENTINEL-typed-name", "unknown"),
+        ("vector_search\nERROR SENTINEL forged line", "unknown"),
+        ("vector_search", "vector_search"),
+    ],
+    ids=["unknown", "newline", "served"],
+)
+async def test_the_playground_logs_only_the_names_of_its_own_tools(
+    caplog: pytest.LogCaptureFixture, typed: str, logged: str
+) -> None:
+    """A call that fails before its tool is found logs a served name or ``unknown``.
+
+    Only a failed audit write makes a call to an unknown tool a server failure.
+
+    Kills: the name logged as the caller typed it, which writes the caller's text to the
+    log and lets a line break in it forge a log line.
+    """
+    access = canary_access()
+    app, registry = served_app(access)
+    registry.audit = _UnwritableAudit()
+
+    with caplog.at_level(logging.DEBUG):
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                response = await client.post(
+                    "/api/tools/call",
+                    headers={"Authorization": f"Bearer {access.keys['hr.user']}"},
+                    json={"name": typed, "arguments": {"query": "leave policy"}},
+                )
+
+    assert response.status_code == 500
+    assert "SENTINEL" not in caplog.text
+    failures = [record for record in caplog.records if record.levelno >= logging.ERROR]
+    (message,) = [record.getMessage() for record in failures]
+    assert message.startswith(f"MCP playground tool {logged} failed with OSError\n")
 
 
 class _TokenEchoingVerifier:
