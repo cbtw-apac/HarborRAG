@@ -53,6 +53,7 @@ from harborrag_engine.security.decision import (
     AccessTelemetry,
     ContextCache,
     note_caller,
+    note_check_cancelled,
     note_check_refusal,
     note_context,
     report_context_lookup,
@@ -151,6 +152,12 @@ class _TtlCache[V]:
         self._entries.move_to_end(key)
         return value
 
+    def remaining(self, key: str) -> timedelta:
+        """Return how much longer the entry for ``key`` lives; zero when there is none."""
+        entry = self._entries.get(key)
+        seconds = 0.0 if entry is None else entry[0] - self._monotonic()
+        return timedelta(seconds=max(seconds, 0.0))
+
     def put(self, key: str, value: V, *, lifetime: timedelta) -> None:
         """Store ``value`` for ``lifetime``, dropping the least recently used when full."""
         self._entries[key] = (self._monotonic() + lifetime.total_seconds(), value)
@@ -231,6 +238,20 @@ class AccessService:
             )
         return access
 
+    def context_lifetime(self, raw_key: str) -> timedelta:
+        """Return how much longer ``context_for_key`` answers the key from the cache.
+
+        A caller that holds a request open checks its key again after this long. A revocation
+        then goes unseen for at most ``cache_ttl``, because the next check reads the store.
+
+        Args:
+            raw_key: The key exactly as the caller presented it.
+
+        Returns:
+            The cached context's remaining lifetime, zero when nothing is cached.
+        """
+        return self._contexts.remaining(hash_key(raw_key))
+
     async def _resolve_key(self, raw_key: str) -> tuple[CallerAccess, ContextCache]:
         """Return the key's caller access, and whether the cache served it."""
         parsed = parse_key(raw_key)
@@ -294,6 +315,9 @@ class AccessService:
         note_caller(access)
         try:
             return await self._decide(access, request)
+        except asyncio.CancelledError:
+            note_check_cancelled()
+            raise
         except Exception as error:
             note_check_refusal(error)
             raise

@@ -155,8 +155,10 @@ async def stream_recheck(
     """Return how an event stream of this request re-runs its key check while it is open.
 
     It runs after ``authorize_request`` and repeats the same checks on the same key,
-    tenant and route, at least every ``access_cache_ttl_seconds``. The raw key stays in
-    the returned check and is never logged.
+    tenant and route. Each check holds only as long as the cached context it read, so a
+    revoked key loses its stream within ``access_cache_ttl_seconds``, however old that
+    context was when the stream opened. The raw key stays in the returned check and is
+    never logged.
 
     Args:
         request: The request being served.
@@ -166,21 +168,21 @@ async def stream_recheck(
         service: Resolves keys and decides what the caller may do.
 
     Returns:
-        The check, its interval and when the request's own check ran.
+        The check, and when the request's own check stops holding.
     """
     del authorized
     route = _registered_access(request)
     raw_key = _raw_key(credentials)
     checked = AccessRequest(_checked_action(route), tenant_id=tenant)
 
-    async def check() -> None:
-        await service.check_request(await _caller_access(service, raw_key), checked)
+    def holds_for() -> float:
+        return service.context_lifetime(raw_key).total_seconds()
 
-    return StreamRecheck(
-        check,
-        interval_seconds=service.cache_ttl.total_seconds(),
-        checked_at=asyncio.get_running_loop().time(),
-    )
+    async def check() -> float:
+        await service.check_request(await _caller_access(service, raw_key), checked)
+        return holds_for()
+
+    return StreamRecheck(check, due_at=asyncio.get_running_loop().time() + holds_for())
 
 
 StreamRecheckDependency = Annotated[StreamRecheck, Depends(stream_recheck)]

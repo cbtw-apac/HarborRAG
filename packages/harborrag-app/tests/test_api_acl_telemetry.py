@@ -22,6 +22,7 @@ from app_test_access import (
     FakeMonotonic,
     RecordingAccessTelemetry,
     bearer,
+    canary_admin,
     canary_client,
 )
 from app_test_fixtures import MockAppService
@@ -99,7 +100,9 @@ async def client(
     world: CanarySearchWorld, service: MockAppService, recording: RecordingAccessTelemetry
 ) -> AsyncIterator[AsyncClient]:
     """Yield a client of the app started over ``world``, recording into ``recording``."""
-    async with canary_client(world, service, telemetry=recording) as opened:
+    async with canary_client(
+        world, service, admin=canary_admin(world), telemetry=recording
+    ) as opened:
         yield opened
 
 
@@ -434,7 +437,10 @@ async def test_a_key_revoked_while_its_stream_runs_is_one_unauthenticated_record
     service.chat.hold = asyncio.Event()
     body = {"message": "CANARY-EMPLOYEES", "mode": "instant", "stream": True}
 
-    async with canary_client(replace(world, access=guard), service, telemetry=recording) as client:
+    guarded = replace(world, access=guard)
+    async with canary_client(
+        guarded, service, admin=canary_admin(guarded), telemetry=recording
+    ) as client:
         sent = asyncio.create_task(_post(client, world, "hr.user", CHAT_PATH, body))
         await service.chat.answering.wait()
         world.store.revoke_key("hr.user", utc_now())
@@ -482,7 +488,9 @@ async def test_decision_metrics_for_the_four_requests(
     guarded = replace(world, access=guard)
     four = ("allowed", "not_found", "forbidden", "unavailable")
 
-    async with canary_client(guarded, service, telemetry=telemetry) as client:
+    async with canary_client(
+        guarded, service, admin=canary_admin(guarded), telemetry=telemetry
+    ) as client:
         statuses = [
             (await PROTECTED_REQUESTS[name].send(client, guarded, service)).status_code
             for name in four
