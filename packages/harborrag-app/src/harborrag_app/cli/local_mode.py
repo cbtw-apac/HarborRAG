@@ -1,9 +1,10 @@
-"""Who the CLI acts as in local mode: ``cli:<os-user>``, an owner of every tenant.
+"""Who the CLI acts as in local mode: ``cli:<os-user>``, an owner of the chosen tenant.
 
 Local mode runs the operations in this process, so the OS user stands in for a verified
 credential. That subject is what writes record in ``created_by``, ``updated_by`` and
-``triggered_by``. Searches and chat read as the local operator, a reader of the whole tenant
-the command acts in. Only the CLI builds that operator, and HTTP never falls back to it.
+``triggered_by``. The principal holds only the tenant the command acts in, so a scope moved
+to another tenant is not found. Searches and chat read as the local operator, a reader of
+that whole tenant. Only the CLI builds that operator, and HTTP never falls back to it.
 
 Start from: cli_scope.
 """
@@ -39,12 +40,19 @@ LOCAL_OPERATOR_LIFETIME = timedelta(hours=1)
 """How long one command's local operator stays valid."""
 
 
-def cli_principal() -> Principal:
-    """Return ``cli:<os-user>`` with the ``owner`` role over every tenant (``*``)."""
+def cli_principal(tenant_id: str) -> Principal:
+    """Return ``cli:<os-user>`` with the ``owner`` role in ``tenant_id`` and no other tenant.
+
+    Args:
+        tenant_id: Tenant the command acts in.
+
+    Returns:
+        The local principal, holding that one tenant.
+    """
     return Principal(
         subject=f"cli:{getpass.getuser()}",
         role="owner",
-        tenant_ids=frozenset({"*"}),
+        tenant_ids=frozenset({tenant_id}),
         token_kind="cli",
     )
 
@@ -75,4 +83,4 @@ def local_operator_access(tenant_id: str) -> CallerAccess:
 
 def cli_scope(tenant_id: str) -> Scope:
     """Return the local-mode principal acting in ``tenant_id``, reading as the local operator."""
-    return Scope(cli_principal(), tenant_id, access=local_operator_access(tenant_id))
+    return Scope(cli_principal(tenant_id), tenant_id, access=local_operator_access(tenant_id))

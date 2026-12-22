@@ -122,7 +122,7 @@ If the client cannot list tools, try the [connection checks](clients.md#troubles
 - <a name="issue-list-and-revoke-reader-keys" id="issue-list-and-revoke-reader-keys"></a>[Issue, list and revoke HarborRAG keys](server-operations.md#issue-list-and-revoke-harborrag-keys)
 - <a name="how-reader-keys-work" id="how-reader-keys-work"></a>[How HarborRAG keys work](server-operations.md#how-harborrag-keys-work)
 - <a name="where-the-cli-stores-keys" id="where-the-cli-stores-keys"></a>[Where the CLI stores keys](server-operations.md#where-the-cli-stores-keys)
-- <a name="shared-corpus-access" id="shared-corpus-access"></a>[Shared corpus access](server-operations.md#shared-corpus-access)
+- <a name="shared-corpus-access" id="shared-corpus-access"></a>[What an MCP call reads](server-operations.md#what-an-mcp-call-reads)
 - <a name="container-image" id="container-image"></a>[Container image](server-operations.md#container-image)
 - <a name="read-only-database-and-object-store-accounts" id="read-only-database-and-object-store-accounts"></a>[Read-only database and object-store accounts](server-operations.md#read-only-database-and-object-store-accounts)
 - <a name="set-the-passwords" id="set-the-passwords"></a><a name="create-or-refresh-the-accounts" id="create-or-refresh-the-accounts"></a>[Set the passwords](server-operations.md#set-the-passwords)

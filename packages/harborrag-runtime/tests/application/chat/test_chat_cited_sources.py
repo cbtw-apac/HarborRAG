@@ -184,6 +184,7 @@ async def test_completion_reports_only_the_sources_the_answer_cited() -> None:
     from harborrag_runtime.memory import ConversationIdentity
     from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
     from harborrag_runtime.testing.chat_fakes import (
+        ChatScript,
         FakeChatFacade,
         FakeRetrievalFacade,
         FakeRuntime,
@@ -194,7 +195,7 @@ async def test_completion_reports_only_the_sources_the_answer_cited() -> None:
     await memory.create(identity)
     service = ChatApplicationService(
         lambda: FakeRuntime(  # type: ignore[arg-type]
-            FakeChatFacade(answer="Grounded in [2]."), FakeRetrievalFacade(_results(3))
+            FakeChatFacade(ChatScript(answer="Grounded in [2].")), FakeRetrievalFacade(_results(3))
         ),
         RuntimeSettings(),
         memory=memory,

@@ -42,8 +42,8 @@ it to copying templates by hand. Each service reads these files:
   `HARBORRAG_MCP_API_KEY`, from the environment of the client that runs the launcher,
   and no other MCP container receives it.
 - **CLI:** From `.env.database` it takes MinIO credentials, the local source root, and an
-  uncommented control database URL with its encryption key. From `.env.api` it takes the
-  two corpus-access settings and the default tenant. See
+  uncommented control database URL with its encryption key. From `.env.api` it takes only
+  the default tenant. See
   [CLI checkout configuration](../../users/cli-reference/README.md#run-from-a-repository-checkout).
 
 `HARBORRAG_SECRETS_ENCRYPTION_KEY` in `env/.env.database` encrypts stored connector credentials
@@ -404,8 +404,7 @@ message `no project found. …`; with `-t` or `-o table` it prints
 A command that calls an operation also needs the service settings: `HARBORRAG_CONTROL_DB_URL`,
 `HARBORRAG_SECRETS_ENCRYPTION_KEY` and the store endpoints the container can reach, here in
 an environment file of your own, `cli.env`, and `env/.env.models` for chat. `chat` reads as
-the local operator, a reader of the whole tenant it acts in, whatever the corpus access mode.
-It checks every passage against the access tables: through `HARBORRAG_CONTROL_DB_URL` while
+the local operator, a reader of the whole tenant it acts in. It checks every passage against the access tables: through `HARBORRAG_CONTROL_DB_URL` while
 `HARBORRAG_ENV` is `dev`, the image's default, and through `HARBORRAG_ACCESS_DB_URL`, which
 `cli.env` must then set, with `staging` or `prod`:
 

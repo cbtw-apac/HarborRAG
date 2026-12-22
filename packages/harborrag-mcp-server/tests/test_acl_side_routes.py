@@ -55,6 +55,7 @@ from harborrag_core.schemas.ids import TenantId, new_grant_id
 from harborrag_core.security.canary_corpus import TENANT_A, TENANT_B
 from harborrag_core.security.grants import CallerKind, Grant, GrantRole, ResourceRef
 from harborrag_engine.security import AccessDecision, Transport
+from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
 from harborrag_engine.tools.vector_search import VectorSearchTool
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import McpConfiguration, McpConfigurationStore
@@ -416,11 +417,13 @@ async def test_playground_refuses_a_tool_name_with_a_lone_surrogate() -> None:
 @pytest.mark.parametrize(
     ("named", "message"),
     [
-        ("*", "tenant_id must name one tenant, not *"),
-        ("t" * 129, "tenant_id must be at most 128 characters"),
+        pytest.param("*", "tenant_id must name one tenant, not *", id="wildcard"),
+        pytest.param("t" * 129, "tenant_id must be at most 128 characters", id="too-long"),
         pytest.param(f"{TENANT_B}\x00", TENANT_ID_CHARACTER_MESSAGE, id="nul"),
         pytest.param(f"{TENANT_B}\x1f", TENANT_ID_CHARACTER_MESSAGE, id="trailing-unit-sep"),
         pytest.param(f"{TENANT_B}\u2028", TENANT_ID_CHARACTER_MESSAGE, id="line-separator"),
+        pytest.param("CANARY TENANT-B", TENANT_ID_CHARACTER_MESSAGE, id="inner-space"),
+        pytest.param(f" {TENANT_B} ", TENANT_ID_CHARACTER_MESSAGE, id="padded"),
     ],
 )
 async def test_tool_catalog_refuses_a_tenant_a_tool_call_would_refuse(
@@ -430,8 +433,9 @@ async def test_tool_catalog_refuses_a_tenant_a_tool_call_would_refuse(
 
     The key reaches every tenant, so a tenant that got through would be looked up.
 
-    Kills: the catalog passing ``*``, an over-long tenant or one holding a control character
-    to the access check, which gave a key 404 and the owner a catalog labelled with it.
+    Kills: the catalog passing ``*``, an over-long tenant, or one holding whitespace or a
+    control character, to the access check, which gave a key 404 and the owner a catalog
+    labelled with it; a padded tenant stripped and listed.
     """
     access = canary_access()
     _seed_all_tenants_grant(access, "HR")
@@ -528,15 +532,15 @@ async def test_explorer_binds_the_callers_tenant() -> None:
     async with app.router.lifespan_context(app):
         async with mcp_client(app, f"Bearer {access.keys['hr.user']}") as client:
             own = await client.call_tool(EXPLORER_SEARCH, {"query": "harbor"})
-            padded = await client.call_tool(
-                EXPLORER_SEARCH, {"query": "harbor", "tenant_id": f" {TENANT_A} "}
+            named = await client.call_tool(
+                EXPLORER_SEARCH, {"query": "harbor", "tenant_id": TENANT_A}
             )
             with pytest.raises(ToolError) as raised:
                 await client.call_tool(EXPLORER_SEARCH, {"query": "harbor", "tenant_id": TENANT_B})
 
     assert own.structured_content is not None
     assert own.structured_content["tenant_id"] == TENANT_A
-    assert padded.structured_content == own.structured_content
+    assert named.structured_content == own.structured_content
     assert [request.access.tenant_id for request in retrieval.requests] == [TENANT_A, TENANT_A]
     assert str(raised.value) == NOT_FOUND_TEXT
     assert watched.decided() == [
@@ -652,7 +656,9 @@ async def test_explorer_opened_on_a_typed_tenant_without_a_query_reads_nothing()
         (EXPLORER_SEARCH, "*", "tenant_id must name one tenant, not *"),
         (EXPLORER_OPEN, "*", "tenant_id must name one tenant, not *"),
         (EXPLORER_SEARCH, "t" * 129, "tenant_id must be at most 128 characters"),
-        (EXPLORER_SEARCH, "  ", "tenant_id must be a non-empty string when provided"),
+        (EXPLORER_SEARCH, "  ", TENANT_ID_CHARACTER_MESSAGE),
+        (EXPLORER_SEARCH, f" {TENANT_A} ", TENANT_ID_CHARACTER_MESSAGE),
+        (EXPLORER_OPEN, "__platform__", TENANT_ID_MESSAGE),
     ],
 )
 async def test_explorer_refuses_a_malformed_tenant_as_mcp_does(
@@ -663,8 +669,9 @@ async def test_explorer_refuses_a_malformed_tenant_as_mcp_does(
     The refusal is audited under the caller, counted as refused and recorded as an invalid
     request, as ``/mcp`` treats it.
 
-    Kills: a malformed tenant replaced by the caller's own, or sent on to the access check;
-    and a refusal that leaves no count or no record.
+    Kills: a malformed tenant replaced by the caller's own, such as a padded one stripped
+    or a whitespace-only one read as naming none, or sent on to the access check; and a
+    refusal that leaves no count or no record.
     """
     pytest.importorskip("prefab_ui")
     access = canary_access()

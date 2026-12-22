@@ -2,14 +2,14 @@
 
 pydantic-settings is a required dependency of this package, and this module is
 imported eagerly, by ``execution`` and by ``sdk.configuration`` among others.
-Warnings name a setting, never its value.
+Warnings and refusals name a setting, never its value.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import re
+from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal, LiteralString
@@ -22,15 +22,13 @@ from harborrag_core.domain.identity import DEFAULT_TENANT_ID
 from harborrag_core.ingestion.limits import MAX_BATCH_SIZE, MAX_DOCUMENT_CONCURRENCY
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.observability.log_events import log_event
-from harborrag_core.security import ALL_TENANTS, RemoteTransportPolicy, corpus_mode_for_tenant
+from harborrag_core.security import RemoteTransportPolicy
 from harborrag_core.storage import (
     DEFAULT_STORAGE_NAMESPACE_PREFIX,
     STORAGE_NAMESPACE_PREFIX_PATTERN,
 )
 from harborrag_core.summary_cards import SUMMARY_DESCRIPTION_MAX_WORDS
 from harborrag_core.topology.retrieval_policy import TopologyRetrievalPolicy
-
-_SHARED_TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 logger = logging.getLogger("harborrag.runtime.config")
 
@@ -52,7 +50,14 @@ With ``extra="ignore"`` a stale one would otherwise vanish without a word, and t
 stores it used to separate would silently share one namespace.
 """
 _warned_removed_environment: set[str] = set()
-"""Removed variables already warned about: settings are built many times per process."""
+"""Removed variables already warned about, since settings are built many times per process."""
+_ENVIRONMENT_PREFIX = "HARBORRAG_"
+"""Prefix of every variable the settings read, which a field name follows."""
+REMOVED_ACCESS_VARIABLES: tuple[str, ...] = (
+    "HARBORRAG_CORPUS_ACCESS_MODE",
+    "HARBORRAG_CORPUS_SHARED_TENANT_ID",
+)
+"""Variables of the removed shared-tenant corpus access. A value in either refuses the start."""
 
 _REDIS_TRANSPORT = RemoteTransportPolicy(
     service="Redis",
@@ -82,11 +87,62 @@ def is_blank_secret(value: SecretStr | None) -> bool:
     return value is None or not value.get_secret_value().strip()
 
 
+def reject_removed_access_variables(environ: Mapping[str, str]) -> None:
+    """Refuse to start while a removed shared-tenant access variable has a value.
+
+    A name matches in any case, as the settings read it. A blank value, such as Compose's
+    empty default, counts as unset. The message names every variable that is set by its
+    canonical name, in sorted order, and the upgrade guide section to follow. It never
+    holds a value.
+
+    Args:
+        environ: The process environment.
+
+    Raises:
+        ValueError: A variable in ``REMOVED_ACCESS_VARIABLES`` has a non-blank value.
+    """
+    present = {name.upper() for name, value in environ.items() if value.strip()}
+    names = sorted(name for name in REMOVED_ACCESS_VARIABLES if name in present)
+    if not names:
+        return
+    verb, pronoun = ("was", "it") if len(names) == 1 else ("were", "them")
+    raise ValueError(
+        f"{', '.join(names)} {verb} removed in 2.1.0; tenant access now comes only from "
+        f"group grants. Unset {pronoun}; see 'Remove the shared-tenant settings' in the "
+        "2.1.0 upgrade guide"
+    )
+
+
+def reject_removed_access_values(values: Mapping[object, object]) -> None:
+    """Refuse a removed access setting passed by code or set in the environment.
+
+    Each key stands for its variable, ``HARBORRAG_`` plus the key in any case, so a settings
+    argument or an SDK ``runtime:`` key is refused like the variable. A blank or ``None``
+    value counts as unset and never hides a variable that holds a value. One message names
+    every removed setting found in ``values`` or in the process environment.
+
+    Args:
+        values: Settings passed by code, keyed by settings field name.
+
+    Raises:
+        ValueError: A removed access setting has a non-blank value.
+    """
+    passed = {
+        name: text
+        for name, text in (
+            (f"{_ENVIRONMENT_PREFIX}{key}".upper(), "" if value is None else str(value))
+            for key, value in values.items()
+        )
+        if name in REMOVED_ACCESS_VARIABLES and text.strip()
+    }
+    reject_removed_access_variables({**os.environ, **passed})
+
+
 class RuntimeSettings(BaseSettings):
     """Environment-driven settings for runtime composition."""
 
     model_config = SettingsConfigDict(
-        env_prefix="HARBORRAG_", extra="ignore", hide_input_in_errors=True
+        env_prefix=_ENVIRONMENT_PREFIX, extra="ignore", hide_input_in_errors=True
     )
 
     env: Literal["dev", "staging", "prod"] = Field(
@@ -99,9 +155,6 @@ class RuntimeSettings(BaseSettings):
         max_length=128,
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
     )
-    corpus_access_mode: Literal["source_acl", "tenant_shared"] = "source_acl"
-    # One tenant ID, or ``*`` to share the corpus of every tenant a caller names.
-    corpus_shared_tenant_id: str | None = None
     summary_processing_allowed: bool = False
     summary_processing_revision: str = Field(default="v1", min_length=1, max_length=128)
     control_db_url: SecretStr = SecretStr("sqlite+aiosqlite:///./harborrag_control.db")
@@ -374,11 +427,22 @@ class RuntimeSettings(BaseSettings):
             raise ValueError("HARBORRAG_INGESTION_TENANT_ID was renamed to HARBORRAG_TENANT_ID")
         return data
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_removed_access_settings(cls, data: object) -> object:
+        """Refuse a removed access setting from the environment or from code.
+
+        The environment is read directly, because the settings drop unknown variables
+        before validation. Arguments are read from ``data`` before they are dropped too.
+        """
+        reject_removed_access_values(data if isinstance(data, Mapping) else {})
+        return data
+
     @model_validator(mode="after")
     def _require_explicit_qdrant_grpc_port(self) -> RuntimeSettings:
         """Refuse a moved Qdrant REST port while gRPC would still dial the default port.
 
-        The message names neither the URL nor its port: what parses as a port can be
+        The message names neither the URL nor its port. What parses as a port can be
         a fragment of an unencoded password.
         """
         if (
@@ -400,43 +464,15 @@ class RuntimeSettings(BaseSettings):
             )
         return self
 
-    @field_validator("corpus_shared_tenant_id")
-    @classmethod
-    def validate_corpus_shared_tenant_id(cls, value: str | None) -> str | None:
-        """Accept one tenant ID or ``*``; an empty value means no shared tenant."""
-        if not value:
-            return None
-        if value != ALL_TENANTS and _SHARED_TENANT.fullmatch(value) is None:
-            raise ValueError(
-                "HARBORRAG_CORPUS_SHARED_TENANT_ID must be one tenant ID or "
-                f"'{ALL_TENANTS}' for every tenant"
-            )
-        return value
-
     @model_validator(mode="after")
     def validate_secret_urls(self) -> RuntimeSettings:
-        """Refuse corpus, control-database and remote-transport settings that do not fit.
+        """Refuse control-database and remote-transport settings that do not fit.
 
         The secrets encryption key is required only by the process that opens the
         control-plane secret store: ``CompositionRoot.production`` enforces it for any
         non-SQLite database. Reader-only processes such as the MCP server share these
         settings but never decrypt a stored secret, so they are not asked for the key.
         """
-        if self.corpus_access_mode == "tenant_shared" and not self.corpus_shared_tenant_id:
-            raise ValueError(
-                "HARBORRAG_CORPUS_SHARED_TENANT_ID is required for tenant_shared access"
-            )
-        if self.summary_processing_allowed and self.corpus_access_mode != "tenant_shared":
-            raise ValueError(
-                "shared summary processing requires HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared"
-            )
-        if self.summary_processing_allowed and (
-            corpus_mode_for_tenant(
-                self.corpus_access_mode, self.corpus_shared_tenant_id, self.tenant_id
-            )
-            != "tenant_shared"
-        ):
-            raise ValueError("shared summary processing tenant must match the configured corpus")
         control_db_url = self.control_db_url.get_secret_value().lower()
         is_sqlite_control_db = control_db_url.startswith("sqlite")
         if self.env != "dev" and is_sqlite_control_db:

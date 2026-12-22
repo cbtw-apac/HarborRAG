@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import signal
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydantic import ValidationError
 
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config.temporal import (
@@ -28,6 +30,10 @@ from harborrag_runtime.temporal import connection as connection_module
 from harborrag_runtime.temporal import worker as worker_module
 from harborrag_runtime.temporal_models import TaskQueueConfig
 
+pytestmark = pytest.mark.unit
+
+LEAKED_VALUE = "leak-7f3a"
+
 
 class _Worker:
     def __init__(self, finish: asyncio.Event | None = None) -> None:
@@ -44,7 +50,8 @@ class _Worker:
 
 
 @pytest.mark.asyncio
-async def test_worker_composes_all_six_task_queues(monkeypatch) -> None:
+async def test_worker_composes_all_six_task_queues(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker builds one SDK worker per task queue, after connecting and starting."""
     lifecycle: list[str] = []
     runtime = SimpleNamespace(
         start=AsyncMock(side_effect=lambda: lifecycle.append("runtime-start")),
@@ -96,8 +103,9 @@ async def test_worker_composes_all_six_task_queues(monkeypatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("interval", "expected"), [(0.0, []), (45.0, [45.0])])
 async def test_schedule_metrics_loop_follows_its_interval_setting(
-    monkeypatch, interval: float, expected: list[float]
+    monkeypatch: pytest.MonkeyPatch, interval: float, expected: list[float]
 ) -> None:
+    """The schedule metrics loop starts only for a positive interval, with that interval."""
     runtime = SimpleNamespace(
         start=AsyncMock(),
         close=AsyncMock(),
@@ -110,7 +118,7 @@ async def test_schedule_metrics_loop_follows_its_interval_setting(
         started.append(interval)
 
     async def wait_for_shutdown(*_args, **_kwargs):
-        # Yield once so a started metrics task gets to run.
+        """Yield once so a started metrics task gets to run."""
         await asyncio.sleep(0)
 
     monkeypatch.setattr(
@@ -166,7 +174,13 @@ async def test_schedule_metrics_loop_reports_the_longest_gap_between_upcoming_ru
 
 
 @pytest.mark.asyncio
-async def test_deployed_worker_attaches_enabled_summary_queue(monkeypatch, tmp_path) -> None:
+async def test_deployed_worker_attaches_enabled_summary_queue(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An enabled summary policy attaches the summary queue for its tenants.
+
+    A partial runtime still gets a summary factory, which cannot publish entity points.
+    """
     policy = tmp_path / "graph-build.yaml"
     policy.write_text(
         "summarization:\n  enabled: true\ntenants:\n"
@@ -185,17 +199,15 @@ async def test_deployed_worker_attaches_enabled_summary_queue(monkeypatch, tmp_p
     await runner
     assert serve.await_args.args[2] == ("DEFAULT",)
     assert serve.await_args.kwargs["stop_event"] is stop
-    # A partial runtime still gets a factory; it just cannot publish entity points.
     factory = serve.await_args.args[1]
     assert factory.vectors is None and factory.embed is None
 
 
 @pytest.mark.asyncio
 async def test_deployed_worker_lends_its_vector_and_embed_clients_to_summaries(
-    monkeypatch, tmp_path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Entity cards become searchable on the durable worker, not only on the CLI."""
-
     policy = tmp_path / "graph-build.yaml"
     policy.write_text(
         "summarization:\n  enabled: true\ntenants:\n"
@@ -220,7 +232,8 @@ async def test_deployed_worker_lends_its_vector_and_embed_clients_to_summaries(
     assert factory.embed is not None and factory.embed.client is embed_client
 
 
-def test_worker_builds_sdk_worker_with_capacity_policy(monkeypatch) -> None:
+def test_worker_builds_sdk_worker_with_capacity_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SDK worker gets the task queue, identity, activity slots and shutdown grace."""
     constructor = Mock(return_value=object())
     monkeypatch.setattr(worker_module, "Worker", constructor)
     config = TemporalRuntimeConfig()
@@ -246,7 +259,10 @@ def test_worker_builds_sdk_worker_with_capacity_policy(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_emit_queue_metrics_records_depth_and_saturation(monkeypatch) -> None:
+async def test_emit_queue_metrics_records_depth_and_saturation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Queue metrics record slots, depth and saturation for each of the six queues."""
     telemetry = Mock()
     monkeypatch.setattr(
         worker_module,
@@ -265,7 +281,10 @@ async def test_emit_queue_metrics_records_depth_and_saturation(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_emit_queue_metrics_continues_when_depth_lookup_times_out(monkeypatch) -> None:
+async def test_emit_queue_metrics_continues_when_depth_lookup_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A queue whose depth lookup times out records no depth, and the others still do."""
     telemetry = Mock()
 
     class _WorkflowService:
@@ -303,7 +322,8 @@ async def test_emit_queue_metrics_continues_when_depth_lookup_times_out(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_worker_connects_plaintext_and_tls(monkeypatch) -> None:
+async def test_worker_connects_plaintext_and_tls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Temporal client connects without TLS by default, and with the configured TLS."""
     connect = AsyncMock(return_value=object())
     monkeypatch.setattr(connection_module.Client, "connect", connect)
 
@@ -330,6 +350,7 @@ async def test_worker_connects_plaintext_and_tls(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_worker_waits_for_runs_without_a_stop_event() -> None:
+    """Without a stop event the worker waits for its runs, then shuts every worker down."""
     workers = (_Worker(), _Worker())
     runs = asyncio.ensure_future(asyncio.sleep(0))
 
@@ -344,6 +365,7 @@ async def test_worker_waits_for_runs_without_a_stop_event() -> None:
 
 @pytest.mark.asyncio
 async def test_worker_shutdown_unblocks_runs_after_stop() -> None:
+    """A set stop event shuts the workers down, which lets their runs finish."""
     finish = asyncio.Event()
     workers = (_Worker(finish),)
     runs = asyncio.ensure_future(finish.wait())
@@ -362,6 +384,7 @@ async def test_worker_shutdown_unblocks_runs_after_stop() -> None:
 
 @pytest.mark.asyncio
 async def test_worker_shutdown_attempts_every_worker_before_raising() -> None:
+    """A failed shutdown is raised only after every worker was asked to shut down."""
     finish = asyncio.Event()
     healthy = _Worker(finish)
     failing = _Worker(finish)
@@ -382,7 +405,8 @@ async def test_worker_shutdown_attempts_every_worker_before_raising() -> None:
     assert all(worker.shutdown.await_count == 1 for worker in workers)
 
 
-def test_worker_installs_only_supported_signal_handlers(monkeypatch) -> None:
+def test_worker_installs_only_supported_signal_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signal the loop cannot handle is skipped, and only replaced handlers are kept."""
     installed: list[signal.Signals] = []
 
     class _Loop:
@@ -400,8 +424,11 @@ def test_worker_installs_only_supported_signal_handlers(monkeypatch) -> None:
 
 
 def test_thread_pool_covers_every_activity_slot_in_the_process() -> None:
-    # Loads, parses and chunking all block a thread; the default pool of
-    # cpu_count + 4 would cap a replica well below its activity slots.
+    """The thread pool has one thread for each activity slot on all six queues.
+
+    Loads, parses and chunking all block a thread. The default pool of cpu_count + 4
+    would cap a replica well below its activity slots.
+    """
     config = TemporalRuntimeConfig()
 
     assert worker_module.thread_pool_size(config) == 6 * config.worker.max_concurrent_activities
@@ -409,6 +436,7 @@ def test_thread_pool_covers_every_activity_slot_in_the_process() -> None:
 
 @pytest.mark.asyncio
 async def test_worker_installs_the_sized_thread_pool_on_its_loop() -> None:
+    """The worker installs a default executor of that size on its event loop."""
     config = TemporalRuntimeConfig()
 
     worker_module._size_thread_pool(config)
@@ -416,3 +444,35 @@ async def test_worker_installs_the_sized_thread_pool_on_its_loop() -> None:
     executor = asyncio.get_running_loop()._default_executor
     assert executor is not None
     assert executor._max_workers == worker_module.thread_pool_size(config)
+
+
+@pytest.mark.acl
+@pytest.mark.parametrize(
+    "name", ["HARBORRAG_CORPUS_ACCESS_MODE", "HARBORRAG_CORPUS_SHARED_TENANT_ID"]
+)
+def test_worker_start_refuses_a_removed_access_setting(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The worker's entry point refuses the variable before any worker runs, naming it.
+
+    Kills: a worker that builds its own settings object without the start-up guard; a
+    refusal that echoes the value.
+    """
+    started: list[RuntimeSettings] = []
+
+    async def run_workers(settings: RuntimeSettings, *, stop_event: asyncio.Event) -> None:
+        """Record a start instead of connecting to Temporal."""
+        del stop_event
+        started.append(settings)
+
+    monkeypatch.setattr(worker_module, "configure_logging", lambda: None)
+    monkeypatch.setattr(worker_module, "configure_telemetry_export", lambda service: False)
+    monkeypatch.setattr(worker_module, "run_workers", run_workers)
+    monkeypatch.setenv(name, LEAKED_VALUE)
+
+    with pytest.raises(ValidationError) as raised:
+        worker_module.main()
+
+    assert name in str(raised.value)
+    assert LEAKED_VALUE not in str(raised.value)
+    assert started == []

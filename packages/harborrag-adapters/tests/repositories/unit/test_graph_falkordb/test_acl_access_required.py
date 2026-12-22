@@ -27,11 +27,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 CONTEXT = StorageOperationContext.system("tenant-acl")
 LISTED = GraphAccessScope(document_ids=("document-readable",), source_scope_ids=("scope-readable",))
-REFUSED_SCOPES = pytest.mark.parametrize(
-    "scope",
-    [None, GraphAccessScope(tenant_shared=True)],
-    ids=["none", "tenant_shared"],
-)
+REFUSED_SCOPES = pytest.mark.parametrize("scope", [None], ids=["none"])
+"""Every scope a graph read refuses; a scope that reads a whole tenant no longer exists."""
 
 
 def _no_paths() -> FakeQueryResult:
@@ -45,10 +42,8 @@ def _flat(statement: str) -> str:
 
 
 @REFUSED_SCOPES
-def test_access_parameters_refuses_missing_and_tenant_shared(
-    scope: GraphAccessScope | None,
-) -> None:
-    """Kills ``None`` or a tenant-shared scope read as an unfiltered read, as before."""
+def test_access_parameters_refuses_a_missing_scope(scope: GraphAccessScope | None) -> None:
+    """Kills ``None`` read as an unfiltered read, as before."""
     with pytest.raises(HarborAccessFilterRequiredError) as raised:
         access_parameters(scope)
 

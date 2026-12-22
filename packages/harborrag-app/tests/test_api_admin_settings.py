@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -20,7 +21,6 @@ from harborrag_adapters.repositories.database.control_plane.config_store import 
 from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
 )
-from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
@@ -75,10 +75,15 @@ class _App(MockAppService):
 
 
 @pytest.fixture
-def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, access: AccessFixture) -> Iterator[_Env]:
+def env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    access: AccessFixture,
+    acl_sqlite_template: Path,
+) -> Iterator[_Env]:
     """The settings environment: a migrated SQLite control plane with two acme projects."""
-    dsn = f"sqlite+aiosqlite:///{tmp_path / 'control.db'}"
-    run_migrations(dsn)
+    path = shutil.copyfile(acl_sqlite_template, tmp_path / "control.db")
+    dsn = f"sqlite+aiosqlite:///{path}"
     engine = create_control_plane_engine(dsn)
     store = SqlSettingsStore(async_sessionmaker(engine, expire_on_commit=False))
     registry = SettingsRegistry.default()

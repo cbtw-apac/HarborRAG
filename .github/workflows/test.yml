@@ -364,14 +364,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: [adapters, runtime, remaining]
-        # The test layers each shard holds; together they must cover all six.
-        include:
-          - shard: adapters
-            layers: unit,contract,integration,chaos
-          - shard: runtime
-            layers: unit,contract,integration,graybox
-          - shard: remaining
-            layers: unit,integration,graybox,chaos,e2e
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -418,14 +410,21 @@ jobs:
         with:
           sync: standard
 
-      # -n 0: the PostgreSQL fixtures create server-wide roles, so xdist workers
-      # must not run them side by side; strict mode refuses any other -n. Strict
-      # mode also fails any skipped acl test, and a shard that selects no test of
-      # one of the layers its matrix entry names.
+      # One shard checks the whole group, so no shard has to name its own layers.
+      - name: Check that the ACL group holds every test layer
+        if: matrix.shard == 'runtime'
+        env:
+          HARBORRAG_ACL_STRICT: "1"
+        run: uv run --no-sync python -m pytest packages tests -m acl -n 0 -p no:cacheprovider --collect-only -qqq
+
+      # The integration tests share the live stores, so they run serially. The others
+      # run on one worker per CPU; those that need PostgreSQL carry the acl_postgres
+      # xdist group, which keeps its server-wide roles on one worker. Strict mode fails
+      # any skipped acl test in both runs, and the second run starts even if the first fails.
+      # The tests' SQLite files stay in memory: on disk, parallel workers wait for each other.
       - name: Run the ACL group with coverage
         env:
           HARBORRAG_ACL_STRICT: "1"
-          HARBORRAG_ACL_REQUIRED_LAYERS: ${{ matrix.layers }}
           HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://harborrag_ci:${{ needs.plan.outputs.postgres_password }}@127.0.0.1:5432/harborrag_acl
           HARBORRAG_ACL_TEST_QDRANT_URL: http://127.0.0.1:6333
           HARBORRAG_ACL_TEST_FALKORDB_URL: redis://127.0.0.1:6379
@@ -439,7 +438,12 @@ jobs:
             remaining) paths=(packages tests --ignore=packages/harborrag-adapters --ignore=packages/harborrag-runtime) ;;
             *) exit 1 ;;
           esac
-          uv run --no-sync python -m pytest "${paths[@]}" -m acl -n 0 -p no:cacheprovider -q --durations=50 --junitxml=junit/acl.xml --cov --cov-report= --cov-fail-under=0
+          options=(--basetemp=/dev/shm/pytest-acl -p no:cacheprovider -q --durations=50
+                   --cov --cov-report= --cov-fail-under=0)
+          failed=0
+          uv run --no-sync python -m pytest "${paths[@]}" -m "acl and not integration" -n 4 "${options[@]}" --junitxml=junit/acl.xml || failed=1
+          uv run --no-sync python -m pytest "${paths[@]}" -m "acl and integration" -n 0 "${options[@]}" --cov-append --junitxml=junit/acl-integration.xml || failed=1
+          exit "$failed"
 
       - uses: ./.github/actions/pytest-results
         if: always() && hashFiles('junit/*.xml') != ''

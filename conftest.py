@@ -40,7 +40,7 @@ ACL_REQUIRED_LAYERS = ("unit", "contract", "integration", "graybox", "chaos", "e
 ACL_LAYERS_ENV = "HARBORRAG_ACL_REQUIRED_LAYERS"
 """Names, comma-separated, the layers a strict run requires; unset, it requires all of them.
 
-A CI shard that runs part of the group names the layers its part holds.
+A strict run of one folder, such as ``make acl-e2e``, names the layers that folder holds.
 """
 
 _ACL_MARKER = "acl"

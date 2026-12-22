@@ -44,7 +44,7 @@ from harborrag_runtime.memory.access import MemoryAccess
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.retrieval.facades import RetrievalFacade
 from harborrag_runtime.testing.acl_world import canary_connection_catalog
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
+from harborrag_runtime.testing.chat_fakes import ChatScript, FakeChatFacade, FakeRuntime
 from harborrag_runtime.testing.chat_service_double import (
     ChatServiceFixture,
     FakeConnectionCatalog,
@@ -154,7 +154,7 @@ def _world(
         store, AccessServiceOptions(environment=KEY_ENVIRONMENT), monotonic=clock
     )
     retrieval = _RecordingRetrieval(access, response)
-    chat = FakeChatFacade(answer=answer)
+    chat = FakeChatFacade(ChatScript(answer=answer))
     app = _ChatApp(retrieval, chat, catalog)
     return _World(store, dict(keys), clock, access, retrieval, chat, app)
 

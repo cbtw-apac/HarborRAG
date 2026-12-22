@@ -30,17 +30,22 @@ SHELL_VARIABLES = (
     "HARBORRAG_MCP_KEY_STORE",
     "HARBORRAG_MCP_KEYS_PATH",
     "HARBORRAG_MCP_READER_TENANT_ID",
+    "HARBORRAG_CORPUS_ACCESS_MODE",
+    "HARBORRAG_CORPUS_SHARED_TENANT_ID",
 )
 """Variables a developer's shell may export that change how a test server starts.
 
-The last three belong to the key file and tenant binding removed in 2.1.0, which a shell
-set up for an earlier release may still export.
+The last five belong to the key file, the tenant binding and the shared-tenant access
+removed in 2.1.0, which a shell set up for an earlier release may still export.
 """
 
 
 @pytest.fixture(autouse=True)
 def _isolated_from_shell(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Drop the variables a developer's shell may export; a test that needs one sets it."""
+    """Drop the variables a developer's shell may export.
+
+    A test that needs one of them sets it.
+    """
     for name in SHELL_VARIABLES:
         monkeypatch.delenv(name, raising=False)
 

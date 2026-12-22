@@ -7,6 +7,7 @@ import errno
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import stat
 import traceback
@@ -22,7 +23,6 @@ from typer.testing import CliRunner
 from harborrag_adapters.repositories.database.control_plane.access_admin_store import (
     SqlAccessAdminStore,
 )
-from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
 from harborrag_app.cli.commands import auth_bootstrap, auth_keys
 from harborrag_app.cli.main import app, main
 from harborrag_core.contracts.errors import (
@@ -78,10 +78,9 @@ def _management_dsn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def database(tmp_path: Path) -> Path:
+def database(tmp_path: Path, acl_sqlite_template: Path) -> Path:
     """The migrated control database ``HARBORRAG_CONTROL_DB_URL`` already points at."""
-    run_migrations(os.environ["HARBORRAG_CONTROL_DB_URL"])
-    return tmp_path / "control.db"
+    return shutil.copyfile(acl_sqlite_template, tmp_path / "control.db")
 
 
 def _row_counts(database: Path) -> dict[str, int]:
@@ -123,13 +122,17 @@ def _audit_actions(database: Path) -> list[tuple[str, str]]:
 def test_malformed_tenant_is_refused_before_any_file_or_row(
     database: Path, tmp_path: Path, tenant: str
 ) -> None:
-    """The padded tenant the review probed no longer bootstraps a second admin.
+    """A malformed tenant bootstraps no second admin beside the real tenant's.
 
-    The real tenant is bootstrapped first, so a padded one would be a second admin that MCP
-    reads as ``CANARY-TENANT-A``. Mutants killed: the command's early tenant check removed, so
-    the secret file's directory is created for a refused request; and that check removed
-    together with the engine's, so the padded run exits 0 (``*`` then fails only on the
-    database check, as an unattributed reference error).
+    The real tenant is bootstrapped first, so a padded one would be a second admin whose
+    tenant prints as ``CANARY-TENANT-A``. A padded, ``*`` or over-long tenant is refused by the
+    CLI's own tenant check, before the command runs. A blank one reaches the command,
+    because the CLI counts an empty ``--tenant`` as unset and checks the tenant it falls
+    back to.
+
+    Mutants killed, by the blank case: the command's early tenant check removed, so the
+    secret file's directory is created for a refused request; and that check removed
+    together with the engine's, so the run exits 0.
     """
     assert _bootstrap(tmp_path / "first.key", "-o", "json").exit_code == 0
     before = _row_counts(database)

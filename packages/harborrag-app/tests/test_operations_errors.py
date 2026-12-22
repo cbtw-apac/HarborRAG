@@ -106,9 +106,19 @@ def test_scope_require_hides_a_foreign_tenant_as_missing() -> None:
         _scope("owner", frozenset({"OTHER"})).require("reader")
 
 
-def test_scope_require_accepts_a_wildcard_owner() -> None:
-    """The local operator owns every tenant and records as a user."""
-    scope = _scope("owner", frozenset({"*"}))
+def test_scope_require_refuses_a_wildcard_owner_as_missing() -> None:
+    """``*`` names no tenant, so an owner holding only ``*`` acts in none.
+
+    Mutant killed: ``"*" in self.tenant_ids`` kept in ``can_access_tenant``, which lets a
+    principal holding ``*`` act in every tenant.
+    """
+    with pytest.raises(HarborNotFoundError, match="^not found$"):
+        _scope("owner", frozenset({"*"})).require("reader")
+
+
+def test_scope_require_accepts_an_owner_of_the_tenant() -> None:
+    """The local operator owns the tenant it acts in and records as a user."""
+    scope = _scope("owner", frozenset({"DEMO"}))
 
     scope.require("admin")
 
