@@ -214,7 +214,11 @@ class GraphProjectionState:
         )
 
     def document_version_node(self, *, title: str | None) -> GraphNodeRecord:
-        """Add the document version's node, with its source link when a citation may show it."""
+        """Add the document version's node, with its source link when it is a safe web page.
+
+        ``safe_citation_uri`` decides, without the deployment's object-store hosts, so an
+        unsigned link to that store stays in the graph.
+        """
         source_uri = (
             None
             if self.context.connector_type is ConnectorType.LOCAL

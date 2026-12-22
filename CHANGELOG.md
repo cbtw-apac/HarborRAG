@@ -194,7 +194,7 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-engine
 
-- The graph stores and returns only source links that a citation may show. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+- The graph no longer stores or returns source links that are not web pages, such as `javascript:` and `s3://` links. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - The access log no longer counts a cancelled request as an outage, and a task that outlives its request no longer changes that request's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 
 ### Security

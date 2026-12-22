@@ -28,7 +28,8 @@ class KnowledgeGraphMapper:
     def node(cls, raw: object) -> GraphNodeRecord:
         """Return the canonical node of a stored node or its property map.
 
-        Its source link follows the citation rule, whatever rule it was written under.
+        Its source link is kept only when it is a safe web page, whatever rule it was
+        written under.
         """
         properties = cls.properties(raw)
         attributes = properties.get("attributes")
@@ -123,7 +124,11 @@ class KnowledgeGraphMapper:
 
 
 def _with_safe_source_uri(attributes: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the attributes with the link a citation may show, or without any link."""
+    """Return the attributes with a link to a safe web page, or without any link.
+
+    ``safe_citation_uri`` decides, without the deployment's object-store hosts, so an
+    unsigned link to that store is kept.
+    """
     kept = {key: value for key, value in attributes.items() if key != "source_uri"}
     source_uri = safe_citation_uri(attributes["source_uri"])
     return kept if source_uri is None else {**kept, "source_uri": source_uri}
