@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,10 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import SecretStr
 
+from harborrag_adapters.repositories.database.control_plane.reader_grants import (
+    MCP_READER_LOGIN,
+    ReaderLoginReach,
+)
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.contracts.reader import SourceListRequest
 from harborrag_core.contracts.tools import ToolInvocationContext
@@ -67,14 +72,23 @@ async def test_reader_application_closes_its_service_once(monkeypatch: pytest.Mo
 
 
 def _postgres_application(
-    monkeypatch: pytest.MonkeyPatch, *, beyond: tuple[str, ...]
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    beyond: tuple[str, ...],
+    login: str = MCP_READER_LOGIN,
+    env: str = "dev",
 ) -> tuple[ReaderApplication, AsyncMock, AsyncMock]:
     """A Postgres-backed reader whose settings store, grants and retrieval are stand-ins."""
-    check = AsyncMock(return_value=beyond)
+    check = AsyncMock(return_value=ReaderLoginReach(login=login, beyond=beyond))
     connect = AsyncMock(return_value=type("Service", (), {"aclose": AsyncMock()})())
     monkeypatch.setattr(_GRANT_CHECK, check)
     monkeypatch.setattr(_CONNECT_RETRIEVAL, connect)
-    application = open_reader_application(RuntimeSettings(control_db_url=_POSTGRES_URL))
+    settings = RuntimeSettings(
+        env=env,  # type: ignore[arg-type]  # one of the setting's own values
+        control_db_url=_POSTGRES_URL,
+        access_db_url=_POSTGRES_URL,
+    )
+    application = open_reader_application(settings)
     assert application.config_provider is not None
     monkeypatch.setattr(application.config_provider, "start", AsyncMock())
     return application, check, connect
@@ -84,7 +98,10 @@ def _postgres_application(
 async def test_reader_application_refuses_to_start_when_the_mcp_login_reads_other_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The reader application refuses to start when the MCP login reaches other tables."""
+    """The reader application refuses to start when the MCP login reaches other tables.
+
+    Kills: ``dev`` exempting the MCP login too, not only a developer's own login.
+    """
     application, _, connect = _postgres_application(
         monkeypatch, beyond=("ingestion_tasks", "write acl_api_keys", "database harbor")
     )
@@ -108,6 +125,66 @@ async def test_reader_application_refuses_to_start_when_the_mcp_login_reads_othe
     connect.assert_not_awaited()
 
 
+@pytest.mark.acl
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["staging", "prod"])
+async def test_reader_application_refuses_any_over_privileged_login_outside_dev(
+    monkeypatch: pytest.MonkeyPatch, env: str
+) -> None:
+    """Outside dev a login of any name is held to the allow-list, and the error names it.
+
+    The fix it is told is to use the MCP login: no migration changes another login's grants.
+
+    Kills: the refusal kept for ``harborrag_mcp`` alone, and an error that sends the operator
+    of another login to the migrations.
+    """
+    _access_resources(monkeypatch, AsyncMock())
+    application, _, connect = _postgres_application(
+        monkeypatch, beyond=("connections", "write documents"), login="harbor_owner", env=env
+    )
+
+    try:
+        with pytest.raises(HarborConfigurationError) as refused:
+            await application.start()
+    finally:
+        await application.aclose()
+
+    assert str(refused.value) == (
+        "Postgres login harbor_owner reaches 2 tables, databases or schemas beyond its "
+        "read-only MCP allow-list; point HARBORRAG_CONTROL_DB_URL at the harborrag_mcp login, "
+        "or remove the grant, membership or ownership behind each of: "
+        "connections, write documents"
+    )
+    connect.assert_not_awaited()
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_reader_application_warns_about_another_over_privileged_login_in_dev(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In dev another login is served, with one warning that counts what it reaches.
+
+    Kills: a developer's own database refused in dev, and one served without a word.
+    """
+    _access_resources(monkeypatch, AsyncMock())
+    application, _, connect = _postgres_application(
+        monkeypatch, beyond=("connections", "write documents"), login="harbor_owner"
+    )
+
+    try:
+        with caplog.at_level(logging.WARNING, logger="harborrag.runtime.composition"):
+            await application.start()
+    finally:
+        await application.aclose()
+
+    connect.assert_awaited_once()
+    (record,) = [record for record in caplog.records if record.name.endswith(".composition")]
+    assert record.levelno == logging.WARNING
+    assert "reader.control_login_over_privileged reached_count=2" in record.getMessage()
+    assert "HARBORRAG_CONTROL_DB_URL" in record.getMessage()
+
+
 @pytest.mark.asyncio
 async def test_reader_application_starts_when_the_mcp_login_reads_only_its_tables(
     monkeypatch: pytest.MonkeyPatch,
@@ -129,7 +206,7 @@ async def test_reader_application_checks_no_grants_over_sqlite(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Over SQLite the reader application does not check database grants."""
-    check = AsyncMock(return_value=("ingestion_tasks",))
+    check = AsyncMock()
     monkeypatch.setattr(_GRANT_CHECK, check)
     monkeypatch.setattr(_CONNECT_RETRIEVAL, AsyncMock())
     application = open_reader_application(RuntimeSettings())

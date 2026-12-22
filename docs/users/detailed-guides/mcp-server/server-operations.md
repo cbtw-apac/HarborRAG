@@ -89,6 +89,14 @@ Start the API of the same release, for example with
 start the server again. The server makes the same check every time it starts,
 not only in the preflight.
 
+The check judges the login that `HARBORRAG_CONTROL_DB_URL` really signs in with, not
+only `harborrag_mcp`. When `HARBORRAG_ENV` is `staging` or `prod`, any login
+that reaches more is refused, such as the database owner, a superuser or a
+role that may read every table. The line then names that login and tells you to
+point `HARBORRAG_CONTROL_DB_URL` at `harborrag_mcp`. In `dev`, a login other
+than `harborrag_mcp` is served, and the server logs the warning
+`reader.control_login_over_privileged`.
+
 The wrapper also prints a `Note:` line in these cases, in stdio mode too. A
 setting that has a default is never reported; left out of `env/.env.mcp`, it
 uses that default.
@@ -488,7 +496,8 @@ directory, and uses stdio by default.
 
 An MCP client that starts the container must keep stdin open with `-i` and
 provide its HarborRAG key in `HARBORRAG_MCP_API_KEY`, the protected model
-environment, a `HARBORRAG_CONTROL_DB_URL` for a read-only role, a
+environment, a `HARBORRAG_CONTROL_DB_URL` for `harborrag_mcp` or a login that
+reaches no more than it does, a
 `HARBORRAG_ACCESS_DB_URL` for `harborrag_search`, read-only object-store keys,
 and reachable data service addresses; see
 [Read-only database and object-store accounts](#read-only-database-and-object-store-accounts).

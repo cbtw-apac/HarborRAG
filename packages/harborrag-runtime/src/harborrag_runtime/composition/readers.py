@@ -1,8 +1,9 @@
 """Reader-only service composition and ownership.
 
-Everything built here only reads. Over Postgres the application refuses to start
-when the MCP login can read a table outside the MCP allow-list, write to any table, or
-create objects. The key check, the tool registry and the retrieval service share this
+Everything built here only reads. Over Postgres the application refuses to connect
+retrieval when its control database login can read a table outside the MCP allow-list,
+write to any table, or create objects. In dev only the MCP login is refused, and any other
+login gets a warning. The key check, the tool registry and the retrieval service share this
 application's one access service and its one connection pool, which reads permissions
 on the access database login. In dev without ``HARBORRAG_ACCESS_DB_URL`` it reads on
 the control database login instead, which in the MCP server is the MCP login. Open no
@@ -12,10 +13,12 @@ second access service here.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from harborrag_core.contracts.errors import HarborConfigurationError
+from harborrag_core.observability.log_events import log_event
 from harborrag_engine.tools.catalog import build_reader_tool_catalog
 from harborrag_engine.tools.dispatcher import ToolInvoker
 from harborrag_engine.tools.references import KnowledgeReferenceStore
@@ -31,6 +34,8 @@ if TYPE_CHECKING:
     from harborrag_runtime.composition.access import AccessResources
     from harborrag_runtime.config.settings import RuntimeSettings
     from harborrag_runtime.config_store import CachedConfigProvider
+
+logger = logging.getLogger("harborrag.runtime.composition")
 
 _POSTGRES_DSN_PREFIX = "postgresql"
 _CONFIG_POOL_SIZE = 2
@@ -105,24 +110,25 @@ class ReaderApplication:
         if self._logins_checked:
             return
         if self._config_engine is not None:
-            await _require_reader_grants(self._config_engine)
+            await _require_reader_grants(self._config_engine, env=self.settings.env)
         await self._access_resources.start()
         self._logins_checked = True
 
     async def start(self) -> None:
         """Start the settings provider, check both logins' grants, then connect retrieval.
 
-        Over Postgres, a connection as the MCP login that can read a table outside
-        the MCP allow-list, write to any table, or create objects, stops the start
-        before any retrieval backend connects. So does an access login that can write
-        to or block an access table, outside dev.
+        Over Postgres, a control database login that can read a table outside the MCP
+        allow-list, write to any table, or create objects, stops the start before any
+        retrieval backend connects. In dev that holds for the MCP login only, and any other
+        login is served with a warning. An access login that can write to or block an access
+        table stops the start too, outside dev.
 
         Raises:
             HarborUnavailableError: The settings store is unreachable, or a login's
                 grants cannot be read.
-            HarborConfigurationError: The MCP login can read a table outside its
-                allow-list, write to a table or create objects, or the access login can
-                write to or block an access table. The message names what it reaches.
+            HarborConfigurationError: The control database login can read a table outside
+                the allow-list, write to a table or create objects, or the access login
+                can write to or block an access table. The message names what it reaches.
         """
         if self.config_provider is not None:
             await self.config_provider.start()
@@ -184,8 +190,13 @@ class ReaderApplication:
                 await service.aclose()
 
 
-async def _require_reader_grants(engine: AsyncEngine) -> None:
-    """Refuse to serve while the MCP login can read off its allow-list, write or create.
+async def _require_reader_grants(engine: AsyncEngine, *, env: str) -> None:
+    """Refuse to serve while the login can read off the allow-list, write or create.
+
+    The session's own login is judged, whatever its name. In dev a login other than the MCP
+    one gets a warning instead, because a developer's own control database often has only
+    its owner. The error tells such a login to use the MCP one: the migrations that fix the
+    MCP login's grants change no other login's.
 
     The fix comes before the names, because a start-up report may cut a long list
     short. An entry can come from a role membership or an ownership as well as from a
@@ -196,14 +207,27 @@ async def _require_reader_grants(engine: AsyncEngine) -> None:
         tables_beyond_reader_grants,
     )
 
-    reached = await tables_beyond_reader_grants(engine)
-    if reached:
-        raise HarborConfigurationError(
-            f"Postgres login {MCP_READER_LOGIN} reaches {len(reached)} tables, databases or "
-            "schemas beyond its read-only MCP allow-list; apply the control-plane "
-            "migrations, which set its grants, or remove the grant, membership or ownership "
-            f"behind each of: {', '.join(reached)}"
-        )
+    reach = await tables_beyond_reader_grants(engine)
+    if not reach.beyond:
+        return
+    remedy = "apply the control-plane migrations, which set its grants"
+    if reach.login != MCP_READER_LOGIN:
+        if env == "dev":
+            log_event(
+                logger,
+                "reader.control_login_over_privileged",
+                level=logging.WARNING,
+                hint="point HARBORRAG_CONTROL_DB_URL at the harborrag_mcp login; "
+                "outside dev this login is refused",
+                reached_count=len(reach.beyond),
+            )
+            return
+        remedy = f"point HARBORRAG_CONTROL_DB_URL at the {MCP_READER_LOGIN} login"
+    raise HarborConfigurationError(
+        f"Postgres login {reach.login} reaches {len(reach.beyond)} tables, databases or "
+        f"schemas beyond its read-only MCP allow-list; {remedy}, or remove the grant, "
+        f"membership or ownership behind each of: {', '.join(reach.beyond)}"
+    )
 
 
 def open_reader_application(settings: RuntimeSettings) -> ReaderApplication:

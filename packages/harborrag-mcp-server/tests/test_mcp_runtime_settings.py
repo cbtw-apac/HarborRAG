@@ -11,6 +11,10 @@ from acl_support import CanaryAccess, canary_access
 from pydantic import SecretStr
 
 import harborrag_mcp_server
+from harborrag_adapters.repositories.database.control_plane.reader_grants import (
+    MCP_READER_LOGIN,
+    ReaderLoginReach,
+)
 from harborrag_core.config_store import SettingsLevel, SettingsSnapshot
 from harborrag_core.config_store.resolution import EffectiveSettings, EffectiveValue
 from harborrag_core.contracts.reader import RetrievalLane, RetrievalRequest, RetrievalResponse
@@ -267,7 +271,7 @@ async def test_server_built_before_the_reader_starts_applies_the_tenant_override
     monkeypatch.setattr(
         "harborrag_adapters.repositories.database.control_plane.reader_grants."
         "tables_beyond_reader_grants",
-        AsyncMock(return_value=()),
+        AsyncMock(return_value=ReaderLoginReach(login=MCP_READER_LOGIN, beyond=())),
     )
     settings = RuntimeSettings(
         control_db_url=SecretStr("postgresql+asyncpg://reader@127.0.0.1:1/control")
