@@ -8,10 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from harborrag_adapters.repositories.database.ingestion_control import (
-    IngestionControlPlaneDatabase,
-)
-from harborrag_adapters.repositories.object_store import MemoryObjectStore
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase, MemoryObjectStore
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.ingestion import (
     CleanupJobState,

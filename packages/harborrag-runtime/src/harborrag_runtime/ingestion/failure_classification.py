@@ -5,8 +5,8 @@ from __future__ import annotations
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as ConnectionPoolTimeoutError
 
-from harborrag_adapters.connectors.policies.network import BlockedDestinationError
-from harborrag_adapters.repositories.errors import (
+from harborrag_adapters.connectors import BlockedDestinationError
+from harborrag_adapters.repositories import (
     HarborStorageAuthorizationError,
     HarborStorageConnectionError,
     HarborStorageRateLimitError,

@@ -7,7 +7,7 @@ from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
 
-from harborrag_adapters.models.chat import HarborChatClientConfig
+from harborrag_adapters.models import HarborChatClientConfig
 from harborrag_adapters.topology import default_extraction_profile, pinned_configuration
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.context import AccessContext

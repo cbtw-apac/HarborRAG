@@ -18,11 +18,11 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from harborrag_adapters.repositories import SqlPermissionReader
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
     ACCESS_MAX_OVERFLOW,
     ACCESS_POOL_SIZE,
     DOCUMENT_CHECK_CONNECTIONS,
-    SqlPermissionReader,
 )
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
 from harborrag_core.schemas.ids import ApiKeyId

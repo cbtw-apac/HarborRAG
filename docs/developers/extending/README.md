@@ -256,6 +256,12 @@ Add an export to the `harborrag` meta-package only when it is stable, implemente
 documented. Package-local public exports are equally intentional and are covered by import
 smoke tests.
 
+Runtime and app import adapters only from a family package, such as
+`harborrag_adapters.connectors` or `harborrag_adapters.parsers`. Export a new adapter name
+that they use from its family's `__init__.py`. If the name needs an optional library, add it
+to that file's `_EXPORT_MODULES`, so that importing the family does not load the library.
+Code inside a family imports its sibling modules directly.
+
 ## Before a pull request
 
 Run the full local set of checks in

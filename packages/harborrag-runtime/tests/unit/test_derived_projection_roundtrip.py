@@ -7,14 +7,14 @@ from uuid import UUID
 
 import pytest
 
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ImmutableArtifact,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
     MemoryObjectStore,
+    QdrantVectorConfig,
+    QdrantVectorRepository,
 )
-from harborrag_adapters.repositories.vector.qdrant.config import QdrantVectorConfig
-from harborrag_adapters.repositories.vector.qdrant.repository import QdrantVectorRepository
 from harborrag_core.indexing import VectorDistance, VectorIndexRecord
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology import DocumentTopologyBuild

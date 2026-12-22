@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest_asyncio
 
-from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase, SQLAlchemyDBClient
 from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState, TaskRegistration
 from harborrag_core.ingestion.run_contracts import (

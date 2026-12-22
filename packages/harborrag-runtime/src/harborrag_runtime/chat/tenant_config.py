@@ -26,8 +26,7 @@ from harborrag_core.ports.model_catalog import TenantChatCatalog, TenantModelDep
 from harborrag_core.ports.secrets import SecretsPort
 
 if TYPE_CHECKING:
-    from harborrag_adapters.models.chat import HarborChatClientConfig
-    from harborrag_adapters.models.runtime import SecretReference
+    from harborrag_adapters.models import HarborChatClientConfig, SecretReference
 
 # A stored row's ``extra`` is a free-form passthrough, so it is sorted here
 # rather than trusted whole. These are the deployment fields a tenant may set
@@ -198,8 +197,7 @@ async def build_tenant_chat_config(
 
     # Imported here, not at module scope: the CLI's Temporal submission path
     # imports this package and must not pull in the model provider runtime.
-    from harborrag_adapters.models.chat import HarborChatClientConfig
-    from harborrag_adapters.models.runtime import load_config_document
+    from harborrag_adapters.models import HarborChatClientConfig, load_config_document
 
     if catalog.is_empty():
         raise TenantChatConfigError(f"tenant {catalog.tenant_id!r} configured no chat models")

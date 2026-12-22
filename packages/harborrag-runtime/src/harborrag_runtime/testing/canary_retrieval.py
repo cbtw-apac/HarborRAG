@@ -18,8 +18,8 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 
-from harborrag_adapters.repositories.errors import HarborStorageError
-from harborrag_adapters.repositories.vector.qdrant import (
+from harborrag_adapters.repositories import (
+    HarborStorageError,
     QdrantDBClient,
     QdrantDeployment,
     QdrantVectorConfig,

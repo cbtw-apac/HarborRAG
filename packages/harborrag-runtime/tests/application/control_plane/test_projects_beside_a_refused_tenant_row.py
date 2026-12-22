@@ -16,18 +16,17 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
-from harborrag_adapters.repositories.database.control_plane.connections import (
+from harborrag_adapters.connectors import DestinationPolicy
+from harborrag_adapters.repositories import (
+    ProjectRow,
     SqlConnectionRepository,
-)
-from harborrag_adapters.repositories.database.control_plane.engine import (
+    SqlJobRepository,
+    SqlProjectRepository,
     create_control_plane_engine,
     create_session_factory,
+    run_migrations,
 )
-from harborrag_adapters.repositories.database.control_plane.jobs import SqlJobRepository
-from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
-from harborrag_adapters.repositories.database.control_plane.projects import SqlProjectRepository
-from harborrag_adapters.repositories.database.control_plane.schemas import JobRow, ProjectRow
+from harborrag_adapters.repositories.database.control_plane.schemas import JobRow
 from harborrag_adapters.repositories.database.control_plane.session import SessionFactory
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project

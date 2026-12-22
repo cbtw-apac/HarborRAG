@@ -8,7 +8,7 @@ from typing import Any, cast
 import pytest
 from runtime_ingestion.fixtures.release import build_control_plane
 
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission
 from harborrag_core.ingestion.source_query import ProcessingProfileInput
 from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository

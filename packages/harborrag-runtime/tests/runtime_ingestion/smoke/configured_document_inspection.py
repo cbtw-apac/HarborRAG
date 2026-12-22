@@ -5,19 +5,17 @@ import json
 from collections import Counter
 from hashlib import sha256
 
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
-from harborrag_adapters.repositories.graph.falkordb import (
-    FalkorKnowledgeGraphRepository,
-)
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     CanonicalCommentArtifactRepository,
     CanonicalDocumentArtifactRepository,
     CanonicalTableArtifactRepository,
     ChunkArtifactReader,
+    FalkorKnowledgeGraphRepository,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
+    IngestionControlPlaneDatabase,
+    S3ObjectStore,
 )
-from harborrag_adapters.repositories.object_store.s3 import S3ObjectStore
 from harborrag_adapters.repositories.vector import HarborVectorRepository
 from harborrag_core.ingestion import canonical_document_bytes, reject_runtime_fields
 from harborrag_core.schemas.storage import StorageOperationContext

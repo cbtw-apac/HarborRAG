@@ -7,10 +7,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import update
 
-from harborrag_adapters.repositories.database.ingestion_control import (
-    IngestionControlPlaneDatabase,
-)
-from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
+from harborrag_adapters.repositories import DOCUMENTS, IngestionControlPlaneDatabase
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_runtime.ingestion import SourceIngestionService

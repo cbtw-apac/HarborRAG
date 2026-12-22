@@ -24,7 +24,7 @@ from .resources import (
 )
 
 if TYPE_CHECKING:
-    from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+    from harborrag_adapters.repositories import IngestionControlPlaneDatabase
     from harborrag_core.ports.storage import VectorRepositoryPort
     from harborrag_runtime.config.settings import RuntimeSettings
 

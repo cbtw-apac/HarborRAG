@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from harborrag_adapters.repositories.object_store import MemoryObjectStore
+from harborrag_adapters.repositories import MemoryObjectStore
 from harborrag_core.chunking import ConnectorType
 from harborrag_core.domain.raw_document import RawDocument
 from harborrag_core.domain.source import SourceRecord

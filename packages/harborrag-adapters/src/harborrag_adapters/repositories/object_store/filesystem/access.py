@@ -7,6 +7,7 @@ import stat
 from pathlib import Path
 from typing import BinaryIO
 
+from harborrag_adapters._shared.fs import make_private_directories
 from harborrag_adapters.repositories.errors import (
     HarborStorageAlreadyExistsError,
     HarborStorageError,
@@ -17,7 +18,6 @@ from harborrag_adapters.repositories.object_store.keys import (
     tenant_object_prefix,
     validate_object_key,
 )
-from harborrag_adapters.repositories.private_directories import make_private_directories
 from harborrag_core.schemas.object_store import ObjectMetadata, PutObjectRequest
 from harborrag_core.storage import StorageFamily, StorageOperationContext
 

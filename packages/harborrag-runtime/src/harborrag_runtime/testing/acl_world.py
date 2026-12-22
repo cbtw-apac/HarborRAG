@@ -21,10 +21,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 
-from harborrag_adapters.repositories.vector.qdrant import (
-    QdrantDeployment,
-    QdrantVectorRepository,
-)
+from harborrag_adapters.repositories import QdrantDeployment, QdrantVectorRepository
 from harborrag_core.chunking import (
     ChunkHierarchy,
     ChunkKind,

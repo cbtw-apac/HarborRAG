@@ -5,11 +5,9 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
-from harborrag_adapters.connectors.rate_limiting import ConnectorRateLimiter
-from harborrag_adapters.models.embed import HarborEmbedClient, HarborEmbedClientConfig
-from harborrag_adapters.models.runtime import ResourceOwnership
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.connectors import ConnectorRateLimiter, DestinationPolicy
+from harborrag_adapters.models import HarborEmbedClient, HarborEmbedClientConfig, ResourceOwnership
+from harborrag_adapters.repositories import (
     CanonicalCommentArtifactRepository,
     CanonicalDocumentArtifactRepository,
     CanonicalTableArtifactRepository,

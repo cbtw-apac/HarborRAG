@@ -11,15 +11,15 @@ from types import SimpleNamespace
 import pytest
 from requests import Session
 
-from harborrag_adapters.connectors.exceptions import AuthenticationError
-from harborrag_adapters.connectors.github import GitHubConnector
-from harborrag_adapters.connectors.harbor_connector import HarborConnector
-from harborrag_adapters.connectors.local import LocalFileConnector
-from harborrag_adapters.connectors.policies.network import (
-    ALLOWED_HOSTS_VARIABLE,
+from harborrag_adapters.connectors import (
     BlockedDestinationError,
     DestinationPolicy,
+    GitHubConnector,
+    HarborConnector,
+    LocalFileConnector,
 )
+from harborrag_adapters.connectors.exceptions import AuthenticationError
+from harborrag_adapters.connectors.policies.network import ALLOWED_HOSTS_VARIABLE
 from harborrag_adapters.parsers import HarborParserFactory
 from harborrag_core.domain.connection import ConnectionBuilder
 from harborrag_core.ingestion.run_contracts import RunSettings

@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
+from harborrag_adapters.connectors import DestinationPolicy
 from harborrag_runtime.config.connectors.models import SourceTypeSpec, ValidatedConnection
 from harborrag_runtime.config.errors import ConnectorConfigurationError
 from harborrag_runtime.ingestion.connection_checks import (

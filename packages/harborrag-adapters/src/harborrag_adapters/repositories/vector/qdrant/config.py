@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from ipaddress import ip_address
 from typing import Literal
 from urllib.parse import SplitResult, urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 
 from harborrag_adapters.repositories.plugin import RepositoryConfig
+from harborrag_core.security.remote_transport import is_loopback_host
 
 
 class QdrantDeployment(StrEnum):
@@ -41,7 +41,7 @@ class QdrantVectorConfig(RepositoryConfig):
                 raise ValueError("remote Qdrant url must be an absolute HTTP(S) URL")
             if (
                 parsed.scheme != "https"
-                and not _is_loopback(parsed.hostname)
+                and not is_loopback_host(parsed.hostname)
                 and not self.allow_insecure_remote
             ):
                 raise ValueError(
@@ -51,7 +51,7 @@ class QdrantVectorConfig(RepositoryConfig):
             if (
                 self.api_key is not None
                 and parsed.scheme != "https"
-                and not _is_loopback(parsed.hostname)
+                and not is_loopback_host(parsed.hostname)
             ):
                 raise ValueError("Qdrant api_key cannot be sent over plaintext transport")
             return self
@@ -76,13 +76,3 @@ def _parsed_url(url: str) -> SplitResult:
             "remote Qdrant url is not a valid URL; percent-encode its credentials"
         ) from None
     return parsed
-
-
-def _is_loopback(host: str) -> bool:
-    normalized = host.rstrip(".").lower()
-    if normalized == "localhost":
-        return True
-    try:
-        return ip_address(normalized).is_loopback
-    except ValueError:
-        return False

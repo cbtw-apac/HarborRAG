@@ -12,8 +12,8 @@ from unittest.mock import AsyncMock
 import pytest
 from temporalio.exceptions import ApplicationError
 
-from harborrag_adapters.connectors.descriptors import ConnectorDocumentDescriptor
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.connectors import ConnectorDocumentDescriptor
+from harborrag_adapters.repositories import (
     ARTIFACT_BUCKET,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,

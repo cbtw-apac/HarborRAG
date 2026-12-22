@@ -6,14 +6,9 @@ from datetime import timedelta
 
 from sqlalchemy import update
 
-from harborrag_adapters.repositories.database.ingestion_control import (
-    IngestionControlPlaneDatabase,
-)
+from harborrag_adapters.repositories import DOCUMENT_VERSIONS, IngestionControlPlaneDatabase
 from harborrag_adapters.repositories.database.ingestion_control.retention import (
     PURGE_LEASE_SECONDS,
-)
-from harborrag_adapters.repositories.database.ingestion_control.schema import (
-    DOCUMENT_VERSIONS,
 )
 from harborrag_core.base import utc_now
 from harborrag_core.chunking import ConnectorType

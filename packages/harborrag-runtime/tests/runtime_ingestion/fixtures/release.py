@@ -7,12 +7,12 @@ from pathlib import Path
 
 from sqlalchemy import update
 
-from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.database.ingestion_control import (
+from harborrag_adapters.repositories import (
+    DOCUMENTS,
     IngestionControlPlaneDatabase,
+    MemoryObjectStore,
+    SQLAlchemyDBClient,
 )
-from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
-from harborrag_adapters.repositories.object_store import MemoryObjectStore
 from harborrag_core.chunking import ConnectorType
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import (

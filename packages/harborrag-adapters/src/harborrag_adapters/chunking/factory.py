@@ -5,11 +5,11 @@ from __future__ import annotations
 import importlib.metadata
 import logging
 
+from harborrag_adapters._shared.text.languages import GRAMMAR_SET
 from harborrag_core.contracts.chunking import TokenCounter
 
 from .code_structure import CodeStructureRefiner, ParserLoader
 from .document_structure import DocumentStructureRefiner
-from .languages import GRAMMAR_SET
 from .router import RoutingTextRefiner
 from .separators import SeparatorRefiner
 from .text_structure import TextStructureRefiner

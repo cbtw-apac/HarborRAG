@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from uuid import UUID
 
-from harborrag_adapters.repositories.object_store import ImmutableArtifactReader
+from harborrag_adapters.repositories import ImmutableArtifactReader
 from harborrag_core.indexing import VectorDistance, VectorIndexRecord, VectorIndexSpec
 from harborrag_core.ports.storage import VectorRepositoryPort
 from harborrag_core.storage import StorageOperationContext

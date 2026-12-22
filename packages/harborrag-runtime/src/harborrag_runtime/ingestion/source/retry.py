@@ -8,9 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-from harborrag_adapters.connectors.base import BaseConnector
-from harborrag_adapters.connectors.harbor_connector import HarborConnector
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.connectors import BaseConnector, HarborConnector
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.ingestion import DocumentIngestionOutcome, IngestionTaskState
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.models import PlannedDocumentRelease, SourceDispatchSummary

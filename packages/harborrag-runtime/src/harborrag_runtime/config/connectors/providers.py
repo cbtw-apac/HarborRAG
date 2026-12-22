@@ -4,8 +4,7 @@ from collections.abc import Callable, Mapping
 from types import UnionType
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
-from harborrag_adapters.connectors import connector_registry
-from harborrag_adapters.connectors.exceptions import ConnectorNotFoundError
+from harborrag_adapters.connectors import ConnectorNotFoundError, connector_registry
 
 type ConnectorConfigFactory = Callable[..., object]
 

@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any, ClassVar
 
+from harborrag_adapters._shared.text.normalization import strip_code_fences
 from harborrag_adapters.parsers.common.limits import IMAGE_MAX_PIXELS
-from harborrag_adapters.parsers.common.normalization import strip_code_fences
 from harborrag_adapters.parsers.common.option_rules import (
     BOOLEAN,
     TEXT,

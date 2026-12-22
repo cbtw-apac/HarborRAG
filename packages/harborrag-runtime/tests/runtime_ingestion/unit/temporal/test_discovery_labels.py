@@ -10,10 +10,7 @@ from typing import Any, cast
 import pytest
 from temporalio.exceptions import ApplicationError
 
-from harborrag_adapters.repositories.object_store import (
-    ImmutableArtifactReader,
-    ImmutableArtifactWriter,
-)
+from harborrag_adapters.repositories import ImmutableArtifactReader, ImmutableArtifactWriter
 from harborrag_core.contracts.errors import (
     LabelGap,
     MappingGap,

@@ -6,8 +6,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, cast
 
-from harborrag_adapters.models.embed import HarborEmbedClient, HarborEmbedClientConfig
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.models import HarborEmbedClient, HarborEmbedClientConfig
+from harborrag_adapters.repositories import (
     ARTIFACT_BUCKET,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,

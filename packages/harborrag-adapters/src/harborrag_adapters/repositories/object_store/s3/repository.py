@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from harborrag_adapters._shared.telemetry import (
+    RepositoryTelemetry,
+    StorageTelemetryHook,
+)
 from harborrag_adapters.repositories.errors import (
     HarborStorageNotFoundError,
     StorageErrorContext,
@@ -13,10 +17,6 @@ from harborrag_adapters.repositories.object_store.s3.config import S3ObjectStore
 from harborrag_adapters.repositories.object_store.s3.operations import (
     S3ObjectOperationsMixin,
     _translate_s3_errors,
-)
-from harborrag_adapters.repositories.telemetry import (
-    RepositoryTelemetry,
-    StorageTelemetryHook,
 )
 from harborrag_core.schemas.object_store import ObjectStoreCapabilities
 from harborrag_core.storage import (

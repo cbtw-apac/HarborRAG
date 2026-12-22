@@ -17,9 +17,8 @@ from typing import TYPE_CHECKING, TypedDict
 from harborrag_engine.ingestion.source.models import DISCOVERY_SKIPS_KEY
 
 if TYPE_CHECKING:
-    from harborrag_adapters.connectors.base import BaseConnector
-    from harborrag_adapters.connectors.harbor_connector import HarborConnector
-    from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+    from harborrag_adapters.connectors import BaseConnector, HarborConnector
+    from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 
 EXTRACTION_FAILED = "EXTRACTION_FAILED"
 _EXTRACTION_STAGE = "ParseAndNormalize"

@@ -284,10 +284,7 @@ def test_database_ahead_of_this_build_names_both_revisions_and_the_remedy(
     """
     import sqlite3
 
-    from harborrag_adapters.repositories.database.control_plane.migrations import (
-        head_revision,
-        run_migrations,
-    )
+    from harborrag_adapters.repositories import head_revision, run_migrations
 
     dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
     run_migrations(dsn)
@@ -384,9 +381,7 @@ def test_the_key_file_supplies_the_encryption_key(tmp_path: Path) -> None:
 @pytest.mark.whitebox
 def test_production_composition_exposes_config_store(tmp_path: Path) -> None:
     """With SQLite the provider polls only: it is built without a change feed."""
-    from harborrag_adapters.repositories.database.control_plane.config_store import (
-        SqlSettingsStore,
-    )
+    from harborrag_adapters.repositories import SqlSettingsStore
     from harborrag_runtime.config_store import CachedConfigProvider
 
     control_plane = _production(tmp_path).control_plane

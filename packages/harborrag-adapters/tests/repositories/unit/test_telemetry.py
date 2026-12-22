@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from harborrag_adapters.repositories.telemetry import (
+from harborrag_adapters._shared.telemetry import (
     NullStorageTelemetryHook,
     OperationTimer,
     RepositoryTelemetry,

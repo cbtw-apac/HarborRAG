@@ -14,6 +14,10 @@ from datetime import UTC, datetime
 from functools import wraps
 from typing import Any, cast
 
+from harborrag_adapters._shared.telemetry import (
+    RepositoryTelemetry,
+    traced_repository_operation,
+)
 from harborrag_adapters.repositories.errors import (
     HarborStorageAlreadyExistsError,
     HarborStorageError,
@@ -33,10 +37,6 @@ from harborrag_adapters.repositories.object_store.s3.config import S3ObjectStore
 from harborrag_adapters.repositories.object_store.s3.object_metadata import (
     ClientError,
     S3ObjectMetadataMixin,
-)
-from harborrag_adapters.repositories.telemetry import (
-    RepositoryTelemetry,
-    traced_repository_operation,
 )
 from harborrag_core.schemas.object_store import (
     ObjectMetadata,

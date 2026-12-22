@@ -7,8 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable, Iterable
 from itertools import islice
 
-from harborrag_adapters.connectors.base import BaseConnector
-from harborrag_adapters.connectors.harbor_connector import HarborConnector
+from harborrag_adapters.connectors import BaseConnector, HarborConnector
 from harborrag_core.ingestion import BindingKind, DocumentIngestionOutcome
 from harborrag_core.observability.log_events import log_event
 from harborrag_engine.ingestion.release.models import DocumentReleaseOutcome

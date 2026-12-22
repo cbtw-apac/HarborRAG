@@ -16,7 +16,7 @@ from tenant_chat_fixtures import (
     tenant_catalog,
 )
 
-from harborrag_adapters.models.chat import HarborChatClientConfig
+from harborrag_adapters.models import HarborChatClientConfig
 from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.models.chat import HarborChatMessage, HarborChatMetadata, HarborChatRequest
 from harborrag_runtime.chat import RuntimeChatService, TenantModelSources

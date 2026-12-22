@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from harborrag_adapters.models.embed import HarborEmbedClientConfig
+from harborrag_adapters.models import HarborEmbedClientConfig
 from harborrag_runtime.topology.embedding_profile import embedding_space_revision
 
 pytestmark = pytest.mark.unit

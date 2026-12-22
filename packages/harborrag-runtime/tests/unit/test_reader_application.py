@@ -13,10 +13,8 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import SecretStr
 
-from harborrag_adapters.repositories.database.control_plane.reader_grants import (
-    MCP_READER_LOGIN,
-    ReaderLoginReach,
-)
+from harborrag_adapters.repositories import MCP_READER_LOGIN
+from harborrag_adapters.repositories.database.control_plane.reader_grants import ReaderLoginReach
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.contracts.reader import SourceListRequest
 from harborrag_core.contracts.tools import ToolInvocationContext

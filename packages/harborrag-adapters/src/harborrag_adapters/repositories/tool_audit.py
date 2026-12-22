@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from harborrag_adapters.repositories.private_directories import make_private_directories
+from harborrag_adapters._shared.fs import make_private_directories
 from harborrag_core.contracts.tools import ToolInvocationContext
 
 

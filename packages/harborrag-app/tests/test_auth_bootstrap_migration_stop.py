@@ -17,11 +17,11 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 from typer.testing import CliRunner
 
+from harborrag_adapters.repositories import MigrationStoppedError
 from harborrag_adapters.repositories.database.control_plane import migrations
 from harborrag_adapters.repositories.database.control_plane.access_reader_grants import (
     ACCESS_READER_ROLE,
 )
-from harborrag_adapters.repositories.errors import MigrationStoppedError
 from harborrag_app.cli.commands.auth_keys import MANAGEMENT_DSN_FILE_ENV
 from harborrag_app.cli.main import app
 

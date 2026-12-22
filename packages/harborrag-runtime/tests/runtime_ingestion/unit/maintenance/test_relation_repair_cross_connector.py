@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harborrag_adapters.connectors.descriptors import ConnectorDocumentDescriptor
+from harborrag_adapters.connectors import ConnectorDocumentDescriptor
 from harborrag_core.chunking import ConnectorType, RelationType
 from harborrag_core.domain.raw_document import RawDocument
 from harborrag_core.domain.source import SourceRecord

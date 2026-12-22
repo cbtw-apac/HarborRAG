@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import ClassVar, Literal
 
-from harborrag_adapters.chunking.languages import guess_language
+from harborrag_adapters._shared.text.languages import guess_language
 from harborrag_adapters.parsers.common.resources import (
     read_parse_input_bytes,
     read_parse_input_text,

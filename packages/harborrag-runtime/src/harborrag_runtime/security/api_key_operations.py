@@ -167,12 +167,10 @@ def describe(record: ApiKeyRecord) -> dict[str, Any]:
 
 async def _service(settings: RuntimeSettings) -> tuple[ApiKeyManagementService, AsyncEngine]:
     """Return the key management service over the control database, and its engine."""
-    from harborrag_adapters.repositories.database.control_plane.engine import (
+    from harborrag_adapters.repositories import (
+        SqlApiKeyManager,
         create_control_plane_engine,
         create_session_factory,
-    )
-    from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
-        SqlApiKeyManager,
     )
 
     engine = create_control_plane_engine(settings.control_db_url.get_secret_value())
@@ -196,9 +194,7 @@ def _keys_moved(dsn: str, current: str | None, columns: frozenset[str]) -> bool:
     A revision this release does not ship is newer, or older than every release it can
     upgrade; only the newer one has the column.
     """
-    from harborrag_adapters.repositories.database.control_plane.migrations import (
-        includes_revision,
-    )
+    from harborrag_adapters.repositories import includes_revision
 
     if current is None:
         return False
@@ -236,15 +232,13 @@ async def ensure_key_schema(
         ApiKeySchemaMissing: Without ``migrate``, the key table does not exist.
         ApiKeySchemaBehind: Without ``migrate``, the database does not meet ``need``.
     """
-    from harborrag_adapters.repositories.database.control_plane.engine import (
+    from harborrag_adapters.repositories import (
+        MigrationStoppedError,
         create_control_plane_engine,
-    )
-    from harborrag_adapters.repositories.database.control_plane.migrations import (
         current_revision,
         head_revision,
         run_migrations,
     )
-    from harborrag_adapters.repositories.errors import MigrationStoppedError
 
     dsn = settings.control_db_url.get_secret_value()
     head = head_revision(dsn)

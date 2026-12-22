@@ -13,8 +13,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
-from harborrag_adapters.repositories.database.ingestion_control import UnresolvedSourceRelation
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase, UnresolvedSourceRelation
 from harborrag_core.chunking import ChunkRecord
 from harborrag_core.contracts.errors import SourceLabelsInvalidError, StorageNotFoundError
 from harborrag_core.domain.document import Document

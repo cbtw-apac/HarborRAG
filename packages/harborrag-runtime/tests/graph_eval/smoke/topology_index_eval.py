@@ -22,14 +22,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from graph_eval.smoke import configure_logging  # noqa: E402
 from graph_eval.smoke.configuration import build_config  # noqa: E402
+from harborrag_adapters.repositories import FalkorTopologyRepository
 from harborrag_adapters.repositories.graph.falkordb.knowledge_support import (  # noqa: E402
     read_rows,
 )
 from harborrag_adapters.repositories.graph.falkordb.tenant_pool import (  # noqa: E402
     TenantGraphRegistry,
-)
-from harborrag_adapters.repositories.graph.falkordb.topology import (  # noqa: E402
-    FalkorTopologyRepository,
 )
 from harborrag_core.ingestion import ArtifactReference  # noqa: E402
 from harborrag_core.ingestion.labels import SourceLabels  # noqa: E402
@@ -158,7 +156,7 @@ class SummaryGenerator:
 
     async def generate_usage(self, packets, **_):  # type: ignore[no-untyped-def]
         """Return the fixed summary with empty usage and one call."""
-        from harborrag_adapters.topology.descriptions import DescriptionRun
+        from harborrag_adapters.topology import DescriptionRun
         from harborrag_core.models.chat import HarborChatUsage
 
         return DescriptionRun(await self.generate(packets), HarborChatUsage(), 1)

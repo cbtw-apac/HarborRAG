@@ -22,7 +22,7 @@ from temporalio.client import WorkflowFailureError, WorkflowHandle, WorkflowHist
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
     MemoryObjectStore,
