@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import Result, Select, and_, delete, exists, func, or_, select
+from sqlalchemy import ColumnElement, Result, Select, and_, delete, exists, func, or_, select
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -158,8 +158,9 @@ class ConnectionRecordRepository:
 
         A run that was stopped from outside leaves its version unpublished. Such a version
         counts whatever its cleanup job says, because a finished job may belong to an
-        earlier indexing of the same version. A retired or failed version counts only when
-        no job was ever queued, so a cleanup an operator cancelled stays cancelled.
+        earlier indexing of the same version. A retired or failed version counts when no job
+        was ever queued, or when a replay cancelled its job and nothing queued it again. A
+        cleanup an operator cancelled has a reason code and stays cancelled.
 
         Args:
             tenant_id: Tenant that owns the connection.
@@ -429,10 +430,19 @@ def _uncleaned_versions(
                 versions.c.status.in_(uncovered_states),
                 and_(
                     versions.c.status.in_(_ENDED_VERSION_STATES),
-                    jobs.c.cleanup_job_id.is_(None),
+                    or_(jobs.c.cleanup_job_id.is_(None), _cancelled_by_replay()),
                 ),
             ),
         )
+    )
+
+
+def _cancelled_by_replay() -> ColumnElement[bool]:
+    """Match a job a replay cancelled; one a worker or an operator cancelled has a reason."""
+    jobs = PROJECTION_CLEANUP_JOBS
+    return and_(
+        jobs.c.status == CleanupJobState.CANCELLED.value,
+        jobs.c.last_error_code.is_(None),
     )
 
 

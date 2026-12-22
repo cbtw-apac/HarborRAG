@@ -287,12 +287,13 @@ class DocumentVersionReplay:
         self._reader = reader
 
     async def prepare(self, document_version_id: str) -> DocumentVersionState:
-        """Restore a failed, retired or purged version and cancel its pending cleanup.
+        """Restore a failed, retired or purged version and cancel its cleanup.
 
-        A purge or a running cleanup is transient, so those raise ``HarborUnavailableError``
-        and the retried replay succeeds once they finish. A purged version has no artifacts
-        left, so it restores to PENDING and the same deterministic version ID is rebuilt
-        from the source again.
+        A finished cleanup is cancelled too, without a reason code: it says nothing about
+        the points the replay writes. A purge or a running cleanup is transient, so those
+        raise ``HarborUnavailableError`` and the retried replay succeeds once they finish. A
+        purged version has no artifacts left, so it restores to PENDING and the same
+        deterministic version ID is rebuilt from the source again.
         """
         async with self._client.sessions.begin() as session:
             result = await session.execute(
@@ -322,10 +323,7 @@ class DocumentVersionReplay:
                 .where(DOCUMENT_VERSIONS.c.document_version_id == document_version_id)
                 .values(status=restored.value, updated_at=now)
             )
-            if cleanup is not None and cleanup["status"] in {
-                CleanupJobState.PENDING.value,
-                CleanupJobState.FAILED.value,
-            }:
+            if cleanup is not None:
                 await session.execute(
                     update(PROJECTION_CLEANUP_JOBS)
                     .where(PROJECTION_CLEANUP_JOBS.c.cleanup_job_id == cleanup["cleanup_job_id"])

@@ -150,8 +150,9 @@ async def test_a_pass_that_stops_while_queueing_a_cleanup_leaves_it_to_the_next(
     earlier = await reliability.enqueue_cleanup(
         document_id=str(version.document_id), document_version_id=version_id
     )
-    assert await reliability.claim_cleanup(str(earlier.cleanup_job_id))
-    await reliability.complete_cleanup(str(earlier.cleanup_job_id))
+    claim = await reliability.claim_cleanup(earlier.cleanup_job_id)
+    assert claim is not None
+    assert await reliability.complete_cleanup(claim)
 
     async def refuse(**_: object) -> None:
         raise ConnectionResetError("database went away")

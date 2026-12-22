@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, text
 
 from harborrag_adapters.repositories.database.ingestion_control import (
     IngestionControlPlaneDatabase,
@@ -34,6 +34,17 @@ from .ingestion_control_fixtures import advance_to_verified, candidate, make_con
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 _WIKI = {"tenant_id": "DEFAULT", "connection_id": "wiki"}
+_OPERATOR_CANCEL = text(
+    """
+    UPDATE projection_cleanup_jobs
+    SET status = 'CANCELLED',
+        last_error_code = 'cancelled_by_operator',
+        completed_at = CURRENT_TIMESTAMP,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE cleanup_job_id = :cleanup_job_id AND status = 'FAILED'
+    """
+)
+"""The statement the troubleshooting page gives for a cleanup that cannot succeed."""
 
 
 def _version(item: str, connection_id: str = "wiki") -> DocumentVersionCandidate:
@@ -54,8 +65,9 @@ async def _clean(control_plane: IngestionControlPlaneDatabase, version_id: str) 
     """Run the version's queued cleanup to completion, as a worker would."""
     job = await control_plane.reliability.cleanup_for_version(version_id)
     assert job is not None
-    assert await control_plane.reliability.claim_cleanup(str(job.cleanup_job_id))
-    await control_plane.reliability.complete_cleanup(str(job.cleanup_job_id))
+    claim = await control_plane.reliability.claim_cleanup(job.cleanup_job_id)
+    assert claim is not None
+    assert await control_plane.reliability.complete_cleanup(claim)
 
 
 async def _uncleaned_ids(records: ConnectionRecordRepository) -> list[str]:
@@ -117,15 +129,16 @@ async def test_a_version_without_a_manifest_needs_no_cleanup(tmp_path: Path) -> 
         assert (await control_plane.connection_records.purge(**_WIKI)).documents == 1
 
 
-async def test_a_retired_or_failed_version_is_uncleaned_only_without_a_job(
+async def test_a_failed_version_whose_cleanup_an_operator_cancelled_is_not_uncleaned(
     tmp_path: Path,
 ) -> None:
-    """An ended version counts only when nothing ever queued its cleanup.
+    """A failed version counts without a job, and not once an operator cancelled its job.
 
-    A cleanup an operator cancelled stays cancelled, so the removal it blocked can finish.
+    The operator deletes the points by hand first and then cancels the job with the
+    statement of the troubleshooting page, so the removal it blocked can finish.
 
-    Mutants killed: an ended version without a job passed over; a cancelled cleanup of an
-    ended version reported, which would queue it again on every pass.
+    Mutants killed: a failed version without a job passed over; the operator's cancelled
+    job reported, which would queue it again on every pass.
     """
     control_plane = make_control_plane(tmp_path)
     async with control_plane:
@@ -139,12 +152,60 @@ async def test_a_retired_or_failed_version_is_uncleaned_only_without_a_job(
         job = await reliability.enqueue_cleanup(
             document_id=str(failed.document_id), document_version_id=version_id
         )
-        await reliability.cancel_cleanup(
-            str(job.cleanup_job_id), safe_reason_code="operator_cancelled"
-        )
+        claim = await reliability.claim_cleanup(job.cleanup_job_id)
+        assert claim is not None
+        assert await reliability.fail_cleanup(claim, safe_error_code="projection_cleanup_error")
+        async with control_plane._client.sessions.begin() as session:
+            await session.execute(_OPERATOR_CANCEL, {"cleanup_job_id": job.cleanup_job_id})
 
         assert without_job == [version_id]
         assert await _uncleaned_ids(records) == []
+        assert (await records.purge(**_WIKI)).documents == 1
+
+
+@pytest.mark.parametrize("earlier_cleanup", ["never_ran", "completed", "cancelled_by_operator"])
+async def test_a_version_that_failed_again_after_a_replay_is_uncleaned(
+    tmp_path: Path, earlier_cleanup: str
+) -> None:
+    """The cleanup of an earlier indexing says nothing about the points of a later one.
+
+    A replay indexes the version again. When the worker dies between marking it failed and
+    queueing its cleanup, only the earlier job is left.
+
+    Mutants killed: a replay that leaves a finished job as it is, or keeps the operator's
+    reason on it; a purge that takes any cancelled job for a clean version. Each one drops
+    the manifest that alone names the points.
+    """
+    control_plane = make_control_plane(tmp_path)
+    async with control_plane:
+        records, reliability = control_plane.connection_records, control_plane.reliability
+        versions = control_plane.document_versions
+        failed = _version("page-1")
+        await advance_to_verified(control_plane, failed)
+        version_id = str(failed.document_version_id)
+        await versions.transition(version_id, DocumentVersionState.FAILED)
+        job = await reliability.enqueue_cleanup(
+            document_id=str(failed.document_id), document_version_id=version_id
+        )
+        if earlier_cleanup == "completed":
+            await _clean(control_plane, version_id)
+        if earlier_cleanup == "cancelled_by_operator":
+            claim = await reliability.claim_cleanup(job.cleanup_job_id)
+            assert claim is not None
+            assert await reliability.fail_cleanup(claim, safe_error_code="projection_cleanup_error")
+            async with control_plane._client.sessions.begin() as session:
+                await session.execute(_OPERATOR_CANCEL, {"cleanup_job_id": job.cleanup_job_id})
+
+        await versions.prepare_replay(version_id)
+        await versions.transition(version_id, DocumentVersionState.FAILED)
+
+        assert await _uncleaned_ids(records) == [version_id]
+        with pytest.raises(UnfinishedCleanupError):
+            await records.purge(**_WIKI)
+        await reliability.enqueue_cleanup(
+            document_id=str(failed.document_id), document_version_id=version_id
+        )
+        await _clean(control_plane, version_id)
         assert (await records.purge(**_WIKI)).documents == 1
 
 

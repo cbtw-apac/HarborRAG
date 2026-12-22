@@ -1,12 +1,13 @@
 """Document failures and projection cleanup jobs of the ingestion control plane.
 
 A cleanup job belongs to the worker that claimed it until it finishes, fails or outlives
-its lease, so no two live workers delete one version's projections.
+its lease. The job's attempt count tells one claim from the next, so a worker that lost its
+job can neither renew nor end it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
 from sqlalchemy import ColumnElement, and_, insert, or_, select, update
@@ -38,8 +39,9 @@ from .schema import (
 CLEANUP_LEASE_SECONDS = 3600.0
 """How long a claimed cleanup job stays with its worker before another may claim it.
 
-A worker claims a job right before it cleans one version, which takes a few store calls that
-each time out on their own. So only a worker that died leaves a job claimed this long.
+A worker claims a job right before it cleans one version and renews the claim before each
+delete, and every store call times out on its own. So only a worker that died or was
+suspended leaves a job claimed this long.
 """
 
 
@@ -252,12 +254,7 @@ class IngestionReliabilityRepository:
             row = result.mappings().one_or_none()
             return cleanup_job_from_row(row) if row is not None else None
 
-    async def start_cleanup(self, cleanup_job_id: str) -> None:
-        """Claim a job that no other worker can hold."""
-        if not await self.claim_cleanup(cleanup_job_id):
-            raise RuntimeError("projection cleanup job is not claimable")
-
-    async def claim_cleanup(self, cleanup_job_id: str) -> bool:
+    async def claim_cleanup(self, cleanup_job_id: str) -> ProjectionCleanupJob | None:
         """Atomically claim a job so only one worker deletes a version.
 
         A pending or failed job is claimable, and so is a running one whose worker has held
@@ -267,7 +264,8 @@ class IngestionReliabilityRepository:
             cleanup_job_id: Job to claim.
 
         Returns:
-            Whether this call claimed the job.
+            The claimed job, or None when another worker holds it or it has ended. Each
+            claim has its own ``attempt_count``, which tells it from a later one.
 
         Raises:
             HarborNotFoundError: No such job exists.
@@ -285,56 +283,102 @@ class IngestionReliabilityRepository:
                     f"projection cleanup job does not exist: {cleanup_job_id}"
                 )
             if not row["claimable"]:
-                return False
+                return None
+            claim = cleanup_job_from_row(row).model_copy(
+                update={
+                    "status": CleanupJobState.RUNNING,
+                    "attempt_count": row["attempt_count"] + 1,
+                    "last_error_code": None,
+                }
+            )
             await session.execute(
                 update(PROJECTION_CLEANUP_JOBS)
                 .where(PROJECTION_CLEANUP_JOBS.c.cleanup_job_id == cleanup_job_id)
                 .values(
-                    status=CleanupJobState.RUNNING.value,
-                    attempt_count=row["attempt_count"] + 1,
-                    last_error_code=None,
+                    status=claim.status.value,
+                    attempt_count=claim.attempt_count,
+                    last_error_code=claim.last_error_code,
                     updated_at=now,
                 )
             )
-            return True
+            return claim
 
-    async def complete_cleanup(self, cleanup_job_id: str) -> None:
-        """Mark a job completed once its version's projections are deleted."""
-        await self._set_cleanup_state(
-            cleanup_job_id,
-            status=CleanupJobState.COMPLETED,
-            completed=True,
+    async def renew_cleanup(self, claim: ProjectionCleanupJob) -> bool:
+        """Start the claim's lease again; False when another worker has taken the job over."""
+        return await self._update_claimed(claim, {"updated_at": utc_now()})
+
+    async def complete_cleanup(self, claim: ProjectionCleanupJob) -> bool:
+        """Mark a job completed once its version's projections are deleted.
+
+        Args:
+            claim: The job as ``claim_cleanup`` returned it.
+
+        Returns:
+            False, changing nothing, when the worker no longer holds the job.
+        """
+        now = utc_now()
+        return await self._update_claimed(
+            claim,
+            {
+                "status": CleanupJobState.COMPLETED.value,
+                "last_error_code": None,
+                "completed_at": now,
+                "updated_at": now,
+            },
         )
 
     async def cancel_cleanup(
         self,
-        cleanup_job_id: str,
+        claim: ProjectionCleanupJob,
         *,
         safe_reason_code: str,
-    ) -> None:
-        """Mark a job cancelled, so no pass runs it until it is queued again."""
+    ) -> bool:
+        """Mark a job cancelled, so no pass runs it until it is queued again.
+
+        Args:
+            claim: The job as ``claim_cleanup`` returned it.
+            safe_reason_code: Why, without any content. A replay cancels without one.
+
+        Returns:
+            False, changing nothing, when the worker no longer holds the job.
+        """
         if not safe_reason_code.strip():
             raise ValueError("cleanup safe_reason_code must be non-empty")
-        await self._set_cleanup_state(
-            cleanup_job_id,
-            status=CleanupJobState.CANCELLED,
-            completed=True,
-            last_error_code=safe_reason_code,
+        now = utc_now()
+        return await self._update_claimed(
+            claim,
+            {
+                "status": CleanupJobState.CANCELLED.value,
+                "last_error_code": safe_reason_code,
+                "completed_at": now,
+                "updated_at": now,
+            },
         )
 
     async def fail_cleanup(
         self,
-        cleanup_job_id: str,
+        claim: ProjectionCleanupJob,
         *,
         safe_error_code: str,
-    ) -> None:
-        """Mark a job failed, so the next pass can claim it."""
+    ) -> bool:
+        """Mark a job failed, so the next pass can claim it.
+
+        Args:
+            claim: The job as ``claim_cleanup`` returned it.
+            safe_error_code: What failed, without any content.
+
+        Returns:
+            False, changing nothing, when the worker no longer holds the job.
+        """
         if not safe_error_code.strip():
             raise ValueError("cleanup safe_error_code must be non-empty")
-        await self._set_cleanup_state(
-            cleanup_job_id,
-            status=CleanupJobState.FAILED,
-            last_error_code=safe_error_code,
+        return await self._update_claimed(
+            claim,
+            {
+                "status": CleanupJobState.FAILED.value,
+                "last_error_code": safe_error_code,
+                "updated_at": utc_now(),
+            },
         )
 
     async def projection_manifest(
@@ -351,41 +395,23 @@ class IngestionReliabilityRepository:
             value = result.scalar_one_or_none()
             return ProjectionManifest.model_validate(value) if value is not None else None
 
-    async def _set_cleanup_state(
-        self,
-        cleanup_job_id: str,
-        *,
-        status: CleanupJobState,
-        increment_attempt: bool = False,
-        completed: bool = False,
-        last_error_code: str | None = None,
-    ) -> None:
-        now = utc_now()
+    async def _update_claimed(
+        self, claim: ProjectionCleanupJob, values: Mapping[str, object]
+    ) -> bool:
+        """Change the claimed job, unless it ended or a later attempt runs it."""
+        jobs = PROJECTION_CLEANUP_JOBS
         async with self._client.sessions.begin() as session:
-            result = await session.execute(
-                select(PROJECTION_CLEANUP_JOBS)
-                .where(PROJECTION_CLEANUP_JOBS.c.cleanup_job_id == cleanup_job_id)
-                .with_for_update()
-            )
-            row = result.mappings().one_or_none()
-            if row is None:
-                raise HarborNotFoundError(
-                    f"projection cleanup job does not exist: {cleanup_job_id}"
+            claimed = await session.scalar(
+                update(jobs)
+                .where(
+                    jobs.c.cleanup_job_id == claim.cleanup_job_id,
+                    jobs.c.status == CleanupJobState.RUNNING.value,
+                    jobs.c.attempt_count == claim.attempt_count,
                 )
-            values: dict[str, object] = {
-                "status": status.value,
-                "updated_at": now,
-                "last_error_code": last_error_code,
-            }
-            if increment_attempt:
-                values["attempt_count"] = row["attempt_count"] + 1
-            if completed:
-                values["completed_at"] = now
-            await session.execute(
-                update(PROJECTION_CLEANUP_JOBS)
-                .where(PROJECTION_CLEANUP_JOBS.c.cleanup_job_id == cleanup_job_id)
                 .values(**values)
+                .returning(jobs.c.cleanup_job_id)
             )
+        return claimed is not None
 
 
 def _claimable(now: datetime) -> ColumnElement[bool]:
