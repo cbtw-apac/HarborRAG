@@ -305,8 +305,9 @@ class GraphLabelPort(Protocol):
         counted; ``count_tenant_records_mislabelled`` reports theirs.
 
         A record ``reported`` selects is left out. A record whose document version, build
-        or source scope is missing or not selected is counted, so an unsure case is
-        reported twice and never lost.
+        or source scope is missing or not selected is counted. So is an edge from one build
+        into another, even when both are selected: ``reported`` is merged, and no single
+        selection may have held the edge. An unsure case is reported twice and never lost.
 
         Args:
             known_source_ids: Source IDs that exist in PostgreSQL.
