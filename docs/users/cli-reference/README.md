@@ -693,11 +693,11 @@ commands. A command prints the object itself, such as `{"key_id": …, "environm
 
 | Exit code | Meaning |
 | --- | --- |
-| `1` | The management DSN file is missing, unreadable, not a regular file, not UTF-8, empty or readable by other users; the secret file could not be written; or the outcome of `bootstrap-admin` is unknown, and the message says how to check the key |
+| `1` | The management DSN file is missing, unreadable, not a regular file, not UTF-8, empty or readable by other users; the secret file could not be written; the outcome of `bootstrap-admin` is unknown, and the message says how to check the key; or a migration that `--migrate` ran failed for a reason that `6` does not name. The message is then only `Internal server error`; start the API once to find the reason in its log |
 | `2` | An option is missing or refused, such as a lifetime over the limit, an invalid email or a malformed tenant ID, or the secret file already exists. `bootstrap-admin` checks every option before it migrates or writes anything |
 | `3` | The key or the admin does not exist |
 | `4` | The tenant already has an admin, or its email or group name is taken |
-| `6` | The key table is missing or behind, a migration that `--migrate` ran stopped on purpose, or the database is unreachable or refuses the write. `bootstrap-admin` then created nothing and removed the secret file. When a migration stopped, the message says why and what to do first |
+| `6` | The key table is missing or behind, a database role or privilege stopped a migration that `--migrate` ran, or the database is unreachable or refuses the write. `bootstrap-admin` then created nothing and removed the secret file. When a role or privilege stopped a migration, the message says why and what to do first |
 
 `list` defaults `--tenant` like the resource commands. See [Global options](#global-options).
 `bootstrap-admin` requires an explicit `--tenant` so a forgotten tenant cannot mint a live

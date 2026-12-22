@@ -108,7 +108,7 @@ class ApiKeySchemaUnstamped(RuntimeError):
 
 
 class ApiKeySchemaStopped(RuntimeError):
-    """A pending migration refused to run until the operator changes something first.
+    """A pending migration's own check inside PostgreSQL stopped it.
 
     Args:
         reason: What stopped it and what to do, as the migration itself says.
@@ -232,7 +232,7 @@ async def ensure_key_schema(
 
     Raises:
         ApiKeySchemaUnstamped: With ``migrate``, the key table exists without a stamp.
-        ApiKeySchemaStopped: With ``migrate``, a pending migration stopped on purpose.
+        ApiKeySchemaStopped: With ``migrate``, a pending migration's own check stopped it.
         ApiKeySchemaMissing: Without ``migrate``, the key table does not exist.
         ApiKeySchemaBehind: Without ``migrate``, the database does not meet ``need``.
     """

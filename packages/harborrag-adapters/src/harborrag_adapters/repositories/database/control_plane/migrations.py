@@ -133,8 +133,8 @@ def run_migrations(dsn: str) -> None:
     Raises:
         SchemaAheadOfBuildError: A newer build already migrated the database past every
             revision this build ships.
-        MigrationStoppedError: A migration refused to run until the operator changes
-            something; the ones before it stay applied.
+        MigrationStoppedError: A migration's own check inside PostgreSQL stopped the
+            upgrade; the migrations before it stay applied.
     """
     config = _build_config(dsn)
     try:

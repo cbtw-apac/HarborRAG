@@ -63,10 +63,11 @@ class SchemaAheadOfBuildError(RuntimeError):
 
 
 class MigrationStoppedError(RuntimeError):
-    """A migration refused to run until the operator changes something in the database.
+    """A migration's own check inside PostgreSQL stopped the upgrade.
 
-    The message holds only what the migration raised on purpose. A database error's own text
-    also quotes the statement and its parameters.
+    The operator changes something in the database, then applies the migrations again. The
+    message holds only what the check raised. A database error's own text also quotes the
+    statement and its parameters.
 
     Args:
         reason: Why the migration stopped, as it raised it.
