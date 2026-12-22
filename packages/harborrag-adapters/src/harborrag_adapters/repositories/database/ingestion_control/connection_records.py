@@ -10,15 +10,21 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import Result, Select, delete, exists, func, select
+from sqlalchemy import Result, Select, and_, delete, exists, func, or_, select
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
 from harborrag_core.contracts.errors import HarborConflictError
-from harborrag_core.ingestion import CleanupJobState, IngestionTask, IngestionTaskState
+from harborrag_core.ingestion import (
+    CleanupJobState,
+    DocumentVersionState,
+    IngestionTask,
+    IngestionTaskState,
+)
 
 from .schema import (
+    DOCUMENT_FAILURES,
     DOCUMENT_VERSIONS,
     DOCUMENTS,
     INGESTION_TASKS,
@@ -27,7 +33,7 @@ from .schema import (
     SOURCE_SCOPES,
 )
 from .summary_intent import lock_summary_tenant
-from .summary_schema import SUMMARY_SCOPES
+from .summary_schema import SUMMARY_BINDINGS, SUMMARY_SCOPES
 from .tasks import _task_from_row
 
 _ACTIVE_TASK_STATES = (
@@ -41,6 +47,20 @@ _FINISHED_CLEANUP_STATES = (CleanupJobState.COMPLETED.value, CleanupJobState.CAN
 They are not final. Retiring the version again, or failing it in a release, reopens its
 job as pending.
 """
+_ENDED_VERSION_STATES = (DocumentVersionState.RETIRED, DocumentVersionState.FAILED)
+"""Version states whose cleanup is decided by the job queued when the version ended."""
+_UNPUBLISHED_VERSION_STATES = tuple(
+    state
+    for state in DocumentVersionState
+    if state
+    not in {
+        DocumentVersionState.ACTIVE,
+        *_ENDED_VERSION_STATES,
+        DocumentVersionState.PURGING,
+        DocumentVersionState.PURGED,
+    }
+)
+"""Version states an ingestion passes through before it publishes the version."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,15 +72,34 @@ class ConnectionPurgeCounts:
     tasks: int
 
 
+@dataclass(frozen=True, slots=True)
+class UncleanedVersion:
+    """An indexed document version that no cleanup covers.
+
+    Attributes:
+        document_id: Document the version belongs to.
+        document_version_id: The version whose points and graph records are still stored.
+        unpublished: The run that indexed the version ended before publishing or failing
+            it, so the version still has to be marked failed.
+    """
+
+    document_id: str
+    document_version_id: str
+    unpublished: bool
+
+
 class UnfinishedCleanupError(HarborConflictError):
     """A purge must wait for projection cleanup to finish."""
 
 
 class ConnectionRecordRepository:
-    """Documents, scopes and runs of one connection."""
+    """Documents, scopes and runs of one connection.
+
+    Args:
+        client: The control plane's shared client.
+    """
 
     def __init__(self, client: SQLAlchemyDBClient) -> None:
-        """Use the control plane's shared client for all connection records."""
         self._client = client
 
     async def active_document_ids(self, *, tenant_id: str, connection_id: str) -> list[str]:
@@ -92,8 +131,13 @@ class ConnectionRecordRepository:
 
         Read the first batch again after cleanup. Finished jobs leave the result set.
 
-        Raises:
-            ValueError: The batch size is less than one.
+        Args:
+            tenant_id: Tenant that owns the connection.
+            connection_id: The connection's source key.
+            limit: Maximum documents to return, at least one.
+
+        Returns:
+            Document IDs in ID order.
         """
         if limit < 1:
             raise ValueError("cleanup batch size must be positive")
@@ -106,6 +150,36 @@ class ConnectionRecordRepository:
         )
         async with self._client.sessions() as session:
             return list(await session.scalars(statement))
+
+    async def uncleaned_versions(
+        self, *, tenant_id: str, connection_id: str
+    ) -> list[UncleanedVersion]:
+        """Indexed versions of the connection that no cleanup will reach on its own.
+
+        A run that was stopped from outside leaves its version unpublished. Such a version
+        counts whatever its cleanup job says, because a finished job may belong to an
+        earlier indexing of the same version. A retired or failed version counts only when
+        no job was ever queued, so a cleanup an operator cancelled stays cancelled.
+
+        Args:
+            tenant_id: Tenant that owns the connection.
+            connection_id: The connection's source key.
+
+        Returns:
+            The versions in ID order; published versions are not among them.
+        """
+        statement = _uncleaned_versions(
+            _connection_documents(tenant_id, connection_id), _UNPUBLISHED_VERSION_STATES
+        ).order_by(DOCUMENT_VERSIONS.c.document_version_id)
+        async with self._client.sessions() as session:
+            return [
+                UncleanedVersion(
+                    str(document_id),
+                    str(version_id),
+                    unpublished=DocumentVersionState(status) in _UNPUBLISHED_VERSION_STATES,
+                )
+                for document_id, version_id, status in await session.execute(statement)
+            ]
 
     async def document_count(self, *, tenant_id: str, connection_id: str) -> int:
         """How many of the connection's documents are published."""
@@ -200,18 +274,26 @@ class ConnectionRecordRepository:
     async def purge(self, *, tenant_id: str, connection_id: str) -> ConnectionPurgeCounts:
         """Delete the connection's runs, documents and scopes, with the rows they leave.
 
-        Document versions cascade with their documents. Finished cleanup jobs, manifests
-        that no unfinished job needs and the scopes' summary state have no foreign key to
-        them, so they are deleted here, in the same transaction.
+        Document versions cascade with their documents. Finished cleanup jobs, manifests,
+        failure records and the scopes' summary state have no foreign key to them, so they
+        are deleted here, in the same transaction.
 
         Before any delete it takes the tenant's summary lock, then locks the connection's
         documents, then their versions, each in key order. Publish, retire, version
         restore and summary processing take the locks they share with the purge in that
         order, whether summaries are on or off, so none of them can deadlock with it.
 
+        Args:
+            tenant_id: Tenant that owns the connection.
+            connection_id: The connection's source key.
+
+        Returns:
+            How many rows of each kind were deleted.
+
         Raises:
-            UnfinishedCleanupError: A pending, running or failed job still needs the
-                document and its manifest. The removal can retry once cleanup finishes.
+            UnfinishedCleanupError: A version's points may still be stored, and its
+                manifest is the only record of them. Its cleanup job is unfinished, or
+                nothing has cleaned it since it was indexed. The removal can retry.
         """
         jobs = PROJECTION_CLEANUP_JOBS
         manifests = PROJECTION_MANIFESTS
@@ -225,6 +307,11 @@ class ConnectionRecordRepository:
             await _lock_documents_and_versions(session, documents)
             if await session.scalar(select(_unfinished_documents(documents).exists())):
                 raise UnfinishedCleanupError("projection cleanup is still outstanding")
+            uncleaned = _uncleaned_versions(
+                documents, (*_UNPUBLISHED_VERSION_STATES, DocumentVersionState.ACTIVE)
+            )
+            if await session.scalar(select(uncleaned.exists())):
+                raise UnfinishedCleanupError("an indexed document version was never cleaned")
             tasks = await session.execute(
                 delete(INGESTION_TASKS).where(
                     INGESTION_TASKS.c.tenant_id == tenant_id,
@@ -241,11 +328,17 @@ class ConnectionRecordRepository:
                 delete(manifests).where(manifests.c.document_id.in_(documents.scalar_subquery()))
             )
             await session.execute(
-                delete(SUMMARY_SCOPES).where(
-                    SUMMARY_SCOPES.c.tenant_id == tenant_id,
-                    SUMMARY_SCOPES.c.source_scope_id.in_(scopes.scalar_subquery()),
+                delete(DOCUMENT_FAILURES).where(
+                    DOCUMENT_FAILURES.c.document_id.in_(documents.scalar_subquery())
                 )
             )
+            for summaries in (SUMMARY_BINDINGS, SUMMARY_SCOPES):
+                await session.execute(
+                    delete(summaries).where(
+                        summaries.c.tenant_id == tenant_id,
+                        summaries.c.source_scope_id.in_(scopes.scalar_subquery()),
+                    )
+                )
             documents_deleted = await session.execute(
                 delete(DOCUMENTS).where(
                     DOCUMENTS.c.tenant_id == tenant_id,
@@ -303,6 +396,43 @@ def _unfinished_documents(documents: Select[tuple[str]]) -> Select[tuple[str]]:
     return select(jobs.c.document_id).where(
         jobs.c.document_id.in_(documents),
         jobs.c.status.not_in(_FINISHED_CLEANUP_STATES),
+    )
+
+
+def _uncleaned_versions(
+    documents: Select[tuple[str]], uncovered_states: Sequence[DocumentVersionState]
+) -> Select[tuple[str, str, str]]:
+    """Select the documents' indexed versions that no cleanup covers.
+
+    Only a version with a manifest has points. The manifest is saved before the first
+    point is written, so it also covers a run that stopped while indexing.
+
+    Args:
+        documents: Documents whose versions are read.
+        uncovered_states: States in which a cleanup job, if any, says nothing about the
+            version's current points.
+
+    Returns:
+        A select of document ID, version ID and version state.
+    """
+    versions, jobs = DOCUMENT_VERSIONS, PROJECTION_CLEANUP_JOBS
+    return (
+        select(versions.c.document_id, versions.c.document_version_id, versions.c.status)
+        .join(
+            PROJECTION_MANIFESTS,
+            PROJECTION_MANIFESTS.c.document_version_id == versions.c.document_version_id,
+        )
+        .outerjoin(jobs, jobs.c.document_version_id == versions.c.document_version_id)
+        .where(
+            versions.c.document_id.in_(documents),
+            or_(
+                versions.c.status.in_(uncovered_states),
+                and_(
+                    versions.c.status.in_(_ENDED_VERSION_STATES),
+                    jobs.c.cleanup_job_id.is_(None),
+                ),
+            ),
+        )
     )
 
 

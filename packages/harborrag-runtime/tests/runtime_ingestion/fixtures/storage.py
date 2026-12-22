@@ -151,6 +151,20 @@ class InMemoryKnowledgeGraph:
             and relation.target_node_key not in removed_node_keys
         }
 
+    async def delete_source_scope(self, source_scope_id, *, context) -> None:
+        """Delete the scope's nodes and relations."""
+        del context
+        self.nodes = {
+            key: node
+            for key, node in self.nodes.items()
+            if str(node.source_scope_id) != source_scope_id
+        }
+        self.relations = {
+            key: relation
+            for key, relation in self.relations.items()
+            if str(relation.source_scope_id) != source_scope_id
+        }
+
     async def replace_source_relations(
         self, document_version_id, nodes, relations, *, labels, context
     ) -> None:

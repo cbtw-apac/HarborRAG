@@ -77,6 +77,16 @@ async def _publish(
     return str(version.document_id)
 
 
+async def _retire_and_clean(control_plane: IngestionControlPlaneDatabase, document_id: str) -> None:
+    """Retire a published document and finish its cleanup, as a removal does before a purge."""
+    await control_plane.publisher.retire_removed(document_id=document_id)
+    for job in await control_plane.reliability.pending_cleanup_jobs(
+        tenant_id="DEFAULT", document_ids=[document_id]
+    ):
+        assert await control_plane.reliability.claim_cleanup(str(job.cleanup_job_id))
+        await control_plane.reliability.complete_cleanup(str(job.cleanup_job_id))
+
+
 @pytest.mark.asyncio
 async def test_connection_records_read_and_purge_only_their_connection(tmp_path: Path) -> None:
     """Reads and the purge reach one connection's documents, scopes and runs, no other."""
@@ -111,6 +121,7 @@ async def test_connection_records_read_and_purge_only_their_connection(tmp_path:
         assert active is not None and active.task_id == "new"
         assert await records.active_task(tenant_id="OTHER", connection_id="wiki") is None
 
+        await _retire_and_clean(control_plane, mine)
         counts = await records.purge(**key)
 
         assert (counts.documents, counts.source_scopes, counts.tasks) == (1, 1, 2)
@@ -382,7 +393,8 @@ async def test_purge_locks_the_tenant_then_documents_then_versions_before_deleti
             connection_id="wiki",
             configuration_fingerprint="connection-1",
         )
-        await _publish(control_plane, "wiki", "scope-wiki", "page-1")
+        document_id = await _publish(control_plane, "wiki", "scope-wiki", "page-1")
+        await _retire_and_clean(control_plane, document_id)
         records = control_plane.connection_records
         statements: list[Executable] = []
 
@@ -407,7 +419,7 @@ async def test_purge_locks_the_tenant_then_documents_then_versions_before_deleti
         "lock summary_tenants",
         "lock documents",
         "lock document_versions",
-        *["delete"] * 6,
+        *["delete"] * 8,
     ]
     bound = {"tenant_id_1": "DEFAULT", "connection_id_1": "wiki"}
     row_locks = {name: _postgres_text(lock) for name, lock in named if name in _ROW_LOCKS}
