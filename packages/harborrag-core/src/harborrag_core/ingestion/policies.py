@@ -154,6 +154,8 @@ class DocumentVersionTransitionPolicy:
 
     A connector-free reindex starts from an already authoritative immutable canonical
     artifact, so ``PENDING`` may go straight to ``CANONICAL_READY`` without a raw-capture stage.
+    ``PURGING`` and ``PURGED`` are entered only by the retention purge, so nothing moves to them
+    here.
     """
 
     def allows(self, current: DocumentVersionState, target: DocumentVersionState) -> bool:
