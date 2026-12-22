@@ -1,7 +1,7 @@
 """Fixtures of the root ACL tests, which serve one canary world over HTTP and over MCP.
 
 The app's and the MCP server's test helpers live in test directories with no package, so
-this module puts those two directories on ``sys.path``. Import the bridged helpers in test
+this module puts those directories on ``sys.path``. Import the bridged helpers in test
 modules or inside fixtures, never at the top of this module. ``surfaces`` gives a test a
 world of its own and ``shared_surfaces`` gives every test of a module one world; ``world``
 and ``shared_world`` give the same world's in-process parts. Each runs on the embedded
@@ -33,8 +33,12 @@ if TYPE_CHECKING:
 
 _REPOSITORY = Path(__file__).resolve().parents[2]
 BRIDGED_TEST_DIRECTORIES = tuple(
-    _REPOSITORY / "packages" / package / "tests"
-    for package in ("harborrag-app", "harborrag-mcp-server")
+    _REPOSITORY / "packages" / directory
+    for directory in (
+        "harborrag-app/tests",
+        "harborrag-app/tests/acl_e2e",
+        "harborrag-mcp-server/tests",
+    )
 )
 """The app's and the MCP server's test directories, which root tests import."""
 for _directory in BRIDGED_TEST_DIRECTORIES:
@@ -57,8 +61,13 @@ APP_ENVIRONMENT = {
     "HARBORRAG_ENV": KEY_ENVIRONMENT,
     "HARBORRAG_HTTP_RATE_DEFAULT": "100000",
     "HARBORRAG_HTTP_RATE_CHAT": "100000",
+    "HARBORRAG_API_REQUESTS_PER_MINUTE": "10000",
+    "HARBORRAG_API_REQUESTS_PER_MINUTE_PER_USER": "10000",
+    "HARBORRAG_API_REQUESTS_PER_MINUTE_PER_TENANT": "10000",
 }
-"""The app's environment: loopback, keys of the corpus's environment, no practical rate limit."""
+"""The app's environment: loopback, keys of the corpus's environment, and rate limits no test
+reaches, per second and per minute alike. A stack keeps its own limits, so its requests are
+paced."""
 API_URL_VARIABLE = "HARBORRAG_E2E_API_URL"
 MCP_URL_VARIABLE = "HARBORRAG_E2E_MCP_URL"
 KEYS_FILE_VARIABLE = "HARBORRAG_E2E_KEYS_FILE"

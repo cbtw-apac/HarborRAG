@@ -1,7 +1,7 @@
 # harborrag
 
 The Python SDK of [HarborRAG](https://github.com/cbtw-apac/HarborRAG): ingest your
-sources, search them, walk the knowledge graph and chat over them from your own code.
+sources, search them and chat over them from your own code.
 `harborrag` is the public facade and install bundle of the HarborRAG packages. Importing it
 does not create provider clients or open network connections.
 
@@ -43,6 +43,7 @@ import asyncio
 
 from harborrag import (
     AccessContext,
+    AccessScope,
     HarborRAG,
     HarborRAGConfig,
     IngestionRequest,
@@ -52,7 +53,9 @@ from harborrag import (
 
 async def main() -> None:
     access = AccessContext(
-        principal_id="user-1", tenant_id="DEFAULT", corpus_mode="tenant_shared"
+        principal_id="user-1",
+        tenant_id="DEFAULT",
+        scope=AccessScope.whole_tenant("DEFAULT"),
     )
 
     async with HarborRAG(HarborRAGConfig()) as harbor:
@@ -76,9 +79,9 @@ asyncio.run(main())
   `config/sources/connectors.yaml` live in tenant `DEFAULT`, so another tenant raises
   `ConnectionNotFoundError`. Your application must authenticate the caller before it
   builds this context.
-- `corpus_mode="tenant_shared"` lets this caller read every published document of the
-  tenant. Without it, the search returns only documents whose imported source
-  permissions grant the caller access, which is none on a fresh stack.
+- `scope=AccessScope.whole_tenant("DEFAULT")` lets this caller read every published
+  document of the tenant. Without a scope the search returns nothing. The SDK trusts the
+  scope it is given, so decide it from your application's own authorization.
 
 [Python SDK](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/python-sdk/README.md)
 explains each part.
@@ -90,9 +93,9 @@ explains each part.
 - `HarborRAGConfig` and `ExecutionMode`, which pick inline (`direct`, the default) or
   durable (`temporal`) execution. `HarborRAG.from_config(path)` loads them from a YAML
   file with `execution_mode`, `discover_plugins` and `runtime` keys.
-- Request and response types: `AccessContext`, `IngestionRequest`, `IngestionResult`,
-  `IngestionStatus`, `IngestionTaskReference`, `RetrievalRequest`, `RetrievalResponse`,
-  `RetrievalLane`, the graph path, subgraph and triplet requests and queries, and the chat
+- Request and response types: `AccessContext`, `AccessScope`, `IngestionRequest`,
+  `IngestionResult`, `IngestionStatus`, `IngestionTaskReference`, `RetrievalRequest`,
+  `RetrievalResponse`, `RetrievalLane`, the graph path, subgraph and triplet requests and queries, and the chat
   types `HarborChatRequest`, `HarborChatMessage`, `HarborChatResponse` and `ChatPrompt`.
 
 ## Chat and durable ingestion

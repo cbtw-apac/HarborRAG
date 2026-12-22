@@ -24,6 +24,7 @@ from harborrag_runtime.temporal.schedule_slots import (
     LONGEST_WAIT,
     POLLS_PER_RUN,
     SETTLE_ATTEMPTS,
+    ScheduleSlotActivities,
     ScheduleSlotInput,
     ScheduleSlotWorkflow,
     run_schedule_slot_worker,
@@ -32,6 +33,8 @@ from harborrag_runtime.temporal.schedule_slots import (
 pytestmark = [pytest.mark.graybox, pytest.mark.asyncio]
 
 QUEUE = "harborrag-schedules-test"
+OUTAGE_ATTEMPTS = 5
+"""Failed calls in a row, more than three quick attempts survive."""
 
 
 @dataclass
@@ -43,19 +46,22 @@ class _Schedules:
         settles: What each ``settle_failed_slot`` call returns, in the same way.
         polls_until_ended: ``run_ended`` checks of a run before it reports the run ended.
         refresh_fails: Make ``refresh_next_run`` fail.
+        outages: How many calls of ``run_ended``, ``finish_run`` or
+            ``release_waiting_slot`` fail before one succeeds.
     """
 
     starts: list[SlotStart | Exception] = field(default_factory=list)
     settles: list[SlotStart | Exception] = field(default_factory=list)
     polls_until_ended: dict[str, int] = field(default_factory=dict)
     refresh_fails: bool = False
+    outages: dict[str, int] = field(default_factory=dict)
     attempts: list[SlotAttempt] = field(default_factory=list)
     due_at: list[datetime] = field(default_factory=list)
     checked: list[str] = field(default_factory=list)
     finished: list[str] = field(default_factory=list)
     refreshed: int = 0
-    released: int = 0
-    settled: list[SlotAttempt] = field(default_factory=list)
+    released: list[datetime] = field(default_factory=list)
+    settled: int = 0
 
     async def run_slot(
         self,
@@ -74,11 +80,9 @@ class _Schedules:
             raise start
         return start
 
-    async def settle_failed_slot(
-        self, key: ScheduleKey, *, due_at: datetime, attempt: SlotAttempt
-    ) -> SlotStart:
+    async def settle_failed_slot(self, key: ScheduleKey, *, due_at: datetime) -> SlotStart:
         assert due_at == self.due_at[-1]
-        self.settled.append(attempt)
+        self.settled += 1
         settled = self.settles.pop(0)
         if isinstance(settled, Exception):
             raise settled
@@ -90,14 +94,23 @@ class _Schedules:
             raise RuntimeError("database down")
 
     async def run_ended(self, key: ScheduleKey, ingestion_id: str) -> bool:
+        self._check("run_ended")
         self.checked.append(ingestion_id)
         return self.checked.count(ingestion_id) >= self.polls_until_ended.get(ingestion_id, 1)
 
     async def finish_run(self, key: ScheduleKey, ingestion_id: str) -> None:
+        self._check("finish_run")
         self.finished.append(ingestion_id)
 
-    async def release_waiting_slot(self, key: ScheduleKey) -> None:
-        self.released += 1
+    async def release_waiting_slot(self, key: ScheduleKey, due_at: datetime) -> None:
+        self._check("release_waiting_slot")
+        self.released.append(due_at)
+
+    def _check(self, use_case: str) -> None:
+        left = self.outages.get(use_case, 0)
+        if left:
+            self.outages[use_case] = left - 1
+            raise RuntimeError("database down")
 
 
 @pytest_asyncio.fixture
@@ -152,7 +165,7 @@ async def test_a_started_slot_follows_its_run_and_counts_it_once(
     assert schedules.attempts == [SlotAttempt.DUE]
     assert schedules.checked == ["ing_1", "ing_1", "ing_1"]
     assert schedules.finished == ["ing_1"]
-    assert (schedules.refreshed, schedules.released) == (1, 0)
+    assert (schedules.refreshed, schedules.released) == (1, [])
 
 
 async def test_a_queued_slot_starts_after_the_blocking_run_ends(
@@ -173,7 +186,7 @@ async def test_a_queued_slot_starts_after_the_blocking_run_ends(
     assert len(set(schedules.due_at)) == 1
     assert schedules.checked == ["ing_busy", "ing_busy", "ing_next", "ing_3"]
     assert schedules.finished == ["ing_3"]
-    assert (schedules.refreshed, schedules.released) == (1, 0)
+    assert (schedules.refreshed, schedules.released) == (1, [])
 
 
 async def test_a_waiting_slot_gives_its_place_back_after_a_day(
@@ -186,8 +199,62 @@ async def test_a_waiting_slot_gives_its_place_back_after_a_day(
     assert await _run(environment, schedules, SLOT) is None
 
     assert schedules.attempts == [SlotAttempt.DUE]
-    assert schedules.released == 1 and schedules.finished == []
+    assert schedules.released == schedules.due_at and schedules.finished == []
     assert len(schedules.checked) < LONGEST_WAIT.total_seconds() / 300 + 5
+
+
+async def test_a_waiting_slot_survives_a_database_outage(
+    environment: WorkflowEnvironment,
+) -> None:
+    """Kills the mutant that gives up after three quick checks: the queued run never starts."""
+    schedules = _Schedules(
+        starts=[SlotStart("queued", "ing_busy"), SlotStart("started", "ing_2")],
+        outages={"run_ended": OUTAGE_ATTEMPTS},
+    )
+
+    assert await _run(environment, schedules, SLOT) is None
+
+    assert schedules.attempts == [SlotAttempt.DUE, SlotAttempt.AFTER_WAIT]
+    assert (schedules.finished, schedules.released) == (["ing_2"], [])
+
+
+@pytest.mark.parametrize("use_case", ["run_ended", "finish_run"])
+async def test_a_followed_run_is_counted_after_a_database_outage(
+    environment: WorkflowEnvironment, use_case: str
+) -> None:
+    """Kills the mutants that check the run, or count it, three quick times only."""
+    schedules = _Schedules(
+        starts=[SlotStart("started", "ing_1")], outages={use_case: OUTAGE_ATTEMPTS}
+    )
+
+    assert await _run(environment, schedules, SLOT) is None
+
+    assert schedules.finished == ["ing_1"]
+
+
+async def test_a_waiting_slot_gives_its_place_back_after_a_database_outage(
+    environment: WorkflowEnvironment,
+) -> None:
+    """Kills the mutant that tries three quick times: later slots stay skipped for an hour."""
+    schedules = _Schedules(
+        starts=[SlotStart("queued", "ing_busy")],
+        polls_until_ended={"ing_busy": 10_000},
+        outages={"release_waiting_slot": OUTAGE_ATTEMPTS},
+    )
+
+    assert await _run(environment, schedules, SLOT) is None
+
+    assert schedules.released == schedules.due_at
+
+
+async def test_a_release_scheduled_before_the_upgrade_names_no_slot_and_does_nothing() -> None:
+    """Kills the mutant that needs ``due_at``: the task would fail through every attempt."""
+    schedules = _Schedules()
+    recorded = {"tenant_id": "acme", "schedule_id": "nightly", "ingestion_id": None}
+
+    await ScheduleSlotActivities(schedules).release_waiting_slot(ScheduleSlotInput(**recorded))
+
+    assert schedules.released == []
 
 
 async def test_a_failed_start_is_recorded_once_the_database_answers_again(
@@ -204,7 +271,7 @@ async def test_a_failed_start_is_recorded_once_the_database_answers_again(
     assert await _run(environment, schedules, SLOT) is None
 
     assert schedules.attempts == [SlotAttempt.DUE]
-    assert schedules.settled == [SlotAttempt.DUE] * 5
+    assert schedules.settled == 5
     assert (schedules.refreshed, schedules.finished) == (1, [])
 
 
@@ -234,8 +301,8 @@ async def test_a_start_that_fails_after_the_wait_is_settled_and_followed_too(
 
     assert await _run(environment, schedules, SLOT) is None
 
-    assert schedules.settled == [SlotAttempt.AFTER_WAIT]
-    assert (schedules.finished, schedules.released) == (["ing_2"], 0)
+    assert schedules.settled == 1
+    assert (schedules.finished, schedules.released) == (["ing_2"], [])
 
 
 async def test_a_waiting_slot_gives_its_place_back_when_nothing_can_be_recorded(
@@ -249,8 +316,8 @@ async def test_a_waiting_slot_gives_its_place_back_when_nothing_can_be_recorded(
     assert isinstance(await _run(environment, schedules, SLOT), WorkflowFailureError)
 
     assert schedules.attempts == [SlotAttempt.DUE, SlotAttempt.AFTER_WAIT]
-    assert len(schedules.settled) == SETTLE_ATTEMPTS
-    assert schedules.released == 1
+    assert schedules.settled == SETTLE_ATTEMPTS
+    assert schedules.released == schedules.due_at[:1]
 
 
 @pytest.mark.parametrize("outcome", ["skipped", "ignored"])

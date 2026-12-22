@@ -32,20 +32,19 @@ class StreamRecheck:
     """How an open event stream re-runs the key check of its request.
 
     Attributes:
-        check: Runs the key check again; raises when the key no longer reaches the route.
-        interval_seconds: Longest time a frame may be sent on a key check that old.
-        checked_at: Event loop time of the request's own key check.
+        check: Runs the key check again and returns how many seconds it holds; raises when
+            the key no longer reaches the route.
+        due_at: Event loop time at which the request's own key check stops holding.
     """
 
-    check: Callable[[], Awaitable[object]]
-    interval_seconds: float
-    checked_at: float
+    check: Callable[[], Awaitable[float]]
+    due_at: float
 
 
 async def rechecked_frames(
     frames: AsyncIterator[bytes], *, recheck: StreamRecheck
 ) -> AsyncGenerator[bytes, None]:
-    """Relay ``frames``, re-running the key check every ``recheck.interval_seconds``.
+    """Relay ``frames``, re-running the key check each time the last one stops holding.
 
     The check runs on a timer, so a quiet stream is checked too, and a due check always
     runs before the next frame is sent. A failed check, whatever its cause, ends the
@@ -55,13 +54,13 @@ async def rechecked_frames(
 
     Args:
         frames: The stream's encoded frames.
-        recheck: How the stream re-runs its key check, and how often.
+        recheck: How the stream re-runs its key check, and when the first run is due.
 
     Yields:
         bytes: Each frame of ``frames``, or the ``error`` frame of a failed check last.
     """
     loop = asyncio.get_running_loop()
-    due = recheck.checked_at + recheck.interval_seconds
+    due = recheck.due_at
     pending: asyncio.Future[bytes] | None = None
     try:
         while True:
@@ -69,11 +68,11 @@ async def rechecked_frames(
                 pending = asyncio.ensure_future(anext(frames))
             await asyncio.wait({pending}, timeout=max(due - loop.time(), 0))
             if loop.time() >= due:
-                refusal = await _refusal(recheck)
-                if refusal is not None:
-                    yield refusal
+                try:
+                    due = loop.time() + await recheck.check()
+                except Exception as exc:  # noqa: BLE001 - any failed check ends the stream closed
+                    yield _refusal_frame(exc)
                     return
-                due = loop.time() + recheck.interval_seconds
             if not pending.done():
                 continue
             finished, pending = pending, None
@@ -91,17 +90,13 @@ async def rechecked_frames(
             await aclose()
 
 
-async def _refusal(recheck: StreamRecheck) -> bytes | None:
-    """Run the key check, and return the stream's last ``error`` frame when it fails."""
-    try:
-        await recheck.check()
-    except Exception as exc:  # noqa: BLE001 - any failed check ends the stream closed, with its error
-        note_refusal(exc)
-        kind = FailureKind.CLASSIFIED if isinstance(exc, HarborError) else FailureKind.UNEXPECTED
-        log_failure(logger, "api.stream_access_ended", exc, kind)
-        body = error_body(exc)
-        return sse_frame("error", {"code": body.code, "message": body.message})
-    return None
+def _refusal_frame(error: Exception) -> bytes:
+    """Note and log a failed key check, and return the stream's last ``error`` frame."""
+    note_refusal(error)
+    kind = FailureKind.CLASSIFIED if isinstance(error, HarborError) else FailureKind.UNEXPECTED
+    log_failure(logger, "api.stream_access_ended", error, kind)
+    body = error_body(error)
+    return sse_frame("error", {"code": body.code, "message": body.message})
 
 
 async def bounded_sse_frames(

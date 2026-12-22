@@ -34,7 +34,8 @@ class FakeSchedules:
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str], Schedule] = {}
         self.slots: dict[tuple[str, str], list[ScheduleSlot]] = {}
-        self.waiting: set[tuple[str, str]] = set()
+        self.waiting: dict[tuple[str, str], datetime] = {}
+        self.counted: set[tuple[str, str, str]] = set()
 
     async def get(self, *, tenant_id: str, schedule_id: str) -> Schedule | None:
         return self.rows.get((tenant_id, schedule_id))
@@ -120,22 +121,34 @@ class FakeSchedules:
         if current is not None:
             self.rows[(tenant_id, schedule_id)] = replace(current, next_run_at=next_run_at)
 
-    async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
+    async def record_run_outcome(
+        self, *, tenant_id: str, schedule_id: str, failed: bool, ingestion_id: str | None
+    ) -> int:
         current = self.rows.get((tenant_id, schedule_id))
         if current is None:
             return 0
+        if ingestion_id is not None:
+            run = (tenant_id, schedule_id, ingestion_id)
+            if run in self.counted:
+                return current.consecutive_failures
+            self.counted.add(run)
         failures = current.consecutive_failures + 1 if failed else 0
         self.rows[(tenant_id, schedule_id)] = replace(current, consecutive_failures=failures)
         return failures
 
-    async def claim_queue(self, *, tenant_id: str, schedule_id: str) -> bool:
-        if (tenant_id, schedule_id) in self.waiting:
+    async def claim_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> bool:
+        key = (tenant_id, schedule_id)
+        recorded = any(
+            slot.due_at == due_at and not slot.manual for slot in self.slots.get(key, [])
+        )
+        if key in self.waiting or recorded:
             return False
-        self.waiting.add((tenant_id, schedule_id))
+        self.waiting[key] = due_at
         return True
 
-    async def release_queue(self, *, tenant_id: str, schedule_id: str) -> None:
-        self.waiting.discard((tenant_id, schedule_id))
+    async def release_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> None:
+        if self.waiting.get((tenant_id, schedule_id)) == due_at:
+            del self.waiting[(tenant_id, schedule_id)]
 
     async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
         if (tenant_id, schedule_id) in self.rows:

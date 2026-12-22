@@ -69,17 +69,18 @@ async def test_frame_production_keeps_the_consumers_task_identity() -> None:
 
 
 class _KeyCheck:
-    """A key check that passes ``passes`` times, then raises ``failure`` on every call."""
+    """A key check that holds 10 ms for ``passes`` calls, then raises ``failure`` on each."""
 
     def __init__(self, failure: Exception, *, passes: int = 0) -> None:
         self.failure = failure
         self.passes = passes
         self.calls = 0
 
-    async def __call__(self) -> None:
+    async def __call__(self) -> float:
         self.calls += 1
         if self.calls > self.passes:
             raise self.failure
+        return 0.01
 
 
 async def _quiet_after_one_frame(closed: list[bool]) -> AsyncGenerator[bytes, None]:
@@ -119,7 +120,7 @@ async def test_a_quiet_stream_ends_with_one_error_frame_when_its_key_check_fails
     closed: list[bool] = []
     check = _KeyCheck(failure)
     loop = asyncio.get_running_loop()
-    recheck = StreamRecheck(check, interval_seconds=0.01, checked_at=loop.time())
+    recheck = StreamRecheck(check, due_at=loop.time() + 0.01)
 
     frames = await _collect(rechecked_frames(_quiet_after_one_frame(closed), recheck=recheck))
 
@@ -135,8 +136,8 @@ async def test_a_quiet_stream_ends_with_one_error_frame_when_its_key_check_fails
 
 
 @pytest.mark.asyncio
-async def test_a_passing_key_check_keeps_relaying_and_runs_every_interval() -> None:
-    """Every frame is relayed while the key check passes, and the check runs on each interval.
+async def test_a_passing_key_check_keeps_relaying_and_runs_each_time_it_lapses() -> None:
+    """Every frame is relayed while the key check passes, and each lapsed check runs again.
 
     Kills the mutant: the check run once, so a later revocation is never seen.
     """
@@ -148,7 +149,7 @@ async def test_a_passing_key_check_keeps_relaying_and_runs_every_interval() -> N
 
     check = _KeyCheck(HarborAuthError("missing or invalid credentials"), passes=100)
     loop = asyncio.get_running_loop()
-    recheck = StreamRecheck(check, interval_seconds=0.01, checked_at=loop.time())
+    recheck = StreamRecheck(check, due_at=loop.time() + 0.01)
 
     frames = await _collect(rechecked_frames(slow_source(), recheck=recheck))
 
@@ -158,15 +159,15 @@ async def test_a_passing_key_check_keeps_relaying_and_runs_every_interval() -> N
 
 @pytest.mark.asyncio
 async def test_a_check_due_before_the_first_frame_runs_before_it_is_sent() -> None:
-    """A request whose key check is older than the interval is checked before any frame.
+    """A request whose key check stopped holding is checked again before any frame.
 
     Kills the mutant: the first check timed from the stream's start, so an answer that took
-    longer than the interval is sent on a key check that is out of date.
+    longer than its check holds is sent on a key check that is out of date.
     """
     closed: list[bool] = []
     check = _KeyCheck(HarborAuthError("missing or invalid credentials"))
     loop = asyncio.get_running_loop()
-    recheck = StreamRecheck(check, interval_seconds=60, checked_at=loop.time() - 61)
+    recheck = StreamRecheck(check, due_at=loop.time() - 1)
 
     frames = await _collect(rechecked_frames(_quiet_after_one_frame(closed), recheck=recheck))
 

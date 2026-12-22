@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import os
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -12,7 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
-from scripts import ci_plan, ci_summary
+from scripts import ci_summary
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 pytest_plugins = ["pytester"]
@@ -20,6 +22,26 @@ pytest_plugins = ["pytester"]
 ROOT = Path(__file__).resolve().parents[1]
 TEST_WORKFLOW = ROOT / ".github/workflows/test.yml"
 SUMMARY_JOB = "test-summary"
+_FULL_ONLY_JOBS = frozenset({"build-wheels", "acl-gates", "coverage-gate"})
+SKIPPED_JOBS = {
+    "full": frozenset(),
+    "integration": _FULL_ONLY_JOBS,
+    "affected": _FULL_ONLY_JOBS | {"test-integration"},
+    "draft": _FULL_ONLY_JOBS | {"test-integration"},
+    "tooling": _FULL_ONLY_JOBS | {"test-integration", "test-packages"},
+}
+"""The jobs each test scope skips; every other job of the workflow must succeed."""
+ACL_SHARD_PATHS = {
+    "adapters": ["packages/harborrag-adapters"],
+    "runtime": ["packages/harborrag-runtime"],
+    "remaining": [
+        "packages",
+        "tests",
+        "--ignore=packages/harborrag-adapters",
+        "--ignore=packages/harborrag-runtime",
+    ],
+}
+"""What each ``acl-gates`` shard collects; together, every package and the root tests."""
 SKIP_REASON = "no PostgreSQL configured"
 TEST_FILE_PATTERNS = ("test_*.py", "*_test.py")
 """``python_files`` in pyproject.toml."""
@@ -183,6 +205,60 @@ def test_acl_gates_job_runs_the_acl_group_with_strict_skips() -> None:
     assert run_steps[0]["env"]["HARBORRAG_ACL_TEST_FALKORDB_URL"] == "redis://127.0.0.1:6379"
 
 
+@pytest.mark.parametrize("shard", list(ACL_SHARD_PATHS))
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_acl_gates_shard_runs_its_whole_tree_and_reports_a_failure(
+    tmp_path: Path, shard: str, exit_code: int
+) -> None:
+    """Run the step's own script with a stand-in ``uv`` that records what pytest would get.
+
+    Kills the mutants where the ``remaining`` shard loses ``tests``, the ``adapters`` or
+    ``runtime`` shard collects one folder of its package, a second ``-m`` narrows the
+    group, or the script hides a failing run.
+    """
+    (step,) = (step for step in _jobs()["acl-gates"]["steps"] if "-m acl" in step.get("run", ""))
+    recorded = tmp_path / "arguments"
+    uv = tmp_path / "bin/uv"
+    uv.parent.mkdir()
+    uv.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > "{recorded}"\nexit {exit_code}\n')
+    uv.chmod(0o755)
+
+    finished = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=tmp_path,
+        env={"PATH": f"{uv.parent}:{os.environ['PATH']}", "SHARD": shard},
+        check=False,
+    )
+
+    arguments = recorded.read_text(encoding="utf-8").splitlines()
+    command = ["run", "--no-sync", "python", "-m", "pytest", *ACL_SHARD_PATHS[shard], "-m", "acl"]
+    assert finished.returncode == exit_code
+    assert arguments[: len(command)] == command
+    assert not [
+        argument
+        for argument in arguments[len(command) :]
+        if argument.startswith(("-m", "-k", "--ignore", "--deselect"))
+    ]
+
+
+def test_no_job_of_the_test_workflow_may_fail_quietly() -> None:
+    """Kills the mutant where ``continue-on-error`` makes a red job count as a success.
+
+    GitHub gives such a job the result ``success`` in ``needs``, so the summary passes. The
+    same setting on a step of ``acl-gates`` hides the failure from the job itself.
+    """
+    jobs = _jobs()
+
+    quiet = [name for name, job in jobs.items() if "continue-on-error" in job]
+    quiet += [
+        step.get("name", step.get("uses", "a step"))
+        for step in jobs["acl-gates"]["steps"]
+        if "continue-on-error" in step
+    ]
+
+    assert quiet == []
+
+
 def test_acl_gates_coverage_reaches_the_coverage_gate() -> None:
     """Kills the mutants that drop the ACL group's coverage from the 90% gate.
 
@@ -206,6 +282,41 @@ def test_acl_gates_coverage_reaches_the_coverage_gate() -> None:
     assert "acl-gates" in _needs(jobs["coverage-gate"])
 
 
+@pytest.mark.parametrize(
+    ("api_url", "mcp_url", "expected"),
+    [
+        ("", "", ["packages/harborrag-app/tests/acl_e2e -m acl"]),
+        ("http://api", "", ["packages/harborrag-app/tests/acl_e2e -m acl"]),
+        ("", "http://mcp", ["packages/harborrag-app/tests/acl_e2e -m acl"]),
+        (
+            "http://api",
+            "http://mcp",
+            ["packages/harborrag-app/tests/acl_e2e -m acl", "tests/acl -m e2e"],
+        ),
+    ],
+)
+def test_make_acl_e2e_adds_the_parity_suite_only_when_both_urls_are_set(
+    api_url: str, mcp_url: str, expected: list[str]
+) -> None:
+    """Without both URLs the parity suite has no ``stack`` world, and pytest exits 5."""
+    printed = subprocess.run(
+        ["make", "--dry-run", "--no-print-directory", "acl-e2e", "PYTEST=pytest"],
+        cwd=ROOT,
+        env={
+            "PATH": os.environ["PATH"],
+            "HARBORRAG_E2E_API_URL": api_url,
+            "HARBORRAG_E2E_MCP_URL": mcp_url,
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+    assert [line.partition(" -n 0")[0] for line in printed.splitlines()] == [
+        f"pytest {selection}" for selection in expected
+    ]
+
+
 def test_every_needs_entry_names_a_job() -> None:
     """Kills the mutant where a merge leaves ``needs`` naming a renamed job.
 
@@ -218,7 +329,7 @@ def test_every_needs_entry_names_a_job() -> None:
     assert unknown == {}
 
 
-@pytest.mark.parametrize("scope", ["full", "integration", "affected", "draft", "tooling"])
+@pytest.mark.parametrize("scope", list(SKIPPED_JOBS))
 def test_test_summary_fails_when_any_job_fails(
     scope: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -238,7 +349,8 @@ def test_test_summary_fails_when_any_job_fails(
     for name in ("GITHUB_RUN_ID", "GITHUB_SHA", "GITHUB_REF_NAME", "GITHUB_STEP_SUMMARY"):
         monkeypatch.setenv(name, name)
     needs: dict[str, Any] = {
-        job: {"result": value} for job, value in ci_plan.expected_results(scope).items()
+        job: {"result": "skipped" if job in SKIPPED_JOBS[scope] else "success"}
+        for job in _needs(summary)
     }
     needs["plan"]["outputs"] = {"scope": scope}
     monkeypatch.setenv("JOB_RESULTS", json.dumps(needs))

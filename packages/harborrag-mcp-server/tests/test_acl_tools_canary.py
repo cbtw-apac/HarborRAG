@@ -553,6 +553,26 @@ async def test_fetch_evidence_known_employees_chunk_and_random_chunk_are_identic
     assert hidden.audit == missing.audit
 
 
+async def test_a_chunk_id_of_another_format_answers_as_a_hidden_chunk_does(
+    world: CanarySearchWorld, logs: pytest.LogCaptureFixture
+) -> None:
+    """An ID no chunk could have answers eng.user exactly as the EMPLOYEES canary chunk does.
+
+    Kills: an ID of another format refused as malformed or failed as an outage, which tells
+    a caller that a hidden chunk's ID is a real one.
+    """
+    foreign_id = f"random_{secrets.token_hex(8)}"
+
+    async with _session(world, "eng.user") as eng:
+        hidden = await _observed_call(
+            world, eng, logs, EVIDENCE_TOOL, _evidence(EMPLOYEES_CHUNK_ID)
+        )
+        foreign = await _observed_call(world, eng, logs, EVIDENCE_TOOL, _evidence(foreign_id))
+
+    assert _comparable(hidden.answer, EMPLOYEES_CHUNK_ID) == _comparable(foreign.answer, foreign_id)
+    assert hidden.audit == foreign.audit
+
+
 async def test_document_context_known_employees_document_and_random_document_are_identical(
     world: CanarySearchWorld, logs: pytest.LogCaptureFixture
 ) -> None:
@@ -712,8 +732,8 @@ async def test_list_documents_stays_closed(
     """``list_documents`` is not listed, and a call answers, logs and audits as an unknown tool's.
 
     ``list_sources`` is listed beside it. The whole client answer and the server's log are
-    compared once the tool names are replaced. FastMCP refuses both calls before the
-    registry, so neither is audited, and neither reads the permission store.
+    compared once the tool names are replaced. Both calls are audited under the caller, and
+    neither reads the permission store.
 
     Kills: ``list_documents`` taken out of the closed tools with ``list_sources``, which lists
     it and answers its call as ``forbidden``; a closed tool refused, logged or audited
@@ -735,7 +755,10 @@ async def test_list_documents_stays_closed(
     closed_log = _server_log(closed.records, LIST_DOCUMENTS_TOOL)
     assert closed_log
     assert closed_log == _server_log(unknown.records, UNKNOWN_TOOL)
-    assert (closed.audit, unknown.audit) == ((), ())
+    assert [entry.get("error_type") for entry in closed.audit] == [None, "ValueError"]
+    assert [_renamed(entry, LIST_DOCUMENTS_TOOL) for entry in closed.audit] == [
+        _renamed(entry, UNKNOWN_TOOL) for entry in unknown.audit
+    ]
     assert unread
 
 

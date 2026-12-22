@@ -369,17 +369,19 @@ class Served:
     Args:
         http: A client of the world's HTTP API.
         mcp: The world's MCP transport.
-        pacing: Seconds to wait before each request, for a rate-limited stack.
+        mcp_pacing: Seconds to wait before each MCP request, for a rate-limited stack. A
+            stack's ``http`` client paces itself.
     """
 
-    def __init__(self, http: httpx.AsyncClient, mcp: McpEndpoint, *, pacing: float = 0.0) -> None:
+    def __init__(
+        self, http: httpx.AsyncClient, mcp: McpEndpoint, *, mcp_pacing: float = 0.0
+    ) -> None:
         self._http = http
         self._mcp = mcp
-        self._pacing = pacing
+        self._mcp_pacing = mcp_pacing
 
     async def http(self, authorization: str | None, request: HttpRequest) -> httpx.Response:
         """Send one HTTP request with the given ``Authorization`` value, or none."""
-        await self._pace()
         headers = dict(request.headers)
         if authorization is not None:
             headers["Authorization"] = authorization
@@ -394,19 +396,19 @@ class Served:
     @asynccontextmanager
     async def session(self, authorization: str | None) -> AsyncIterator[McpSession]:
         """Open one MCP session with the given ``Authorization`` value, or none."""
-        await self._pace()
+        await self._pace_mcp()
         async with self._mcp.open_client(authorization) as client:
-            yield McpSession(client, self._pace)
+            yield McpSession(client, self._pace_mcp)
 
     async def initialize(self, authorization: str | None) -> httpx.Response:
         """Send one raw MCP ``initialize`` request with the given ``Authorization`` value."""
-        await self._pace()
+        await self._pace_mcp()
         return await self._mcp.initialize(authorization)
 
-    async def _pace(self) -> None:
-        """Wait the pacing before a request, which is zero in process."""
-        if self._pacing:
-            await asyncio.sleep(self._pacing)
+    async def _pace_mcp(self) -> None:
+        """Wait the pacing before an MCP request, which is zero in process."""
+        if self._mcp_pacing:
+            await asyncio.sleep(self._mcp_pacing)
 
 
 class Surfaces(Protocol):

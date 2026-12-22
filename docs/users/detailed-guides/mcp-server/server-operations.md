@@ -128,6 +128,11 @@ get the same `401`, with the body
 `{"error":"invalid_token","error_description":"invalid API key"}` and the header
 `WWW-Authenticate: Bearer error="invalid_token", scope="mcp:read"`.
 
+While too many keys wait to be checked, `/mcp` and `/api` requests get `503` with
+`Retry-After: 1` and the body
+`{"error":"unavailable: permissions could not be read; retry later"}`. The key may be
+valid: send the same request again.
+
 The server answers only requests addressed to `127.0.0.1`, `localhost` or
 `::1`. A request with another `Host` header gets `421 Misdirected Request`, and
 one with an `Origin` header from another site gets `403 Forbidden Origin`.

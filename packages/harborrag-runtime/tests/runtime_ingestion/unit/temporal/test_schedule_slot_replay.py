@@ -5,6 +5,11 @@
 waited for a busy connection, and a triggered run followed without a slot. The two
 ``failed_start`` histories were recorded before a failed start was settled: the workflow
 ended with the failure, and after a wait it released its waiting place first.
+
+Every history was recorded while each poll, count and release had three quick attempts and
+a release did not name its slot. Temporal compares neither retry options nor activity
+inputs on replay, so changing them needs no ``workflow.patched`` marker, and a slot already
+waiting or following picks the change up. A marker would keep such a slot on the old options.
 """
 
 from __future__ import annotations

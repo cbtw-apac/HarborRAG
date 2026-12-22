@@ -517,27 +517,45 @@ class ScheduleRepositoryPort(Protocol):
     ) -> None:
         """Store the next slot time read from the timer; a missing schedule is a no-op."""
 
-    async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
+    async def record_run_outcome(
+        self, *, tenant_id: str, schedule_id: str, failed: bool, ingestion_id: str | None
+    ) -> int:
         """Count a failed run, or reset the count after a successful one.
+
+        A run is counted once: repeating the call with its ``ingestion_id`` changes
+        nothing, also after other runs were counted or the schedule was resumed.
 
         Args:
             tenant_id: Tenant that owns the schedule.
             schedule_id: Schedule whose run ended.
             failed: The run failed; False resets the count.
+            ingestion_id: The run, or None for a start that was refused before it had
+                one, which every call counts.
 
         Returns:
-            ``consecutive_failures`` after the change; 0 for a missing schedule.
+            ``consecutive_failures`` as stored after the call; 0 for a missing schedule.
         """
 
-    async def claim_queue(self, *, tenant_id: str, schedule_id: str) -> bool:
-        """Mark that one slot waits for the connection's run; False when one already waits.
+    async def claim_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> bool:
+        """Mark that a slot waits for the connection's run, unless another one does.
 
         A mark older than ``QUEUE_WAIT_LIMIT`` plus an hour no longer holds the place,
-        so a slot whose release was lost cannot block queueing for good.
+        so a slot whose release was lost cannot block queueing for good. Neither does a
+        mark that names no slot, as releases before 2.1.0 stored it.
+
+        Args:
+            tenant_id: Tenant that owns the schedule.
+            schedule_id: Schedule whose slot waits.
+            due_at: When the slot came due, which names it.
+
+        Returns:
+            Whether the slot now holds the place; False also when the slot is already
+            recorded, since a slot settled as failed must not wait, or when the
+            schedule is missing.
         """
 
-    async def release_queue(self, *, tenant_id: str, schedule_id: str) -> None:
-        """Clear the waiting-slot mark; a missing schedule is a no-op."""
+    async def release_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> None:
+        """Clear the waiting-slot mark of the slot due at ``due_at``; another slot keeps its own."""
 
     async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
         """Append a slot and keep only the newest ``RECENT_SLOT_LIMIT``; a missing schedule is a no-op."""

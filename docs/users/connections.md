@@ -535,7 +535,8 @@ after `run.completed`.
 - A stream still open after `api_stream_timeout_seconds` (600 s by default) ends with an
   `error` event whose `code` is `deadline_exceeded`.
 - While the stream is open, the API runs the request's key check again at least every
-  `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default). When the key is revoked or
+  `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default), counted from when it last read the
+  key's permissions. When the key is revoked or
   expires, its grants no longer allow ingestions in the tenant, or permissions cannot be
   read, one `error` event `{"code", "message"}` ends the stream, with the code the same
   call would get now, such as `unauthenticated`.

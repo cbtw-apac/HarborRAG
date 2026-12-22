@@ -236,8 +236,9 @@ answer is complete: `response.started` (`session_id`, `mode`, `replayed`), one
 answered fails with an ordinary HTTP error before the stream opens.
 
 While the stream is open, the API runs the request's key check again at least every
-`HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default), counted from the request's own
-check, and a check that falls due runs before the next event is sent. When it fails,
+`HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default), counted from when it last read the
+key's permissions, so a revoked key's stream ends within that time. A check that falls due
+runs before the next event is sent. When it fails,
 one `error` event `{"code", "message"}` takes the place of the rest of the stream. The
 check covers the key and the tenant, not the projects the turn named:
 

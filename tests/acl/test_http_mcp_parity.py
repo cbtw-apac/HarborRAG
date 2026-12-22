@@ -64,6 +64,8 @@ pytestmark = [pytest.mark.acl, pytest.mark.asyncio(loop_scope="module")]
 
 ENG_USER = "eng.user"
 HR_USER = "hr.user"
+MISSING_TENANT = "CANARY-NOPE"
+"""A tenant that does not exist."""
 NOT_FOUND_TEXT = "not_found: not found"
 """The whole text of an MCP call refused as outside the grants."""
 TENANT_A_KEYS = tuple(key.name for key in CANARY_CORPUS.keys if key.tenant_id == TENANT_A)
@@ -370,29 +372,38 @@ async def _data_tools(session: McpSession) -> list[str]:
 async def test_forged_tenant_argument_is_not_found(
     shared_surfaces: Surfaces, key_name: str
 ) -> None:
-    """A CANARY-TENANT-A key naming CANARY-TENANT-B is not found on every data tool and on HTTP.
+    """A CANARY-TENANT-A key naming another tenant is not found on every data tool and on HTTP.
 
-    Every data tool the session lists answers the not-found text, before the tool checks
-    its own arguments, and the search route answers 404.
+    CANARY-TENANT-B and a tenant that does not exist answer alike. Every data tool the
+    session lists answers the not-found text, before the tool checks its own arguments, and
+    the search route answers 404.
 
     Kills: a data tool that trusts its ``tenant_id`` argument, or that answers another
     tenant unlike a missing one; HTTP trusting ``X-Tenant-Id``.
     """
     authorization = bearer(shared_surfaces.keys[key_name])
-    request = HttpRequest("POST", SEARCH_PATH, {"query": "CANARY"}, {"X-Tenant-Id": TENANT_B})
+    named = (TENANT_B, MISSING_TENANT)
 
     async with shared_surfaces.serve() as served, served.session(authorization) as session:
         tools = await _data_tools(session)
         answers = {
-            tool: await session.call(ToolCall(tool, {"tenant_id": TENANT_B})) for tool in tools
+            (tool, tenant): await session.call(ToolCall(tool, {"tenant_id": tenant}))
+            for tool in tools
+            for tenant in named
         }
-        response = await served.http(authorization, request)
+        responses = [
+            await served.http(
+                authorization,
+                HttpRequest("POST", SEARCH_PATH, {"query": "CANARY"}, {"X-Tenant-Id": tenant}),
+            )
+            for tenant in named
+        ]
 
     assert SEARCH_TOOL in tools
-    assert {tool: answer.texts for tool, answer in answers.items()} == dict.fromkeys(
-        tools, (NOT_FOUND_TEXT,)
+    assert {call: answer.texts for call, answer in answers.items()} == dict.fromkeys(
+        answers, (NOT_FOUND_TEXT,)
     )
-    assert http_outcome(response) is AccessOutcome.NOT_FOUND
+    assert [http_outcome(response) for response in responses] == [AccessOutcome.NOT_FOUND] * 2
 
 
 @pytest.mark.parametrize("field", list(FORGED_IDENTITY))
@@ -451,8 +462,8 @@ class _PaddedTenantDiffers(Exception):
     raises=_PaddedTenantDiffers,
     reason=(
         "HTTP looks up a tenant ID with spaces around it as it is and answers not found, "
-        "while MCP strips the spaces and searches the caller's own tenant; a later tenant-ID "
-        "change brings both transports to one rule"
+        "while MCP strips the spaces and searches the caller's own tenant. The tenant ID "
+        "check both share refuses invisible and control characters, not plain spaces"
     ),
 )
 async def test_padded_tenant_is_answered_alike(shared_surfaces: Surfaces) -> None:

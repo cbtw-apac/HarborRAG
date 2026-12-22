@@ -101,14 +101,9 @@ for both kinds, their fields, and monitoring.
 `harborrag chat` calls `POST /v1/chat/completions`: it retrieves the passages that match a
 question and answers with numbered citations.
 
-The CLI reads the corpus mode from the API's env file, so it answers from the same
-documents as HTTP chat. The shipped `env-example/.env.api.example` sets
-`HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and `HARBORRAG_CORPUS_SHARED_TENANT_ID=*` (every tenant),
-and from a checkout the CLI reads exactly those two lines of `env/.env.api` (the file named
-by `API_ENV_FILE` when you set it), and nothing else in that file. An exported variable
-outranks the file. Remove both lines to return every tenant to `source_acl`, where a caller
-with no source permissions gets no sources; an `env/.env.api` created from an older
-template has neither line, so add them and restart the API.
+The CLI acts as the local operator and reads the whole tenant. HTTP chat reads only what
+the caller's key may read. Neither depends on the corpus access mode
+(`HARBORRAG_CORPUS_ACCESS_MODE`), which `harborrag doctor` reports.
 
 Ask:
 

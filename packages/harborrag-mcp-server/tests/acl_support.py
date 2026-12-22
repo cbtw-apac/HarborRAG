@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import secrets
 import tempfile
-from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -16,8 +16,10 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Protocol, TypedDict, Unpack
 
 import httpx
+import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.server import telemetry as fastmcp_telemetry
 from pydantic import SecretStr
 from starlette.middleware import Middleware
 
@@ -53,7 +55,7 @@ from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_engine.tools.retrieval_inputs import TENANT_PROPERTY
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import McpConfiguration, McpConfigurationStore
-from harborrag_mcp_server.server import McpServer, create_mcp_server
+from harborrag_mcp_server.server import McpServer, create_explorer_server, create_mcp_server
 from harborrag_mcp_server.server.api_keys import (
     create_access_key_verifier,
     create_composite_verifier,
@@ -72,6 +74,8 @@ from harborrag_runtime.observability.mcp_telemetry import McpTelemetry, shared_m
 from harborrag_runtime.testing.chat_fakes import FakeChatFacade
 
 if TYPE_CHECKING:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import ReadableSpan
     from starlette.applications import Starlette
 
     from harborrag_core.ports.reader import ReaderServices
@@ -284,6 +288,57 @@ def served_app(
         path=MCP_PATH, middleware=[Middleware(McpAuthRefusalCounter, path=MCP_PATH)]
     )
     return app, registry
+
+
+def explorer_app(registry: McpServer, *, owner_token: str | None = None) -> Starlette:
+    """Serve the Explorer over ``registry``, verifying every bearer as a HarborRAG key.
+
+    Args:
+        registry: The registry to serve, with its access service.
+        owner_token: The static owner token to accept beside the keys, as the launched
+            server accepts it.
+
+    Returns:
+        The ASGI app. Enter its lifespan once per test.
+    """
+    if registry.access is None:
+        raise AssertionError("the Explorer needs a registry with an access service")
+    keys = create_access_key_verifier(registry.access)
+    accepted = (
+        keys
+        if owner_token is None
+        else create_composite_verifier([create_local_token_verifier(owner_token), keys])
+    )
+    verifier = create_counting_verifier(accepted, shared_mcp_telemetry())
+    server = create_explorer_server(registry=registry, auth=verifier)
+    if not isinstance(server, FastMCP):
+        raise TypeError("create_explorer_server must return a FastMCP server")
+    return server.http_app(
+        path=MCP_PATH, middleware=[Middleware(McpAuthRefusalCounter, path=MCP_PATH)]
+    )
+
+
+@contextmanager
+def fastmcp_spans_on(tracer: trace.Tracer) -> Iterator[None]:
+    """Send the server spans FastMCP itself opens to ``tracer`` while the block runs."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fastmcp_telemetry, "get_tracer", lambda version=None: tracer)
+        yield
+
+
+def span_texts(spans: Sequence[ReadableSpan]) -> list[str]:
+    """Return each finished span's name, attributes, events and status description."""
+    return [
+        repr(
+            (
+                span.name,
+                dict(span.attributes or {}),
+                [(event.name, dict(event.attributes or {})) for event in span.events],
+                span.status.description,
+            )
+        )
+        for span in spans
+    ]
 
 
 class CanaryWorld(Protocol):

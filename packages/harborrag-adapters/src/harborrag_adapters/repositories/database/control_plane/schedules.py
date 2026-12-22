@@ -39,6 +39,12 @@ from .schemas_schedules import ScheduleRow, ScheduleSlotRow
 from .session import SessionFactory
 
 _STALE_QUEUE_MARK = QUEUE_WAIT_LIMIT + timedelta(hours=1)
+_COUNTED_RUN_LIMIT = 50
+"""Runs a schedule remembers as counted.
+
+A count is repeated within about two hours, and a connection has one run at a time, so 50
+later runs cannot push a run out before its last repeat in practice.
+"""
 
 
 @dataclass(slots=True)
@@ -183,44 +189,61 @@ class SqlScheduleRepository:
         """Store the next slot time; a missing schedule is a no-op."""
         await self._changed(_update_one(tenant_id, schedule_id).values(next_run_at=next_run_at))
 
-    async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
-        """Count a failed run or reset the count in one UPDATE; 0 for a missing schedule."""
-        failures = ScheduleRow.consecutive_failures + 1 if failed else 0
-        statement = (
+    async def record_run_outcome(
+        self, *, tenant_id: str, schedule_id: str, failed: bool, ingestion_id: str | None
+    ) -> int:
+        """Count the run and remember it in one transaction under the schedule's lock."""
+        async with self.sessions.begin() as session:
+            row = await session.get(ScheduleRow, (tenant_id, schedule_id), with_for_update=True)
+            if row is None:
+                return 0
+            counted = row.counted_runs or []
+            if ingestion_id in counted:
+                return row.consecutive_failures
+            row.consecutive_failures = row.consecutive_failures + 1 if failed else 0
+            if ingestion_id is not None:
+                row.counted_runs = [*counted, ingestion_id][-_COUNTED_RUN_LIMIT:]
+            return row.consecutive_failures
+
+    async def claim_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> bool:
+        """Set the waiting-slot mark in one conditional UPDATE under the schedule's lock.
+
+        The lock comes first, so the UPDATE sees a record of this slot that another
+        transaction was writing.
+        """
+        now = utc_now()
+        recorded = sa.exists().where(
+            _slots_of(tenant_id, schedule_id),
+            ScheduleSlotRow.due_at == due_at,
+            ScheduleSlotRow.manual.is_(False),
+        )
+        free = sa.or_(
+            ScheduleRow.queued_at.is_(None),
+            ScheduleRow.queued_due_at.is_(None),
+            ScheduleRow.queued_at < now - _STALE_QUEUE_MARK,
+        )
+        claim = (
             _update_one(tenant_id, schedule_id)
-            .values(consecutive_failures=failures)
-            .returning(ScheduleRow.consecutive_failures)
+            .where(free, ~recorded)
+            .values(queued_at=now, queued_due_at=due_at)
+            .returning(ScheduleRow.version)
         )
         async with self.sessions.begin() as session:
-            stored = (await session.execute(statement)).scalar_one_or_none()
-        return stored or 0
+            await session.execute(_locked_version(tenant_id, schedule_id))
+            return await session.scalar(claim) is not None
 
-    async def claim_queue(self, *, tenant_id: str, schedule_id: str) -> bool:
-        """Set the waiting-slot mark in one conditional UPDATE; False when held or missing."""
-        now = utc_now()
-        return await self._changed(
+    async def release_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> None:
+        """Clear the waiting-slot mark in one UPDATE that matches only its own slot."""
+        await self._changed(
             _update_one(tenant_id, schedule_id)
-            .where(
-                sa.or_(
-                    ScheduleRow.queued_at.is_(None),
-                    ScheduleRow.queued_at < now - _STALE_QUEUE_MARK,
-                )
-            )
-            .values(queued_at=now)
+            .where(ScheduleRow.queued_due_at == due_at)
+            .values(queued_at=None, queued_due_at=None)
         )
-
-    async def release_queue(self, *, tenant_id: str, schedule_id: str) -> None:
-        """Clear the waiting-slot mark; a missing schedule is a no-op."""
-        await self._changed(_update_one(tenant_id, schedule_id).values(queued_at=None))
 
     async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
         """Append a slot and prune older ones in one transaction under the schedule's lock."""
         async with self.sessions.begin() as session:
-            version = await session.scalar(
-                sa.select(ScheduleRow.version)
-                .where(_one_schedule(tenant_id, schedule_id))
-                .with_for_update()
-            )
+            version = await session.scalar(_locked_version(tenant_id, schedule_id))
             if version is None:
                 return
             await session.execute(
@@ -291,6 +314,15 @@ def _one_schedule(tenant_id: str, schedule_id: str) -> sa.ColumnElement[bool]:
 def _slots_of(tenant_id: str, schedule_id: str) -> sa.ColumnElement[bool]:
     return sa.and_(
         ScheduleSlotRow.tenant_id == tenant_id, ScheduleSlotRow.schedule_id == schedule_id
+    )
+
+
+def _locked_version(tenant_id: str, schedule_id: str) -> sa.Select[tuple[int]]:
+    """Read a schedule's version and lock its row until the transaction ends."""
+    return (
+        sa.select(ScheduleRow.version)
+        .where(_one_schedule(tenant_id, schedule_id))
+        .with_for_update()
     )
 
 

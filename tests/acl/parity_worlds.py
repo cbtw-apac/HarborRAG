@@ -15,16 +15,14 @@ Typical usage example:
 from __future__ import annotations
 
 import asyncio
-import json
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
-from types import MappingProxyType
 from typing import Protocol
 
 import httpx
@@ -39,6 +37,7 @@ from acl_support import (
     served_world,
 )
 from app_test_access import canary_admin, canary_client
+from e2e_stack import PacedTransport, Pacer, key_users, read_keys_file
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from sqlalchemy.pool import NullPool
@@ -76,8 +75,8 @@ from .parity_support import McpEndpoint, Served, Surfaces, WorldKind
 ADMIN_KEY = "acl.admin"
 """The corpus key of CANARY-TENANT-A's tenant admin."""
 STACK_REQUEST_SECONDS = 30.0
-STACK_PACING_SECONDS = 0.15
-"""The pause before each stack request, which keeps one key under the rate limits."""
+STACK_MCP_PACING_SECONDS = 0.15
+"""The pause before each MCP request, which keeps a key under the server's 10 per second."""
 STACK_TTL_MARGIN = timedelta(seconds=5)
 STACK_POLL_SECONDS = 1.0
 EXPIRY_LIFETIME = timedelta(hours=1)
@@ -413,6 +412,7 @@ class StackConfig:
         admin_keys: The raw key of each tenant's acting admin, by tenant ID.
         project_ids: The ID of each corpus project.
         source_ids: The ID of each corpus source.
+        pacer: Holds each user's HTTP requests under the API's rate limits.
     """
 
     api_url: str
@@ -421,10 +421,15 @@ class StackConfig:
     admin_keys: Mapping[str, str] = field(repr=False)
     project_ids: Mapping[str, str]
     source_ids: Mapping[str, str]
+    pacer: Pacer = field(repr=False)
 
 
+@cache
 def read_stack_config(api_url: str, mcp_url: str, keys_file: Path) -> StackConfig:
     """Read the stack's keys file and return the stack's configuration.
+
+    A stack is read once per process. Every world of a run then shares one pacer, as the
+    API counts a user's requests across the tests that send them.
 
     Args:
         api_url: The API's base URL.
@@ -432,26 +437,21 @@ def read_stack_config(api_url: str, mcp_url: str, keys_file: Path) -> StackConfi
         keys_file: The keys file the canary reset wrote.
 
     Returns:
-        The URLs, the keys and the IDs.
+        The URLs, the keys, the IDs and the pacer.
+
+    Raises:
+        ValueError: The file is not a keys file of this corpus, or it has expired.
     """
-    payload = json.loads(keys_file.read_text(encoding="utf-8"))
-    assert isinstance(payload, dict), "the keys file is not a JSON object"
+    read = read_keys_file(keys_file)
     return StackConfig(
         api_url=api_url,
         mcp_url=mcp_url,
-        keys=_strings(payload, "keys"),
-        admin_keys=_strings(payload, "admin_keys"),
-        project_ids=_strings(payload, "project_ids"),
-        source_ids=_strings(payload, "source_ids"),
+        keys=read.keys,
+        admin_keys=read.admin_keys,
+        project_ids=read.corpus_ids.project_ids,
+        source_ids=read.corpus_ids.source_ids,
+        pacer=Pacer(users=key_users(read)),
     )
-
-
-def _strings(payload: Mapping[str, object], name: str) -> Mapping[str, str]:
-    """Return the keys file's mapping ``name``, checking it maps strings to strings."""
-    value = payload.get(name)
-    assert isinstance(value, dict), f"the keys file has no {name} object"
-    assert all(isinstance(item, str) for pair in value.items() for item in pair), name
-    return MappingProxyType(dict(value))
 
 
 class StackSurfaces:
@@ -501,9 +501,11 @@ class StackSurfaces:
             partial(_stack_initialize, self._config.mcp_url),
         )
         async with httpx.AsyncClient(
-            base_url=self._config.api_url, timeout=STACK_REQUEST_SECONDS
+            base_url=self._config.api_url,
+            timeout=STACK_REQUEST_SECONDS,
+            transport=PacedTransport(httpx.AsyncHTTPTransport(), self._config.pacer),
         ) as http:
-            yield Served(http, endpoint, pacing=STACK_PACING_SECONDS)
+            yield Served(http, endpoint, mcp_pacing=STACK_MCP_PACING_SECONDS)
 
     async def past_ttl(self, settled: Callable[[], Awaitable[bool]]) -> bool:
         """Poll ``settled`` until it holds or the stack's cache time and a margin have passed."""

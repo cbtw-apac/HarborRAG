@@ -21,13 +21,22 @@ from typing import NoReturn
 
 import httpx
 import pytest
-from acl_support import BASE_URL, CanaryWorld, ManualClock, mcp_client, served_world
+from acl_support import (
+    BASE_URL,
+    CanaryWorld,
+    ManualClock,
+    explorer_app,
+    fastmcp_spans_on,
+    mcp_client,
+    served_world,
+    span_texts,
+)
 from app_test_access import bearer, canary_client
 from opentelemetry import trace
 from opentelemetry.metrics import Meter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
-from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from starlette.applications import Starlette
@@ -48,6 +57,7 @@ from harborrag_engine.security import (
     Transport,
 )
 from harborrag_engine.security.access_service import MAX_CACHE_TTL
+from harborrag_mcp_server.server.server import McpServer
 from harborrag_runtime.observability import http_tracing
 from harborrag_runtime.observability.access_telemetry import RuntimeAccessTelemetry
 from harborrag_runtime.observability.export import TracebackFreeFilter
@@ -67,6 +77,9 @@ ME_PATH = "/v1/me"
 PLAYGROUND_PATH = "/api/tools/call"
 SEARCH_TOOL = "vector_search"
 WHOAMI_TOOL = "whoami"
+EXPLORER_SEARCH = "explorer_search"
+CATALOG_PATH = "/api/tools"
+DECISION_EVENT = "access.decision"
 KEY_NAMES = tuple(key.name for key in CANARY_CORPUS.keys)
 CANARY_TOKENS = tuple(sorted(source.canary for source in CANARY_CORPUS.sources))
 """The canary token of every corpus source, each searched by every key on both surfaces."""
@@ -188,6 +201,7 @@ class _Surfaces:
         keys: The raw key of each corpus key; left out of the repr.
         http: A client of the app over the world.
         mcp_app: The MCP server over the world, with the playground beside it.
+        registry: The registry ``mcp_app`` serves.
         capture: Where both transports write their telemetry.
         statuses: The HTTP status of every playground call, in order.
     """
@@ -195,6 +209,7 @@ class _Surfaces:
     keys: Mapping[str, str] = field(repr=False)
     http: httpx.AsyncClient
     mcp_app: Starlette
+    registry: McpServer
     capture: _Capture
     statuses: list[int] = field(default_factory=list)
 
@@ -218,6 +233,16 @@ class _Surfaces:
                 json={"name": name, "arguments": dict(arguments)},
             )
         self.statuses.append(response.status_code)
+
+    async def catalog(self, key_name: str, tenant_id: str) -> int:
+        """List the tools of ``tenant_id`` over ``GET /api/tools`` and return the status."""
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.mcp_app), base_url=BASE_URL
+        ) as client:
+            response = await client.get(
+                CATALOG_PATH, headers=bearer(self.keys[key_name]), params={"tenant_id": tenant_id}
+            )
+        return response.status_code
 
     async def decided(self, call: Awaitable[None]) -> list[DecisionRecord]:
         """Run ``call`` and return the decision records it left."""
@@ -250,10 +275,11 @@ def harborrag_logs(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[logging.Log
 
 @pytest.fixture
 def traced() -> Iterator[_Tracing]:
-    """Yield the test tracer, which the HTTP server spans use too, for this test only.
+    """Yield the test tracer, which the HTTP and FastMCP spans use too, for this test only.
 
-    ``http_tracing`` looks its tracer up on each request, so only that module's lookup is
-    pointed at the test's provider, and every other tracer stays on the global provider.
+    ``http_tracing`` and FastMCP look their tracer up on each request, so only those two
+    lookups are pointed at the test's provider, and every other tracer stays on the global
+    provider.
     The process's shared MCP telemetry is dropped first, so the one the served app builds
     is built during the test. Once the patch is undone, the module's lookup must be the
     OpenTelemetry API again, and a span the shared MCP telemetry opens must not reach the
@@ -263,9 +289,10 @@ def traced() -> Iterator[_Tracing]:
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(spans))
     shared_mcp_telemetry.cache_clear()
-    with pytest.MonkeyPatch.context() as patch:
+    tracer = provider.get_tracer("test")
+    with pytest.MonkeyPatch.context() as patch, fastmcp_spans_on(tracer):
         patch.setattr(http_tracing, "trace", _HttpTracingLookup(provider))
-        yield _Tracing(provider.get_tracer("test"), spans)
+        yield _Tracing(tracer, spans)
     finished = len(spans.get_finished_spans())
     with shared_mcp_telemetry().tool_call("after_the_test", tenant_id=None):
         pass
@@ -306,7 +333,7 @@ async def _surfaces(world: InProcessWorld, capture: _Capture) -> AsyncIterator[_
         telemetry=capture.access,
     )
     served = _Guarded(world.world, guard)
-    mcp_app, _ = served_world(
+    mcp_app, registry = served_world(
         served,
         owner_token=OWNER_TOKEN,
         access_telemetry=capture.access,
@@ -314,7 +341,7 @@ async def _surfaces(world: InProcessWorld, capture: _Capture) -> AsyncIterator[_
     )
     async with canary_client(served, admin=world.admin, telemetry=capture.access) as http:
         async with mcp_app.router.lifespan_context(mcp_app):
-            yield _Surfaces(world.keys, http, mcp_app, capture)
+            yield _Surfaces(world.keys, http, mcp_app, registry, capture)
 
 
 @contextmanager
@@ -427,21 +454,6 @@ def _log_texts(records: Sequence[logging.LogRecord]) -> list[str]:
     ]
 
 
-def _span_texts(spans: Sequence[ReadableSpan]) -> list[str]:
-    """Return each finished span's name, attributes, events and status description."""
-    return [
-        repr(
-            (
-                span.name,
-                dict(span.attributes or {}),
-                [(event.name, dict(event.attributes or {})) for event in span.events],
-                span.status.description,
-            )
-        )
-        for span in spans
-    ]
-
-
 def _metric_texts(reader: InMemoryMetricReader) -> list[str]:
     """Return each metric point's instrument name and attributes."""
     data = reader.get_metrics_data()
@@ -468,11 +480,14 @@ async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
 
     The four HTTP and four MCP decision calls each leave one record with their decision,
     and hr.user's search for the superseded EMPLOYEES text keeps its one drop on both surfaces.
-    The captures are checked to be non-empty first, so an empty capture cannot pass.
+    The logs are checked to hold a decision record and the other captures to be non-empty
+    first, so a capture that misses what it is there for cannot pass.
 
     Kills: a log line or span attribute that carries the query, a refusal's own text or
     a raw key; the log exporter keeping tracebacks, which carry exception messages; a
-    tool name a caller typed put into a label or span name; a decision record that loses
+    tool name a caller typed put into a label or span name, FastMCP's own included; a
+    refusal's own error left as the cause of the text a client gets, whose message FastMCP
+    writes to its span; a decision record that loses
     its drop counts. Its ``traced`` fixture kills the HTTP span patch outliving the test,
     either never undone or made on the global tracer lookup, which leaves the shared MCP
     telemetry sending every later tool span to this test's spans.
@@ -487,12 +502,14 @@ async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
             surfaces.tool("hr.user", SEARCH_TOOL, {"query": STALE_EMPLOYEES_TOKEN})
         )
         await surfaces.playground(OWNER_TOKEN, TYPED_TOOL, {"query": "CANARY-EMPLOYEES"})
+        await surfaces.tool("hr.user", TYPED_TOOL, {"query": "CANARY-EMPLOYEES"})
         decided |= await _decisions_with_the_store_down(surfaces, world.reader, world.clock)
 
     logs = _log_texts(harborrag_logs)
-    spans = _span_texts(capture.spans.get_finished_spans())
+    spans = span_texts(capture.spans.get_finished_spans())
     points = _metric_texts(capture.metrics)
-    assert (bool(logs), bool(spans), bool(points)) == (True, True, True)
+    assert (bool(spans), bool(points)) == (True, True)
+    assert any(DECISION_EVENT in text for text in logs)
     assert {
         name: [(r.transport, r.decision) for r in records] for name, records in decided.items()
     } == {name: [name] for name in decided}
@@ -503,4 +520,59 @@ async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
         "logs": _leaked(needles, logs),
         "spans": _leaked(needles, spans),
         "metrics": _leaked(needles, points),
+    } == {"logs": [], "spans": [], "metrics": []}
+
+
+async def test_no_canary_key_or_email_in_the_explorers_and_catalogs_telemetry(
+    world: InProcessWorld,
+    harborrag_logs: list[logging.LogRecord],
+    traced: _Tracing,
+) -> None:
+    """The Explorer's searches and refusals, and a refused catalog, leak nothing either.
+
+    hr.user searches through the Explorer, sends it a mistyped, an extra and a blank
+    argument, and names another tenant there and to the tool catalog. The Explorer then
+    refuses hr.user during a permission outage.
+
+    Kills: an argument FastMCP refuses before the tool runs, whose value it writes to its
+    span; an Explorer refusal or a catalog refusal recorded with the error's own text.
+    """
+    pytest.importorskip("prefab_ui")
+    capture = _capture(traced)
+
+    async with _surfaces(world, capture) as surfaces:
+        explorer = explorer_app(surfaces.registry, owner_token=OWNER_TOKEN)
+        authorization = f"Bearer {surfaces.keys['hr.user']}"
+        async with explorer.router.lifespan_context(explorer):
+            async with mcp_client(explorer, authorization) as session:
+                for arguments in (
+                    {"query": "CANARY-EMPLOYEES"},
+                    {"query": ["CANARY-EMPLOYEES"]},
+                    {"query": "CANARY-EMPLOYEES", "CANARY-RECRUITING": 1},
+                    {"query": " "},
+                    {"query": "CANARY-EMPLOYEES", "tenant_id": TENANT_B},
+                ):
+                    await session.call_tool(EXPLORER_SEARCH, arguments, raise_on_error=False)
+                refused_catalog = await surfaces.catalog("hr.user", TENANT_B)
+                with _store_down(world.reader):
+                    world.clock.advance(MAX_CACHE_TTL.total_seconds() + 1)
+                    await session.call_tool(
+                        EXPLORER_SEARCH, {"query": "CANARY-EMPLOYEES"}, raise_on_error=False
+                    )
+
+    assert refused_catalog == 404
+    assert [(record.operation, record.decision) for record in capture.access.records] == [
+        (SEARCH_TOOL, AccessDecision.ALLOWED),
+        (EXPLORER_SEARCH, AccessDecision.INVALID_REQUEST),
+        (EXPLORER_SEARCH, AccessDecision.INVALID_REQUEST),
+        (EXPLORER_SEARCH, AccessDecision.INVALID_REQUEST),
+        (SEARCH_TOOL, AccessDecision.NOT_FOUND),
+        ("list_tools", AccessDecision.NOT_FOUND),
+        (EXPLORER_SEARCH, AccessDecision.UNAVAILABLE),
+    ]
+    needles = _needles(world.keys)
+    assert {
+        "logs": _leaked(needles, _log_texts(harborrag_logs)),
+        "spans": _leaked(needles, span_texts(capture.spans.get_finished_spans())),
+        "metrics": _leaked(needles, _metric_texts(capture.metrics)),
     } == {"logs": [], "spans": [], "metrics": []}

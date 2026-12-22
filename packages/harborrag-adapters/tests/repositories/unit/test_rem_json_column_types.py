@@ -26,6 +26,7 @@ _JSONB_IN_DATABASE = (
     ("connection_revisions", "secret_refs"),
     ("setting_overrides", "value_json"),
     ("setting_revisions", "changes_json"),
+    ("schedules", "counted_runs"),
 )
 
 
