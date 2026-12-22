@@ -271,10 +271,7 @@ api_compose() {
 resolve_local_source_dir() {
     require_file "${CONNECTOR_ENV_FILE}" "connector environment"
     local local_source_path
-    local_source_path="$(
-        sed -n 's/^LOCAL_SOURCE_PATH=//p' \
-            "${ROOT_DIR}/${CONNECTOR_ENV_FILE}" | tail -n 1
-    )"
+    local_source_path="$(env_file_value "${CONNECTOR_ENV_FILE}" LOCAL_SOURCE_PATH)"
     local_source_path="${local_source_path:-docs}"
     if [[ "${local_source_path}" == /* ]]; then
         HARBORRAG_LOCAL_SOURCE_DIR="${local_source_path}"

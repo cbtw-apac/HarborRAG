@@ -56,6 +56,34 @@ def test_repository_runtime_connections_match_the_public_api_contract() -> None:
     }
 
 
+def _local_connections_reading_hidden_files(path: Path) -> list[str]:
+    """Name the local connections of a connector file that scan hidden files and folders."""
+    catalog = load_connector_catalog(path)
+    local = [name for name in catalog.names() if catalog.get(name).provider == "local"]
+    assert local, f"{path.name} holds no local connection"
+    return [name for name in local if catalog.get(name).settings.get("include_hidden", False)]
+
+
+@pytest.mark.parametrize("name", ["connectors.yaml", "connectors.example.yaml"])
+def test_shipped_local_connections_skip_hidden_files(name: str, tmp_path: Path) -> None:
+    """No shipped local connection reads hidden folders, which hold files not to publish.
+
+    The access-control test corpus is one, under the folder these connections scan. Mutant
+    killed: ``include_hidden: true`` in a shipped file, as in the copy made here.
+    """
+    shipped = REPO_ROOT / "config" / "sources" / name
+    flipped = tmp_path / name
+    flipped.write_text(
+        shipped.read_text(encoding="utf-8").replace(
+            "include_hidden: false", "include_hidden: true"
+        ),
+        encoding="utf-8",
+    )
+
+    assert _local_connections_reading_hidden_files(shipped) == []
+    assert _local_connections_reading_hidden_files(flipped) == ["harborrag-workspace"]
+
+
 def test_unknown_connector_error_lists_configured_ids() -> None:
     catalog = load_connector_catalog(REPO_ROOT / "config" / "sources" / "connectors.yaml")
 

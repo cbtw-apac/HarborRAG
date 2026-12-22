@@ -11,7 +11,6 @@ warning is released at once, because a failure on the wrong database needs that 
 
 from __future__ import annotations
 
-import getpass
 import logging
 import os
 import re
@@ -40,6 +39,7 @@ from harborrag_app.cli.invoke import (
     release_held_logs,
     run_standalone,
 )
+from harborrag_app.cli.local_mode import os_user_name
 from harborrag_app.cli.typer_app import new_typer
 from harborrag_app.operations.errors import ErrorBody
 from harborrag_core.contracts.errors import HarborConfigurationError
@@ -74,11 +74,7 @@ def operator_identity() -> str:
     A user with no name, such as a container running as an arbitrary UID with no
     passwd entry, is recorded by its numeric ID instead of failing the command.
     """
-    try:
-        user = getpass.getuser()
-    except (ImportError, KeyError, OSError):
-        user = f"uid-{os.getuid()}" if hasattr(os, "getuid") else "unknown"
-    return f"{user}@{socket.gethostname()}"
+    return f"{os_user_name()}@{socket.gethostname()}"
 
 
 DEFAULT_KEY_DIR = Path("~/.harborrag/keys")
@@ -139,14 +135,22 @@ def write_secret_file(path: Path, secret: str) -> None:
     """
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(descriptor, "w", encoding="ascii") as handle:
-            handle.write(secret + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+        _write_and_close(descriptor, secret + "\n")
         _sync_directory(path.parent)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
+
+
+def _write_and_close(descriptor: int, text: str) -> None:
+    """Write ``text`` to an open file as UTF-8 and sync it, closing it whatever fails."""
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", closefd=False) as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _sync_directory(directory: Path) -> None:

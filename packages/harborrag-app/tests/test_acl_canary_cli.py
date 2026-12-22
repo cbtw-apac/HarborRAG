@@ -375,8 +375,9 @@ def test_canary_reset_refuses_outside_dev_before_opening_the_stack(
 ) -> None:
     """Outside dev the command exits 2, naming the reason, before the stores open.
 
-    Mutant killed: the guard waits for the reset, after the application service has been
-    built and its migrations run against a staging or production database.
+    Not even the keys folder is made. Mutants killed: the guard waits for the reset, after
+    the application service has been built and its migrations run against a staging or
+    production database; and the keys folder prepared before the guard.
     """
     monkeypatch.setenv("HARBORRAG_ENV", "staging")
     monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", "postgresql+asyncpg://u:p@127.0.0.1:1/never")
@@ -387,7 +388,7 @@ def test_canary_reset_refuses_outside_dev_before_opening_the_stack(
     assert code == 2
     assert "not_dev" in _error_message(err)
     assert (reset.calls, served.opened) == ([], 0)
-    assert not _keys_file(cli_project).exists()
+    assert not (cli_project / ".harborrag").exists()
 
 
 def test_canary_reset_needs_the_worker_source_root(
@@ -557,6 +558,9 @@ def test_close_error_after_a_reset_writes_the_keys_then_says_they_are_live(
             "1 keys this canary reset issued could not be revoked",
             id="one-key-left",
         ),
+        pytest.param(
+            ["routing diagnostics: none"], "every key it issued is revoked", id="unrelated-note"
+        ),
     ],
 )
 def test_close_error_of_a_failed_reset_keeps_what_it_says_about_revoked_keys(
@@ -569,8 +573,9 @@ def test_close_error_of_a_failed_reset_keeps_what_it_says_about_revoked_keys(
     """A failed reset whose stores also failed to close keeps its own error and advice.
 
     The close note is added after what the message says about the revoked keys, and is
-    never read as a count of keys left. Mutant killed: every note read as the engine's
-    note on unrevoked keys, so a close note replaces "every key it issued is revoked".
+    never read as a count of keys left. Nor is a note another layer put on the error.
+    Mutant killed: every note read as the engine's note on unrevoked keys, so another one
+    replaces "every key it issued is revoked".
     """
     failure = HarborUnavailableError(_FAILED_SOURCE)
     for note in [*notes, "closing the access stores also failed (OSError)"]:
@@ -840,13 +845,17 @@ def test_mismatched_store_refused_before_opening(
     monkeypatch: pytest.MonkeyPatch,
     store: tuple[str, str],
 ) -> None:
-    """Operations, access reads and admin writes must reach the same database."""
+    """Operations, access reads and admin writes must reach the same database.
+
+    Mutant killed: the keys folder prepared before the databases are compared.
+    """
     variable, target = store
     monkeypatch.setenv(variable, f"postgresql+asyncpg://u:private@127.0.0.1:1/{target}")
     code, _, err = _run(capsys, "--yes", "-o", "json")
     assert code == 1
     assert variable in err and "private" not in err
     assert (reset.calls, served.opened) == ([], 0)
+    assert not Path(".harborrag").exists()
 
 
 def test_separate_logins_for_one_database_are_accepted(

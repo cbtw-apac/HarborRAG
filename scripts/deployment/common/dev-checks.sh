@@ -35,13 +35,21 @@ replace_env_line() {
     rm -f "$2.bak"
 }
 
-# The last NAME=value of an env file, read the way Compose reads it: without a carriage
-# return, a trailing comment or surrounding quotes. Empty when unset.
+# A sed and grep pattern for the start of a line that sets NAME, in the forms Compose
+# reads: indented, after `export`, or with spaces around `=`.
+env_line_start() {
+    printf '%s%s%s' '^[[:space:]]*\(export[[:space:]][[:space:]]*\)\{0,1\}' "$1" '[[:space:]]*='
+}
+
+# The last NAME=value of an env file, read the way Compose reads it: without a trailing
+# comment, outer whitespace (a carriage return included) or surrounding quotes. Empty when
+# unset.
 env_file_value() {
     local value
-    value="$(sed -n "s/^$2=//p" "${ROOT_DIR}/$1" | tail -n 1)"
-    value="${value%$'\r'}"
+    value="$(sed -n "s/$(env_line_start "$2")//p" "${ROOT_DIR}/$1" | tail -n 1)"
     value="${value%%[[:space:]]#*}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
     value="${value#[\"\']}"
     value="${value%[\"\']}"
     printf '%s\n' "${value}"
@@ -56,8 +64,8 @@ ensure_generated_value() {
     [[ -z "$(env_file_value "${file}" "${name}")" ]] || return 0
     command -v openssl >/dev/null || fail "OpenSSL is required to generate ${name}."
     value="$(openssl rand -hex 32)"
-    if grep -Eq "^${name}=" "${target_path}"; then
-        replace_env_line "s/^${name}=.*/${name}=${value}/" "${target_path}"
+    if grep -q "$(env_line_start "${name}")" "${target_path}"; then
+        replace_env_line "s/$(env_line_start "${name}").*/${name}=${value}/" "${target_path}"
     else
         printf '\n%s=%s\n' "${name}" "${value}" >>"${target_path}"
     fi

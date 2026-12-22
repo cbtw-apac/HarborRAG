@@ -288,8 +288,9 @@ class CanaryRefusal(StrEnum):
 
 _CANARY_FIXES: Mapping[CanaryRefusal, str] = {
     CanaryRefusal.NO_ACTING_ADMIN: (
-        "the corpus admin needs an admin grant on the whole tenant; add it back to its"
-        " corpus admin group, then reset again"
+        "the corpus admin needs an admin grant on the whole tenant; as a current admin of"
+        " the tenant, create the corpus admin user if it is missing and add it to a group"
+        " that holds that grant, then reset again"
     ),
 }
 

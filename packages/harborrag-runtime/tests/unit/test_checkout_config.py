@@ -166,3 +166,16 @@ def test_local_source_dir_is_read_as_the_dev_script_reads_it(
     found = checkout_local_source_dir(tmp_path, environ)
 
     assert found == (Path(expected) if expected.startswith("/") else tmp_path / expected)
+
+
+def test_local_source_dir_refuses_a_named_connector_file_that_is_missing(tmp_path: Path) -> None:
+    """A mistyped ``CONNECTOR_ENV_FILE`` is an error, as it is for the dev script.
+
+    Without the variable, a checkout that has no connector file yet still means ``docs``.
+    Mutant killed: the missing file read as an empty one, so the canary files go to
+    ``docs`` while the workers mount another folder.
+    """
+    with pytest.raises(ValueError, match="does not exist: .*env/typo.env"):
+        checkout_local_source_dir(tmp_path, {"CONNECTOR_ENV_FILE": "env/typo.env"})
+
+    assert checkout_local_source_dir(tmp_path, {"CONNECTOR_ENV_FILE": " "}) == tmp_path / "docs"

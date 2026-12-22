@@ -251,9 +251,9 @@ Check these settings before running the reset.
   as `/data/sources`. If `env/.env.database` lacks it, add it as
   `env-example/.env.database.example` has it.
 - The folder that `LOCAL_SOURCE_PATH` in `env/.env.connector` names, `docs` by default,
-  exists and you can write to it. The stack mounts that folder into its workers. Write it
-  as a plain `LOCAL_SOURCE_PATH=<folder>` line, with no `export` and no spaces around `=`,
-  because `scripts/deployment/dev.sh` reads only that form.
+  exists and you can write to it. The stack mounts that folder into its workers. If
+  `CONNECTOR_ENV_FILE` names another file than `env/.env.connector`, export it for the reset
+  as you did for `scripts/deployment/dev.sh`. The reset stops when that file is missing.
 
 Run the command from the checkout root.
 
@@ -270,9 +270,9 @@ It checks project and connection names together across both tenants before repai
 any connection. For example, only `canary-internal-eng/extra` is removable. A connection
 called `extra` in a different project stops the reset.
 
-The command stops if a connection is being removed or uses a connector other than
-`local_file`. After checking all connections, it restores the expected folder,
-`fail_on_error` and `checksum_mode` for each source it keeps.
+The command stops if a connection is being removed, uses a connector other than
+`local_file`, or has an ingestion that has not ended. After checking all connections, it
+restores the expected folder, `fail_on_error` and `checksum_mode` for each source it keeps.
 
 The reset writes the corpus documents to `.harborrag-acl-canary/<tenant>/<source>/` inside
 the mounted folder, with folders at mode 0755 and files at 0644 so the workers' own user can
@@ -292,7 +292,9 @@ Each source's ingestion, and each source removal, waits at most ten minutes in a
 the stack does not answer by then is cancelled, and a write is never cut short. A run still
 going at the end is left running, and the message gives the command that cancels it. A
 removal still going is named by its job, and the command can take a little longer to exit
-while that removal ends in the background.
+while that removal ends in the background. The API retries a removal that failed, and the
+reset refuses to run until the connection is gone. The message gives the command that shows
+when it is.
 
 If resetting the tenants fails, the command tries to revoke every key it issued and
 leaves the keys file as it was. When some keys could not be revoked, the message says
@@ -310,8 +312,13 @@ file. Check the file after any crash because the rename might not have persisted
 The reset closes its connections to the control database when it ends. If closing fails
 after a reset that succeeded, the command still writes the keys file, then exits 1 with a
 message that the keys in the file are live and names the error's type. The file is
-complete, so there is nothing to run again. If closing fails after a reset that failed,
-the message adds that to what it says about the revoked keys.
+complete, so there is nothing to run again. If closing fails after a reset that failed
+part way, the message adds that to what it says about the revoked keys. After a refusal, or
+when the keys file could not be written, only a warning says that closing failed.
+
+A reset that fails after it reached the stack prints the warnings logged so far, then its
+error. A warning gives the error's type for a store that did not close, and the ID of a key
+that could not be revoked. None shows a raw key.
 
 ### The keys file
 
