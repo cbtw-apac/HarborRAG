@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         SqlConversationMemoryRepository,
     )
     from harborrag_adapters.repositories.database.control_plane.engine import (
+        create_access_engine,
         create_control_plane_engine,
         create_session_factory,
         is_memory_sqlite_url,
@@ -83,7 +84,6 @@ if TYPE_CHECKING:
     )
     from harborrag_adapters.repositories.database.control_plane.permission_reader import (
         SqlPermissionReader,
-        create_access_engine,
     )
     from harborrag_adapters.repositories.database.control_plane.projects import SqlProjectRepository
     from harborrag_adapters.repositories.database.control_plane.reader_grants import (
@@ -93,7 +93,11 @@ if TYPE_CHECKING:
     from harborrag_adapters.repositories.database.control_plane.schedules import (
         SqlScheduleRepository,
     )
-    from harborrag_adapters.repositories.database.control_plane.schemas import ProjectRow, SourceRow
+    from harborrag_adapters.repositories.database.control_plane.schemas import (
+        ProjectRow,
+        SourceRow,
+        TenantRow,
+    )
     from harborrag_adapters.repositories.database.control_plane.schemas_access import (
         AclApiKeyRow,
         AclAuditLogRow,
@@ -101,7 +105,6 @@ if TYPE_CHECKING:
         AclGroupMembershipRow,
         AclGroupRow,
         AclUserRow,
-        TenantRow,
     )
     from harborrag_adapters.repositories.database.control_plane.secrets import SqlSecretsRepository
     from harborrag_adapters.repositories.database.control_plane.usage import SqlModelUsageRepository
@@ -357,12 +360,12 @@ _EXPORT_MODULES = {
     "SqlSourceFreshnessReader": "harborrag_adapters.repositories.database.ingestion_control.source_freshness",
     "SqlTenantDirectory": "harborrag_adapters.repositories.database.ingestion_control.tenant_directory",
     "SqlTenantModelCatalog": "harborrag_adapters.repositories.database.control_plane.model_catalog",
-    "TenantRow": "harborrag_adapters.repositories.database.control_plane.schemas_access",
+    "TenantRow": "harborrag_adapters.repositories.database.control_plane.schemas",
     "UnfinishedCleanupError": "harborrag_adapters.repositories.database.ingestion_control.connection_records",
     "UnresolvedSourceRelation": "harborrag_adapters.repositories.database.ingestion_control.unresolved_relations",
     "acl_tables_writable": "harborrag_adapters.repositories.database.control_plane.access_reader_grants",
     "count_hidden_rows": "harborrag_adapters.repositories.database.control_plane.hidden_rows",
-    "create_access_engine": "harborrag_adapters.repositories.database.control_plane.permission_reader",
+    "create_access_engine": "harborrag_adapters.repositories.database.control_plane.engine",
     "create_control_plane_engine": "harborrag_adapters.repositories.database.control_plane.engine",
     "create_session_factory": "harborrag_adapters.repositories.database.control_plane.engine",
     "current_revision": "harborrag_adapters.repositories.database.control_plane.migrations",

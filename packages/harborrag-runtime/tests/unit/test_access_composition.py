@@ -19,9 +19,11 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from harborrag_adapters.repositories import SqlPermissionReader
-from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+from harborrag_adapters.repositories.database.control_plane.engine import (
     ACCESS_MAX_OVERFLOW,
     ACCESS_POOL_SIZE,
+)
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
     DOCUMENT_CHECK_CONNECTIONS,
 )
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError

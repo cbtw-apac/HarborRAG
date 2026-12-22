@@ -6,6 +6,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from harborrag_adapters.repositories.graph.falkordb.access import (
+    access_parameters,
+    access_predicate,
+)
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
 from harborrag_adapters.repositories.graph.falkordb.knowledge_mapping import (
     KnowledgeGraphMapper,
@@ -17,8 +21,6 @@ from harborrag_adapters.repositories.graph.falkordb.knowledge_node_resolution im
 from harborrag_adapters.repositories.graph.falkordb.knowledge_paths import AnchoredPathSearch
 from harborrag_adapters.repositories.graph.falkordb.knowledge_support import (
     RELATION_IDENTIFIERS,
-    access_parameters,
-    access_predicate,
     path_limit_for,
     read_retrieval_rows,
     read_rows,

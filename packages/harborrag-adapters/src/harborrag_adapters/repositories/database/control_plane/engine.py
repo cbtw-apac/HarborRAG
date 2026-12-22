@@ -1,10 +1,15 @@
-"""Async engine + session factory for the control-plane DB (ST5).
+"""Engines and the session factory of the control-plane database, one engine kind per login.
 
-DSN comes from HARBORRAG_CONTROL_DB_URL (composition layer); SQLite via
-aiosqlite for dev, Postgres via asyncpg in production.
+``create_control_plane_engine`` serves the owner login and the MCP reader login, whose callers
+choose the pool. ``create_access_engine`` fixes every option of the read-only search login.
+Runtime passes each login's DSN; SQLite runs through aiosqlite, PostgreSQL through asyncpg.
 """
 
 from __future__ import annotations
+
+import math
+from datetime import timedelta
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import (
@@ -19,6 +24,15 @@ from harborrag_adapters.repositories.backends.sqlalchemy import enforce_sqlite_f
 
 DEFAULT_DSN = "sqlite+aiosqlite:///./harborrag_control.db"
 _URI_FLAGS = frozenset({"true", "1"})
+ACCESS_POOL_SIZE = 5
+ACCESS_MAX_OVERFLOW = 5
+ACCESS_POOL_RECYCLE_SECONDS = 1800
+"""Age in seconds after which a pooled access connection is replaced at its next checkout.
+
+It bounds how long a connection can sit in the pool, so a failover or an idle-connection
+drop leaves fewer stale connections to fail a lookup each. Replacing one costs a connect,
+never a round trip on the lookups in between, which a ping on every checkout would.
+"""
 
 
 def is_memory_sqlite_url(url: sa.URL) -> bool:
@@ -88,6 +102,44 @@ def create_control_plane_engine(dsn: str = DEFAULT_DSN, **pool_options: object) 
         engine = create_async_engine(dsn, poolclass=NullPool, hide_parameters=True)
     enforce_sqlite_foreign_keys(engine)
     return engine
+
+
+def create_access_engine(dsn: str, *, lookup_timeout: timedelta) -> AsyncEngine:
+    """Create the engine the permission lookups run on.
+
+    Connections run in autocommit, so no BEGIN or ROLLBACK surrounds a lookup. On
+    PostgreSQL each new session gets ``statement_timeout`` equal to ``lookup_timeout``,
+    is read-only by default and has ``search_path`` set to ``public``, all set once per
+    connection rather than per lookup. The fixed ``search_path`` outranks the login's
+    own setting, so the login cannot put tables of its own before the access tables.
+    Checkouts are not pinged: a stale pooled connection fails one lookup as unavailable,
+    which fails closed. A pooled connection older than ``ACCESS_POOL_RECYCLE_SECONDS`` is
+    replaced at its next checkout.
+
+    Args:
+        dsn: Database URL of the read-only login; may hold its password.
+        lookup_timeout: Longest one lookup may take; PostgreSQL rounds it up to whole
+            milliseconds.
+
+    Returns:
+        A pooled engine on PostgreSQL, the control plane's SQLite engine otherwise.
+    """
+    connect_args: dict[str, Any] = {}
+    if sa.make_url(dsn).get_backend_name() == "postgresql":
+        milliseconds = max(1, math.ceil(lookup_timeout.total_seconds() * 1000))
+        connect_args["server_settings"] = {
+            "statement_timeout": str(milliseconds),
+            "default_transaction_read_only": "on",
+            "search_path": "public",
+        }
+    engine = create_control_plane_engine(
+        dsn,
+        pool_size=ACCESS_POOL_SIZE,
+        max_overflow=ACCESS_MAX_OVERFLOW,
+        pool_recycle=ACCESS_POOL_RECYCLE_SECONDS,
+        connect_args=connect_args,
+    )
+    return engine.execution_options(isolation_level="AUTOCOMMIT")
 
 
 def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

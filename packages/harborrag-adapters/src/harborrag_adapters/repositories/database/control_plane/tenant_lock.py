@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .schemas_access import TenantRow
+from .schemas import TenantRow
 
 _SQLITE = "sqlite"
 
