@@ -111,9 +111,12 @@ repositories/graph/<provider>/
 repositories/object_store/<provider>/
 ```
 
-Implement the family's Harbor contract (`HarborVectorRepository`, `HarborGraphRepository`
-or `HarborObjectStore`) and follow its plugin and config pattern, so the family client,
-such as `HarborVectorDBClient`, can build the backend by name. A repository needs:
+Implement the family's contract. A vector backend subclasses `HarborVectorRepository` and
+follows the plugin and config pattern of `repositories/vector/qdrant/`, so
+`HarborVectorDBClient` can build it by name. An object store subclasses
+`HarborObjectStore`. A graph backend implements the core `KnowledgeGraphRepositoryPort`
+and `GraphRetrievalRepositoryPort`, as `FalkorKnowledgeGraphRepository` does, and
+`TopologyProjectionPort` when it also serves topology. A repository needs:
 
 - an async lifecycle and async methods;
 - `StorageOperationContext` on data operations;
@@ -130,8 +133,8 @@ The relational stores are not provider families. `repositories/database/control_
 holds the control-plane repositories, and `repositories/database/ingestion_control/` holds
 the source-scan, document-version, task and publication repositories. Both use SQLAlchemy,
 so the database URL alone selects SQLite or PostgreSQL, and `control_plane/alembic/`
-migrates the tables of both. `repositories/backends/` holds the SQLAlchemy client and
-SQLite helpers they share. A change to these tables needs a migration, not a new backend.
+migrates the tables of both. `repositories/backends/` holds the SQLAlchemy client
+they share. A change to these tables needs a migration, not a new backend.
 
 ### Selecting a storage provider in runtime
 

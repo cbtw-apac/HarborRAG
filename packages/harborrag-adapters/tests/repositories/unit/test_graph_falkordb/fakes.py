@@ -203,36 +203,3 @@ class FakeFalkorDBClient:
         properties: tuple[str, ...],
     ) -> None:
         self.dropped_constraint_calls.append((label, properties))
-
-
-def raw_node(entity_id: str, tenant_id: str, labels: list[str], **extra: Any) -> dict[str, Any]:
-    return {
-        "id": entity_id,
-        "tenant_id": tenant_id,
-        "labels": labels,
-        "confidence": None,
-        "provenance": {},
-        "valid_from": "2024-01-01T00:00:00+00:00",
-        "valid_to": None,
-        **extra,
-    }
-
-
-def raw_edge(
-    edge_id: str,
-    tenant_id: str,
-    source_id: str,
-    target_id: str,
-    relationship_type: str = "RELATED_TO",
-) -> dict[str, Any]:
-    return {
-        "id": edge_id,
-        "tenant_id": tenant_id,
-        "source_id": source_id,
-        "target_id": target_id,
-        "type": relationship_type,
-        "confidence": None,
-        "provenance": {},
-        "valid_from": "2024-01-01T00:00:00+00:00",
-        "valid_to": None,
-    }

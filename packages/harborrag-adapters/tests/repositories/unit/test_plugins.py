@@ -1,40 +1,9 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-from harborrag_adapters.repositories.graph.falkordb import (
-    client as falkordb_client_module,
-)
-from harborrag_adapters.repositories.graph.falkordb.config import FalkorDBGraphConfig
-from harborrag_adapters.repositories.graph.falkordb.plugin import FalkorDBGraphPlugin
-from harborrag_adapters.repositories.graph.falkordb.repository import (
-    FalkorDBGraphRepository,
-)
-from harborrag_adapters.repositories.object_store.filesystem.config import (
-    FilesystemObjectStoreConfig,
-)
-from harborrag_adapters.repositories.object_store.filesystem.plugin import (
-    FilesystemObjectStorePlugin,
-)
-from harborrag_adapters.repositories.object_store.filesystem.repository import (
-    FilesystemObjectStore,
-)
-from harborrag_adapters.repositories.object_store.memory.config import (
-    MemoryObjectStoreConfig,
-)
-from harborrag_adapters.repositories.object_store.memory.plugin import (
-    MemoryObjectStorePlugin,
-)
-from harborrag_adapters.repositories.object_store.memory.repository import (
-    MemoryObjectStore,
-)
-from harborrag_adapters.repositories.object_store.s3 import client as s3_client_module
-from harborrag_adapters.repositories.object_store.s3.config import S3ObjectStoreConfig
-from harborrag_adapters.repositories.object_store.s3.plugin import S3ObjectStorePlugin
-from harborrag_adapters.repositories.object_store.s3.repository import S3ObjectStore
 from harborrag_adapters.repositories.plugin import RepositoryDependencies
 from harborrag_adapters.repositories.vector.qdrant import client as qdrant_client_module
 from harborrag_adapters.repositories.vector.qdrant import query as qdrant_query_module
@@ -53,32 +22,6 @@ class _Sentinel:
         self.__dict__.update(attrs)
 
 
-def test_memory_object_store_plugin_builds_unconnected_backend() -> None:
-    plugin = MemoryObjectStorePlugin()
-    store = plugin.create(MemoryObjectStoreConfig(), RepositoryDependencies())
-    assert isinstance(store, MemoryObjectStore)
-
-
-def test_filesystem_object_store_plugin_builds_unconnected_backend(
-    tmp_path: Path,
-) -> None:
-    plugin = FilesystemObjectStorePlugin()
-    store = plugin.create(
-        FilesystemObjectStoreConfig(root=tmp_path),
-        RepositoryDependencies(),
-    )
-    assert isinstance(store, FilesystemObjectStore)
-
-
-def test_falkordb_graph_plugin_builds_unconnected_backend(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(falkordb_client_module, "FalkorDB", _Sentinel)
-    plugin = FalkorDBGraphPlugin()
-    repository = plugin.create(FalkorDBGraphConfig(), RepositoryDependencies())
-    assert isinstance(repository, FalkorDBGraphRepository)
-
-
 def test_qdrant_vector_plugin_builds_unconnected_repository(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -91,12 +34,3 @@ def test_qdrant_vector_plugin_builds_unconnected_repository(
         RepositoryDependencies(),
     )
     assert isinstance(repository, QdrantVectorRepository)
-
-
-def test_s3_object_store_plugin_builds_unconnected_store(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(s3_client_module, "get_session", _Sentinel)
-    plugin = S3ObjectStorePlugin()
-    store = plugin.create(S3ObjectStoreConfig(), RepositoryDependencies())
-    assert isinstance(store, S3ObjectStore)

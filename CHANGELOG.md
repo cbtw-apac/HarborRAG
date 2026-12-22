@@ -173,6 +173,12 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** `harborrag auth keys create` is removed; a tenant's first key comes from `harborrag auth bootstrap-admin`, and keys from earlier releases keep working as their old owner. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - The doctor no longer reports a corpus mode, and the command line no longer reads the removed settings from the API env file. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
+#### harborrag-adapters
+
+- **Breaking.** `python -m harborrag_adapters.models` is gone; check a model catalog with `harborrag doctor`.
+- **Breaking.** The `chunking-tokens` extra is gone, with the Markdown chunker and the token counter it served.
+- **Breaking.** Adapter code that no HarborRAG service used is gone: the generic graph and object-store clients, the cloud secret resolvers and the old parser aliases. The upgrade guide lists what replaces each name.
+
 #### harborrag-runtime
 
 - **Breaking.** The shared-tenant corpus settings are gone: every service refuses to start while one is still set, and a group that should read a whole tenant needs a tenant-wide reader grant. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
@@ -180,6 +186,7 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag-core
 
 - **Breaking.** The Python SDK's access context no longer takes a corpus mode, and the shared-tenant helpers are gone; give each request a scope instead. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
+- **Breaking.** The graph port no longer has the three methods that removed graph records left by earlier releases; nothing called them.
 
 #### harborrag-engine
 

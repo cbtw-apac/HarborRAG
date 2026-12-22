@@ -12,28 +12,28 @@ from harbor_test_builders import (
     build_xlsx_bytes,
 )
 
-from harborrag_adapters.parsers.compat import (
-    DocxParser,
-    EpubParser,
-    ExcelParser,
-    OdtParser,
-    PptxParser,
-)
+from harborrag_adapters.parsers.document.engines.docx.engine import DocxDocumentEngine
+from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
+from harborrag_adapters.parsers.document.engines.odt.engine import OdtDocumentEngine
 from harborrag_adapters.parsers.errors import ParseError
+from harborrag_adapters.parsers.presentation.engines.python_pptx.engine import (
+    PythonPptxPresentationEngine,
+)
+from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelSpreadsheetEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
 
 
 def test_docx_parser_extracts_text(docx_bytes):
-    document = DocxParser().parse(ParseInput(content=docx_bytes, filename="report.docx"))
+    document = DocxDocumentEngine().parse(ParseInput(content=docx_bytes, filename="report.docx"))
     assert document.parser_name == "docx"
     assert "Hello Harbor" in document.content
     assert document.metadata["filename"] == "report.docx"
 
 
 def test_odt_parser_extracts_text(odt_bytes):
-    document = OdtParser().parse(ParseInput(content=odt_bytes, filename="report.odt"))
+    document = OdtDocumentEngine().parse(ParseInput(content=odt_bytes, filename="report.odt"))
     assert document.parser_name == "odt"
     assert "Hello Harbor" in document.content
     assert document.metadata["filename"] == "report.odt"
@@ -41,27 +41,27 @@ def test_odt_parser_extracts_text(odt_bytes):
 
 def test_odt_parser_preserves_heading_and_paragraph_order():
     odt = build_odt_bytes(["First paragraph.", "Second paragraph."], heading="Title Heading")
-    document = OdtParser().parse(ParseInput(content=odt, filename="ordered.odt"))
+    document = OdtDocumentEngine().parse(ParseInput(content=odt, filename="ordered.odt"))
     assert document.content == "Title Heading\nFirst paragraph.\nSecond paragraph."
     assert document.elements[0].type == "paragraph"
 
 
 def test_odt_parser_returns_empty_content_for_a_blank_document():
     odt = build_odt_bytes([])
-    document = OdtParser().parse(ParseInput(content=odt, filename="empty.odt"))
+    document = OdtDocumentEngine().parse(ParseInput(content=odt, filename="empty.odt"))
     assert document.content == ""
     assert document.elements == []
 
 
 def test_odt_parser_advertises_its_route():
-    assert OdtParser().can_parse(ParseInput(content=b"x", filename="report.odt"))
-    assert OdtParser().can_parse(
+    assert OdtDocumentEngine().can_parse(ParseInput(content=b"x", filename="report.odt"))
+    assert OdtDocumentEngine().can_parse(
         ParseInput(content=b"x", content_type="application/vnd.oasis.opendocument.text")
     )
 
 
 def test_pptx_parser_extracts_slide_text_and_count():
-    document = PptxParser().parse(
+    document = PythonPptxPresentationEngine().parse(
         ParseInput(content=build_pptx_bytes("Kickoff slide"), filename="deck.pptx")
     )
     assert "Kickoff slide" in document.content
@@ -71,7 +71,7 @@ def test_pptx_parser_extracts_slide_text_and_count():
 
 def test_excel_parser_extracts_sheet_text_and_names():
     xlsx = build_xlsx_bytes([["header"], ["value-one"], ["value-two"]])
-    document = ExcelParser().parse(ParseInput(content=xlsx, filename="book.xlsx"))
+    document = ExcelSpreadsheetEngine().parse(ParseInput(content=xlsx, filename="book.xlsx"))
     assert document.parser_name == "excel"
     assert "value-one" in document.content
     assert "value-two" in document.content
@@ -80,7 +80,7 @@ def test_excel_parser_extracts_sheet_text_and_names():
 
 
 def test_excel_parser_treats_zero_byte_file_as_empty_workbook():
-    document = ExcelParser().parse(ParseInput(content=b"", filename="empty.xlsx"))
+    document = ExcelSpreadsheetEngine().parse(ParseInput(content=b"", filename="empty.xlsx"))
 
     assert document.content == ""
     assert document.elements == []
@@ -114,13 +114,13 @@ def test_epub_fixture_builder_escapes_xhtml_section_text():
 
 
 def test_excel_parser_advertises_legacy_xls_route():
-    assert ExcelParser().can_parse(ParseInput(content=b"x", filename="legacy.xls"))
+    assert ExcelSpreadsheetEngine().can_parse(ParseInput(content=b"x", filename="legacy.xls"))
 
 
 def test_epub_parser_preserves_spine_section_order(caplog):
     epub = build_epub_bytes(["Alpha section", "Beta section", "Gamma section"])
     with caplog.at_level(logging.INFO, logger="harborrag.adapters.parsers.epub"):
-        document = EpubParser().parse(ParseInput(content=epub, filename="b.epub"))
+        document = EpubDocumentEngine().parse(ParseInput(content=epub, filename="b.epub"))
 
     assert document.content == "Alpha section\n\nBeta section\n\nGamma section"
     assert [element.metadata["order"] for element in document.elements] == [1, 2, 3]
@@ -146,7 +146,7 @@ def test_epub_parser_warns_on_missing_referenced_section():
                 continue  # spine still references it -> should warn, not crash
             sink.writestr(info, source.read(info.filename))
 
-    document = EpubParser().parse(ParseInput(content=buffer.getvalue(), filename="b.epub"))
+    document = EpubDocumentEngine().parse(ParseInput(content=buffer.getvalue(), filename="b.epub"))
     assert document.content == "One text"
     assert document.warnings is not None
     assert any("ch2.xhtml" in warning for warning in document.warnings)
@@ -178,7 +178,9 @@ def test_epub_parser_emits_package_title_once_when_xhtml_duplicates_it():
                 )
             sink.writestr(info, payload)
 
-    document = EpubParser().parse(ParseInput(content=buffer.getvalue(), filename="book.epub"))
+    document = EpubDocumentEngine().parse(
+        ParseInput(content=buffer.getvalue(), filename="book.epub")
+    )
 
     assert document.content == "Harbor Book\n\nBody text"
     assert document.content.count("Harbor Book") == 1
@@ -214,7 +216,9 @@ def test_epub_parser_does_not_duplicate_title_when_head_title_differs_from_headi
                 )
             sink.writestr(info, payload)
 
-    document = EpubParser().parse(ParseInput(content=buffer.getvalue(), filename="book.epub"))
+    document = EpubDocumentEngine().parse(
+        ParseInput(content=buffer.getvalue(), filename="book.epub")
+    )
 
     assert document.content == "Q3 Compliance Review\n\nBody text"
     assert document.content.count("Q3 Compliance Review") == 1
@@ -267,7 +271,9 @@ def test_epub_parser_excludes_nav_document_from_spine_content():
             '<ol><li><a href="ch1.xhtml">Chapter One</a></li></ol></nav></body></html>',
         )
 
-    document = EpubParser().parse(ParseInput(content=buffer.getvalue(), filename="book.epub"))
+    document = EpubDocumentEngine().parse(
+        ParseInput(content=buffer.getvalue(), filename="book.epub")
+    )
 
     assert document.content == "Harbor Book\n\n# Chapter One\n\nChapter body text"
     assert document.content.count("Chapter One") == 1
@@ -288,4 +294,4 @@ def test_epub_parser_raises_typed_error_on_encrypted_archive(monkeypatch):
 
     epub = build_epub_bytes(["Body text"])
     with pytest.raises(ParseError, match="password-protected"):
-        EpubParser().parse(ParseInput(content=epub, filename="book.epub"))
+        EpubDocumentEngine().parse(ParseInput(content=epub, filename="book.epub"))

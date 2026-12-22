@@ -1,7 +1,7 @@
-"""Contract tests for the API key and tenant ports, run against the in-memory fakes.
+"""Contract tests for the API key port, run against the in-memory fake.
 
-The ports name the scope each operation needs: lookups by key ID and tenant discovery
-are platform-scoped, everything on one tenant's keys is scoped to that tenant.
+The port names the scope each operation needs: lookups by key ID are platform-scoped,
+everything on one tenant's keys is scoped to that tenant.
 """
 
 from __future__ import annotations
@@ -13,11 +13,10 @@ import pytest
 
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.ports.api_keys import ApiKeyManager, ApiKeyRecord
-from harborrag_core.ports.known_tenants import KnownTenants
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.context import AccessContext
-from harborrag_core.testing.api_key_fakes import FakeApiKeyStore, FakeKnownTenants
+from harborrag_core.testing.api_key_fakes import FakeApiKeyStore
 
 pytestmark = pytest.mark.contract
 
@@ -55,22 +54,15 @@ def store() -> FakeApiKeyStore:
     return FakeApiKeyStore()
 
 
-@pytest.fixture
-def tenants() -> FakeKnownTenants:
-    return FakeKnownTenants(known={"engineering"})
-
-
-def test_the_fakes_implement_their_ports(store: FakeApiKeyStore, tenants: FakeKnownTenants) -> None:
+def test_the_fake_implements_its_port(store: FakeApiKeyStore) -> None:
     manager: ApiKeyManager = store
-    known: KnownTenants = tenants
 
     assert manager is store
-    assert known is tenants
 
 
 @pytest.mark.asyncio
 async def test_scoped_operations_accept_the_scope_their_contract_names(
-    store: FakeApiKeyStore, tenants: FakeKnownTenants
+    store: FakeApiKeyStore,
 ) -> None:
     _seed(store, _record("a" * 24))
 
@@ -79,30 +71,27 @@ async def test_scoped_operations_accept_the_scope_their_contract_names(
         "a" * 24
     ]
     assert await store.revoke("a" * 24, at=NOW, by="op", reason="lost", context=PLATFORM)
-    assert await tenants.exists("engineering", context=PLATFORM)
-    assert not await tenants.exists("never-ingested", context=PLATFORM)
 
 
-Operation = Callable[[FakeApiKeyStore, FakeKnownTenants], Awaitable[object]]
+Operation = Callable[[FakeApiKeyStore], Awaitable[object]]
 
 REJECTED: list[tuple[str, Operation]] = [
-    ("get_by_key_id under a tenant", lambda s, t: s.get_by_key_id("a" * 24, context=ENGINEERING)),
+    ("get_by_key_id under a tenant", lambda s: s.get_by_key_id("a" * 24, context=ENGINEERING)),
     (
         "revoke under a tenant",
-        lambda s, t: s.revoke("a" * 24, at=NOW, by="op", reason="r", context=ENGINEERING),
+        lambda s: s.revoke("a" * 24, at=NOW, by="op", reason="r", context=ENGINEERING),
     ),
-    ("exists under a tenant", lambda s, t: t.exists("engineering", context=ENGINEERING)),
-    ("list under the platform", lambda s, t: s.list_for_tenant("engineering", context=PLATFORM)),
-    ("list under another tenant", lambda s, t: s.list_for_tenant("engineering", context=OTHER)),
+    ("list under the platform", lambda s: s.list_for_tenant("engineering", context=PLATFORM)),
+    ("list under another tenant", lambda s: s.list_for_tenant("engineering", context=OTHER)),
     (
         "revoke_by_owner under the platform",
-        lambda s, t: s.revoke_by_owner(
+        lambda s: s.revoke_by_owner(
             "engineering", "user-demo", at=NOW, by="op", reason="r", context=PLATFORM
         ),
     ),
     (
         "revoke_by_owner under another tenant",
-        lambda s, t: s.revoke_by_owner(
+        lambda s: s.revoke_by_owner(
             "engineering", "user-demo", at=NOW, by="op", reason="r", context=OTHER
         ),
     ),
@@ -112,13 +101,13 @@ REJECTED: list[tuple[str, Operation]] = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("case", "operation"), REJECTED, ids=[case for case, _ in REJECTED])
 async def test_scoped_operations_refuse_any_other_scope_and_change_nothing(
-    store: FakeApiKeyStore, tenants: FakeKnownTenants, case: str, operation: Operation
+    store: FakeApiKeyStore, case: str, operation: Operation
 ) -> None:
     _seed(store, _record("a" * 24))
     before = dict(store.records)
 
     with pytest.raises(HarborInvariantError):
-        await operation(store, tenants)
+        await operation(store)
 
     assert store.records == before, case
 

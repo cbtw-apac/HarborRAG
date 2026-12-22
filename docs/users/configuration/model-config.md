@@ -134,7 +134,7 @@ are for such a catalog; they stay commented because the shipped catalog uses the
   it only for values that are not secret. The shipped rerank section reads
   `${HARBORRAG_RERANKER_API_KEY:-}` only so the key may stay unset while reranking is off.
 - The loaders do not read `.env` files: export the variables, pass the file with
-  `uv run --env-file`, or use a secret manager. In Python, a `SecretResolver` and
+  `uv run --env-file`, or use a secret manager. In Python, a resolver of your own and
   `overrides` also apply; see [Load a family from Python](#load-a-family-from-python).
 
 ## What the catalog refuses
@@ -145,43 +145,38 @@ The loader and model clients refuse values that would fail silently or misroute 
 | --- | --- |
 | Duplicate or unknown keys | A key written twice in one mapping is refused, in YAML and JSON. A catalog with a `chat`, `embed` or `rerank` section may hold no other top-level key, so a misspelled section fails instead of turning its family off; for example `model configuration has unknown top-level key(s): profiles`. |
 | Padding and line breaks | `api_key`, `model`, `api_base`, `deployment_name` and an embedding model's `embedding_space` are trimmed, so a trailing carriage return from Windows line endings names the same embedding space. A line break inside one of these values is refused, naming the field. A model name or embedding space that is blank after trimming fails at load. |
-| Blank keys | A deployment whose `api_key` is empty or only whitespace is refused when its client is built, with `openai_compatible deployment 'openai-compatible-chat' has an empty api_key; set the variable it reads`. Otherwise LiteLLM would send an ambient key, such as `OPENAI_API_KEY` or `COHERE_API_KEY`, to the endpoint. This applies to every chat, embedding and rerank provider, `litellm_proxy`, `vllm` and `infinity` included. A rerank key is also checked when retrieval connects, by `harborrag doctor` and by `validate --family rerank`, naming the empty variable, such as `HARBORRAG_RERANKER_API_KEY`. The `litellm_proxy` backend's `chat.backend.proxy.api_key` is trimmed too and must not be empty; it fails at load. |
+| Blank keys | A deployment whose `api_key` is empty or only whitespace is refused when its client is built, with `openai_compatible deployment 'openai-compatible-chat' has an empty api_key; set the variable it reads`. Otherwise LiteLLM would send an ambient key, such as `OPENAI_API_KEY` or `COHERE_API_KEY`, to the endpoint. This applies to every chat, embedding and rerank provider, `litellm_proxy`, `vllm` and `infinity` included. A rerank key is also checked when retrieval connects and by `harborrag doctor`, naming the empty variable, such as `HARBORRAG_RERANKER_API_KEY`. The `litellm_proxy` backend's `chat.backend.proxy.api_key` is trimmed too and must not be empty; it fails at load. |
 | Absent keys | A deployment of `openai_compatible`, `litellm_proxy`, `vllm`, `infinity`, `ollama` or `custom` without `api_key` (for a server that takes no key) sends the fixed, public placeholder `harborrag-no-api-key`, so LiteLLM never sends an ambient key such as `OPENAI_API_KEY`, `HOSTED_VLLM_API_KEY` or `LITELLM_PROXY_API_KEY` there. A server that needs a key answers `401`: set its `api_key`. Providers that take ambient credentials, such as `bedrock`, are not changed, so a `custom` deployment that reaches Amazon Bedrock uses the `bedrock` provider. LiteLLM's Ollama model lookup still sends `OLLAMA_API_KEY` to `OLLAMA_API_BASE` (`http://localhost:11434` unless set), which no deployment setting reaches, so leave `OLLAMA_API_KEY` unset for the API, the workers and the MCP server. |
 | Credential headers | A header whose name contains `key`, `token`, `auth`, `secret`, `signature` or `cookie`, in any case, is a credential: its value is masked in printed and rendered configuration. Request headers with such a name, for example `X-Goog-Api-Key`, `Idempotency-Key` or `X-CSRF-Token`, are refused unless `security.allow_request_auth_headers` is on; the `litellm_proxy` chat backend always refuses them. |
 
 ## Check a catalog before you use it
 
-`validate` checks structure and variable resolution without calling a provider; it
-does not prove that a key or model name works.
+`harborrag doctor` loads the catalog that `HARBORRAG_MODEL_CONFIG_PATH` names without
+calling a provider. It checks structure and variable resolution, so it does not prove
+that a key or model name works. In a checkout the CLI reads `env/.env.models` itself:
 
 ```bash
-uv run --env-file env/.env.models \
-  python -m harborrag_adapters.models validate config/models/models.yaml --family chat
+uv run harborrag doctor
 ```
 
-You should see `valid chat configuration: config/models/models.yaml`. Run it with
-`--family embed` too, and with `--family rerank` once `HARBORRAG_RERANKER_MODEL` is set;
-with reranking off, it exits 2 with `String should have at least 1 character`.
+Its `models catalog` row names the default chat and embedding models when the catalog
+loads:
 
-`explain` prints a family's resolved configuration as JSON; `render` prints a sanitized
-copy as JSON or YAML (`--format`, `--output`). Both accept a blank key.
-
-```bash
-uv run --env-file env/.env.models \
-  python -m harborrag_adapters.models explain config/models/models.yaml --family embed
-
-AWS_REGION=us-east-1 COHERE_API_KEY=placeholder \
-  uv run python -m harborrag_adapters.models render \
-    config/models/models.production.example.yaml --family rerank --format yaml
+```text
+✓    models catalog          chat=primary embed=primary
 ```
 
-`harborrag doctor`'s `models catalog` check fails on a catalog the loader refuses and
-names each blank `${NAME}` variable, such as `HARBORRAG_CHAT_API_KEY is blank`. It skips
-a reference with a default, such as `${HARBORRAG_RERANKER_API_KEY:-}`, but once
-`HARBORRAG_RERANKER_MODEL` is set it fails on a blank reranker key, with
-`HARBORRAG_RERANKER_API_KEY is empty, and the rerank model needs it`. `validate` refuses
-the same within its family (`--family rerank` for the reranker key), prints
-`configuration error: <message>` and exits 2.
+The row fails on a catalog the loader refuses, such as one with an unknown top-level
+key. It also fails on a `${NAME}` reference whose variable is unset, as in
+`config/models/models.yaml: environment variable HARBORRAG_CHAT_MODEL is not set`, or
+blank, as in `HARBORRAG_CHAT_API_KEY is blank`. The blank scan skips a reference with
+a default, such as `${HARBORRAG_RERANKER_API_KEY:-}`. Once `HARBORRAG_RERANKER_MODEL`
+names a rerank model, the row also fails on a blank reranker key, with the message the
+API and the MCP server give:
+`HARBORRAG_RERANKER_API_KEY is empty, and the rerank model needs it`.
+
+`doctor` also checks the other configuration files and the local services. The service
+rows fail until the stack is running, which does not change the `models catalog` row.
 
 ## How the application uses the catalog
 
@@ -212,9 +207,11 @@ For paid, credentialed checks, use the model smoke scripts in
 
 Install `harborrag-adapters[llm]` outside the repository's environment. Embedding and
 reranking use `HarborEmbedClientConfig`/`HarborEmbedClient` and
-`HarborRerankClientConfig`/`HarborRerankingClient`. `from_dict(...)` takes a mapping,
-a `SecretResolver` can supply secrets, and `from_file`/`from_dict` take `overrides`
-(nested mappings merge; lists and scalars replace).
+`HarborRerankClientConfig`/`HarborRerankingClient`. `from_dict(...)` takes a mapping, and
+`from_file`/`from_dict` take `overrides` (nested mappings merge; lists and scalars
+replace). Both also take `secret_resolver`, an object of your own with a
+`resolve(reference)` method, through which a secret manager can supply values;
+HarborRAG ships no resolver.
 
 ```python
 from harborrag_adapters.models.chat import ChatClientFactory, HarborChatClientConfig

@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from harborrag_adapters.parsers.compat import ImageParser
 from harborrag_adapters.parsers.errors import MaxPixelsExceededError, ParseError
+from harborrag_adapters.parsers.image.engines.ocr.engine import OcrImageEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
@@ -33,7 +33,7 @@ def test_rapidocr_extracts_ordered_lines_and_reuses_engine(monkeypatch) -> None:
             return SimpleNamespace(txts=(" first line ", "", "second line"))
 
     monkeypatch.setitem(sys.modules, "rapidocr", SimpleNamespace(RapidOCR=_RapidOCR))
-    parser = ImageParser(ocr_engine="RAPIDOCR")
+    parser = OcrImageEngine(ocr_engine="RAPIDOCR")
     parse_input = ParseInput(content=_png_bytes(), filename="scan.png")
 
     first = parser.parse(parse_input)
@@ -57,7 +57,7 @@ def test_rapidocr_converts_cmyk_to_rgb_before_ocr(monkeypatch) -> None:
     buffer = io.BytesIO()
     Image.new("CMYK", (10, 10), color=(0, 0, 0, 0)).save(buffer, format="JPEG")
 
-    document = ImageParser(ocr_engine="rapidocr").parse(
+    document = OcrImageEngine(ocr_engine="rapidocr").parse(
         ParseInput(content=buffer.getvalue(), filename="cmyk.jpg")
     )
 
@@ -67,14 +67,14 @@ def test_rapidocr_converts_cmyk_to_rgb_before_ocr(monkeypatch) -> None:
 
 def test_image_parser_rejects_unknown_ocr_engine() -> None:
     with pytest.raises(ValueError, match="Unsupported image OCR engine"):
-        ImageParser(ocr_engine="unknown")
+        OcrImageEngine(ocr_engine="unknown")
 
 
 def test_image_parser_treats_no_ocr_text_as_empty_success(monkeypatch, caplog) -> None:
-    monkeypatch.setattr(ImageParser, "_extract_text", lambda *_args: None)
+    monkeypatch.setattr(OcrImageEngine, "_extract_text", lambda *_args: None)
 
     with caplog.at_level(logging.INFO, logger="harborrag.adapters.parsers.image"):
-        document = ImageParser().parse(ParseInput(content=_png_bytes(), filename="blank.png"))
+        document = OcrImageEngine().parse(ParseInput(content=_png_bytes(), filename="blank.png"))
 
     assert document.content == ""
     assert document.elements == []
@@ -110,7 +110,7 @@ def test_pytesseract_treats_empty_page_as_empty_success(monkeypatch) -> None:
         SimpleNamespace(image_to_string=_raise_empty_page, TesseractError=_TesseractError),
     )
 
-    document = ImageParser(ocr_engine="pytesseract").parse(
+    document = OcrImageEngine(ocr_engine="pytesseract").parse(
         ParseInput(content=_png_bytes(), filename="blank_scan.png")
     )
 
@@ -134,7 +134,7 @@ def test_pytesseract_other_tesseract_errors_still_raise(monkeypatch) -> None:
     )
 
     with pytest.raises(ParseError, match="Image OCR failed"):
-        ImageParser(ocr_engine="pytesseract").parse(
+        OcrImageEngine(ocr_engine="pytesseract").parse(
             ParseInput(content=_png_bytes(), filename="scan.png")
         )
 
@@ -152,7 +152,7 @@ def test_image_parser_raises_typed_error_instead_of_crashing_on_decompression_bo
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
 
     with pytest.raises(ParseError, match="Image OCR failed"):
-        ImageParser().parse(ParseInput(content=_png_bytes(), filename="huge.png"))
+        OcrImageEngine().parse(ParseInput(content=_png_bytes(), filename="huge.png"))
 
 
 def test_image_parser_reports_unreadable_image_with_size_not_raw_bytesio_repr() -> None:
@@ -166,7 +166,7 @@ def test_image_parser_reports_unreadable_image_with_size_not_raw_bytesio_repr() 
     garbage = b"not an image, just plain bytes"
 
     with pytest.raises(ParseError) as exc_info:
-        ImageParser().parse(ParseInput(content=garbage, filename="quarterly_report.png"))
+        OcrImageEngine().parse(ParseInput(content=garbage, filename="quarterly_report.png"))
 
     message = str(exc_info.value)
     assert "quarterly_report.png" not in message
@@ -185,7 +185,7 @@ def test_image_parser_rejects_image_over_configured_max_pixels_with_clear_error(
     width, height = 1000, 1001
     buffer = io.BytesIO()
     Image.new("L", (width, height), color=128).save(buffer, format="PNG")
-    parser = ImageParser(max_pixels=1_000_000)
+    parser = OcrImageEngine(max_pixels=1_000_000)
 
     with pytest.raises(
         ParseError,
@@ -207,7 +207,7 @@ def test_image_past_pillows_bomb_ceiling_reports_the_configured_max_pixels(monke
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)  # ceiling: 20 pixels
 
     with pytest.raises(MaxPixelsExceededError, match=r"exceeds max_pixels 15\b") as exc_info:
-        ImageParser(max_pixels=15).parse(
+        OcrImageEngine(max_pixels=15).parse(
             ParseInput(content=_png_bytes(), filename="dashboard_export_over_limit.png")
         )
 
@@ -228,7 +228,9 @@ def test_image_past_pillows_bomb_ceiling_names_the_ceiling_capping_max_pixels(
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)  # ceiling: 20 pixels
 
     with pytest.raises(ParseError) as exc_info:
-        ImageParser(max_pixels=1_000).parse(ParseInput(content=_png_bytes(), filename="huge.png"))
+        OcrImageEngine(max_pixels=1_000).parse(
+            ParseInput(content=_png_bytes(), filename="huge.png")
+        )
 
     assert not isinstance(exc_info.value, MaxPixelsExceededError)
     assert "decompression-bomb ceiling (20 pixels) is below the configured max_pixels 1000" in str(
@@ -249,7 +251,7 @@ def test_liteparse_sends_image_bytes_to_the_ocr_server_and_reuses_the_parser(mon
             return SimpleNamespace(text=" extracted text ")
 
     monkeypatch.setitem(sys.modules, "liteparse", SimpleNamespace(LiteParse=_LiteParse))
-    parser = ImageParser(
+    parser = OcrImageEngine(
         ocr_engine="LiteParse",
         lang="en",
         ocr_server_url="http://ppocr-server:8888/ocr",
@@ -273,7 +275,7 @@ def test_liteparse_sends_image_bytes_to_the_ocr_server_and_reuses_the_parser(mon
 
 def test_liteparse_image_engine_reports_a_missing_package(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "liteparse", None)
-    parser = ImageParser(ocr_engine="liteparse")
+    parser = OcrImageEngine(ocr_engine="liteparse")
 
     with pytest.raises(ParseError, match="pdf-liteparse"):
         parser.parse(ParseInput(content=_png_bytes(), filename="scan.png"))
@@ -281,7 +283,7 @@ def test_liteparse_image_engine_reports_a_missing_package(monkeypatch) -> None:
 
 def test_image_engine_rejects_an_unknown_ocr_engine() -> None:
     with pytest.raises(ValueError, match="pytesseract, rapidocr, liteparse"):
-        ImageParser(ocr_engine="nonexistent")
+        OcrImageEngine(ocr_engine="nonexistent")
 
 
 def test_liteparse_image_engine_strips_spurious_code_fences(monkeypatch) -> None:
@@ -292,7 +294,7 @@ def test_liteparse_image_engine_strips_spurious_code_fences(monkeypatch) -> None
             return SimpleNamespace(text="```python\nscanned prose\n```")
 
     monkeypatch.setitem(sys.modules, "liteparse", SimpleNamespace(LiteParse=_LiteParse))
-    parser = ImageParser(ocr_engine="liteparse")
+    parser = OcrImageEngine(ocr_engine="liteparse")
 
     result = parser.parse(ParseInput(content=_png_bytes(), filename="scan.png"))
 
@@ -318,7 +320,7 @@ def test_image_parser_option_value_outside_permitted_set_is_rejected(
     expected = f"Image {option} must be .*got {re.escape(repr(value))}"
 
     with pytest.raises(ValueError, match=expected):
-        ImageParser(**{option: value})
+        OcrImageEngine(**{option: value})
 
 
 @pytest.mark.parametrize(
@@ -336,13 +338,13 @@ def test_image_parser_option_value_outside_permitted_set_is_rejected(
     ],
 )
 def test_image_parser_permitted_option_value_is_kept(option: str, value: object) -> None:
-    assert getattr(ImageParser(**{option: value}), option) == value
+    assert getattr(OcrImageEngine(**{option: value}), option) == value
 
 
 def test_image_parser_rejected_ocr_server_url_is_not_shown() -> None:
     wrong_shape = ["https://reader:synthetic-token@ocr.example.test/ocr"]
 
     with pytest.raises(ValueError, match="Image ocr_server_url must be .*got list") as error:
-        ImageParser(ocr_server_url=wrong_shape)
+        OcrImageEngine(ocr_server_url=wrong_shape)
 
     assert "synthetic-token" not in str(error.value)

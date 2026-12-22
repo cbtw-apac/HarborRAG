@@ -5,7 +5,6 @@ from datetime import timedelta
 from pathlib import Path
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.backends.sqlite import prepare_sqlite_database
 from harborrag_adapters.repositories.database.ingestion_control import IngestionControlPlaneDatabase
 from harborrag_adapters.repositories.object_store import (
     ChunkArtifactReader,
@@ -142,7 +141,7 @@ class Harness:
         self.control = IngestionControlPlaneDatabase(
             SQLAlchemyDBClient(
                 backend="sqlite",
-                url=prepare_sqlite_database(str(tmp_path / "topology.db")),
+                url=f"sqlite+aiosqlite:///{tmp_path / 'topology.db'}",
                 pool_size=None,
                 max_overflow=None,
                 pool_recycle_seconds=1800,

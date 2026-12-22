@@ -6,14 +6,12 @@ import logging
 
 import pytest
 
-from harborrag_adapters.parsers.compat import (
-    CsvParser,
-    HtmlParser,
-    JsonParser,
-    MarkdownParser,
-    TextParser,
-)
 from harborrag_adapters.parsers.errors import ParseError, TextDecodingError
+from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
+from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownMarkupEngine
+from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvSpreadsheetEngine
+from harborrag_adapters.parsers.structured.engines.json.engine import JsonStructuredEngine
+from harborrag_adapters.parsers.text.engines.plain_text.engine import PlainTextEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
@@ -30,7 +28,13 @@ _CORRUPTED_ASCII_BYTES = (
 
 @pytest.mark.parametrize(
     "parser_cls",
-    [TextParser, MarkdownParser, HtmlParser, CsvParser, JsonParser],
+    [
+        PlainTextEngine,
+        MarkdownMarkupEngine,
+        HtmlMarkupEngine,
+        CsvSpreadsheetEngine,
+        JsonStructuredEngine,
+    ],
 )
 def test_parsers_raise_typed_error_on_undecodable_bytes(parser_cls):
     with pytest.raises(TextDecodingError) as excinfo:
@@ -42,7 +46,7 @@ def test_parsers_raise_typed_error_on_undecodable_bytes(parser_cls):
 
 def test_text_parser_compacts_and_emits_paragraph(caplog):
     with caplog.at_level(logging.INFO, logger="harborrag.adapters.parsers.text"):
-        document = TextParser().parse(
+        document = PlainTextEngine().parse(
             ParseInput(content="  hello  \n\n\n  world  \n", filename="a.txt")
         )
     assert document.parser_name == "text"
@@ -59,7 +63,7 @@ def test_text_parser_compacts_and_emits_paragraph(caplog):
 )
 def test_text_parser_keeps_source_files_indented_as_code(filename, language):
     source = "\n\nclass A:\n    def f(self):   \n\n\n        return 1\n\n"
-    document = TextParser().parse(ParseInput(content=source, filename=filename))
+    document = PlainTextEngine().parse(ParseInput(content=source, filename=filename))
 
     (element,) = document.elements
     assert element.type == "code"
@@ -69,14 +73,14 @@ def test_text_parser_keeps_source_files_indented_as_code(filename, language):
 
 
 def test_text_parser_empty_input_has_no_elements():
-    document = TextParser().parse(ParseInput(content="   \n\n", filename="a.txt"))
+    document = PlainTextEngine().parse(ParseInput(content="   \n\n", filename="a.txt"))
     assert document.content == ""
     assert document.elements == []
 
 
 def test_markdown_parser_element_types_and_levels():
     markdown = "# Title\n\nBody paragraph\n\n## Sub\n\n```\ncode line\n```\n"
-    document = MarkdownParser().parse(ParseInput(content=markdown, filename="d.md"))
+    document = MarkdownMarkupEngine().parse(ParseInput(content=markdown, filename="d.md"))
 
     types = [element.type for element in document.elements]
     assert types == ["heading", "paragraph", "heading", "code"]
@@ -101,7 +105,7 @@ def test_markdown_parser_records_the_fence_language_on_code_elements():
         "~~~ts\nlet y = 2\n~~~\n\n"
         "```unterminated-go\npackage main\n"
     )
-    document = MarkdownParser().parse(ParseInput(content=markdown, filename="d.md"))
+    document = MarkdownMarkupEngine().parse(ParseInput(content=markdown, filename="d.md"))
 
     languages = [e.metadata.get("code_language") for e in document.elements if e.type == "code"]
     assert languages == ["python", "typescript", "unterminated-go"]
@@ -120,7 +124,7 @@ def test_markdown_code_block_closes_only_on_a_matching_fence():
         "````  \n"
         "after\n"
     )
-    document = MarkdownParser().parse(ParseInput(content=markdown, filename="d.md"))
+    document = MarkdownMarkupEngine().parse(ParseInput(content=markdown, filename="d.md"))
 
     code = [e for e in document.elements if e.type == "code"]
     assert len(code) == 1
@@ -132,7 +136,7 @@ def test_markdown_code_block_closes_only_on_a_matching_fence():
 def test_markdown_code_block_closes_on_a_longer_fence():
     # CommonMark: a closing run may be longer than the opener.
     markdown = "````py\nx = 1\n`````\nafter\n"
-    document = MarkdownParser().parse(ParseInput(content=markdown, filename="d.md"))
+    document = MarkdownMarkupEngine().parse(ParseInput(content=markdown, filename="d.md"))
 
     code = [e for e in document.elements if e.type == "code"]
     assert [e.content for e in code] == ["x = 1"]
@@ -142,7 +146,7 @@ def test_markdown_code_block_closes_on_a_longer_fence():
 def test_markdown_fence_indented_four_spaces_past_its_opener_does_not_close_it():
     # CommonMark: a closing fence may be indented at most three spaces.
     markdown = "```python\nx = 1\n    ```\ny = 2\n```\nafter\n"
-    document = MarkdownParser().parse(ParseInput(content=markdown, filename="d.md"))
+    document = MarkdownMarkupEngine().parse(ParseInput(content=markdown, filename="d.md"))
 
     code = [e for e in document.elements if e.type == "code"]
     assert [e.content for e in code] == ["x = 1\n    ```\ny = 2"]
@@ -154,7 +158,7 @@ def test_markdown_fence_nested_in_a_list_item_closes_at_its_own_indentation():
     # A fence inside a list item is indented with the item's content, so its
     # closer is measured from the opener, not from the start of the line.
     markdown = "- step\n\n    ```bash\n    make test\n    ```\n\nafter\n"
-    document = MarkdownParser().parse(ParseInput(content=markdown, filename="d.md"))
+    document = MarkdownMarkupEngine().parse(ParseInput(content=markdown, filename="d.md"))
 
     code = [e for e in document.elements if e.type == "code"]
     assert [e.content for e in code] == ["make test"]
@@ -163,7 +167,7 @@ def test_markdown_fence_nested_in_a_list_item_closes_at_its_own_indentation():
 
 
 def test_markdown_strips_links_and_emphasis_in_content():
-    document = MarkdownParser().parse(
+    document = MarkdownMarkupEngine().parse(
         ParseInput(content="See [Harbor](https://x) and *bold*", filename="d.md")
     )
     assert "https://x" not in document.content
@@ -182,7 +186,7 @@ def test_markdown_parser_preserves_gfm_table_as_structured_element():
         "After the table."
     )
 
-    document = MarkdownParser().parse(ParseInput(content=markdown, filename="matrix.md"))
+    document = MarkdownMarkupEngine().parse(ParseInput(content=markdown, filename="matrix.md"))
 
     table = next(element for element in document.elements if element.type == "table")
     assert table.content == (
@@ -205,7 +209,7 @@ def test_html_parser_extracts_visible_text_and_strips_script_style():
         "<script>evil()</script></head>"
         "<body><p>Visible One</p><p>Visible Two</p></body></html>"
     )
-    document = HtmlParser().parse(ParseInput(content=html, filename="d.html"))
+    document = HtmlMarkupEngine().parse(ParseInput(content=html, filename="d.html"))
 
     assert "Visible One" in document.content
     assert "Visible Two" in document.content
@@ -225,7 +229,7 @@ _LINK_HTML = (
 
 
 def test_html_parser_preserves_anchor_href_and_title_as_link_metadata():
-    document = HtmlParser().parse(ParseInput(content=_LINK_HTML, filename="pricing.html"))
+    document = HtmlMarkupEngine().parse(ParseInput(content=_LINK_HTML, filename="pricing.html"))
 
     assert "our pricing page" in document.content
     [paragraph] = document.elements
@@ -252,7 +256,7 @@ def test_html_parser_preserves_anchor_link_metadata_without_beautifulsoup(monkey
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
 
-    document = HtmlParser().parse(ParseInput(content=_LINK_HTML, filename="pricing.html"))
+    document = HtmlMarkupEngine().parse(ParseInput(content=_LINK_HTML, filename="pricing.html"))
 
     assert document.metadata["text_engine"] == "python/html.parser"
     [paragraph] = document.elements
@@ -266,13 +270,17 @@ def test_html_parser_preserves_anchor_link_metadata_without_beautifulsoup(monkey
 
 
 def test_html_parser_omits_links_key_when_no_anchors_present():
-    document = HtmlParser().parse(ParseInput(content="<p>No links here.</p>", filename="d.html"))
+    document = HtmlMarkupEngine().parse(
+        ParseInput(content="<p>No links here.</p>", filename="d.html")
+    )
     [paragraph] = document.elements
     assert "links" not in paragraph.metadata
 
 
 def test_csv_parser_renders_tab_separated_and_counts_rows():
-    document = CsvParser().parse(ParseInput(content="name,role\nAda,engineer", filename="t.csv"))
+    document = CsvSpreadsheetEngine().parse(
+        ParseInput(content="name,role\nAda,engineer", filename="t.csv")
+    )
     assert document.parser_name == "csv"
     assert document.content == "name\trole\nAda\tengineer"
     assert document.metadata["rows"] == 2
@@ -281,18 +289,20 @@ def test_csv_parser_renders_tab_separated_and_counts_rows():
 
 
 def test_csv_parser_sniffs_semicolon_dialect():
-    document = CsvParser().parse(ParseInput(content="a;b;c\n1;2;3\n4;5;6", filename="t.csv"))
+    document = CsvSpreadsheetEngine().parse(
+        ParseInput(content="a;b;c\n1;2;3\n4;5;6", filename="t.csv")
+    )
     # Sniffer detects ';' delimiter and re-emits as tab-separated.
     assert document.content == "a\tb\tc\n1\t2\t3\n4\t5\t6"
 
 
 def test_csv_parser_handles_tsv_suffix():
-    document = CsvParser().parse(ParseInput(content="a\tb\n1\t2", filename="t.tsv"))
+    document = CsvSpreadsheetEngine().parse(ParseInput(content="a\tb\n1\t2", filename="t.tsv"))
     assert document.content == "a\tb\n1\t2"
 
 
 def test_csv_parser_skips_only_row_with_invalid_utf8(caplog):
-    document = CsvParser().parse(
+    document = CsvSpreadsheetEngine().parse(
         ParseInput(
             content=b"name,role\nAda,engineer\n\xffbad,row\nGrace,scientist\n", filename="t.csv"
         )
@@ -305,7 +315,7 @@ def test_csv_parser_skips_only_row_with_invalid_utf8(caplog):
 
 
 def test_csv_parser_skips_and_warns_on_field_count_mismatch(caplog):
-    document = CsvParser().parse(
+    document = CsvSpreadsheetEngine().parse(
         ParseInput(content="name,role\nAda,engineer\nmalformed\nGrace,scientist", filename="t.csv")
     )
 
@@ -331,7 +341,9 @@ def test_csv_parser_reports_short_row_whatever_the_delimiter(delimiter, caplog):
     # same width and the short row passed through with no warning at all.
     content = "\n".join(delimiter.join(row) for row in _ORDERS_WITH_SHORT_ROW) + "\n"
 
-    document = CsvParser().parse(ParseInput(content=content, filename="csv_malformed_row.csv"))
+    document = CsvSpreadsheetEngine().parse(
+        ParseInput(content=content, filename="csv_malformed_row.csv")
+    )
 
     assert "Le Van C" not in document.content
     assert document.content.splitlines() == [
@@ -344,7 +356,9 @@ def test_csv_parser_reports_short_row_whatever_the_delimiter(delimiter, caplog):
 def test_csv_parser_records_malformed_rows_for_quarantine():
     content = "\n".join(",".join(row) for row in _ORDERS_WITH_SHORT_ROW) + "\n"
 
-    document = CsvParser().parse(ParseInput(content=content.encode(), filename="orders.csv"))
+    document = CsvSpreadsheetEngine().parse(
+        ParseInput(content=content.encode(), filename="orders.csv")
+    )
 
     assert document.metadata["malformed_rows"] == [
         {"line": 4, "expected_fields": 4, "found_fields": 2, "cells": ["8003", "Le Van C"]}
@@ -356,7 +370,9 @@ def test_csv_parser_quarantines_parsed_cells_so_quoted_delimiters_survive():
     # Re-joining cells would turn `8003,"Le, Van C"` into three fields.
     content = 'OrderID,Name,Amount\n8001,An,1\n8003,"Le, Van C"\n8004,Binh,4\n'
 
-    document = CsvParser().parse(ParseInput(content=content.encode(), filename="orders.csv"))
+    document = CsvSpreadsheetEngine().parse(
+        ParseInput(content=content.encode(), filename="orders.csv")
+    )
 
     assert document.metadata["malformed_rows"][0]["cells"] == ["8003", "Le, Van C"]
 
@@ -365,7 +381,9 @@ def test_csv_parser_records_rows_rejected_by_the_csv_reader_for_quarantine():
     # An unterminated quote has no field count to report, only the error.
     content = 'OrderID,Name\n8001,An\n8002,"Binh\n'
 
-    document = CsvParser().parse(ParseInput(content=content.encode(), filename="orders.csv"))
+    document = CsvSpreadsheetEngine().parse(
+        ParseInput(content=content.encode(), filename="orders.csv")
+    )
 
     assert document.metadata["malformed_rows"] == [{"line": 3, "error": "unexpected end of data"}]
     assert "8001\tAn" in document.content
@@ -380,7 +398,7 @@ def test_csv_header_fallback_ignores_delimiters_inside_quoted_fields():
 
 
 def test_csv_parser_omits_malformed_rows_when_every_row_is_well_formed():
-    document = CsvParser().parse(ParseInput(content="a,b\n1,2\n", filename="ok.csv"))
+    document = CsvSpreadsheetEngine().parse(ParseInput(content="a,b\n1,2\n", filename="ok.csv"))
     assert "malformed_rows" not in document.metadata
 
 
@@ -399,7 +417,9 @@ def test_csv_parser_quarantines_single_bad_row_in_real_world_fixture():
         b"9004,Pham Thi D,2026-06-04,15.20\n"
         b"9005,Hoang Van E,2026-06-05,310.00\n"
     )
-    document = CsvParser().parse(ParseInput(content=content, filename="csv_bad_encoding_row.csv"))
+    document = CsvSpreadsheetEngine().parse(
+        ParseInput(content=content, filename="csv_bad_encoding_row.csv")
+    )
 
     assert document.content == (
         "OrderID\tCustomerName\tOrderDate\tAmount\n"
@@ -414,7 +434,7 @@ def test_csv_parser_quarantines_single_bad_row_in_real_world_fixture():
 
 
 def test_json_parser_flattens_jsonpath_lines_and_keeps_raw_json_only():
-    document = JsonParser().parse(
+    document = JsonStructuredEngine().parse(
         ParseInput(content='{"name": "Ada", "nested": {"k": 1}}', filename="d.json")
     )
     assert "$.name: Ada" in document.content
@@ -427,7 +447,9 @@ def test_json_parser_flattens_jsonpath_lines_and_keeps_raw_json_only():
 
 
 def test_json_parser_handles_ndjson():
-    document = JsonParser().parse(ParseInput(content='{"a": 1}\n\n{"b": 2}\n', filename="d.ndjson"))
+    document = JsonStructuredEngine().parse(
+        ParseInput(content='{"a": 1}\n\n{"b": 2}\n', filename="d.ndjson")
+    )
     assert document.metadata["root_type"] == "list"
     assert "$[0].a: 1" in document.content
     assert "$[1].b: 2" in document.content
@@ -436,14 +458,16 @@ def test_json_parser_handles_ndjson():
 def test_json_flatten_caps_at_max_depth():
     nested: dict = {}
     cursor = nested
-    for _ in range(JsonParser.MAX_FLATTEN_DEPTH + 50):
+    for _ in range(JsonStructuredEngine.MAX_FLATTEN_DEPTH + 50):
         cursor["a"] = {}
         cursor = cursor["a"]
 
-    lines = JsonParser._flatten(nested)
-    assert any(f"<max-depth {JsonParser.MAX_FLATTEN_DEPTH} reached>" in line for line in lines)
+    lines = JsonStructuredEngine._flatten(nested)
+    assert any(
+        f"<max-depth {JsonStructuredEngine.MAX_FLATTEN_DEPTH} reached>" in line for line in lines
+    )
 
 
 def test_json_flatten_renders_empty_containers():
-    assert JsonParser._flatten({}) == ["$: {}"]
-    assert JsonParser._flatten([]) == ["$: []"]
+    assert JsonStructuredEngine._flatten({}) == ["$: {}"]
+    assert JsonStructuredEngine._flatten([]) == ["$: []"]

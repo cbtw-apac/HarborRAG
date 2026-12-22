@@ -14,22 +14,24 @@ from __future__ import annotations
 
 import pytest
 
-from harborrag_adapters.parsers.compat import (
-    CsvParser,
-    DocxParser,
-    EpubParser,
-    ExcelParser,
-    HtmlParser,
-    ImageParser,
-    JsonParser,
-    MarkdownParser,
-    MsWordParser,
-    OdtParser,
-    PdfParser,
-    PptParser,
-    PptxParser,
-    TextParser,
+from harborrag_adapters.parsers.document.engines.docx.engine import DocxDocumentEngine
+from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
+from harborrag_adapters.parsers.document.engines.msword.engine import MsWordBinaryDocumentEngine
+from harborrag_adapters.parsers.document.engines.odt.engine import OdtDocumentEngine
+from harborrag_adapters.parsers.image.engines.ocr.engine import OcrImageEngine
+from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
+from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownMarkupEngine
+from harborrag_adapters.parsers.pdf.parser import HarborPDFParser
+from harborrag_adapters.parsers.presentation.engines.msppt.engine import (
+    MsPowerPointBinaryPresentationEngine,
 )
+from harborrag_adapters.parsers.presentation.engines.python_pptx.engine import (
+    PythonPptxPresentationEngine,
+)
+from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvSpreadsheetEngine
+from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelSpreadsheetEngine
+from harborrag_adapters.parsers.structured.engines.json.engine import JsonStructuredEngine
+from harborrag_adapters.parsers.text.engines.plain_text.engine import PlainTextEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.blackbox]
@@ -38,19 +40,19 @@ pytestmark = [pytest.mark.unit, pytest.mark.blackbox]
 @pytest.mark.parametrize(
     ("parser", "filename"),
     [
-        (DocxParser(), "empty.docx"),
-        (MsWordParser(), "empty.doc"),
-        (PptParser(), "empty.ppt"),
-        (OdtParser(), "empty.odt"),
-        (PptxParser(), "empty.pptx"),
-        (EpubParser(), "empty.epub"),
-        (ImageParser(), "empty.png"),
-        (JsonParser(), "empty.json"),
-        (CsvParser(), "empty.csv"),
-        (ExcelParser(), "empty.xlsx"),
-        (HtmlParser(), "empty.html"),
-        (MarkdownParser(), "empty.md"),
-        (TextParser(), "empty.txt"),
+        (DocxDocumentEngine(), "empty.docx"),
+        (MsWordBinaryDocumentEngine(), "empty.doc"),
+        (MsPowerPointBinaryPresentationEngine(), "empty.ppt"),
+        (OdtDocumentEngine(), "empty.odt"),
+        (PythonPptxPresentationEngine(), "empty.pptx"),
+        (EpubDocumentEngine(), "empty.epub"),
+        (OcrImageEngine(), "empty.png"),
+        (JsonStructuredEngine(), "empty.json"),
+        (CsvSpreadsheetEngine(), "empty.csv"),
+        (ExcelSpreadsheetEngine(), "empty.xlsx"),
+        (HtmlMarkupEngine(), "empty.html"),
+        (MarkdownMarkupEngine(), "empty.md"),
+        (PlainTextEngine(), "empty.txt"),
     ],
 )
 def test_engine_succeeds_with_empty_output_for_zero_byte_input(parser, filename):
@@ -66,7 +68,7 @@ def test_pdf_family_returns_empty_content_for_zero_byte_input_without_trying_eng
     single-engine formats above), so the empty-input short-circuit lives at
     `HarborPDFParser` instead of on any one engine -- covered here rather than
     parametrized alongside the single-engine parsers."""
-    document = PdfParser(backends=[], min_content_chars=10).parse_input(
+    document = HarborPDFParser(backends=[], min_content_chars=10).parse_input(
         ParseInput(content=b"", filename="empty.pdf")
     )
 

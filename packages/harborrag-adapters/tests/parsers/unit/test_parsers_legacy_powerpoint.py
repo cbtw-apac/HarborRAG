@@ -7,13 +7,15 @@ from cfb_writer import build_compound_file
 from harbor_test_builders import build_pptx_bytes
 from legacy_office_builders import PptSlide, build_doc_bytes, build_ppt_bytes
 
-from harborrag_adapters.parsers.compat import PptParser
 from harborrag_adapters.parsers.errors import (
     ParseError,
     PasswordProtectedError,
     UnsupportedFormatError,
 )
 from harborrag_adapters.parsers.factory import HarborParserFactory
+from harborrag_adapters.parsers.presentation.engines.msppt.engine import (
+    MsPowerPointBinaryPresentationEngine,
+)
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.graybox]
@@ -23,7 +25,7 @@ MASTER_PROMPT = "Click to edit Master title style"
 
 
 def _parse(data: bytes, filename: str = "deck.ppt"):
-    return PptParser().parse(ParseInput(content=data, filename=filename))
+    return MsPowerPointBinaryPresentationEngine().parse(ParseInput(content=data, filename=filename))
 
 
 def _deck() -> bytes:

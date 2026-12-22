@@ -9,9 +9,11 @@ import pytest
 from pypdf import PdfWriter
 
 from harborrag_adapters.parsers.common.models import ParseRequest
-from harborrag_adapters.parsers.compat import PdfBackend, PdfParser, PdfParseResult
 from harborrag_adapters.parsers.errors import MaxPagesExceededError
+from harborrag_adapters.parsers.pdf.base import HarborPDFEngine
+from harborrag_adapters.parsers.pdf.models import PDFParseResult
 from harborrag_adapters.parsers.pdf.page_limit import PdfPageLimit
+from harborrag_adapters.parsers.pdf.parser import HarborPDFParser
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.graybox]
@@ -26,13 +28,13 @@ def _pdf(pages: int) -> bytes:
     return buffer.getvalue()
 
 
-class _RecordingBackend(PdfBackend):
+class _RecordingBackend(HarborPDFEngine):
     name: ClassVar[str] = "recording_pdf"
     calls: ClassVar[int] = 0
 
-    def parse_input(self, input: ParseInput) -> PdfParseResult:
+    def parse_input(self, input: ParseInput) -> PDFParseResult:
         type(self).calls += 1
-        return PdfParseResult(content="Text that is long enough to keep", engine=self.name)
+        return PDFParseResult(content="Text that is long enough to keep", engine=self.name)
 
 
 def test_the_default_limit_is_200_pages() -> None:
@@ -72,11 +74,13 @@ def test_a_counter_that_cannot_read_the_pdf_passes_to_the_next() -> None:
 
 def test_the_parser_refuses_a_long_pdf_before_any_engine_runs() -> None:
     _RecordingBackend.calls = 0
-    parser = PdfParser(backends=[_RecordingBackend()], min_content_chars=10)
+    parser = HarborPDFParser(backends=[_RecordingBackend()], min_content_chars=10)
 
     with pytest.raises(MaxPagesExceededError):
         parser.parse_input(ParseInput(content=_pdf(201), filename="long.pdf"))
-    unlimited = PdfParser(backends=[_RecordingBackend()], min_content_chars=10, max_pages=None)
+    unlimited = HarborPDFParser(
+        backends=[_RecordingBackend()], min_content_chars=10, max_pages=None
+    )
     unlimited.parse_input(ParseInput(content=_pdf(201), filename="long.pdf"))
 
     assert _RecordingBackend.calls == 1
@@ -84,7 +88,7 @@ def test_the_parser_refuses_a_long_pdf_before_any_engine_runs() -> None:
 
 @pytest.mark.asyncio
 async def test_the_async_path_refuses_a_long_pdf_too() -> None:
-    parser = PdfParser(backends=[_RecordingBackend()], min_content_chars=10)
+    parser = HarborPDFParser(backends=[_RecordingBackend()], min_content_chars=10)
     request = ParseRequest(
         source_uri="memory://long.pdf", filename="long.pdf", options={"content": _pdf(201)}
     )
