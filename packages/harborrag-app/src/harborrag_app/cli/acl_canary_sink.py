@@ -494,7 +494,9 @@ class OperationsSourceSink(CanarySourceSink):
         """Raise unless each document's sparse search returns a passage with its text.
 
         Each document needs its own hit, from a document no other one claimed, whose text
-        holds the document's current text. Old text still indexed fails the check.
+        is the document's current text and nothing more. Old text still indexed fails the
+        check, even when the current text is part of it. The release path adds no title or
+        heading to a passage of these one-paragraph documents.
         """
         key = source.source_key
         late = f"canary source {key}: {self._late_read()}"
@@ -519,7 +521,7 @@ class OperationsSourceSink(CanarySourceSink):
                 (
                     hit.document_id
                     for hit in response.items
-                    if hit.document_id not in claimed and wanted in _normalized(hit.text)
+                    if hit.document_id not in claimed and _normalized(hit.text) == wanted
                 ),
                 None,
             )

@@ -650,19 +650,27 @@ async def test_sink_raises_when_the_runs_index_fewer_files_than_it_changed(
     _assert_names_only(str(raised.value), "employees", "indexed 0 of the 3 files")
 
 
+@pytest.mark.parametrize(
+    "revised",
+    [
+        pytest.param("Revised note.", id="other-text"),
+        pytest.param(DOCUMENTS[1].text.rsplit(" ", 1)[0], id="part-of-the-old-text"),
+    ],
+)
 @pytest.mark.asyncio
 async def test_sink_raises_when_the_index_keeps_a_document_s_old_text(
-    sink: OperationsSourceSink, stack: Stack
+    sink: OperationsSourceSink, stack: Stack, revised: str
 ) -> None:
     """A document whose new text never reached the index fails its own search.
 
     Its old text still shares words with every query, so a count of the documents the
-    searches return passes. Mutant killed: the union of every search's documents counted.
+    searches return passes. Mutants killed: the union of every search's documents counted,
+    and a passage that only contains the new text accepted.
     """
     source = await _ready_source(sink)
     await sink.ingest(source, DOCUMENTS, tenant_id=TENANT)
     stack.stale_index = {DOCUMENTS[1].name}
-    changed = (DOCUMENTS[0], replace(DOCUMENTS[1], text="Revised note."), DOCUMENTS[2])
+    changed = (DOCUMENTS[0], replace(DOCUMENTS[1], text=revised), DOCUMENTS[2])
 
     with pytest.raises(HarborUnavailableError) as raised:
         await sink.ingest(source, changed, tenant_id=TENANT)
