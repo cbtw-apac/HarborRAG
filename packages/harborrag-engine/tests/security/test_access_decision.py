@@ -385,6 +385,40 @@ async def test_non_access_errors_leave_the_decision_allowed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("allowed_before", "decision"),
+    [(False, AccessDecision.UNAVAILABLE), (True, AccessDecision.ALLOWED)],
+    ids=["first_check", "later_check"],
+)
+async def test_a_cancelled_access_check_is_not_recorded_as_allowed(
+    store: InMemoryAccessStore,
+    telemetry: RecordingAccessTelemetry,
+    monkeypatch: pytest.MonkeyPatch,
+    allowed_before: bool,
+    decision: AccessDecision,
+) -> None:
+    """A check cancelled before it decided lets nothing through; a later one changes nothing.
+
+    Kills: the caller noted before the check read as a decision, and a stream's cancelled
+    re-check recorded over the access its request was given.
+    """
+    access = await _caller(store, "hr.user")
+    service = AccessService(store, AccessServiceOptions(environment="dev"))
+
+    async def cancelled(*_: object) -> None:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        async with access_decision(telemetry, transport=Transport.MCP, operation=OPERATION):
+            if allowed_before:
+                note_context(_context(access), Narrowing())
+            monkeypatch.setattr(AccessService, "_decide", cancelled)
+            await service.check_request(access, AccessRequest(Action.SEARCH))
+
+    assert [record.decision for record in telemetry.records] == [decision]
+
+
+@pytest.mark.asyncio
 async def test_nothing_decided_is_unavailable(telemetry: RecordingAccessTelemetry) -> None:
     """Kills: ``allowed`` as the fallback when nothing was decided.
 

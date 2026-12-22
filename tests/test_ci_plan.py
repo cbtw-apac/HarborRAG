@@ -210,6 +210,45 @@ def test_merge_groups_compare_the_queue_base_without_pr_label_waivers() -> None:
     )
 
 
+def test_pull_request_contract_base_is_in_the_shallow_checkout(tmp_path: Path) -> None:
+    """The base worktree opens at the workflow's depth after the base branch moved on.
+
+    Kills the mutant where the base is the event's ``base.sha``, which a depth 2 checkout
+    of the merge commit does not hold once the base branch has a newer commit.
+    """
+    job = yaml.safe_load((WORKFLOWS / "contract.yml").read_text())["jobs"]["contract"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    depth = "${{ github.event_name == 'merge_group' && '0' || '2' }}"
+    assert steps["Checkout"]["with"]["fetch-depth"] == depth
+    assert "ref" not in steps["Checkout"]["with"]
+    base = steps["Export OpenAPI (base)"]["env"]["BASE_SHA"]
+    assert base.startswith("${{ github.event_name == 'pull_request' && 'HEAD^1' || ")
+
+    def git(directory: Path, *arguments: str) -> str:
+        identity = ("-c", "user.name=Example", "-c", "user.email=example@example.com")
+        command = ["git", "-C", str(directory), *identity, *arguments]
+        return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
+
+    origin, checkout, worktree = (tmp_path / name for name in ("origin", "checkout", "base"))
+    origin.mkdir()
+    git(origin, "init", "--quiet", "--initial-branch=base")
+    git(origin, "commit", "--quiet", "--allow-empty", "-m", "event base.sha")
+    stale = git(origin, "rev-parse", "HEAD")
+    git(origin, "switch", "--quiet", "-c", "feature")
+    git(origin, "commit", "--quiet", "--allow-empty", "-m", "change")
+    git(origin, "switch", "--quiet", "base")
+    git(origin, "commit", "--quiet", "--allow-empty", "-m", "newer base")
+    newest = git(origin, "rev-parse", "HEAD")
+    git(origin, "merge", "--quiet", "--no-ff", "-m", "merge", "feature")
+    git(tmp_path, "clone", "--quiet", "--depth", "2", f"file://{origin}", str(checkout))
+
+    git(checkout, "worktree", "add", "--quiet", "--detach", str(worktree), "HEAD^1")
+
+    assert git(worktree, "rev-parse", "HEAD") == newest
+    with pytest.raises(subprocess.CalledProcessError):
+        git(checkout, "cat-file", "-e", stale)
+
+
 def test_acl_and_default_suites_are_disjoint_on_full_runs() -> None:
     jobs = yaml.safe_load((WORKFLOWS / "test.yml").read_text())["jobs"]
     for job in ("test-packages", "test-website", "test-integration"):
@@ -246,6 +285,12 @@ def test_only_defer_with_both_active_rules(tmp_path: Path) -> None:
     [
         "packages/harborrag-app/src/harborrag_app/api/router.py",
         "packages/harborrag-app/src/harborrag_app/api/dependencies.py",
+        "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/api_keys.py",
+        "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/callers.py",
+        "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/explorer/__init__.py",
+        "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/failures.py",
+        "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/http.py",
+        "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/key_checks.py",
         "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/server.py",
     ],
 )

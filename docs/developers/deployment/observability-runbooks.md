@@ -203,10 +203,20 @@ Each protected HTTP request that reaches its key check writes one decision recor
 does each call of a served MCP tool. A record holds IDs, counts and durations only. A request
 that runs several searches still writes one record, whose counts add up all of them. A
 request with a valid key whose `X-Tenant-Id` header and `tenant_id` query parameter name
-different tenants is recorded with its key and no tenant. These requests write none:
+different tenants is recorded with its key and no tenant. A key's request for the MCP
+server's tool catalog, `GET /api/tools`, writes one record named `list_tools`. An MCP
+Explorer call that is refused before a reader tool runs, for its arguments or while its
+caller or tenant is found, writes one record too, named after the Explorer tool, with the
+key when the caller was resolved, and counts as a call of the `unknown` tool. A call of a
+tool that is not served counts as `unknown` and is audited. It writes a record, named
+`unknown`, only when its caller cannot be resolved. These requests write none:
 
 - An MCP call refused before any tool runs, because its key's rate window is full or its
   bearer token is rejected. `harborrag_mcp_auth_failures_total` counts the rejected tokens.
+- An MCP request answered `503` with `Retry-After`, because too many key checks were waiting
+  to check its key. The server logs *too many key checks are waiting* at WARNING.
+- A catalog request with the owner token, which has no caller, and one refused with `422` for
+  its `tenant_id`.
 
 A record's Loki line has these fields:
 

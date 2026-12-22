@@ -292,7 +292,7 @@ async def test_closed_tool_call_is_refused_like_an_unknown_tool(name: str) -> No
 
     The tool is built over recording backends, so a call that ran it would show. The
     registry refuses it before the caller's access is checked, so no permission read is
-    made, and the refusal is audited and counted under the unknown-tool label.
+    made, and each refusal is audited and counted under the unknown-tool label.
 
     Kills: a closed tool still callable through MCP, the Tool Playground or the
     registry; and a closed tool refused after the access check, which reads the
@@ -322,7 +322,7 @@ async def test_closed_tool_call_is_refused_like_an_unknown_tool(name: str) -> No
         "ValueError",
         hr.caller.principal_id,
     )
-    assert _tool_calls(metrics) == {("unknown", "refused"): 3}
+    assert _tool_calls(metrics) == {("unknown", "refused"): 5}
     assert doubles.untouched()
 
 
