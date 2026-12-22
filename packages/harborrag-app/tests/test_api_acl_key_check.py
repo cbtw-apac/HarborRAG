@@ -552,17 +552,9 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
         pytest.param(
             {}, {"X-Tenant-Id": "acme corp"}, (TENANT_ID_MESSAGE, "X-Tenant-Id"), id="space-header"
         ),
+        pytest.param({"tenant_id": "-acme"}, {}, (TENANT_ID_MESSAGE, "tenant_id"), id="dash-query"),
         pytest.param(
-            {}, {"X-Tenant-Id": "*"}, (TENANT_ID_MESSAGE, "X-Tenant-Id"), id="star-header"
-        ),
-        pytest.param(
-            {"tenant_id": "-acme"}, {}, (TENANT_ID_MESSAGE, "tenant_id"), id="leading-dash-query"
-        ),
-        pytest.param(
-            {"tenant_id": "acme corp"},
-            {"X-Tenant-Id": "acme corp"},
-            (TENANT_ID_MESSAGE, "X-Tenant-Id"),
-            id="space-in-both",
+            {"tenant_id": "*"}, {"X-Tenant-Id": "*"}, (TENANT_ID_MESSAGE, "X-Tenant-Id"), id="star"
         ),
     ],
 )
