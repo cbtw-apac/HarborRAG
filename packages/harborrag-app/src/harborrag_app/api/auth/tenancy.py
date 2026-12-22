@@ -4,9 +4,10 @@ Naming no tenant means the key's own. Whether the caller may act in the named te
 the key check's decision, never this module's. ``?tenant_id`` is read from the request,
 not declared as a parameter: a second query parameter would stop FastAPI from expanding a
 route's query model into its fields. ``openapi.py`` documents it on every ``/v1``
-operation instead, with ``tenant_query_parameter``. Both values are checked here, their
-characters before their length, so the header's 128-character limit is documented but
-not enforced by FastAPI.
+operation instead, with ``tenant_query_parameter``. Both values are checked here, where
+the field that carried the tenant is known, so a refusal can name it: their characters
+before their length, then the rest of the tenant ID rule. The header's 128-character limit
+is documented but not enforced by FastAPI.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from harborrag_app.operations.schemas.common import TENANT_QUERY_PARAMETER
 from harborrag_core.contracts.errors import HarborValidationError
 from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE, has_invisible_character
 from harborrag_core.schemas.ids import TenantId
+from harborrag_engine.security.access_admin_inputs import check_tenant_id
 
 MAX_TENANT_ID_LENGTH = 128
 TENANT_HEADER = "X-Tenant-Id"
@@ -42,18 +44,19 @@ def requested_tenant(request: Request, x_tenant_id: TenantHeader = None) -> Tena
     An empty value names nothing. A repeated ``tenant_id`` counts with its last value,
     as FastAPI reads a declared parameter. An invisible or control character, which
     ``has_invisible_character`` finds, is refused first, with the text MCP uses, then a
-    value over 128 characters; PostgreSQL would fail a NUL's lookup as an outage.
+    value over 128 characters, then one ``check_tenant_id`` refuses; PostgreSQL would fail a
+    NUL's lookup as an outage. The error names the header when both carry the value.
 
     Args:
         request: The request, whose ``tenant_id`` query parameter is read.
         x_tenant_id: The ``X-Tenant-Id`` header.
 
     Returns:
-        The named tenant, otherwise unchecked.
+        The named tenant, a well-formed ID that may not exist.
 
     Raises:
-        HarborValidationError: The header or the query parameter holds an invisible or
-            control character or is over 128 characters, or they name different tenants.
+        HarborValidationError: The header or the query parameter is not a tenant ID, or
+            they name different tenants.
     """
     header = x_tenant_id or None
     query = request.query_params.get(TENANT_QUERY_PARAMETER) or None
@@ -70,8 +73,11 @@ def requested_tenant(request: Request, x_tenant_id: TenantHeader = None) -> Tena
         raise HarborValidationError(
             "X-Tenant-Id and tenant_id disagree", {"field": TENANT_QUERY_PARAMETER}
         )
-    named = header or query
-    return None if named is None else TenantId(named)
+    for field, value in named_by:
+        if value is not None:
+            check_tenant_id(TenantId(value), field=field)
+            return TenantId(value)
+    return None
 
 
 def tenant_query_parameter() -> dict[str, object]:
