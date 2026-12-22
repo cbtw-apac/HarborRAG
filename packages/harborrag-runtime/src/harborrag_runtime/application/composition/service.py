@@ -390,7 +390,7 @@ class AppService(
         drains the queue this pass -- every other instance's pass is a
         no-op, so two processes never replay the same pending effect at
         once (which could double-log the same activity entry). ``limit`` is the
-        page size, and the lease is renewed before every page: a pass that
+        page size, and the lease is renewed before every effect: a pass that
         lost it stops there.
         """
 

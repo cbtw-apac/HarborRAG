@@ -58,7 +58,7 @@ the double entry.
 EFFECT_RECOVERY_LEASE_TTL_SECONDS = 120.0
 """Lease lifetime of a few drain intervals, so a crashed holder's lease lapses quickly.
 
-A drain renews it before every page, so one page of effects must fit in it.
+A drain renews it before every effect, so one effect must finish within it.
 """
 
 
@@ -143,7 +143,8 @@ async def recover_pending_control_plane_effects(
     Args:
         control_plane: The repositories the queue is read from and the effects write to.
         limit: Effects read per page.
-        still_leader: Re-checked before every page; a lost lease stops the drain early.
+        still_leader: Renews the lease before every effect, since a page of slow ones can
+            outlast it. False means it is lost, and the drain stops there.
         erasure_handler: Performs memory erasures and returns False for any other effect.
         connection_busy: Tells whether a connection still has an active run; without it a
             deferred retirement stays pending.
@@ -155,12 +156,14 @@ async def recover_pending_control_plane_effects(
     recovered = 0
     last: PendingControlPlaneEffect | None = None
     while True:
-        if still_leader is not None and not await still_leader():
-            log_event(logger, "control_plane.effect_recovery_lease_lost", recovered_count=recovered)
-            break
         page = await control_plane.pending_effects.list_pending(limit=limit, after=last)
         due = [effect for effect in page if effect.created_at <= started_at]
         for effect in due:
+            if still_leader is not None and not await still_leader():
+                log_event(
+                    logger, "control_plane.effect_recovery_lease_lost", recovered_count=recovered
+                )
+                return recovered
             if await _recover_effect(control_plane, effect, erasure_handler, connection_busy):
                 recovered += 1
         if not due or len(due) < limit:

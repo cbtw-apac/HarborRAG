@@ -1,9 +1,10 @@
-"""One recovery drain reaches the end of the queue, however many effects keep failing."""
+"""One recovery drain reaches the end of the queue, however many effects fail or are slow."""
 
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ import pytest
 from harborrag_core.base import utc_now
 from harborrag_core.domain.activity import ActivityEntry
 from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
+from harborrag_core.testing import control_plane_fakes
 from harborrag_core.testing.control_plane_fakes import (
     FakeActivityRepository,
     FakeLeaseRepository,
@@ -29,6 +31,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 QUEUED_AT = datetime(2026, 12, 1, tzinfo=UTC)
 FULL_PAGE = 100
+SLOW_EFFECT = timedelta(seconds=0.4 * EFFECT_RECOVERY_LEASE_TTL_SECONDS)
 
 
 def _failing(name: str, *, created_at: datetime = QUEUED_AT) -> PendingControlPlaneEffect:
@@ -124,64 +127,81 @@ async def test_effects_queued_during_a_drain_wait_for_the_next_one() -> None:
 
 
 @dataclass(slots=True)
-class _LeaseChangingActivity(FakeActivityRepository):
-    """Sets the drain's lease each time an audit entry is appended.
+class _InterruptedActivity(FakeActivityRepository):
+    """Lets something else happen while each audit entry is appended.
 
-    Args:
-        leases: The lease store to change.
-        holder: Holder to write; ``None`` keeps the current one.
-        remaining: Lifetime left on the lease after the change.
+    Attributes:
+        meanwhile: Runs during every append, before the entry is stored.
     """
 
-    leases: FakeLeaseRepository | None = None
-    holder: str | None = None
-    remaining: timedelta = timedelta(seconds=1)
+    meanwhile: Callable[[], Awaitable[None]] = field(kw_only=True)
 
     async def append(self, entry: ActivityEntry) -> None:
+        await self.meanwhile()
         await FakeActivityRepository.append(self, entry)
-        assert self.leases is not None
-        current, _ = self.leases.leases[EFFECT_RECOVERY_LEASE_NAME]
-        self.leases.leases[EFFECT_RECOVERY_LEASE_NAME] = (
-            self.holder or current,
-            utc_now() + self.remaining,
-        )
 
 
-async def test_a_drain_that_loses_its_lease_stops_before_the_next_page() -> None:
-    """Another process now drains the queue, so this one leaves it the remaining pages.
+async def test_a_drain_that_loses_its_lease_stops_before_the_next_effect() -> None:
+    """Another process now drains the queue, so this one leaves it the rest of the page.
 
-    Mutant killed: the lease taken only once, before the first page.
+    Mutants killed: the lease taken only once, before the first effect; the lease renewed
+    once per page, which replays the rest of the page next to the new holder.
     """
     leases = FakeLeaseRepository()
     pending = _queue(
         *(_audit(f"e{index}", created_at=QUEUED_AT + timedelta(seconds=index)) for index in (1, 2))
     )
-    activity = _LeaseChangingActivity(leases=leases, holder="other", remaining=timedelta(minutes=1))
+
+    async def another_process_takes_the_lease() -> None:
+        leases.leases[EFFECT_RECOVERY_LEASE_NAME] = ("other", utc_now() + timedelta(minutes=1))
+
     service = control_plane_app_service(
-        activity_repository=activity, pending_effects=pending, leases=leases
+        activity_repository=_InterruptedActivity(meanwhile=another_process_takes_the_lease),
+        pending_effects=pending,
+        leases=leases,
     )
 
-    recovered = await service.recover_pending_control_plane_effects(limit=1)
+    recovered = await service.recover_pending_control_plane_effects()
 
     assert recovered == 1
     assert set(pending.effects) == {"e2"}
     assert leases.leases[EFFECT_RECOVERY_LEASE_NAME][0] == "other"
 
 
-async def test_the_lease_is_renewed_between_pages() -> None:
-    """A long drain keeps the lease for its full lifetime from the last page it reads.
+async def test_a_drain_keeps_its_lease_through_a_page_of_slow_effects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second process that tries during every effect never gets the lease.
 
-    Mutant killed: the lease only checked between pages and left to run out.
+    Three slow effects on one page outlast the lease. A drain that lost it there would stop
+    before the next page, and the second process would start again from the oldest effect.
+
+    Mutants killed: the lease renewed once per page; the lease only checked before each
+    effect and left to run out.
     """
+    now = [QUEUED_AT]
+    monkeypatch.setattr(control_plane_fakes, "utc_now", lambda: now[0])
     leases = FakeLeaseRepository()
-    pending = _queue(_audit("e1", created_at=QUEUED_AT))
-    service = control_plane_app_service(
-        activity_repository=_LeaseChangingActivity(leases=leases),
-        pending_effects=pending,
-        leases=leases,
+    pending = _queue(
+        *(
+            _audit(f"e{index}", created_at=QUEUED_AT + timedelta(seconds=index))
+            for index in range(4)
+        )
+    )
+    second_process = control_plane_app_service(pending_effects=pending, leases=leases)
+    recovered_by_second: list[int] = []
+
+    async def the_second_process_tries() -> None:
+        now[0] += SLOW_EFFECT
+        recovered_by_second.append(await second_process.recover_pending_control_plane_effects())
+
+    activity = _InterruptedActivity(meanwhile=the_second_process_tries)
+    first_process = control_plane_app_service(
+        activity_repository=activity, pending_effects=pending, leases=leases
     )
 
-    await service.recover_pending_control_plane_effects(limit=1)
+    recovered = await first_process.recover_pending_control_plane_effects(limit=3)
 
-    _, expires_at = leases.leases[EFFECT_RECOVERY_LEASE_NAME]
-    assert expires_at - utc_now() > timedelta(seconds=EFFECT_RECOVERY_LEASE_TTL_SECONDS / 2)
+    assert recovered_by_second == [0, 0, 0, 0]
+    assert recovered == 4
+    assert [entry.id for entry in activity.entries] == ["act-e0", "act-e1", "act-e2", "act-e3"]
