@@ -15,6 +15,8 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag
 
 - `AccessScope` can be imported from `harborrag`, and the SDK examples pass the scope a search needs. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- A check maps every known way around access control to the tests that prove it closed, and fails when a mapped test is missing or leaves the access-control test group. [#223](https://github.com/cbtw-apac/HarborRAG/pull/223)
+- Strict access-control test runs fail when a test layer is missing, when they run in parallel or when an access test skips itself, and `make acl-e2e-stack` checks a development stack and resets its test tenants before it runs the end-to-end suites against it. [#223](https://github.com/cbtw-apac/HarborRAG/pull/223)
 
 #### harborrag-app
 
@@ -111,6 +113,8 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** Vector store plug-ins must take the caller's access on every search and refuse a call without it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 - **Breaking.** Graph store plug-ins must refuse a traversal that carries no access scope. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
 - **Breaking.** The access-control test corpus uses generic names: tenant `CANARY-TENANT-A`, project "Project A", and sources `employees` and `recruiting`. Import `TENANT_A` and `STALE_EMPLOYEES_TOKEN` from `harborrag_core.security.canary_corpus`. Project IDs are unique across tenants, so before you reset a development stack's test tenants with `harborrag acl canary-reset`, delete the earlier test tenant's projects or start from a fresh control database. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
+- **Breaking.** `ConnectionRevisionRepositoryPort` gains `delete_for_source`. Custom implementations must add it. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- **Breaking.** `IngestionReliabilityPort` gains `renew_cleanup` and loses `start_cleanup`, and a cleanup is ended with the job its claim returned. Custom implementations must follow. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 
 #### harborrag-engine
 
@@ -128,6 +132,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** An ingestion run started before the upgrade fails instead of indexing without labels. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - A new document version is published only when its document and every chunk carry the run's source labels. [#186](https://github.com/cbtw-apac/HarborRAG/pull/186)
 - The final-check drop counter replaces the old stale-candidate rejection counter, and the API serves it on `/metrics`, so its alerts need no OpenTelemetry export. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- An ingestion from before its connection was deleted may not be retried. Start a new ingestion of the connection instead. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 
 #### harborrag-engine
 
@@ -176,6 +181,8 @@ server, and give each deployment its own Temporal namespace.
 - A source or project that is being removed takes no new access grant. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - Purging a connection waits for all cleanup workers to finish, then deletes the finished jobs, their manifests and the connection’s summary state. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 - Starting against a Qdrant server that refuses, does not answer or rejects the API key now fails with HarborRAG's storage error instead of the Qdrant client's own. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
+- A cleanup whose worker crashed is picked up by another worker after an hour, so a connection removal no longer stays stuck. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- Purging a connection also removes its failure records and what was left of its summaries. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 
 #### harborrag-runtime
 
@@ -193,6 +200,8 @@ server, and give each deployment its own Temporal namespace.
 - One failed run counts once toward `pause_after_failures`, so it can no longer pause a schedule by itself when the count is retried. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - A run started by a deleted schedule no longer counts toward a new schedule with the same ID. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - Triggering a schedule returns the started run even when its slot cannot be recorded. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- Removing a connection also deletes the content of ingestions that stopped before they published it. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- Removing a connection waits for an ingestion that started just before it, and deletes the settings saved for its earlier ingestions. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 
 #### harborrag-mcp-server
 

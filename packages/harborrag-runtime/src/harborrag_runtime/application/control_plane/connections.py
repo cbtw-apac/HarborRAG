@@ -654,6 +654,10 @@ class ConnectionService:
     async def _recheck_grants(self, connection: Connection, job: Job) -> None:
         """Check the grants again once the claim stops the store from adding one.
 
+        Args:
+            connection: The connection as it was before the claim.
+            job: The removal's job.
+
         Raises:
             HarborInUseError: A grant was added meanwhile; the claim is given back and
                 ``job`` is failed.
@@ -676,6 +680,13 @@ class ConnectionService:
         """Return the job of the removal that holds the row, and run it again if it stopped.
 
         A pass that is still running holds the lease, so the one started here skips.
+
+        Args:
+            connection: The connection being removed.
+            purge: Whether the new request asks for a purge.
+
+        Returns:
+            The running removal's job ID.
 
         Raises:
             ConnectionUnavailableError: The removal has the other ``purge``, or no job.
@@ -755,7 +766,11 @@ class ConnectionService:
         )
         try:
             removal = RemovalPass(
-                self._control_plane(), self._removal, self._schedule_removal, self._grants_naming
+                control_plane=self._control_plane(),
+                stores=self._removal,
+                schedule_removal=self._schedule_removal,
+                grants_naming=self._grants_naming,
+                refuse_if_running=self.refuse_if_running,
             )
             await removal.run(connection, hold=hold, purge=purge, failure=failure)
         finally:

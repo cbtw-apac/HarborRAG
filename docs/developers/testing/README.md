@@ -202,6 +202,29 @@ HARBORRAG_ACL_TEST_FALKORDB_URL=redis://127.0.0.1:6379 \
   uv run python -m pytest packages tests -m acl -n 0 -p no:cacheprovider
 ```
 
+In strict mode, a run of `-m acl` must also select at least one test of each layer: `unit`,
+`contract`, `integration`, `graybox`, `chaos` and `e2e`. A missing layer stops the run with a
+usage error that names it, and so does any `-n` other than `-n 0`. A narrowed run, such as
+one with `-k`, `--lf` or a subset of the paths, can miss a layer too, so leave
+`HARBORRAG_ACL_STRICT` unset when you run part of the group. A CI shard that runs part of
+the group sets `HARBORRAG_ACL_REQUIRED_LAYERS` to the layers its part holds, such as
+`unit,contract`, and the check then requires only those. Each shard's layers are in the
+`acl-gates` matrix, and together they must cover all six. An empty value or an unknown layer
+name stops a strict run with a usage error.
+
+A module that skips itself while pytest imports it never reaches the strict check, because
+pytest drops the whole module. `tests/test_acl_strict_skips.py` therefore fails when a module
+that holds an `acl` test, or a `conftest.py` above it, calls `pytest.importorskip` or
+`pytest.skip` outside a function, or when an `acl` test, class or `pytest.param` case carries
+a `skip` or `skipif` mark. Skip inside a fixture or the test body instead, where strict mode
+turns the skip into a failure.
+
+`BYPASS_TESTS` in `packages/harborrag-core/src/harborrag_core/testing/acl_bypass.py` maps
+each bypass attempt the access-control requirements list to the tests that prove it closed.
+`tests/test_acl_bypass_coverage.py` fails when a row names no test, or names a test that no
+longer exists or carries no `acl` marker. When you rename, move or delete a mapped test, edit
+its row in `acl_bypass.py` in the same change.
+
 ### Reset the test tenants on a development stack
 
 `harborrag acl canary-reset --yes` puts the two test tenants of a running development stack,
@@ -414,6 +437,47 @@ against the control database and verifies the container's published port. It res
 the same container by ID and waits for SQL and `/readyz`.
 After a hard interruption, check that the container is running and reset the test tenants
 before repeating the run.
+
+#### Check, reset and run in one command
+
+`make acl-e2e-stack` checks a development stack, resets its test tenants, then runs the HTTP
+suites and the parity suite against it. The stack must run images built from your checkout,
+with the MCP server started. From the checkout root:
+
+```bash
+uv run make acl-e2e-stack
+```
+
+It runs three steps and stops at the first one that fails:
+
+1. `scripts/acl_e2e_preflight.py` checks the stack and changes nothing. It reads your env
+   files as the CLI does. It exits with code 2 and one line that says what to fix when:
+   - `HARBORRAG_ENV` is not `dev`, exported or in `env/.env.api`;
+   - the API's `/readyz` does not answer 200;
+   - the MCP server's `/healthz` does not answer 200;
+   - `HARBORRAG_CONTROL_DB_URL` does not name the stack's PostgreSQL;
+   - that database's Alembic revision is not your checkout's newest one, so the images
+     were built from other code;
+   - `HARBORRAG_LOCAL_SOURCE_ROOT` is not set.
+
+   Its HTTP requests stay on this machine. The database it reads is whichever one
+   `HARBORRAG_CONTROL_DB_URL` names, and it never prints that URL. Rebuild the images with
+   `scripts/deployment/dev.sh up --build`, or start the MCP server with
+   `scripts/deployment/mcp.sh --build --http`, as the line says. A database at a revision
+   your checkout does not have is ahead of it, and rebuilding from your checkout cannot fix
+   that. Rebuild the stack from a checkout at that revision, or restore the database backup.
+2. `harborrag acl canary-reset --yes` puts the test tenants back to the canary corpus and
+   writes a new keys file, as described in
+   [Reset the test tenants on a development stack](#reset-the-test-tenants-on-a-development-stack).
+3. pytest runs the tests marked `e2e` and `acl` in `packages/harborrag-app/tests/acl_e2e`
+   and `tests/acl`, serially, with strict mode off. The tests that need the in-process app
+   skip on a stack.
+
+The target sets `HARBORRAG_E2E_API_URL` to `http://127.0.0.1:8000` and
+`HARBORRAG_E2E_MCP_URL` to `http://127.0.0.1:8010/mcp` unless you exported them. Leave
+`HARBORRAG_E2E_KEYS_FILE` unset, because the reset writes the default keys file. The other
+settings in [Run on a development stack](#run-on-a-development-stack) apply here too, and
+PostgreSQL keeps running unless you set both outage commands.
 
 ## Quality and documentation checks
 
