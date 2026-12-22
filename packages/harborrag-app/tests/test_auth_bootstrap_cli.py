@@ -559,19 +559,16 @@ def test_partial_file_is_removed_after_a_write_failure(
     """Mutant killed: a half-written secret file stays and blocks the retry."""
 
     class _Full:
-        def __init__(self, descriptor: int) -> None:
-            self.descriptor = descriptor
-
         def __enter__(self) -> _Full:
             return self
 
         def __exit__(self, *exc: object) -> None:
-            os.close(self.descriptor)
+            """Leave the descriptor open, as a file made with ``closefd=False`` does."""
 
         def write(self, text: str) -> None:
             raise OSError(errno.ENOSPC, "no space")
 
-    monkeypatch.setattr(os, "fdopen", lambda descriptor, *a, **k: _Full(descriptor))
+    monkeypatch.setattr(os, "fdopen", lambda *a, **k: _Full())
     output = tmp_path / "admin.key"
 
     with pytest.raises(OSError, match="no space"):

@@ -31,6 +31,7 @@ from harborrag_app.cli.acl_canary_sink import OperationsSourceSink
 from harborrag_app.cli.commands.auth_keys import (
     _make_private_directories,
     _sync_directory,
+    _write_and_close,
     runtime_settings,
 )
 from harborrag_app.cli.environment import refuse_checkout_write
@@ -217,10 +218,7 @@ def write_keys_file(path: Path, payload: Mapping[str, object]) -> None:
     text = json.dumps(dict(payload), indent=2, default=_revealed) + "\n"
     descriptor, temporary = tempfile.mkstemp(dir=parent, prefix=_TEMPORARY_PREFIX, suffix=".json")
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
+        _write_and_close(descriptor, text)
         os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)

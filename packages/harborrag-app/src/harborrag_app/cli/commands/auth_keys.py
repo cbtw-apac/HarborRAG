@@ -139,14 +139,22 @@ def write_secret_file(path: Path, secret: str) -> None:
     """
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(descriptor, "w", encoding="ascii") as handle:
-            handle.write(secret + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+        _write_and_close(descriptor, secret + "\n")
         _sync_directory(path.parent)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
+
+
+def _write_and_close(descriptor: int, text: str) -> None:
+    """Write ``text`` to an open file as UTF-8 and sync it, closing it whatever fails."""
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", closefd=False) as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _sync_directory(directory: Path) -> None:
