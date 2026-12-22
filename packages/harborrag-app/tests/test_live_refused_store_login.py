@@ -1,4 +1,4 @@
-"""A real store that refuses HarborRAG's login answers 503 and names itself, nothing more."""
+"""A real store that refuses HarborRAG's login answers 503 and is named, never the login or host."""
 
 from __future__ import annotations
 
