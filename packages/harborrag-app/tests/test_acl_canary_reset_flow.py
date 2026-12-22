@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 from canary_stack import InMemoryAccess, Stack, deny_creation, hermetic_cli, in_memory_access
@@ -355,3 +357,33 @@ def test_local_extra_is_removed_without_repair(
     assert ref not in world.stack.held
     assert extra.etag == before
     assert world.stack.operation_ids().count("delete_connection") == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX user IDs")
+@pytest.mark.parametrize("missing", [KeyError, OSError], ids=["python-3.12", "python-3.13"])
+def test_reset_by_a_user_with_no_name_runs_and_records_the_user_id(
+    world: _World,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    missing: type[Exception],
+) -> None:
+    """A user ID without a passwd entry, as in some containers, can still reset.
+
+    Its number stands in for the name on every operation and in the audit log. Mutants
+    killed: the name read without a fallback by the operations' principal, or by the
+    reset's operator; and only one Python version's exception caught.
+    """
+
+    def no_passwd_entry() -> NoReturn:
+        raise missing("no passwd entry")
+
+    monkeypatch.setattr("getpass.getuser", no_passwd_entry)
+
+    code, err = world.run(capsys)
+
+    assert code == 0, err
+    user = f"cli:uid-{os.getuid()}"
+    assert {call.args[0].principal.subject for call in world.stack.calls} == {user}
+    assert f"system:bootstrap:canary-reset:{user}" in {
+        entry.actor for entry in world.access.store.audit
+    }

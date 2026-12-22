@@ -11,7 +11,6 @@ before the stack's stores are opened.
 from __future__ import annotations
 
 import asyncio
-import getpass
 import json
 import os
 import stat
@@ -43,6 +42,7 @@ from harborrag_app.cli.globals import (
     current_globals,
 )
 from harborrag_app.cli.invoke import DEBUG_HINT, ReportedError, run_standalone, setup_error
+from harborrag_app.cli.local_mode import os_user_name
 from harborrag_app.cli.project import invocation_path
 from harborrag_app.cli.typer_app import new_typer
 from harborrag_app.operations.errors import ErrorBody, error_body
@@ -237,7 +237,7 @@ async def _reset(
 
     try:
         return await access_operations.reset_canary(
-            settings, sink, operator=f"canary-reset:cli:{getpass.getuser()}"
+            settings, sink, operator=f"canary-reset:cli:{os_user_name()}"
         )
     except Exception as failure:
         if _wrote_nothing(failure):
