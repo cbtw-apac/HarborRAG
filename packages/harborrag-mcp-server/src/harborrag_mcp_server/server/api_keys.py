@@ -38,7 +38,8 @@ def create_access_key_verifier(access: AccessService) -> TokenVerifier:
     unknown ones wait is refused, or a flood of invented keys would open sessions until
     none is left for real ones. A malformed bearer never reaches the store.
     Any other failure is raised, for ``create_counting_verifier`` to refuse and count as
-    the server's fault rather than the key's. Each token binds its MCP session to a digest of the presented key, the same in an outage.
+    the server's fault rather than the key's. Each token binds its MCP session to a digest
+    of the presented key, the same in an outage.
 
     Args:
         access: Resolves keys to callers.
@@ -85,8 +86,8 @@ def create_counting_verifier(verifier: TokenVerifier, telemetry: McpTelemetry) -
 
     Give it to the transport only: its middleware checks the bearer of every request, the
     side routes' included, so a side route that counted as well would count twice. Wrap the
-    outermost verifier only. Inside a composite, a token one verifier
-    refuses can still be accepted by the next.
+    outermost verifier only. Inside a composite, a token one verifier refuses can still be
+    accepted by the next.
     """
     from fastmcp.server.auth import AccessToken, TokenVerifier
 
