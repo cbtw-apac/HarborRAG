@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
+from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.ingestion import IngestionTaskState
 
@@ -140,3 +142,21 @@ async def test_finish_run_repeated_pauses_the_timer_the_first_attempt_could_not_
     reason = "Paused after 1 failed runs in a row (connector_auth)"
     assert world.timers.calls[-1] == ("pause", "nightly", reason)
     assert view["consecutive_failures"] == 1
+
+
+async def test_finish_run_ignores_a_run_of_a_deleted_schedule_with_the_same_id() -> None:
+    """Its last count may be retried until after the schedule was deleted and created again.
+
+    Kills the mutant that tells the repository only the run's ID, so an old failure pauses
+    the new schedule before its first run.
+    """
+    world = _world()
+    world.runs.add(
+        "ing_old", IngestionTaskState.FAILED, submitted_at=utc_now() - timedelta(minutes=5)
+    )
+    await _put(world, replace(WRITE, pause_after_failures=1))
+
+    await world.service.finish_run(KEY, "ing_old")
+    view, _ = await world.service.get(KEY)
+
+    assert (view["consecutive_failures"], view["state"]) == (0, "active")

@@ -764,8 +764,9 @@ async def test_explorer_arguments_it_refuses_leave_a_trail_without_their_values(
     refused for that instead, so its arguments tell it nothing.
 
     Kills: arguments FastMCP refuses before the Explorer runs, which leaves no trail and
-    writes the caller's values to its span; a refused request recorded as allowed; and an
-    unresolved caller told about its arguments.
+    writes the caller's values to its span; a refused request recorded as allowed; an
+    unresolved caller told about its arguments; and every refused call audited as if it had
+    sent none, so the trail cannot tell two of them apart.
     """
     pytest.importorskip("prefab_ui")
     access = canary_access()
@@ -798,6 +799,7 @@ async def test_explorer_arguments_it_refuses_leave_a_trail_without_their_values(
     status = ToolCallStatus.ERROR if token == "outage" else ToolCallStatus.REFUSED
     assert str(raised.value) == expected_text
     assert _explorer_refusals(registry) == [(principal, None), (principal, error_type)]
+    assert _audits_what_was_sent(registry, call.arguments)
     assert watched.decided() == [(call.tool, decision)]
     assert watched.counted() == {(UNKNOWN_TOOL, status.value): 1}
     assert retrieval.requests == []
@@ -874,6 +876,20 @@ async def test_explorer_opened_with_a_query_shows_only_fixed_error_texts(
     assert CANARY_QUERY not in _whole(opened)
 
 
+def _audits_what_was_sent(registry: McpServer, arguments: Mapping[str, object]) -> bool:
+    """Tell whether the one audited attempt holds the hash of ``arguments``, not of none."""
+    trail = McpAuditLog()
+    for sent in (arguments, {}):
+        trail.start("any", dict(sent), principal_id="any")
+    expected, of_none = (entry["arguments_sha256"] for entry in trail.entries)
+    (audited,) = [
+        entry["arguments_sha256"]
+        for entry in registry.audit.entries
+        if entry["event"] == "tool_invocation_attempted"
+    ]
+    return audited == expected and (not arguments or audited != of_none)
+
+
 def _explorer_refusals(registry: McpServer) -> list[tuple[object, object]]:
     """Return the principal and error type of each audit record, in order."""
     return [(entry["principal_id"], entry.get("error_type")) for entry in registry.audit.entries]
@@ -889,7 +905,7 @@ async def test_explorer_answers_a_tenantless_call_during_an_outage_as_unavailabl
     Kills: the Explorer catching only ``HarborAuthError`` while it finds the caller's
     tenant, so an outage escapes unaudited and masked; an outage found while finding the
     tenant left out of the tool-call errors and the decision records, which hides it from
-    the error alert.
+    the error alert; and the call audited as if it had sent no argument.
     """
     pytest.importorskip("prefab_ui")
     access = canary_access()
@@ -909,6 +925,7 @@ async def test_explorer_answers_a_tenantless_call_during_an_outage_as_unavailabl
         ("unauthenticated", None),
         ("unauthenticated", "HarborAuthorizationUnavailableError"),
     ]
+    assert _audits_what_was_sent(registry, {"query": CANARY_QUERY})
     assert CANARY_QUERY not in json.dumps(registry.audit.entries)
     assert watched.decided() == [(EXPLORER_SEARCH, AccessOutcome.UNAVAILABLE)]
     assert watched.counted() == {(UNKNOWN_TOOL, ToolCallStatus.ERROR.value): 1}

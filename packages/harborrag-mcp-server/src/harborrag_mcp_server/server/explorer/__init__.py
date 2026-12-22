@@ -24,6 +24,7 @@ that only exist inside ``build_explorer``.
 import inspect
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
@@ -58,6 +59,11 @@ type BrowseKind = Literal["sources"]
 type GraphAction = Literal["resolve", "expand"]
 type SelectorKind = Literal["exact_title", "provider_id", "node_key"]
 
+_sent_arguments: ContextVar[Mapping[str, object]] = ContextVar("harborrag_explorer_arguments")
+"""The arguments of the Explorer call being served, as the client sent them.
+
+A refusal audits their hash, wherever in the call it is made.
+"""
 EXPLORER_APP_NAME = "HarborRAG Explorer"
 EXPLORER_ENTRY_TOOL = "open_explorer"
 EXPLORER_INSTRUCTIONS = (
@@ -449,12 +455,15 @@ def _checked(
             await _refuse_request(registry, callers, tool, HarborValidationError(str(refusal)))
 
     async def invoke(**arguments: object) -> Any:
+        sent = _sent_arguments.set(arguments)
         try:
             return await run(arguments)
         except ToolError:
             raise
         except Exception as exc:  # noqa: BLE001 - masked; logged without the message
             raise masked_failure(tool, exc) from None
+        finally:
+            _sent_arguments.reset(sent)
 
     return invoke
 
@@ -594,6 +603,8 @@ async def _refuse(
 ) -> NoReturn:
     """Name the decision record after ``tool``, count and audit ``error``, and raise it.
 
+    The audit keeps a hash of what the client sent, as for a call of a reader tool.
+
     Args:
         registry: The registry that counts and audits the refusal.
         tool: The Explorer tool called.
@@ -607,7 +618,7 @@ async def _refuse(
     from fastmcp.exceptions import ToolError
 
     name_operation(tool)
-    await registry.refuse_before_tool(tool, {}, error, principal_id=principal_id)
+    await registry.refuse_before_tool(tool, _sent_arguments.get(), error, principal_id=principal_id)
     text = str(error) if access_outcome(error) is None else refusal_text(error)
     raise ToolError(text) from None
 

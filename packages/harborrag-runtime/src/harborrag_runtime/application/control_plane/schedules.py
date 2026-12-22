@@ -29,6 +29,7 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.domain.schedule import (
     RECENT_SLOT_LIMIT,
     SYSTEM_PAUSER,
+    EndedRun,
     Schedule,
     SchedulePause,
     ScheduleSlot,
@@ -396,25 +397,26 @@ class ConnectionScheduleService:
         """Count a finished run toward the auto-pause, pausing the schedule at its limit.
 
         A failed run adds one to ``consecutive_failures``, a successful run resets it,
-        and a cancelled run leaves it. Reaching ``pause_after_failures`` pauses the
-        schedule as ``system``. Safe to repeat: a run is counted once, and a repeat still
+        and a cancelled run leaves it. So does a run submitted before the schedule was
+        created: it belongs to a deleted schedule with the same ID. Reaching
+        ``pause_after_failures`` pauses the schedule as ``system``. Safe to repeat: a run is counted once, and a repeat still
         pauses the schedule when the first call counted the run but failed before it could.
         """
         task = await (await self._runs()).get(ingestion_id)
         if task is None or task.request.get("tenant_id") != key.tenant_id:
             return
         status = ingestion_status(task.status)
-        if status not in {"succeeded", "failed"}:
+        if status not in {"succeeded", "failed"} or task.submitted_at is None:
             return
         await self._count_run(
             key,
             failed=status == "failed",
             category=_error_category(task),
-            ingestion_id=ingestion_id,
+            run=EndedRun(ingestion_id, task.submitted_at),
         )
 
     async def _count_run(
-        self, key: ScheduleKey, *, failed: bool, category: str, ingestion_id: str | None
+        self, key: ScheduleKey, *, failed: bool, category: str, run: EndedRun | None
     ) -> None:
         """Count a run's outcome and pause the schedule as ``system`` at its failure limit.
 
@@ -425,7 +427,7 @@ class ConnectionScheduleService:
             tenant_id=key.tenant_id,
             schedule_id=key.schedule_id,
             failed=failed,
-            ingestion_id=ingestion_id,
+            run=run,
         )
         schedule = await self._schedules().get(tenant_id=key.tenant_id, schedule_id=key.schedule_id)
         if schedule is None or not failed or not _reached_failure_limit(schedule, failures):
@@ -462,12 +464,15 @@ class ConnectionScheduleService:
             ScheduleKey(schedule.tenant_id, schedule.schedule_id),
             failed=True,
             category=str(getattr(error, "error_code", None) or "validation_error"),
-            ingestion_id=None,
+            run=None,
         )
         return start
 
-    async def release_waiting_slot(self, key: ScheduleKey, due_at: datetime) -> None:
-        """Give back the waiting place of the slot due at ``due_at``, so a later one may wait."""
+    async def release_waiting_slot(self, key: ScheduleKey, due_at: datetime | None) -> None:
+        """Give back the waiting place of the slot due at ``due_at``, so a later one may wait.
+
+        ``None`` gives back only a place that names no slot, as releases before 2.1.0 did.
+        """
         await self._schedules().release_queue(
             tenant_id=key.tenant_id, schedule_id=key.schedule_id, due_at=due_at
         )

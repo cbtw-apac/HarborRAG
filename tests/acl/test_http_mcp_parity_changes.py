@@ -34,10 +34,10 @@ from .parity_support import (
     ToolCall,
     WorldKind,
     bearer,
+    hr_employees_kept,
     http_outcome,
     mcp_outcome,
     migrated_key,
-    restore_hr_employees,
     revoke_hr_employees,
     revoked_key,
 )
@@ -98,12 +98,12 @@ def _outcomes(response: httpx.Response, answer: McpAnswer) -> tuple[Outcome, Out
     return http_outcome(response), mcp_outcome(answer)
 
 
-async def _employees_dropped(served: Served, authorization: str) -> bool:
-    """Tell whether both surfaces answer the search and neither finds the EMPLOYEES canary."""
+async def _employees_found(served: Served, authorization: str, *, expected: bool) -> bool:
+    """Tell whether both surfaces answer the search and agree with ``expected`` on EMPLOYEES."""
     searched = await _both(served, authorization, _search(HR_QUERY))
     if _outcomes(*searched) != (AccessOutcome.ALLOWED,) * 2:
         return False
-    return all(EMPLOYEES_CANARY not in found for found in _canaries(*searched))
+    return all((EMPLOYEES_CANARY in found) is expected for found in _canaries(*searched))
 
 
 def _documents(response: httpx.Response, answer: McpAnswer) -> tuple[set[str], set[str]]:
@@ -125,7 +125,7 @@ async def test_revocation_applies_to_both_surfaces_within_60_seconds(surfaces: S
     find RECRUITING and neither finds EMPLOYEES. The world's points are untouched, because a
     revocation re-embeds nothing. The stack's points are not counted here, since this
     suite reads none of its stores; the HTTP demo's revocation test counts them. The
-    grant is given back before the test ends.
+    grant is given back, and found again on both surfaces, before the test ends.
 
     Kills: a revocation that never reaches the cached context; an MCP surface that keeps
     a caller of its own, so MCP still finds EMPLOYEES after HTTP stops; an MCP surface that
@@ -137,13 +137,12 @@ async def test_revocation_applies_to_both_surfaces_within_60_seconds(surfaces: S
 
     async with surfaces.serve() as served:
         admin = TenantAdmin(served, surfaces.admin_key)
-        before = await _both(served, authorization, _search(HR_QUERY))
-        await revoke_hr_employees(admin, surfaces)
-        try:
-            settled = await surfaces.past_ttl(partial(_employees_dropped, served, authorization))
+        employees_found = partial(_employees_found, served, authorization)
+        async with hr_employees_kept(admin, surfaces, partial(employees_found, expected=True)):
+            before = await _both(served, authorization, _search(HR_QUERY))
+            await revoke_hr_employees(admin, surfaces)
+            settled = await surfaces.past_ttl(partial(employees_found, expected=False))
             after = await _both(served, authorization, _search(HR_QUERY))
-        finally:
-            await restore_hr_employees(admin, surfaces)
 
     assert _canaries(*before) == (HR_CANARIES, HR_CANARIES)
     assert settled

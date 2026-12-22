@@ -51,6 +51,7 @@ _RETRY_THROUGH_AN_OUTAGE: Final = RetryPolicy(
 )
 """Keeps trying for about two hours, because an outage may last."""
 _SETTLE_FAILED_SLOT_PATCH: Final = "harborrag-settle-failed-slot"
+_NO_LATE_START_PATCH: Final = "harborrag-no-start-after-longest-wait"
 _SCHEDULED_START: Final = SearchAttributeKey.for_datetime("TemporalScheduledStartTime")
 
 
@@ -179,7 +180,11 @@ async def _wait_for_turn(
 async def _wait_then_start(
     request: ScheduleSlotInput, due_at: datetime, blocking: str | None
 ) -> SlotRunResult | None:
-    """Poll until the blocking run ends and the slot gets past ``queued``; ``None`` on timeout."""
+    """Poll until the blocking run ends and the slot gets past ``queued``; ``None`` on timeout.
+
+    A check can ride out an outage for hours, so the time is read again before the start. A
+    workflow that had already started late when this shipped replays that start.
+    """
     deadline = workflow.now() + LONGEST_WAIT
     delay = FIRST_POLL
     while workflow.now() < deadline:
@@ -187,6 +192,8 @@ async def _wait_then_start(
         delay = min(delay * 2, LONGEST_POLL)
         if blocking is not None and not await _run_ended(request, blocking):
             continue
+        if workflow.now() >= deadline and workflow.patched(_NO_LATE_START_PATCH):
+            return None
         start = await _run_slot(request, due_at, SlotAttempt.AFTER_WAIT)
         if start.outcome != "queued":
             return start
@@ -367,13 +374,12 @@ class ScheduleSlotActivities:
     async def release_waiting_slot(self, request: ScheduleSlotInput) -> None:
         """Let a later slot of the schedule wait.
 
-        A request without ``due_at`` comes from a release before 2.1.0, whose waiting
-        places name no slot and block no later one, so there is nothing to give back.
+        A request without ``due_at`` was scheduled by a release before 2.1.0, whose waiting
+        places name no slot; it gives back only such a place.
         """
-        if request.due_at is not None:
-            await self._schedules.release_waiting_slot(
-                ScheduleKey(request.tenant_id, request.schedule_id), request.due_at
-            )
+        await self._schedules.release_waiting_slot(
+            ScheduleKey(request.tenant_id, request.schedule_id), request.due_at
+        )
 
     def all(self) -> list[Callable[..., Any]]:
         """Every activity, for the worker."""

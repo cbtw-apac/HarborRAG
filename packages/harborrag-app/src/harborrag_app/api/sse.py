@@ -32,8 +32,8 @@ class StreamRecheck:
     """How an open event stream re-runs the key check of its request.
 
     Attributes:
-        check: Runs the key check again and returns how many seconds it holds; raises when
-            the key no longer reaches the route.
+        check: Runs the key check again and returns how many seconds it holds from then on;
+            raises when the key no longer reaches the route.
         due_at: Event loop time at which the request's own key check stops holding.
     """
 
@@ -69,7 +69,8 @@ async def rechecked_frames(
             await asyncio.wait({pending}, timeout=max(due - loop.time(), 0))
             if loop.time() >= due:
                 try:
-                    due = loop.time() + await recheck.check()
+                    holds_for = await recheck.check()
+                    due = loop.time() + holds_for
                 except Exception as exc:  # noqa: BLE001 - any failed check ends the stream closed
                     yield _refusal_frame(exc)
                     return

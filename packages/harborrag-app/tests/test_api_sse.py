@@ -158,6 +158,37 @@ async def test_a_passing_key_check_keeps_relaying_and_runs_each_time_it_lapses()
 
 
 @pytest.mark.asyncio
+async def test_a_slow_key_check_holds_from_when_it_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A check that takes 30 s and holds 5 s is not due again until 5 s after its answer.
+
+    Kills the mutant that reads the clock before the check: the result has lapsed on
+    arrival, so every frame waits for another check.
+    """
+    loop = asyncio.get_running_loop()
+    clock = [loop.time()]
+    monkeypatch.setattr(loop, "time", lambda: clock[0])
+    checks: list[float] = []
+
+    async def slow_check() -> float:
+        clock[0] += 30
+        checks.append(clock[0])
+        return 5
+
+    async def source() -> AsyncGenerator[bytes, None]:
+        for index in range(3):
+            yield sse_frame("progress", {"index": index})
+
+    recheck = StreamRecheck(slow_check, due_at=clock[0])
+
+    frames = [frame async for frame in rechecked_frames(source(), recheck=recheck)]
+
+    assert len(frames) == 3
+    assert len(checks) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_check_due_before_the_first_frame_runs_before_it_is_sent() -> None:
     """A request whose key check stopped holding is checked again before any frame.
 

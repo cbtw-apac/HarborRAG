@@ -71,6 +71,8 @@ NOT_FOUND_TEXT = "not_found: not found"
 TENANT_A_KEYS = tuple(key.name for key in CANARY_CORPUS.keys if key.tenant_id == TENANT_A)
 CANARY_TOKEN = re.compile(r"CANARY(?:-[A-Z]+)+")
 """A canary token, such as ``CANARY-EMPLOYEES`` or ``CANARY-EMPLOYEES-SUPERSEDED``, matched whole."""
+DOCUMENT_ID = re.compile(r"document:[0-9a-f]{64}|doc_canary_[\w-]+\.md")
+"""A document's ID, as ingestion gives it on a stack or as the in-process corpus names it."""
 DOCUMENTS_PER_SOURCE = 3
 """Each corpus source holds its canary document and two notes."""
 GRANTED_NARROWINGS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -135,6 +137,14 @@ def _tokens(serialized: str) -> set[str]:
     return tokens
 
 
+def _unlisted_documents(serialized: str, listed: set[str]) -> set[str]:
+    """Return each document that only one of a whole answer and its result list names.
+
+    A source's notes hold no canary token, so only their document IDs give them away.
+    """
+    return set(DOCUMENT_ID.findall(serialized)) ^ listed
+
+
 def _http_documents(response: httpx.Response) -> set[str]:
     """Return the document of each item of a successful search."""
     return {str(item["document_id"]) for item in response.json()["items"]}
@@ -192,8 +202,19 @@ def _answer_differences(cell: _Cell) -> list[str]:
         for surface, tokens in zip(("HTTP", "MCP"), found, strict=True)
         if tokens & expected.never_find
     ]
-    if _http_documents(cell.response) != _mcp_documents(cell.answer):
+    documents = (_http_documents(cell.response), _mcp_documents(cell.answer))
+    if documents[0] != documents[1]:
         differences.append(f"{label}: documents differ")
+    differences += [
+        f"{label}: {surface} names a document outside its results"
+        for surface, serialized, listed in zip(
+            ("HTTP", "MCP"),
+            (cell.response.text, cell.answer.serialized()),
+            documents,
+            strict=True,
+        )
+        if _unlisted_documents(serialized, listed)
+    ]
     token = cell.scenario.token
     if token is not None and any(
         tokens & {token} != expected.must_find & {token} for tokens in found
@@ -231,13 +252,15 @@ async def test_parity_holds(shared_surfaces: Surfaces, key_name: str) -> None:
     source, and a search naming each tenant. Who am I, every token search and naming the
     key's own tenant are allowed on both, and naming another tenant is not found on both.
     Who am I answers the same caller. Each allowed search finds the same documents, the
-    canaries the corpus expects for its token, and no canary the key must never find.
+    canaries the corpus expects for its token, and no canary the key must never find. No
+    answer names a document outside its own results, in any content block.
     Every failing scenario is listed before the test fails.
 
     Kills: MCP passing an un-narrowed or system context, so it finds more documents than
     HTTP; MCP and HTTP resolving the caller differently; one surface answering a refusal
     the other does not; both surfaces refusing who am I, a token search or the key's own
-    tenant alike, which would skip every canary check.
+    tenant alike, which would skip every canary check; and a further content block that
+    names a note of a source the key cannot read, which holds no canary.
     """
     async with shared_surfaces.serve() as served:
         cells = await _cells(served, shared_surfaces, key_name)
@@ -330,6 +353,8 @@ async def test_named_sources_and_projects_narrow_both_surfaces_alike(
         assert http_outcome(search.response) is AccessOutcome.ALLOWED, search.named
         documents = _http_documents(search.response)
         assert _mcp_documents(search.answer) == documents, search.named
+        for whole in (search.response.text, search.answer.serialized()):
+            assert _unlisted_documents(whole, documents) == set(), search.named
         assert len(documents) == DOCUMENTS_PER_SOURCE * len(source_keys), search.named
         canaries = {CANARY_CORPUS.source(key).canary for key in source_keys}
         assert _tokens(search.response.text) == canaries, search.named

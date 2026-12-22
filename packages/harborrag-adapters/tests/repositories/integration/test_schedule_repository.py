@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -30,6 +31,7 @@ from harborrag_core.contracts.errors import (
 from harborrag_core.domain.schedule import (
     QUEUE_WAIT_LIMIT,
     RECENT_SLOT_LIMIT,
+    EndedRun,
     Schedule,
     ScheduleFilter,
     SchedulePause,
@@ -73,6 +75,24 @@ def _slot(minute: int, *, manual: bool = False) -> ScheduleSlot:
     )
 
 
+def _run(minute: int) -> EndedRun:
+    """Return the run submitted ``minute`` minutes after the schedule was created."""
+    return EndedRun(f"ing-{minute}", _CREATED + timedelta(minutes=minute))
+
+
+async def _count(
+    sessions: SessionFactory, *runs: EndedRun | None, failed: bool = True
+) -> list[int]:
+    """Count ``runs`` on the ``nightly`` schedule, and return the failures after each."""
+    repository = SqlScheduleRepository(sessions)
+    return [
+        await repository.record_run_outcome(
+            tenant_id="acme", schedule_id="nightly", failed=failed, run=run
+        )
+        for run in runs
+    ]
+
+
 async def _ids(
     repository: SqlScheduleRepository, filters: ScheduleFilter, *, tenant_id: str = "acme"
 ) -> list[str]:
@@ -94,7 +114,7 @@ async def test_put_creates_then_overwrite_keeps_runtime_state(sessions: SessionF
         tenant_id="acme", schedule_id="nightly", next_run_at=next_run_at
     )
     await repository.record_run_outcome(
-        tenant_id="acme", schedule_id="nightly", failed=True, ingestion_id="ing-0"
+        tenant_id="acme", schedule_id="nightly", failed=True, run=_run(0)
     )
     assert await repository.claim_queue(tenant_id="acme", schedule_id="nightly", due_at=_DUE)
     await repository.record_slot(tenant_id="acme", schedule_id="nightly", slot=_slot(0))
@@ -272,7 +292,7 @@ async def test_set_paused_changes_state_once_and_resume_clears_failures(
         tenant_id="acme", schedule_id="nightly", next_run_at=_CREATED + timedelta(hours=1)
     )
     await repository.record_run_outcome(
-        tenant_id="acme", schedule_id="nightly", failed=True, ingestion_id="ing-0"
+        tenant_id="acme", schedule_id="nightly", failed=True, run=_run(0)
     )
 
     paused = await repository.set_paused(
@@ -312,22 +332,16 @@ async def test_set_paused_changes_state_once_and_resume_clears_failures(
 @pytest.mark.asyncio
 async def test_record_run_outcome_counts_failures_in_a_row(sessions: SessionFactory) -> None:
     repository = SqlScheduleRepository(sessions)
+    assert await _count(sessions, _run(1)) == [0]
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
 
     counts = [
-        await repository.record_run_outcome(
-            tenant_id="acme", schedule_id="nightly", failed=failed, ingestion_id=ingestion_id
-        )
-        for ingestion_id, failed in (("a", True), ("b", True), ("c", False), ("d", True))
+        *await _count(sessions, _run(1), _run(2)),
+        *await _count(sessions, _run(3), failed=False),
+        *await _count(sessions, _run(4)),
     ]
 
     assert counts == [1, 2, 0, 1]
-    assert (
-        await repository.record_run_outcome(
-            tenant_id="acme", schedule_id="missing", failed=True, ingestion_id="a"
-        )
-        == 0
-    )
 
 
 @pytest.mark.asyncio
@@ -340,14 +354,13 @@ async def test_record_run_outcome_counts_each_run_once(sessions: SessionFactory)
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
 
-    async def count(ingestion_id: str | None, *, failed: bool = True) -> int:
-        return await repository.record_run_outcome(
-            tenant_id="acme", schedule_id="nightly", failed=failed, ingestion_id=ingestion_id
-        )
-
-    counts = [await count("a"), await count("a"), await count("b"), await count("a")]
-    refused = [await count(None), await count(None)]
-    reset = [await count("ok", failed=False), await count("c"), await count("ok", failed=False)]
+    counts = await _count(sessions, _run(1), _run(1), _run(2), _run(1))
+    refused = await _count(sessions, None, None)
+    reset = [
+        *await _count(sessions, _run(3), failed=False),
+        *await _count(sessions, _run(4)),
+        *await _count(sessions, _run(3), failed=False),
+    ]
     for paused in (_PAUSE, None):
         await repository.set_paused(
             tenant_id="acme", schedule_id="nightly", paused=paused, actor="u_alex"
@@ -356,25 +369,84 @@ async def test_record_run_outcome_counts_each_run_once(sessions: SessionFactory)
     assert counts == [1, 1, 2, 2]
     assert refused == [3, 4]
     assert reset == [0, 1, 1]
-    assert await count("c") == 0
+    assert await _count(sessions, _run(4)) == [0]
 
 
 @pytest.mark.asyncio
-async def test_record_run_outcome_remembers_a_bounded_number_of_runs(
-    sessions: SessionFactory,
+@pytest.mark.parametrize("first", [(0, 1), (1, 0)], ids=["in-order", "second-run-counted-first"])
+async def test_record_run_outcome_never_counts_a_forgotten_run_again(
+    sessions: SessionFactory, first: tuple[int, int]
 ) -> None:
-    """Kills the mutant that keeps every run, so the row grows for as long as it is used."""
+    """The schedule remembers a bounded number of runs, and the older ones stay counted.
+
+    Two followers may count their runs in another order than the runs were submitted in.
+
+    Kills the mutants: every run remembered, so the row grows for as long as it is used; a
+    forgotten run counted again; and the run counted first forgotten, not the one submitted
+    first, so the later one of two swapped runs counts again.
+    """
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
-    runs = [f"ing-{number}" for number in range(_COUNTED_RUN_LIMIT + 3)]
+    runs = [_run(minute) for minute in (*first, *range(2, _COUNTED_RUN_LIMIT + 1))]
 
-    for ingestion_id in runs:
-        await repository.record_run_outcome(
-            tenant_id="acme", schedule_id="nightly", failed=True, ingestion_id=ingestion_id
-        )
+    counts = await _count(sessions, *runs)
+    repeated = await _count(sessions, *runs)
 
+    assert counts == list(range(1, len(runs) + 1))
+    assert set(repeated) == {len(runs)}
     async with sessions() as session:
-        assert await session.scalar(sa.select(ScheduleRow.counted_runs)) == runs[3:]
+        remembered = await session.scalar(sa.select(ScheduleRow.counted_runs))
+    assert remembered is not None
+    assert [entry.split()[-1] for entry in remembered] == [
+        f"ing-{minute}" for minute in range(1, _COUNTED_RUN_LIMIT + 1)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_record_run_outcome_ignores_a_run_of_a_deleted_schedule_with_the_same_id(
+    sessions: SessionFactory,
+) -> None:
+    """Its count can be retried for hours, long enough to delete and create the schedule again.
+
+    A schedule only put again keeps its creation time, so its running run still counts.
+
+    Kills the mutant that counts by the schedule's ID alone.
+    """
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+    await repository.put(
+        _schedule("nightly", created_at=_CREATED + timedelta(minutes=5)),
+        expected_version=None,
+        create_only=False,
+    )
+    still_its_own = await _count(sessions, _run(1))
+
+    await repository.delete(tenant_id="acme", schedule_id="nightly")
+    await repository.put(
+        _schedule("nightly", created_at=_CREATED + timedelta(minutes=5)),
+        expected_version=None,
+        create_only=True,
+    )
+
+    assert still_its_own == [1]
+    assert await _count(sessions, _run(4), _run(5)) == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_record_run_outcome_counts_every_one_of_several_runs_at_once(
+    sessions: SessionFactory,
+) -> None:
+    """SQLite ignores ``FOR UPDATE``, so the count takes its writer lock before it reads.
+
+    Kills the mutant that only reads with ``FOR UPDATE``: two counts read the same row and
+    one is lost.
+    """
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+
+    counts = await asyncio.gather(*(_count(sessions, _run(minute)) for minute in range(8)))
+
+    assert sorted(count for (count,) in counts) == list(range(1, 9))
 
 
 @pytest.mark.asyncio
@@ -429,17 +501,52 @@ async def test_claim_queue_refuses_a_slot_already_recorded(sessions: SessionFact
 
 
 @pytest.mark.asyncio
-async def test_claim_queue_takes_over_a_mark_that_names_no_slot(sessions: SessionFactory) -> None:
-    """A slot that waited during the upgrade holds a mark that no release can match.
+@pytest.mark.parametrize("named", [True, False], ids=["named", "scheduled-before-the-upgrade"])
+async def test_a_mark_that_names_no_slot_holds_until_its_own_slot_releases_it(
+    sessions: SessionFactory, named: bool
+) -> None:
+    """A slot that waited during the upgrade from 2.0 still waits, so no second one may.
 
-    Kills the mutant that respects it: later slots are then skipped for up to 25 hours.
+    A later slot that failed to start gives back its own place only. The waiting slot then
+    releases the mark by its due time, or by none when 2.0 had already scheduled the release.
+
+    Kills the mutants: a mark with no name taken over; one that any release clears; and one
+    that no release clears, so later slots are skipped for up to 25 hours.
     """
     repository = SqlScheduleRepository(sessions)
     await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
+    waiting_since = datetime.now(UTC)
+    own_due = waiting_since - timedelta(seconds=2) if named else None
+    later_due = waiting_since + timedelta(minutes=15)
     async with sessions.begin() as session:
-        await session.execute(sa.update(ScheduleRow).values(queued_at=datetime.now(UTC)))
+        await session.execute(sa.update(ScheduleRow).values(queued_at=waiting_since))
 
+    async def claim() -> bool:
+        return await repository.claim_queue(
+            tenant_id="acme", schedule_id="nightly", due_at=later_due
+        )
+
+    held = await claim()
+    await repository.release_queue(tenant_id="acme", schedule_id="nightly", due_at=later_due)
+    still_held = await claim()
+    await repository.release_queue(tenant_id="acme", schedule_id="nightly", due_at=own_due)
+
+    assert (held, still_held) == (False, False)
+    assert await claim()
+
+
+@pytest.mark.asyncio
+async def test_a_release_that_names_no_slot_leaves_a_named_mark(sessions: SessionFactory) -> None:
+    """Kills the mutant that clears every mark when the release names no slot."""
+    repository = SqlScheduleRepository(sessions)
+    await repository.put(_schedule("nightly"), expected_version=None, create_only=True)
     assert await repository.claim_queue(tenant_id="acme", schedule_id="nightly", due_at=_DUE)
+
+    await repository.release_queue(tenant_id="acme", schedule_id="nightly", due_at=None)
+
+    assert not await repository.claim_queue(
+        tenant_id="acme", schedule_id="nightly", due_at=_NEXT_DUE
+    )
 
 
 @pytest.mark.asyncio
@@ -468,7 +575,7 @@ async def test_runtime_writes_leave_the_version_alone(sessions: SessionFactory) 
 
     await repository.set_next_run_at(tenant_id="acme", schedule_id="nightly", next_run_at=_CREATED)
     await repository.record_run_outcome(
-        tenant_id="acme", schedule_id="nightly", failed=True, ingestion_id="ing-0"
+        tenant_id="acme", schedule_id="nightly", failed=True, run=_run(0)
     )
     await repository.claim_queue(tenant_id="acme", schedule_id="nightly", due_at=_DUE)
     await repository.release_queue(tenant_id="acme", schedule_id="nightly", due_at=_DUE)

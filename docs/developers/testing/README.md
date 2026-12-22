@@ -391,7 +391,8 @@ the parity suite by itself, export both URLs and run
 The API allows one user 60 searches a minute by default, so both suites send one user's
 searches at least 1.2 seconds apart. The parity suite revokes HR's grant on the `employees`
 source and restores it, and leaves the reusable group `mcp-legacy-all` with no grant and no
-live key.
+live key of its own. If a run is interrupted, the next one restores HR's grant and revokes the
+leftover keys and grants before it uses either.
 
 **Optional PostgreSQL outage.** This stops the entire database container, including any
 Temporal databases it hosts. Use only a dedicated test container whose data survives a

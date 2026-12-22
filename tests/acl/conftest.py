@@ -89,8 +89,13 @@ IN_PROCESS_KINDS = [
 The live worlds share the ``acl_postgres`` xdist group with the other PostgreSQL tests,
 because they all set the search login's password.
 """
-STACK_KIND = pytest.param(STACK, marks=pytest.mark.e2e)
-"""The running stack, which only a developer's ``make acl-e2e`` run selects."""
+STACK_KIND = pytest.param(STACK, marks=[pytest.mark.e2e, pytest.mark.xdist_group("acl_postgres")])
+"""The running stack, which only a developer's ``make acl-e2e`` run selects.
+
+Its tests take turns with each other and with the app's HTTP suites, which share the
+``acl_postgres`` xdist group and may run on the same stack: both remove a grant that the
+others need, and would find less than the corpus expects.
+"""
 _KINDS = {
     "world_kind": ("world", "surfaces"),
     "shared_world_kind": ("shared_world", "shared_surfaces"),

@@ -28,7 +28,8 @@ class ScheduleRow(Base):
 
     ``paused_at`` set means paused. ``queued_at`` marks when one slot started to wait
     for the connection's current run, and ``queued_due_at`` names that slot by its due
-    time. ``counted_runs`` lists the last runs counted in ``consecutive_failures``.
+    time. ``counted_runs`` lists the runs counted in ``consecutive_failures`` that were
+    submitted last, each as its submission time and ID, oldest first.
     """
 
     __tablename__ = "schedules"

@@ -285,7 +285,9 @@ the schedule started keeps going. Deleting a connection, or a project with
   `Paused after <n> failed runs in a row (<error_category>)`, and the API logs
   `Schedule paused after failed runs schedule_id=<schedule_id> failures=<n>`. A
   succeeded run resets the count, a cancelled run leaves it as it is, and a run still
-  going after 7 days is not counted. Resume the schedule once the cause is fixed.
+  going after 7 days is not counted. When you delete a schedule and create another with the
+  same ID, the runs of the deleted one do not count toward the new one. Resume the schedule
+  once the cause is fixed.
 - While a slot waits for a run, or follows the run it started, it rides out a database
   outage of up to about two hours. After a longer one, a waiting slot does not start its
   run, and a followed run is not counted.
