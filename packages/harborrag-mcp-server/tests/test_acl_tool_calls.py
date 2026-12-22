@@ -47,7 +47,7 @@ from harborrag_core.schemas.ids import SourceId, TenantId, new_grant_id
 from harborrag_core.security import AccessContext
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
+    TENANT_A,
     TENANT_B,
     CanaryGrant,
     CanaryGroup,
@@ -116,7 +116,7 @@ async def _all_tenants_caller(access: CanaryAccess) -> CallerAccess:
     every_tenant = Grant(
         new_grant_id(),
         access.store.group_id("ACL-Admins"),
-        ResourceRef(TenantId(CBTW), all_tenants=True),
+        ResourceRef(TenantId(TENANT_A), all_tenants=True),
         GrantRole.ADMIN,
     )
     return CallerAccess(
@@ -134,7 +134,7 @@ def _seed_all_tenants_grant(access: CanaryAccess, group_name: str) -> None:
         Grant(
             new_grant_id(),
             access.store.group_id(group_name),
-            ResourceRef(TenantId(CBTW), all_tenants=True),
+            ResourceRef(TenantId(TENANT_A), all_tenants=True),
             GrantRole.READER,
         )
     )
@@ -246,7 +246,7 @@ async def test_playground_refuses_a_token_without_a_caller() -> None:
     app, _ = served_app(access, tools=[recording], owner_token=OWNER_TOKEN)
 
     async with app.router.lifespan_context(app):  # type: ignore[attr-defined]
-        response = await _playground(app, OWNER_TOKEN, RECORDING_PROBE, {"tenant_id": CBTW})
+        response = await _playground(app, OWNER_TOKEN, RECORDING_PROBE, {"tenant_id": TENANT_A})
 
     assert (response.status_code, response.json()) == (
         403,
@@ -269,14 +269,16 @@ async def test_caller_without_tenant_gets_own_tenant_scope() -> None:
 
     assert recording.contexts[0].access == AccessContext(
         principal_id=f"user:{access.store.user_id('hr.user')}",
-        tenant_id=TenantId(CBTW),
+        tenant_id=TenantId(TENANT_A),
         scope=AccessScope(
-            tenant_id=TenantId(CBTW),
+            tenant_id=TenantId(TENANT_A),
             coverage=ScopeCoverage.PARTIAL,
-            source_ids=frozenset({SourceId("src_canary_cpm"), SourceId("src_canary_rhr")}),
+            source_ids=frozenset(
+                {SourceId("src_canary_employees"), SourceId("src_canary_recruiting")}
+            ),
         ),
     )
-    assert recording.arguments[0]["tenant_id"] == CBTW
+    assert recording.arguments[0]["tenant_id"] == TENANT_A
 
 
 async def test_tenant_b_as_tool_argument_is_not_found_and_reads_nothing() -> None:
@@ -338,8 +340,8 @@ async def test_tenant_header_is_ignored() -> None:
         ) as client:
             await client.call_tool(RECORDING_PROBE, {})
 
-    assert recording.arguments[0]["tenant_id"] == CBTW
-    assert recording.contexts[0].access.tenant_id == CBTW
+    assert recording.arguments[0]["tenant_id"] == TENANT_A
+    assert recording.contexts[0].access.tenant_id == TENANT_A
 
 
 async def test_identity_arguments_are_refused_before_the_tool_runs() -> None:
@@ -366,11 +368,11 @@ async def test_migrated_all_tenants_key_naming_another_tenant_is_not_found() -> 
     """
     corpus = dataclasses.replace(
         CANARY_CORPUS,
-        groups=(*CANARY_CORPUS.groups, CanaryGroup("mcp-legacy-owner", CBTW)),
-        grants=(*CANARY_CORPUS.grants, CanaryGrant("mcp-legacy-owner", GrantRole.READER, CBTW)),
+        groups=(*CANARY_CORPUS.groups, CanaryGroup("mcp-legacy-owner", TENANT_A)),
+        grants=(*CANARY_CORPUS.grants, CanaryGrant("mcp-legacy-owner", GrantRole.READER, TENANT_A)),
         keys=(
             *CANARY_CORPUS.keys,
-            CanaryKey("legacy.mcp", CallerKind.SERVICE, CBTW, ("mcp-legacy-owner",)),
+            CanaryKey("legacy.mcp", CallerKind.SERVICE, TENANT_A, ("mcp-legacy-owner",)),
         ),
     )
     access = canary_access(corpus)
@@ -384,7 +386,7 @@ async def test_migrated_all_tenants_key_naming_another_tenant_is_not_found() -> 
 
     assert str(raised.value) == NOT_FOUND_TEXT
     (context,) = recording.contexts
-    assert context.access.scope == AccessScope.whole_tenant(TenantId(CBTW))
+    assert context.access.scope == AccessScope.whole_tenant(TenantId(TENANT_A))
 
 
 async def test_all_mode_caller_must_name_a_tenant() -> None:
@@ -439,9 +441,9 @@ async def test_call_without_a_caller_is_refused(monkeypatch: pytest.MonkeyPatch)
     registry = McpServer(tools=[recording], audit=McpAuditLog(), access=access.service)
 
     with pytest.raises(HarborAuthError):
-        await registry.call_tool(RECORDING_PROBE, {"tenant_id": CBTW})
+        await registry.call_tool(RECORDING_PROBE, {"tenant_id": TENANT_A})
     with pytest.raises(HarborAuthError):
-        await call_tool("vector_search", {"query": "q", "tenant_id": CBTW})
+        await call_tool("vector_search", {"query": "q", "tenant_id": TENANT_A})
 
     assert recording.contexts == []
 
@@ -456,7 +458,7 @@ async def test_per_tenant_configuration_follows_the_resolved_tenant() -> None:
     registry.configuration = McpConfigurationStore(
         path=registry.configuration.path,  # type: ignore[union-attr]
         configuration=McpConfiguration.model_validate(
-            {"tenants": {CBTW: {"tools": {RECORDING_PROBE: {"enabled": False}}}}}
+            {"tenants": {TENANT_A: {"tools": {RECORDING_PROBE: {"enabled": False}}}}}
         ),
         specs=[tool.spec for tool in registry.tools or ()],
         audit=registry.audit,
@@ -524,7 +526,7 @@ async def test_tenant_top_k_override_is_read_only_for_the_resolved_tenant() -> N
     await registry.call_tool("vector_search", {"query": "q"}, caller=hr)
 
     assert refused == []
-    assert provider.tenants == [CBTW]
+    assert provider.tenants == [TENANT_A]
 
 
 async def test_whoami_matches_the_caller_summary_and_drops_recruitment_within_60_seconds() -> None:
@@ -970,7 +972,7 @@ async def test_another_key_of_the_same_principal_cannot_use_a_keys_session(store
     Kills: a session bound to the caller's principal, which lets every key of a principal
     join or end the others' sessions, and a constant binding, which lets any key in.
     """
-    second = CanaryKey(SECOND_SERVICE_KEY, CallerKind.SERVICE, CBTW, (WORKFLOW_GROUP,))
+    second = CanaryKey(SECOND_SERVICE_KEY, CallerKind.SERVICE, TENANT_A, (WORKFLOW_GROUP,))
     access = canary_access(dataclasses.replace(CANARY_CORPUS, keys=(*CANARY_CORPUS.keys, second)))
     principals = {
         (await _caller(access, name)).caller.principal_id

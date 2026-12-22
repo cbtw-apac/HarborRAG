@@ -30,6 +30,8 @@ _VERSIONS = Path(control_plane.__file__).parent / "alembic" / "versions"
 _MIGRATION = _VERSIONS / "0051_mcp_reader_grants.py"
 _KEY_MOVE_MIGRATION = _VERSIONS / "0055_mcp_keys_to_access_keys.py"
 _LOCK_TIMEOUT = "SET LOCAL lock_timeout = '5s'"
+OTHER_LOGIN = "harbor_owner"
+"""A login that is not the MCP server's."""
 
 
 class _RecordingOp:
@@ -204,6 +206,10 @@ class _Connection:
         self.names = names
         self.statement: TextClause | None = None
 
+    async def scalar(self, statement: TextClause) -> str:
+        assert str(statement) == "SELECT session_user"
+        return OTHER_LOGIN
+
     async def scalars(self, statement: TextClause) -> Iterator[str]:
         self.statement = statement
         return iter(self.names)
@@ -227,7 +233,9 @@ class _UnreachableEngine:
 async def test_tables_beyond_reader_grants_returns_the_readable_tables_off_the_list() -> None:
     """Write, database and schema entries are never on the list, so they always come back.
 
-    Kills the mutant that filters a write on an allow-listed table out with its name.
+    The answer names the login the server reports, not the MCP login. Kills the mutants: a
+    write on an allow-listed table filtered out with its name, and the login assumed to be
+    ``harborrag_mcp``.
     """
     connection = _Connection(
         (
@@ -241,28 +249,31 @@ async def test_tables_beyond_reader_grants_returns_the_readable_tables_off_the_l
         )
     )
 
-    beyond = await tables_beyond_reader_grants(_Engine(connection))  # type: ignore[arg-type]  # a stand-in engine
+    reach = await tables_beyond_reader_grants(_Engine(connection))  # type: ignore[arg-type]  # a stand-in engine
 
-    assert beyond == (
+    assert reach.beyond == (
         "ingestion_tasks",
         "mcp_api_keys",
         "write acl_api_keys",
         "database harbor",
         "schema public",
     )
-    assert connection.statement is not None
-    assert connection.statement.compile().params["login"] == MCP_READER_LOGIN
+    assert reach.login == OTHER_LOGIN
 
 
 @pytest.mark.asyncio
 async def test_tables_beyond_reader_grants_keys_on_the_session_user() -> None:
-    """``ALTER ROLE <login> SET role`` changes ``current_user`` but not the session user."""
+    """``ALTER ROLE <login> SET role`` changes ``current_user`` but not the session user.
+
+    Kills: a filter on one login's name, which answers nothing for every other login.
+    """
     connection = _Connection(())
 
     await tables_beyond_reader_grants(_Engine(connection))  # type: ignore[arg-type]  # a stand-in engine
 
     assert connection.statement is not None
-    assert "session_user = :login" in str(connection.statement)
+    assert "pg_has_role(session_user" in str(connection.statement)
+    assert "session_user =" not in str(connection.statement)
     assert "current_user" not in str(connection.statement)
 
 
@@ -271,7 +282,9 @@ async def test_tables_beyond_reader_grants_is_empty_when_only_allowed_tables_are
     """A reader that can read only the allow-listed tables has no table beyond its grants."""
     connection = _Connection(tuple(sorted(MCP_READER_TABLES)))
 
-    assert await tables_beyond_reader_grants(_Engine(connection)) == ()  # type: ignore[arg-type]  # a stand-in engine
+    reach = await tables_beyond_reader_grants(_Engine(connection))  # type: ignore[arg-type]  # a stand-in engine
+
+    assert reach.beyond == ()
 
 
 @pytest.mark.asyncio

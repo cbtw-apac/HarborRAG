@@ -38,9 +38,9 @@ It leaves out:
 
 - Unanswered user messages and assistant messages without a question.
 - Partial or empty answers.
-- Answers the history would show redacted to the asking key: those made under other
-  access than the key has in the tenant now, and every answer stored before 2.1.0. Their
-  questions stay. The classic-mode scope check reads the same three exchanges and sends
+- Exchanges whose answer the history would show redacted to the asking key: those made
+  under other access than the key has in the tenant now, and every one stored before
+  2.1.0. The question is left out with its answer. The classic-mode scope check reads the same three exchanges and sends
   each such answer empty. See [Redacted answers](#redacted-answers).
 
 The model's context budget may keep fewer exchanges. If history cannot be read,

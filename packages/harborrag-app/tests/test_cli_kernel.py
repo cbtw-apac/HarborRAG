@@ -193,7 +193,7 @@ def test_an_unknown_profile_is_a_usage_error(
         pytest.param(("flag", " acme "), id="flag-padded"),
         pytest.param(("environment", "acme\n"), id="environment-line-break"),
         pytest.param(("profile", "acme\x00"), id="profile-nul"),
-        pytest.param(("profile", "acme​"), id="profile-zero-width-space"),
+        pytest.param(("profile", "acme\u200b"), id="profile-zero-width-space"),
     ],
 )
 def test_a_tenant_with_a_refused_character_is_refused_before_any_operation(

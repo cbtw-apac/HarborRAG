@@ -34,11 +34,7 @@ from fastapi.testclient import TestClient
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.auth.access import api_routes, authorize_request
-from harborrag_app.api.settings import (
-    REMOVED_AUTH_VARIABLES,
-    ApiSettings,
-    reject_removed_auth_settings,
-)
+from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.contract import (
     OPERATIONS,
     OperationSpec,
@@ -64,7 +60,7 @@ from harborrag_core.schemas.ids import (
 )
 from harborrag_core.security.access_rules import Action
 from harborrag_core.security.api_keys import generate_key
-from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, TENANT_B
+from harborrag_core.security.canary_corpus import PROJECT_A, TENANT_A, TENANT_B
 from harborrag_core.security.grants import (
     Caller,
     CallerAccess,
@@ -73,6 +69,7 @@ from harborrag_core.security.grants import (
     GrantRole,
     ResourceRef,
 )
+from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
 from harborrag_engine.security.access_service import AccessService
 from harborrag_runtime.application.control_plane.connection_models import ConnectionRuns
 from harborrag_runtime.application.control_plane.projects import ProjectService
@@ -196,7 +193,7 @@ def world() -> ConnectionWorld:
     """Connection services over fakes, with one canary project and one acme project."""
     return connection_world(
         [
-            Project(id=PROJECT_A, name="Project A", collection="canary_a", tenant_id=CBTW),
+            Project(id=PROJECT_A, name="Project A", collection="canary_a", tenant_id=TENANT_A),
             Project(id="demo", name="Demo", collection="demo", tenant_id="acme"),
         ]
     )
@@ -242,7 +239,7 @@ def _old_jwt() -> str:
     claims = {
         "sub": "u_alex",
         "role": "owner",
-        "tenants": [CBTW],
+        "tenants": [TENANT_A],
         "iat": now,
         "exp": now + 300,
         "iss": "harborrag",
@@ -420,10 +417,10 @@ def test_bypass_forged_tenant_header_is_not_found(
 
 def test_own_tenant_named_explicitly_is_allowed(client: TestClient, access: AccessFixture) -> None:
     """Kills a guard that refuses any named tenant, the caller's own included."""
-    response = client.get("/v1/me", headers=access.headers("hr.user", **{"X-Tenant-Id": CBTW}))
+    response = client.get("/v1/me", headers=access.headers("hr.user", **{"X-Tenant-Id": TENANT_A}))
 
     assert response.status_code == 200
-    assert response.json()["tenant_id"] == CBTW
+    assert response.json()["tenant_id"] == TENANT_A
 
 
 def test_tenant_header_and_query_must_agree(client: TestClient, access: AccessFixture) -> None:
@@ -431,7 +428,7 @@ def test_tenant_header_and_query_must_agree(client: TestClient, access: AccessFi
     response = client.get(
         "/v1/me",
         params={"tenant_id": TENANT_B},
-        headers=access.headers("hr.user", **{"X-Tenant-Id": CBTW}),
+        headers=access.headers("hr.user", **{"X-Tenant-Id": TENANT_A}),
     )
 
     assert response.status_code == 422
@@ -452,8 +449,8 @@ def test_tenant_query_reaches_routes_with_a_query_model(
     headers = access.headers("acl.admin")
 
     plain = client.request(method, path, headers=headers)
-    named = client.request(method, path, params={"tenant_id": CBTW}, headers=headers)
-    typo = client.request(method, path, params={"tenant_idd": CBTW}, headers=headers)
+    named = client.request(method, path, params={"tenant_id": TENANT_A}, headers=headers)
+    typo = client.request(method, path, params={"tenant_idd": TENANT_A}, headers=headers)
 
     assert named.status_code == plain.status_code != 422
     assert typo.status_code == 422
@@ -584,6 +581,13 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
             ("tenant_id must name one tenant, not *", "X-Tenant-Id"),
             id="wildcard-header",
         ),
+        pytest.param({"tenant_id": "-acme"}, {}, (TENANT_ID_MESSAGE, "tenant_id"), id="dash-query"),
+        pytest.param(
+            {"tenant_id": "*"},
+            {"X-Tenant-Id": "*"},
+            ("tenant_id must name one tenant, not *", "X-Tenant-Id"),
+            id="wildcard-in-both",
+        ),
     ],
 )
 def test_malformed_tenant_is_refused_before_the_access_check(
@@ -593,7 +597,9 @@ def test_malformed_tenant_is_refused_before_the_access_check(
     headers: dict[str, str],
     expected: tuple[str, str],
 ) -> None:
-    """A tenant no tenant record accepts answers 422 unread, with the text MCP gives.
+    """A tenant ID that breaks the rule answers 422 unread, with the text MCP gives.
+
+    The error names the field that carried it.
 
     The key reaches every tenant, so a malformed tenant that got through would be looked
     up in the permission store, where PostgreSQL cannot hold a NUL.
@@ -604,13 +610,14 @@ def test_malformed_tenant_is_refused_before_the_access_check(
     on; ``*`` passed on, which fails the access scope and answers 500; the header's length
     checked before its characters, which answers a NUL with the length text; a
     whitespace-only tenant read as naming none, which reads the key's own tenant where MCP
-    refuses the call.
+    refuses the call; a malformed header reported as the query parameter the caller never
+    sent; an ID no store can be named after passed on, which answers not found.
     """
     access.store.seed_grant(
         Grant(
             new_grant_id(),
             access.store.group_id("Engineering"),
-            ResourceRef(TenantId(CBTW), all_tenants=True),
+            ResourceRef(TenantId(TENANT_A), all_tenants=True),
             GrantRole.READER,
         )
     )
@@ -621,6 +628,39 @@ def test_malformed_tenant_is_refused_before_the_access_check(
     assert response.status_code == 422
     assert (error["message"], error["details"][0]["field"]) == expected
     assert access.store.calls["locate"] == 0
+
+
+@pytest.mark.parametrize("case", ["missing", "wrong_secret"])
+@pytest.mark.parametrize(
+    ("params", "headers"),
+    [
+        pytest.param({"tenant_id": TENANT_B}, {"X-Tenant-Id": TENANT_A}, id="disagreeing"),
+        pytest.param({"tenant_id": "T" * 129}, {}, id="long_query"),
+        pytest.param({}, {"X-Tenant-Id": "T" * 129}, id="long_header"),
+        pytest.param({}, {"X-Tenant-Id": "acme corp"}, id="malformed_header"),
+    ],
+)
+def test_bad_key_is_401_before_the_tenant_is_read(
+    client: TestClient,
+    access: AccessFixture,
+    case: str,
+    params: dict[str, str],
+    headers: dict[str, str],
+) -> None:
+    """Kills the tenant validated before the key, which answers a caller without one 422."""
+    response = client.get(
+        "/v1/me", params=params, headers={**_bad_credential(case, access), **headers}
+    )
+
+    assert response.status_code == 401
+    assert envelope(response) == UNAUTHENTICATED
+
+
+def test_over_long_tenant_header_is_refused(client: TestClient, access: AccessFixture) -> None:
+    """Kills the header's 128-character limit lost when the key check moved before it."""
+    response = client.get("/v1/me", headers=access.headers("hr.user", **{"X-Tenant-Id": "T" * 129}))
+
+    assert response.status_code == 422
 
 
 def test_route_query_subclass_may_not_declare_tenant_id() -> None:
@@ -653,7 +693,7 @@ def test_bypass_identity_in_request_fields_is_ignored(
     body = response.json()
     assert response.status_code == 200
     assert body["principal_id"] == f"user:{access.store.user_id('hr.user')}"
-    assert (body["tenant_id"], body["role"]) == (CBTW, "reader")
+    assert (body["tenant_id"], body["role"]) == (TENANT_A, "reader")
 
 
 def _state(world: ConnectionWorld) -> tuple[object, ...]:
@@ -792,8 +832,8 @@ def _grant(role: GrantRole, target: ResourceRef) -> Grant:
     return Grant(new_grant_id(), new_group_id(), target, role)
 
 
-_TENANT = ResourceRef(TenantId(CBTW))
-_PROJECT = ResourceRef(TenantId(CBTW), ProjectId(PROJECT_A))
+_TENANT = ResourceRef(TenantId(TENANT_A))
+_PROJECT = ResourceRef(TenantId(TENANT_A), ProjectId(PROJECT_A))
 _OTHER_TENANT = ResourceRef(TenantId(TENANT_B))
 
 
@@ -825,20 +865,20 @@ def test_principal_role_counts_only_tenant_wide_grants(
     grants: tuple[Grant, ...], role: str
 ) -> None:
     """Kills the highest role taken over every grant instead of the tenant-wide ones."""
-    caller = Caller(CallerKind.USER, new_user_id(), TenantId(CBTW))
+    caller = Caller(CallerKind.USER, new_user_id(), TenantId(TENANT_A))
 
-    principal = principal_for(_caller_access(caller, grants), TenantId(CBTW))
+    principal = principal_for(_caller_access(caller, grants), TenantId(TENANT_A))
 
     assert principal.role == role
     assert principal.subject == caller.principal_id
     assert principal.user_id == str(caller.id)
-    assert principal.tenant_ids == frozenset({CBTW})
+    assert principal.tenant_ids == frozenset({TENANT_A})
     assert principal.token_kind == "api_key"
 
 
 def test_principal_defaults_to_an_api_key_credential() -> None:
     """Kills the default left at the removed ``jwt``, which records a key's caller as a user."""
-    principal = Principal("user:usr_default", "reader", frozenset({CBTW}))
+    principal = Principal("user:usr_default", "reader", frozenset({TENANT_A}))
 
     assert (principal.token_kind, principal.kind) == ("api_key", "api_key")
 
@@ -847,32 +887,32 @@ def test_principal_defaults_to_an_api_key_credential() -> None:
 def test_principal_refuses_a_blank_user_id(user_id: str) -> None:
     """Kills the blank-user check removed, which would key sessions to an empty owner."""
     with pytest.raises(ValueError, match="must not be blank"):
-        Principal("user:usr_blank", "reader", frozenset({CBTW}), user_id=user_id)
+        Principal("user:usr_blank", "reader", frozenset({TENANT_A}), user_id=user_id)
 
 
 def test_principal_for_service_key_acts_as_its_group() -> None:
     """Kills a service key's user ID taken from the bare group ID, which a user ID could match."""
     group_id = new_group_id()
-    caller = Caller(CallerKind.SERVICE, group_id, TenantId(CBTW))
+    caller = Caller(CallerKind.SERVICE, group_id, TenantId(TENANT_A))
 
-    principal = principal_for(_caller_access(caller, ()), TenantId(CBTW))
+    principal = principal_for(_caller_access(caller, ()), TenantId(TENANT_A))
 
     assert principal.subject == principal.user_id == f"group:{group_id}"
 
 
-def test_principal_for_moved_key_acts_as_its_legacy_owner() -> None:
-    """A key moved by migration 0055 owns sessions as its old owner, and acts as its group.
+def test_principal_for_a_moved_key_acts_as_its_old_owner() -> None:
+    """Kills a moved key's sessions keyed by its new group, where its holder cannot reach them.
 
-    Kills the mutant: ``legacy_owner`` ignored by ``principal_for``, which keys the moved
-    key's sessions and replays to its group and loses the old owner's conversations.
+    The subject stays the group, which the rate limit counts by.
     """
     group_id = new_group_id()
-    caller = Caller(CallerKind.SERVICE, group_id, TenantId(CBTW))
-    moved = replace(_caller_access(caller, ()), legacy_owner="user-alex")
+    caller = Caller(CallerKind.SERVICE, group_id, TenantId(TENANT_A))
+    access = replace(_caller_access(caller, ()), legacy_owner="user-alex")
 
-    principal = principal_for(moved, TenantId(CBTW))
+    principal = principal_for(access, TenantId(TENANT_A))
 
-    assert (principal.subject, principal.user_id) == (f"group:{group_id}", "user-alex")
+    assert principal.user_id == "user-alex"
+    assert principal.subject == f"group:{group_id}"
 
 
 @pytest.mark.parametrize(
@@ -888,46 +928,12 @@ def test_scope_records_a_personal_key_as_a_user_and_a_service_key_as_a_key(
     the runs people start with their own keys.
     """
     caller_id = new_user_id() if kind is CallerKind.USER else new_group_id()
-    access = _caller_access(Caller(kind, caller_id, TenantId(CBTW)), ())
+    access = _caller_access(Caller(kind, caller_id, TenantId(TENANT_A)), ())
 
-    scope = Scope(principal_for(access, TenantId(CBTW)), CBTW, access=access)
+    scope = Scope(principal_for(access, TenantId(TENANT_A)), TENANT_A, access=access)
 
     assert scope.actor_type == actor_type
     assert scope.actor == access.caller.principal_id
-
-
-@pytest.mark.parametrize("name", ["HARBORRAG_AUTH_MODE", "HARBORRAG_AUTH_SECRET"])
-def test_removed_auth_settings_refuse_start(name: str) -> None:
-    """Kills the removed setting silently ignored."""
-    with pytest.raises(HarborConfigurationError) as raised:
-        reject_removed_auth_settings({name: "none"})
-
-    assert name in REMOVED_AUTH_VARIABLES
-    assert name in str(raised.value)
-    reject_removed_auth_settings({name: ""})
-
-
-def test_removed_auth_setting_message_never_holds_its_value() -> None:
-    """Kills a refusal that echoes the old signing secret."""
-    secret = "sentinel-signing-secret-0123456789abcdef"
-
-    with pytest.raises(HarborConfigurationError) as raised:
-        reject_removed_auth_settings({"HARBORRAG_AUTH_SECRET": secret})
-
-    assert secret not in str(raised.value)
-
-
-def test_mcp_auth_mode_is_not_a_removed_setting() -> None:
-    """Kills a refusal that matches the MCP server's own ``HARBORRAG_MCP_AUTH_MODE``."""
-    reject_removed_auth_settings({"HARBORRAG_MCP_AUTH_MODE": "api_key"})
-
-
-def test_app_factory_refuses_a_removed_auth_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Kills the factory not calling ``reject_removed_auth_settings``."""
-    monkeypatch.setenv("HARBORRAG_AUTH_MODE", "none")
-
-    with pytest.raises(HarborConfigurationError, match="HARBORRAG_AUTH_MODE"):
-        create_fastapi_app(ApiSettings())
 
 
 def test_raw_key_never_logged(

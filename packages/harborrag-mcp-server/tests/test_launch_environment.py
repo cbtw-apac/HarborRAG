@@ -11,8 +11,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 from catalog_support import EXPECTED_READER_TOOLS
+from pydantic import ValidationError
 
 from harborrag_mcp_server.configuration.launch import load_launch_environment
+from harborrag_runtime.config.settings import RuntimeSettings
 
 if TYPE_CHECKING:
     from harborrag_mcp_server.configuration import McpConfigurationStore
@@ -69,6 +71,61 @@ def test_checkout_environment_maps_local_backends_and_respects_process_overrides
     assert environment["HARBORRAG_MODEL_CONFIG_PATH"] == str(tmp_path / "config/models/models.yaml")
 
 
+def _settings_of(environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> RuntimeSettings:
+    """Build the settings the server reads from the launched environment alone."""
+    for name in tuple(os.environ):
+        if name.startswith("HARBORRAG_"):
+            monkeypatch.delenv(name)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    return RuntimeSettings()
+
+
+def test_a_checkout_that_moves_the_qdrant_ports_gives_settings_that_dial_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both published Qdrant ports reach the server's settings, which refuse one without the other.
+
+    Kills: the gRPC port left out of the names the database file may give, or never mapped.
+    """
+    _checkout(tmp_path)
+    database = tmp_path / "env/.env.database"
+    database.write_text(
+        database.read_text().replace(
+            "QDRANT_HTTP_PORT=7333\n", "QDRANT_HTTP_PORT=16333\nQDRANT_GRPC_PORT=16334\n"
+        ),
+        encoding="utf-8",
+    )
+    environment: dict[str, str] = {}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+    settings = _settings_of(environment, monkeypatch)
+
+    assert settings.qdrant_url == "http://localhost:16333"
+    assert settings.qdrant_grpc_port == 16334
+
+
+@pytest.mark.parametrize("grpc_line", ["QDRANT_GRPC_PORT=6334\n", ""], ids=["published", "absent"])
+def test_the_local_grpc_port_is_not_given_to_a_qdrant_of_the_operators_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grpc_line: str
+) -> None:
+    """A remote Qdrant on another REST port is still refused until its own gRPC port is set.
+
+    Kills: the local stack's gRPC port attached to a remote host, which silences that
+    refusal, and a gRPC port made up when the file names none.
+    """
+    _checkout(tmp_path)
+    database = tmp_path / "env/.env.database"
+    database.write_text(database.read_text() + grpc_line, encoding="utf-8")
+    environment = {"HARBORRAG_QDRANT_URL": "https://qdrant.example:7443"}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+
+    assert "HARBORRAG_QDRANT_GRPC_PORT" not in environment
+    with pytest.raises(ValidationError, match="HARBORRAG_QDRANT_GRPC_PORT"):
+        _settings_of(environment, monkeypatch)
+
+
 def test_explicit_environment_file_overrides_checkout_file_but_not_process_env(
     tmp_path: Path,
 ) -> None:
@@ -100,6 +157,57 @@ def test_control_db_line_in_the_mcp_file_is_interpolated(tmp_path: Path) -> None
     assert environment["HARBORRAG_CONTROL_DB_URL"] == (
         "postgresql+asyncpg://harborrag_mcp@127.0.0.1:5432/process-db"
     )
+
+
+@pytest.mark.acl
+@pytest.mark.parametrize(
+    "control_url", ["postgresql+asyncpg://me@elsewhere:5432/mine", "sqlite+aiosqlite:///mine.db"]
+)
+def test_keys_of_another_control_database_are_not_checked_in_the_local_stack(
+    tmp_path: Path, control_url: str
+) -> None:
+    """With a control database of its own, the server keeps no access login of the local stack.
+
+    Kills: the local login filled in beside it, which refuses every valid key, and a start
+    refused because the local stack's search password is missing.
+    """
+    _checkout(tmp_path)
+    database = tmp_path / "env/.env.database"
+    database.write_text(
+        database.read_text().replace("POSTGRES_SEARCH_PASSWORD=search@pass\n", ""), encoding="utf-8"
+    )
+    environment = {"HARBORRAG_CONTROL_DB_URL": control_url}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+
+    assert environment["HARBORRAG_CONTROL_DB_URL"] == control_url
+    assert "HARBORRAG_ACCESS_DB_URL" not in environment
+
+
+@pytest.mark.acl
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (
+            "postgresql+asyncpg://harborrag_search:pw@127.0.0.1:5432/${POSTGRES_DB}",
+            "postgresql+asyncpg://harborrag_search:pw@127.0.0.1:5432/harbor",
+        ),
+        ("", "postgresql+asyncpg://harborrag_search:search%40pass@localhost:5432/harbor"),
+    ],
+    ids=["reference", "blank"],
+)
+def test_access_db_line_in_the_mcp_file_is_interpolated(
+    tmp_path: Path, line: str, expected: str
+) -> None:
+    """Kills: a reference used as the literal password, and a blank line kept as the URL."""
+    _checkout(tmp_path)
+    mcp = tmp_path / "env/.env.mcp"
+    mcp.write_text(mcp.read_text() + f"HARBORRAG_ACCESS_DB_URL={line}\n", encoding="utf-8")
+    environment: dict[str, str] = {}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+
+    assert environment["HARBORRAG_ACCESS_DB_URL"] == expected
 
 
 def test_unresolved_control_db_line_names_the_variable_not_secrets(tmp_path: Path) -> None:

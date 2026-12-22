@@ -17,6 +17,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from harborrag_adapters.repositories.errors import (
     HarborStorageAuthorizationError,
     HarborStorageConnectionError,
+    HarborStorageCredentialsError,
     HarborStorageError,
     HarborStorageRateLimitError,
     HarborStorageTimeoutError,
@@ -79,13 +80,14 @@ _QDRANT_CASES = [
     (_http(429), HarborStorageRateLimitError, True),
     (_http(400), HarborStorageValidationError, False),
     (_http(422), HarborStorageValidationError, False),
+    (_grpc(grpc.StatusCode.RESOURCE_EXHAUSTED), HarborStorageRateLimitError, True),
     (_grpc(grpc.StatusCode.UNAVAILABLE), HarborStorageConnectionError, True),
     (_grpc(grpc.StatusCode.DEADLINE_EXCEEDED), HarborStorageTimeoutError, True),
     (_grpc(grpc.StatusCode.INVALID_ARGUMENT), HarborStorageValidationError, False),
-    (_http(401), HarborStorageAuthorizationError, False),
-    (_http(403), HarborStorageAuthorizationError, False),
-    (_grpc(grpc.StatusCode.UNAUTHENTICATED), HarborStorageAuthorizationError, False),
-    (_grpc(grpc.StatusCode.PERMISSION_DENIED), HarborStorageAuthorizationError, False),
+    (_http(401), HarborStorageCredentialsError, False),
+    (_http(403), HarborStorageCredentialsError, False),
+    (_grpc(grpc.StatusCode.UNAUTHENTICATED), HarborStorageCredentialsError, False),
+    (_grpc(grpc.StatusCode.PERMISSION_DENIED), HarborStorageCredentialsError, False),
 ]
 
 
@@ -127,6 +129,17 @@ def test_translated_outages_are_unavailable_errors() -> None:
     """Translated outages and timeouts are unavailable errors, which callers retry."""
     assert issubclass(HarborStorageConnectionError, HarborUnavailableError)
     assert issubclass(HarborStorageTimeoutError, HarborUnavailableError)
+
+
+def test_refused_credentials_are_unavailable_but_a_foreign_record_is_not() -> None:
+    """Only refused credentials read as an outage; ingestion stops on both alike.
+
+    Mutant killed: the outage base put on ``HarborStorageAuthorizationError`` itself, which
+    also makes the cross-tenant record guard an outage.
+    """
+    assert issubclass(HarborStorageCredentialsError, HarborStorageAuthorizationError)
+    assert issubclass(HarborStorageCredentialsError, HarborUnavailableError)
+    assert not issubclass(HarborStorageAuthorizationError, HarborUnavailableError)
 
 
 class _DownGraph:

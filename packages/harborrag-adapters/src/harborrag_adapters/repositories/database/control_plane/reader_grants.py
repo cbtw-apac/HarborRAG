@@ -14,6 +14,7 @@ reads.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
@@ -64,6 +65,8 @@ _EVERY_TABLE_ROLES = (
 The server-file and server-program roles reach superuser-level access from SQL, and
 ``pg_write_all_data`` writes every table.
 """
+
+_SESSION_LOGIN = sa.text("SELECT session_user")
 
 _REACHED_OBJECTS = sa.text(
     """
@@ -139,6 +142,7 @@ _REACHED_OBJECTS = sa.text(
               OR EXISTS (
                   SELECT FROM member_roles AS r
                   WHERE has_database_privilege(r.oid, d.oid, 'CREATE')
+                     OR has_database_privilege(r.oid, d.oid, 'TEMPORARY')
               )
           )
         UNION ALL
@@ -154,18 +158,34 @@ _REACHED_OBJECTS = sa.text(
               )
           )
     ) AS found
-    WHERE session_user = :login
     ORDER BY found.rank, found.name COLLATE "C"
     """
 ).bindparams(sa.bindparam("every_table_roles", value=_EVERY_TABLE_ROLES, expanding=True))
 
 
-async def tables_beyond_reader_grants(engine: AsyncEngine) -> tuple[str, ...]:
-    """List what the MCP login reads off ``MCP_READER_TABLES``, writes, or may create in.
+@dataclass(frozen=True, slots=True)
+class ReaderLoginReach:
+    """What a control database login reaches beyond the MCP allow-list.
 
-    The check covers the login and every role it can SET ROLE to, whether or not it
-    inherits that role's privileges, and grants to PUBLIC. It starts from the session
-    user, so ``ALTER ROLE <login> SET role = <role>`` cannot hide the login's own
+    Attributes:
+        login: The login the session authenticated as, whatever role it switched to.
+        beyond: The tables read off the allow-list in alphabetical order, then
+            ``write <table>`` for each table written, then ``database <name>`` when the
+            login may create in the current database, then ``schema <name>`` for each
+            schema it may create in. Empty when the login only reads its allow-list.
+    """
+
+    login: str
+    beyond: tuple[str, ...]
+
+
+async def tables_beyond_reader_grants(engine: AsyncEngine) -> ReaderLoginReach:
+    """Find what the login reads off ``MCP_READER_TABLES``, writes, or may create in.
+
+    The check judges the login the session has, whatever its name, and leaves it to the
+    caller which logins to refuse. It covers the login and every role it can SET ROLE to,
+    whether or not it inherits that role's privileges, and grants to PUBLIC. It starts from
+    the session user, so ``ALTER ROLE <login> SET role = <role>`` cannot hide the login's own
     memberships. A grant counts whether it covers a table or one of its columns. Every
     table counts, for reads and for writes, when one of those roles:
 
@@ -189,30 +209,30 @@ async def tables_beyond_reader_grants(engine: AsyncEngine) -> tuple[str, ...]:
 
     The login must also create nothing. With CREATE on the current database, or as its
     owner, it could create a schema named after itself, and its default ``search_path``
-    would read that schema's tables before the ones in ``public``. CREATE on, or
-    ownership of, any schema but the ``pg_`` ones and ``information_schema`` counts as
+    would read that schema's tables before the ones in ``public``. With TEMPORARY, it
+    could create a temporary table, which is read before both. CREATE on, or ownership of,
+    any schema but the ``pg_`` ones and ``information_schema`` counts as
     well.
 
     Tables and views an extension owns, such as ``pg_stat_statements``, are not
-    HarborRAG's and are left out. Any other login gets an empty answer, because only the
-    MCP login is held to the allow-list.
+    HarborRAG's and are left out.
 
     Args:
         engine: Postgres engine that connects as the login to check.
 
     Returns:
-        The names of the tables read off the allow-list in alphabetical order, then
-        ``write <table>`` for each table written, then ``database <name>`` when the
-        login may create in the current database, then ``schema <name>`` for each schema
-        it may create in. Empty when the login only reads its allow-list.
+        The session's login and everything it reaches beyond the allow-list.
 
     Raises:
         HarborUnavailableError: The database cannot be reached or read.
     """
-    statement = _REACHED_OBJECTS.bindparams(login=MCP_READER_LOGIN)
     try:
         async with engine.connect() as connection:
-            reached = list(await connection.scalars(statement))
+            login = str(await connection.scalar(_SESSION_LOGIN))
+            reached = list(await connection.scalars(_REACHED_OBJECTS))
     except (SQLAlchemyError, OSError) as exc:
-        raise HarborUnavailableError("the MCP login's table grants cannot be read") from exc
-    return tuple(name for name in reached if name not in MCP_READER_TABLES)
+        raise HarborUnavailableError(
+            "the control database login's table grants cannot be read"
+        ) from exc
+    beyond = tuple(name for name in reached if name not in MCP_READER_TABLES)
+    return ReaderLoginReach(login=login, beyond=beyond)

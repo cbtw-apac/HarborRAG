@@ -2,7 +2,7 @@
 
 Each row lists the statuses of ``COLUMNS`` in order: no key, a bad key, hr.user, eng.user,
 tenantb.user, acl.admin, nogroup.user, workflow.service, and tenantb.user naming
-CANARY-CBTW. The rows were derived from the route table of the HTTP leak matrix, then
+CANARY-TENANT-A. The rows were derived from the route table of the HTTP leak matrix, then
 checked against the live canary world: there the release sink registers each source's
 connection and scope, so the connection picker and project-narrowed chat answer 200.
 """
@@ -228,7 +228,7 @@ def expected_sources(operation: str, variant: str, column: Column) -> SourceRule
     A whole-scope search returns every source the key reads; a search or a read narrowed
     to one source returns that source alone; the picker lists exactly the project's
     sources the key reads; chat and the session's stored answer cite only what the key
-    reads, the session's answer citing the CPM canary it was asked about.
+    reads, the session's answer citing the EMPLOYEES canary it was asked about.
 
     Args:
         operation: The route name.
@@ -255,6 +255,6 @@ def expected_sources(operation: str, variant: str, column: Column) -> SourceRule
         case ("create_chat_completion", "in_scope"):
             return SourceRule(in_project)
         case ("list_conversation_messages", "hr_session"):
-            return SourceRule(readable, frozenset({"cpm"}))
+            return SourceRule(readable, frozenset({"employees"}))
         case _:
             return SourceRule(readable)

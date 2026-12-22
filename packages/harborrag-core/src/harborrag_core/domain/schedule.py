@@ -21,7 +21,11 @@ IfRunning = Literal["skip", "queue"]
 ScheduleState = Literal["active", "paused"]
 SlotOutcome = Literal["started", "skipped", "queued"]
 SlotReason = Literal[
-    "already_running", "disabled_by_setting", "connection_deleting", "reference_not_found"
+    "already_running",
+    "disabled_by_setting",
+    "connection_deleting",
+    "reference_not_found",
+    "start_failed",
 ]
 
 SCHEDULE_ID_PATTERN = CONNECTION_ID_PATTERN
@@ -136,6 +140,20 @@ class ScheduleSlot:
     reason: SlotReason | None = None
     manual: bool = False
     ingestion_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EndedRun:
+    """A run that ended, as a schedule counts it toward its auto-pause.
+
+    Args:
+        ingestion_id: The run.
+        submitted_at: When the run was registered. It tells a run of an earlier schedule
+            with the same ID from one of this schedule.
+    """
+
+    ingestion_id: str
+    submitted_at: datetime
 
 
 @dataclass(frozen=True, slots=True)

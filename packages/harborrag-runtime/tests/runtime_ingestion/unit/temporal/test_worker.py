@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import signal
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -19,6 +20,12 @@ from harborrag_runtime.config.temporal import (
     WorkerConfig,
 )
 from harborrag_runtime.ingestion.observability import IngestionTelemetry
+from harborrag_runtime.scheduling.models import (
+    ScheduleDefinition,
+    ScheduledWorkflow,
+    ScheduleView,
+    SourceScheduleTarget,
+)
 from harborrag_runtime.temporal import connection as connection_module
 from harborrag_runtime.temporal import worker as worker_module
 from harborrag_runtime.temporal_models import TaskQueueConfig
@@ -131,6 +138,39 @@ async def test_schedule_metrics_loop_follows_its_interval_setting(
     )
 
     assert started == expected
+
+
+@pytest.mark.asyncio
+async def test_schedule_metrics_loop_reports_the_longest_gap_between_upcoming_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Friday, Monday and Tuesday night: the weekend is the gap that counts.
+
+    Kills the mutants: the first or the shortest gap reported, which would call the
+    weekend a missed run.
+    """
+    friday = datetime(2026, 12, 18, 2, tzinfo=UTC)
+    view = ScheduleView(
+        definition=ScheduleDefinition(
+            schedule_id="weekdays",
+            workflow=ScheduledWorkflow.SOURCE_INGESTION,
+            cron="0 2 * * 1-5",
+            target=SourceScheduleTarget(tenant_id="acme", connection_id="demo/tickets"),
+        ),
+        next_action_times=tuple(friday + timedelta(days=days) for days in (-1, 0, 3, 4)),
+    )
+    monkeypatch.setattr(
+        worker_module.TemporalScheduleBackend, "list_all", AsyncMock(return_value=[view])
+    )
+    telemetry, stop = IngestionTelemetry(), asyncio.Event()
+    stop.set()
+
+    await worker_module._schedule_metrics_loop(telemetry, Mock(), TemporalRuntimeConfig(), stop)
+
+    gap = telemetry.registry.get_sample_value(
+        "harborrag_temporal_schedule_longest_gap_seconds", {"schedule_id": "weekdays"}
+    )
+    assert gap == timedelta(days=3).total_seconds()
 
 
 @pytest.mark.asyncio

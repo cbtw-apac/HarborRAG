@@ -32,7 +32,7 @@ pytestmark = [
 ]
 
 CANDIDATES = 1000
-HR_SOURCES = frozenset({"cpm", "rhr"})
+HR_SOURCES = frozenset({"employees", "recruiting"})
 SEARCH_TOOL = "vector_search"
 
 
@@ -124,6 +124,27 @@ async def test_final_check_of_1000_candidates_is_one_statement(
     }
 
 
+async def test_context_build_is_at_most_two_statements_then_none_while_cached(
+    permission_world: PermissionWorld,
+) -> None:
+    """Building a context on an empty cache costs at most two statements, the rebuild none (G6).
+
+    Kills the mutants: the key, its groups and its grants read in separate statements, and
+    a second build inside the cache time reading the store again.
+    """
+    service = _service(permission_world, FakeClock())
+    raw = permission_world.raw_keys["hr.user"]
+    before = permission_world.round_trips()
+
+    first = await service.context_for_key(raw)
+    after_first = permission_world.round_trips()
+    second = await service.context_for_key(raw)
+
+    assert 1 <= after_first - before <= 2
+    assert permission_world.round_trips() == after_first
+    assert second.grants == first.grants
+
+
 async def test_context_for_key_over_sql_compares_aware_expiry(
     permission_world: PermissionWorld,
 ) -> None:
@@ -148,17 +169,17 @@ async def test_revoked_grant_invisible_after_ttl_over_sql(
     clock = FakeClock()
     service = _service(permission_world, clock)
     raw = permission_world.raw_keys["hr.user"]
-    cpm = str(canary_source_id("cpm"))
+    employees = str(canary_source_id("employees"))
     await service.context_for_key(raw)
-    await permission_world.revoke_grant("HR", "cpm")
+    await permission_world.revoke_grant("HR", "employees")
     before = permission_world.round_trips()
 
     clock.advance(59)
-    assert cpm in _granted_source_ids(await service.context_for_key(raw))
+    assert employees in _granted_source_ids(await service.context_for_key(raw))
     assert permission_world.round_trips() == before
 
     clock.advance(2)
-    assert cpm not in _granted_source_ids(await service.context_for_key(raw))
+    assert employees not in _granted_source_ids(await service.context_for_key(raw))
     assert permission_world.round_trips() == before + 1
 
 

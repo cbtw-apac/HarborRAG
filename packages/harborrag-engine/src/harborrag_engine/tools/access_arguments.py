@@ -15,9 +15,9 @@ from types import MappingProxyType
 from typing import TypeGuard
 
 from harborrag_core.contracts.errors import HarborValidationError
-from harborrag_core.domain.validation import require_tenant_id
 from harborrag_core.schemas.ids import RESOURCE_ID_PATTERN, ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import Action, Narrowing
+from harborrag_engine.security.access_admin_inputs import check_tenant_id
 from harborrag_engine.security.access_service import AccessRequest
 
 from .describe_graph import DescribeGraphTool
@@ -113,8 +113,8 @@ def access_request(tool_name: str, arguments: Mapping[str, object]) -> AccessReq
         named projects and sources.
 
     Raises:
-        HarborValidationError: ``tenant_id`` is present but is not a string that core's
-            ``require_tenant_id`` accepts as sent. Or a narrowing list is present but is
+        HarborValidationError: ``tenant_id`` is present but is not a string that
+            ``check_tenant_id`` accepts as sent. Or a narrowing list is present but is
             not a list of 1 to 20 unique IDs, each matching ``RESOURCE_ID_PATTERN`` in at
             most 128 characters as sent; the message names the argument and never a value.
     """
@@ -183,7 +183,7 @@ def _malformed(name: str) -> HarborValidationError:
 def named_tenant(arguments: Mapping[str, object]) -> TenantId | None:
     """Return the tenant the arguments name, or ``None`` when they name none.
 
-    The tenant must pass core's ``require_tenant_id`` as sent, as it must on the HTTP API.
+    The tenant must pass ``check_tenant_id`` as sent, as it must on the HTTP API.
     A padded one is refused, never stripped. So ``*``, which once meant every tenant, never
     reaches the access check as a literal tenant, and neither does an ID no tenant can
     have. Any other surface that takes a tenant from a caller, such as a query parameter,
@@ -197,15 +197,13 @@ def named_tenant(arguments: Mapping[str, object]) -> TenantId | None:
 
     Raises:
         HarborValidationError: ``tenant_id`` is present but is not a string, or
-            ``require_tenant_id`` refuses it, whose message the error carries.
+            ``check_tenant_id`` refuses it, whose message the error carries.
     """
     named = arguments.get(_TENANT_ARGUMENT)
     if named is None:
         return None
     if not isinstance(named, str):
         raise HarborValidationError("tenant_id must be a string when provided")
-    try:
-        require_tenant_id(named)
-    except ValueError as error:
-        raise HarborValidationError(str(error)) from None
-    return TenantId(named)
+    tenant = TenantId(named)
+    check_tenant_id(tenant)
+    return tenant

@@ -20,7 +20,9 @@ from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.contracts.access import CallerSummary
 from harborrag_core.ports.conversation import ConversationIdentity
-from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, canary_source_id
+from harborrag_core.schemas.ids import TenantId, new_grant_id
+from harborrag_core.security.canary_corpus import PROJECT_A, TENANT_A, TENANT_B, canary_source_id
+from harborrag_core.security.grants import Grant, GrantRole, ResourceRef
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -66,18 +68,18 @@ def test_me_hr_user_shows_user_groups_and_grants(client: TestClient, access: Acc
     assert body["principal_id"] == f"user:{user_id}"
     assert body["caller_kind"] == "user"
     assert body["key_id"] == store.key_id("hr.user")
-    assert body["tenant_id"] == CBTW == "CANARY-CBTW"
+    assert body["tenant_id"] == TENANT_A == "CANARY-TENANT-A"
     assert body["group_ids"] == sorted([hr, recruitment])
     grants = body["grants"]
     assert isinstance(grants, list)
     assert {(grant["group_id"], grant["source_id"]) for grant in grants} == {
-        (hr, canary_source_id("cpm")),
-        (hr, canary_source_id("rhr")),
-        (recruitment, canary_source_id("rhr")),
+        (hr, canary_source_id("employees")),
+        (hr, canary_source_id("recruiting")),
+        (recruitment, canary_source_id("recruiting")),
     }
     assert all(
         grant["project_id"] == PROJECT_A
-        and grant["tenant_id"] == CBTW
+        and grant["tenant_id"] == TENANT_A
         and grant["all_tenants"] is False
         and grant["role"] == "reader"
         for grant in grants
@@ -159,6 +161,25 @@ def test_me_openapi_body_is_the_caller_summary(app: FastAPI) -> None:
     assert len(properties) == 9
 
 
+@pytest.mark.parametrize("tenant_id", ["%20", "*", "CANARY%20TENANT"])
+def test_me_malformed_tenant_of_an_all_tenants_key_is_a_validation_error(
+    client: TestClient, access: AccessFixture, tenant_id: str
+) -> None:
+    """Kills: a blank tenant answered 500, and another malformed one looked up and not found."""
+    everywhere = ResourceRef(TenantId(TENANT_B), all_tenants=True)
+    access.store.seed_grant(
+        Grant(new_grant_id(), access.store.group_id("ACL-Admins"), everywhere, GrantRole.ADMIN)
+    )
+
+    response = client.get(f"/v1/me?tenant_id={tenant_id}", headers=access.headers("acl.admin"))
+
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "validation_error"
+    assert [detail["field"] for detail in error["details"]] == ["tenant_id"]
+    assert access.store.calls["locate"] == 0
+
+
 def test_me_rejects_a_missing_key(client: TestClient) -> None:
     """Kills: a ``/v1/me`` that answers without a key."""
     assert client.get("/v1/me").status_code == 401
@@ -180,7 +201,9 @@ def test_moved_key_acts_as_its_old_owner_on_me_and_in_chat(
     store.set_legacy_owner("tenantb.user", "user-alex")
     service = MockAppService()
     asyncio.run(
-        service.conversations.create(ConversationIdentity(CBTW, "mcp", "ses_moved", "user-alex"))
+        service.conversations.create(
+            ConversationIdentity(TENANT_A, "mcp", "ses_moved", "user-alex")
+        )
     )
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     body = {"session_id": "ses_moved", "message": "What changed?", "mode": "instant"}

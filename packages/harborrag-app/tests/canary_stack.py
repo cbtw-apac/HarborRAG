@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -55,7 +56,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.ports.canary import SinkSource
 from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CBTW, canary_documents
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, canary_documents
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security import (
     AccessAdminOptions,
@@ -66,11 +67,13 @@ from harborrag_engine.security import (
 
 WORKER_ROOT = PurePosixPath("/data/sources")
 STAMP = datetime(2026, 12, 1, tzinfo=UTC)
-TENANT = TenantId(CBTW)
-CPM = next(source for source in CANARY_CORPUS.sources if source.key == "cpm")
-PROJECT = next(project for project in CANARY_CORPUS.projects if project.key == CPM.project_key)
-DOCUMENTS = canary_documents(CPM)
-SOURCE_FOLDER = f"{CANARY_FOLDER}/{CBTW}/cpm"
+TENANT = TenantId(TENANT_A)
+EMPLOYEES = next(source for source in CANARY_CORPUS.sources if source.key == "employees")
+PROJECT = next(
+    project for project in CANARY_CORPUS.projects if project.key == EMPLOYEES.project_key
+)
+DOCUMENTS = canary_documents(EMPLOYEES)
+SOURCE_FOLDER = f"{CANARY_FOLDER}/{TENANT_A}/employees"
 _WORD = re.compile(r"[a-z0-9]+")
 
 
@@ -124,6 +127,7 @@ class Stack(FakeOperations):
     """
 
     def __init__(self, host_root: Path, store: InMemoryAccessStore | None = None) -> None:
+        """Start with an empty stack and a worker that finishes on the first poll."""
         super().__init__()
         self.host_root = host_root
         self.store = store
@@ -383,6 +387,28 @@ def in_memory_access() -> InMemoryAccess:
     return InMemoryAccess(store, access, admin)
 
 
+def deny_creation(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Make the OS refuse file creation in one directory, even for privileged CI users."""
+    open_file = os.open
+
+    def guarded_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        if (
+            flags & os.O_CREAT
+            and dir_fd is not None
+            and os.path.samestat(os.fstat(dir_fd), folder.stat())
+        ):
+            raise PermissionError(13, "Permission denied", ".probe-name")
+        return open_file(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", guarded_open)
+
+
 def hermetic_cli(cli_project: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the CLI in ``cli_project`` with a ``docs`` folder and no user settings.
 
@@ -390,6 +416,13 @@ def hermetic_cli(cli_project: Path, home: Path, monkeypatch: pytest.MonkeyPatch)
     to ``docs``. The ``harborrag`` logger prints nothing.
     """
     monkeypatch.chdir(cli_project)
+    dsn = "postgresql+asyncpg://u:p@127.0.0.1:1/never"
+    management = cli_project / "management.dsn"
+    management.touch(mode=0o600)
+    management.write_text(dsn, encoding="utf-8")
+    monkeypatch.setenv("HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE", str(management))
+    monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", dsn)
+    monkeypatch.delenv("HARBORRAG_ACCESS_DB_URL", raising=False)
     monkeypatch.setenv("HOME", str(home))
     for name in (
         "HARBORRAG_TENANT_ID",
@@ -413,11 +446,12 @@ def hit(name: str, text: str) -> SearchHit:
         score=1.0,
         relevance=None,
         text=text,
+        section_path=[],
         citation=SearchCitation(title=None, locator={}),
     )
 
 
-def sink_source(key: str = "cpm") -> SinkSource:
+def sink_source(key: str = "employees") -> SinkSource:
     """Return the canary project's source ``key`` as the sink reports it."""
     return SinkSource(key, ProjectId(PROJECT.key), SourceId(f"src_{key}"))
 
@@ -496,6 +530,7 @@ def _ingestion(
         error_category="parse_error" if counters.failed else None,
         triggered_by=TriggeredByOut(principal_type="user", principal_id="cli:alex"),
         settings_revision="",
+        connection_revision=None,
         workflow_id=f"wf-{ingestion_id}",
         run_id=ingestion_id,
         trace_id="",

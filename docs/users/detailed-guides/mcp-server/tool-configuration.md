@@ -131,12 +131,11 @@ The local HTTP server also answers a small JSON API, used by the status page.
 | `POST /api/tools/call` | HarborRAG key | Runs a named tool with an `arguments` object |
 
 A key reaches only the tenants its grants cover through the two tool endpoints:
-another tenant answers `404 not_found`, like one that does not exist, and a
-`tenant_id` of `*`, longer than 128 characters or holding whitespace or an
-invisible or control character, such as NUL or a zero-width space, answers
-`422`. The owner token may list any tenant's catalog and runs no tool:
-`POST /api/tools/call` answers it `403`. When the permission store cannot be
-read, a key gets `503`.
+another tenant answers `404 not_found`, like one that does not exist. A `tenant_id`
+must be 1 to 128 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or
+digit; any other, such as `*`, answers `422`. The owner token
+may list any tenant's catalog and runs no tool: `POST /api/tools/call` answers
+it `403`. When the permission store cannot be read, a key gets `503`.
 
 ## Use from Python
 

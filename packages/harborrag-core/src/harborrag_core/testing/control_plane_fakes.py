@@ -107,7 +107,8 @@ class FakeConnectionRepository:
     """Dict-backed ConnectionRepositoryPort mirroring the SQL adapter's rules.
 
     A connection with status ``deleted`` stays stored but is hidden from every read
-    except a list of that status, and ``put`` revives it.
+    except a list of that status, and ``put`` revives it. ``put`` never writes over a
+    ``deleting`` connection, as SQL's status-guarded swap refuses to.
 
     Attributes:
         connections: Stored connections by internal id, deleted ones included.
@@ -220,6 +221,8 @@ class FakeConnectionRepository:
             raise HarborPreconditionFailedError("connection already exists")
         if expected_version is not None and expected_version != stored.version:
             raise HarborPreconditionFailedError("connection version does not match")
+        if stored.status == "deleting":
+            raise HarborPreconditionFailedError("connection changed during the write")
         return self._overwrite(stored, connection), "overwritten"
 
     def _overwrite(self, stored: Connection, connection: Connection) -> Connection:
@@ -256,10 +259,17 @@ class FakeConnectionRepository:
                 return True
         return False
 
-    async def delete(self, *, tenant_id: str, project_id: str, connection_id: str) -> None:
-        """Drop the connection if present."""
+    async def delete(
+        self,
+        *,
+        tenant_id: str,
+        project_id: str,
+        connection_id: str,
+        only_from: frozenset[ConnectionStatus] | None = None,
+    ) -> None:
+        """Drop the connection if present and, with ``only_from``, in one of those statuses."""
         found = self._find(tenant_id, project_id, connection_id)
-        if found is not None:
+        if found is not None and (only_from is None or found.status in only_from):
             del self.connections[found.id]
 
 
@@ -284,6 +294,11 @@ class FakeConnectionRevisionRepository:
             for (tenant, _), snapshot in self.revisions.items()
             if tenant == tenant_id and snapshot.source_key == source_key
         ]
+
+    async def delete_for_source(self, *, tenant_id: str, source_key: str) -> None:
+        """Drop the snapshots of one connection."""
+        for snapshot in await self.list_for_source(tenant_id=tenant_id, source_key=source_key):
+            del self.revisions[(tenant_id, snapshot.fingerprint)]
 
 
 @dataclass(slots=True)
@@ -372,17 +387,24 @@ class FakePendingEffectRepository:
         """Record a failed side effect for later retry."""
         self.effects[effect.id] = effect
 
-    async def list_pending(self, *, limit: int = 100) -> list[PendingControlPlaneEffect]:
-        """Oldest-first pending effects, for the recovery drain.
+    async def list_pending(
+        self, *, limit: int = 100, after: PendingControlPlaneEffect | None = None
+    ) -> list[PendingControlPlaneEffect]:
+        """Oldest-first pending effects after ``after``, for the recovery drain.
 
         Sorted by (created_at, id) rather than insertion/dict order to match
         SqlPendingEffectRepository.list_pending -- otherwise a test seeding
         effects out of timestamp order could pass here while the real drain
         would process them in a different sequence.
         """
-        return sorted(self.effects.values(), key=lambda effect: (effect.created_at, effect.id))[
-            :limit
-        ]
+        ordered = sorted(self.effects.values(), key=lambda effect: (effect.created_at, effect.id))
+        if after is not None:
+            ordered = [
+                effect
+                for effect in ordered
+                if (effect.created_at, effect.id) > (after.created_at, after.id)
+            ]
+        return ordered[:limit]
 
     async def complete(self, effect_id: str) -> None:
         """Drop the effect once its retry has succeeded; a no-op if already gone."""

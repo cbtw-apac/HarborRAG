@@ -38,6 +38,7 @@ class MissingOptionalDependencyError(ImportError):
     """
 
     def __init__(self, distribution: str) -> None:
+        """Identify the missing distribution for the provider registry."""
         super().__init__(f"{distribution} is not installed")
         self.distribution = distribution
 
@@ -51,6 +52,7 @@ class SchemaAheadOfBuildError(RuntimeError):
     """
 
     def __init__(self, *, database_revision: str, build_head: str) -> None:
+        """Include both revisions so the operator can select a compatible build."""
         super().__init__(
             f"control-plane database is at schema revision {database_revision}, newer than "
             f"this build's head {build_head}; it was migrated by a newer HarborRAG build. "
@@ -58,6 +60,23 @@ class SchemaAheadOfBuildError(RuntimeError):
         )
         self.database_revision = database_revision
         self.build_head = build_head
+
+
+class MigrationStoppedError(RuntimeError):
+    """A migration's own check inside PostgreSQL stopped the upgrade.
+
+    The operator changes something in the database, then applies the migrations again. The
+    message holds only what the check raised. A database error's own text also quotes the
+    statement and its parameters.
+
+    Args:
+        reason: Why the migration stopped, as it raised it.
+        hint: What the operator does next, if the migration says.
+    """
+
+    def __init__(self, reason: str, hint: str | None) -> None:
+        advice = f". {hint}" if hint else ""
+        super().__init__(f"the migrations stopped: {reason}{advice}")
 
 
 class HarborStorageError(RuntimeError):
@@ -70,6 +89,7 @@ class HarborStorageError(RuntimeError):
         context: StorageErrorContext,
         original: Exception | None = None,
     ) -> None:
+        """Keep the public message separate from the provider exception."""
         super().__init__(message)
         self.context = context
         self.original = original
@@ -88,9 +108,18 @@ class HarborStorageConnectionError(HarborStorageError, HarborUnavailableError):
 
 
 class HarborStorageAuthorizationError(HarborStorageError):
-    """Raised when a storage operation fails because of authorization."""
+    """A storage operation HarborRAG or its backend does not allow."""
 
     pass
+
+
+class HarborStorageCredentialsError(HarborStorageAuthorizationError, HarborUnavailableError):
+    """A storage backend refused HarborRAG's own credentials.
+
+    The store is unavailable to the caller, but a retry fails too until an operator fixes
+    the credentials. A record of another tenant is a ``HarborStorageAuthorizationError``
+    and never this error.
+    """
 
 
 class HarborStorageTimeoutError(HarborStorageError, HarborUnavailableError):
@@ -180,7 +209,7 @@ _FAILURE_ERRORS: dict[StorageFailure, tuple[type[HarborStorageError], bool]] = {
     StorageFailure.TIMEOUT: (HarborStorageTimeoutError, True),
     StorageFailure.RATE_LIMITED: (HarborStorageRateLimitError, True),
     StorageFailure.REJECTED: (HarborStorageValidationError, False),
-    StorageFailure.UNAUTHORIZED: (HarborStorageAuthorizationError, False),
+    StorageFailure.UNAUTHORIZED: (HarborStorageCredentialsError, False),
 }
 
 
@@ -195,7 +224,7 @@ def storage_failure_error(
     The message names only the backend, operation and kind, never vendor text.
 
     Args:
-        failure: What went wrong; every kind but ``REJECTED`` is retryable.
+        failure: What went wrong. Rejected requests and refused credentials are permanent.
         context: Context of the failed operation.
         status_code: Vendor status code, kept on the context for diagnostics.
 

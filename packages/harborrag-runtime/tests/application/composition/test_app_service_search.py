@@ -20,8 +20,8 @@ from harborrag_core.security.access_rules import Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
-    CBTW,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     canary_document_id,
 )
@@ -90,18 +90,20 @@ def _query(text: str, narrowing: Narrowing | None = None) -> SearchQuery:
 async def test_app_service_search_returns_only_the_callers_scope(
     world: CanarySearchWorld,
 ) -> None:
-    """hr.user's search through the application service finds the CPM and RHR documents only.
+    """hr.user's search through the application service finds the EMPLOYEES and RECRUITING documents only.
 
     Mutant killed: the application service composed without its search runtime.
     """
     caller = await world.caller("hr.user")
 
-    response = await _service(world).search(caller, tenant_id=CBTW, query=_query("CANARY-CPM"))
+    response = await _service(world).search(
+        caller, tenant_id=TENANT_A, query=_query("CANARY-EMPLOYEES")
+    )
 
     assert {str(result.metadata["document_id"]) for result in response.results} == {
         str(canary_document_id(document))
         for document in CANARY_CORPUS.documents
-        if document.source_key in {"cpm", "rhr"}
+        if document.source_key in {"employees", "recruiting"}
     }
 
 
@@ -117,43 +119,47 @@ async def test_app_service_search_refuses_a_project_outside_the_grants(
     narrowing = Narrowing(project_ids=frozenset({ProjectId(PROJECT_INTERNAL)}))
 
     with pytest.raises(HarborNotFoundError) as refused:
-        await _service(world).search(caller, tenant_id=CBTW, query=_query("CANARY-ARCH", narrowing))
+        await _service(world).search(
+            caller, tenant_id=TENANT_A, query=_query("CANARY-ARCH", narrowing)
+        )
 
     assert str(refused.value) == "not found"
     assert world.raw_calls == []
 
 
-def _cpm_canary_chunk() -> str:
-    """Return the chunk ID of the active version of the CPM source's canary document."""
+def _employees_canary_chunk() -> str:
+    """Return the chunk ID of the active version of the EMPLOYEES source's canary document."""
     document = next(
         document
         for document in CANARY_CORPUS.documents
-        if document.source_key == "cpm" and document.name == CANARY_DOCUMENT_NAME
+        if document.source_key == "employees" and document.name == CANARY_DOCUMENT_NAME
     )
     return canary_chunk_id(document, document.superseded_versions + 1)
 
 
 async def test_app_service_reads_evidence_the_caller_may_read(world: CanarySearchWorld) -> None:
-    """hr.user reads the CPM canary chunk by ID through the application service.
+    """hr.user reads the EMPLOYEES canary chunk by ID through the application service.
 
     Mutant killed: the availability check inverted, which refuses every chunk.
     """
     caller = await world.caller("hr.user")
 
     item = await _service(world).read_evidence(
-        caller, tenant_id=CBTW, evidence_id=_cpm_canary_chunk()
+        caller, tenant_id=TENANT_A, evidence_id=_employees_canary_chunk()
     )
 
     assert item.availability == "available"
-    assert item.chunk_id == _cpm_canary_chunk()
-    assert "CANARY-CPM" in (item.text or "")
+    assert item.chunk_id == _employees_canary_chunk()
+    assert "CANARY-EMPLOYEES" in (item.text or "")
 
 
-@pytest.mark.parametrize("evidence_id", [_cpm_canary_chunk(), "chk_random"], ids=["cpm", "random"])
+@pytest.mark.parametrize(
+    "evidence_id", [_employees_canary_chunk(), "chk_random"], ids=["employees", "random"]
+)
 async def test_app_service_evidence_outside_the_grants_is_not_found(
     world: CanarySearchWorld, evidence_id: str
 ) -> None:
-    """eng.user reading the CPM chunk, or any unknown ID, gets the one not-found error.
+    """eng.user reading the EMPLOYEES chunk, or any unknown ID, gets the one not-found error.
 
     Mutant killed: an unavailable item returned instead of refused, which a transport
     would show as an empty passage.
@@ -161,7 +167,7 @@ async def test_app_service_evidence_outside_the_grants_is_not_found(
     caller = await world.caller("eng.user")
 
     with pytest.raises(HarborNotFoundError) as refused:
-        await _service(world).read_evidence(caller, tenant_id=CBTW, evidence_id=evidence_id)
+        await _service(world).read_evidence(caller, tenant_id=TENANT_A, evidence_id=evidence_id)
 
     assert str(refused.value) == "not found"
 
@@ -183,7 +189,7 @@ def _forget_reads(world: CanarySearchWorld) -> None:
 async def test_app_service_search_refuses_a_tenant_outside_the_grants(
     world: CanarySearchWorld,
 ) -> None:
-    """acl.admin, who reads the whole of CBTW, naming TENANT-B is not found before any read.
+    """acl.admin, who reads the whole of TENANT-A, naming TENANT-B is not found before any read.
 
     tenantb.user's same search finds TENANT-B's canary, so the data and the counters are live.
     acl.admin's scope covers a whole tenant, so a scope moved to TENANT-B would read it.
@@ -191,7 +197,7 @@ async def test_app_service_search_refuses_a_tenant_outside_the_grants(
     Mutants killed: the use case authorizing with no tenant and taking the requested one
     unchecked, which embeds the query before the vector store refuses the mismatched
     scope; the same with the caller's scope moved to the requested tenant, which returns
-    TENANT-B passages to a CBTW admin.
+    TENANT-B passages to a TENANT-A admin.
     """
     service = _service(world)
     query = _query(" ".join(sorted(TENANT_B_CANARIES)))
@@ -221,7 +227,7 @@ async def test_app_service_evidence_in_a_tenant_outside_the_grants_is_not_found(
 
     Mutants killed: ``read_evidence`` authorizing with no tenant and taking the requested
     one unchecked; the same with the caller's scope moved to the requested tenant, which
-    hands a CBTW admin the TENANT-B passage.
+    hands a TENANT-A admin the TENANT-B passage.
     """
     service = _service(world)
     owner = await world.caller("tenantb.user")

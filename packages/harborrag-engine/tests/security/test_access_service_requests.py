@@ -8,6 +8,7 @@ from harborrag_core.contracts.errors import (
     HarborAuthError,
     HarborAuthorizationUnavailableError,
     HarborNotFoundError,
+    HarborValidationError,
     TenantRequiredError,
 )
 from harborrag_core.ingestion.labels import SourceLabels
@@ -15,9 +16,9 @@ from harborrag_core.schemas.ids import ProjectId, TenantId, new_grant_id
 from harborrag_core.security.access_rules import Action, Narrowing, in_scope
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     canary_project_id,
     canary_source_id,
@@ -119,28 +120,33 @@ async def test_check_request_no_group_search_gives_nothing_scope(
 
     assert context.scope is not None
     assert context.scope.coverage is ScopeCoverage.NOTHING
-    assert context.tenant_id == CBTW
+    assert context.tenant_id == TENANT_A
     assert context.principal_id == access.caller.principal_id
 
 
 @pytest.mark.asyncio
-async def test_check_request_hr_search_scope_is_cpm_and_rhr(store: InMemoryAccessStore) -> None:
-    """An HR user's search scope is the CPM and RHR sources, found without a locate call."""
+async def test_check_request_hr_search_scope_is_employees_and_recruiting(
+    store: InMemoryAccessStore,
+) -> None:
+    """An HR user's search scope is the EMPLOYEES and RECRUITING sources, found without a locate call."""
     access = await _access(store, "hr.user")
 
     context = await _service(store).check_request(access, AccessRequest(Action.SEARCH))
 
     assert context.scope is not None
     assert context.scope.coverage is ScopeCoverage.PARTIAL
-    assert context.scope.source_ids == {canary_source_id("cpm"), canary_source_id("rhr")}
+    assert context.scope.source_ids == {
+        canary_source_id("employees"),
+        canary_source_id("recruiting"),
+    }
     assert store.calls["locate"] == 0
 
 
 @pytest.mark.asyncio
-async def test_check_request_hr_naming_partly_covered_project_gets_cpm_and_rhr(
+async def test_check_request_hr_naming_partly_covered_project_gets_employees_and_recruiting(
     store: InMemoryAccessStore,
 ) -> None:
-    """A partly covered project named gives the HR user only the CPM and RHR sources."""
+    """A partly covered project named gives the HR user only the EMPLOYEES and RECRUITING sources."""
     access = await _access(store, "hr.user")
     request = AccessRequest(
         Action.SEARCH,
@@ -152,7 +158,10 @@ async def test_check_request_hr_naming_partly_covered_project_gets_cpm_and_rhr(
     assert context.scope is not None
     assert context.scope.coverage is ScopeCoverage.PARTIAL
     assert context.scope.project_ids == frozenset()
-    assert context.scope.source_ids == {canary_source_id("cpm"), canary_source_id("rhr")}
+    assert context.scope.source_ids == {
+        canary_source_id("employees"),
+        canary_source_id("recruiting"),
+    }
 
 
 @pytest.mark.asyncio
@@ -222,7 +231,7 @@ async def test_check_request_narrowing_uses_one_locate_call(store: InMemoryAcces
         Action.SEARCH,
         narrowing=Narrowing(
             project_ids=frozenset({canary_project_id(PROJECT_A)}),
-            source_ids=frozenset({canary_source_id("cpm")}),
+            source_ids=frozenset({canary_source_id("employees")}),
         ),
     )
 
@@ -240,7 +249,7 @@ async def test_check_request_all_mode_without_tenant_requires_tenant(
     all_grant = Grant(
         new_grant_id(),
         store.group_id("ACL-Admins"),
-        ResourceRef(TenantId(CBTW), all_tenants=True),
+        ResourceRef(TenantId(TENANT_A), all_tenants=True),
         GrantRole.ADMIN,
     )
     access = CallerAccess(
@@ -267,7 +276,7 @@ def _all_mode_access(base: CallerAccess, store: InMemoryAccessStore) -> CallerAc
     all_grant = Grant(
         new_grant_id(),
         store.group_id("ACL-Admins"),
-        ResourceRef(TenantId(CBTW), all_tenants=True),
+        ResourceRef(TenantId(TENANT_A), all_tenants=True),
         GrantRole.ADMIN,
     )
     return CallerAccess(
@@ -310,6 +319,35 @@ async def test_check_request_all_mode_unknown_tenant_not_found_identically(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key_name", ["acl.admin", "hr.user"])
+@pytest.mark.parametrize(
+    "tenant_id",
+    ["", " ", "CANARY TENANT", " CANARY-TENANT-B", "*", "__platform__", "T" * 129, "CANARY\x00"],
+    ids=["empty", "blank", "inner_space", "padded", "wildcard", "platform", "too_long", "nul"],
+)
+async def test_check_request_malformed_tenant_is_invalid_before_any_store_read(
+    store: InMemoryAccessStore, key_name: str, tenant_id: str
+) -> None:
+    """A tenant ID that names no tenant is the caller's mistake, whatever the caller reaches.
+
+    Kills: the ID passed on for an all-tenants caller, which reads the store with it and
+    fails a blank one as a server error; the refusal without its field; the value quoted.
+    """
+    base = await _access(store, key_name)
+    access = _all_mode_access(base, store) if key_name == "acl.admin" else base
+    reads_before = sum(store.calls.values())
+
+    with pytest.raises(HarborValidationError) as raised:
+        await _service(store).check_request(
+            access, AccessRequest(Action.SEARCH, tenant_id=TenantId(tenant_id))
+        )
+
+    assert raised.value.details == {"field": "tenant_id"}
+    assert sum(store.calls.values()) == reads_before
+    assert "CANARY" not in str(raised.value)
+
+
+@pytest.mark.asyncio
 async def test_check_request_all_mode_foreign_tenant_with_narrowing_is_one_locate(
     store: InMemoryAccessStore,
 ) -> None:
@@ -335,7 +373,7 @@ async def test_check_request_own_tenant_search_makes_no_locate(
     access = await _access(store, "hr.user")
 
     await _service(store).check_request(
-        access, AccessRequest(Action.SEARCH, tenant_id=TenantId(CBTW))
+        access, AccessRequest(Action.SEARCH, tenant_id=TenantId(TENANT_A))
     )
 
     assert store.calls["locate"] == 0
@@ -358,7 +396,8 @@ async def test_check_request_admin_manage_access_naming_project_is_allowed(
     assert context.scope.coverage is ScopeCoverage.PARTIAL
     assert context.scope.project_ids == {canary_project_id(PROJECT_A)}
     assert in_scope(
-        context.scope, SourceLabels(CBTW, canary_project_id(PROJECT_A), canary_source_id("cpm"))
+        context.scope,
+        SourceLabels(TENANT_A, canary_project_id(PROJECT_A), canary_source_id("employees")),
     )
 
 
@@ -373,7 +412,7 @@ async def test_check_request_admin_manage_access_naming_nothing_gets_tenant_scop
 
     assert context.scope is not None
     assert context.scope.coverage is ScopeCoverage.TENANT
-    assert context.tenant_id == CBTW
+    assert context.tenant_id == TENANT_A
 
 
 @pytest.mark.asyncio
@@ -390,7 +429,9 @@ async def test_check_request_ingestor_may_run_ingestion_on_granted_source_only(
             Grant(
                 new_grant_id(),
                 store.group_id("HR"),
-                ResourceRef(TenantId(CBTW), canary_project_id(PROJECT_A), canary_source_id("cpm")),
+                ResourceRef(
+                    TenantId(TENANT_A), canary_project_id(PROJECT_A), canary_source_id("employees")
+                ),
                 GrantRole.INGESTOR,
             ),
         ),
@@ -402,7 +443,7 @@ async def test_check_request_ingestor_may_run_ingestion_on_granted_source_only(
         ingestor,
         AccessRequest(
             Action.RUN_INGESTION,
-            narrowing=Narrowing(source_ids=frozenset({canary_source_id("cpm")})),
+            narrowing=Narrowing(source_ids=frozenset({canary_source_id("employees")})),
         ),
     )
     with pytest.raises(HarborNotFoundError):
@@ -410,12 +451,12 @@ async def test_check_request_ingestor_may_run_ingestion_on_granted_source_only(
             ingestor,
             AccessRequest(
                 Action.RUN_INGESTION,
-                narrowing=Narrowing(source_ids=frozenset({canary_source_id("rhr")})),
+                narrowing=Narrowing(source_ids=frozenset({canary_source_id("recruiting")})),
             ),
         )
 
     assert context.scope is not None
-    assert context.scope.source_ids == {canary_source_id("cpm")}
+    assert context.scope.source_ids == {canary_source_id("employees")}
 
 
 @pytest.mark.asyncio
@@ -427,7 +468,7 @@ async def test_check_request_locate_unavailable_raises_unavailable(
     store.fail = True
     request = AccessRequest(
         Action.SEARCH,
-        narrowing=Narrowing(source_ids=frozenset({canary_source_id("cpm")})),
+        narrowing=Narrowing(source_ids=frozenset({canary_source_id("employees")})),
     )
 
     with pytest.raises(HarborAuthorizationUnavailableError):

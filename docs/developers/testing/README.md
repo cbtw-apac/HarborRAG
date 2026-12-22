@@ -181,14 +181,19 @@ python packages/harborrag-runtime/tests/graph_eval/smoke/graph_health.py
 
 ## ACL release gates
 
-The access-control tests carry the `acl` marker beside their layer marker. The `acl-gates`
-job in `.github/workflows/test.yml` runs all of them, serially, against throwaway PostgreSQL
-15, Qdrant 1.18.3 and FalkorDB 4.20.1 service containers, with `HARBORRAG_ACL_STRICT=1`. In
-that mode a skipped `acl` test fails the run, so a missing backend cannot pass unnoticed.
+The access-control tests carry the `acl` marker beside their layer marker. On full runs the
+`acl-gates` matrix handles adapters, runtime and the remaining ACL tests in three isolated
+jobs. Package and website jobs exclude the same marker to avoid repeating these tests. Each has
+its own throwaway PostgreSQL 15, Qdrant 1.18.3 and FalkorDB 4.20.1 containers. A job runs its
+`acl and not integration` tests on four workers, then its `acl and integration` tests serially,
+because those share the containers. A test outside `integration` that needs PostgreSQL carries
+`xdist_group("acl_postgres")`, which keeps the server-wide roles on one worker. Both runs set
+`HARBORRAG_ACL_STRICT=1`. In that mode a skipped `acl` test fails the run, so a missing backend
+cannot pass unnoticed.
 Without it, a test whose backend variable is unset fails when `CI` is set and is skipped
 otherwise.
 
-To run the group as the job does, point the three variables at disposable services the
+To run the whole group in one serial run, point the three variables at disposable services the
 tests may change at will. The PostgreSQL login must be able to create databases and roles:
 
 ```bash
@@ -204,16 +209,19 @@ In strict mode, a run of `-m acl` must also select at least one test of each lay
 `contract`, `integration`, `graybox`, `chaos` and `e2e`. A missing layer stops the run with a
 usage error that names it, and so does any `-n` other than `-n 0`. A narrowed run, such as
 one with `-k`, `--lf` or a subset of the paths, can miss a layer too, so leave
-`HARBORRAG_ACL_STRICT` unset when you run part of the group. A CI shard that runs part of
-the group sets `HARBORRAG_ACL_REQUIRED_LAYERS` to the layers its part holds, such as
-`unit,contract`, and the check then requires only those. An empty value or an unknown layer
-name stops a strict run with a usage error.
+`HARBORRAG_ACL_STRICT` unset when you run part of the group. The check applies only to `-m acl`
+exactly, so the `runtime` job of `acl-gates` makes it once for the whole group, by collecting
+the tests without running them. A strict run of one folder, such as `make acl-e2e`, sets
+`HARBORRAG_ACL_REQUIRED_LAYERS` to the layers that folder holds, such as `unit,e2e`, and the
+check then requires only those. An empty value or an unknown layer name stops a strict run
+with a usage error.
 
 A module that skips itself while pytest imports it never reaches the strict check, because
 pytest drops the whole module. `tests/test_acl_strict_skips.py` therefore fails when a module
-that holds an `acl` test calls `pytest.importorskip` or `pytest.skip` outside a test, or when
-an `acl` test, class or `pytest.param` case carries a `skip` or `skipif` mark. Skip inside the
-test body instead, where strict mode turns the skip into a failure.
+that holds an `acl` test, or a `conftest.py` above it, calls `pytest.importorskip` or
+`pytest.skip` outside a function, or when an `acl` test, class or `pytest.param` case carries
+a `skip` or `skipif` mark. Skip inside a fixture or the test body instead, where strict mode
+turns the skip into a failure.
 
 `BYPASS_TESTS` in `packages/harborrag-core/src/harborrag_core/testing/acl_bypass.py` maps
 each bypass attempt the access-control requirements list to the tests that prove it closed.
@@ -224,36 +232,47 @@ its row in `acl_bypass.py` in the same change.
 ### Reset the test tenants on a development stack
 
 `harborrag acl canary-reset --yes` puts the two test tenants of a running development stack,
-`CANARY-CBTW` and `CANARY-TENANT-B`, back to the canary corpus. It restores their users,
+`CANARY-TENANT-A` and `CANARY-TENANT-B`, back to the canary corpus. It restores their users,
 groups, memberships, grants and keys, and the projects, sources and documents the corpus
 names. It touches no other tenant.
 
-Before you run it, check that:
+Check these settings before running the reset.
 
-- the development stack is up, and the CLI reaches its PostgreSQL through
-  `HARBORRAG_CONTROL_DB_URL`, exported or as a line in `env/.env.database`;
+- The development stack is up, and the CLI reaches its PostgreSQL through
+  `HARBORRAG_CONTROL_DB_URL`, exported or as a line in `env/.env.database`.
+- `HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE` points to a mode `0600` file containing the
+  management DSN. The reset uses that login for access changes and local operations.
+  The management DSN, control URL and optional `HARBORRAG_ACCESS_DB_URL` must all specify
+  the same driver, host, port, database name and query options. Login credentials may differ.
 - `HARBORRAG_ENV` is `dev`, exported or as a line in `env/.env.api`. The reset refuses to
   run when it names another environment, and also when nothing names it.
-  `scripts/deployment/dev.sh` copies the line from `env-example/.env.api.example`;
+  `scripts/deployment/dev.sh` copies the line from `env-example/.env.api.example`.
 - `HARBORRAG_LOCAL_SOURCE_ROOT` names the folder the workers read local sources from, such
   as `/data/sources`. If `env/.env.database` lacks it, add it as
-  `env-example/.env.database.example` has it;
-- the folder that `LOCAL_SOURCE_PATH` in `env/.env.connector` names, `docs` by default,
+  `env-example/.env.database.example` has it.
+- The folder that `LOCAL_SOURCE_PATH` in `env/.env.connector` names, `docs` by default,
   exists and you can write to it. The stack mounts that folder into its workers. Write it
   as a plain `LOCAL_SOURCE_PATH=<folder>` line, with no `export` and no spaces around `=`,
   because `scripts/deployment/dev.sh` reads only that form.
 
-Run it from the checkout root:
+Run the command from the checkout root.
 
 ```bash
 harborrag acl canary-reset --yes
 ```
 
 Before it revokes any key, the command checks that it can write the keys file's folder, the
-canary folder and every folder in it. It also goes through every canary connection the stack
-already holds. One being removed, or of another source type, stops the reset with a message
-that says what to do. One whose folder, `fail_on_error` or `checksum_mode` differs from what
-the reset creates is put back.
+canary folder and every folder in it. Use a POSIX mount with directory-relative file
+operations. The reset refuses links, special files and entries owned by another user.
+It also stops if a file occupies a tenant or source folder, or a directory occupies a
+document path.
+It checks project and connection names together across both tenants before repairing
+any connection. For example, only `canary-internal-eng/extra` is removable. A connection
+called `extra` in a different project stops the reset.
+
+The command stops if a connection is being removed or uses a connector other than
+`local_file`. After checking all connections, it restores the expected folder,
+`fail_on_error` and `checksum_mode` for each source it keeps.
 
 The reset writes the corpus documents to `.harborrag-acl-canary/<tenant>/<source>/` inside
 the mounted folder, with folders at mode 0755 and files at 0644 so the workers' own user can
@@ -275,12 +294,18 @@ going at the end is left running, and the message gives the command that cancels
 removal still going is named by its job, and the command can take a little longer to exit
 while that removal ends in the background.
 
-If the reset fails, it revokes every key it issued and leaves the keys file as it was. When
-some keys could not be revoked, the message says how many, and the next reset revokes them.
+If resetting the tenants fails, the command tries to revoke every key it issued and
+leaves the keys file as it was. When some keys could not be revoked, the message says
+how many, and the next reset revokes them.
 The old file may then hold revoked keys, so run the reset again. Interrupting it with Ctrl-C
 exits with code 130, revokes nothing and writes no keys file. The keys it issued so far stay
 valid with their raw values lost, and the old file may hold revoked keys, so run the reset
 again then too.
+
+If writing fails before the atomic rename, the previous file remains and the newly
+issued keys are valid but their raw values are lost. Run the reset again.
+If the directory sync fails after the rename, the new keys are already live in the
+file. Check the file after any crash because the rename might not have persisted.
 
 The reset closes its connections to the control database when it ends. If closing fails
 after a reset that succeeded, the command still writes the keys file, then exits 1 with a
@@ -302,7 +327,7 @@ expires. Both are UTC. Its shape:
   "environment": "dev",
   "issued_at": "<UTC time the reset started>",
   "expires_at": "<UTC time 7 days later>",
-  "tenants": ["CANARY-CBTW", "CANARY-TENANT-B"],
+  "tenants": ["CANARY-TENANT-A", "CANARY-TENANT-B"],
   "keys": {"<key name>": "<raw key>"},
   "admin_keys": {"<tenant>": "<raw key>"},
   "project_ids": {"<project key>": "<project id>"},
@@ -314,8 +339,9 @@ expires. Both are UTC. Its shape:
 ### The HTTP end-to-end suites
 
 `packages/harborrag-app/tests/acl_e2e/` sends a request to every HTTP route the API serves,
-with every canary key. Each answer must have its expected status, and no body may hold a
-canary token the key must never find. A 404 must read exactly as the answer to the same
+with every canary key. Each answer must have its expected status. Every response, including
+an error, is checked for forbidden canary tokens and ordinary corpus notes.
+A 404 must read exactly as the answer to the same
 request naming unknown IDs. Every passage, citation or listed connection must name exactly
 one source, a source the key reads, and the one source or project the request names when it
 names one. A passage that names no source fails, whatever the other passages hold. The same
@@ -325,32 +351,106 @@ key is in `e2e_expected.py`, and the one request the matrix sends to each route 
 `MATRIX_REQUESTS` in `e2e_target.py`. A new route needs an entry in both, or
 `test_http_matrix_tables.py` fails.
 
-Apart from the checks in `test_http_matrix_tables.py`, these tests carry the `e2e` and `acl`
-markers, so a plain package run leaves them out and the `acl-gates` job runs them. They
-serve the app in the test process over the canary corpus, reset into a copy of the
-disposable PostgreSQL's template and into the disposable Qdrant, behind proxies the outage
-tests cut. Every other service the app could reach is a closed port. To run them alone:
+Missing or invalid keys receive 401 before tenant validation. With a valid key an invisible,
+overlong or NUL-containing tenant receives 422. A malformed JSON body receives 422 during
+parsing, before authentication. The suite checks project scope in both JSON and streamed
+chat answers, including the text of the answer and its citations.
+
+| Check | In process | Development stack |
+| --- | --- | --- |
+| HTTP matrix, chat sessions and grant demo | Yes | Yes |
+| PostgreSQL outage | Search login proxy | Optional container restart |
+| Qdrant outage, cache isolation, interrupted writes and captured logs and traces | Yes | No |
+| MCP search during a PostgreSQL outage | No | Optional |
+| Same answers over HTTP and MCP | No; `acl-gates` runs them in process | With `HARBORRAG_E2E_MCP_URL` set |
+
+#### Run in process
+
+The unit tests in `test_http_matrix_tables.py` and `test_http_checks.py` need no services.
+The other tests carry the `e2e` and `acl` markers. `make acl-e2e` runs them serially, and the
+`acl-gates` job keeps them on one worker through their `acl_postgres` group. Leave
+`HARBORRAG_E2E_API_URL` unset. Use disposable PostgreSQL and Qdrant
+instances. The tests create databases and change login roles on the PostgreSQL server.
+They use a private Qdrant namespace and simulate outages by cutting local proxies.
 
 ```bash
-HARBORRAG_ACL_STRICT=1 \
-HARBORRAG_ACL_TEST_POSTGRES_URL=postgresql+asyncpg://<user>:<password>@127.0.0.1:5432/harborrag_acl \
-HARBORRAG_ACL_TEST_QDRANT_URL=http://127.0.0.1:6333 \
-  uv run python -m pytest packages/harborrag-app/tests/acl_e2e -m "e2e and acl" -n 0 -p no:cacheprovider
+export HARBORRAG_ACL_TEST_POSTGRES_URL='postgresql+asyncpg://<user>:<password>@127.0.0.1:5432/harborrag_acl'
+export HARBORRAG_ACL_TEST_QDRANT_URL=http://127.0.0.1:6333
+make acl-e2e PYTEST=.venv/bin/pytest
 ```
 
-One canary world serves the whole run. A test that changes access, such as one that revokes
-a grant, puts it back before it ends. Two records stay, because no route deletes them: one
-fixed demo user, `demo.hr@example.com`, which every run reuses, and one chat session of
-`hr.user` holding a question and its cited answer, which later runs also reuse.
+#### Run on a development stack
 
-### Run the end-to-end suites against a development stack
-
-`make acl-e2e` runs the HTTP end-to-end suites and the HTTP and MCP parity suite in
-`tests/acl` against a running development stack instead of the in-process app. The stack
-must run images built from your checkout. From the checkout root:
+Use an isolated development stack. [Reset the test tenants](#reset-the-test-tenants-on-a-development-stack)
+first. Set `HARBORRAG_CONTROL_DB_URL`, `HARBORRAG_QDRANT_URL` and
+`HARBORRAG_STORAGE_NAMESPACE_PREFIX` to the same stores used by that API. Set
+`HARBORRAG_E2E_KEYS_FILE` if the reset used a custom keys file. Relative paths resolve
+from the checkout root. Match `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` to the API if it
+differs from the 60-second default.
 
 ```bash
-uv run make acl-e2e
+unset HARBORRAG_ACL_STRICT HARBORRAG_E2E_POSTGRES_STOP_COMMAND HARBORRAG_E2E_POSTGRES_START_COMMAND
+export HARBORRAG_E2E_API_URL=http://127.0.0.1:8000
+make acl-e2e PYTEST=.venv/bin/pytest
+```
+
+The stack run skips the in-process checks and leaves PostgreSQL running by default.
+Strict mode treats those skips as failures. The demo changes grants and issues temporary
+keys. The suite records the existing IDs before each temporary write. If a response
+is lost, cleanup uses the admin lists to identify the new records and restores HR's grant on
+the `employees` source only if it is missing. If the admin API stays unreachable, reset the
+test tenants before rerunning. The stack retains audit history, the reusable user
+`demo.hr@example.com` and an answered chat session for `hr.user`.
+
+**Same answers over HTTP and MCP.** Export the URL of the stack's MCP endpoint as well, and
+`make acl-e2e` runs the parity suite in `tests/acl/` after the HTTP suites pass:
+
+```bash
+export HARBORRAG_E2E_MCP_URL=http://127.0.0.1:8010/mcp
+make acl-e2e PYTEST=.venv/bin/pytest
+```
+
+It sends each canary key's requests to both transports and compares the answers. It reads
+both URLs and `HARBORRAG_E2E_KEYS_FILE` from the exported environment only, never from an
+env file. Without `HARBORRAG_E2E_MCP_URL` the target runs the HTTP suites alone. To run
+the parity suite by itself, export both URLs and run
+`.venv/bin/pytest tests/acl -m e2e -n 0`.
+
+The API allows one user 60 searches a minute by default, so both suites send one user's
+searches at least 1.2 seconds apart. The parity suite revokes HR's grant on the `employees`
+source and restores it, and leaves the reusable group `mcp-legacy-all` with no grant and no
+live key of its own. If a run is interrupted, the next one restores HR's grant and revokes the
+leftover keys and grants before it uses either.
+
+**Optional PostgreSQL outage.** This stops the entire database container, including any
+Temporal databases it hosts. Use only a dedicated test container whose data survives a
+restart. The test requires the local default Docker context, a fixed loopback port for
+PostgreSQL and a running container without `--rm` or `tmpfs` mounts. Replace
+`acl-test-postgres` with its name. Both commands must name the same container.
+Other command forms are refused.
+
+```bash
+HARBORRAG_E2E_POSTGRES_STOP_COMMAND='docker stop acl-test-postgres' \
+HARBORRAG_E2E_POSTGRES_START_COMMAND='docker start acl-test-postgres' \
+  make acl-e2e PYTEST=.venv/bin/pytest
+```
+
+`HARBORRAG_E2E_MCP_URL` also adds MCP search to the outage test. Each key must
+return its expected search results before the stop and after recovery, and a tool error
+without document content while PostgreSQL is down. The suite checks the API caller
+against the control database and verifies the container's published port. It restarts
+the same container by ID and waits for SQL and `/readyz`.
+After a hard interruption, check that the container is running and reset the test tenants
+before repeating the run.
+
+#### Check, reset and run in one command
+
+`make acl-e2e-stack` checks a development stack, resets its test tenants, then runs the HTTP
+suites and the parity suite against it. The stack must run images built from your checkout,
+with the MCP server started. From the checkout root:
+
+```bash
+uv run make acl-e2e-stack
 ```
 
 It runs three steps and stops at the first one that fails:
@@ -378,40 +478,122 @@ It runs three steps and stops at the first one that fails:
    and `tests/acl`, serially, with strict mode off. The tests that need the in-process app
    skip on a stack.
 
-The suites read these variables in stack mode:
-
-| Variable | Default | Use |
-| --- | --- | --- |
-| `HARBORRAG_E2E_API_URL` | `http://127.0.0.1:8000` | The API's base URL. When it is set, the HTTP suites run against the stack |
-| `HARBORRAG_E2E_MCP_URL` | `http://127.0.0.1:8010/mcp` | The MCP endpoint. The parity suite runs on the stack only when both URLs are set |
-| `HARBORRAG_E2E_KEYS_FILE` | `.harborrag/acl-canary/keys.json` | The keys file of the last reset, relative to the checkout root |
-| `HARBORRAG_E2E_POSTGRES_STOP_COMMAND` | `docker compose --env-file env/.env.database -f deploy/compose/docker-compose.database.yml stop postgres` | How the outage test stops the stack's PostgreSQL |
-| `HARBORRAG_E2E_POSTGRES_START_COMMAND` | The same command, ending in `start postgres` | How the outage test starts it again |
-
-`make acl-e2e` sets the two URLs to their defaults unless you exported them. To run the
-suites without `make`, run the same three steps from the checkout root. Each runs only when
-the one before it succeeded:
-
-```bash
-uv run python scripts/acl_e2e_preflight.py \
-  && uv run harborrag acl canary-reset --yes \
-  && HARBORRAG_ACL_STRICT=0 \
-    HARBORRAG_E2E_API_URL="${HARBORRAG_E2E_API_URL:-http://127.0.0.1:8000}" \
-    HARBORRAG_E2E_MCP_URL="${HARBORRAG_E2E_MCP_URL:-http://127.0.0.1:8010/mcp}" \
-    uv run python -m pytest packages/harborrag-app/tests/acl_e2e tests/acl -m "e2e and acl" -n 0 -p no:cacheprovider
-```
-
-The outage test stops the stack's PostgreSQL, which also stops Temporal, because the two
-share the container. It then starts PostgreSQL again and waits up to five minutes for
-`/readyz` to answer 200. The rate-limit test expects the stack's default limit of 10
-requests per second per caller, `HARBORRAG_HTTP_RATE_DEFAULT=10`, and fails on a stack with a
-higher limit.
+The target sets `HARBORRAG_E2E_API_URL` to `http://127.0.0.1:8000` and
+`HARBORRAG_E2E_MCP_URL` to `http://127.0.0.1:8010/mcp` unless you exported them. Leave
+`HARBORRAG_E2E_KEYS_FILE` unset, because the reset writes the default keys file. The other
+settings in [Run on a development stack](#run-on-a-development-stack) apply here too, and
+PostgreSQL keeps running unless you set both outage commands.
 
 ## Quality and documentation checks
 
 The full local quality set is listed in
 [Quality gates](../../../CONTRIBUTING.md#quality-gates), and the docs-site build and checks in
-[Documentation changes](../../../CONTRIBUTING.md#documentation-changes). CI runs the quality
-set, one test job per package, and a combined 90% coverage gate. Website tests are part of
-the test workflow, so a documentation-only change can fail on broken page discovery or
-rendering.
+[Documentation changes](../../../CONTRIBUTING.md#documentation-changes).
+Website tests run on every pull request, including documentation changes.
+
+## CI scope and schedules
+
+Open a draft pull request for fast feedback while committing frequently. Feature pushes
+alone do not start CI. A new commit cancels older runs of the same pull request. Pushes
+to each `dev/**` branch also supersede older pushes to that branch. Each push to `main`
+or `release/**` keeps its own run so a release can verify its exact commit.
+
+| Event | Validation |
+| --- | --- |
+| Draft opened or updated | Lint, types, website and release tooling, affected package tests without service containers |
+| Ready PR to `main`, `release/**` or an unknown target | Full |
+| Ready PR to `dev/**` | Full unless an active ruleset requires the merge queue and Test Summary |
+| Ready PR to a queued development branch or stacked target | Affected packages and relevant integration tests, with full checks for sensitive or shared changes |
+| Merge group, manual test run or push to a landing branch | Full |
+
+Changing a draft to ready for review starts fresh checks. Further commits on a ready
+pull request follow the same rules. Changing the target branch recalculates test scope.
+Title and description edits do not restart tests. Only changing the
+`contract-break-approved` label reruns the API check among label changes.
+
+**Full** runs verify wheels in clean environments alongside package, integration and
+strict ACL tests. The coverage gate combines their test data and enforces 90% coverage.
+On full PRs targeting `main` and pushes to `main`, the per-package XML and HTML reports
+use that same combined data.
+
+On reduced runs, the website and release tooling job also runs the root ACL unit
+tests. Integration, end-to-end and smoke tests stay out of this job.
+
+**Affected** runs include downstream consumers and optional dependencies. The
+**integration** job runs only the selected packages’ integration tests. It starts
+PostgreSQL and tests PostgreSQL key storage only when adapters are selected.
+**Tooling** changes in a reduced run can omit package tests for docs, the website,
+TypeScript and selected root Markdown files. The website and release tools retain their
+own coverage floors. A missing diff, shared input, migration or security change selects
+every package. This includes the API router and dependency wiring, and the MCP server's
+entry point, HTTP routes, key checks, caller lookup, masked tool failures and Explorer.
+Drafts still defer service containers.
+
+A stacked target starts with `feat/`, `feature/`, `fix/`, `bugfix/`, `chore/`, `docs/`
+or `HARBORRAG-`. The target branch determines scope, regardless of the source branch.
+Public forks run the same PR checks without repository secrets.
+
+Ready PRs also check locked dependencies and build the TypeScript client from the API
+contract. Merge groups compare the queued schema with the group's base commit.
+The `contract-break-approved` label applies only to an individual PR. The queue always
+checks the combined change.
+
+Image builds share a runner and a cache per image. A change to an individual
+Dockerfile or app source selects the relevant images. Test-only and docs-only changes
+can skip builds, except for the root README that the Dockerfiles copy. The MCP check
+includes its UI. Landing branch pushes and merge groups build every CPU image.
+
+The coverage page distinguishes a full pass from a successful run of selected checks.
+Open **Test Summary** or **Draft tests** for selected scope and elapsed and aggregate
+runner seconds for completed jobs. Parallel jobs overlap, so the sum can exceed elapsed
+time. Test reports include duration, skips and failures. JUnit XML is retained for five
+days. Treat all logs and test artifacts as public.
+
+### Maintainer rollout
+
+Apply the workflow changes to each maintained branch. Confirm that a ready pull request
+reports `build-test`, `Test Summary`, `Contract Summary` and `Image Summary` before requiring
+these checks in GitHub branch protection. Draft checks have different names.
+
+For busy development branches, a GitHub ruleset can require a merge queue and the
+`Test Summary` status check. CI reads the active branch rules on ready PRs. If it cannot
+confirm both requirements it runs the full suite on the PR. Every merge group runs full
+validation against its queued commit. Verify that the four checks appear on a merge
+group before relying on the queue. Workflow edits do not change GitHub branch settings.
+
+The scheduled workflows run from `main`. Times below are Bangkok time (UTC+7).
+
+| When | Check |
+| --- | --- |
+| Saturday 01:15 | Locked Python dependency audit |
+| Saturday 02:15 | Clean CPU container builds and offline smoke tests |
+| Saturday 03:15 | Local model load and ingestion performance checks |
+| Sunday 02:30 | Bare-wheel installation on Python 3.13 and 3.14 using fresh dependencies |
+| Sunday 03:15 | Optional model provider smoke tests |
+| Sunday 08:00 | Incremental code review on `main` and the active development branch |
+| First day of the month 09:00 | Full code review on the active development branch |
+| Second day of the month 04:15 | SQLite snapshot restore, migration and recovery tests |
+
+The workspace lock targets Python 3.12. Use **Extended checks** to repeat a compatibility,
+performance or recovery run manually. For paid provider smoke checks, first restrict the
+`provider-smoke` environment to `main`. Set its `PROVIDER_SMOKE_ENV` secret to the
+[model smoke settings](#real-system-smoke-checks)
+for a test account with limited quota, then set the repository variable
+`ENABLE_PROVIDER_SMOKE` to `true`. The workflow suppresses provider output.
+
+### Scheduled code review
+
+Treat review output as public. The workflow uploads unencrypted `result.json` and can
+open an issue containing high and critical findings, including findings from partial
+reviews. Logs can include unreviewed file paths. Follow the
+[security policy](../../../SECURITY.md) for suspected vulnerabilities.
+
+Weekly reviews compare `main` and the active development branch against their review
+baselines. The monthly full scan targets the active development branch. Set
+`OCR_SWEEP_BRANCH` to choose it explicitly. Otherwise the workflow selects the most
+recently updated `dev/v*` branch by commit date and falls back to `main` if none exists.
+A manual run can select a single branch. Use a trusted workflow ref because the run
+uses its review rules and both jobs have write access to repository contents and issues.
+
+Only a complete or unchanged incremental review running from `main` can advance the
+marker. Failed items leave the marker unchanged for the next incremental review.

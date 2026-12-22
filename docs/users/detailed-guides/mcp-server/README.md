@@ -19,9 +19,9 @@ A few terms used below:
 
 - A **tenant** is an isolated workspace. Every tool except `whoami` reads one
   tenant: the one its optional `tenant_id` names, or else the key's own tenant.
-  A key whose grants reach every tenant must name one. `tenant_id` holds at
-  most 128 characters, no whitespace and no invisible or control character, and
-  is never `*`.
+  A key whose grants reach every tenant must name one. A `tenant_id` is 1 to
+  128 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit.
+  The server reads it as sent, so one with a space around it is refused.
 - A **chunk** is one indexed passage of a document; its `chunk_id` is what
   you pass to `fetch_evidence` to read and cite it.
 - **Evidence** is source text you may cite.
@@ -204,19 +204,28 @@ may read.
 `McpServer` records every call attempt and its outcome, validates each declared
 JSON schema, and enforces argument, result-count and output-size budgets. A
 call to a tool the server does not have, a hidden one included, is refused
-first as an unknown tool. A tool the configuration disables is not listed
-either, but it is refused later, at the capability check. Every other call
-passes these steps in order:
+first as an unknown tool.
+
+What a caller sees of a tool the configuration disables depends on how it was
+disabled. The Tool Playground follows the configuration at once, while the
+tools an MCP client lists are fixed when the server starts:
+
+| The tool is disabled | An MCP client | The Tool Playground |
+| --- | --- | --- |
+| For every tenant, before the server started | Does not list it. A call answers `Unknown tool: '<tool>'` | Does not list it. A call answers `403` with `MCP tool <tool> is disabled` |
+| For every tenant, while the server runs | Lists it until the server restarts. A call answers `MCP tool <tool> is disabled` | The same as above |
+| For the caller's tenant | Lists it. A call answers `MCP tool <tool> is disabled` | The same as above |
+
+Apart from a call to an unknown tool, every call passes these steps in order:
 
 1. **Caller**: the call's caller comes from its HarborRAG key, never from the
    arguments. A call without a usable key is refused as `unauthenticated`.
-2. **Access check**: a `tenant_id` of `*`, longer than 128 characters or
-   holding whitespace or an invisible or control character, such as NUL or a
-   zero-width space, is refused, and so is a malformed `project_ids` or
-   `source_ids`. The server reads `tenant_id` as sent, so a space around it is
-   refused too. Then the key's grants decide the tenant, which replaces the
-   `tenant_id` argument, and the projects and sources the call may read,
-   narrowed to the ones it names.
+2. **Access check**: a `tenant_id` that is not a tenant ID, such as `*` or one
+   with a space inside or around it, is refused, and so is a malformed
+   `project_ids` or `source_ids`.
+   Then the key's grants decide the tenant, which replaces the `tenant_id`
+   argument, and the projects and sources the call may read, narrowed to the
+   ones it names.
 3. **Capability check**: a tool the configuration disables is refused, and
    every tool declares `read`; nothing else is registered. The separate
    Explorer server calls the reader tools through this same pipeline.

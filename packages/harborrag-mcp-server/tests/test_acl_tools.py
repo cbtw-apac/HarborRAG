@@ -40,7 +40,7 @@ from harborrag_core.contracts.errors import GraphSearchClosedError
 from harborrag_core.contracts.tools import ToolSpec
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.schemas.ids import TenantId
-from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, TENANT_B, canary_source_id
+from harborrag_core.security.canary_corpus import PROJECT_A, TENANT_A, TENANT_B, canary_source_id
 from harborrag_core.security.context import AccessScope, ScopeCoverage
 from harborrag_core.security.grants import CallerAccess
 from harborrag_engine.testing.retrieval_fakes import RecordingStore
@@ -79,9 +79,9 @@ READER_KEY = "hr.user"
 ENGINEER_KEY = "eng.user"
 NOT_FOUND_TEXT = "not_found: not found"
 UNAVAILABLE_TEXT = "unavailable: permissions could not be read; retry later"
-CPM_SOURCE = canary_source_id("cpm")
-RHR_SOURCE = canary_source_id("rhr")
-NARROWING_DEFAULTS = {"project_ids": PROJECT_A, "source_ids": str(CPM_SOURCE)}
+EMPLOYEES_SOURCE = canary_source_id("employees")
+RECRUITING_SOURCE = canary_source_id("recruiting")
+NARROWING_DEFAULTS = {"project_ids": PROJECT_A, "source_ids": str(EMPLOYEES_SOURCE)}
 """An ID an operator might set as the default of each narrowing list."""
 MALFORMED_NARROWING: dict[str, tuple[str, list[str]]] = {
     "over_20": ("project_ids", [f"canary-project-{number}" for number in range(21)]),
@@ -292,7 +292,7 @@ async def test_closed_tool_call_is_refused_like_an_unknown_tool(name: str) -> No
 
     The tool is built over recording backends, so a call that ran it would show. The
     registry refuses it before the caller's access is checked, so no permission read is
-    made, and the refusal is audited and counted under the unknown-tool label.
+    made, and each refusal is audited and counted under the unknown-tool label.
 
     Kills: a closed tool still callable through MCP, the Tool Playground or the
     registry; and a closed tool refused after the access check, which reads the
@@ -322,7 +322,7 @@ async def test_closed_tool_call_is_refused_like_an_unknown_tool(name: str) -> No
         "ValueError",
         hr.caller.principal_id,
     )
-    assert _tool_calls(metrics) == {("unknown", "refused"): 3}
+    assert _tool_calls(metrics) == {("unknown", "refused"): 5}
     assert doubles.untouched()
 
 
@@ -339,7 +339,7 @@ async def test_configuration_cannot_reopen_a_closed_tool() -> None:
     """
     enabled = {"graph_path_search": {"enabled": True}}
     configuration = McpConfiguration.model_validate(
-        {"tools": enabled, "tenants": {CBTW: {"tools": enabled}}}
+        {"tools": enabled, "tenants": {TENANT_A: {"tools": enabled}}}
     )
     access = canary_access()
     doubles = _ReaderDoubles()
@@ -361,7 +361,7 @@ async def test_configuration_cannot_reopen_a_closed_tool() -> None:
     )
 
     assert listed == EXPECTED_READER_TOOLS
-    assert [spec.name for spec in registry.list_tools(CBTW)] == EXPECTED_READER_TOOLS
+    assert [spec.name for spec in registry.list_tools(TENANT_A)] == EXPECTED_READER_TOOLS
     assert _as_unknown(closed, "graph_path_search") == unknown
     assert _as_unknown(closed_call, "graph_path_search") == unknown_call
     assert list(packaged.snapshot().tools) == CATALOG_TOOLS
@@ -381,7 +381,7 @@ def test_configured_narrowing_default_is_refused(tmp_path: Path, field: str, sco
     that is then silently dropped.
     """
     tools = {"vector_search": {"defaults": {field: [NARROWING_DEFAULTS[field]]}}}
-    raw = {"tools": tools} if scope == "global" else {"tenants": {CBTW: {"tools": tools}}}
+    raw = {"tools": tools} if scope == "global" else {"tenants": {TENANT_A: {"tools": tools}}}
     path = tmp_path / "mcp.yaml"
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     editor = _configuration_store(tmp_path / "edited.yaml", McpConfiguration())
@@ -406,7 +406,7 @@ def test_configured_list_sources_scope_default_still_loads(tmp_path: Path) -> No
     Kills: the narrowing names protected for every tool, which refuses a working
     ``list_sources`` filter at startup and in the configuration editor.
     """
-    raw = {"tools": {"list_sources": {"defaults": {"source_ids": ["canary-cpm"]}}}}
+    raw = {"tools": {"list_sources": {"defaults": {"source_ids": ["canary-employees"]}}}}
     path = tmp_path / "mcp.yaml"
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     editor = _configuration_store(tmp_path / "edited.yaml", McpConfiguration())
@@ -416,8 +416,8 @@ def test_configured_list_sources_scope_default_still_loads(tmp_path: Path) -> No
     )
     editor.replace(McpConfiguration.model_validate(raw), principal_id="owner-1")
 
-    assert loaded.resolve("list_sources", None).defaults["source_ids"] == ["canary-cpm"]
-    assert editor.resolve("list_sources", None).defaults["source_ids"] == ["canary-cpm"]
+    assert loaded.resolve("list_sources", None).defaults["source_ids"] == ["canary-employees"]
+    assert editor.resolve("list_sources", None).defaults["source_ids"] == ["canary-employees"]
 
 
 @pytest.mark.asyncio
@@ -573,15 +573,15 @@ async def test_named_project_only_narrows_the_scope() -> None:
 
     assert error is None
     assert retrieval.requests[0].access.scope == AccessScope(
-        tenant_id=TenantId(CBTW),
+        tenant_id=TenantId(TENANT_A),
         coverage=ScopeCoverage.PARTIAL,
-        source_ids=frozenset({CPM_SOURCE, RHR_SOURCE}),
+        source_ids=frozenset({EMPLOYEES_SOURCE, RECRUITING_SOURCE}),
     )
 
 
 @pytest.mark.asyncio
 async def test_narrowing_to_an_ungranted_source_is_not_found_like_a_random_source() -> None:
-    """eng.user naming the CPM source gets the answer a source that does not exist gets.
+    """eng.user naming the EMPLOYEES source gets the answer a source that does not exist gets.
 
     Neither call reaches retrieval.
 
@@ -591,7 +591,9 @@ async def test_narrowing_to_an_ungranted_source_is_not_found_like_a_random_sourc
     access = canary_access()
     retrieval = RecordingRetrieval()
 
-    ungranted = await _narrowed_search(access, retrieval, ENGINEER_KEY, source_ids=[CPM_SOURCE])
+    ungranted = await _narrowed_search(
+        access, retrieval, ENGINEER_KEY, source_ids=[EMPLOYEES_SOURCE]
+    )
     missing = await _narrowed_search(access, retrieval, ENGINEER_KEY, source_ids=["src_random"])
 
     assert ungranted == NOT_FOUND_TEXT
@@ -601,19 +603,21 @@ async def test_narrowing_to_an_ungranted_source_is_not_found_like_a_random_sourc
 
 @pytest.mark.asyncio
 async def test_listed_source_label_is_accepted_as_narrowing() -> None:
-    """hr.user naming the CPM source by its ACL source ID searches that source alone.
+    """hr.user naming the EMPLOYEES source by its ACL source ID searches that source alone.
 
-    Kills: the narrowing ignored, which keeps the RHR source in the scope; and the two ID
+    Kills: the narrowing ignored, which keeps the RECRUITING source in the scope; and the two ID
     kinds mixed up in code, such as source IDs read as project IDs.
     """
     access = canary_access()
     retrieval = RecordingRetrieval()
 
-    error = await _narrowed_search(access, retrieval, READER_KEY, source_ids=[CPM_SOURCE])
+    error = await _narrowed_search(access, retrieval, READER_KEY, source_ids=[EMPLOYEES_SOURCE])
 
     assert error is None
     assert retrieval.requests[0].access.scope == AccessScope(
-        tenant_id=TenantId(CBTW), coverage=ScopeCoverage.PARTIAL, source_ids=frozenset({CPM_SOURCE})
+        tenant_id=TenantId(TENANT_A),
+        coverage=ScopeCoverage.PARTIAL,
+        source_ids=frozenset({EMPLOYEES_SOURCE}),
     )
 
 
@@ -638,7 +642,7 @@ async def test_narrowing_lookup_outage_reports_unavailable() -> None:
             lookups = access.store.calls["locate"]
             access.store.fail = True
             text = await _tool_error(
-                client, "vector_search", {"query": "q", "source_ids": [CPM_SOURCE]}
+                client, "vector_search", {"query": "q", "source_ids": [EMPLOYEES_SOURCE]}
             )
 
     assert text == UNAVAILABLE_TEXT

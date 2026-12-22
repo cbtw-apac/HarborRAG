@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from harborrag_core.schemas.storage import StorageOperationContext
+
 
 @dataclass(frozen=True, slots=True)
 class ApiKeyRecord:
@@ -56,19 +58,49 @@ class AuthStoreUnavailable(Exception):
 class ApiKeyManager(Protocol):
     """Lists and revokes keys for the operator CLI.
 
-    Each change records an audit entry.
+    Each change records an audit entry. Operations on one tenant's keys take a context
+    scoped to that tenant. Operations that name a key by its ID alone take a platform
+    context, because the ID names the tenant.
     """
 
-    async def revoke(self, key_id: str, *, at: datetime, by: str, reason: str) -> bool:
+    async def get_by_key_id(
+        self, key_id: str, *, context: StorageOperationContext
+    ) -> ApiKeyRecord | None:
+        """Return the stored key with this ID, revoked and expired ones included.
+
+        Args:
+            key_id: Public identifier of the key.
+            context: Must be platform-scoped, because the key's tenant is not known yet.
+
+        Returns:
+            The key, or ``None`` when no key has this ID.
+
+        Raises:
+            AuthStoreUnavailable: The store could not be read.
+        """
+        ...
+
+    async def revoke(
+        self, key_id: str, *, at: datetime, by: str, reason: str, context: StorageOperationContext
+    ) -> bool:
         """Mark one active key revoked, returning False when unknown or already revoked."""
         ...
 
-    async def revoke_by_owner(
-        self, tenant_id: str, owner: str, *, at: datetime, by: str, reason: str
+    async def revoke_by_owner(  # noqa: PLR0913 - the tenant, owner, audit fields and the storage context
+        self,
+        tenant_id: str,
+        owner: str,
+        *,
+        at: datetime,
+        by: str,
+        reason: str,
+        context: StorageOperationContext,
     ) -> list[str]:
         """Revoke every active key of ``owner`` in ``tenant_id`` and return their IDs."""
         ...
 
-    async def list_for_tenant(self, tenant_id: str) -> list[ApiKeyRecord]:
+    async def list_for_tenant(
+        self, tenant_id: str, *, context: StorageOperationContext
+    ) -> list[ApiKeyRecord]:
         """Return every key of the tenant, revoked and expired ones included, newest first."""
         ...

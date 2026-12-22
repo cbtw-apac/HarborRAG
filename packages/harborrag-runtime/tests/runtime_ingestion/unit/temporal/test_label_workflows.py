@@ -18,7 +18,7 @@ import pytest
 import pytest_asyncio
 from temporalio import activity
 from temporalio.api.enums.v1 import EventType
-from temporalio.client import WorkflowFailureError, WorkflowHandle
+from temporalio.client import WorkflowFailureError, WorkflowHandle, WorkflowHistory
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
@@ -239,14 +239,30 @@ async def _run_source(
     return handle, result
 
 
-async def _children_started(handle: WorkflowHandle[Any, Any]) -> list[str]:
+def _children_started(history: WorkflowHistory) -> list[str]:
     """Return the workflow type of every child the run started, in order."""
-    history = await handle.fetch_history()
     initiated = EventType.EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED
     return [
         event.start_child_workflow_execution_initiated_event_attributes.workflow_type.name
         for event in history.events
         if event.event_type == initiated
+    ]
+
+
+def _discovery_attempts(history: WorkflowHistory) -> list[int]:
+    """Read discovery attempt numbers since Temporal can omit earlier retries from history."""
+    discovery_ids = {
+        event.event_id
+        for event in history.events
+        if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
+        and event.activity_task_scheduled_event_attributes.activity_type.name
+        == "harborrag.discover_source_items"
+    }
+    return [
+        event.activity_task_started_event_attributes.attempt
+        for event in history.events
+        if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED
+        and event.activity_task_started_event_attributes.scheduled_event_id in discovery_ids
     ]
 
 
@@ -302,7 +318,7 @@ async def test_labels_reach_publish_through_source_batch_and_document_workflows(
         assert isinstance(result, SourceIngestionResult)
         [finalized] = stubs.finalized
         entries = await _plan_entries(plans, finalized)
-        children = await _children_started(handle)
+        children = _children_started(await handle.fetch_history())
 
     published = sorted(stubs.published, key=lambda item: item.document_index)
     assert len(entries) == 2
@@ -333,11 +349,12 @@ async def test_invalid_mapping_fails_the_run_before_any_batch_or_publish(
         _source(mapping.submitted, task_id="task-labels-moved"),
         [run.activities.discover_source_items, *stubs.all()],
     )
-    children = await _children_started(handle)
+    history = await handle.fetch_history()
 
     assert isinstance(result, WorkflowFailureError)
     assert terminal_failure_code(result) == "source_mapping_invalid"
-    assert children == []
+    assert _discovery_attempts(history) == [1]
+    assert _children_started(history) == []
     assert stubs.published == []
     assert stubs.finalized == []
     run.assert_untouched()

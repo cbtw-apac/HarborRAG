@@ -126,8 +126,9 @@ async def _retired_pair(
 async def _complete_cleanup(control: IngestionControlPlaneDatabase, version_id: str) -> None:
     job = await control.reliability.cleanup_for_version(version_id)
     assert job is not None
-    assert await control.reliability.claim_cleanup(job.cleanup_job_id)
-    await control.reliability.complete_cleanup(job.cleanup_job_id)
+    claim = await control.reliability.claim_cleanup(job.cleanup_job_id)
+    assert claim is not None
+    assert await control.reliability.complete_cleanup(claim)
 
 
 async def _expire_lease(control: IngestionControlPlaneDatabase, version_id: str) -> None:
@@ -168,11 +169,14 @@ async def test_retired_version_is_purgeable_only_after_its_cleanup_completed(
 
         # PENDING: cleanup still needs the manifest to find the vectors.
         assert await _purgeable_ids(control) == set()
-        assert await control.reliability.claim_cleanup(job.cleanup_job_id)
+        claim = await control.reliability.claim_cleanup(job.cleanup_job_id)
+        assert claim is not None
         assert await _purgeable_ids(control) == set()  # RUNNING
-        await control.reliability.fail_cleanup(job.cleanup_job_id, safe_error_code="boom")
+        assert await control.reliability.fail_cleanup(claim, safe_error_code="boom")
         assert await _purgeable_ids(control) == set()  # FAILED
-        await control.reliability.cancel_cleanup(job.cleanup_job_id, safe_reason_code="replayed")
+        claim = await control.reliability.claim_cleanup(job.cleanup_job_id)
+        assert claim is not None
+        assert await control.reliability.cancel_cleanup(claim, safe_reason_code="replayed")
         assert await _purgeable_ids(control) == set()  # CANCELLED
 
         await control.reliability.enqueue_cleanup(

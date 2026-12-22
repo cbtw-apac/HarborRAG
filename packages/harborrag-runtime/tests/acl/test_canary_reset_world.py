@@ -22,8 +22,8 @@ from harborrag_core.schemas.ids import GrantId, TenantId
 from harborrag_core.security.access_admin import MAX_ADMIN_PAGE_LIMIT, AuditAction
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     CanaryDocument,
     canary_source_scope_id,
@@ -40,11 +40,11 @@ from harborrag_runtime.testing.acl_live_world import (
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
 CANARY_TOKEN = re.compile(r"CANARY(?:-[A-Z]+)+")
-"""A canary token, such as ``CANARY-CPM``, matched whole."""
+"""A canary token, such as ``CANARY-EMPLOYEES``, matched whole."""
 CACHE_TTL = timedelta(seconds=2)
 PAST_CACHE_TTL = CACHE_TTL.total_seconds() + 1
 """Seconds to advance the access cache clock so every cached context expires."""
-CBTW_ID = TenantId(CBTW)
+TENANT_A_ID = TenantId(TENANT_A)
 EXTRA_TOKEN = "CANARY-EXTRA"
 EXTRA_READERS = ("eng.user", "acl.admin")
 """Keys whose grants reach the extra source: a project grant and a tenant admin grant."""
@@ -100,12 +100,12 @@ async def _finds(reset_world: LiveCanaryWorld, key_name: str, token: str) -> boo
 
 
 async def _admin(reset_world: LiveCanaryWorld) -> CallerAccess:
-    """Return the acting admin of CANARY-CBTW, through the access service."""
+    """Return the acting admin of CANARY-TENANT-A, through the access service."""
     return await reset_world.access.context_for_key(reset_world.acting_admin_key.get_secret_value())
 
 
 async def _grant_id(reset_world: LiveCanaryWorld, group_name: str, source_key: str) -> GrantId:
-    """Return the ID of the grant a CANARY-CBTW group holds on one corpus source."""
+    """Return the ID of the grant a CANARY-TENANT-A group holds on one corpus source."""
     actor = await _admin(reset_world)
     groups = await reset_world.admin.list_groups(actor, limit=MAX_ADMIN_PAGE_LIMIT, cursor=None)
     group_id = next(group.group_id for group in groups.items if group.name == group_name)
@@ -169,31 +169,33 @@ async def test_reset_twice_same_snapshot_and_no_new_versions(reset_world: LiveCa
     assert await _finds(reset_world, "eng.user", "CANARY-TECH")
 
 
-async def test_union_of_groups_keeps_rhr_until_both_grants_are_revoked(
+async def test_union_of_groups_keeps_recruiting_until_both_grants_are_revoked(
     reset_world: LiveCanaryWorld, clock: _Clock
 ) -> None:
-    """hr.user reads RHR through HR or Recruitment, until both grants are revoked.
+    """hr.user reads RECRUITING through HR or Recruitment, until both grants are revoked.
 
-    hr.user also finds CPM, which only HR grants, so neither group alone builds the scope.
+    hr.user also finds EMPLOYEES, which only HR grants, so neither group alone builds the scope.
 
     Mutant killed: the caller's scope built from the grants of one of its groups only.
     """
     actor = await _admin(reset_world)
-    assert await _finds(reset_world, "hr.user", "CANARY-CPM")
-    assert await _finds(reset_world, "hr.user", "CANARY-RHR")
-
-    await reset_world.admin.revoke_grant(actor, grant_id=await _grant_id(reset_world, "HR", "rhr"))
-    clock.advance(PAST_CACHE_TTL)
-
-    assert await _finds(reset_world, "hr.user", "CANARY-RHR")
+    assert await _finds(reset_world, "hr.user", "CANARY-EMPLOYEES")
+    assert await _finds(reset_world, "hr.user", "CANARY-RECRUITING")
 
     await reset_world.admin.revoke_grant(
-        actor, grant_id=await _grant_id(reset_world, "Recruitment", "rhr")
+        actor, grant_id=await _grant_id(reset_world, "HR", "recruiting")
     )
     clock.advance(PAST_CACHE_TTL)
 
-    assert not await _finds(reset_world, "hr.user", "CANARY-RHR")
-    assert await _finds(reset_world, "hr.user", "CANARY-CPM")
+    assert await _finds(reset_world, "hr.user", "CANARY-RECRUITING")
+
+    await reset_world.admin.revoke_grant(
+        actor, grant_id=await _grant_id(reset_world, "Recruitment", "recruiting")
+    )
+    clock.advance(PAST_CACHE_TTL)
+
+    assert not await _finds(reset_world, "hr.user", "CANARY-RECRUITING")
+    assert await _finds(reset_world, "hr.user", "CANARY-EMPLOYEES")
 
 
 async def test_project_grant_reaches_a_new_source_without_a_new_grant(
@@ -227,8 +229,10 @@ async def test_project_grant_reaches_a_new_source_without_a_new_grant(
     assert not await _finds(reset_world, "eng.user", EXTRA_TOKEN)
     assert await _point_counts(reset_world) == points
     assert _graph_scopes(reset_world) == graph
-    assert (CBTW, PROJECT_INTERNAL, "extra") not in reset.snapshot.sources
-    assert "extra" not in {source.source_key for source in await reset_world.sink.sources(CBTW_ID)}
+    assert (TENANT_A, PROJECT_INTERNAL, "extra") not in reset.snapshot.sources
+    assert "extra" not in {
+        source.source_key for source in await reset_world.sink.sources(TENANT_A_ID)
+    }
 
 
 @pytest.mark.parametrize("tenant_id", ["DEFAULT", "CANARY-NOPE"])
@@ -252,33 +256,35 @@ async def test_reset_for_a_non_test_tenant_changes_no_rows_or_points(
     assert reset_world.last_reset is keys
 
 
-async def test_revoked_hr_cpm_grant_drops_cpm_without_touching_vectors(
+async def test_revoked_hr_employees_grant_drops_employees_without_touching_vectors(
     reset_world: LiveCanaryWorld, clock: _Clock
 ) -> None:
-    """Revoking HR's CPM grant hides CPM from hr.user once the cache time passes.
+    """Revoking HR's EMPLOYEES grant hides EMPLOYEES from hr.user once the cache time passes.
 
     The revocation writes one audit row, a ``GRANT_REVOKED`` one, and nothing else: no
     point, vector or embedding changes, because access is checked at query time, never
     stamped into the index.
 
-    Mutants killed: ``revoke_grant`` applying nothing, so CPM stays and no audit row is
+    Mutants killed: ``revoke_grant`` applying nothing, so EMPLOYEES stays and no audit row is
     written; ``audit_count`` counting every row whatever its action, so a revocation
     recorded under another action would still pass.
     """
     actor = await _admin(reset_world)
-    assert await _finds(reset_world, "hr.user", "CANARY-CPM")
-    points = await reset_world.point_count(CBTW)
-    sample = await reset_world.sample_vector(CBTW)
+    assert await _finds(reset_world, "hr.user", "CANARY-EMPLOYEES")
+    points = await reset_world.point_count(TENANT_A)
+    sample = await reset_world.sample_vector(TENANT_A)
     audit = await _audit_rows(reset_world)
     embedded = len(reset_world.embed.inputs)
 
-    await reset_world.admin.revoke_grant(actor, grant_id=await _grant_id(reset_world, "HR", "cpm"))
+    await reset_world.admin.revoke_grant(
+        actor, grant_id=await _grant_id(reset_world, "HR", "employees")
+    )
     clock.advance(PAST_CACHE_TTL)
 
     assert len(reset_world.embed.inputs) == embedded
-    assert not await _finds(reset_world, "hr.user", "CANARY-CPM")
-    assert await reset_world.point_count(CBTW) == points
-    assert await reset_world.sample_vector(CBTW) == sample
+    assert not await _finds(reset_world, "hr.user", "CANARY-EMPLOYEES")
+    assert await reset_world.point_count(TENANT_A) == points
+    assert await reset_world.sample_vector(TENANT_A) == sample
     revoked = AuditAction.GRANT_REVOKED
     assert await _audit_rows(reset_world) == {**audit, revoked: audit[revoked] + 1}
 
@@ -296,10 +302,12 @@ async def test_reset_retires_a_document_of_a_corpus_source_the_corpus_does_not_n
     """
     points = await _point_counts(reset_world)
     tech = next(
-        source for source in await reset_world.sink.sources(CBTW_ID) if source.source_key == "tech"
+        source
+        for source in await reset_world.sink.sources(TENANT_A_ID)
+        if source.source_key == "tech"
     )
     documents = [document for document in CANARY_CORPUS.documents if document.source_key == "tech"]
-    await reset_world.sink.ingest(tech, [*documents, STRAY], tenant_id=CBTW_ID)
+    await reset_world.sink.ingest(tech, [*documents, STRAY], tenant_id=TENANT_A_ID)
     assert await _finds(reset_world, "eng.user", STRAY_TOKEN)
 
     await reset_world.reset_again()
@@ -313,7 +321,7 @@ async def test_reset_retires_a_document_of_a_corpus_source_the_corpus_does_not_n
 async def test_reset_of_one_tenant_keeps_the_other_tenants_keys(
     reset_world: LiveCanaryWorld,
 ) -> None:
-    """Resetting CANARY-TENANT-B alone leaves CANARY-CBTW's keys, points and admin.
+    """Resetting CANARY-TENANT-B alone leaves CANARY-TENANT-A's keys, points and admin.
 
     The world keeps each tenant's keys from that tenant's last reset, so eng.user still
     searches with its first key, and the old TENANT-B key is refused.
@@ -322,17 +330,17 @@ async def test_reset_of_one_tenant_keeps_the_other_tenants_keys(
     keys of the tenants it did not reset.
     """
     first = reset_world.last_reset
-    points = await reset_world.point_count(CBTW)
+    points = await reset_world.point_count(TENANT_A)
     old_tenant_b_key = first.keys["tenantb.user"].get_secret_value()
 
     second = await reset_world.reset_again(tenants=[TENANT_B])
 
     assert set(second.keys) == {"tenantb.user"}
-    assert reset_world.acting_admin_key == first.admin_keys[CBTW_ID]
+    assert reset_world.acting_admin_key == first.admin_keys[TENANT_A_ID]
     assert reset_world.keys["eng.user"] == first.keys["eng.user"]
     assert await _finds(reset_world, "eng.user", "CANARY-TECH")
     assert await _finds(reset_world, "tenantb.user", "CANARY-TENANTB")
     assert await _admin(reset_world) is not None
-    assert await reset_world.point_count(CBTW) == points
+    assert await reset_world.point_count(TENANT_A) == points
     with pytest.raises(HarborAuthError):
         await reset_world.access.context_for_key(old_tenant_b_key)

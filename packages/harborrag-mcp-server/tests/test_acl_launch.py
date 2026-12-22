@@ -509,6 +509,7 @@ async def test_both_auth_modes_accept_harborrag_keys(
     """
     canary = launch.canary
     monkeypatch.setenv("HARBORRAG_MCP_AUTH_MODE", auth_mode)
+    monkeypatch.setenv("HARBORRAG_MCP_ALLOW_OWNER_TOKEN", "true")
     verifier = cli._http_auth(
         argparse.ArgumentParser(), _http_arguments(), RuntimeSettings(), canary.service
     )

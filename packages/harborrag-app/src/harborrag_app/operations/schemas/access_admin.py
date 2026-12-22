@@ -33,6 +33,8 @@ MAX_DISPLAY_NAME_CHARACTERS = 200
 MAX_GROUP_NAME_CHARACTERS = 100
 MAX_KEY_NAME_CHARACTERS = 128
 MAX_ID_CHARACTERS = 128
+ID_PATTERN = r"^[^\x00-\x1f\x7f]+$"
+"""No control character: PostgreSQL cannot store a NUL, so sent on it reads as an outage."""
 MAX_KEY_LIFETIME_DAYS = MAX_KEY_LIFETIME.days
 
 
@@ -58,7 +60,7 @@ class GroupCreateRequest(ApiModel):
 class MemberAddRequest(ApiModel):
     """The body of ``POST /v1/admin/groups/{group_id}/members``."""
 
-    user_id: str = Field(min_length=1, max_length=MAX_ID_CHARACTERS)
+    user_id: str = Field(min_length=1, max_length=MAX_ID_CHARACTERS, pattern=ID_PATTERN)
 
 
 class GrantCreateRequest(ApiModel):
@@ -68,9 +70,13 @@ class GrantCreateRequest(ApiModel):
     admin's own tenant. Without ``project_id`` the grant covers the whole tenant.
     """
 
-    group_id: str = Field(min_length=1, max_length=MAX_ID_CHARACTERS)
-    project_id: str | None = Field(None, min_length=1, max_length=MAX_ID_CHARACTERS)
-    source_id: str | None = Field(None, min_length=1, max_length=MAX_ID_CHARACTERS)
+    group_id: str = Field(min_length=1, max_length=MAX_ID_CHARACTERS, pattern=ID_PATTERN)
+    project_id: str | None = Field(
+        None, min_length=1, max_length=MAX_ID_CHARACTERS, pattern=ID_PATTERN
+    )
+    source_id: str | None = Field(
+        None, min_length=1, max_length=MAX_ID_CHARACTERS, pattern=ID_PATTERN
+    )
     role: GrantRole
 
     @model_validator(mode="after")
@@ -84,8 +90,12 @@ class GrantCreateRequest(ApiModel):
 class KeyIssueRequest(ApiModel):
     """The body of ``POST /v1/admin/keys``; names a user or a service group, not both."""
 
-    user_id: str | None = Field(None, min_length=1, max_length=MAX_ID_CHARACTERS)
-    group_id: str | None = Field(None, min_length=1, max_length=MAX_ID_CHARACTERS)
+    user_id: str | None = Field(
+        None, min_length=1, max_length=MAX_ID_CHARACTERS, pattern=ID_PATTERN
+    )
+    group_id: str | None = Field(
+        None, min_length=1, max_length=MAX_ID_CHARACTERS, pattern=ID_PATTERN
+    )
     name: str = Field(min_length=1, max_length=MAX_KEY_NAME_CHARACTERS, pattern=KEY_NAME_RE.pattern)
     expires_in_days: int = Field(ge=1, le=MAX_KEY_LIFETIME_DAYS)
 

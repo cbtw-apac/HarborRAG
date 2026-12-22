@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -105,6 +106,19 @@ def _restore_process_environment() -> Iterator[None]:
     yield
     os.environ.clear()
     os.environ.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_process_logging(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep a CLI handler bound to captured stderr from reaching the next test."""
+    logger = logging.getLogger("harborrag")
+    level = logger.level
+    monkeypatch.setattr(logger, "handlers", [])
+    monkeypatch.setattr(logger, "propagate", True)
+    try:
+        yield
+    finally:
+        logger.setLevel(level)
 
 
 @pytest.fixture(autouse=True)

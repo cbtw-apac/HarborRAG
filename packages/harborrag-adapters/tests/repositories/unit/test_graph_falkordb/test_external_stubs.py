@@ -33,11 +33,11 @@ def _stub() -> GraphNodeRecord:
         node_key="graph-v2-external-source-entity:stub",
         node_kind=KnowledgeNodeKind.SOURCE_ENTITY,
         entity_type=GraphEntityType.JIRA_ISSUE,
-        logical_id="RHR-2687",
+        logical_id="BRAVO-2687",
         ownership_scope=GraphOwnershipScope.SOURCE_SCOPE,
         owner_id="tenant-1",
         source_scope_id="scope-a",
-        title="RHR-2687",
+        title="BRAVO-2687",
         attributes={"placeholder": True, "external": True},
     )
 
@@ -125,6 +125,16 @@ async def test_pruning_pages_through_a_backlog_in_bounded_batches() -> None:
     ]
 
 
+def test_the_graph_acl_matches_the_ownership_the_writers_store() -> None:
+    """Kills: the tenant's own records compared with a spelling no writer stores."""
+    predicate = " ".join(access_predicate("node").split())
+
+    assert (
+        "node.source_scope_id IS NULL "
+        f"AND node.ownership_scope = '{GraphOwnershipScope.TENANT.value}' AND $tenant_visible"
+    ) in predicate
+
+
 @pytest.mark.asyncio
 async def test_a_non_positive_prune_batch_is_rejected() -> None:
     """A prune batch of zero is refused."""
@@ -173,4 +183,4 @@ def test_a_stub_read_back_from_the_graph_maps_to_a_node_record() -> None:
     node = KnowledgeGraphMapper.node(row)
 
     assert node.node_key == _stub().node_key
-    assert node.logical_id == "RHR-2687"
+    assert node.logical_id == "BRAVO-2687"

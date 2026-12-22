@@ -8,21 +8,26 @@ from dataclasses import dataclass, field, fields
 
 import pytest
 
+from harborrag_core.contracts.access import AccessOutcome
 from harborrag_core.contracts.errors import (
     HarborAuthError,
     HarborAuthorizationUnavailableError,
     HarborNotFoundError,
     HarborUnavailableError,
+    HarborValidationError,
     TenantRequiredError,
 )
-from harborrag_core.schemas.ids import ApiKeyId
-from harborrag_core.security.access_rules import Narrowing
+from harborrag_core.schemas.ids import ApiKeyId, ProjectId, TenantId
+from harborrag_core.security.access_rules import Action, ActionOutcome, Narrowing
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, PROJECT_A, canary_project_id
 from harborrag_core.security.context import AccessContext
 from harborrag_core.security.grants import CallerAccess, Grant, ResourceRef
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security import (
     AccessDecision,
+    AccessRequest,
+    AccessService,
+    AccessServiceOptions,
     ContextCache,
     DecisionRecord,
     DropReason,
@@ -31,10 +36,13 @@ from harborrag_engine.security import (
     current_operation,
     name_operation,
     note_caller,
+    note_check_refusal,
     note_context,
     note_final_check,
+    note_invalid_request,
     note_refusal,
 )
+from harborrag_engine.security.access_admin_reach import raise_unless_allowed
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -278,10 +286,102 @@ async def test_refusal_wins_over_an_earlier_allowed_context(
     async with access_decision(telemetry, transport=Transport.HTTP, operation="chat"):
         note_caller(access)
         note_context(_context(access), ONE_PROJECT)
-        note_refusal(HarborNotFoundError("not found"))
+        note_check_refusal(HarborNotFoundError("not found"))
 
     [record] = telemetry.records
     assert record.decision is AccessDecision.NOT_FOUND
+
+
+@pytest.mark.asyncio
+async def test_not_found_after_the_access_check_is_no_access_refusal(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """An unknown chat session, asked for by a caller the check let through, stays allowed.
+
+    Kills: every ``HarborNotFoundError`` counted as an access ``not_found``, which makes
+    ordinary wrong IDs look like callers probing outside their grants.
+    """
+    access = await _caller(store, "hr.user")
+
+    with pytest.raises(HarborNotFoundError):
+        async with access_decision(telemetry, transport=Transport.HTTP, operation="chat"):
+            note_context(_context(access), Narrowing())
+            raise HarborNotFoundError("session not found")
+
+    assert [record.decision for record in telemetry.records] == [AccessDecision.ALLOWED]
+
+
+@pytest.mark.asyncio
+async def test_a_narrower_check_refused_after_an_allowed_one_is_recorded(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """Kills: the access service leaving its own not-found to the generic note, which skips it."""
+    access = await _caller(store, "hr.user")
+    service = AccessService(store, AccessServiceOptions(environment="dev"))
+    outside = Narrowing(project_ids=frozenset({ProjectId("prj_unknown")}))
+
+    with pytest.raises(HarborNotFoundError):
+        async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+            await service.check_request(access, AccessRequest(Action.SEARCH))
+            await service.check_request(access, AccessRequest(Action.SEARCH, narrowing=outside))
+
+    assert [record.decision for record in telemetry.records] == [AccessDecision.NOT_FOUND]
+
+
+@pytest.mark.asyncio
+async def test_a_check_of_a_malformed_tenant_is_recorded_as_an_invalid_request(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """Kills: the refused tenant ID left to the transport, which records a known caller allowed."""
+    access = await _caller(store, "hr.user")
+    service = AccessService(store, AccessServiceOptions(environment="dev"))
+
+    with pytest.raises(HarborValidationError):
+        async with access_decision(telemetry, transport=Transport.MCP, operation=OPERATION):
+            await service.check_request(access, AccessRequest(Action.SEARCH, TenantId(" ")))
+
+    assert [record.decision for record in telemetry.records] == [AccessDecision.INVALID_REQUEST]
+
+
+@pytest.mark.asyncio
+async def test_an_admin_out_of_reach_is_recorded_as_an_access_refusal(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """Kills: the admin service's own reach check left to the generic note, which skips it."""
+    context = _context(await _caller(store, "hr.user"))
+
+    with pytest.raises(HarborNotFoundError):
+        async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+            note_context(context, Narrowing())
+            raise_unless_allowed(ActionOutcome.NOT_FOUND)
+
+    assert [record.decision for record in telemetry.records] == [AccessDecision.NOT_FOUND]
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_request_is_recorded_unless_access_was_refused(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """Kills: a refused argument recorded as ``allowed``, or put over an access refusal."""
+    context = _context(await _caller(store, "hr.user"))
+    for refusal in (None, HarborAuthError("forbidden", forbidden=True)):
+        async with access_decision(telemetry, transport=Transport.MCP, operation=OPERATION):
+            note_context(context, Narrowing())
+            if refusal is not None:
+                note_refusal(refusal)
+            note_invalid_request()
+
+    assert [record.decision for record in telemetry.records] == [
+        AccessDecision.INVALID_REQUEST,
+        AccessDecision.FORBIDDEN,
+    ]
+
+
+def test_every_access_outcome_is_a_decision() -> None:
+    """Kills: an outcome added to the access check and not here, which no record could hold."""
+    assert {outcome.value for outcome in AccessOutcome} == {
+        decision.value for decision in AccessDecision
+    } - {AccessDecision.INVALID_REQUEST}
 
 
 @pytest.mark.asyncio
@@ -301,6 +401,40 @@ async def test_non_access_errors_leave_the_decision_allowed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("allowed_before", "decision"),
+    [(False, AccessDecision.UNAVAILABLE), (True, AccessDecision.ALLOWED)],
+    ids=["first_check", "later_check"],
+)
+async def test_a_cancelled_access_check_is_not_recorded_as_allowed(
+    store: InMemoryAccessStore,
+    telemetry: RecordingAccessTelemetry,
+    monkeypatch: pytest.MonkeyPatch,
+    allowed_before: bool,
+    decision: AccessDecision,
+) -> None:
+    """A check cancelled before it decided lets nothing through; a later one changes nothing.
+
+    Kills: the caller noted before the check read as a decision, and a stream's cancelled
+    re-check recorded over the access its request was given.
+    """
+    access = await _caller(store, "hr.user")
+    service = AccessService(store, AccessServiceOptions(environment="dev"))
+
+    async def cancelled(*_: object) -> None:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        async with access_decision(telemetry, transport=Transport.MCP, operation=OPERATION):
+            if allowed_before:
+                note_context(_context(access), Narrowing())
+            monkeypatch.setattr(AccessService, "_decide", cancelled)
+            await service.check_request(access, AccessRequest(Action.SEARCH))
+
+    assert [record.decision for record in telemetry.records] == [decision]
+
+
+@pytest.mark.asyncio
 async def test_nothing_decided_is_unavailable(telemetry: RecordingAccessTelemetry) -> None:
     """Kills: ``allowed`` as the fallback when nothing was decided.
 
@@ -312,6 +446,113 @@ async def test_nothing_decided_is_unavailable(telemetry: RecordingAccessTelemetr
 
     [record] = telemetry.records
     assert record.decision is AccessDecision.UNAVAILABLE
+
+
+@pytest.mark.asyncio
+async def test_a_request_cancelled_before_its_key_is_checked_leaves_no_record(
+    telemetry: RecordingAccessTelemetry,
+) -> None:
+    """A client that hangs up during the key lookup says nothing about the permission store.
+
+    Kills: ``unavailable`` recorded for it, which counts a hang-up as a store outage.
+    """
+    lookup_started = asyncio.Event()
+
+    async def protected_request() -> None:
+        async with access_decision(telemetry, transport=Transport.HTTP):
+            name_operation(OPERATION)
+            lookup_started.set()
+            await asyncio.Event().wait()
+
+    request = asyncio.create_task(protected_request())
+    await lookup_started.wait()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    assert telemetry.records == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal", "expected"),
+    [
+        pytest.param(None, AccessDecision.ALLOWED, id="caller_known"),
+        pytest.param(
+            HarborAuthorizationUnavailableError("permission store unavailable"),
+            AccessDecision.UNAVAILABLE,
+            id="store_outage_noted",
+        ),
+    ],
+)
+async def test_a_request_cancelled_after_a_decision_keeps_its_record(
+    store: InMemoryAccessStore,
+    telemetry: RecordingAccessTelemetry,
+    refusal: Exception | None,
+    expected: AccessDecision,
+) -> None:
+    """Kills: every cancelled request left out, which hides decisions and a real outage."""
+    access = await _caller(store, "hr.user")
+
+    with pytest.raises(asyncio.CancelledError):
+        async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+            if refusal is None:
+                note_caller(access)
+            else:
+                note_refusal(refusal)
+            raise asyncio.CancelledError
+
+    assert [record.decision for record in telemetry.records] == [expected]
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_outlives_its_request_writes_nothing_into_the_closed_scope(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """A task left running copied the request's scope and reports outside it once it closed.
+
+    Kills: the notes still taken after the record was emitted, which reports the late caller
+    to the telemetry, and the closed request's operation still named for the late work.
+    """
+    access = await _caller(store, "hr.user")
+    request_ended = asyncio.Event()
+
+    async def late_work() -> str | None:
+        await request_ended.wait()
+        note_caller(access)
+        return current_operation()
+
+    async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+        late = asyncio.create_task(late_work())
+    request_ended.set()
+
+    assert await late is None
+    assert telemetry.key_ids == []
+    assert [record.key_id for record in telemetry.records] == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_scope_opened_after_its_request_ended_emits_its_own_record(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """Kills: a scope nested in the closed one, whose decision is then lost."""
+    access = await _caller(store, "hr.user")
+    request_ended = asyncio.Event()
+
+    async def late_request() -> None:
+        await request_ended.wait()
+        async with access_decision(telemetry, transport=Transport.SDK, operation="read_document"):
+            note_caller(access)
+
+    async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+        late = asyncio.create_task(late_request())
+    request_ended.set()
+    await late
+
+    assert [(record.operation, record.decision) for record in telemetry.records] == [
+        (OPERATION, AccessDecision.UNAVAILABLE),
+        ("read_document", AccessDecision.ALLOWED),
+    ]
 
 
 @pytest.mark.asyncio
@@ -353,6 +594,20 @@ async def test_tenant_is_recorded_only_after_the_decision_reached_it(
     assert record.decision is AccessDecision.NOT_FOUND
     assert record.tenant_id is None
     assert record.project_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_later_check_without_a_project_keeps_the_one_noted(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """Kills: the timed key check of an open stream clearing the project the request named."""
+    context = _context(await _caller(store, "hr.user"))
+    async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+        note_context(context, ONE_PROJECT)
+        note_context(context, Narrowing())
+
+    [record] = telemetry.records
+    assert record.project_id == canary_project_id(PROJECT_A)
 
 
 @pytest.mark.asyncio

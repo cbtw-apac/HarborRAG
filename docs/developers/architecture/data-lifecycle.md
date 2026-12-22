@@ -130,8 +130,9 @@ changes the authority model above.
 - Query rewriting is an engine port, `QueryRewriter`, that no runtime path wires yet.
 - Connectors do not synchronize permission snapshots, and no command, route or tool imports
   them (the runtime function `import_permissions` in
-  `harborrag_runtime/topology/security_operations.py` has no operator entry point). A group
-  that should read a whole tenant gets a reader grant on the tenant instead. See
+  `harborrag_runtime/topology/security_operations.py` has no operator entry point). Searches
+  do not read those snapshots: the caller's grants decide what they return. A group that
+  should read a whole tenant gets a reader grant on the tenant. See
   [Administer access](../../users/access-administration.md).
 - Cleanup and relationship repair can be eventually consistent after a safe publication.
 - Production identity, TLS, network isolation, secret delivery, backups, observability and

@@ -31,7 +31,7 @@ logger = logging.getLogger("harborrag.runtime.security.access_operations")
 
 UNCLOSED_STORES_NOTE = "closing the access stores also failed"
 """Start of the note a failed canary reset gets when closing its stores fails as well."""
-_STORE_NOT_CLOSED_EVENT = "canary_reset.store_not_closed"
+_STORE_NOT_CLOSED_EVENT = "access_operations.store_not_closed"
 
 
 @dataclass(frozen=True)
@@ -60,7 +60,8 @@ async def bootstrap_admin(
 ) -> BootstrapResult:
     """Create a tenant's first admin user, admin group, tenant grant and key.
 
-    The key is delivered before the commit, so a failed delivery writes nothing.
+    The key is delivered before the commit, so a failed delivery writes nothing. An error
+    closing the store afterwards only logs a warning, since the outcome is settled by then.
 
     Args:
         settings: Runtime settings naming the control database.
@@ -75,14 +76,13 @@ async def bootstrap_admin(
         HarborAlreadyExistsError: The tenant already has an admin, or the email or group
             name is taken.
         HarborValidationError: A field of the request is out of bounds, such as a tenant
-            ID that is blank, holds whitespace or an invisible or control character, is
-            longer than 128 characters or is ``*``.
+            ID that no store could name.
     """
     resources = open_access_admin(settings, forget_key=_forget_nothing)
     try:
         return await resources.service.bootstrap_admin(request, deliver=deliver)
     finally:
-        await resources.aclose()
+        await _close_all([resources.aclose])
 
 
 async def reissue_admin_key(
@@ -93,7 +93,10 @@ async def reissue_admin_key(
 ) -> IssuedKey:
     """Issue a new key to an existing tenant admin whose key was lost or expired.
 
-    The key is delivered before the commit, so a failed delivery writes nothing.
+    The admin's other keys stay as they are.
+
+    The key is delivered before the commit, so a failed delivery writes nothing. An error
+    closing the store afterwards only logs a warning, since the outcome is settled by then.
 
     Args:
         settings: Runtime settings naming the control database.
@@ -113,7 +116,7 @@ async def reissue_admin_key(
     try:
         return await resources.service.reissue_admin_key(request, deliver=deliver)
     finally:
-        await resources.aclose()
+        await _close_all([resources.aclose])
 
 
 async def reset_canary(

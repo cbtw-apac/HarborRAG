@@ -36,7 +36,7 @@ class InMemoryVectorRepository:
             self.points.get(collection, {}).pop(point_id, None)
 
     async def scan_records(self, collection, *, limit, cursor, filters=None, context):
-        """Return one page of records, filtered by document version when asked."""
+        """Page through the filtered versions' records, ``should`` read as ``NOT_EQUALS``."""
         del context
         records = list(self.points.get(collection, {}).values())
         if filters is not None:
@@ -45,6 +45,13 @@ class InMemoryVectorRepository:
                 record
                 for record in records
                 if record.payload.get("document_version_id") in versions
+                and (
+                    not filters.should
+                    or any(
+                        record.payload.get(condition.field) != condition.value
+                        for condition in filters.should
+                    )
+                )
             ]
         start = int(cursor or 0)
         end = min(len(records), start + limit)
@@ -142,6 +149,23 @@ class InMemoryKnowledgeGraph:
             if str(relation.document_version_id) != document_version_id
             and relation.source_node_key not in removed_node_keys
             and relation.target_node_key not in removed_node_keys
+        }
+
+    async def delete_source_scope(self, source_scope_id, *, context) -> None:
+        """Delete the scope's relations and nodes, keeping shared external stubs."""
+        del context
+        removed = {
+            key
+            for key, node in self.nodes.items()
+            if str(node.source_scope_id) == source_scope_id
+            and node.attributes.get("external") is not True
+        }
+        self.nodes = {key: node for key, node in self.nodes.items() if key not in removed}
+        self.relations = {
+            key: relation
+            for key, relation in self.relations.items()
+            if str(relation.source_scope_id) != source_scope_id
+            and removed.isdisjoint({relation.source_node_key, relation.target_node_key})
         }
 
     async def replace_source_relations(

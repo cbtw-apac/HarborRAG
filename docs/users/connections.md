@@ -347,7 +347,7 @@ project-scoped ingestor or admin gets `403 forbidden` for now.
 | `GET /v1/admin/connections` | Every connection in the tenant, those needing attention (`needs_reauth`, `error`) first. Filter with `project_id`, `source_type`, `status` (`active`, `needs_reauth`, `error` or `deleting`) and `scheduled` (`true` keeps the connections that have a schedule that is not paused, `false` the others, before the page is cut); page with `limit` and `cursor`. |
 | `GET /v1/admin/projects/{project_id}/connections/{connection_id}` | One connection. Secrets come back as their status, never the value. The `ETag` header is the version. |
 | `PUT /v1/admin/projects/{project_id}/connections/{connection_id}` | Creates or overwrites the connection. `config` is replaced whole, and so is `advanced` unless it is left out. Send `If-Match` with the `ETag` you read to fail with `412` if someone changed it since, `If-Match: *` to update only, or `If-None-Match: *` to create only. `source_type` cannot change (`409 immutable_field`, `details` `{"field": "source_type"}`). A `PUT` that changes nothing stores nothing: the `ETag` and `updated_at` stay the same. Saving never starts an ingestion. |
-| `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets are deleted. Without `purge=true` the connection is then hidden, with its Postgres history kept: no read or list shows it, and a `PUT` of the same `connection_id` creates it again as the same source. `purge=true` also drops its Postgres history and then the connection itself. While a cleanup of the connection's documents keeps failing, the connection stays `deleting`; see [A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting). |
+| `DELETE /v1/admin/projects/{project_id}/connections/{connection_id}` | Answers `202` with a `job_id`. In the background, the connection's schedules of `/v1/admin/schedules` are removed first, so no slot starts a run during the removal; then its documents leave Qdrant and the graph, then its stored secrets and the settings saved for its ingestions are deleted. Without `purge=true` the connection is then hidden, with its Postgres history kept: no read or list shows it, and a `PUT` of the same `connection_id` creates it again as the same source. `purge=true` also drops its Postgres history and then the connection itself, but not its files in the object store. A `DELETE` of a connection that is already being deleted returns the running removal's `job_id`, or `409 invalid_state` when the two ask for a different `purge`. While a cleanup of the connection's documents keeps failing, the connection stays `deleting`; see [A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting). |
 | `GET /v1/projects/{project_id}/connections` | The connection picker for the search filter: the project's connections whose source the key's grants cover, each with its document count. A project outside the grants answers `404 not_found`, the same as one that does not exist. A `project_id` that a search's `project_ids` would refuse, such as one over 128 characters, answers `422 validation_error`. |
 
 A connection deleted without `purge=true` keeps its source row with the status
@@ -365,6 +365,15 @@ the import logs `config.connection_import_connection_exists`. Give such an entry
 key no deleted connection holds. A connection created through the API cannot meet this,
 because its `source_key` defaults to `PROJECT_ID/CONNECTION_ID`.
 
+A retry of an ingestion from before the delete can fail, because the settings saved for it
+are gone. Start a new ingestion of the revived connection instead: it indexes every document
+again, the failed ones included.
+
+A purge leaves the files that the connection's ingestions stored in the object store: the
+documents as they were fetched, and the text and chunks made from them. The retention
+sweep finds such files through the Postgres history, so after a purge it no longer
+removes them.
+
 `DELETE /v1/admin/projects/{project_id}` removes a project that has no live
 connections. When its only connections are deleted ones, it purges them inside the
 request, with or without `cascade=true`, then deletes the project. If that purge fails,
@@ -376,6 +385,12 @@ connection, one still `deleting` included, answers `409 in_use` unless you send
 ones, and an API process retries it every 60 seconds until the project is gone. To find a
 cleanup that keeps failing, see
 [A connection removal stays `deleting`](troubleshooting/README.md#a-connection-removal-stays-deleting).
+
+A purge or a project delete answers `409 in_use` while an access grant names what it would
+delete. Revoke the grants in `details.grant_ids` first. A source or project that is being
+removed takes no new grant. If a purge still finds a grant once it has started, it removes
+nothing, and the job's `last_error` says why. The API tries again every minute, so revoking
+the grant is enough to let it finish.
 
 A connection read, saved or listed through `/v1/admin` carries `next_run_at`: the
 earliest next slot among its schedules that are not paused; see
@@ -439,8 +454,9 @@ From a terminal, `harborrag ingestions list` takes the same filters, such as
 
 One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `status`,
 `counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (see below),
-`error_category`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
-`trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
+`error_category`, `triggered_by`, `settings_revision`, `connection_revision`,
+`workflow_id`, `run_id`, `trace_id`, `links` (`temporal`, `grafana`, `langfuse`),
+`created_at`, `finished_at`.
 
 `counters.processed` counts the documents the run published. `counters.skipped` counts
 three kinds:
@@ -529,7 +545,8 @@ after `run.completed`.
 - A stream still open after `api_stream_timeout_seconds` (600 s by default) ends with an
   `error` event whose `code` is `deadline_exceeded`.
 - While the stream is open, the API runs the request's key check again at least every
-  `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default). When the key is revoked or
+  `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default), counted from when it last read the
+  key's permissions. When the key is revoked or
   expires, its grants no longer allow ingestions in the tenant, or permissions cannot be
   read, one `error` event `{"code", "message"}` ends the stream, with the code the same
   call would get now, such as `unauthenticated`.

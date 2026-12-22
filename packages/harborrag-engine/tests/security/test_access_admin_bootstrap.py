@@ -17,8 +17,10 @@ from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.access_admin import AuditAction, IssuedKey
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_B
+from harborrag_core.security.context import PLATFORM_TENANT_ID
 from harborrag_core.security.grants import Caller, CallerKind
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
+from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
 
 from .admin_world import (
     BOOTSTRAP_EMAIL,
@@ -75,40 +77,46 @@ ENTRIES: dict[str, Entry] = {
     ("tenant_id", "message"),
     [
         pytest.param("", "tenant_id must not be empty", id="blank"),
-        pytest.param(" CANARY-CBTW", TENANT_ID_CHARACTER_MESSAGE, id="leading-space"),
-        pytest.param("CANARY-CBTW ", TENANT_ID_CHARACTER_MESSAGE, id="trailing-space"),
-        pytest.param("CANARY CBTW", TENANT_ID_CHARACTER_MESSAGE, id="inner-space"),
+        pytest.param(" CANARY-TENANT-A", TENANT_ID_CHARACTER_MESSAGE, id="leading-space"),
+        pytest.param("CANARY-TENANT-A ", TENANT_ID_CHARACTER_MESSAGE, id="trailing-space"),
+        pytest.param("CANARY TENANT-A", TENANT_ID_CHARACTER_MESSAGE, id="inner-space"),
         pytest.param("*", "tenant_id must name one tenant, not *", id="all-tenants"),
         pytest.param(
             "T" * (TENANT_ID_LIMIT + 1), "tenant_id must be at most 128 characters", id="129-chars"
         ),
-        pytest.param("CANARY-CBTW\x00", TENANT_ID_CHARACTER_MESSAGE, id="nul"),
-        pytest.param("CANARY\x7fCBTW", TENANT_ID_CHARACTER_MESSAGE, id="delete"),
-        pytest.param("CANARY-CBTW\u200b", TENANT_ID_CHARACTER_MESSAGE, id="zero-width-space"),
-        pytest.param("\ufeffCANARY-CBTW", TENANT_ID_CHARACTER_MESSAGE, id="byte-order-mark"),
-        pytest.param("CANARY\u00adCBTW", TENANT_ID_CHARACTER_MESSAGE, id="soft-hyphen"),
-        pytest.param("CANARY-CBTW\ud800", TENANT_ID_CHARACTER_MESSAGE, id="lone-surrogate"),
+        pytest.param("CANARY-TENANT-A\x00", TENANT_ID_CHARACTER_MESSAGE, id="nul"),
+        pytest.param("CANARY\x7fTENANT-A", TENANT_ID_CHARACTER_MESSAGE, id="delete"),
+        pytest.param("CANARY-TENANT-A\u200b", TENANT_ID_CHARACTER_MESSAGE, id="zero-width-space"),
+        pytest.param("\ufeffCANARY-TENANT-A", TENANT_ID_CHARACTER_MESSAGE, id="byte-order-mark"),
+        pytest.param("CANARY\u00adTENANT-A", TENANT_ID_CHARACTER_MESSAGE, id="soft-hyphen"),
+        pytest.param("CANARY-TENANT-A\ud800", TENANT_ID_CHARACTER_MESSAGE, id="lone-surrogate"),
+        pytest.param(PLATFORM_TENANT_ID, TENANT_ID_MESSAGE, id="platform"),
+        pytest.param("Z\u00fcrich", TENANT_ID_MESSAGE, id="non-ascii"),
     ],
 )
 async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
     entry: str, tenant_id: str, message: str
 ) -> None:
-    """A tenant ID HarborRAG would not accept elsewhere delivers nothing and writes nothing.
+    """Both entry points reject invisible characters consistently and enforce namespace rules.
+
+    Validation precedes key delivery, writes and the lookup of an admin for reissue.
 
     Mutants killed, per case:
 
     - blank and inner-space: the tenant check removed, so the store creates the tenant;
     - leading-space and trailing-space: the tenant stripped instead of refused, which
-      bootstraps a second admin of ``CANARY-CBTW``;
+      bootstraps a second admin of ``CANARY-TENANT-A``;
     - all-tenants: the ``*`` comparison removed;
     - 129-chars: the length bound removed, which PostgreSQL refuses only after delivery;
     - nul and delete: control characters let through, since only whitespace was refused,
       so PostgreSQL refuses a NUL only after delivery;
     - zero-width-space, byte-order-mark and soft-hyphen: format characters let through,
-      which bootstraps a second tenant that prints as ``CANARY-CBTW``;
-    - lone-surrogate: a surrogate let through, which no store can encode.
+      which bootstraps a second tenant that prints as ``CANARY-TENANT-A``;
+    - lone-surrogate: a surrogate let through, which no store can encode;
+    - platform and non-ascii: the namespace rule removed, so a tenant is created that no
+      vector collection, graph or object prefix can be named after.
 
-    Every case answers the core rule's text, so an admin text of its own fails too.
+    The other cases answer the core rule's text, so an admin text of its own fails too.
 
     For ``reissue`` the check removed answers 404 instead of 422.
     """
@@ -122,6 +130,7 @@ async def test_operator_entry_refuses_a_malformed_tenant_before_delivery(
 
     assert raised.value.details == {"field": "tenant_id"}
     assert str(raised.value) == message
+    assert "CANARY" not in message
     assert deliveries.keys == []
     assert store_state(world.store) == before
 

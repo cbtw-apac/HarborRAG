@@ -12,6 +12,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from harborrag_core.contracts.errors import KeyChecksBusyError
 from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
 from harborrag_mcp_server.server.http_responses import error_response
 from harborrag_runtime.observability.mcp_telemetry import AuthFailureReason, shared_mcp_telemetry
@@ -74,7 +75,8 @@ async def authenticated_principal(
     A missing and a rejected token get the same message, so a caller cannot tell
     them apart. A verifier that raises is treated as a rejected token, and only the
     exception type is logged. A verifier is free to put the presented token into its
-    message or traceback, so logging either would leak the credential.
+    message or traceback, so logging either would leak the credential. A key that could not
+    be checked under load is not rejected: its error propagates, and the request gets 503.
 
     Args:
         request: The request to authenticate. Its state receives the token.
@@ -86,6 +88,7 @@ async def authenticated_principal(
 
     Raises:
         Unauthorized: The token is missing, rejected or lacks an allowed role.
+        KeyChecksBusyError: Too many key checks are waiting to check this one.
     """
     token = bearer_token(request.headers.get("authorization", ""))
     if token is None:
@@ -94,6 +97,8 @@ async def authenticated_principal(
         )
     try:
         access = await token_verifier.verify_token(token)
+    except KeyChecksBusyError:
+        raise
     except Exception as exc:  # noqa: BLE001 - a verifier's message or traceback may hold the token
         logger.warning("Bearer token verification raised %s", type(exc).__name__)
         access = None
@@ -197,11 +202,17 @@ async def _send_unauthorized(send: Send) -> None:
 def credential_id(access: AccessToken) -> str:
     """Return the ID of the credential a token came from, which keys its request budget.
 
-    The client ID names one key, while several keys can share an owner's subject.
+    A key's token is told apart by its ``subject``, the digest of the whole presented key.
+    Its client ID names only the public key ID, which anyone can send with an invented
+    secret while the permission store cannot check it, and so spend the real key's budget.
+    Any other token is told apart by its client ID.
     """
+    claims = access.claims or {}
+    if access.subject and "key_id" in claims:
+        return access.subject
     if access.client_id:
         return access.client_id
-    subject = (access.claims or {}).get("sub")
+    subject = claims.get("sub")
     return subject if isinstance(subject, str) and subject.strip() else "authenticated-unknown"
 
 

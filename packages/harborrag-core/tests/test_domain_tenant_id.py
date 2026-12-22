@@ -108,7 +108,7 @@ def test_an_empty_tenant_id_has_a_text_of_its_own() -> None:
 
 
 @pytest.mark.parametrize(
-    "tenant_id", ["acme", "CANARY-CBTW", "tenant_b.1", "Z\u00fcrich", "\u6771\u4eac"]
+    "tenant_id", ["acme", "CANARY-TENANT-A", "tenant_b.1", "Z\u00fcrich", "\u6771\u4eac"]
 )
 def test_require_tenant_id_accepts_printable_tenants(tenant_id: str) -> None:
     """Kills: a rule that refuses any non-ASCII letter, which prints as itself."""

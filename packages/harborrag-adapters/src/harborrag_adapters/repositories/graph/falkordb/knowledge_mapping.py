@@ -18,6 +18,7 @@ from harborrag_core.ingestion import (
 )
 from harborrag_core.ingestion.labels import LABEL_PAYLOAD_KEYS
 from harborrag_core.retrieval import GraphPath, GraphTriplet
+from harborrag_core.security.citation_links import safe_citation_uri
 
 
 class KnowledgeGraphMapper:
@@ -25,8 +26,16 @@ class KnowledgeGraphMapper:
 
     @classmethod
     def node(cls, raw: object) -> GraphNodeRecord:
-        """Return the canonical node of a stored node or its property map."""
-        return GraphNodeRecord.model_validate(cls.properties(raw))
+        """Return the canonical node of a stored node or its property map.
+
+        Its source link is kept only when it is a safe web page, whatever rule it was
+        written under.
+        """
+        properties = cls.properties(raw)
+        attributes = properties.get("attributes")
+        if isinstance(attributes, Mapping) and "source_uri" in attributes:
+            properties["attributes"] = _with_safe_source_uri(attributes)
+        return GraphNodeRecord.model_validate(properties)
 
     @classmethod
     def relation(cls, raw: object) -> GraphEdgeRecord:
@@ -112,6 +121,17 @@ class KnowledgeGraphMapper:
         if isinstance(decoded, (list, tuple)):
             return tuple(decoded)
         return ()
+
+
+def _with_safe_source_uri(attributes: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the attributes with a link to a safe web page, or without any link.
+
+    ``safe_citation_uri`` decides, without the deployment's object-store hosts, so an
+    unsigned link to that store is kept.
+    """
+    kept = {key: value for key, value in attributes.items() if key != "source_uri"}
+    source_uri = safe_citation_uri(attributes["source_uri"])
+    return kept if source_uri is None else {**kept, "source_uri": source_uri}
 
 
 def build_graph_verification(

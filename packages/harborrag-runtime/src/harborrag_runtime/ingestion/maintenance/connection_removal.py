@@ -11,6 +11,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.repositories.database.ingestion_control.connection_records import (
+    UnfinishedCleanupError,
+)
+from harborrag_core.ingestion import DocumentVersionState
 from harborrag_core.observability.log_events import log_event
 from harborrag_core.ports import KnowledgeGraphRepositoryPort
 from harborrag_core.storage import StorageOperationContext
@@ -68,9 +72,10 @@ class ConnectionRemovalService:
     ) -> ConnectionRemovalSummary:
         """Remove the connection's documents; safe to run again after a failure.
 
-        The cleanup runs for every document of the connection, not only the ones this pass
-        retires. A pass after a failed one therefore runs the cleanup the failed pass left,
-        before it purges anything.
+        Run it only while no ingestion of the connection is active: versions a stopped
+        ingestion left unpublished are failed and cleaned too. Drain outstanding jobs in
+        batches, including those left on previously retired documents. A failed job or a
+        job another worker still holds blocks the purge.
 
         Args:
             tenant_id: Tenant that owns the connection.
@@ -81,21 +86,26 @@ class ConnectionRemovalService:
             Counts of what this pass removed.
 
         Raises:
-            ConnectionRemovalIncompleteError: A projection cleanup failed.
+            ConnectionRemovalIncompleteError: A cleanup failed or another worker still holds it.
         """
         records = self._control.connection_records
         document_ids = await records.active_document_ids(
             tenant_id=tenant_id, connection_id=source_key
         )
         await self._retire(document_ids)
-        every_document = await records.document_ids(tenant_id=tenant_id, connection_id=source_key)
-        completed = await self._drain_cleanup(tenant_id, every_document)
+        await self._queue_missing_cleanups(tenant_id, source_key)
+        completed = await self._drain_cleanup(tenant_id, source_key)
         scopes = await records.source_scope_ids(tenant_id=tenant_id, connection_id=source_key)
         context = StorageOperationContext.system(tenant_id, operation_kind="delete_connection")
         for scope in scopes:
             await self._graph.delete_source_scope(scope, context=context)
         if purge:
-            await records.purge(tenant_id=tenant_id, connection_id=source_key)
+            try:
+                await records.purge(tenant_id=tenant_id, connection_id=source_key)
+            except UnfinishedCleanupError as pending:
+                raise ConnectionRemovalIncompleteError(
+                    "cleanup changed during removal"
+                ) from pending
         log_event(
             logger,
             "ingestion.connection_removal_completed",
@@ -108,28 +118,48 @@ class ConnectionRemovalService:
 
     async def _retire(self, document_ids: Sequence[str]) -> None:
         """Retire every document with bounded concurrency."""
-        slots = asyncio.Semaphore(_RETIREMENT_CONCURRENCY)
-
-        async def retire(document_id: str) -> None:
-            async with slots:
-                await self._control.publisher.retire_removed(document_id=document_id)
-
-        await asyncio.gather(*(retire(document_id) for document_id in document_ids))
-
-    async def _drain_cleanup(self, tenant_id: str, document_ids: Sequence[str]) -> int:
-        """Run the documents' pending cleanup jobs until none remain."""
-        completed = 0
-        for start in range(0, len(document_ids), _CLEANUP_BATCH):
-            batch = list(document_ids[start : start + _CLEANUP_BATCH])
-            while True:
-                result = await self._cleanup.run_documents(
-                    tenant_id=tenant_id, document_ids=batch, limit=_CLEANUP_BATCH
-                )
-                completed += result.completed
-                if result.failed:
-                    raise ConnectionRemovalIncompleteError(
-                        f"{result.failed} projection cleanups failed; removal will retry"
+        for start in range(0, len(document_ids), _RETIREMENT_CONCURRENCY):
+            async with asyncio.TaskGroup() as group:
+                for document_id in document_ids[start : start + _RETIREMENT_CONCURRENCY]:
+                    group.create_task(
+                        self._control.publisher.retire_removed(document_id=document_id)
                     )
-                if result.claimed == 0:
-                    break
-        return completed
+
+    async def _queue_missing_cleanups(self, tenant_id: str, source_key: str) -> None:
+        """Queue the cleanup of every indexed version that none covers.
+
+        A version left unpublished also becomes failed, so a sync of a revived connection
+        indexes it again instead of publishing it without points. Its job is queued first:
+        a pass that stops in between still finds the version unpublished.
+        """
+        versions = await self._control.connection_records.uncleaned_versions(
+            tenant_id=tenant_id, connection_id=source_key
+        )
+        for version in versions:
+            await self._control.reliability.enqueue_cleanup(
+                document_id=version.document_id, document_version_id=version.document_version_id
+            )
+            if version.unpublished:
+                await self._control.document_versions.transition(
+                    version.document_version_id, DocumentVersionState.FAILED
+                )
+
+    async def _drain_cleanup(self, tenant_id: str, source_key: str) -> int:
+        """Drain only outstanding work. A job another worker holds needs a later pass."""
+        completed = 0
+        while True:
+            batch = await self._control.connection_records.unfinished_document_ids(
+                tenant_id=tenant_id, connection_id=source_key, limit=_CLEANUP_BATCH
+            )
+            if not batch:
+                return completed
+            result = await self._cleanup.run_documents(
+                tenant_id=tenant_id, document_ids=batch, limit=_CLEANUP_BATCH
+            )
+            if result.failed:
+                raise ConnectionRemovalIncompleteError(
+                    f"{result.failed} projection cleanups failed; removal will retry"
+                )
+            if result.claimed == 0:
+                raise ConnectionRemovalIncompleteError("another worker claimed projection cleanup")
+            completed += result.completed

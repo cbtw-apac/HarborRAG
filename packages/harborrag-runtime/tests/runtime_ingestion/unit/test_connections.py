@@ -248,7 +248,11 @@ async def test_the_pool_closes_connectors_it_evicts_and_on_shutdown(
 
 @pytest.mark.asyncio
 async def test_the_pool_refuses_unknown_snapshots_and_unreadable_secrets(stores: _Stores) -> None:
-    """The pool refuses a fingerprint with no snapshot and a secret it cannot read."""
+    """The pool refuses a fingerprint with no snapshot and a secret it cannot read.
+
+    The first refusal says what to do, because a retry of a run from before its connection
+    was deleted ends there.
+    """
     connections, revisions = stores
     await _github(connections)
     resolved = await ConnectionResolver(
@@ -260,7 +264,7 @@ async def test_the_pool_refuses_unknown_snapshots_and_unreadable_secrets(stores:
         destination_policy=DestinationPolicy(),
     )
 
-    with pytest.raises(ConnectorConfigurationError, match="unknown"):
+    with pytest.raises(ConnectorConfigurationError, match="unknown.*start a new ingestion"):
         await _pool(revisions).connector(
             tenant_id="tenant-1", task_id="run", configuration_fingerprint="connection-missing"
         )

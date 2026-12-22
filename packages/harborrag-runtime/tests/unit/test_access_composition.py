@@ -2,23 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import time
 import traceback
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    ACCESS_MAX_OVERFLOW,
+    ACCESS_POOL_SIZE,
+    SqlPermissionReader,
+)
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
-from harborrag_core.ports.access import PermissionReader
 from harborrag_core.schemas.ids import ApiKeyId
 from harborrag_engine.security.access_admin_service import AccessAdminService
-from harborrag_engine.security.access_service import AccessService
+from harborrag_engine.security.access_service import UNVERIFIED_KEY_READS, AccessService
 from harborrag_runtime.application.composition.selection import (
     select_access_admin_service,
     select_access_resources,
@@ -74,10 +82,32 @@ class _UnreachableEngine:
         raise OSError("connection refused")
 
 
-def _resources(engine: object, *, check: bool = True) -> AccessResources:
+class _SilentConnection:
+    """A connection whose peer never answers, and whose cancel never completes either."""
+
+    async def scalars(self, statement: object) -> Iterator[str]:
+        """Outlast the first cancel, as asyncpg does while it waits on a silent peer."""
+        del statement
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.Event().wait()
+        await asyncio.Event().wait()
+        return iter(())
+
+
+class _SilentEngine:
+    dialect = SimpleNamespace(name="postgresql")
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[_SilentConnection]:
+        yield _SilentConnection()
+
+
+def _resources(
+    engine: object, *, check: bool = True, reader: object | None = None
+) -> AccessResources:
     return AccessResources(
         service=cast(AccessService, object()),
-        reader=cast(PermissionReader, object()),
+        reader=cast(SqlPermissionReader, reader),
         engine=cast(AsyncEngine, engine),
         check_login_is_read_only=check,
     )
@@ -86,6 +116,12 @@ def _resources(engine: object, *, check: bool = True) -> AccessResources:
 @pytest.fixture(autouse=True)
 def _fresh_dev_log(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(access_composition, "_logged_control_login_fallback", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_access_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decide each case from its arguments, never from an exported access URL."""
+    monkeypatch.delenv("HARBORRAG_ACCESS_DB_URL", raising=False)
 
 
 @pytest.mark.parametrize("env", ["staging", "prod"])
@@ -207,13 +243,14 @@ def test_in_memory_sqlite_cannot_hold_the_access_store(
         pytest.param("not a url: search:url-secret@db.internal", id="unparsable"),
         pytest.param("postgresql+asyncpg://search:url-secret@db.internal:port/x", id="bad_port"),
         pytest.param("nosuchdb://search:url-secret@db.internal:5432/harborrag", id="no_dialect"),
+        pytest.param("postgresql://search:url-secret@db.internal:5432/harborrag", id="no_driver"),
     ],
 )
 def test_malformed_access_url_names_the_variable_never_the_url(dsn: str) -> None:
-    """A malformed access URL is refused by the setting's name (PR 3 review T35).
+    """An access URL no engine can be built from is refused by the setting's name.
 
-    Mutant killed: SQLAlchemy's ``ArgumentError`` or the port's ``ValueError`` escaping,
-    which names no setting.
+    Mutant killed: SQLAlchemy's ``ArgumentError``, the port's ``ValueError`` or a missing
+    driver's ``ModuleNotFoundError`` escaping, which names no setting.
     """
     settings = RuntimeSettings(
         env="prod",
@@ -231,11 +268,37 @@ def test_malformed_access_url_names_the_variable_never_the_url(dsn: str) -> None
     assert "db.internal" not in text
 
 
+def test_an_access_url_with_an_installed_sync_driver_names_the_variable(tmp_path: Path) -> None:
+    """A driver that is installed but not async is refused by the setting's name.
+
+    Mutant killed: only a missing driver handled, so SQLAlchemy's ``InvalidRequestError``
+    escapes where the sync driver of the URL is installed.
+    """
+    dsn = f"sqlite:///{tmp_path}/access.db"
+    settings = RuntimeSettings(env="dev", control_db_url=MEMORY_DSN, access_db_url=dsn)
+
+    with pytest.raises(HarborConfigurationError) as raised:
+        open_access_resources(settings)
+
+    text = "".join(traceback.format_exception(raised.value))
+    assert "HARBORRAG_ACCESS_DB_URL names no installed async database driver" in str(raised.value)
+    assert "InvalidRequestError" not in text
+
+
 def test_postgres_access_url_in_dev_is_not_checked(sqlite_dsn: str) -> None:
     """Mutant killed: write check applied in dev, which would stop the API on a laptop."""
     settings = RuntimeSettings(env="dev", control_db_url=sqlite_dsn, access_db_url=ACCESS_DSN)
 
     assert open_access_resources(settings).check_login_is_read_only is False
+
+
+def test_unverified_keys_can_hold_only_part_of_the_access_pool() -> None:
+    """Kills a share of reads for unverified keys that could take every pooled connection.
+
+    Counted twice, because a read abandoned at its deadline keeps its connection while the
+    next one already runs.
+    """
+    assert 2 * UNVERIFIED_KEY_READS < ACCESS_POOL_SIZE + ACCESS_MAX_OVERFLOW
 
 
 def test_select_access_resources_reads_the_environment(
@@ -244,7 +307,6 @@ def test_select_access_resources_reads_the_environment(
     """Mutant killed: the API's selection building the service from defaults, not the env."""
     monkeypatch.setenv("HARBORRAG_ENV", "dev")
     monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", sqlite_dsn)
-    monkeypatch.delenv("HARBORRAG_ACCESS_DB_URL", raising=False)
 
     resources = select_access_resources()
 
@@ -330,10 +392,38 @@ async def test_start_reports_unreachable_store_as_unavailable() -> None:
 
 
 @pytest.mark.asyncio
-async def test_aclose_disposes_the_engine() -> None:
-    """Mutant killed: ``aclose`` leaving the pooled connections open."""
-    engine = AsyncMock()
+async def test_start_reports_a_silent_store_as_unavailable_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store that stops answering fails the start at the deadline, cancel included.
 
-    await _resources(engine).aclose()
+    Mutants killed: the grants read awaited without a deadline, and the deadline awaiting
+    the cancelled read, which a silent peer never lets finish.
+    """
+    monkeypatch.setattr(access_composition, "LOGIN_CHECK_TIMEOUT", timedelta(seconds=0.05))
+    started = time.monotonic()
+    try:
+        with pytest.raises(HarborUnavailableError):
+            async with asyncio.timeout(2.0):
+                await _resources(_SilentEngine()).start()
+        elapsed = time.monotonic() - started
+    finally:
+        for stuck in asyncio.all_tasks() - {asyncio.current_task()}:
+            stuck.cancel()
 
-    engine.dispose.assert_awaited_once()
+    assert elapsed < 1.0
+
+
+@pytest.mark.asyncio
+async def test_aclose_closes_the_reader_before_disposing_the_engine() -> None:
+    """Mutants killed: the reader left open, and the engine disposed of first.
+
+    Disposing of the engine does not close a connection an abandoned lookup still holds.
+    """
+    steps = Mock()
+    steps.reader.aclose = AsyncMock()
+    steps.engine.dispose = AsyncMock()
+
+    await _resources(steps.engine, reader=steps.reader).aclose()
+
+    assert steps.mock_calls == [call.reader.aclose(), call.engine.dispose()]

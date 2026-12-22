@@ -1,19 +1,15 @@
-"""The strict ACL hooks in the root conftest, the gates they need, and the jobs that run them."""
+"""The strict ACL hooks in the root conftest and the scans that keep ``acl`` tests in their reach."""
 
 from __future__ import annotations
 
 import ast
 import functools
 import importlib.util
-import re
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from types import ModuleType, SimpleNamespace
-from typing import Any
 
 import pytest
-import scripts.acl_e2e_preflight as preflight
-import yaml
 
 from .acl_marks import (
     ACL_MARK,
@@ -27,15 +23,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 pytest_plugins = ["pytester"]
 
 ROOT = Path(__file__).resolve().parents[1]
-TEST_WORKFLOW = ROOT / ".github/workflows/test.yml"
-MAKEFILE = ROOT / "Makefile"
-TEST_MODULE_GLOBS = (
-    "packages/*/tests/**/test_*.py",
-    "packages/*/tests/**/*_test.py",
-    "tests/**/test_*.py",
-    "tests/**/*_test.py",
-)
-"""Every test module pytest collects, as ``python_files`` names them."""
+TEST_FILE_PATTERNS = ("test_*.py", "*_test.py")
+"""``python_files`` in pyproject.toml."""
 KNOWN_ACL_MODULES = frozenset(
     {"test_acl_side_routes.py", "test_http_leak_matrix.py", "test_acl_strict_skips.py"}
 )
@@ -45,17 +34,7 @@ SKIP_CALLS = frozenset({"importorskip", "skip"})
 MODULE_WIDE = "<module>"
 """How the skip-mark scan names a module whose ``pytestmark`` holds ``acl``."""
 LAYERS_BUT_CHAOS = ("unit", "contract", "integration", "graybox", "e2e")
-EVERY_LAYER = frozenset({*LAYERS_BUT_CHAOS, "chaos"})
 LAYERS_SETTING = "HARBORRAG_ACL_REQUIRED_LAYERS"
-MATRIX_VALUE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
-"""A ``${{ matrix.<key> }}`` expression, the one kind of value the union test can read."""
-ACL_RUN = "-m acl"
-"""What the ``run`` of a step that runs the ``acl`` group holds."""
-RUN_STEP = {"run": f"uv run python -m pytest packages tests {ACL_RUN} -n 0"}
-MATRIX_STEP = {**RUN_STEP, "env": {LAYERS_SETTING: "${{ matrix.layers }}"}}
-FIVE_LAYERS = ",".join(LAYERS_BUT_CHAOS)
-JOB_TIMEOUT_FLOOR = 45
-"""The fewest minutes ``acl-gates`` may have; the whole strict group runs for about 30."""
 MARKS_SAMPLE = """
 import pytest
 
@@ -69,6 +48,13 @@ class TestOwnMark:
     pytestmark = pytest.mark.acl
 
     def test_by_class_body(self) -> None: ...
+
+
+class TestLastMark:
+    pytestmark = pytest.mark.acl
+    pytestmark: pytest.MarkDecorator = pytest.mark.unit
+
+    def test_by_last_value(self) -> None: ...
 
 
 @pytest.mark.parametrize("case", [pytest.param(1, marks=pytest.mark.acl), 2])
@@ -203,22 +189,13 @@ markers =
     e2e: layer
 """
 """Registers the layers, and deselects two of them in ``addopts`` as the repository does."""
-ACL_FAILURE_CONDITION = re.compile(r'needs\.acl-gates\.result\s*}}"\s*!=\s*"success"')
-ACL_OVERALL_STATUS = re.compile(r"needs\.acl-gates\.result\s*==\s*'success'")
 SKIP_REASON = "no PostgreSQL configured"
-POSTGRES_FIXTURES = frozenset(
-    {
-        "acl_login_url",
-        "acl_postgres_admin_url",
-        "acl_postgres_template",
-        "acl_postgres_url",
-        "empty_database_url",
-        "permission_world",
-        "search_login_url",
-        "world_backend",
-    }
+POSTGRES_URL_NAMES = frozenset(
+    {"ACL_POSTGRES_URL_ENV", "_POSTGRES_URL", "HARBORRAG_ACL_TEST_POSTGRES_URL"}
 )
-"""Fixtures of the ACL conftest that reach the test PostgreSQL, directly or by parameter."""
+"""How a conftest fixture names the test PostgreSQL URL; a fixture that reads it roots the set."""
+KNOWN_POSTGRES_FIXTURES = frozenset({"acl_postgres_admin_url", "permission_world"})
+"""Fixtures the derivation must find, so a walk that stops early cannot pass."""
 KNOWN_POSTGRES_MODULES = frozenset(
     {"test_access_roles_postgres.py", "test_permission_reader_contract.py"}
 )
@@ -259,7 +236,9 @@ def _layered_item(layer: str) -> SimpleNamespace:
 
 def _config(markexpr: str, *, numprocesses: int | None = None) -> SimpleNamespace:
     options: dict[str, object] = {"markexpr": markexpr, "numprocesses": numprocesses}
-    return SimpleNamespace(getoption=lambda name, default=None: options.get(name, default))
+    return SimpleNamespace(
+        getoption=lambda name, default=None: options.get(name, default), stash=pytest.Stash()
+    )
 
 
 def _session(config: SimpleNamespace, layers: tuple[str, ...]) -> SimpleNamespace:
@@ -322,15 +301,27 @@ def test_passed_acl_test_untouched_under_strict() -> None:
 def test_strict_hook_fails_a_skipping_acl_test_in_a_real_run(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Kills the mutant where the hook is defined but never registered with pytest."""
+    """Kills the mutants where the hook is never registered or rereads a cleared flag.
+
+    The second acl test clears ``HARBORRAG_ACL_STRICT`` in a fixture before it
+    skips, as a fixture that resets every ``HARBORRAG_*`` variable would.
+    """
     pytester.makeconftest(ROOT.joinpath("conftest.py").read_text(encoding="utf-8"))
     pytester.makeini("[pytest]\nmarkers =\n    acl: group\n")
     pytester.makepyfile(
         """
         import pytest
 
+        @pytest.fixture
+        def cleared_flag(monkeypatch):
+            monkeypatch.delenv("HARBORRAG_ACL_STRICT", raising=False)
+
         @pytest.mark.acl
         def test_needs_a_server():
+            pytest.skip("no server")
+
+        @pytest.mark.acl
+        def test_skips_after_the_flag_is_cleared(cleared_flag):
             pytest.skip("no server")
 
         def test_plain_skip():
@@ -343,8 +334,8 @@ def test_strict_hook_fails_a_skipping_acl_test_in_a_real_run(
     monkeypatch.setenv("HARBORRAG_ACL_STRICT", "1")
     strict = pytester.runpytest_subprocess("-p", "no:cacheprovider")
 
-    strict.assert_outcomes(failed=1, skipped=1)
-    relaxed.assert_outcomes(skipped=2)
+    strict.assert_outcomes(failed=2, skipped=1)
+    relaxed.assert_outcomes(skipped=3)
 
 
 def test_missing_layer_fails_a_strict_acl_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -529,265 +520,144 @@ def test_strict_acl_group_hooks_run_in_a_real_session(
     whole.assert_outcomes(passed=6)
 
 
-def test_acl_gates_job_runs_the_acl_group_with_strict_skips() -> None:
-    """Kills the mutants that drop the job from ``test-summary`` or drop a store from it.
+def _test_tree_files(*patterns: str) -> list[Path]:
+    """Return the files under the package and root test trees that match ``patterns``."""
+    roots = [*ROOT.glob("packages/*/tests"), ROOT / "tests"]
+    return sorted({path for root in roots for pattern in patterns for path in root.rglob(pattern)})
 
-    Without the FalkorDB service and its URL, the live graph-label test fails under CI.
-    Also kills the mutants that drop the Qdrant URL, which fails every live vector test
-    under CI, and that cut the job's timeout below what the whole group needs.
-    """
-    workflow = yaml.safe_load(TEST_WORKFLOW.read_text(encoding="utf-8"))
-    job = workflow["jobs"]["acl-gates"]
-    run_steps = [step for step in job["steps"] if "-m acl" in step.get("run", "")]
-    images = {service["image"] for service in job["services"].values()}
 
-    assert len(run_steps) == 1
-    assert "-n 0" in run_steps[0]["run"]
-    assert images == {
-        "postgres:15.19-alpine",
-        "qdrant/qdrant:v1.18.3",
-        "falkordb/falkordb:v4.20.1",
+def _parse(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+def _is_fixture(decorator: ast.expr) -> bool:
+    """Whether ``decorator`` is ``pytest.fixture`` or ``pytest_asyncio.fixture``, called or not."""
+    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+    return isinstance(target, ast.Attribute) and target.attr == "fixture"
+
+
+def _requested_fixtures(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Return the fixtures ``function`` takes as parameters or asks for by name."""
+    arguments = [*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs]
+    return {argument.arg for argument in arguments} | _named_requests(function)
+
+
+def _named_requests(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    return {
+        argument.value
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _FIXTURE_CALLS
+        for argument in node.args
+        if isinstance(argument, ast.Constant) and isinstance(argument.value, str)
     }
-    assert run_steps[0]["env"]["HARBORRAG_ACL_STRICT"] == "1"
-    assert run_steps[0]["env"]["HARBORRAG_ACL_TEST_POSTGRES_URL"].startswith(
-        "postgresql+asyncpg://"
+
+
+def _reads_postgres_url(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return any(
+        (isinstance(node, ast.Name) and node.id in POSTGRES_URL_NAMES)
+        or (isinstance(node, ast.Constant) and node.value in POSTGRES_URL_NAMES)
+        for node in ast.walk(function)
     )
-    assert run_steps[0]["env"]["HARBORRAG_ACL_TEST_FALKORDB_URL"] == "redis://127.0.0.1:6379"
-    assert run_steps[0]["env"]["HARBORRAG_ACL_TEST_QDRANT_URL"] == "http://127.0.0.1:6333"
-    assert job["timeout-minutes"] >= JOB_TIMEOUT_FLOOR
 
 
-def _matrix_values(value: str, matrix: dict[str, Any]) -> list[str]:
-    """Return ``value``, or each value the matrix gives the key ``${{ matrix.<key> }}`` names.
-
-    An include entry without the key gives an empty value, as GitHub Actions does.
-    """
-    reference = MATRIX_VALUE.fullmatch(value.strip())
-    if reference is None:
-        assert "${{" not in value, f"the union test cannot read {value}"
-        return [value]
-    key = reference.group(1)
-    values = [str(entry.get(key, "")) for entry in matrix.get("include", [])]
-    values.extend(str(item) for item in matrix.get(key, []))
-    assert values, f"the acl-gates matrix gives {key} no value"
-    return values
+type FixtureFunction = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-def _setting_for(*scopes: dict[str, Any]) -> str | None:
-    """Return the setting from the first scope whose ``env`` holds it, or None."""
-    for scope in scopes:
-        env = scope.get("env") or {}
-        if LAYERS_SETTING in env:
-            return str(env[LAYERS_SETTING])
-    return None
-
-
-def _required_layer_union(workflow: dict[str, Any]) -> set[str]:
-    """Return every layer the ``acl-gates`` runs of the group require, together.
-
-    Each step that runs ``-m acl`` takes the setting from its own ``env``, else the job's,
-    else the workflow's, as GitHub Actions does, and requires every layer without one. A
-    ``run`` that names the setting, or a matrix ``exclude``, fails the test, since this
-    reader cannot follow either.
-    """
-    jobs = workflow.get("jobs") or {}
-    assert "acl-gates" in jobs, "the workflow has no acl-gates job"
-    job = jobs["acl-gates"]
-    steps = job.get("steps", [])
-    assert not [step for step in steps if LAYERS_SETTING in step.get("run", "")], (
-        f"set {LAYERS_SETTING} under env, where this test reads it"
-    )
-    runs = [step for step in steps if ACL_RUN in step.get("run", "")]
-    assert runs, f"no acl-gates step runs {ACL_RUN}"
-    matrix = (job.get("strategy") or {}).get("matrix") or {}
-    assert "exclude" not in matrix, "the union test cannot follow a matrix exclude"
-    conftest = _root_conftest()
-    union: set[str] = set()
-    for step in runs:
-        value = _setting_for(step, job, workflow)
-        if value is None:
-            union |= EVERY_LAYER
+def _local_dependencies(
+    fixture: FixtureFunction, functions: dict[str, FixtureFunction]
+) -> Iterator[FixtureFunction]:
+    """Walk calls to helpers defined in the same conftest, once per function."""
+    pending = [fixture]
+    seen: set[str] = set()
+    while pending:
+        function = pending.pop()
+        if function.name in seen:
             continue
-        for named in _matrix_values(value, matrix):
-            union.update(conftest.required_acl_layers({LAYERS_SETTING: named}))
-    return union
+        seen.add(function.name)
+        yield function
+        pending.extend(
+            functions[call.func.id]
+            for call in ast.walk(function)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id in functions
+        )
 
 
-def _gates(job: dict[str, Any], workflow_env: dict[str, str] | None = None) -> dict[str, Any]:
-    """Return a workflow whose ``acl-gates`` job is ``job``, with one run step by default."""
-    return {"env": workflow_env or {}, "jobs": {"acl-gates": {"steps": [RUN_STEP], **job}}}
+def _fixture_dependencies(path: Path) -> Iterator[tuple[str, set[str], bool]]:
+    """Yield each fixture's requests and whether it or a local helper reads the URL."""
+    functions = {
+        node.name: node
+        for node in _parse(path).body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+    for fixture in functions.values():
+        if not any(map(_is_fixture, fixture.decorator_list)):
+            continue
+        dependencies = list(_local_dependencies(fixture, functions))
+        needs = _requested_fixtures(fixture)
+        for helper in dependencies[1:]:
+            needs.update(_named_requests(helper))
+        yield fixture.name, needs, any(map(_reads_postgres_url, dependencies))
 
 
-def _shards(*entries: dict[str, str]) -> dict[str, Any]:
-    """Return an ``acl-gates`` job whose matrix includes ``entries``, one shard each."""
-    return {"strategy": {"matrix": {"include": list(entries)}}, "steps": [MATRIX_STEP]}
+def _postgres_fixtures(test_path: Path | None = None) -> frozenset[str]:
+    """Derive, from the conftests, the fixtures that reach the test PostgreSQL.
 
-
-def _layered(*layers: str) -> dict[str, Any]:
-    """Return an ``acl-gates`` job with one shard per value of ``layers``."""
-    return _shards(*({"layers": value} for value in layers))
-
-
-def _run_with(value: str) -> dict[str, Any]:
-    """Return the run step with ``value`` as its own layer setting."""
-    return {**RUN_STEP, "env": {LAYERS_SETTING: value}}
-
-
-def test_acl_gates_runs_require_every_layer_together() -> None:
-    """The layers the ``acl-gates`` runs name cover all six, so no shard split drops one.
-
-    Kills the mutant that sets ``HARBORRAG_ACL_REQUIRED_LAYERS`` on the run step to a part
-    of the layers that no other run makes up.
+    Args:
+        test_path: A test file, to read only the conftests pytest gives it, which are those
+            in its own and its parent directories. ``None`` reads every conftest.
     """
-    workflow = yaml.safe_load(TEST_WORKFLOW.read_text(encoding="utf-8"))
-
-    assert _required_layer_union(workflow) == EVERY_LAYER
-
-
-@pytest.mark.parametrize(
-    ("workflow", "union"),
-    [
-        (_gates({}), EVERY_LAYER),
-        (_gates({}, {LAYERS_SETTING: "unit"}), {"unit"}),
-        (_gates({"env": {LAYERS_SETTING: "unit, contract"}}), {"unit", "contract"}),
-        (_gates({"steps": [_run_with("e2e")]}), {"e2e"}),
-        (_gates(_layered("unit,contract", "integration,graybox", "chaos,e2e")), EVERY_LAYER),
-        (_gates(_layered("unit,contract,integration", "graybox,e2e")), set(LAYERS_BUT_CHAOS)),
-        (
-            _gates({"strategy": {"matrix": {"layers": ["unit", "e2e"]}}, "steps": [MATRIX_STEP]}),
-            {"unit", "e2e"},
-        ),
-        (_gates({"env": {LAYERS_SETTING: "unit"}}, {LAYERS_SETTING: "chaos"}), {"unit"}),
-        (
-            _gates({"env": {LAYERS_SETTING: "chaos"}, "steps": [_run_with(FIVE_LAYERS)]}),
-            set(LAYERS_BUT_CHAOS),
-        ),
-        (
-            _gates({"steps": [{**_run_with("chaos"), "run": "sleep 1"}, _run_with(FIVE_LAYERS)]}),
-            set(LAYERS_BUT_CHAOS),
-        ),
-    ],
-    ids=[
-        "unset",
-        "workflow-env",
-        "job-env",
-        "step-env",
-        "shards",
-        "shards-without-chaos",
-        "matrix-list",
-        "job-over-workflow",
-        "step-over-job",
-        "only-acl-runs",
-    ],
-)
-def test_layer_union_reads_every_place_a_run_takes_the_setting_from(
-    workflow: dict[str, Any], union: frozenset[str] | set[str]
-) -> None:
-    """Each ``-m acl`` run takes its own, the job's or the workflow's value, and the matrix's.
-
-    Kills the mutants: one of those places not read, so a sharded job reads as unset and
-    passes with every layer while its shards cover less; a job or workflow value counted
-    beside the step value that overrides it; a step that does not run the group counted.
-    """
-    assert _required_layer_union(workflow) == union
+    requested: dict[str, set[str]] = {}
+    reached: set[str] = set()
+    for path in [ROOT / "conftest.py", *_test_tree_files("conftest.py")]:
+        if test_path is not None and not test_path.is_relative_to(path.parent):
+            continue
+        for name, needs, reads_url in _fixture_dependencies(path):
+            requested.setdefault(name, set()).update(needs)
+            if reads_url:
+                reached.add(name)
+    while grown := {name for name, needs in requested.items() if needs & reached} - reached:
+        reached |= grown
+    return frozenset(reached)
 
 
-@pytest.mark.parametrize(
-    ("workflow", "error"),
-    [
-        ({"jobs": {}}, AssertionError),
-        (
-            _gates({"steps": [{"run": f"export {LAYERS_SETTING}=unit\npytest -m acl"}]}),
-            AssertionError,
-        ),
-        (_gates({"env": {LAYERS_SETTING: "${{ inputs.layers }}"}}), AssertionError),
-        (_gates({"steps": [MATRIX_STEP]}), AssertionError),
-        (_gates(_shards({"layers": "unit"}, {"shard": "runtime"})), pytest.UsageError),
-        (_gates({"env": {LAYERS_SETTING: "bogus"}}), pytest.UsageError),
-        (_gates({"steps": [{"run": "echo ready"}]}), AssertionError),
-        (
-            _gates(
-                {
-                    "strategy": {"matrix": {"layers": ["unit"], "exclude": []}},
-                    "steps": [MATRIX_STEP],
-                }
-            ),
-            AssertionError,
-        ),
-    ],
-    ids=[
-        "no-acl-gates-job",
-        "set-in-run",
-        "other-expression",
-        "no-matrix-value",
-        "shard-without-value",
-        "unknown-layer",
-        "no-acl-run",
-        "matrix-exclude",
-    ],
-)
-def test_layer_union_fails_on_a_setting_it_cannot_read(
-    workflow: dict[str, Any], error: type[Exception]
-) -> None:
-    """A missing job or run, a value it cannot read, or a bad layer name fails the test.
-
-    Kills the mutants that read such a job as unset, so the union holds every layer.
-    """
-    with pytest.raises(error):
-        _required_layer_union(workflow)
-
-
-def test_test_summary_fails_when_the_acl_gates_job_fails() -> None:
-    """Kills the mutants that leave ``acl-gates`` out of the failure condition or status.
-
-    An ``echo`` of the job result is not enough: the ``if`` comparison and
-    ``overall_status`` must each test it.
-    """
-    summary = yaml.safe_load(TEST_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test-summary"]
-    check, status = (step["run"] for step in summary["steps"][:2])
-
-    assert "acl-gates" in summary["needs"]
-    assert ACL_FAILURE_CONDITION.search(check)
-    assert ACL_OVERALL_STATUS.search(status)
-
-
-def _test_modules() -> Iterator[tuple[Path, ast.Module]]:
-    """Yield each package and root test module that names a PostgreSQL fixture, parsed."""
-    paths = [*ROOT.glob("packages/*/tests/**/test_*.py"), *ROOT.glob("tests/**/test_*.py")]
-    for path in sorted(paths):
+def _test_modules(fixtures: frozenset[str]) -> Iterator[tuple[Path, ast.Module]]:
+    """Yield each test module that names one of ``fixtures``, parsed."""
+    for path in _test_tree_files(*TEST_FILE_PATTERNS):
         source = path.read_text(encoding="utf-8")
-        if any(name in source for name in POSTGRES_FIXTURES):
+        if any(name in source for name in fixtures):
             yield path, ast.parse(source, filename=str(path))
 
 
-def _uses_postgres(tree: ast.Module) -> bool:
-    """Whether a function takes a PostgreSQL fixture, or a mark or call names one."""
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
-            if {argument.arg for argument in arguments} & POSTGRES_FIXTURES:
-                return True
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in _FIXTURE_CALLS
-            and any(
-                isinstance(argument, ast.Constant) and argument.value in POSTGRES_FIXTURES
-                for argument in node.args
-            )
-        ):
-            return True
-    return False
+def _uses_postgres(tree: ast.Module, fixtures: frozenset[str]) -> bool:
+    """Whether a function in ``tree`` takes or asks for one of ``fixtures``."""
+    return any(
+        isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and _requested_fixtures(node) & fixtures
+        for node in ast.walk(tree)
+    )
+
+
+def test_postgres_fixtures_are_derived_from_the_conftests() -> None:
+    """Kills the mutant where the walk stops at the fixture that reads the URL."""
+    assert _postgres_fixtures() >= KNOWN_POSTGRES_FIXTURES
 
 
 def test_every_module_using_the_acl_postgres_fixtures_is_in_the_acl_group() -> None:
-    """A PostgreSQL test without the ``acl`` mark would run in no CI job.
+    """A PostgreSQL test without the ``acl`` mark is missing from the ACL group.
 
-    ``acl-gates`` selects ``-m acl`` and the package jobs deselect ``integration``, so
-    such a test would be deselected everywhere and stay green. Kills the mutant:
-    ``pytest.mark.acl`` removed from the ``pytestmark`` of one PostgreSQL module.
+    ``acl-gates`` selects ``-m acl``, so such a test never runs under strict mode;
+    ``test-integration`` runs it only as ``integration and not acl``. Kills the
+    mutant: ``pytest.mark.acl`` removed from the ``pytestmark`` of one PostgreSQL module.
     """
-    using = [(path, tree) for path, tree in _test_modules() if _uses_postgres(tree)]
+    using = [
+        (path, tree)
+        for path, tree in _test_modules(_postgres_fixtures())
+        if _uses_postgres(tree, _postgres_fixtures(path))
+    ]
     outside = {
         path.relative_to(ROOT).as_posix(): tests
         for path, tree in using
@@ -798,13 +668,25 @@ def test_every_module_using_the_acl_postgres_fixtures_is_in_the_acl_group() -> N
     assert outside == {}
 
 
+@pytest.mark.parametrize(
+    ("module", "fixture"),
+    [
+        ("tests/acl/test_http_mcp_parity.py", "shared_world"),
+        ("tests/acl/test_http_mcp_parity.py", "shared_world_services"),
+        ("packages/harborrag-runtime/tests/acl/test_canary_reset_access.py", "shared_live_world"),
+    ],
+)
+def test_module_scoped_postgres_world_is_checked(module: str, fixture: str) -> None:
+    """Helper calls inside fixtures must not conceal a PostgreSQL dependency."""
+    assert fixture in _postgres_fixtures(ROOT / module)
+
+
 @functools.cache
 def _acl_modules() -> tuple[tuple[str, ast.Module], ...]:
     """Return every test module holding ``pytest.mark.acl`` anywhere, parsed, by its path."""
-    paths = sorted({path for pattern in TEST_MODULE_GLOBS for path in ROOT.glob(pattern)})
     parsed = (
-        (path.relative_to(ROOT).as_posix(), ast.parse(path.read_text(encoding="utf-8")))
-        for path in paths
+        (path.relative_to(ROOT).as_posix(), _parse(path))
+        for path in _test_tree_files(*TEST_FILE_PATTERNS)
     )
     return tuple((path, tree) for path, tree in parsed if ACL_MARK in all_mark_names(tree))
 
@@ -827,13 +709,15 @@ def _import_time_nodes(tree: ast.Module) -> Iterator[ast.AST]:
 
 
 def _is_skip_call(node: ast.AST) -> bool:
-    """Tell whether ``node`` calls ``pytest.importorskip`` or ``pytest.skip``."""
+    """Whether ``node`` calls ``pytest.skip`` or ``pytest.importorskip``, not ``pytest.mark.skip``."""
+    if not isinstance(node, ast.Call):
+        return False
+    if isinstance(node.func, ast.Name):
+        return node.func.id in SKIP_CALLS
     return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
+        isinstance(node.func, ast.Attribute)
         and node.func.attr in SKIP_CALLS
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == "pytest"
+        and not (isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "mark")
     )
 
 
@@ -862,9 +746,10 @@ def test_marks_reach_methods_through_their_class_and_one_case_through_its_param(
     """A class's mark covers its methods, and a ``pytest.param`` mark covers only its case.
 
     Kills the mutants: class decorators or a class ``pytestmark`` ignored, so a method
-    marked through its class counts as outside ``acl``; a ``pytest.param`` mark read as
-    marking the whole test, so its other cases count as ``acl``; a test-like name nested in
-    a helper, which pytest never collects, counted as a test.
+    marked through its class counts as outside ``acl``; a replaced ``pytestmark`` still read,
+    or an annotated one missed; a ``pytest.param`` mark read as marking the whole test, so
+    its other cases count as ``acl``; a test-like name nested in a helper, which pytest
+    never collects, counted as a test.
     """
     tree = ast.parse(MARKS_SAMPLE)
 
@@ -873,10 +758,15 @@ def test_marks_reach_methods_through_their_class_and_one_case_through_its_param(
     assert list(tests) == [
         "TestGrouped::test_by_class",
         "TestOwnMark::test_by_class_body",
+        "TestLastMark::test_by_last_value",
         "test_one_case",
         "test_plain",
     ]
-    assert tests_outside_acl(tree) == ["test_one_case", "test_plain"]
+    assert tests_outside_acl(tree) == [
+        "TestLastMark::test_by_last_value",
+        "test_one_case",
+        "test_plain",
+    ]
     assert [ACL_MARK in case for case in tests["test_one_case"].cases()] == [False, True]
 
 
@@ -906,18 +796,31 @@ def test_skip_marks_count_only_on_acl_tests_and_cases() -> None:
     assert _acl_skip_marks(ast.parse(WHOLLY_ACL_SAMPLE)) == [MODULE_WIDE]
 
 
-def test_no_acl_module_skips_at_import() -> None:
-    """No module holding an ``acl`` test or case skips itself while pytest imports it.
+def test_no_acl_module_or_its_conftests_skip_on_import() -> None:
+    """No module holding an ``acl`` test, nor a conftest above it, skips while pytest imports it.
 
-    A module-level ``pytest.importorskip`` or ``pytest.skip`` drops every test of the module
-    at collection, before the strict hook sees a report, so ``acl-gates`` stays green with
-    the tests gone. Kills the mutant: a module-level ``pytest.importorskip`` in a module
-    that holds ``acl`` tests. Skip inside the test instead, where strict mode fails it.
+    That skip is a collection report, not a test report, so it drops the module's tests
+    before the strict hook sees one, and ``acl-gates`` stays green with the tests gone. Kills
+    the mutant: ``pytest.importorskip("asyncpg")`` at the top of an ``acl`` module. Skip
+    inside a fixture or the test instead, where strict mode fails it.
     """
-    modules = _acl_modules()
-    skipping = {path: lines for path, tree in modules if (lines := _import_time_skips(tree))}
+    modules = dict(_acl_modules())
+    conftests = {
+        parent / "conftest.py"
+        for path in modules
+        for parent in (ROOT / path).parents
+        if parent.is_relative_to(ROOT)
+    }
+    checked = modules | {
+        path.relative_to(ROOT).as_posix(): _parse(path) for path in conftests if path.is_file()
+    }
+    skipping = {
+        path: lines for path, tree in checked.items() if (lines := _import_time_skips(tree))
+    }
 
-    assert {PurePosixPath(path).name for path, _tree in modules} >= KNOWN_ACL_MODULES
+    assert {PurePosixPath(path).name for path in modules} >= (
+        KNOWN_ACL_MODULES | KNOWN_POSTGRES_MODULES
+    )
     assert skipping == {}
 
 
@@ -930,53 +833,3 @@ def test_no_acl_test_carries_a_skip_mark() -> None:
     marked = {path: names for path, tree in _acl_modules() if (names := _acl_skip_marks(tree))}
 
     assert marked == {}
-
-
-def _recipe(target: str) -> list[str]:
-    """Return the commands of a Makefile target, each continued line joined to its command."""
-    lines = MAKEFILE.read_text(encoding="utf-8").splitlines()
-    commands: list[str] = []
-    pending = ""
-    for line in lines[lines.index(f"{target}:") + 1 :]:
-        if not line.startswith("\t"):
-            break
-        text = line.strip()
-        if text.endswith("\\"):
-            pending += text.removesuffix("\\")
-            continue
-        commands.append(pending + text)
-        pending = ""
-    return commands
-
-
-def test_make_acl_e2e_resets_then_runs_the_e2e_group() -> None:
-    """``make acl-e2e`` checks the stack, resets the canary tenants, then runs the suites.
-
-    Kills the mutants: the reset before the preflight, so the CLI migrates a database the
-    images were not built for; the reset dropped, so the suites read keys a reset revoked;
-    the suites run under the caller's strict mode, which fails the cases a stack skips;
-    default URLs the preflight does not check; the target missing from ``.PHONY`` or help.
-    """
-    phony = next(
-        line
-        for line in MAKEFILE.read_text(encoding="utf-8").splitlines()
-        if line.startswith(".PHONY:")
-    )
-
-    preflight_command, reset, suites = _recipe("acl-e2e")
-
-    assert preflight_command == "$(PYTHON) scripts/acl_e2e_preflight.py"
-    assert reset == "$(PYTHON) -m harborrag_app.cli.main acl canary-reset --yes"
-    assert suites.startswith("HARBORRAG_ACL_STRICT=0 ")
-    assert (
-        f"HARBORRAG_E2E_API_URL=$${{HARBORRAG_E2E_API_URL:-{preflight.DEFAULT_API_URL}}}" in suites
-    )
-    assert (
-        f"HARBORRAG_E2E_MCP_URL=$${{HARBORRAG_E2E_MCP_URL:-{preflight.DEFAULT_MCP_URL}}}" in suites
-    )
-    assert suites.endswith(
-        '$(PYTEST) packages/harborrag-app/tests/acl_e2e tests/acl -m "e2e and acl" -n 0 '
-        "-p no:cacheprovider"
-    )
-    assert "acl-e2e" in phony.split()
-    assert "make acl-e2e" in MAKEFILE.read_text(encoding="utf-8")

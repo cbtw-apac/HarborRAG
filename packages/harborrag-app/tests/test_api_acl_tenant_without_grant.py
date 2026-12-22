@@ -1,7 +1,7 @@
 """A key that names a tenant outside its grants is not found and reads nothing of it.
 
 The app runs in the test's own event loop over the canary search world. acl.admin reads the
-whole of CBTW and nothing of TENANT-B, and names TENANT-B through ``X-Tenant-Id``,
+whole of TENANT-A and nothing of TENANT-B, and names TENANT-B through ``X-Tenant-Id``,
 ``?tenant_id`` or a body field of ``POST /v1/search``. No path may search, look up a resource
 or read a document fact before the key check refuses the tenant.
 """
@@ -28,7 +28,7 @@ pytestmark = [
 
 SEARCH_PATH = "/v1/search"
 KEY_NAME = "acl.admin"
-"""A CBTW key whose grants reach the whole of CBTW and nothing of TENANT-B.
+"""A TENANT-A key whose grants reach the whole of TENANT-A and nothing of TENANT-B.
 
 A scope moved to TENANT-B would read all of TENANT-B, so the leak checks can fail.
 """
@@ -104,8 +104,8 @@ async def test_a_cbtw_admin_naming_tenant_b_is_not_found_and_reads_no_tenant_b_d
 
     Mutants killed: the requested tenant moved, with the caller's scope, into the access
     context unchecked at both the key check and the search use case, which returns TENANT-B
-    passages to a CBTW admin and fails the leak checks first; ``extra="ignore"`` on the
-    search body, which drops the field and searches CBTW as if nothing were named. Either
+    passages to a TENANT-A admin and fails the leak checks first; ``extra="ignore"`` on the
+    search body, which drops the field and searches TENANT-A as if nothing were named. Either
     check alone is pinned where it runs: the key check's by ``test_bypass_forged_tenant_*``,
     the use case's by ``test_app_service_search_refuses_a_tenant_outside_the_grants``.
     """

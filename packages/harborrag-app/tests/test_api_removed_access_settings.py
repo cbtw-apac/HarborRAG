@@ -1,4 +1,4 @@
-"""The API refuses to start while a removed shared-tenant access variable is set."""
+"""The API refuses to start while a removed shared-tenant access or sign-in variable is set."""
 
 from __future__ import annotations
 
@@ -8,7 +8,12 @@ import pytest
 from pydantic import ValidationError
 
 from harborrag_app.api.app import create_fastapi_app
-from harborrag_app.api.settings import ApiSettings
+from harborrag_app.api.settings import (
+    REMOVED_AUTH_VARIABLES,
+    ApiSettings,
+    reject_removed_auth_settings,
+)
+from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_runtime.application.composition import selection
 from harborrag_runtime.config.settings import RuntimeSettings
 
@@ -51,3 +56,37 @@ async def test_api_start_fails_naming_the_removed_setting(
     assert LEAKED_VALUE not in str(raised.value)
     assert composed == []
     assert list(tmp_path.rglob("*.db")) == []
+
+
+@pytest.mark.parametrize("name", ["HARBORRAG_AUTH_MODE", "HARBORRAG_AUTH_SECRET"])
+def test_removed_auth_settings_refuse_start(name: str) -> None:
+    """Kills the removed setting silently ignored."""
+    with pytest.raises(HarborConfigurationError) as raised:
+        reject_removed_auth_settings({name: "none"})
+
+    assert name in REMOVED_AUTH_VARIABLES
+    assert name in str(raised.value)
+    reject_removed_auth_settings({name: ""})
+
+
+def test_removed_auth_setting_message_never_holds_its_value() -> None:
+    """Kills a refusal that echoes the old signing secret."""
+    secret = "sentinel-signing-secret-0123456789abcdef"
+
+    with pytest.raises(HarborConfigurationError) as raised:
+        reject_removed_auth_settings({"HARBORRAG_AUTH_SECRET": secret})
+
+    assert secret not in str(raised.value)
+
+
+def test_mcp_auth_mode_is_not_a_removed_setting() -> None:
+    """Kills a refusal that matches the MCP server's own ``HARBORRAG_MCP_AUTH_MODE``."""
+    reject_removed_auth_settings({"HARBORRAG_MCP_AUTH_MODE": "api_key"})
+
+
+def test_app_factory_refuses_a_removed_auth_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kills the factory not calling ``reject_removed_auth_settings``."""
+    monkeypatch.setenv("HARBORRAG_AUTH_MODE", "none")
+
+    with pytest.raises(HarborConfigurationError, match="HARBORRAG_AUTH_MODE"):
+        create_fastapi_app(ApiSettings())

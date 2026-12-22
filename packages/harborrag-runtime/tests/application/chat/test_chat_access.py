@@ -21,10 +21,10 @@ from harborrag_core.contracts.reader import RetrievalLane, RetrievalRequest
 from harborrag_core.schemas.ids import SourceId, TenantId
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     canary_source_id,
 )
 from harborrag_core.security.context import AccessContext, AccessScope, ScopeCoverage
@@ -164,7 +164,7 @@ async def _ask(world: _World, key_name: str, **options: object) -> None:
     caller = await world.caller(key_name)
     await world.app.chat_completion(
         "Which runbooks cover the release?",
-        tenant_id=CBTW,
+        tenant_id=TENANT_A,
         principal_id=caller.caller.principal_id,
         options=ChatExecutionOptions(access=caller, mode="instant", **options),  # type: ignore[arg-type]  # keyword options of the dataclass
     )
@@ -172,7 +172,7 @@ async def _ask(world: _World, key_name: str, **options: object) -> None:
 
 def _partial(*source_keys: str) -> AccessScope:
     return AccessScope(
-        tenant_id=TenantId(CBTW),
+        tenant_id=TenantId(TENANT_A),
         coverage=ScopeCoverage.PARTIAL,
         source_ids=frozenset(canary_source_id(key) for key in source_keys),
     )
@@ -190,7 +190,10 @@ def _partial(*source_keys: str) -> AccessScope:
         ),
         pytest.param("eng.user", {"project_ids": ("prj_random",)}, False, id="one_off_random"),
         pytest.param(
-            "eng.user", {"connections": (f"{PROJECT_A}/cpm",)}, True, id="connection_cpm_for_eng"
+            "eng.user",
+            {"connections": (f"{PROJECT_A}/employees",)},
+            True,
+            id="connection_employees_for_eng",
         ),
         pytest.param(
             "eng.user",
@@ -217,7 +220,7 @@ async def test_chat_narrowing_outside_grants_is_identical_not_found(
     in a project wholly outside the grants reads the catalog first), the
     ``require_project`` loop kept before narrowing (the project store is read, and an
     unknown project is a 422), ``UnknownReferenceError`` kept for an unknown connection
-    (422 against 404), and the connections' sources never narrowed into the scope (the CPM
+    (422 against 404), and the connections' sources never narrowed into the scope (the EMPLOYEES
     connection answers).
     """
     world = _world()
@@ -247,7 +250,7 @@ async def test_chat_session_on_an_ungranted_project_is_not_found(project_id: str
     """
     world = _world()
     caller = await world.caller("hr.user")
-    owner = MemoryAccess(CBTW, caller.caller.principal_id, "hr.user", project_id)
+    owner = MemoryAccess(TENANT_A, caller.caller.principal_id, "hr.user", project_id)
 
     with pytest.raises(HarborNotFoundError) as raised:
         await world.app.start_chat_session(owner, title=None, caller=caller)
@@ -255,7 +258,7 @@ async def test_chat_session_on_an_ungranted_project_is_not_found(project_id: str
     assert type(raised.value) is HarborNotFoundError
     assert (str(raised.value), getattr(raised.value, "details", None)) == ("not found", None)
     assert world.app.known_projects.lookups == []  # type: ignore[attr-defined]
-    listed = await world.app.conversations.list_conversations(tenant_id=CBTW, user_id="hr.user")
+    listed = await world.app.conversations.list_conversations(tenant_id=TENANT_A, user_id="hr.user")
     assert listed.conversations == ()
     created = await world.app.start_chat_session(
         replace(owner, project_id=PROJECT_A), title=None, caller=caller
@@ -273,7 +276,7 @@ async def test_chat_on_an_unknown_or_foreign_session_is_the_one_not_found() -> N
     """
     world = _world()
     caller = await world.caller("hr.user")
-    owner = MemoryAccess(CBTW, caller.caller.principal_id, "hr.user", PROJECT_A)
+    owner = MemoryAccess(TENANT_A, caller.caller.principal_id, "hr.user", PROJECT_A)
     created = await world.app.start_chat_session(owner, title=None, caller=caller)
 
     for session_id in ("ses_missing", created.data["session_id"]):
@@ -297,7 +300,7 @@ async def test_chat_without_a_caller_is_refused_before_any_read() -> None:
     with pytest.raises(HarborAuthError):
         await world.app.chat_completion(
             "Which runbooks cover the release?",
-            tenant_id=CBTW,
+            tenant_id=TENANT_A,
             principal_id="user:usr_anonymous",
             options=ChatExecutionOptions(mode="instant", project_ids=(PROJECT_A,)),
         )
@@ -317,11 +320,11 @@ async def test_chat_retrieval_carries_the_narrowed_scope() -> None:
     world = _world()
 
     await _ask(world, "hr.user", project_ids=(PROJECT_A,))
-    await _ask(world, "hr.user", connections=(f"{PROJECT_A}/rhr",))
+    await _ask(world, "hr.user", connections=(f"{PROJECT_A}/recruiting",))
 
     narrowed = [request.access.scope for request in world.retrieval.requests]
-    assert narrowed == [_partial("cpm", "rhr"), _partial("rhr")]
-    assert {request.access.tenant_id for request in world.retrieval.requests} == {CBTW}
+    assert narrowed == [_partial("employees", "recruiting"), _partial("recruiting")]
+    assert {request.access.tenant_id for request in world.retrieval.requests} == {TENANT_A}
 
 
 @pytest.mark.asyncio
@@ -336,7 +339,7 @@ async def test_chat_retrieves_flat_even_when_graph_search_is_configured() -> Non
 
     await world.app.chat_completion(
         "Why?",
-        tenant_id=CBTW,
+        tenant_id=TENANT_A,
         principal_id=caller.caller.principal_id,
         options=ChatExecutionOptions(access=caller, mode="classic"),
     )
@@ -352,7 +355,7 @@ async def test_chat_retrieves_flat_even_when_graph_search_is_configured() -> Non
 async def test_chat_reports_no_indexed_content_from_the_callers_connections_only() -> None:
     """Published documents in connections the caller may not read count for nothing.
 
-    ``hr.user`` reads CPM and RHR of project A, which hold no published document, while
+    ``hr.user`` reads EMPLOYEES and RECRUITING of project A, which hold no published document, while
     TECH and FINANCE do. The turn is refused as having nothing indexed, as it would be if
     nothing at all were published, and nothing is searched.
 
@@ -360,7 +363,7 @@ async def test_chat_reports_no_indexed_content_from_the_callers_connections_only
     project, which answers 200 and tells the caller that unreadable connections hold data.
     """
     catalog = FakeConnectionCatalog()
-    for key, documents in (("cpm", 0), ("rhr", 0), ("tech", 3), ("finance", 3)):
+    for key, documents in (("employees", 0), ("recruiting", 0), ("tech", 3), ("finance", 3)):
         catalog.add(
             PROJECT_A,
             f"{PROJECT_A}/{key}",
@@ -391,7 +394,7 @@ async def _complete(world: _World, key_name: str) -> str:
             connections=(),
             trace_id="t" * 32,
         ),
-        caller=CompletionCaller(CBTW, caller.caller.principal_id, user_id, caller),
+        caller=CompletionCaller(TENANT_A, caller.caller.principal_id, user_id, caller),
         replay=ReplayKey(REPLAY_KEY, REQUEST_HASH),
         validate_body=lambda body: None,
     )
@@ -407,7 +410,7 @@ async def test_replay_key_is_bound_to_the_callers_scope() -> None:
     """
     world = _world()
     await _complete(world, "hr.user")
-    world.store.revoke_grant("HR", "cpm")
+    world.store.revoke_grant("HR", "employees")
     world.clock.now += 61
 
     with pytest.raises(HarborValidationError) as raised:
@@ -416,7 +419,7 @@ async def test_replay_key_is_bound_to_the_callers_scope() -> None:
     assert raised.value.details == {"field": "Idempotency-Key"}
     assert len(world.chat.requests) == 1
     caller = await world.caller("hr.user")
-    assert SourceId(canary_source_id("cpm")) not in {
+    assert SourceId(canary_source_id("employees")) not in {
         grant.target.source_id for grant in caller.grants
     }
 

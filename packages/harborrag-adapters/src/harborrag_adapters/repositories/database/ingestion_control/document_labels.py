@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from typing import Any, Final, cast
 
-from sqlalchemy import and_, exists, func, select, update
+from sqlalchemy import and_, exists, func, select, union, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -31,7 +31,7 @@ from harborrag_core.ports.labels import (
     UnmappedConnection,
 )
 
-from .schema import DOCUMENT_VERSIONS, DOCUMENTS, PROJECTION_MANIFESTS
+from .schema import DOCUMENT_VERSIONS, DOCUMENTS, PROJECTION_MANIFESTS, SOURCE_SCOPES
 from .topology.schema import TOPOLOGY_BUILDS, TOPOLOGY_JOBS
 
 _UNAVAILABLE: Final = "document labels are unavailable"
@@ -74,7 +74,9 @@ class SqlDocumentLabelReader:
         """Count a tenant's labelled documents per source and its unmapped documents.
 
         Runs three statements in one transaction: counts per source and project, the
-        distinct source scopes per source, and the NULL-label documents per connection.
+        source scopes per source, and the NULL-label documents per connection. A source's
+        scopes are those of its documents and every scope its connection was ingested under:
+        a document keeps only its last scope, but the graph still holds the earlier ones.
 
         Args:
             tenant_id: Tenant to summarise.
@@ -99,11 +101,17 @@ class SqlDocumentLabelReader:
             .group_by(DOCUMENTS.c.source_id, DOCUMENTS.c.project_id)
             .order_by(DOCUMENTS.c.source_id)
         )
-        scopes = (
-            select(DOCUMENTS.c.source_id, DOCUMENTS.c.source_scope_id)
-            .where(*labelled)
-            .distinct()
-            .order_by(DOCUMENTS.c.source_id, DOCUMENTS.c.source_scope_id)
+        scopes = union(
+            select(DOCUMENTS.c.source_id, DOCUMENTS.c.source_scope_id).where(*labelled),
+            select(_SOURCES.c.id, SOURCE_SCOPES.c.source_scope_id)
+            .join(
+                _SOURCES,
+                and_(
+                    _SOURCES.c.tenant_id == SOURCE_SCOPES.c.tenant_id,
+                    _SOURCES.c.source_key == SOURCE_SCOPES.c.connection_id,
+                ),
+            )
+            .where(SOURCE_SCOPES.c.tenant_id == tenant_id),
         )
         unmapped = (
             select(DOCUMENTS.c.connection_id, func.count())
@@ -119,7 +127,7 @@ class SqlDocumentLabelReader:
         except (SQLAlchemyError, OSError) as exc:
             raise HarborUnavailableError(_UNAVAILABLE) from exc
         scopes_of: dict[str, list[str]] = {}
-        for source_id, source_scope_id in scope_rows:
+        for source_id, source_scope_id in sorted(map(tuple, scope_rows)):
             scopes_of.setdefault(source_id, []).append(source_scope_id)
         return LabelSummary(
             tenant_id=tenant_id,

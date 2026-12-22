@@ -132,7 +132,8 @@ async def index_and_search() -> None:
 ```
 
 `AccessContext` enforces scope; it does not authenticate. Authenticate the caller and
-authorize it for `tenant-1` before you build the context. See the
+authorize it for `tenant-1` before you build the context. `scope` decides what the search
+reads; without one it returns nothing. See the
 [Python SDK](../python-sdk/README.md) and, for `StorageOperationContext`,
 [Tenant Isolation](../../developers/architecture/tenant-isolation.md#storageoperationcontext).
 
@@ -180,10 +181,11 @@ sessions. A key moved from an earlier release keeps its old owner, such as `user
 so it still reaches the sessions it started. Reading a session's messages redacts each
 answer made under other access than the key has in the tenant now.
 
-Order of failure: a missing, invalid, expired or revoked key returns `401`; a target
-outside the grants returns `404`, hiding whether it exists; a role too low returns `403`;
-permissions that cannot be read return `503`. An invalid tenant shape returns `422`
-before work starts.
+Order of failure: a missing, invalid, expired or revoked key returns `401`; an invalid
+tenant shape returns `422`; a target outside the grants returns `404`, hiding whether it
+exists; a role too low returns `403`. Permissions that cannot be read return `503`. A key
+revoked with `harborrag auth keys revoke` can keep working on `/v1` for up to
+`HARBORRAG_ACCESS_CACHE_TTL_SECONDS`, 60 by default.
 
 ### MCP tools
 
@@ -256,9 +258,10 @@ There is no tenant lifecycle service or `tenant create` command; these are opera
 2. Create its projects and connections with `harborrag projects create --tenant` and
    `harborrag connections create --tenant`, or the API. Parser, model and backend
    settings are shared by the process.
-3. Add tenant-specific MCP policy to `config/mcp/server.yaml`, if needed, and grant the
-   tenant's groups the roles they need (see
-   [Read access inside a tenant](#read-access-inside-a-tenant)).
+3. Add tenant-specific MCP policy to `config/mcp/server.yaml`, if needed, and grant its
+   readers a role on the tenant, a project or a source (see
+   [Read access inside a tenant](#read-access-inside-a-tenant) and
+   [Administer Access](../access-administration.md)).
 4. Start a tenant-scoped ingestion and keep its run ID; Qdrant collections are created on
    demand.
 5. Before production traffic, compare the tenant's document and chunk counts with direct,

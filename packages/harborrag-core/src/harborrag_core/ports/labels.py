@@ -201,20 +201,20 @@ class GraphLabelSelection:
     """Which graph records the backfill stamps.
 
     Knowledge nodes and relations with ``ownership_scope <> 'TENANT'`` and
-    ``coalesce(placeholder, false) = false`` are selected when their ``document_id`` is in
-    ``document_ids``, or when it is NULL and their ``source_scope_id`` is in
-    ``source_scope_ids``. TopologyRecord nodes, and the edges whose ``build_id`` matches, are
+    ``coalesce(placeholder, false) = false`` are selected when their
+    ``document_version_id`` is in ``version_ids``, or when they have no ``document_id`` and
+    their ``source_scope_id`` is in ``source_scope_ids``. TopologyRecord nodes, and the edges whose ``build_id`` matches, are
     selected when their ``build_id`` is in ``build_ids``. These records get all three labels.
     TENANT-owned records and placeholders are never selected; the tenant-record methods of
     ``GraphLabelPort`` cover them.
 
     Attributes:
-        document_ids: Documents whose knowledge records are selected.
+        version_ids: Document versions whose knowledge records are selected.
         build_ids: Topology builds whose records are selected.
         source_scope_ids: Source scopes whose document-less knowledge records are selected.
     """
 
-    document_ids: tuple[str, ...] = ()
+    version_ids: tuple[str, ...] = ()
     build_ids: tuple[str, ...] = ()
     source_scope_ids: tuple[str, ...] = ()
 

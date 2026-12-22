@@ -35,16 +35,19 @@ from harborrag_adapters.repositories.database.control_plane.schemas_access impor
     AclAuditLogRow,
     AclGroupRow,
 )
+from harborrag_app.operations.principal import principal_for
 from harborrag_core.contracts.errors import HarborAuthError
-from harborrag_core.schemas.ids import ApiKeyId, new_group_id
+from harborrag_core.schemas.ids import ApiKeyId, TenantId, new_group_id
+from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.access_admin import AuditAction
 from harborrag_core.security.api_keys import generate_key
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
-    CBTW,
+    TENANT_A,
     TENANT_B,
 )
+from harborrag_core.security.context import AccessContext
 from harborrag_core.security.grants import CallerAccess
 from harborrag_core.testing.access_fakes import KEY_LIFETIME
 from harborrag_engine.security import (
@@ -65,9 +68,18 @@ ON_SQL_WORLDS = pytest.mark.parametrize("world_backend", SQL_WORLD_BACKENDS, ind
 AT = CANARY_ISSUED_AT + timedelta(days=1)
 """A moment inside every canary key's 90-day lifetime."""
 OPERATOR = "ops@example.com"
+PLATFORM = StorageOperationContext.platform(OPERATOR)
+"""The context of every operation that names a key by its ID alone."""
 LEGACY_OWNER = "user-alex"
 MIGRATION_ACTOR = "system:migration:0055"
 LOOKUP_TIMEOUT = timedelta(seconds=5)
+
+
+def _in_tenant(tenant_id: str) -> StorageOperationContext:
+    """Return the context of an operation on one tenant's keys."""
+    return StorageOperationContext.for_access(
+        AccessContext(principal_id=OPERATOR, tenant_id=TenantId(tenant_id))
+    )
 
 
 @dataclass(frozen=True)
@@ -190,15 +202,18 @@ async def test_manager_reads_acl_api_keys_owner_as_principal(key_world: _KeyWorl
     key ``user:None``; and the owner left bare, without its ``user:`` or ``group:`` prefix.
     """
     world = key_world.canary
-    personal = await key_world.manager.get_by_key_id(world.key_id("hr.user"))
-    service = await key_world.manager.get_by_key_id(world.key_id("workflow.service"))
-    listed = {record.key_id: record for record in await key_world.manager.list_for_tenant(CBTW)}
+    personal = await key_world.manager.get_by_key_id(world.key_id("hr.user"), context=PLATFORM)
+    service = await key_world.manager.get_by_key_id(
+        world.key_id("workflow.service"), context=PLATFORM
+    )
+    records = await key_world.manager.list_for_tenant(TENANT_A, context=_in_tenant(TENANT_A))
+    listed = {record.key_id: record for record in records}
 
     assert personal is not None
     assert service is not None
     assert personal.owner == f"user:{world.user_id('hr.user')}"
     assert service.owner == f"group:{world.group_id('Workflow-Service')}"
-    assert (personal.tenant_id, personal.name, personal.environment) == (CBTW, "hr.user", "dev")
+    assert (personal.tenant_id, personal.name, personal.environment) == (TENANT_A, "hr.user", "dev")
     assert listed[personal.key_id] == personal
     assert listed[service.key_id] == service
 
@@ -206,24 +221,27 @@ async def test_manager_reads_acl_api_keys_owner_as_principal(key_world: _KeyWorl
 @ON_SQL_WORLDS
 @pytest.mark.asyncio
 async def test_migrated_key_keeps_its_owner(key_world: _KeyWorld) -> None:
-    """A migrated key resolves with ``user-alex`` as its old owner, and lists so too.
+    """A migrated key acts as ``user-alex``, so its conversations stay its own.
 
-    Kills the mutants: ``legacy_owner`` ignored by the access store's key read, or by the
-    manager's listing, which makes the key act as ``group:<id>`` and orphans the
+    The API and the MCP server both check keys through the access service, whose HTTP
+    principal is checked here; ``test_acl_key_check.py`` covers the MCP path. Kills the
+    mutants: ``legacy_owner`` ignored by the access store's key read, or by the manager's
+    lookup, which makes the key act as ``group:<id>`` and orphans the
     conversations ``user-alex`` owns.
     """
-    migrated = await _add_migrated_key(key_world.owner, CBTW, LEGACY_OWNER)
+    migrated = await _add_migrated_key(key_world.owner, TENANT_A, LEGACY_OWNER)
 
     access = await key_world.access().context_for_key(migrated.raw_key)
-    listed = await key_world.manager.get_by_key_id(migrated.key_id)
+    stored = await key_world.manager.get_by_key_id(migrated.key_id, context=PLATFORM)
 
     assert (access.key_id, access.caller.tenant_id, access.legacy_owner) == (
         migrated.key_id,
-        CBTW,
+        TENANT_A,
         LEGACY_OWNER,
     )
-    assert listed is not None
-    assert listed.owner == LEGACY_OWNER
+    assert principal_for(access, TenantId(TENANT_A)).user_id == LEGACY_OWNER
+    assert stored is not None
+    assert stored.owner == LEGACY_OWNER
 
 
 @ON_SQL_WORLDS
@@ -236,7 +254,7 @@ async def test_rotated_migrated_key_still_acts_for_its_old_owner(key_world: _Key
     key insert or key read, which makes the new key act as ``group:<id>`` and orphans
     the conversations ``user-alex`` owns.
     """
-    migrated = await _add_migrated_key(key_world.owner, CBTW, LEGACY_OWNER)
+    migrated = await _add_migrated_key(key_world.owner, TENANT_A, LEGACY_OWNER)
     reader = SqlPermissionReader(key_world.owner, timeout=timedelta(seconds=5))
     admin = AccessAdminService(
         reader,
@@ -273,15 +291,19 @@ async def test_revoke_writes_one_acl_audit_row_and_no_activity_row(key_world: _K
     """
     key_id = key_world.canary.key_id("hr.user")
 
-    first = await key_world.manager.revoke(key_id, at=AT, by=OPERATOR, reason="laptop lost")
-    second = await key_world.manager.revoke(key_id, at=AT, by="other@example.com", reason="again")
-    stored = await key_world.manager.get_by_key_id(key_id)
+    first = await key_world.manager.revoke(
+        key_id, at=AT, by=OPERATOR, reason="laptop lost", context=PLATFORM
+    )
+    second = await key_world.manager.revoke(
+        key_id, at=AT, by="other@example.com", reason="again", context=PLATFORM
+    )
+    stored = await key_world.manager.get_by_key_id(key_id, context=PLATFORM)
 
     assert (first, second) == (True, False)
     assert await _audit_rows(key_world.owner) == [
         (
             AT,
-            CBTW,
+            TENANT_A,
             "system:cli",
             None,
             AuditAction.KEY_REVOKED.value,
@@ -311,19 +333,24 @@ async def test_revoke_by_owner_parses_the_principal(key_world: _KeyWorld) -> Non
     TENANT-B user's key.
     """
     world = key_world.canary
-    alex = await _add_migrated_key(key_world.owner, CBTW, LEGACY_OWNER)
+    alex = await _add_migrated_key(key_world.owner, TENANT_A, LEGACY_OWNER)
     other_tenant_alex = await _add_migrated_key(key_world.owner, TENANT_B, LEGACY_OWNER)
 
     async def revoke(tenant_id: str, owner: str) -> list[str]:
         return await key_world.manager.revoke_by_owner(
-            tenant_id, owner, at=AT, by=OPERATOR, reason="left the team"
+            tenant_id,
+            owner,
+            at=AT,
+            by=OPERATOR,
+            reason="left the team",
+            context=_in_tenant(tenant_id),
         )
 
-    by_group = await revoke(CBTW, f"group:{world.group_id('Workflow-Service')}")
-    by_user = await revoke(CBTW, f"user:{world.user_id('hr.user')}")
-    by_legacy_owner = await revoke(CBTW, LEGACY_OWNER)
+    by_group = await revoke(TENANT_A, f"group:{world.group_id('Workflow-Service')}")
+    by_user = await revoke(TENANT_A, f"user:{world.user_id('hr.user')}")
+    by_legacy_owner = await revoke(TENANT_A, LEGACY_OWNER)
     unmatched = [
-        await revoke(CBTW, owner)
+        await revoke(TENANT_A, owner)
         for owner in (
             "user-nobody",
             f"group:{new_group_id()}",
@@ -332,8 +359,10 @@ async def test_revoke_by_owner_parses_the_principal(key_world: _KeyWorld) -> Non
     ]
     active = {
         record.key_id
-        for tenant_id in (CBTW, TENANT_B)
-        for record in await key_world.manager.list_for_tenant(tenant_id)
+        for tenant_id in (TENANT_A, TENANT_B)
+        for record in await key_world.manager.list_for_tenant(
+            tenant_id, context=_in_tenant(tenant_id)
+        )
         if record.revoked_at is None
     }
 
@@ -358,12 +387,17 @@ async def test_revoke_by_group_includes_the_keys_moved_into_it(key_world: _KeyWo
     Kills the mutant: ``group:<id>`` matching only keys without a ``legacy_owner``, which
     leaves every moved key of an offboarded group working.
     """
-    moved = await _add_migrated_key(key_world.owner, CBTW, LEGACY_OWNER)
+    moved = await _add_migrated_key(key_world.owner, TENANT_A, LEGACY_OWNER)
 
     revoked = await key_world.manager.revoke_by_owner(
-        CBTW, f"group:{moved.group_id}", at=AT, by=OPERATOR, reason="left the team"
+        TENANT_A,
+        f"group:{moved.group_id}",
+        at=AT,
+        by=OPERATOR,
+        reason="left the team",
+        context=_in_tenant(TENANT_A),
     )
-    stored = await key_world.manager.get_by_key_id(moved.key_id)
+    stored = await key_world.manager.get_by_key_id(moved.key_id, context=PLATFORM)
 
     assert revoked == [moved.key_id]
     assert stored is not None
@@ -385,7 +419,7 @@ async def test_a_key_the_cli_revokes_is_refused_by_the_access_service(
 
     accepted = await key_world.access().context_for_key(raw_key)
     await key_world.manager.revoke(
-        world.key_id("eng.user"), at=AT, by=OPERATOR, reason="laptop lost"
+        world.key_id("eng.user"), at=AT, by=OPERATOR, reason="laptop lost", context=PLATFORM
     )
 
     assert accepted.caller.principal_id == f"user:{world.user_id('eng.user')}"

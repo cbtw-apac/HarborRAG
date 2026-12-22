@@ -32,6 +32,7 @@ from harborrag_core.ingestion import (
     VectorEvidenceRecord,
     VectorPayload,
 )
+from harborrag_core.schemas.ids import DocumentId, DocumentVersionId, TenantId
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import SparseVector
 
@@ -273,6 +274,51 @@ async def test_graph_projection_read_rejects_an_unknown_record_type() -> None:
 
     with pytest.raises(ValueError, match="record type is invalid"):
         await repository.get_graph_projection(reference, context=context())
+
+
+@pytest.mark.asyncio
+async def test_graph_projection_put_of_a_different_graph_keeps_the_first_one() -> None:
+    """A rebuilt version whose node lost its source link gets the stored graph's reference.
+
+    Mutants killed: the second write raising a conflict, which would fail every retry of
+    a version stored under the older link rule; the second graph replacing the first.
+    """
+    store = MemoryObjectStore()
+    async with store:
+        repository = ProjectionArtifactRepository(
+            ImmutableArtifactWriter(store),
+            ImmutableArtifactReader(store),
+        )
+        rebuilt = GraphNodeRecord(
+            node_key="node-1",
+            node_kind=KnowledgeNodeKind.DOCUMENT_VERSION,
+            entity_type=GraphEntityType.DOCUMENT_VERSION,
+            logical_id="document-1",
+            ownership_scope=GraphOwnershipScope.DOCUMENT_VERSION,
+            owner_id=TenantId("tenant-1"),
+            document_id=DocumentId("document-1"),
+            document_version_id=DocumentVersionId("version-1"),
+            source_scope_id="scope-1",
+            title="Release Guide",
+        )
+        stored = rebuilt.model_copy(update={"attributes": {"source_uri": "s3://bucket/guide"}})
+
+        references = [
+            await repository.put_graph_projection(
+                document_id="document-1",
+                document_version_id="version-1",
+                nodes=(node,),
+                relations=(),
+                context=context(),
+            )
+            for node in (stored, rebuilt)
+        ]
+
+        assert references[1] == references[0]
+        assert await repository.get_graph_projection(references[1], context=context()) == (
+            (stored,),
+            (),
+        )
 
 
 @pytest.mark.asyncio

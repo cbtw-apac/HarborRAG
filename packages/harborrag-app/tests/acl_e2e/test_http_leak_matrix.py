@@ -1,8 +1,8 @@
 """Every HTTP route, sent by every canary key, answers its expected status and leaks nothing.
 
 The matrix sends ``MATRIX_REQUESTS`` as each column of ``COLUMNS``: the six corpus keys, no
-key, a key with a wrong secret, and tenantb.user naming CANARY-CBTW. Each cell must answer
-the status ``e2e_expected`` gives, with its error code, and no body may hold a canary token
+key, a key with a wrong secret, and tenantb.user naming CANARY-TENANT-A. Each cell must answer
+the status ``e2e_expected`` gives, with its error code, and no body may hold a token or note
 the column must never find. The corpus has no ingestor key, so the matrix cannot tell the
 ingestor-level admin routes from the admin-level ones; the key-check tests cover roles with
 their own corpus. The other tests pin product decisions every route shares. Each security
@@ -11,13 +11,18 @@ test names the mutant it kills.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import timedelta
 
 import httpx
 import pytest
-from e2e_expected import EXPECTED_STATUS, expected_code, expected_sources, expected_status
+from app_test_access import envelope
+from e2e_checks import assert_sources, document_markers
+from e2e_expected import CONTENT_ROUTES, EXPECTED_STATUS, expected_code, expected_status
 from e2e_in_process import METRICS_SCRAPE_TOKEN, OPS_PORT, closed_port, in_process_stores
 from e2e_target import (
     COLUMNS,
@@ -29,8 +34,6 @@ from e2e_target import (
     E2eTarget,
     MatrixRequest,
     content_tokens,
-    item_sources,
-    leaked_tokens,
     list_items,
     wait_for,
 )
@@ -40,7 +43,7 @@ from harborrag_app.api.auth.access import api_routes
 from harborrag_app.operations.contract import OPERATIONS, PUBLIC_ROUTE_PATHS
 from harborrag_app.operations.scope import UNAUTHENTICATED
 from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 
 pytestmark = [
     pytest.mark.e2e,
@@ -77,6 +80,16 @@ BURST = 40
 """Requests per burst, over any limit the rate test meets."""
 WINDOW_CLEARS = timedelta(seconds=5)
 """How long a full one-second rate window may take to let a caller through again."""
+UNSAFE_SWEEP_TIMEOUT_SECONDS = 900
+"""How long the unsafe-request test may take on a stack, which paces it and runs a model.
+
+It sends 36 requests as each of 9 columns, 324 in all. The pacer holds the 180 search,
+chat-completion, ingestion, failure and schedule requests 1.2 s apart, 216 s in all. The
+other 144 go at 8 a second, under 20 s, and the two snapshots send about 22 reads. The 11
+chat completions that answer 200 run the stack's model, each for at most the 30 s read
+timeout, 330 s in all. The slowest run that can pass is under 600 s; the limit adds half
+again.
+"""
 ADMIN_ROUTE = "/v1/admin/users"
 METRICS_PATH = "/metrics"
 
@@ -84,13 +97,6 @@ METRICS_PATH = "/metrics"
 def _first_request(operation: str) -> MatrixRequest:
     """Return the first matrix request of a route."""
     return next(iter(MATRIX_REQUESTS[operation].values()))
-
-
-def _envelope(response: httpx.Response) -> Mapping[str, object]:
-    """Return a response's error envelope without its trace ID."""
-    error = dict(response.json()["error"])
-    error.pop("trace_id", None)
-    return error
 
 
 def _error_code(response: httpx.Response) -> object:
@@ -106,7 +112,7 @@ def _error_code(response: httpx.Response) -> object:
 
 def _fields(response: httpx.Response) -> list[object]:
     """Return the field each detail of a response's error envelope names."""
-    details = _envelope(response)["details"]
+    details = envelope(response)["details"]
     return [detail["field"] for detail in details] if isinstance(details, list) else []
 
 
@@ -121,8 +127,11 @@ async def _check_cell(
     operation, variant = cell
     expected = expected_status(operation, variant, column, target.mode)
     where = f"{operation} ({variant}) as {column}"
-    leaked = leaked_tokens(column, response.text)
-    assert leaked == [], f"{where} leaked {leaked}"
+    text = response.text
+    if response.headers.get("content-type", "").startswith("application/json") and text:
+        text = json.dumps(response.json(), ensure_ascii=False)
+    leaked = document_markers(text, column=column)
+    assert not leaked, f"{where} leaked {sorted(leaked)}"
     code = expected_code(operation, variant, expected)
     actual_code = _error_code(response)
     assert response.status_code == expected, (
@@ -131,11 +140,12 @@ async def _check_cell(
     if code is not None:
         assert actual_code == code, f"{where}: code {actual_code}, expected {code}"
     if expected == httpx.codes.UNAUTHORIZED:
-        assert _envelope(response) == UNAUTHENTICATED_ENVELOPE, where
+        assert envelope(response) == UNAUTHENTICATED_ENVELOPE, where
     if expected == httpx.codes.NOT_FOUND:
         await _assert_answers_as_unknown(target, cell, column, response)
     if expected == httpx.codes.OK:
-        _assert_sources(cell, column, response)
+        if operation in CONTENT_ROUTES:
+            assert_sources(cell, column, response.json())
         _assert_only_the_owner_lists_the_session(target, cell, column, response)
 
 
@@ -152,32 +162,13 @@ async def _assert_answers_as_unknown(
     if request.filled(named) == request.filled(unknown):
         return
     twin = await target.send(column, request, ids=unknown)
-    message = str(_envelope(response)["message"])
+    message = str(envelope(response)["message"])
     for name in sorted(named, key=lambda name: len(named[name]), reverse=True):
         message = message.replace(named[name], unknown[name])
-    assert (twin.status_code, {**_envelope(response), "message": message}) == (
+    assert (twin.status_code, {**envelope(response), "message": message}) == (
         httpx.codes.NOT_FOUND,
-        _envelope(twin),
+        envelope(twin),
     ), f"{cell[0]} ({cell[1]}) as {column} answers unlike an unknown ID"
-
-
-def _assert_sources(cell: tuple[str, str], column: Column, response: httpx.Response) -> None:
-    """Require each hit, citation or connection of a success to name one expected source.
-
-    A result that names no source, or more than one, fails: it is not a corpus result of
-    the key's grants, whatever else the body holds. The results together must also name
-    every source the rule requires.
-    """
-    rule = expected_sources(*cell, column)
-    if rule is None:
-        return
-    per_result = item_sources(cell[0], response.json())
-    where = f"{cell[0]} ({cell[1]}) as {column}"
-    unnamed = [index for index, sources in enumerate(per_result) if len(sources) != 1]
-    assert unnamed == [], f"{where}: results {unnamed} name no source or more than one"
-    found = frozenset().union(*per_result)
-    assert found <= rule.allowed, f"{where} answered from {sorted(found - rule.allowed)}"
-    assert rule.required <= found, f"{where} lacks {sorted(rule.required - found)}"
 
 
 def _assert_only_the_owner_lists_the_session(
@@ -218,6 +209,35 @@ async def test_leak_matrix(target: E2eTarget, operation: str, variant: str, colu
     await _check_cell(target, (operation, variant), column, response)
 
 
+@pytest.mark.parametrize("column", COLUMNS)
+async def test_streamed_chat_respects_project_scope(target: E2eTarget, column: Column) -> None:
+    """Detect foreign text in an SSE delta even when the final citations are correct."""
+    cell = ("create_chat_completion", "in_scope")
+    request = MATRIX_REQUESTS[cell[0]][cell[1]]
+    assert isinstance(request.body, Mapping)
+    response = await target.send(column, replace(request, body={**request.body, "stream": True}))
+    if expected_status(*cell, column, target.mode) != httpx.codes.OK:
+        await _check_cell(target, cell, column, response)
+        return
+
+    assert response.status_code == httpx.codes.OK
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert not document_markers(response.text, column=column)
+    events = [
+        line.removeprefix("event: ") for line in response.iter_lines() if line.startswith("event: ")
+    ]
+    data = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.iter_lines()
+        if line.startswith("data: ")
+    ]
+    assert events == ["response.started", "response.output_text.delta", "response.completed"]
+    started, delta, completed = data
+    assert not document_markers(json.dumps(started))
+    assert delta == {"content": completed["answer"]}
+    assert_sources(cell, column, completed)
+
+
 @pytest.mark.parametrize(("operation", "column"), CLOSED_CELLS)
 async def test_closed_graph_search_answers_403_to_every_key(
     target: E2eTarget, operation: str, column: Column
@@ -236,67 +256,73 @@ async def test_closed_graph_search_answers_403_to_every_key(
 
 
 @pytest.mark.parametrize(("operation", "column"), V1_CELLS)
-async def test_invisible_tenant_is_refused_before_the_key_check(
+async def test_authentication_precedes_invisible_tenant_validation(
     target: E2eTarget, operation: str, column: Column
 ) -> None:
-    """A tenant ID with an invisible character answers 422 on every route, for every caller.
+    """Require 401 for missing or bad keys and 422 for an authenticated malformed tenant.
 
-    The tenant rule runs before the key check, so a caller with no key gets the same 422
-    as the tenant admin, and nothing is looked up.
-
-    Mutants killed: the invisible-character check dropped from the HTTP tenant rule, which
-    answers 404 or an outage; the key check moved before the tenant rule, which answers
-    401 to the columns with no valid key.
+    This catches both validation before authentication and a missing character check.
     """
     response = await target.send(
         column, _first_request(operation), params={"tenant_id": INVISIBLE_TENANT}
     )
 
+    assert not content_tokens(response.text)
+    if column in {Column.NO_KEY, Column.BAD_KEY}:
+        assert response.status_code == httpx.codes.UNAUTHORIZED
+        assert envelope(response) == UNAUTHENTICATED_ENVELOPE
+        return
     assert response.status_code == httpx.codes.UNPROCESSABLE_ENTITY, (
         f"{operation} as {column}: {response.status_code}"
     )
-    envelope = _envelope(response)
-    assert (envelope["code"], envelope["message"]) == (
+    error = envelope(response)
+    assert (error["code"], error["message"]) == (
         "validation_error",
         TENANT_ID_CHARACTER_MESSAGE,
     )
     assert _fields(response) == ["tenant_id"]
-    assert content_tokens(response.text) == frozenset()
 
 
 @pytest.mark.parametrize("operation", sorted(OPERATIONS))
-async def test_malformed_requests_are_422_before_the_key_check(
+@pytest.mark.parametrize("column", [Column.NO_KEY, Column.BAD_KEY, Column.HR])
+async def test_malformed_tenant_requires_a_valid_key(
+    target: E2eTarget, operation: str, column: Column
+) -> None:
+    """Catch a dropped tenant length or NUL check and disclosure before authentication."""
+    request = _first_request(operation)
+    over_long = await target.send(
+        column, replace(request, headers={**request.headers, "X-Tenant-Id": "T" * 129})
+    )
+    nul = await target.send(column, request, params={"tenant_id": f"{TENANT_A}\x00"})
+
+    if column in {Column.NO_KEY, Column.BAD_KEY}:
+        for response in (over_long, nul):
+            assert response.status_code == httpx.codes.UNAUTHORIZED
+            assert envelope(response) == UNAUTHENTICATED_ENVELOPE
+        return
+    assert (over_long.status_code, _fields(over_long)) == (422, ["X-Tenant-Id"])
+    assert (nul.status_code, envelope(nul)["message"]) == (422, TENANT_ID_CHARACTER_MESSAGE)
+
+
+@pytest.mark.parametrize(
+    "operation", sorted(name for name in OPERATIONS if _first_request(name).body is not None)
+)
+async def test_malformed_json_is_422_before_authentication(
     target: E2eTarget, operation: str
 ) -> None:
-    """With no key, an over-long tenant, a NUL tenant and a body that is not JSON get 422.
-
-    These answers come before the key check by design: they reveal only the public
-    schema. A route that takes no body is sent only the two tenant cases.
-
-    Mutants killed: the 128-character limit dropped from the tenant header, which answers
-    401; the invisible-character check dropped, which passes a NUL tenant on.
-    """
-    client = target.client(None)
+    """Pin FastAPI's JSON parsing order independently of tenant validation."""
     request = _first_request(operation).filled(target.matrix_ids(Column.NO_KEY))
-    takes_body = request.body is not None
-    over_long = await client.request(
-        request.method, request.path, headers={"X-Tenant-Id": "T" * 129}, json=request.body
+    response = await target.client(None).request(
+        request.method,
+        request.path,
+        content=b"{not json",
+        headers={"Content-Type": "application/json"},
     )
-    nul = await client.request(request.method, request.path, params={"tenant_id": f"{CBTW}\x00"})
-
-    assert (over_long.status_code, _fields(over_long)) == (422, ["X-Tenant-Id"])
-    assert (nul.status_code, _envelope(nul)["message"]) == (422, TENANT_ID_CHARACTER_MESSAGE)
-    if takes_body:
-        not_json = await client.request(
-            request.method,
-            request.path,
-            content=b"{not json",
-            headers={"Content-Type": "application/json"},
-        )
-        assert not_json.status_code == httpx.codes.UNPROCESSABLE_ENTITY, operation
-        assert _envelope(not_json)["code"] == "validation_error"
+    assert response.status_code == httpx.codes.UNPROCESSABLE_ENTITY
+    assert envelope(response)["code"] == "validation_error"
 
 
+@pytest.mark.timeout(UNSAFE_SWEEP_TIMEOUT_SECONDS)
 async def test_unsafe_matrix_requests_change_nothing(target: E2eTarget) -> None:
     """Every matrix request that is not a GET, sent as every column, changes no record.
 
@@ -328,7 +354,7 @@ async def test_unsafe_matrix_requests_change_nothing(target: E2eTarget) -> None:
 
 async def _state(target: E2eTarget) -> Mapping[str, object]:
     """Return every record a refused or safe request could change, as the target shows it."""
-    admin = target.client(CBTW)
+    admin = target.client(TENANT_A)
     settings = await admin.get("/v1/admin/settings")
     settings.raise_for_status()
     return {
@@ -354,14 +380,17 @@ async def _row_counts(target: E2eTarget) -> Mapping[str, int] | None:
 
 
 async def _statuses(client: httpx.AsyncClient, path: str, **headers: str) -> list[int]:
-    """Send ``BURST`` GETs of ``path`` one after another and return their statuses."""
-    return [(await client.get(path, headers=headers)).status_code for _ in range(BURST)]
+    """Send one concurrent burst so round-trip latency cannot pace the requests."""
+    async with asyncio.TaskGroup() as group:
+        requests = [group.create_task(client.get(path, headers=headers)) for _ in range(BURST)]
+    return [request.result().status_code for request in requests]
 
 
 def _answers_ok(client: httpx.AsyncClient) -> Callable[[], Awaitable[bool]]:
     """Return a check that ``GET /v1/me`` answers 200 for ``client``."""
 
     async def check() -> bool:
+        """Tell whether ``GET /v1/me`` answers 200."""
         return (await client.get("/v1/me")).status_code == httpx.codes.OK
 
     return check
@@ -388,7 +417,7 @@ async def test_refusals_are_never_rate_limited(target: E2eTarget) -> None:
         for key_name, path, headers in (
             ("eng.user", ADMIN_ROUTE, {}),
             ("nogroup.user", ADMIN_ROUTE, {}),
-            ("tenantb.user", "/v1/me", {"X-Tenant-Id": CBTW}),
+            ("tenantb.user", "/v1/me", {"X-Tenant-Id": TENANT_A}),
         ):
             client = target.burst_client(key_name)
             allowed = await _statuses(client, "/v1/me")

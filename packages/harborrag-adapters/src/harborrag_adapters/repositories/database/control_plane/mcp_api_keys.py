@@ -8,25 +8,26 @@ writes one ``acl_audit_log`` row that names the operator and never the reason.
 
 from __future__ import annotations
 
-from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from harborrag_core.invariants import require
-from harborrag_core.ports.api_keys import ApiKeyRecord, AuthStoreUnavailable
+from harborrag_core.ports.api_keys import ApiKeyRecord
 from harborrag_core.schemas.ids import GroupId, TenantId, UserId
+from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.access_admin import AuditAction, AuditActor
 from harborrag_core.security.grants import Caller, CallerKind
 
 from .schemas_access import AclApiKeyRow, AclAuditLogRow
-
-SessionFactory = async_sessionmaker[AsyncSession]
+from .session import SessionFactory
+from .store_errors import store_errors
+from .tenant_lock import lock_tenant
 
 CLI_ACTOR = AuditActor.system("cli")
 """The actor of every revocation made through the operator CLI."""
@@ -34,24 +35,9 @@ KEY_TARGET = "key"
 """The ``target_kind`` of a key's audit row, as the admin store writes it."""
 
 
-@contextmanager
-def _store_errors() -> Generator[None]:
-    """Turn any failure to reach or query the key store into ``AuthStoreUnavailable``.
-
-    A refused connection or a rejected password surfaces as ``OSError`` or an asyncpg
-    error that SQLAlchemy re-raises raw, so every exception counts. The caller tells an
-    outage from a bad key by the exception type. ``IntegrityError`` passes through: a
-    rejected row is a bad write, not an outage, and must not be retried as one.
-
-    Raises:
-        AuthStoreUnavailable: The store could not be reached or queried.
-    """
-    try:
-        yield
-    except IntegrityError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - every other failure here means "cannot decide"
-        raise AuthStoreUnavailable("MCP key store is unavailable") from exc
+def _store_errors() -> AbstractContextManager[None]:
+    """Return the shared mapping of store failures, worded for the key store."""
+    return store_errors("MCP key store is unavailable")
 
 
 def _owner(row: AclApiKeyRow) -> str:
@@ -133,12 +119,22 @@ def _audit_revocations(
     )
 
 
+async def _fetch_record(sessions: SessionFactory, key_id: str) -> ApiKeyRecord | None:
+    """Return the key with this ID, whatever its tenant or state, or ``None``."""
+    with _store_errors():
+        async with sessions() as session:
+            row = await session.scalar(sa.select(AclApiKeyRow).where(AclApiKeyRow.key_id == key_id))
+    return _to_record(row) if row is not None else None
+
+
 @dataclass(slots=True)
 class SqlApiKeyManager:
     """ApiKeyManager over ``acl_api_keys``.
 
     Each revocation commits with its audit row. Store failures raise
-    ``AuthStoreUnavailable``.
+    ``AuthStoreUnavailable``. Operations on one tenant's keys need a context scoped to
+    that tenant. Those addressed by key ID alone (``get_by_key_id``, ``revoke``) need a
+    platform-scoped one, because the tenant is read from the row they find.
 
     Attributes:
         sessions: Session factory on the owner login.
@@ -146,13 +142,16 @@ class SqlApiKeyManager:
 
     sessions: SessionFactory
 
-    async def get_by_key_id(self, key_id: str) -> ApiKeyRecord | None:
+    async def get_by_key_id(
+        self, key_id: str, *, context: StorageOperationContext
+    ) -> ApiKeyRecord | None:
         """Return the stored key with this ID, in any tenant, revoked and expired included.
 
         ``auth keys revoke`` reads it to tell an unknown key from one already revoked.
 
         Args:
             key_id: Public identifier of the key.
+            context: Must be platform-scoped.
 
         Returns:
             The key, or ``None`` when no key has this ID.
@@ -160,14 +159,12 @@ class SqlApiKeyManager:
         Raises:
             AuthStoreUnavailable: The store could not be read.
         """
-        with _store_errors():
-            async with self.sessions() as session:
-                row = await session.scalar(
-                    sa.select(AclApiKeyRow).where(AclApiKeyRow.key_id == key_id)
-                )
-        return _to_record(row) if row is not None else None
+        context.require_platform()
+        return await _fetch_record(self.sessions, key_id)
 
-    async def revoke(self, key_id: str, *, at: datetime, by: str, reason: str) -> bool:
+    async def revoke(
+        self, key_id: str, *, at: datetime, by: str, reason: str, context: StorageOperationContext
+    ) -> bool:
         """Revoke one key, in any tenant, unless it is already revoked.
 
         Args:
@@ -175,6 +172,7 @@ class SqlApiKeyManager:
             at: When the key is revoked.
             by: The operator, recorded on the key and in the audit row.
             reason: Why, recorded on the key only.
+            context: Must be platform-scoped.
 
         Returns:
             ``True`` when revoked now, ``False`` when unknown or already revoked.
@@ -182,6 +180,7 @@ class SqlApiKeyManager:
         Raises:
             AuthStoreUnavailable: The store could not be reached or written.
         """
+        context.require_platform()
         with _store_errors():
             async with self.sessions.begin() as session:
                 statement = _revoke_statement(at=at, by=by, reason=reason)
@@ -191,10 +190,20 @@ class SqlApiKeyManager:
                 _audit_revocations(session, revoked, at=at, by=by)
         return bool(revoked)
 
-    async def revoke_by_owner(
-        self, tenant_id: str, owner: str, *, at: datetime, by: str, reason: str
+    async def revoke_by_owner(  # noqa: PLR0913 - the tenant, owner, audit fields and the storage context
+        self,
+        tenant_id: str,
+        owner: str,
+        *,
+        at: datetime,
+        by: str,
+        reason: str,
+        context: StorageOperationContext,
     ) -> list[str]:
         """Revoke every active key of one owner in one tenant.
+
+        Waits for an admin change of the tenant that is still open, so a key that a
+        rotation is issuing meanwhile is revoked too.
 
         Args:
             tenant_id: Tenant of the keys.
@@ -202,6 +211,7 @@ class SqlApiKeyManager:
             at: When the keys are revoked; a key that expired by then is left alone.
             by: The operator, recorded on each key and in each audit row.
             reason: Why, recorded on each key only.
+            context: Must be scoped to ``tenant_id``.
 
         Returns:
             The IDs of the keys revoked now, oldest first.
@@ -209,8 +219,10 @@ class SqlApiKeyManager:
         Raises:
             AuthStoreUnavailable: The store could not be reached or written.
         """
+        context.require_tenant(tenant_id)
         with _store_errors():
             async with self.sessions.begin() as session:
+                await lock_tenant(session, tenant_id)
                 statement = _revoke_statement(at=at, by=by, reason=reason).where(
                     AclApiKeyRow.tenant_id == tenant_id,
                     _owned_by(tenant_id, owner),
@@ -221,11 +233,14 @@ class SqlApiKeyManager:
                 _audit_revocations(session, revoked, at=at, by=by)
         return [row.key_id for row in revoked]
 
-    async def list_for_tenant(self, tenant_id: str) -> list[ApiKeyRecord]:
+    async def list_for_tenant(
+        self, tenant_id: str, *, context: StorageOperationContext
+    ) -> list[ApiKeyRecord]:
         """Return every key of the tenant, newest first, ties broken by key ID.
 
         Args:
             tenant_id: Tenant of the keys.
+            context: Must be scoped to ``tenant_id``.
 
         Returns:
             The keys, revoked and expired ones included.
@@ -233,6 +248,7 @@ class SqlApiKeyManager:
         Raises:
             AuthStoreUnavailable: The store could not be read.
         """
+        context.require_tenant(tenant_id)
         with _store_errors():
             async with self.sessions() as session:
                 rows = await session.scalars(

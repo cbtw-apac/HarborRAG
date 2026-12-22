@@ -34,12 +34,11 @@ from harborrag_core.ingestion.labels import (
     LABEL_TENANT_KEY,
     SourceLabels,
 )
-from harborrag_core.ingestion.states import GraphOwnershipScope
 from harborrag_core.ports.labels import GraphLabelSelection
 from harborrag_core.storage import StorageFamily, StorageOperationContext
 
 from .client import FalkorDBClient
-from .knowledge_support import RELATIONSHIP_TYPES, is_query_timeout
+from .knowledge_support import RELATIONSHIP_TYPES, TENANT_OWNED, is_query_timeout
 from .mapping import FalkorDBMapper
 
 _COUNT_COLUMN = "records"
@@ -53,7 +52,6 @@ _EMPTY_KEY = "invalid graph operation on empty key"
 
 _BACKEND = "falkordb"
 _INSTANCE = "knowledge_graph"
-_TENANT_OWNED = GraphOwnershipScope.TENANT.value
 _KNOWLEDGE_NODES = "(node:KnowledgeNode)"
 _TOPOLOGY_RECORDS = "(record:TopologyRecord)"
 _SELECTED_TOPOLOGY_LINKS = "()-[link]->(target:TopologyRecord)"
@@ -131,7 +129,7 @@ def _rule_gl(variable: str) -> str:
     """Return the predicate of a tenant's knowledge record that needs all three labels."""
     return (
         f"{_of_tenant(variable)}"
-        f" AND {variable}.ownership_scope <> '{_TENANT_OWNED}'"
+        f" AND {variable}.ownership_scope <> '{TENANT_OWNED}'"
         f" AND coalesce({variable}.placeholder, false) = false"
     )
 
@@ -140,19 +138,25 @@ def _tenant_label_only(variable: str) -> str:
     """Return the predicate of a TENANT-owned or placeholder record of the tenant."""
     return (
         f"{_of_tenant(variable)}"
-        f" AND ({variable}.ownership_scope = '{_TENANT_OWNED}'"
+        f" AND ({variable}.ownership_scope = '{TENANT_OWNED}'"
         f" OR coalesce({variable}.placeholder, false) = true)"
     )
 
 
-def _selected_knowledge(variable: str) -> str:
-    """Return the predicate of the knowledge records a ``GraphLabelSelection`` names."""
-    return (
-        f"{_rule_gl(variable)}"
-        f" AND (({variable}.document_id IS NOT NULL AND {variable}.document_id IN $document_ids)"
-        f" OR ({variable}.document_id IS NULL"
-        f" AND {variable}.source_scope_id IN $source_scope_ids))"
-    )
+def _selected_knowledge(variable: str, selection: GraphLabelSelection) -> str:
+    """Return the predicate of the knowledge records a ``GraphLabelSelection`` names.
+
+    Only the branches the selection fills are written. With both, FalkorDB cannot use the
+    ``document_version_id`` index, and a page would then walk every edge of the tenant.
+    """
+    branches = []
+    if selection.version_ids:
+        branches.append(f"{variable}.document_version_id IN $version_ids")
+    if selection.source_scope_ids:
+        branches.append(
+            f"({variable}.document_id IS NULL AND {variable}.source_scope_id IN $source_scope_ids)"
+        )
+    return f"{_rule_gl(variable)} AND ({' OR '.join(branches)})"
 
 
 def _selected_topology(variable: str) -> str:
@@ -199,19 +203,33 @@ def _tenant_label_families() -> list[_Family]:
     ]
 
 
-def _selected_families() -> list[_Family]:
-    """Return the families a selection names; none holds a TENANT-owned or placeholder record."""
-    return [
-        _Family("knowledge nodes", _KNOWLEDGE_NODES, "node", _selected_knowledge("node")),
-        *_relation_families("knowledge relations", _selected_knowledge("relation")),
-        _Family("topology records", _TOPOLOGY_RECORDS, "record", _selected_topology("record")),
-        _Family(
-            "topology edges",
-            _SELECTED_TOPOLOGY_LINKS,
-            "link",
-            f"target.build_id IN $build_ids AND {_selected_topology('link')}",
-        ),
-    ]
+def _selected_families(selection: GraphLabelSelection) -> list[_Family]:
+    """Return the families a selection names; none holds a TENANT-owned or placeholder record.
+
+    A kind of record the selection names none of has no family, so it costs no read.
+    """
+    families = []
+    if selection.version_ids or selection.source_scope_ids:
+        families += [
+            _Family(
+                "knowledge nodes",
+                _KNOWLEDGE_NODES,
+                "node",
+                _selected_knowledge("node", selection),
+            ),
+            *_relation_families("knowledge relations", _selected_knowledge("relation", selection)),
+        ]
+    if selection.build_ids:
+        families += [
+            _Family("topology records", _TOPOLOGY_RECORDS, "record", _selected_topology("record")),
+            _Family(
+                "topology edges",
+                _SELECTED_TOPOLOGY_LINKS,
+                "link",
+                f"target.build_id IN $build_ids AND {_selected_topology('link')}",
+            ),
+        ]
+    return families
 
 
 def _audited_families() -> list[tuple[_Family, str]]:
@@ -260,7 +278,7 @@ def _selection_parameters(
     require_tenant_labels(labels, str(context.tenant_id))
     return {
         "tenant_id": str(context.tenant_id),
-        "document_ids": list(selection.document_ids),
+        "version_ids": list(selection.version_ids),
         "source_scope_ids": list(selection.source_scope_ids),
         "build_ids": list(selection.build_ids),
         **labels.payload(),
@@ -322,14 +340,19 @@ async def _count(
 async def _stamp_families(
     database: FalkorDBClient, families: Sequence[_Family], parameters: Mapping[str, Any]
 ) -> int:
-    """Stamp each family's mislabelled records; a probed family is counted first."""
+    """Stamp each family's mislabelled records; a probed family is counted first.
+
+    A stamp runs under the client's limit, as a count does. Without one, FalkorDB's own
+    ``TIMEOUT_DEFAULT`` stops it, whatever limit the operator configured.
+    """
+    limit_ms = database.operation_timeout_ms
     stamped = 0
     for family in families:
         if family.probed and not await _count(database, family, family.mislabelled(), parameters):
             continue
         operation = f"graph label stamp of {family.name}"
-        with _translated_label_errors(operation, database.operation_timeout_ms):
-            result = await database.write(family.stamp(), parameters)
+        with _translated_label_errors(operation, limit_ms):
+            result = await database.write(family.stamp(), parameters, timeout_ms=limit_ms)
         stamped += _total(FalkorDBMapper.rows(result))
     return stamped
 
@@ -371,7 +394,7 @@ async def count_mislabelled(
         HarborStorageNotFoundError: The tenant's graph was never written.
     """
     parameters = _selection_parameters(labels, selection, context=context)
-    families = [(family, family.mislabelled()) for family in _selected_families()]
+    families = [(family, family.mislabelled()) for family in _selected_families(selection)]
     return await _count_families(database, families, parameters)
 
 
@@ -402,7 +425,7 @@ async def stamp(
         GraphTimeLimitRefusedError: FalkorDB's ``TIMEOUT_MAX`` is below the read limit.
     """
     parameters = _selection_parameters(labels, selection, context=context)
-    return await _stamp_families(database, _selected_families(), parameters)
+    return await _stamp_families(database, _selected_families(selection), parameters)
 
 
 async def count_unlabelled(

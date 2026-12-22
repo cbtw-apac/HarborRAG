@@ -226,24 +226,28 @@ class IngestionReliabilityPort(Protocol):
         """Return the cleanup of a version, or ``None`` when none was queued."""
         ...
 
-    async def start_cleanup(self, cleanup_job_id: str) -> None:
-        """Mark a cleanup running."""
+    async def claim_cleanup(self, cleanup_job_id: str) -> ProjectionCleanupJob | None:
+        """Claim a cleanup for this worker, or return ``None`` when it is taken.
+
+        The returned job is the claim: the methods below change the cleanup only while it
+        is still running for that attempt, and otherwise return ``False``.
+        """
         ...
 
-    async def claim_cleanup(self, cleanup_job_id: str) -> bool:
-        """Claim a pending cleanup for this worker, or return ``False`` when it is taken."""
+    async def renew_cleanup(self, claim: ProjectionCleanupJob) -> bool:
+        """Start the claim's lease again, before each delete the worker makes."""
         ...
 
-    async def complete_cleanup(self, cleanup_job_id: str) -> None:
-        """Mark a cleanup done."""
+    async def complete_cleanup(self, claim: ProjectionCleanupJob) -> bool:
+        """Mark a claimed cleanup done."""
         ...
 
-    async def cancel_cleanup(self, cleanup_job_id: str, *, safe_reason_code: str) -> None:
-        """Cancel a cleanup, recording why."""
+    async def cancel_cleanup(self, claim: ProjectionCleanupJob, *, safe_reason_code: str) -> bool:
+        """Cancel a claimed cleanup, recording why."""
         ...
 
-    async def fail_cleanup(self, cleanup_job_id: str, *, safe_error_code: str) -> None:
-        """Mark a cleanup failed, recording its safe error code."""
+    async def fail_cleanup(self, claim: ProjectionCleanupJob, *, safe_error_code: str) -> bool:
+        """Mark a claimed cleanup failed, recording its safe error code."""
         ...
 
     async def projection_manifest(self, document_version_id: str) -> ProjectionManifest | None:

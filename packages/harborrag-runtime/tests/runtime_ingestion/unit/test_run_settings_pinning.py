@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from temporalio.converter import DataConverter
 
 from harborrag_core.config_store import SettingsLevel, SettingsSnapshot, resolve_effective
+from harborrag_core.domain.connection import Connection
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
 from harborrag_core.ingestion.run_contracts import RunSettings, SourceSubmission
 from harborrag_core.ingestion.source_query import ProcessingProfileInput, SourceQuery
@@ -20,6 +24,7 @@ from harborrag_core.testing.control_plane_fakes import (
     FakeConnectionRevisionRepository,
     FakeProjectRepository,
 )
+from harborrag_engine.control_plane.connection_views import ingestion_view
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.config_store.defaults import registry_for
 from harborrag_runtime.config_store.run_settings import RunSettingsResolver
@@ -34,6 +39,16 @@ pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 CONNECTION_LEVEL = "connection:default/docs"
+JIRA_CONNECTION = connection_row(
+    "jira",
+    credentials={
+        "base_url": "https://jira.example.test",
+        "email": "bot@example.test",
+        "api_token": {"secret_ref": "secret://db/first"},
+    },
+    config={"project_keys": ["DOCS"]},
+)
+"""A stored connection with an email and a secret, neither of which a run may show."""
 
 
 class _MutableProvider:
@@ -214,6 +229,64 @@ async def test_task_request_records_settings_revision() -> None:
     assert request["settings_revision"] == "rev_4"
     assert request["run_settings"] == pinned.to_json()
     assert request["actor"] == "alex@example.com"
+
+
+async def _run_view(
+    task_id: str, connection: Connection, settings: RuntimeSettings
+) -> dict[str, Any]:
+    """Start run ``task_id`` of ``connection`` at settings revision 4, and return its API view."""
+    connections = FakeConnectionRepository()
+    await connections.put(connection)
+    resolver = ConnectionResolver(
+        connections,
+        FakeConnectionRevisionRepository(),
+        labels=label_resolver(connections),
+        run_settings=RunSettingsResolver(_MutableProvider(_snapshot(4, {}))),
+    )
+    resolved = await resolver.resolve(tenant_id="tenant-1", source_key="docs")
+    submission = replace(_submission(), task_id=task_id)
+    registry, register = _registry()
+    await registry.register(
+        prepare_configured_source_submission(settings, submission, connection=resolved)
+    )
+    return ingestion_view(register.await_args.args[0], connection=connection)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"config": {"project_keys": ["DOCS", "OPS"]}},
+        {"tuning": {"max_retries": 1}},
+        {
+            "credentials": {
+                **JIRA_CONNECTION.credentials,
+                "api_token": {"secret_ref": "secret://db/second"},
+            }
+        },
+    ],
+    ids=["config", "advanced", "credentials"],
+)
+async def test_a_changed_connection_gives_the_next_run_a_new_connection_revision(
+    shipped_settings: RuntimeSettings, change: dict[str, Any]
+) -> None:
+    """Runs show one connection revision until the connection changes, at one settings revision.
+
+    A new name alone changes nothing a run reads, so it keeps the revision. The revision is a
+    digest, so it holds neither the connection's email nor its secret reference.
+
+    Mutants killed: the settings revision, or a value that differs per run, shown as the
+    connection revision; a digest that leaves the changed part of the connection out.
+    """
+    first = await _run_view("run-1", JIRA_CONNECTION, shipped_settings)
+    renamed = replace(JIRA_CONNECTION, name="Renamed")
+    second = await _run_view("run-2", renamed, shipped_settings)
+    changed = await _run_view("run-3", replace(JIRA_CONNECTION, **change), shipped_settings)
+
+    assert {run["settings_revision"] for run in (first, second, changed)} == {"rev_4"}
+    assert re.fullmatch(r"connection-[0-9a-f]{32}", first["connection_revision"])
+    assert second["connection_revision"] == first["connection_revision"]
+    assert changed["connection_revision"] != first["connection_revision"]
 
 
 @pytest.mark.asyncio

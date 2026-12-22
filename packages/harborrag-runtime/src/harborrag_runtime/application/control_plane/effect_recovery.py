@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
+from harborrag_core.base import utc_now
 from harborrag_core.domain.activity import ActivityEntry
 from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
 from harborrag_core.invariants import HarborInvariantError
@@ -40,6 +41,7 @@ _PAYLOAD_ID_FIELDS = {
 """Payload keys that hold IDs, and the log field each is written as; refs never are."""
 
 type ConnectionBusy = Callable[[str, str], Awaitable[bool]]
+type ErasureHandler = Callable[[PendingControlPlaneEffect], Awaitable[bool]]
 LEGACY_SECRET_TENANT_ID = "DEFAULT"
 """Tenant migration 0032 gives a legacy secret that no source row still owns."""
 
@@ -54,7 +56,10 @@ and only a unique-ID constraint or the repository's idempotent-append guard stop
 the double entry.
 """
 EFFECT_RECOVERY_LEASE_TTL_SECONDS = 120.0
-"""Lease lifetime of a few drain intervals, so a crashed holder's lease lapses quickly."""
+"""Lease lifetime of a few drain intervals, so a crashed holder's lease lapses quickly.
+
+A drain renews it before every effect, so one effect must finish within it.
+"""
 
 
 async def retire_refs(
@@ -62,13 +67,23 @@ async def retire_refs(
     refs: list[str],
     *,
     tenant_id: str,
-) -> None:
+) -> list[str]:
     """Delete each of one tenant's refs; a failed delete is queued, never raised.
 
     The tenant travels with the queued effect because secret refs are
     tenant-scoped: a replay that presented the ref alone would address
     nothing and silently leave the secret behind.
+
+    Args:
+        control_plane: Repositories that hold the secrets and the queue.
+        refs: Stored secret references to delete.
+        tenant_id: Tenant the refs belong to.
+
+    Returns:
+        The refs that were neither deleted nor queued. Nothing retries them, so a caller
+        about to drop the last record that names them must keep it.
     """
+    lost: list[str] = []
     for ref in refs:
         try:
             await control_plane.secrets.delete(ref, tenant_id=tenant_id)
@@ -80,11 +95,13 @@ async def retire_refs(
                 FailureKind.UNEXPECTED,
                 tenant_id=tenant_id,
             )
-            await _queue_effect(
+            if not await _queue_effect(
                 control_plane,
                 _RETIRE_SECRET_KIND,
                 {"ref": ref, "tenant_id": tenant_id},
-            )
+            ):
+                lost.append(ref)
+    return lost
 
 
 async def log_activity(control_plane: ControlPlaneRepositories, entry: ActivityEntry) -> None:
@@ -123,55 +140,96 @@ async def recover_pending_control_plane_effects(
     control_plane: ControlPlaneRepositories,
     *,
     limit: int = 100,
-    erasure_handler: Callable[[PendingControlPlaneEffect], Awaitable[bool]] | None = None,
+    still_leader: Callable[[], Awaitable[bool]] | None = None,
+    erasure_handler: ErasureHandler | None = None,
     connection_busy: ConnectionBusy | None = None,
 ) -> int:
-    """Retry queued effects and authorized cross-store erasure intents.
+    """Retry every queued effect and authorized cross-store erasure intent once.
 
     Post-commit effects and pre-delete erasure intents are idempotent; a
     concurrent initial attempt may perform the same deletion harmlessly.
-    A row that fails again is left pending for the next drain pass; one bad
-    row must not block the rest. A failure to delete a row that already replayed
-    is logged and the row replays again next pass, which is safe because both
-    effect kinds are idempotent.
+    The drain pages to the end of the queue as it was when the drain started, so rows
+    that keep failing never hold back newer ones. A row queued meanwhile waits for the
+    next drain, or a replay that queues another effect could keep this one running for ever.
+
+    Args:
+        control_plane: The repositories the queue is read from and the effects write to.
+        limit: Effects read per page.
+        still_leader: Renews the lease before every effect, since a page of slow ones can
+            outlast it. False means it is lost, and the drain stops there.
+        erasure_handler: Performs memory erasures and returns False for any other effect.
+        connection_busy: Tells whether a connection still has an active run; without it a
+            deferred retirement stays pending.
+
+    Returns:
+        The number of effects replayed and removed from the queue.
     """
+    started_at = utc_now()
     recovered = 0
-    for effect in await control_plane.pending_effects.list_pending(limit=limit):
-        try:
-            if await _still_in_use(effect, connection_busy):
-                continue
-            if erasure_handler is None or not await erasure_handler(effect):
-                await _replay_effect(control_plane, effect)
-        except Exception as error:  # noqa: BLE001 - one bad effect must not stop the drain
-            log_failure(
-                logger,
-                "control_plane.pending_effect_retry_failed",
-                error,
-                FailureKind.UNEXPECTED,
-                effect_id=effect.id,
-                effect_kind=effect.kind,
-            )
-            continue
-        try:
-            await control_plane.pending_effects.complete(effect.id)
-        except Exception as error:  # noqa: BLE001 - the effect is retried next drain
-            log_failure(
-                logger,
-                "control_plane.pending_effect_complete_failed",
-                error,
-                FailureKind.UNEXPECTED,
-                effect_id=effect.id,
-                effect_kind=effect.kind,
-            )
-            continue
-        recovered += 1
+    last: PendingControlPlaneEffect | None = None
+    while True:
+        page = await control_plane.pending_effects.list_pending(limit=limit, after=last)
+        due = [effect for effect in page if effect.created_at <= started_at]
+        for effect in due:
+            if still_leader is not None and not await still_leader():
+                log_event(
+                    logger, "control_plane.effect_recovery_lease_lost", recovered_count=recovered
+                )
+                return recovered
+            if await _recover_effect(control_plane, effect, erasure_handler, connection_busy):
+                recovered += 1
+        if not due or len(due) < limit:
+            break
+        last = due[-1]
     return recovered
+
+
+async def _recover_effect(
+    control_plane: ControlPlaneRepositories,
+    effect: PendingControlPlaneEffect,
+    erasure_handler: ErasureHandler | None,
+    connection_busy: ConnectionBusy | None,
+) -> bool:
+    """Replay one effect and remove it from the queue; report whether both worked.
+
+    A row that fails again is logged and left pending for the next drain. A failure to
+    delete a row that already replayed is logged too, and the row replays again next time,
+    which is safe because every effect kind is idempotent.
+    """
+    try:
+        if await _still_in_use(effect, connection_busy):
+            return False
+        if erasure_handler is None or not await erasure_handler(effect):
+            await _replay_effect(control_plane, effect)
+    except Exception as error:  # noqa: BLE001 - one bad effect must not stop the drain
+        log_failure(
+            logger,
+            "control_plane.pending_effect_retry_failed",
+            error,
+            FailureKind.UNEXPECTED,
+            effect_id=effect.id,
+            effect_kind=effect.kind,
+        )
+        return False
+    try:
+        await control_plane.pending_effects.complete(effect.id)
+    except Exception as error:  # noqa: BLE001 - the effect is retried next drain
+        log_failure(
+            logger,
+            "control_plane.pending_effect_complete_failed",
+            error,
+            FailureKind.UNEXPECTED,
+            effect_id=effect.id,
+            effect_kind=effect.kind,
+        )
+        return False
+    return True
 
 
 async def _queue_effect(
     control_plane: ControlPlaneRepositories, kind: str, payload: dict[str, Any]
-) -> None:
-    """Durably record a failed side effect; logged (not raised) if even this fails.
+) -> bool:
+    """Durably record a failed side effect; False, and a log line, if even this fails.
 
     Both call sites here run after the primary write they depend on already
     committed, so there is no error left to surface to the caller -- a
@@ -196,6 +254,8 @@ async def _queue_effect(
             **_payload_ids(payload),
             error=error,
         )
+        return False
+    return True
 
 
 def _payload_ids(payload: Mapping[str, object]) -> dict[str, object]:

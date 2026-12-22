@@ -17,7 +17,7 @@ import pytest
 
 from harborrag_core.contracts.access import AccessOutcome
 from harborrag_core.schemas.ids import GroupId
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CBTW, TENANT_B
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, TENANT_B
 
 from .parity_support import (
     KEY_NAMES,
@@ -34,11 +34,11 @@ from .parity_support import (
     ToolCall,
     WorldKind,
     bearer,
+    hr_employees_kept,
     http_outcome,
     mcp_outcome,
     migrated_key,
-    restore_hr_cpm,
-    revoke_hr_cpm,
+    revoke_hr_employees,
     revoked_key,
 )
 from .parity_worlds import InProcessWorld, store_down
@@ -46,17 +46,17 @@ from .parity_worlds import InProcessWorld, store_down
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
 HR_USER = "hr.user"
-CPM_CANARY = "CANARY-CPM"
-RHR_CANARY = "CANARY-RHR"
-HR_CANARIES = frozenset({CPM_CANARY, RHR_CANARY})
-"""The canaries hr.user finds: CPM through HR alone, RHR through HR and Recruitment."""
+EMPLOYEES_CANARY = "CANARY-EMPLOYEES"
+RECRUITING_CANARY = "CANARY-RECRUITING"
+HR_CANARIES = frozenset({EMPLOYEES_CANARY, RECRUITING_CANARY})
+"""The canaries hr.user finds: EMPLOYEES through HR alone, RECRUITING through HR and Recruitment."""
 HR_QUERY = "CANARY"
-"""A query that finds every document hr.user may read, CPM's and RHR's alike."""
+"""A query that finds every document hr.user may read, EMPLOYEES's and RECRUITING's alike."""
 TENANT_B_CANARY = "CANARY-TENANTB"
-CBTW_CANARIES = frozenset(
+TENANT_A_CANARIES = frozenset(
     source.canary
     for source in CANARY_CORPUS.sources
-    if CANARY_CORPUS.project(source.project_key).tenant_id == CBTW
+    if CANARY_CORPUS.project(source.project_key).tenant_id == TENANT_A
 )
 WORKFLOW_GROUP = "Workflow-Service"
 MALFORMED_AUTHORIZATION = "Bearer not-a-harborrag-key"
@@ -86,7 +86,7 @@ async def _both(
 
 
 def _canaries(response: httpx.Response, answer: McpAnswer) -> tuple[set[str], set[str]]:
-    """Return the CPM and RHR canaries each answer holds."""
+    """Return the EMPLOYEES and RECRUITING canaries each answer holds."""
     return (
         {canary for canary in HR_CANARIES if canary in response.text},
         {canary for canary in HR_CANARIES if canary in answer.serialized()},
@@ -98,12 +98,12 @@ def _outcomes(response: httpx.Response, answer: McpAnswer) -> tuple[Outcome, Out
     return http_outcome(response), mcp_outcome(answer)
 
 
-async def _cpm_dropped(served: Served, authorization: str) -> bool:
-    """Tell whether both surfaces answer the search and neither finds the CPM canary."""
+async def _employees_found(served: Served, authorization: str, *, expected: bool) -> bool:
+    """Tell whether both surfaces answer the search and agree with ``expected`` on EMPLOYEES."""
     searched = await _both(served, authorization, _search(HR_QUERY))
     if _outcomes(*searched) != (AccessOutcome.ALLOWED,) * 2:
         return False
-    return all(CPM_CANARY not in found for found in _canaries(*searched))
+    return all((EMPLOYEES_CANARY in found) is expected for found in _canaries(*searched))
 
 
 def _documents(response: httpx.Response, answer: McpAnswer) -> tuple[set[str], set[str]]:
@@ -118,45 +118,44 @@ def _documents(response: httpx.Response, answer: McpAnswer) -> tuple[set[str], s
 
 
 async def test_revocation_applies_to_both_surfaces_within_60_seconds(surfaces: Surfaces) -> None:
-    """Revoking HR's CPM grant drops CPM from hr.user's search on both surfaces in time.
+    """Revoking HR's EMPLOYEES grant drops EMPLOYEES from hr.user's search on both surfaces in time.
 
-    Before the revocation both surfaces find the CPM and RHR canaries. Once the access
+    Before the revocation both surfaces find the EMPLOYEES and RECRUITING canaries. Once the access
     cache time has passed, both still answer the search with the same documents, both
-    find RHR and neither finds CPM. The world's points are untouched, because a
+    find RECRUITING and neither finds EMPLOYEES. The world's points are untouched, because a
     revocation re-embeds nothing. The stack's points are not counted here, since this
     suite reads none of its stores; the HTTP demo's revocation test counts them. The
-    grant is given back before the test ends.
+    grant is given back, and found again on both surfaces, before the test ends.
 
     Kills: a revocation that never reaches the cached context; an MCP surface that keeps
-    a caller of its own, so MCP still finds CPM after HTTP stops; an MCP surface that
-    refuses the search once CPM is gone while HTTP answers it; a revocation that strips
-    the caller's other grants, so RHR goes too.
+    a caller of its own, so MCP still finds EMPLOYEES after HTTP stops; an MCP surface that
+    refuses the search once EMPLOYEES is gone while HTTP answers it; a revocation that strips
+    the caller's other grants, so RECRUITING goes too.
     """
     authorization = bearer(surfaces.keys[HR_USER])
-    points = await surfaces.point_count(CBTW)
+    points = await surfaces.point_count(TENANT_A)
 
     async with surfaces.serve() as served:
         admin = TenantAdmin(served, surfaces.admin_key)
-        before = await _both(served, authorization, _search(HR_QUERY))
-        await revoke_hr_cpm(admin, surfaces)
-        try:
-            settled = await surfaces.past_ttl(partial(_cpm_dropped, served, authorization))
+        employees_found = partial(_employees_found, served, authorization)
+        async with hr_employees_kept(admin, surfaces, partial(employees_found, expected=True)):
+            before = await _both(served, authorization, _search(HR_QUERY))
+            await revoke_hr_employees(admin, surfaces)
+            settled = await surfaces.past_ttl(partial(employees_found, expected=False))
             after = await _both(served, authorization, _search(HR_QUERY))
-        finally:
-            await restore_hr_cpm(admin, surfaces)
 
     assert _canaries(*before) == (HR_CANARIES, HR_CANARIES)
     assert settled
     assert _outcomes(*after) == (AccessOutcome.ALLOWED,) * 2
     http_documents, mcp_documents = _documents(*after)
     assert http_documents == mcp_documents
-    assert _canaries(*after) == ({RHR_CANARY}, {RHR_CANARY})
+    assert _canaries(*after) == ({RECRUITING_CANARY}, {RECRUITING_CANARY})
     if surfaces.kind is WorldKind.STACK:
         assert points is None
     else:
         assert points is not None
         assert points > 0
-        assert await surfaces.point_count(CBTW) == points
+        assert await surfaces.point_count(TENANT_A) == points
 
 
 async def test_store_down_reports_unavailable_on_mcp_for_every_key(
@@ -175,7 +174,7 @@ async def test_store_down_reports_unavailable_on_mcp_for_every_key(
     async with surfaces.serve() as served, store_down(world):
         for key_name in KEY_NAMES:
             response, answer = await _both(
-                served, bearer(world.keys[key_name]), _search(CPM_CANARY)
+                served, bearer(world.keys[key_name]), _search(EMPLOYEES_CANARY)
             )
             answers[key_name] = (
                 http_outcome(response),
@@ -192,10 +191,10 @@ async def test_store_down_reports_unavailable_on_mcp_for_every_key(
 async def test_migrated_all_tenants_key_cannot_reach_another_tenant(surfaces: Surfaces) -> None:
     """The key a ``"*"`` key became reads its own tenant whole and never another one.
 
-    The key is a service key whose group holds a reader grant on CANARY-CBTW only, the
+    The key is a service key whose group holds a reader grant on CANARY-TENANT-A only, the
     shape moving keys off ``"*"`` gave them, and no grant over every tenant. Naming
     CANARY-TENANT-B is not found on both surfaces, and neither body names a TENANT-B
-    canary. Naming no tenant finds every CANARY-CBTW canary on both.
+    canary. Naming no tenant finds every CANARY-TENANT-A canary on both.
 
     Kills: the legacy ``"*"`` or tenant-shared path that let such a key read every tenant.
     """
@@ -210,7 +209,7 @@ async def test_migrated_all_tenants_key_cannot_reach_another_tenant(surfaces: Su
     assert TENANT_B_CANARY not in foreign[1].serialized()
     assert (http_outcome(own[0]), mcp_outcome(own[1])) == (AccessOutcome.ALLOWED,) * 2
     for found in (own[0].text, own[1].serialized()):
-        assert {canary for canary in CBTW_CANARIES if canary in found} == CBTW_CANARIES
+        assert {canary for canary in TENANT_A_CANARIES if canary in found} == TENANT_A_CANARIES
         assert TENANT_B_CANARY not in found
 
 
@@ -286,7 +285,7 @@ async def test_all_tenants_key_must_name_a_tenant_on_both_surfaces(
 ) -> None:
     """A key over every tenant that names none is told a tenant is required, on both surfaces.
 
-    Naming CANARY-CBTW then finds the same documents on both.
+    Naming CANARY-TENANT-A then finds the same documents on both.
 
     Kills: a surface that picks a tenant for a caller over every tenant, such as its own,
     which searches that tenant whole while the other surface refuses.
@@ -297,7 +296,7 @@ async def test_all_tenants_key_must_name_a_tenant_on_both_surfaces(
         issued = await admin.issue_service_key(group_id, f"{ALL_TENANTS_GROUP}-key")
         await world.grant_every_tenant(GroupId(group_id))
         unnamed = await _both(served, bearer(issued.secret), _search("CANARY"))
-        named = await _both(served, bearer(issued.secret), _search("CANARY", CBTW))
+        named = await _both(served, bearer(issued.secret), _search("CANARY", TENANT_A))
 
     assert (http_outcome(unnamed[0]), mcp_outcome(unnamed[1])) == (
         AccessOutcome.TENANT_REQUIRED,

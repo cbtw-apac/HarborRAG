@@ -45,7 +45,7 @@ from harborrag_core.security.access_admin import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-TENANT = TenantId("CANARY-CBTW")
+TENANT = TenantId("CANARY-TENANT-A")
 NOW = datetime(2026, 12, 6, tzinfo=UTC)
 OWNER = Caller(CallerKind.USER, new_user_id(), TENANT)
 
@@ -57,11 +57,15 @@ def test_normalize_email_lowercases_and_strips() -> None:
 
 @pytest.mark.parametrize(
     "raw",
-    ["ünï@example.com", "no-at", "a@b@c", "a" * 309 + "@example.com"],
-    ids=["non-ascii", "no-at", "two-ats", "321-chars"],
+    ["ünï@example.com", "\u212a@example.com", "no-at", "a@b@c", "a" * 309 + "@example.com"],
+    ids=["non-ascii", "kelvin-sign", "no-at", "two-ats", "321-chars"],
 )
 def test_normalize_email_rejects_non_ascii_and_malformed(raw: str) -> None:
-    """A non-ASCII, malformed or over-long email is refused."""
+    """A non-ASCII, malformed or over-long email is refused.
+
+    Mutant killed: the spelling checked after lowercasing, which turns the Kelvin sign
+    U+212A into ``k``, so two spellings name one user.
+    """
     with pytest.raises(ValueError, match="email"):
         normalize_email(raw)
 

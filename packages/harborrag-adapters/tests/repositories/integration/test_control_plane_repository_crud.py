@@ -186,6 +186,34 @@ async def test_pending_effect_repository_roundtrip_is_oldest_first_and_completio
 
 @pytest.mark.asyncio
 @pytest.mark.whitebox
+async def test_pending_effects_page_through_a_tie_without_a_gap_or_a_repeat(
+    sessions: SessionFactory,
+) -> None:
+    """Pages follow on from the last effect read, also when it is completed meanwhile.
+
+    Mutants killed: a cursor on ``created_at`` alone, which skips the rest of a tie; an
+    offset, which skips an effect once an earlier one is gone.
+    """
+    repo = SqlPendingEffectRepository(sessions)
+    queued_at = datetime(2026, 12, 1, 8, 0, 0, 250_000, tzinfo=UTC)
+    for name, delay in (("d", 1), ("c", 0), ("a", 0), ("b", 0)):
+        await repo.enqueue(
+            PendingControlPlaneEffect(
+                name, "retire_secret", {}, created_at=queued_at + timedelta(microseconds=delay)
+            )
+        )
+
+    first = await repo.list_pending(limit=2)
+    await repo.complete("b")
+    second = await repo.list_pending(limit=2, after=first[-1])
+
+    assert [effect.id for effect in first] == ["a", "b"]
+    assert [effect.id for effect in second] == ["c", "d"]
+    assert await repo.list_pending(limit=2, after=second[-1]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.whitebox
 async def test_lease_repository_grants_exactly_one_live_holder_at_a_time(
     sessions: SessionFactory,
 ) -> None:

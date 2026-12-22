@@ -27,16 +27,14 @@ from harborrag_engine.ingestion.release.models import DocumentReleaseRequest
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_engine.ingestion.source.models import SourceIngestionRequest
 from harborrag_runtime.ingestion import GraphRelationRepairService
+from harborrag_runtime.testing.deterministic_embedder import DeterministicEmbedClient
 from harborrag_runtime.testing.release_doubles import (
     ReleaseStores,
     processing_profile,
     release_dependencies,
 )
 
-from .connectors import (
-    DeterministicEmbedClient,
-    TextParser,
-)
+from .connectors import TextParser
 from .storage import (
     InMemoryKnowledgeGraph,
     InMemoryVectorRepository,

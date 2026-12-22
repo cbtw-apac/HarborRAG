@@ -9,7 +9,7 @@ from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
 from harborrag_adapters.repositories.graph.falkordb.mapping import FalkorDBMapper
 from harborrag_core.chunking import RelationType
 from harborrag_core.contracts.errors import HarborDeadlineExceeded
-from harborrag_core.ingestion import KnowledgeNodeKind
+from harborrag_core.ingestion import GraphOwnershipScope, KnowledgeNodeKind
 from harborrag_core.ports.indexing import require_graph_access
 from harborrag_core.retrieval import GraphAccessScope
 from harborrag_core.retrieval.graph import GraphDocumentAccess
@@ -28,6 +28,9 @@ RELATION_IDENTIFIERS = {
 }
 RELATIONSHIP_TYPES = tuple(sorted(set(RELATION_IDENTIFIERS.values())))
 """Every knowledge relationship type once, in a stable order."""
+
+TENANT_OWNED = GraphOwnershipScope.TENANT.value
+"""The ``ownership_scope`` writers store on a record that belongs to the tenant itself."""
 
 PATH_LIMIT_FACTOR = 4
 """Paths read per requested node in a bounded traversal.
@@ -52,6 +55,10 @@ def access_predicate(variable: str) -> str:
     only a provider id, and each link to it is still checked against its own declaring
     document. ``graph_visibility._record_authorized`` applies the same rule.
 
+    A record the tenant itself owns belongs to no source and holds only the tenant's ID, so
+    it is admitted to a caller who may read anything in the tenant. The links to the
+    tenant's sources are owned by those sources and stay checked against them.
+
     When the readable documents are too many to list, ``$documents_by_source_scope``
     admits every document of the readable source scopes instead. That superset only
     bounds the read: the caller still checks each returned document's permissions. No
@@ -72,7 +79,7 @@ def access_predicate(variable: str) -> str:
             AND {variable}.source_scope_id IN $authorized_source_scope_ids)
         OR ({variable}.document_id IS NULL
             AND {variable}.source_scope_id IS NULL
-            AND {variable}.ownership_scope = 'tenant'
+            AND {variable}.ownership_scope = '{TENANT_OWNED}'
             AND $tenant_visible)
     )"""
 

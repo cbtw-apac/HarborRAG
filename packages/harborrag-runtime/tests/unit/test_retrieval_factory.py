@@ -291,9 +291,11 @@ async def test_retrieval_composition_passes_the_access_service_and_factor(
 
     Mutants killed: the service handed an access service other than the one composition
     started and closes (the resources wrapper, or a second ``open_access_resources``
-    call), and the policy built without ``over_fetch_factor`` (the default 3 instead of 5).
+    call), and the policy built without ``over_fetch_factor`` (the default 3 instead of 5)
+    or without the object store's host, whose links citations would then show.
     """
     monkeypatch.setenv("HARBORRAG_RETRIEVAL_OVER_FETCH_FACTOR", "5")
+    monkeypatch.setenv("HARBORRAG_OBJECT_STORE_ENDPOINT_URL", "https://minio.example.test:9000")
     access = _providers(monkeypatch).access
     built = Mock(wraps=retrieval_factory.RuntimeRetrievalService)
     monkeypatch.setattr(retrieval_factory, "RuntimeRetrievalService", built)
@@ -305,7 +307,26 @@ async def test_retrieval_composition_passes_the_access_service_and_factor(
     _access_opener().assert_called_once()
     access.start.assert_awaited_once()
     assert service.access_service is access.service
-    assert built.call_args.kwargs["policy"].over_fetch_factor == 5
+    built_policy = built.call_args.kwargs["policy"]
+    assert built_policy.over_fetch_factor == 5
+    assert built_policy.object_store_hosts == {"minio.example.test"}
+
+
+@pytest.mark.asyncio
+async def test_a_deployment_without_s3_storage_refuses_no_host_for_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Mutant killed: the endpoint's default, localhost, refused when no store runs there."""
+    _providers(monkeypatch)
+    built = Mock(wraps=retrieval_factory.RuntimeRetrievalService)
+    monkeypatch.setattr(retrieval_factory, "RuntimeRetrievalService", built)
+    settings = _with_summarization(tmp_path, enabled=False)
+
+    await retrieval_factory.connect_retrieval_service(
+        settings.model_copy(update={"object_store_provider": "filesystem"})
+    )
+
+    assert built.call_args.kwargs["policy"].object_store_hosts == frozenset()
 
 
 @pytest.mark.asyncio

@@ -31,7 +31,7 @@ request must still use tenant-scoped repository operations.
 | Separate Qdrant collections and FalkorDB graph per tenant | Implemented |
 | Tenant in object keys and in ingestion documents, versions, sources and runs | Implemented |
 | Tenant-owned projects, connections, members, activity, jobs and settings | Implemented |
-| Read access inside a tenant, decided by the caller's grants | Implemented |
+| Read access inside a tenant, by the scope of the caller's grants | Implemented |
 | OIDC/JWKS authentication (`oidc` is reserved; the API fails closed if it is selected) | Not provided |
 | Workspace profiles, such as a `.harbor` or `.harborrag` directory searched from the current directory, or `harborrag workspace use engineering` | Not provided |
 | Automatic merging of user, repository, environment and tenant configuration files | Not provided |

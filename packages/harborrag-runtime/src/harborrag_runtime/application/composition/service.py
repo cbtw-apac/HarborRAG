@@ -383,24 +383,30 @@ class AppService(
         return await self._schedules.sync_declared()
 
     async def recover_pending_control_plane_effects(self, *, limit: int = 100) -> int:
-        """Drain one pass of the durable secret-retirement/audit-logging outbox.
+        """Drain the durable secret-retirement/audit-logging outbox to its end, once.
 
         Gated by the same DB-backed lease pattern as sync_ingestion_progress:
         when the API runs as more than one process, only the lease holder
         drains the queue this pass -- every other instance's pass is a
         no-op, so two processes never replay the same pending effect at
-        once (which could double-log the same activity entry).
+        once (which could double-log the same activity entry). ``limit`` is the
+        page size, and the lease is renewed before every effect: a pass that
+        lost it stops there.
         """
-        acquired = await self._control_plane().leases.try_acquire(
-            EFFECT_RECOVERY_LEASE_NAME,
-            self._instance_id,
-            ttl_seconds=EFFECT_RECOVERY_LEASE_TTL_SECONDS,
-        )
-        if not acquired:
+
+        async def still_leader() -> bool:
+            return await self._control_plane().leases.try_acquire(
+                EFFECT_RECOVERY_LEASE_NAME,
+                self._instance_id,
+                ttl_seconds=EFFECT_RECOVERY_LEASE_TTL_SECONDS,
+            )
+
+        if not await still_leader():
             return 0
         return await recover_pending_control_plane_effects(
             self._control_plane(),
             limit=limit,
+            still_leader=still_leader,
             erasure_handler=self._memory_admin.recover_erasure,
             connection_busy=self._connection_service.connection_busy,
         )

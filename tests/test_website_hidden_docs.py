@@ -8,7 +8,7 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-_HIDDEN = Path("docs/.harborrag-acl-canary/CANARY-CBTW/cpm")
+_HIDDEN = Path("docs/.harborrag-acl-canary/CANARY-TENANT-A/employees")
 
 
 def test_build_skips_hidden_folders_under_docs(builder: object) -> None:
@@ -18,7 +18,7 @@ def test_build_skips_hidden_folders_under_docs(builder: object) -> None:
     corpus files the reset writes into the folder the dev stack mounts.
     """
     _HIDDEN.mkdir(parents=True)
-    (_HIDDEN / "canary.md").write_text("# Canary\n\nCANARY-CPM\n", encoding="utf-8")
+    (_HIDDEN / "canary.md").write_text("# Canary\n\nCANARY-EMPLOYEES\n", encoding="utf-8")
 
     structure = builder.build_docs_structure()  # type: ignore[attr-defined]
 
@@ -35,7 +35,7 @@ def test_directory_indexes_skip_hidden_folders_under_docs(builder: object) -> No
     Mutant killed: the directory walk keeps a plain ``rglob`` and renders it.
     """
     _HIDDEN.mkdir(parents=True)
-    (_HIDDEN / "README.md").write_text("# Hidden\n\nCANARY-CPM\n", encoding="utf-8")
+    (_HIDDEN / "README.md").write_text("# Hidden\n\nCANARY-EMPLOYEES\n", encoding="utf-8")
     Path("docs/guide").mkdir()
     Path("docs/guide/README.md").write_text("# Guide\n\nVisible.\n", encoding="utf-8")
 

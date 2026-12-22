@@ -4,7 +4,8 @@ Every tool call runs through one audited handler, for the caller its ``CallerSou
 resolves from a HarborRAG key. The handler records the call's access decision around the
 caller's resolution too, so a key refused there is recorded. Only an access refusal, a
 refusal the caller can correct and a tool's own reported failure reach the client as
-text. The transport masks any other exception to its type.
+text. Any other exception is masked, and no error leaves a handler with the message of the
+one behind it, because FastMCP writes both to its log and its span.
 """
 
 from __future__ import annotations
@@ -17,14 +18,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from harborrag_core.contracts.access import access_outcome
-from harborrag_core.contracts.errors import HarborAuthError
+from harborrag_core.contracts.errors import HarborAuthError, HarborConfigurationError
 from harborrag_core.contracts.tools import ToolSpec
 from harborrag_engine.security import Transport, access_decision
 from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
 from harborrag_mcp_server.server.access_refusals import refusal_text
 from harborrag_mcp_server.server.base import BaseMcpServer, tool_reported_error
 from harborrag_mcp_server.server.callers import CallerSource, request_caller
+from harborrag_mcp_server.server.failures import masked_failure
 from harborrag_mcp_server.server.server import McpServer, is_caller_correctable
+from harborrag_runtime.observability.mcp_telemetry import UNKNOWN_TOOL
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -213,8 +216,9 @@ def create_explorer_server(  # noqa: PLR0913 - the reader server's options, keyw
         The FastMCP server, ready to run on a transport.
 
     Raises:
-        RuntimeError: The ``ui`` extra is missing, ``auth`` is missing, or the
-            configuration disables every tool the Explorer uses.
+        HarborConfigurationError: The configuration disables every tool the Explorer
+            uses.
+        RuntimeError: The ``ui`` extra is missing, or ``auth`` is missing.
     """
     require_explorer_extra()
     from harborrag_mcp_server.server.explorer import EXPLORER_INSTRUCTIONS, build_explorer
@@ -235,7 +239,9 @@ def create_explorer_server(  # noqa: PLR0913 - the reader server's options, keyw
         functools.partial(_resolved_caller, caller_source),
     )
     if app is None:
-        raise RuntimeError("every reader tool the Explorer uses is disabled in the configuration")
+        raise HarborConfigurationError(
+            "every reader tool the Explorer uses is disabled in the configuration"
+        )
     transport.add_provider(app)
     return transport
 
@@ -277,7 +283,57 @@ def _transport(
         instructions=instructions,
         mask_error_details=True,
     )
+    _refuse_unknown_tools(transport, facade, options.caller_source())
     return transport, facade
+
+
+def _refuse_unknown_tools(
+    transport: FastMCP[None], facade: McpServer, callers: CallerSource | None
+) -> None:
+    """Count, audit and refuse a call of a tool ``transport`` does not serve.
+
+    FastMCP would refuse it without either, and put the name the caller typed on its span.
+    A caller that cannot be resolved is refused as such first, as the playground refuses it.
+    """
+    from fastmcp.exceptions import NotFoundError, ToolError
+    from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+
+    async def refuse(name: str, arguments: dict[str, Any]) -> None:
+        try:
+            caller = await _resolved_caller(callers)
+        except Exception as exc:
+            if access_outcome(exc) is None:
+                raise
+            await facade.refuse_unresolved_caller(name, arguments, exc)
+            raise ToolError(refusal_text(exc)) from None
+        await facade.refuse_unknown_tool(name, arguments, caller=caller)
+
+    class UnknownToolMiddleware(Middleware):
+        async def on_call_tool(
+            self, context: MiddlewareContext[Any], call_next: CallNext[Any, Any]
+        ) -> Any:
+            name = context.message.name
+            if await _serves(transport, name):
+                return await call_next(context)
+            try:
+                await refuse(name, context.message.arguments or {})
+            except ToolError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - masked; logged without the message
+                raise masked_failure(UNKNOWN_TOOL, exc) from None
+            raise NotFoundError("Unknown tool")
+
+    transport.add_middleware(UnknownToolMiddleware())
+
+
+async def _serves(transport: FastMCP[None], name: str) -> bool:
+    """Whether ``transport`` has a tool called ``name``, or one a rendered UI calls by it."""
+    from fastmcp.server.providers.addressing import parse_hashed_backend_name
+
+    if await transport.get_tool(name) is not None:
+        return True
+    hashed = parse_hashed_backend_name(name)
+    return hashed is not None and await transport.get_tool_by_hash(*hashed) is not None
 
 
 def _mcp_annotations(spec: ToolSpec) -> dict[str, Any] | None:
@@ -333,33 +389,50 @@ def _tool_handler(server: McpServer, tool_name: str, callers: CallerSource | Non
     refused while its caller is resolved included.
     """
 
-    async def invoke(**arguments: object) -> dict[str, object]:
-        from fastmcp.exceptions import ToolError
+    from fastmcp.exceptions import ToolError
 
-        async with access_decision(
-            server.access_telemetry, transport=Transport.MCP, operation=tool_name
-        ):
-            try:
-                caller = await _resolved_caller(callers)
-            except Exception as exc:
-                if access_outcome(exc) is None:
-                    raise
-                await server.refuse_unresolved_caller(tool_name, arguments, exc)
-                raise ToolError(refusal_text(exc)) from exc
-            try:
-                result = await server.call_tool(tool_name, arguments, caller=caller)
-            except Exception as exc:
-                if access_outcome(exc) is not None:
-                    raise ToolError(refusal_text(exc)) from exc
-                if is_caller_correctable(exc):
-                    raise _caller_error(exc) from exc
-                raise
+    async def invoke(**arguments: object) -> dict[str, object]:
+        try:
+            result = await _audited_call(server, tool_name, callers, arguments)
+        except ToolError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - masked; logged without the message
+            raise masked_failure(tool_name, exc) from None
         if tool_reported_error(result):
             raise ToolError(_reported_failure_message(result))
         return result
 
     invoke.__name__ = tool_name
     return invoke
+
+
+async def _audited_call(
+    server: McpServer,
+    tool_name: str,
+    callers: CallerSource | None,
+    arguments: dict[str, object],
+) -> dict[str, object]:
+    """Run one registry tool for its caller, and give each refusal the text a client gets."""
+    from fastmcp.exceptions import ToolError
+
+    async with access_decision(
+        server.access_telemetry, transport=Transport.MCP, operation=tool_name
+    ):
+        try:
+            caller = await _resolved_caller(callers)
+        except Exception as exc:
+            if access_outcome(exc) is None:
+                raise
+            await server.refuse_unresolved_caller(tool_name, arguments, exc)
+            raise ToolError(refusal_text(exc)) from None
+        try:
+            return await server.call_tool(tool_name, arguments, caller=caller)
+        except Exception as exc:
+            if access_outcome(exc) is not None:
+                raise ToolError(refusal_text(exc)) from None
+            if is_caller_correctable(exc):
+                raise _caller_error(exc) from None
+            raise
 
 
 async def _resolved_caller(callers: CallerSource | None) -> CallerAccess:

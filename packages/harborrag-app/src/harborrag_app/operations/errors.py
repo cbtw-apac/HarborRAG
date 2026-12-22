@@ -175,9 +175,10 @@ def details_for(exc: HarborError, status: int) -> object:
 def error_body(exc: BaseException) -> ErrorBody:
     """Map any exception onto the status, code, message and details a transport reports.
 
-    A ``HarborError`` keeps its class's status and catalogue code. Any other exception
-    is ``503 dependency_unavailable`` when it is a lost connection to a named dependency,
-    else ``500 internal_error`` with a generic message.
+    A ``HarborError`` keeps its class's status, catalogue code and message, and an
+    unavailable one names its dependency in the details. Any other exception is
+    ``503 dependency_unavailable`` when a named dependency was lost or refused HarborRAG's
+    login, else ``500 internal_error`` with a generic message.
 
     Args:
         exc: The exception a use case raised.

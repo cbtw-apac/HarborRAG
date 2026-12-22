@@ -26,7 +26,7 @@ from harborrag_core.storage import StorageOperationContext
 
 pytestmark = [pytest.mark.integration, pytest.mark.acl]
 
-TENANT = "CANARY-CBTW"
+TENANT = "CANARY-TENANT-A"
 SCOPE = "scope-live"
 VERSION = "version-live"
 LABELS = SourceLabels(TENANT, "prj_live", "src_live")
@@ -154,6 +154,39 @@ async def test_live_placeholder_from_another_scope_keeps_the_real_nodes_labels(
             {"node_key": real.node_key, "tenant_id": TENANT},
         )
         assert rows == [{**LABELS.payload(), "placeholder": None}]
+    finally:
+        database = await repository.database_for(context, write=True)
+        await database.graph.delete()
+        await repository.close()
+
+
+@pytest.mark.asyncio
+async def test_live_external_stub_belongs_to_no_project(acl_falkordb_url: str) -> None:
+    """A stub two projects link to holds the tenant label only, whichever wrote it last.
+
+    Kills the mutant that labels the stub as its writer's: the second project would then
+    own a node the first one also links to.
+    """
+    repository = FalkorKnowledgeGraphRepository(_config(acl_falkordb_url))
+    context = StorageOperationContext.system(TENANT)
+    stub = _issue_node().model_copy(update={"attributes": {"placeholder": True, "external": True}})
+    other_stub = stub.model_copy(update={"source_scope_id": "scope-other"})
+    other_labels = GraphWriteLabels(SourceLabels(TENANT, "prj_other", "src_other"), "scope-other")
+    await repository.connect()
+    try:
+        await repository.write_projection(
+            (stub,), (), labels=GraphWriteLabels(LABELS, SCOPE), context=context
+        )
+        await repository.write_projection((other_stub,), (), labels=other_labels, context=context)
+        rows = await read_rows(
+            await repository.database_for(context),
+            "MATCH (node:KnowledgeNode {node_key: $node_key}) "
+            "WHERE node.tenant_id = $tenant_id "
+            "RETURN node.harbor_tenant_id AS tenant, node.harbor_project_id AS project, "
+            "node.harbor_source_id AS source",
+            {"node_key": stub.node_key, "tenant_id": TENANT},
+        )
+        assert rows == [{"tenant": TENANT, "project": None, "source": None}]
     finally:
         database = await repository.database_for(context, write=True)
         await database.graph.delete()

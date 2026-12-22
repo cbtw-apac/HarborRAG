@@ -10,6 +10,7 @@ from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import Action, Narrowing, required_role
 from harborrag_core.security.grants import GrantRole
 from harborrag_engine.security import AccessRequest
+from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
 from harborrag_engine.tools.access_arguments import (
     CALLER_ONLY_TOOLS,
     access_request,
@@ -34,7 +35,7 @@ MALFORMED_LISTS = {
     "non_ascii": ["src\u00e7"],
     "padded_over_128": [" " + "x" * 128],
     "nul": ["src\u0000canary"],
-    "trailing_newline": ["src_canary_cpm\n"],
+    "trailing_newline": ["src_canary_employees\n"],
 }
 """Each way a project or source list can be malformed, by test ID."""
 ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
@@ -76,10 +77,12 @@ def test_access_request_passes_the_named_tenant() -> None:
         pytest.param("CANARY-\tTENANT-B", TENANT_ID_CHARACTER_MESSAGE, id="inner_tab"),
         pytest.param("CANARY-TENANT-B\u00a0", TENANT_ID_CHARACTER_MESSAGE, id="no_break_space"),
         pytest.param("CANARY-TENANT-B\u200b", TENANT_ID_CHARACTER_MESSAGE, id="zero_width_space"),
+        pytest.param("__platform__", TENANT_ID_MESSAGE, id="platform"),
+        pytest.param("Z\u00fcrich", TENANT_ID_MESSAGE, id="non_ascii"),
     ],
 )
 def test_access_request_rejects_a_malformed_tenant(tenant_id: object, message: str) -> None:
-    """Every tenant a tenant record refuses is refused as sent, with core's text.
+    """Every tenant ID that names no tenant is refused as sent, with the rule's own text.
 
     Kills: a blank, numeric, over-long, spaced or ``*`` tenant reaching ``check_request``,
     which answers not found for an ID no tenant can hold; a padded tenant stripped and
@@ -104,17 +107,17 @@ def test_access_request_ignores_identity_arguments() -> None:
 
 
 def test_access_request_reads_project_and_source_narrowing() -> None:
-    """Kills: the narrowing ignored, so eng.user naming CPM gets its whole scope, not not-found."""
+    """Kills: the narrowing ignored, so eng.user naming EMPLOYEES gets its whole scope, not not-found."""
     request = access_request(
         "vector_search",
-        {"query": "q", "project_ids": ["canary-project-a"], "source_ids": ["src_canary_cpm"]},
+        {"query": "q", "project_ids": ["canary-project-a"], "source_ids": ["src_canary_employees"]},
     )
 
     assert request == AccessRequest(
         Action.SEARCH,
         narrowing=Narrowing(
             project_ids=frozenset({ProjectId("canary-project-a")}),
-            source_ids=frozenset({SourceId("src_canary_cpm")}),
+            source_ids=frozenset({SourceId("src_canary_employees")}),
         ),
     )
 
@@ -155,7 +158,7 @@ def test_list_sources_source_ids_are_not_acl_narrowing() -> None:
     Kills: narrowing read for every tool, so hr.user filtering ``list_sources`` by a source
     scope it may read answers not found.
     """
-    request = access_request("list_sources", {"source_ids": ["canary-cpm"]})
+    request = access_request("list_sources", {"source_ids": ["canary-employees"]})
 
     assert request == AccessRequest(Action.SEARCH)
 

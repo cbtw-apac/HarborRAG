@@ -150,6 +150,7 @@ _INGESTION = IngestionOut(
     error_category=None,
     triggered_by=TriggeredByOut(principal_type="user", principal_id="cli:alex"),
     settings_revision="rev_3",
+    connection_revision=f"connection-{'0' * 32}",
     workflow_id="harborrag-source:ing_1",
     run_id="ing_1",
     trace_id="0" * 32,

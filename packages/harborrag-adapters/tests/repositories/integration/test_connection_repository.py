@@ -70,6 +70,7 @@ def _connection(
 async def test_put_creates_then_overwrites_and_reads_back_every_field(
     sessions: SessionFactory,
 ) -> None:
+    """Every field of a connection reads back after its creation and an overwrite."""
     await _projects(sessions, ("acme", "demo"))
     repository = SqlConnectionRepository(sessions)
 
@@ -101,6 +102,7 @@ async def test_put_creates_then_overwrites_and_reads_back_every_field(
 
 @pytest.mark.asyncio
 async def test_put_preconditions_map_to_precondition_failed(sessions: SessionFactory) -> None:
+    """A put whose version precondition does not hold is refused."""
     await _projects(sessions, ("acme", "demo"))
     repository = SqlConnectionRepository(sessions)
     created, _ = await repository.put(_connection("demo-tickets"))
@@ -117,6 +119,7 @@ async def test_put_preconditions_map_to_precondition_failed(sessions: SessionFac
 async def test_concurrent_overwrites_at_one_version_let_exactly_one_win(
     sessions: SessionFactory,
 ) -> None:
+    """Two overwrites that expect the same version cannot both succeed."""
     await _projects(sessions, ("acme", "demo"))
     repository = SqlConnectionRepository(sessions)
     created, _ = await repository.put(_connection("demo-tickets"))
@@ -137,6 +140,7 @@ async def test_concurrent_overwrites_at_one_version_let_exactly_one_win(
 
 @pytest.mark.asyncio
 async def test_source_key_is_unique_per_tenant(sessions: SessionFactory) -> None:
+    """Two connections of one tenant cannot share a source key."""
     await _projects(sessions, ("acme", "demo"), ("acme", "hr"))
     repository = SqlConnectionRepository(sessions)
     await repository.put(_connection("tickets"))
@@ -153,6 +157,7 @@ async def test_source_key_is_unique_per_tenant(sessions: SessionFactory) -> None
 
 @pytest.mark.asyncio
 async def test_list_pages_attention_first_and_filters(sessions: SessionFactory) -> None:
+    """A list starts with the connections needing attention, pages and filters."""
     await _projects(sessions, ("acme", "a"), ("acme", "b"), ("other", "z"))
     repository = SqlConnectionRepository(sessions)
     for project_id, connection_id in [("b", "one"), ("a", "two"), ("a", "one")]:
@@ -180,6 +185,7 @@ async def test_list_pages_attention_first_and_filters(sessions: SessionFactory) 
 
 @pytest.mark.asyncio
 async def test_list_filters_by_the_deleting_status(sessions: SessionFactory) -> None:
+    """A list by the deleting status returns only connections being removed."""
     await _projects(sessions, ("acme", "demo"))
     repository = SqlConnectionRepository(sessions)
     for connection_id in ("kept", "leaving"):
@@ -212,6 +218,7 @@ async def _schedule(
 async def test_list_keeps_connections_with_an_active_schedule_only_when_asked(
     sessions: SessionFactory,
 ) -> None:
+    """The scheduled filter keeps connections with a schedule that is not paused."""
     await _projects(sessions, ("acme", "demo"))
     repository = SqlConnectionRepository(sessions)
     for connection_id in ("hourly", "nightly", "paused", "unscheduled", "theirs"):
@@ -244,6 +251,7 @@ async def test_list_keeps_connections_with_an_active_schedule_only_when_asked(
 async def test_scoped_reads_hide_other_tenants_and_delete_is_idempotent(
     sessions: SessionFactory,
 ) -> None:
+    """A scoped read hides another tenant's row, and a row can be deleted twice."""
     await _projects(sessions, ("acme", "demo"), ("other", "z"))
     repository = SqlConnectionRepository(sessions)
     theirs, _ = await repository.put(_connection("theirs", project_id="z", tenant_id="other"))
@@ -257,6 +265,7 @@ async def test_scoped_reads_hide_other_tenants_and_delete_is_idempotent(
 
 @pytest.mark.asyncio
 async def test_set_status_honours_its_from_status_guard(sessions: SessionFactory) -> None:
+    """A status change with a guard applies only from one of the named statuses."""
     await _projects(sessions, ("acme", "demo"))
     repository = SqlConnectionRepository(sessions)
     await repository.put(_connection("tickets"))
@@ -276,6 +285,7 @@ async def test_set_status_honours_its_from_status_guard(sessions: SessionFactory
 async def test_revisions_are_saved_once_per_fingerprint_and_listed_per_connection(
     sessions: SessionFactory,
 ) -> None:
+    """A snapshot is stored once, read within its tenant and listed oldest first."""
     revisions = SqlConnectionRevisionRepository(sessions)
     first = ConnectionSnapshot(
         tenant_id="acme",
@@ -297,6 +307,39 @@ async def test_revisions_are_saved_once_per_fingerprint_and_listed_per_connectio
     listed = await revisions.list_for_source(tenant_id="acme", source_key="demo/tickets")
     assert [snapshot.fingerprint for snapshot in listed] == [first.fingerprint, second.fingerprint]
     assert listed[0].secret_refs == ["secret://db/a"]
+
+
+@pytest.mark.asyncio
+async def test_revisions_are_deleted_for_one_connection_of_one_tenant(
+    sessions: SessionFactory,
+) -> None:
+    """Every revision of the connection goes; the same key in another tenant stays.
+
+    Mutants killed: the tenant or the source key left out of the delete; a second delete
+    that fails because nothing is left.
+    """
+    revisions = SqlConnectionRevisionRepository(sessions)
+    for tenant_id, source_key in (
+        ("acme", "demo/tickets"),
+        ("acme", "demo/wiki"),
+        ("other", "demo/tickets"),
+    ):
+        for jql in ("x", "y"):
+            await revisions.save(
+                ConnectionSnapshot(
+                    tenant_id=tenant_id,
+                    source_key=source_key,
+                    source_type="jira",
+                    config={"jql": jql},
+                )
+            )
+
+    await revisions.delete_for_source(tenant_id="acme", source_key="demo/tickets")
+    await revisions.delete_for_source(tenant_id="acme", source_key="demo/tickets")
+
+    assert await revisions.list_for_source(tenant_id="acme", source_key="demo/tickets") == []
+    assert len(await revisions.list_for_source(tenant_id="acme", source_key="demo/wiki")) == 2
+    assert len(await revisions.list_for_source(tenant_id="other", source_key="demo/tickets")) == 2
 
 
 _LEGACY_ROWS = [
@@ -355,6 +398,7 @@ def _rows(database: Path) -> dict[str, dict[str, object]]:
 
 
 def test_0041_backfills_unique_connection_ids_and_splits_legacy_config(tmp_path: Path) -> None:
+    """Migration 0041 gives old rows unique connection IDs and splits their config."""
     database = tmp_path / "control.db"
     dsn = f"sqlite+aiosqlite:///{database}"
     config = _build_config(dsn)

@@ -14,7 +14,7 @@ from harborrag_core.security.grants import CallerAccess
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security.canary_reset import FAILED_RUN_REVOCATION_REASON
 
-from .test_canary_reset import CBTW_ID, _live_key_ids, _reset_world
+from .test_canary_reset import TENANT_A_ID, _live_key_ids, _reset_world
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -65,7 +65,7 @@ async def test_a_revocation_failing_with_any_error_still_revokes_the_other_keys(
     with pytest.raises(HarborUnavailableError, match="tech") as failed:
         await world.reset()
 
-    assert await _live_key_ids(world, CBTW_ID) == {store.broken}
+    assert await _live_key_ids(world, TENANT_A_ID) == {store.broken}
     assert failed.value.__notes__ == [UNREVOKED_ONE]
     [record] = [
         r
@@ -113,4 +113,4 @@ async def test_acting_key_whose_lookup_fails_is_revoked_or_counted(
 
     assert failed.value is raised[0]
     assert getattr(failed.value, "__notes__", []) == notes
-    assert len(await _live_key_ids(world, CBTW_ID)) == live
+    assert len(await _live_key_ids(world, TENANT_A_ID)) == live

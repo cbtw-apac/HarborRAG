@@ -29,9 +29,9 @@ from harborrag_core.ingestion.states import (
 )
 from harborrag_core.schemas.vector import VectorIndexSpec
 from harborrag_core.security.canary_corpus import (
-    CBTW,
     PROJECT_A,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     canary_source_id,
 )
@@ -39,11 +39,13 @@ from harborrag_core.security.canary_corpus import (
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 TECH_SCOPE = "scope-canary-tech"
-CPM_SCOPE = "scope-canary-cpm"
-TECH_WRITER = GraphWriteLabels(SourceLabels(CBTW, PROJECT_A, canary_source_id("tech")), TECH_SCOPE)
-TENANT_ONLY = {"harbor_tenant_id": CBTW}
+EMPLOYEES_SCOPE = "scope-canary-employees"
+TECH_WRITER = GraphWriteLabels(
+    SourceLabels(TENANT_A, PROJECT_A, canary_source_id("tech")), TECH_SCOPE
+)
+TENANT_ONLY = {"harbor_tenant_id": TENANT_A}
 ALL_THREE = {
-    "harbor_tenant_id": CBTW,
+    "harbor_tenant_id": TENANT_A,
     "harbor_project_id": PROJECT_A,
     "harbor_source_id": "src_canary_tech",
 }
@@ -66,17 +68,17 @@ GAP_MESSAGES: list[tuple[MappingGap | LabelGap, str]] = [
 
 def _connection() -> Connection:
     return Connection(
-        id=canary_source_id("cpm"),
-        tenant_id=CBTW,
+        id=canary_source_id("employees"),
+        tenant_id=TENANT_A,
         project_id=PROJECT_A,
-        connection_id="cpm",
-        source_key=f"{PROJECT_A}/cpm",
+        connection_id="employees",
+        source_key=f"{PROJECT_A}/employees",
         source_type="localfile",
-        name="cpm",
+        name="employees",
     )
 
 
-def _project(*, project_id: str = PROJECT_A, tenant_id: str = CBTW) -> Project:
+def _project(*, project_id: str = PROJECT_A, tenant_id: str = TENANT_A) -> Project:
     return Project(id=project_id, name="Project A", collection="canary_a", tenant_id=tenant_id)
 
 
@@ -91,6 +93,7 @@ class _Record:
     ownership_scope: GraphOwnershipScope
     source_scope_id: str | None
     placeholder: bool = False
+    external: bool = False
 
 
 def _rule_gl_outcome(record: _Record) -> dict[str, str] | LabelGap:
@@ -99,6 +102,7 @@ def _rule_gl_outcome(record: _Record) -> dict[str, str] | LabelGap:
             ownership_scope=record.ownership_scope,
             source_scope_id=record.source_scope_id,
             placeholder=record.placeholder,
+            external=record.external,
         )
     except SourceLabelsInvalidError as error:
         return error.gap
@@ -123,7 +127,7 @@ def test_source_labels_for_returns_tenant_project_and_source_ids() -> None:
     """
     labels = source_labels_for(_connection(), _project())
 
-    assert labels == SourceLabels("CANARY-CBTW", "canary-project-a", "src_canary_cpm")
+    assert labels == SourceLabels("CANARY-TENANT-A", "canary-project-a", "src_canary_employees")
 
 
 def test_source_labels_for_project_in_other_tenant_raises() -> None:
@@ -218,8 +222,13 @@ def test_label_error_messages_carry_no_ids(gap: MappingGap | LabelGap, message: 
         (_Record(GraphOwnershipScope.TENANT, None), TENANT_ONLY),
         (_Record(GraphOwnershipScope.DOCUMENT_VERSION, TECH_SCOPE), ALL_THREE),
         (_Record(GraphOwnershipScope.SOURCE_SCOPE, TECH_SCOPE), ALL_THREE),
-        (_Record(GraphOwnershipScope.SOURCE_SCOPE, CPM_SCOPE, placeholder=True), TENANT_ONLY),
-        (_Record(GraphOwnershipScope.SOURCE_SCOPE, CPM_SCOPE), LabelGap.GRAPH_UNLABELLED),
+        (_Record(GraphOwnershipScope.SOURCE_SCOPE, EMPLOYEES_SCOPE, placeholder=True), TENANT_ONLY),
+        (
+            _Record(GraphOwnershipScope.SOURCE_SCOPE, TECH_SCOPE, placeholder=True, external=True),
+            TENANT_ONLY,
+        ),
+        (_Record(GraphOwnershipScope.SOURCE_SCOPE, TECH_SCOPE, placeholder=True), ALL_THREE),
+        (_Record(GraphOwnershipScope.SOURCE_SCOPE, EMPLOYEES_SCOPE), LabelGap.GRAPH_UNLABELLED),
         (
             _Record(GraphOwnershipScope.SOURCE_SCOPE, None, placeholder=True),
             LabelGap.GRAPH_UNLABELLED,
@@ -236,6 +245,8 @@ def test_label_error_messages_carry_no_ids(gap: MappingGap | LabelGap, message: 
         "own-scope-version-owned",
         "own-scope-scope-owned",
         "other-scope-placeholder",
+        "own-scope-external-stub",
+        "own-scope-placeholder",
         "other-scope-non-placeholder",
         "non-tenant-without-scope",
         "scope-differing-only-in-case",
@@ -248,10 +259,11 @@ def test_graph_write_labels_follow_rule_gl(
 ) -> None:
     """Kills every record labelled with the writer's labels.
 
-    A TECH document's stand-in for a CPM item would then carry TECH's source. Also kills the
+    A TECH document's stand-in for an EMPLOYEES item would then carry TECH's source. Also kills the
     ``source_scope_id is None`` refusal removed, which lets an unscoped placeholder through,
     and the own scope matched case-insensitively or by substring, which gives another
-    scope's record all three labels.
+    scope's record all three labels. Also kills an external stub labelled as the writer's:
+    every project that links the item writes the same stub, so the last one would own it.
     """
     assert _rule_gl_outcome(record) == expected
 

@@ -36,7 +36,7 @@ from harborrag_app.api.middleware import AccessDecisionMiddleware
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.base import utc_now
 from harborrag_core.models.errors import HarborChatConnectionError
-from harborrag_core.security.canary_corpus import CBTW, canary_source_id
+from harborrag_core.security.canary_corpus import PROJECT_A, TENANT_A, canary_source_id
 from harborrag_core.security.grants import CallerKind
 from harborrag_engine.security import (
     AccessDecision,
@@ -48,7 +48,7 @@ from harborrag_engine.security import (
 )
 from harborrag_runtime.observability.access_telemetry import RuntimeAccessTelemetry
 from harborrag_runtime.testing.acl_world import (
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
     CanarySearchWorld,
     canary_search_world,
 )
@@ -118,15 +118,15 @@ async def _allowed_search(
 ) -> Response:
     """Search as hr.user for a canary its grants reach."""
     del service
-    return await _post(client, world, "hr.user", SEARCH_PATH, {"query": "CANARY-CPM"})
+    return await _post(client, world, "hr.user", SEARCH_PATH, {"query": "CANARY-EMPLOYEES"})
 
 
 async def _search_narrowed_outside_grants(
     client: AsyncClient, world: CanarySearchWorld, service: MockAppService
 ) -> Response:
-    """Search as eng.user, narrowed to the CPM source its grants miss."""
+    """Search as eng.user, narrowed to the EMPLOYEES source its grants miss."""
     del service
-    body = {"query": "q", "source_ids": [str(canary_source_id("cpm"))]}
+    body = {"query": "q", "source_ids": [str(canary_source_id("employees"))]}
     return await _post(client, world, "eng.user", SEARCH_PATH, body)
 
 
@@ -146,7 +146,7 @@ async def _search_with_the_store_down(
     del service
     await world.caller("hr.user")
     world.store.fail = True
-    return await _post(client, world, "hr.user", SEARCH_PATH, {"query": "CANARY-RHR"})
+    return await _post(client, world, "hr.user", SEARCH_PATH, {"query": "CANARY-RECRUITING"})
 
 
 async def _chat_with_the_model_down(
@@ -154,7 +154,7 @@ async def _chat_with_the_model_down(
 ) -> Response:
     """Ask hr.user's question while the chat model cannot be reached."""
     service.chat.failure = HarborChatConnectionError("provider unreachable")
-    body = {"message": "CANARY-CPM", "mode": "instant"}
+    body = {"message": "CANARY-EMPLOYEES", "mode": "instant"}
     return await _post(client, world, "hr.user", CHAT_PATH, body)
 
 
@@ -182,7 +182,7 @@ class _Protected:
 
 
 REFUSED_BEFORE_SEARCH: Mapping[str, object] = {
-    "tenant_id": CBTW,
+    "tenant_id": TENANT_A,
     "candidates_before_count": 0,
     "candidates_after_count": 0,
     "dropped": {},
@@ -195,7 +195,7 @@ PROTECTED_REQUESTS = {
         200,
         AccessDecision.ALLOWED,
         SEARCH_OPERATION,
-        {"caller_kind": CallerKind.USER, "tenant_id": CBTW, "grants_count": 3},
+        {"caller_kind": CallerKind.USER, "tenant_id": TENANT_A, "grants_count": 3},
         least_kept=1,
     ),
     "not_found": _Protected(
@@ -222,7 +222,7 @@ PROTECTED_REQUESTS = {
         503,
         AccessDecision.ALLOWED,
         CHAT_OPERATION,
-        {"tenant_id": CBTW},
+        {"tenant_id": TENANT_A},
     ),
 }
 """Protected requests, by the decision they end in. The last is a 503 that is no refusal."""
@@ -298,6 +298,82 @@ async def test_missing_key_is_one_unauthenticated_record_without_a_key_id(
 
 
 @pytest.mark.asyncio
+async def test_a_bad_tenant_from_a_valid_key_is_not_recorded_as_an_outage(
+    client: AsyncClient, world: CanarySearchWorld, recording: RecordingAccessTelemetry
+) -> None:
+    """A verified key whose request names two tenants leaves a record of that key.
+
+    Mutant killed: the caller noted only by the access check, which the 422 comes before, so
+    any client raises the outage series while the permission store is healthy.
+    """
+    response = await client.get(
+        "/v1/me",
+        params={"tenant_id": "tenant-b"},
+        headers={**bearer(world.keys["hr.user"]), "X-Tenant-Id": "tenant-a"},
+    )
+
+    assert response.status_code == 422, response.text
+    record = _only_record(recording)
+    assert record.decision is AccessDecision.INVALID_REQUEST
+    assert record.key_id == world.store.key_id("hr.user")
+    assert record.tenant_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_chat_connection_outside_the_grants_is_an_access_refusal(
+    client: AsyncClient, world: CanarySearchWorld, recording: RecordingAccessTelemetry
+) -> None:
+    """eng.user may read part of the project, but not the source of the connection it names.
+
+    Kills: the connection's own narrowing check, which runs after the project's, recorded
+    as ``allowed``.
+    """
+    body = {"message": "q", "mode": "instant", "connections": [f"{PROJECT_A}/employees"]}
+
+    response = await _post(client, world, "eng.user", CHAT_PATH, body)
+
+    assert response.status_code == 404, response.text
+    record = _only_record(recording)
+    assert record.decision is AccessDecision.NOT_FOUND
+    assert record.key_id == world.store.key_id("eng.user")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "status", "decision"),
+    [
+        ({"message": "q", "session_id": "ses_unknown"}, 404, AccessDecision.ALLOWED),
+        ({"message": ""}, 422, AccessDecision.INVALID_REQUEST),
+        (
+            {"message": "q", "filters": {"or": [{"field": "source", "op": "eq", "value": "x"}]}},
+            422,
+            AccessDecision.INVALID_REQUEST,
+        ),
+    ],
+    ids=["unknown_session", "bad_body", "unsupported_filter"],
+)
+async def test_a_wrong_id_or_argument_is_no_access_refusal(  # noqa: PLR0913 - fixtures and case
+    client: AsyncClient,
+    world: CanarySearchWorld,
+    recording: RecordingAccessTelemetry,
+    body: dict[str, Any],
+    status: int,
+    decision: AccessDecision,
+) -> None:
+    """A chat the access check let through is never recorded as an access ``not_found``.
+
+    Kills: an unknown session ID counted as a refusal, and a request refused for its body
+    counted as ``allowed``.
+    """
+    response = await _post(client, world, "hr.user", CHAT_PATH, body)
+
+    assert response.status_code == status, response.text
+    record = _only_record(recording)
+    assert record.decision is decision
+    assert record.key_id == world.store.key_id("hr.user")
+
+
+@pytest.mark.asyncio
 async def test_public_routes_leave_no_record(
     client: AsyncClient, recording: RecordingAccessTelemetry
 ) -> None:
@@ -326,7 +402,7 @@ async def test_streamed_chat_emits_exactly_one_record(
     is open even when the scope closes before the body runs. This test therefore kills no
     mutant of its own. The revoked-key stream test below kills the early-closing scope.
     """
-    body = {"message": STALE_CPM_TOKEN, "mode": "instant", "stream": True}
+    body = {"message": STALE_EMPLOYEES_TOKEN, "mode": "instant", "stream": True}
 
     response = await _post(client, world, "hr.user", CHAT_PATH, body)
 
@@ -359,7 +435,7 @@ async def test_a_key_revoked_while_its_stream_runs_is_one_unauthenticated_record
         monotonic=monotonic,
     )
     service.chat.hold = asyncio.Event()
-    body = {"message": "CANARY-CPM", "mode": "instant", "stream": True}
+    body = {"message": "CANARY-EMPLOYEES", "mode": "instant", "stream": True}
 
     guarded = replace(world, access=guard)
     async with canary_client(

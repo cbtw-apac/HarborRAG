@@ -1,7 +1,7 @@
 """An open event stream re-runs its key check and ends with one error frame once it fails.
 
-The access service reuses a key's context for 50 ms here, so each stream re-checks its key
-every 50 ms. Each test revokes the key while its request is running, as an administrator
+The access service reuses a key's context for 50 ms here unless a test says otherwise, so
+each stream re-checks its key every 50 ms. Each test revokes the key while its request is running, as an administrator
 would, and names the mutant it kills.
 """
 
@@ -37,16 +37,13 @@ UNAUTHENTICATED_FRAME = (
 
 
 @pytest.fixture
-def access() -> AccessFixture:
-    """The tenant role keys, checked by an access service that reuses a context for 50 ms."""
+def access(request: pytest.FixtureRequest) -> AccessFixture:
+    """The tenant role keys, with a context reused for 50 ms unless a test sets another time."""
     store, keys = InMemoryAccessStore.from_corpus(tenant_roles_corpus(), environment="dev")
     monotonic = FakeMonotonic()
-    service = AccessService(
-        store,
-        AccessServiceOptions(environment="dev", cache_ttl=timedelta(milliseconds=50)),
-        monotonic=monotonic,
-    )
-    return AccessFixture(store, service, keys, monotonic)
+    cache_ttl = getattr(request, "param", timedelta(milliseconds=50))
+    options = AccessServiceOptions(environment="dev", cache_ttl=cache_ttl)
+    return AccessFixture(store, AccessService(store, options, monotonic=monotonic), keys, monotonic)
 
 
 def _revoke(access: AccessFixture) -> None:
@@ -131,3 +128,30 @@ def test_chat_stream_of_a_key_revoked_during_the_turn_sends_only_the_error_frame
     assert response.status_code == 200
     assert _frames(response.text) == [UNAUTHENTICATED_FRAME]
     assert "DEMO-1" not in response.text
+
+
+@pytest.mark.parametrize("access", [timedelta(seconds=60)], indirect=True)
+def test_a_stream_opened_on_an_old_cached_key_check_ends_when_that_check_expires(
+    monkeypatch: pytest.MonkeyPatch, access: AccessFixture
+) -> None:
+    """A key revoked under a nearly expired cached context loses its stream as that expires.
+
+    Kills the mutant: the next check timed a whole cache lifetime after the last one, which
+    keeps a revoked key's stream open for up to two lifetimes.
+    """
+
+    class _RevokedWhileTailing(MockAppService):
+        async def stream_ingestion_events(
+            self, task_id: str, *, after_seq: int | None = None
+        ) -> AsyncIterator[HarborEvent]:
+            del task_id, after_seq
+            _revoke(access)
+            yield HarborEvent(name="task.t1.run.status", trace_id="t1", payload={"n": 1}, seq=1)
+            await asyncio.Event().wait()
+
+    with _client(_RevokedWhileTailing(), monkeypatch) as client:
+        assert client.get("/v1/me", headers=access.headers(STREAM_KEY)).status_code == 200
+        access.monotonic.advance(59.95)
+        response = client.get("/v1/admin/ingestions/t1/events", headers=access.headers(STREAM_KEY))
+
+    assert _frames(response.text)[-1] == UNAUTHENTICATED_FRAME

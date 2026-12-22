@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -29,15 +30,18 @@ from harborrag_engine.retrieval.service.immutable_evidence import ImmutableEvide
 from harborrag_engine.retrieval.service.result_loader import EvidenceResultLoader
 from harborrag_engine.security import AccessService, AccessServiceOptions
 from harborrag_engine.testing.retrieval_fakes import (
+    FakeEmbedClient,
     TopologyVectors,
     fake_access_store,
+    policy,
     reader_access,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-SIGNED_URI = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
-UNSIGNED_URI = "https://minio.example.test/artifacts/k"
+STORAGE_URI = "https://minio.example.test/artifacts/k"
+"""A link to the configured object store, which carries no signature to tell it by."""
+STORAGE_HOSTS = frozenset({"minio.example.test"})
 ACCESS = reader_access()
 CONTEXT = StorageOperationContext.for_access(
     ACCESS, operation_kind="evidence-read", idempotency_key="request-1"
@@ -45,7 +49,7 @@ CONTEXT = StorageOperationContext.for_access(
 
 
 def _chunk() -> ChunkRecord:
-    """Return ``chunk-1`` of ``document-1`` at ``version-1``, cited by a signed MinIO URL."""
+    """Return ``chunk-1`` of ``document-1`` at ``version-1``, cited by a MinIO URL."""
     return ChunkRecord(
         strategy_version="strategy-1",
         logical_chunk_id=ChunkId("logical-1"),
@@ -67,7 +71,7 @@ def _chunk() -> ChunkRecord:
         search_text="Alpha depends on Beta.",
         token_count=4,
         content_hash="hash-1",
-        citation_locator=CitationLocator(uri=SIGNED_URI, page_start=2, page_end=2),
+        citation_locator=CitationLocator(uri=STORAGE_URI, page_start=2, page_end=2),
         security=ChunkSecurity(permission_set_id="public"),
     )
 
@@ -104,6 +108,7 @@ def _resources() -> SimpleNamespace:
         access=AccessService(fake_access_store(), AccessServiceOptions(environment="dev")),
         snapshots=artifacts,
         chunks=artifacts,
+        object_store_hosts=STORAGE_HOSTS,
     )
 
 
@@ -116,10 +121,15 @@ async def _search_result() -> object:
         "chunk_kind": ["text"],
         "connector_type": "local",
         "content": "Alpha depends on Beta.",
-        "citation_locator": {"uri": SIGNED_URI, "page_start": 2, "page_end": 2},
+        "citation_locator": {"uri": STORAGE_URI, "page_start": 2, "page_end": 2},
     }
     candidate = VectorSearchResult(id="point-1", score=0.9, raw_score=0.9, payload=payload)
-    return EvidenceResultLoader.result(candidate).metadata["citation_locator"]
+    loader = EvidenceResultLoader(
+        FakeEmbedClient(),  # type: ignore[arg-type]  # never called here
+        replace(policy(), object_store_hosts=STORAGE_HOSTS),
+    )
+    ((_, result),), _ = await loader.load_candidates([candidate], request_id="request-1")
+    return result.metadata["citation_locator"]
 
 
 async def _evidence_read() -> object:
@@ -146,15 +156,15 @@ OUTPUTS: dict[str, Callable[[], Awaitable[object]]] = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("surface", list(OUTPUTS))
 async def test_evidence_outputs_carry_only_safe_locators(surface: str) -> None:
-    """A signed MinIO URL in a payload or chunk reaches the output without its signature.
+    """A link to the configured object store in a payload or chunk reaches no output.
 
-    Mutant killed: one of the three surfaces left raw, such as ``_available_item`` in
-    ``immutable_evidence.py`` dumping ``chunk.citation_locator`` as it is today.
+    Mutants killed: one of the three surfaces left raw, such as ``_available_item`` in
+    ``immutable_evidence.py`` dumping ``chunk.citation_locator``; and one that does not
+    pass on the deployment's object-store hosts.
     """
     locator = await OUTPUTS[surface]()
 
     assert isinstance(locator, dict)
-    assert "X-Amz" not in repr(locator)
-    assert "?" not in repr(locator)
-    assert locator["uri"] == UNSIGNED_URI
+    assert "minio" not in repr(locator)
+    assert "uri" not in locator
     assert locator["page_start"] == 2

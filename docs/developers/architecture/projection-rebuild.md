@@ -117,16 +117,17 @@ repeats context headers.
 ## Access control is not projected
 
 `security.permission_set_id` and `visibility` stay on the `ChunkRecord` in the object store;
-they are not projected as grants into Qdrant or FalkorDB. Retrieval filters candidates on the
-caller's access scope, the projects and sources its grants reach, before vector ranking. The
+they are not projected as grants into Qdrant or FalkorDB. Each vector point carries its
+document's labels instead: the tenant, the project and the source. The vector search filters
+on the labels the caller's scope covers, and a caller without a scope gets no results. The
 access final check then drops every candidate whose document lies outside that scope or is
-not its active version. `AuthoritativeProjectionSearch` handles version activeness, and the
+not its active version. `AuthoritativeProjectionSearch` handles version activeness; the
 surrounding retrieval service applies access control.
 
 Connectors do not synchronize permission snapshots yet, and no command, route or tool imports
 them (the runtime function `import_permissions` in
-`harborrag_runtime/topology/security_operations.py` has no operator entry point). For a group
-to read a whole tenant, give it a reader grant on the tenant; see
+`harborrag_runtime/topology/security_operations.py` has no operator entry point). Searches do
+not read them. For a group to read a whole tenant, give it a reader grant on the tenant; see
 [Administer access](../../users/access-administration.md).
 
 ## Entering the graph

@@ -85,20 +85,20 @@ async def test_final_check_keeps_order_one_lookup_two_drops(store: InMemoryAcces
     """The final check keeps permitted hits in order, drops the rest, in one facts lookup."""
     scope = await _scope(store, "hr.user")
     hits = [
-        _hit(store, "rhr", "note-2.md", 1),
-        _hit(store, "cpm", "canary.md", 1),
-        _hit(store, "cpm", "canary.md", 2),
+        _hit(store, "recruiting", "note-2.md", 1),
+        _hit(store, "employees", "canary.md", 1),
+        _hit(store, "employees", "canary.md", 2),
         _hit(store, "tech", "canary.md", 1),
-        _hit(store, "cpm", "note-1.md", 1),
+        _hit(store, "employees", "note-1.md", 1),
     ]
     store.calls["document_facts"] = 0
 
     result = await _service(store).final_check(scope, hits, ref=_ref_of)
 
     assert [hit.label for hit in result.kept] == [
-        "rhr/note-2.md/1",
-        "cpm/canary.md/2",
-        "cpm/note-1.md/1",
+        "recruiting/note-2.md/1",
+        "employees/canary.md/2",
+        "employees/note-1.md/1",
     ]
     assert store.calls["document_facts"] == 1
     assert dict(result.dropped) == {DropReason.NOT_ACTIVE: 1, DropReason.OUT_OF_SCOPE: 1}
@@ -108,7 +108,7 @@ async def test_final_check_keeps_order_one_lookup_two_drops(store: InMemoryAcces
 async def test_final_check_all_valid_reports_no_drops(store: InMemoryAccessStore) -> None:
     """When every hit is permitted, the final check keeps all of them and reports no drops."""
     scope = await _scope(store, "hr.user")
-    hits = [_hit(store, "rhr", "note-2.md", 1), _hit(store, "cpm", "note-1.md", 1)]
+    hits = [_hit(store, "recruiting", "note-2.md", 1), _hit(store, "employees", "note-1.md", 1)]
 
     result = await _service(store).final_check(scope, hits, ref=_ref_of)
 
@@ -124,7 +124,7 @@ async def test_final_check_unknown_document_is_dropped(store: InMemoryAccessStor
         "ghost",
         CandidateRef(DocumentId("doc_missing"), DocumentVersionId("ver_missing")),
     )
-    valid = _hit(store, "cpm", "note-1.md", 1)
+    valid = _hit(store, "employees", "note-1.md", 1)
 
     result = await _service(store).final_check(scope, [ghost, valid], ref=_ref_of)
 
@@ -136,7 +136,7 @@ async def test_final_check_unknown_document_is_dropped(store: InMemoryAccessStor
 async def test_final_check_nothing_scope_drops_everything(store: InMemoryAccessStore) -> None:
     """A caller whose scope covers nothing has every hit dropped as out of scope."""
     scope = await _scope(store, "nogroup.user")
-    hits = [_hit(store, "cpm", "note-1.md", 1), _hit(store, "rhr", "note-1.md", 1)]
+    hits = [_hit(store, "employees", "note-1.md", 1), _hit(store, "recruiting", "note-1.md", 1)]
 
     result = await _service(store).final_check(scope, hits, ref=_ref_of)
 
@@ -150,8 +150,12 @@ async def test_final_check_duplicate_documents_make_one_lookup_with_distinct_ids
 ) -> None:
     """Hits that repeat a document make one lookup with the distinct document IDs only."""
     scope = await _scope(store, "hr.user")
-    first = _hit(store, "cpm", "note-1.md", 1)
-    hits = [first, _hit(store, "cpm", "note-1.md", 1), _hit(store, "rhr", "note-1.md", 1)]
+    first = _hit(store, "employees", "note-1.md", 1)
+    hits = [
+        first,
+        _hit(store, "employees", "note-1.md", 1),
+        _hit(store, "recruiting", "note-1.md", 1),
+    ]
     store.calls["document_facts"] = 0
     seen: list[int] = []
     original = store.document_facts
@@ -202,16 +206,16 @@ async def test_out_of_scope_beats_not_active_for_the_drop_reason(
 ) -> None:
     """A hit both outside the scope and superseded counts as out of scope, never as stale.
 
-    ``eng.user`` reaches neither ``cpm`` source, whose canary document has a superseded first
+    ``eng.user`` reaches neither ``employees`` source, whose canary document has a superseded first
     version. Out-of-scope drops are drift and alert at a higher severity than routine staleness.
 
     Mutant killed: the ``_drop_reason`` checks swapped, so the version is compared first and the
     drift is labelled as routine staleness.
     """
     scope = await _scope(store, "eng.user")
-    superseded = _hit(store, "cpm", "canary.md", 1)
-    active = canary_version_id(CanaryDocument("cpm", "canary.md", ""), 2)
-    assert store.document("cpm", "canary.md").active_version_id == active
+    superseded = _hit(store, "employees", "canary.md", 1)
+    active = canary_version_id(CanaryDocument("employees", "canary.md", ""), 2)
+    assert store.document("employees", "canary.md").active_version_id == active
 
     result = await _service(store).final_check(scope, [superseded], ref=_ref_of)
 
@@ -225,7 +229,7 @@ async def test_final_check_store_unavailable_raises_and_returns_nothing(
 ) -> None:
     """A store outage in the final check raises the unavailable error and returns no hits."""
     scope = await _scope(store, "hr.user")
-    hits = [_hit(store, "cpm", "note-1.md", 1)]
+    hits = [_hit(store, "employees", "note-1.md", 1)]
     store.fail = True
 
     with pytest.raises(HarborAuthorizationUnavailableError):

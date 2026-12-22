@@ -11,7 +11,6 @@ from harborrag_adapters.repositories.database.ingestion_control import (
     IngestionControlPlaneDatabase,
 )
 from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
-from harborrag_core.contracts.errors import LabelGap, SourceLabelsInvalidError
 from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_engine.ingestion.release.service import DocumentReleaseService
 from harborrag_runtime.ingestion import SourceIngestionService
@@ -87,13 +86,16 @@ async def test_relation_repair_writes_with_the_document_labels(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_relation_repair_of_an_unlabelled_document_writes_nothing(tmp_path: Path) -> None:
-    """A declaring document without stored labels fails before any graph write.
+async def test_relation_repair_skips_an_unlabelled_document(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A declaring document without stored labels is logged and skipped before any graph write.
 
     Its labels are cleared after ingestion, as on a row written before labels existed.
 
-    Mutant killed: the label lookup moved after ``replace_source_relations``, or a
-    missing label skipped instead of refused, so links are written unlabelled.
+    Mutants killed: the label lookup moved after ``replace_source_relations``, so links are
+    written unlabelled, and the missing labels raised, so one such document fails
+    finalization on every run of its connection.
     """
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
@@ -103,9 +105,13 @@ async def test_relation_repair_of_an_unlabelled_document_writes_nothing(tmp_path
         writes = len(resources.graph.write_batches)
         retractions = len(resources.graph.retracted_relations)
 
-        with pytest.raises(SourceLabelsInvalidError) as raised:
-            await _repair_all(repair)
+        result = await repair.repair_reindexed(
+            tenant_id="default", processing=processing_profile(), anchor_document_id=None
+        )
 
-    assert raised.value.gap is LabelGap.DOCUMENT_UNLABELLED
+    assert result.repaired_documents == 0
+    skipped = [line for line in caplog.messages if "relation_repair_skipped" in line]
+    assert skipped
+    assert all("document_unlabelled" in line for line in skipped)
     assert len(resources.graph.write_batches) == writes
     assert len(resources.graph.retracted_relations) == retractions

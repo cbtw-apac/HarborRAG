@@ -21,7 +21,13 @@ from harborrag_core.domain.member import Member
 from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
 from harborrag_core.domain.project import Project
 from harborrag_core.domain.provider import Provider
-from harborrag_core.domain.schedule import Schedule, ScheduleFilter, SchedulePause, ScheduleSlot
+from harborrag_core.domain.schedule import (
+    EndedRun,
+    Schedule,
+    ScheduleFilter,
+    SchedulePause,
+    ScheduleSlot,
+)
 from harborrag_core.domain.settings import WorkspaceSettings
 from harborrag_core.security.context import AccessContext
 
@@ -59,7 +65,15 @@ class ProjectRepositoryPort(Protocol):
         """
 
     async def delete(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> None:
-        """Remove a project within ``tenant_ids``; cascading tombstones are the engine's job."""
+        """Remove a project within ``tenant_ids``; cascading tombstones are the engine's job.
+
+        Args:
+            project_id: Project to remove.
+            tenant_ids: Allowed tenant scope; ``None`` is unrestricted.
+
+        Raises:
+            HarborInUseError: A connection still belongs to the project.
+        """
 
 
 class ConnectionRepositoryPort(Protocol):
@@ -135,6 +149,12 @@ class ConnectionRepositoryPort(Protocol):
         keeps counting, so a version read before the delete never matches. Revival
         keeps the stored ``source_type`` too, so it refuses another one.
 
+        A put never writes over a connection that is being deleted. A revival applies
+        only while the row is still ``deleted`` and an overwrite only while it is
+        neither ``deleting`` nor ``deleted``, because ``set_status`` does not advance
+        the version: a removal that claims the row between the read and the write
+        makes the put fail as a concurrent write.
+
         Args:
             connection: The connection to store. On overwrite or revival its internal
                 id, ``source_key`` and creation stamps are taken from the stored row.
@@ -147,7 +167,8 @@ class ConnectionRepositoryPort(Protocol):
 
         Raises:
             HarborPreconditionFailedError: ``expected_version`` or ``create_only``
-                does not hold, including a concurrent writer winning the race.
+                does not hold, including a concurrent writer or removal winning the
+                race.
             HarborImmutableFieldError: The put would revive a deleted connection with
                 another ``source_type``.
             HarborConflictError: ``source_key`` is already used in the tenant.
@@ -164,9 +185,11 @@ class ConnectionRepositoryPort(Protocol):
     ) -> bool:
         """Record a status change without touching ``version``.
 
-        Unlike the reads, it also reaches a row with status ``deleted``. A caller that
-        retires a row passes ``only_from=frozenset({"deleting"})``, so a connection
-        revived in the meantime stays visible.
+        Unlike the reads, it also reaches a row with status ``deleted``. A removal
+        claims a row by moving it to ``deleting`` with ``only_from`` set to every other
+        status, which a ``put`` cannot write over. A caller that retires a row passes
+        ``only_from=frozenset({"deleting"})``, so a connection revived in the meantime
+        stays visible.
 
         Args:
             tenant_id: Owning tenant.
@@ -180,8 +203,23 @@ class ConnectionRepositoryPort(Protocol):
             its status is not in ``only_from``.
         """
 
-    async def delete(self, *, tenant_id: str, project_id: str, connection_id: str) -> None:
-        """Remove the row, deleted or not; a missing row is a no-op."""
+    async def delete(
+        self,
+        *,
+        tenant_id: str,
+        project_id: str,
+        connection_id: str,
+        only_from: frozenset[ConnectionStatus] | None = None,
+    ) -> None:
+        """Remove the row, deleted or not; a missing row is a no-op.
+
+        Args:
+            tenant_id: Owning tenant.
+            project_id: Project of the connection.
+            connection_id: Connection to remove.
+            only_from: Remove the row only when its status is in this set; a removal
+                passes ``{"deleting"}`` so it never drops a connection revived since.
+        """
 
 
 class ConnectionRevisionRepositoryPort(Protocol):
@@ -199,6 +237,9 @@ class ConnectionRevisionRepositoryPort(Protocol):
 
     async def list_for_source(self, *, tenant_id: str, source_key: str) -> list[ConnectionSnapshot]:
         """Every stored snapshot of one connection, oldest first."""
+
+    async def delete_for_source(self, *, tenant_id: str, source_key: str) -> None:
+        """Delete every stored snapshot of one connection; deleting none is a no-op."""
 
 
 class JobRepositoryPort(Protocol):
@@ -312,8 +353,19 @@ class PendingEffectRepositoryPort(Protocol):
     async def enqueue(self, effect: PendingControlPlaneEffect) -> None:
         """Durably record replayable work before its recovery identifiers are lost."""
 
-    async def list_pending(self, *, limit: int = 100) -> list[PendingControlPlaneEffect]:
-        """Oldest-first pending effects, for the recovery drain."""
+    async def list_pending(
+        self, *, limit: int = 100, after: PendingControlPlaneEffect | None = None
+    ) -> list[PendingControlPlaneEffect]:
+        """Read one page of pending effects, oldest first.
+
+        Args:
+            limit: Maximum effects to return.
+            after: Last effect of the previous page, exclusive, which may be completed since;
+                ``None`` for the first page.
+
+        Returns:
+            The effects in ``(created_at, id)`` order.
+        """
 
     async def complete(self, effect_id: str) -> None:
         """Remove an effect once its retry has succeeded; a no-op if already gone."""
@@ -485,27 +537,59 @@ class ScheduleRepositoryPort(Protocol):
     ) -> None:
         """Store the next slot time read from the timer; a missing schedule is a no-op."""
 
-    async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
+    async def record_run_outcome(
+        self, *, tenant_id: str, schedule_id: str, failed: bool, run: EndedRun | None
+    ) -> int:
         """Count a failed run, or reset the count after a successful one.
+
+        A run is counted once: repeating the call with it changes nothing, also after any
+        number of other runs were counted or the schedule was resumed. A run submitted
+        before the schedule was created belongs to a deleted schedule with the same ID,
+        so it changes nothing either.
 
         Args:
             tenant_id: Tenant that owns the schedule.
             schedule_id: Schedule whose run ended.
             failed: The run failed; False resets the count.
+            run: The run, or None for a start that was refused before it had one, which
+                every call counts.
 
         Returns:
-            ``consecutive_failures`` after the change; 0 for a missing schedule.
+            ``consecutive_failures`` as stored after the call; 0 for a missing schedule.
         """
 
-    async def claim_queue(self, *, tenant_id: str, schedule_id: str) -> bool:
-        """Mark that one slot waits for the connection's run; False when one already waits.
+    async def claim_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> bool:
+        """Mark that a slot waits for the connection's run, unless another one does.
 
         A mark older than ``QUEUE_WAIT_LIMIT`` plus an hour no longer holds the place,
-        so a slot whose release was lost cannot block queueing for good.
+        so a slot whose release was lost cannot block queueing for good. A mark that names
+        no slot, as releases before 2.1.0 stored it, holds the place like any other.
+
+        Args:
+            tenant_id: Tenant that owns the schedule.
+            schedule_id: Schedule whose slot waits.
+            due_at: When the slot came due, which names it.
+
+        Returns:
+            Whether the slot now holds the place; False also when the slot is already
+            recorded, since a slot settled as failed must not wait, or when the
+            schedule is missing.
         """
 
-    async def release_queue(self, *, tenant_id: str, schedule_id: str) -> None:
-        """Clear the waiting-slot mark; a missing schedule is a no-op."""
+    async def release_queue(
+        self, *, tenant_id: str, schedule_id: str, due_at: datetime | None
+    ) -> None:
+        """Clear the waiting-slot mark of one slot; another slot keeps its own.
+
+        A mark that names no slot was stored by a release before 2.1.0. It is cleared too,
+        unless it was set before ``due_at``, when this slot could not have set it yet.
+
+        Args:
+            tenant_id: Tenant that owns the schedule.
+            schedule_id: Schedule whose slot no longer waits.
+            due_at: When the slot came due, which names it. None, from a slot that a
+                release before 2.1.0 was giving up, clears only a mark that names no slot.
+        """
 
     async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
         """Append a slot and keep only the newest ``RECENT_SLOT_LIMIT``; a missing schedule is a no-op."""

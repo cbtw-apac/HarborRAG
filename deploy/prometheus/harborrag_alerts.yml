@@ -10,6 +10,44 @@ groups:
       - record: harborrag:threshold:temporal_pickup_p95_seconds
         expr: vector(120)
 
+  # A schedule is stale when it ran unpaused for a whole window and completed no run in it,
+  # so a new or resumed schedule gets that long to run first. The window follows the longest
+  # gap between the schedule's own runs (up to 25 hours, 73 hours or 7 days and 1 hour, with
+  # an hour for a clock change). Temporal lists only about ten runs ahead, so the longest gap
+  # seen in 7 days counts. A schedule with a longer gap, such as a monthly one, is never
+  # stale: Prometheus keeps too little history to tell.
+  - name: harborrag-stale-schedules
+    rules:
+      - record: harborrag:schedule:stale
+        labels:
+          window: 26h
+        expr: |
+          (sum by (schedule_id) (increase(harborrag_temporal_scheduled_runs_total{outcome=~"completed|partial"}[26h])) == 0)
+          and on (schedule_id) (harborrag_temporal_schedule_paused == 0)
+          and on (schedule_id) (harborrag_temporal_schedule_paused offset 26h == 0)
+          and on (schedule_id) (max by (schedule_id) (max_over_time(harborrag_temporal_schedule_paused[26h])) == 0)
+          and on (schedule_id) (max by (schedule_id) (max_over_time(harborrag_temporal_schedule_longest_gap_seconds[7d])) <= 90000)
+      - record: harborrag:schedule:stale
+        labels:
+          window: 74h
+        expr: |
+          (sum by (schedule_id) (increase(harborrag_temporal_scheduled_runs_total{outcome=~"completed|partial"}[74h])) == 0)
+          and on (schedule_id) (harborrag_temporal_schedule_paused == 0)
+          and on (schedule_id) (harborrag_temporal_schedule_paused offset 74h == 0)
+          and on (schedule_id) (max by (schedule_id) (max_over_time(harborrag_temporal_schedule_paused[74h])) == 0)
+          and on (schedule_id) (max by (schedule_id) (max_over_time(harborrag_temporal_schedule_longest_gap_seconds[7d])) > 90000)
+          and on (schedule_id) (max by (schedule_id) (max_over_time(harborrag_temporal_schedule_longest_gap_seconds[7d])) <= 262800)
+      - record: harborrag:schedule:stale
+        labels:
+          window: 8d
+        expr: |
+          (sum by (schedule_id) (increase(harborrag_temporal_scheduled_runs_total{outcome=~"completed|partial"}[8d])) == 0)
+          and on (schedule_id) (harborrag_temporal_schedule_paused == 0)
+          and on (schedule_id) (harborrag_temporal_schedule_paused offset 8d == 0)
+          and on (schedule_id) (max by (schedule_id) (max_over_time(harborrag_temporal_schedule_paused[8d])) == 0)
+          and on (schedule_id) (max by (schedule_id) (max_over_time(harborrag_temporal_schedule_longest_gap_seconds[7d])) > 262800)
+          and on (schedule_id) (max by (schedule_id) (max_over_time(harborrag_temporal_schedule_longest_gap_seconds[7d])) <= 608400)
+
   - name: harborrag-online
     rules:
       # Only an MCP server that passed a check in the last 7 days counts as down, so a
@@ -169,17 +207,14 @@ groups:
           runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#index-partial-failures
 
       - alert: HarborRAGSyncStale
-        expr: |
-          (sum by (schedule_id) (increase(harborrag_temporal_scheduled_runs_total{outcome=~"completed|partial"}[26h])) == 0)
-          and on (schedule_id)
-          (harborrag_temporal_schedule_paused == 0)
+        expr: harborrag:schedule:stale
         for: 30m
         labels:
           severity: warning
           side: offline
         annotations:
-          summary: A HarborRAG schedule has not completed a run for over a day
-          description: "Schedule {{ $labels.schedule_id }} is not paused but has completed no run in 26 hours."
+          summary: A HarborRAG schedule has missed its runs
+          description: "Schedule {{ $labels.schedule_id }} is not paused but has completed no run in {{ $labels.window }}."
           dashboard: harborrag-ingestion
           runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#sync-missed-or-stale
 
@@ -210,8 +245,25 @@ groups:
           dashboard: harborrag-ingestion
           runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#source-run-not-started
 
-      # The worker's SDK records how long each activity waited for a free slot. A
-      # stopped worker records nothing, so this alert cannot see one; Sync stale does.
+      # Every sync, backlog and schedule alert reads what the worker reports, so none of them
+      # sees a stopped one. Only a worker that was up in the last 7 days counts as down, so a
+      # stack that runs without one stays quiet.
+      - alert: HarborRAGIngestionWorkerDown
+        expr: |
+          up{job="harborrag-ingestion-worker"} == 0
+          and max_over_time(up{job="harborrag-ingestion-worker"}[7d]) == 1
+        for: 5m
+        labels:
+          severity: warning
+          side: offline
+        annotations:
+          summary: The ingestion worker is down
+          description: "Prometheus has not reached {{ $labels.instance }} for 5 minutes. No ingestion runs while it is down, and the sync and schedule alerts have no data."
+          dashboard: harborrag-ingestion
+          runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#ingestion-worker-down
+
+      # The worker's SDK records how long each activity waited for a free slot. A stopped
+      # worker records nothing, so this alert cannot see one; Ingestion worker down does.
       - alert: HarborRAGTemporalBacklog
         expr: |
           histogram_quantile(0.95, sum by (le, task_queue) (rate(temporal_activity_schedule_to_start_latency_seconds_bucket[10m])))
@@ -288,12 +340,14 @@ groups:
           dashboard: harborrag-online-overview
           runbook_url: https://github.com/cbtw-apac/HarborRAG/blob/main/docs/developers/deployment/observability-runbooks.md#access-drift-out-of-grant
 
+      # Each sync that changes a document leaves not_active hits for a while, so that reason
+      # is shown on the dashboard and alerts nobody.
       - alert: HarborRAGFinalCheckDropped
         expr: |
-          sum by (reason) (increase(harborrag_access_final_check_dropped_total{reason!="out_of_scope"}[5m])) > 0
+          sum by (reason) (increase(harborrag_access_final_check_dropped_total{reason!~"out_of_scope|not_active"}[5m])) > 0
           or
-          sum by (reason) (harborrag_access_final_check_dropped_total{reason!="out_of_scope"}
-              unless harborrag_access_final_check_dropped_total{reason!="out_of_scope"} offset 5m) > 0
+          sum by (reason) (harborrag_access_final_check_dropped_total{reason!~"out_of_scope|not_active"}
+              unless harborrag_access_final_check_dropped_total{reason!~"out_of_scope|not_active"} offset 5m) > 0
         labels:
           severity: warning
           side: online
