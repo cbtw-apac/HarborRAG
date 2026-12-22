@@ -44,6 +44,7 @@ async def track_creation(
     """
 
     async def matching_ids() -> set[str]:
+        """Return the IDs of the listed rows whose fields equal ``identity``."""
         rows = await list_items(admin, collection)
         return {
             row[id_field]
@@ -54,9 +55,12 @@ async def track_creation(
     before = await matching_ids()
 
     async def restore() -> None:
+        """Delete each matching row made since ``before``.
+
+        Each ID need only be one safe path segment: a changed ID format can itself be
+        why the creation test failed.
+        """
         for item_id in await matching_ids() - before:
-            # A changed ID format can itself be the reason the creation test failed.
-            # Only require a single safe path segment for cleanup.
             assert re.fullmatch(r"[a-zA-Z0-9_-]+", item_id), id_field
             await remove(admin, f"{ADMIN}/{collection}/{item_id}")
 

@@ -273,6 +273,7 @@ def _finds_employees(target: E2eTarget, *, expected: bool) -> Callable[[], Await
     """Return a check that hr.user's search for CANARY-EMPLOYEES finds it, or does not."""
 
     async def check() -> bool:
+        """Tell whether hr.user's search finds CANARY-EMPLOYEES exactly when ``expected``."""
         return (
             "CANARY-EMPLOYEES" in await _found(target.client("hr.user"), "CANARY-EMPLOYEES")
         ) is expected
@@ -360,6 +361,7 @@ async def test_demo_revoked_key_401_within_ttl(target: E2eTarget) -> None:
         await remove(admin, f"{ADMIN}/keys/{issued['key_id']}")
 
         async def refused() -> bool:
+            """Tell whether the revoked key's ``GET /v1/me`` answers 401."""
             return (await client.get("/v1/me")).status_code == httpx.codes.UNAUTHORIZED
 
         await wait_for(

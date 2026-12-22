@@ -33,6 +33,7 @@ def failed_response(
     intercepted = False
 
     async def intercept(response: httpx.Response) -> None:
+        """Lose each successful matching response the API committed, or turn its status to 200."""
         nonlocal intercepted
         request = response.request
         if request.method == method and request.url.path.endswith(suffix) and response.is_success:
@@ -94,6 +95,7 @@ async def test_cleanup_repeats_a_successful_key_revocation(target: E2eTarget) ->
     revoked: list[str] = []
 
     async def record(response: httpx.Response) -> None:
+        """Record the path of each DELETE the API answered 204."""
         request = response.request
         if request.method == "DELETE" and response.status_code == httpx.codes.NO_CONTENT:
             revoked.append(request.url.path)

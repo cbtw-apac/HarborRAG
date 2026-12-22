@@ -390,6 +390,7 @@ def _answers_ok(client: httpx.AsyncClient) -> Callable[[], Awaitable[bool]]:
     """Return a check that ``GET /v1/me`` answers 200 for ``client``."""
 
     async def check() -> bool:
+        """Tell whether ``GET /v1/me`` answers 200."""
         return (await client.get("/v1/me")).status_code == httpx.codes.OK
 
     return check

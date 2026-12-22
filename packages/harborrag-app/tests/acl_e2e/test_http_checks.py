@@ -75,6 +75,7 @@ async def test_rate_burst_overlaps_requests() -> None:
     all_sent = asyncio.Event()
 
     async def hold(request: httpx.Request) -> httpx.Response:
+        """Answer 404 once the whole burst is in flight, so every request overlaps the others."""
         nonlocal started
         assert request.headers["X-Tenant-Id"] == "tenant"
         started += 1
@@ -97,6 +98,7 @@ async def test_wait_for_enforces_the_deadline_during_a_probe(suppress_cancellati
     """Bound a hung call and reject success reported during cancellation."""
 
     async def hung() -> bool:
+        """Never finish; report success when cancelled if ``suppress_cancellation``."""
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -115,6 +117,7 @@ async def test_wait_for_preserves_an_independent_timeout() -> None:
     """A timeout raised by the probe itself must keep its original diagnostic."""
 
     async def broken() -> bool:
+        """Fail with a timeout of the probe's own, not the wait's."""
         raise TimeoutError("connection failed")
 
     with pytest.raises(TimeoutError, match="connection failed"):
@@ -259,6 +262,7 @@ def failing_restart(monkeypatch: pytest.MonkeyPatch) -> Mock:
     """Answer Docker as a restartable container whose ``docker start`` fails; return its owner."""
 
     async def docker(*args: str) -> str:
+        """Fail ``docker start``; describe the container to ``inspect``; accept the rest."""
         if args[0] == "start":
             raise RuntimeError("Docker start failed with status 1")
         return f"{CONTAINER_ID} true persistent {PORTS}" if args[0] == "inspect" else ""
@@ -314,6 +318,7 @@ async def test_outage_refused_login_stops_the_readiness_wait_and_names_it(
     """
 
     async def docker(*args: str) -> str:
+        """Describe the container to ``inspect``; accept every other Docker command."""
         return f"{CONTAINER_ID} true persistent {PORTS}" if args[0] == "inspect" else ""
 
     monkeypatch.setattr(e2e_postgres, "_docker", docker)
@@ -388,6 +393,7 @@ def test_project_environment_reads_env_files_then_puts_os_environ_back(
     monkeypatch.delenv(MCP_URL_VARIABLE, raising=False)
 
     def load(root: Path) -> tuple[Path, ...]:
+        """Set the MCP URL as an env file would, and report no file loaded."""
         os.environ[MCP_URL_VARIABLE] = "http://127.0.0.1:1/mcp"
         return ()
 

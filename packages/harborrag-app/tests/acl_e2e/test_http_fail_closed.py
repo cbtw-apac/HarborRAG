@@ -65,6 +65,7 @@ def _answers(client: httpx.AsyncClient, path: str, status: int) -> Callable[[], 
     """Return a check that ``GET path`` answers ``status`` for ``client``."""
 
     async def check() -> bool:
+        """Tell whether ``GET path`` answers ``status``."""
         return (await client.get(path)).status_code == status
 
     return check
@@ -134,6 +135,7 @@ async def _wait_for_mcp(target: E2eTarget, url: str) -> None:
     last_error: BaseException | None = None
 
     async def ready() -> bool:
+        """Tell whether every key's MCP search is healthy yet; keep the last retried error."""
         nonlocal last_error
         for name in sorted(pending):
             try:
@@ -237,6 +239,7 @@ async def _searches_again(target: E2eTarget) -> None:
     """Wait until hr.user's search finds its EMPLOYEES canary again, not the superseded one."""
 
     async def found() -> bool:
+        """Tell whether hr.user's search answers 200 and holds CANARY-EMPLOYEES whole."""
         response = await target.client("hr.user").post(
             "/v1/search", json={"query": "CANARY-EMPLOYEES", "top_k": 50}
         )

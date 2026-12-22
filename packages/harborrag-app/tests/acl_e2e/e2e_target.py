@@ -464,28 +464,34 @@ UNKNOWN_SHAPED: Mapping[str, str] = MappingProxyType(
 """An unknown ID shaped like each typed placeholder; the others take ``UNKNOWN_ID``."""
 SESSION_QUESTION = "CANARY-EMPLOYEES"
 """What hr.user asks in its chat session, so the stored answer cites the EMPLOYEES canary."""
+HR_SESSION_TITLE = "acl_e2e hr_session"
+"""The title of hr.user's chat session for the matrix; a later run finds the session by it."""
+HR_SESSION_ATTEMPTS = 3
+"""How many times one run asks ``SESSION_QUESTION`` for an answer citing EMPLOYEES."""
 SOURCE_IN_TEXT = re.compile(r"\bof source ([a-z]+)\b")
 """Where every corpus text names its source, such as "Ordinary note note-1.md of source employees"."""
 
 
 def holds_employees_answer(messages: Sequence[Mapping[str, object]]) -> bool:
-    """Tell whether a session's messages are ``SESSION_QUESTION`` and an answer citing EMPLOYEES.
+    """Tell whether a session ends with ``SESSION_QUESTION`` and an answer citing EMPLOYEES.
 
     Only such a session can serve the matrix's ``hr_session`` cell, which requires an EMPLOYEES
     citation. An answer made under other access than the reader has now reads back
     redacted: ``redacted`` true, no text and no citations. That happens to every stored
     answer once hr.user's scope changes, as when a canary reset recreates a missing
-    source under a new ID, and to an answer stored before access control.
+    source under a new ID, and to an answer stored before access control. Older turns
+    may stay: each is redacted or cites only what the reader still reads.
 
     Args:
         messages: The session's messages, newest first, as the API lists them.
 
     Returns:
-        True for exactly the question and then an unredacted answer citing an EMPLOYEES passage.
+        True when the newest message is an unredacted answer citing an EMPLOYEES passage
+        and the one before it is the question.
     """
-    if len(messages) != 2:
+    if len(messages) < 2:
         return False
-    answer, question = messages
+    answer, question = messages[:2]
     cited = _cited_sources(_list(answer.get("citations")))
     return (
         (question.get("role"), question.get("content")) == ("user", SESSION_QUESTION)
@@ -747,10 +753,9 @@ class E2eTarget:
         """Find the evidence, document, group, user and session IDs the requests name.
 
         Each canary passage is found by a key that reads it, and the groups and users by
-        CANARY-TENANT-A's acting admin. hr.user's chat session is the newest it already holds
-        that ``holds_employees_answer``, else a new one in which it asks ``SESSION_QUESTION``; no
-        route deletes a session, so on a stack one run's session serves every later run
-        while hr.user's access stays the same.
+        CANARY-TENANT-A's acting admin. hr.user's chat session is its newest one titled
+        ``HR_SESSION_TITLE``, else a new one; no route deletes a session, so on a stack one
+        run's session serves later runs while it stays on the first page of hr.user's list.
 
         Returns:
             The IDs, also kept for ``matrix_ids``.
@@ -775,34 +780,33 @@ class E2eTarget:
         return self._references
 
     async def _hr_session(self) -> str:
-        """Return hr.user's newest session that ``holds_employees_answer``, else ask in a new one.
+        """Return hr.user's ``HR_SESSION_TITLE`` session once it ``holds_employees_answer``.
+
+        Until it does, hr.user asks ``SESSION_QUESTION`` there again, at most
+        ``HR_SESSION_ATTEMPTS`` times, so one answer that cites no EMPLOYEES passage does not
+        stop the run. A run that stops here, on that or on a failed request, leaves the
+        session for the next run to resume rather than one more session no run uses.
 
         Raises:
-            LookupError: The new session's answer cites no employees passage either, so the
+            LookupError: None of the answers cites an EMPLOYEES passage, so the
                 ``hr_session`` cell could only fail with a false "lacks employees".
         """
         client = self.client("hr.user")
-        listed = await client.get("/v1/chat/sessions")
-        listed.raise_for_status()
-        paired = [
-            item["session_id"] for item in listed.json()["items"] if item["message_count"] == 2
-        ]
-        for session_id in paired:
-            if await _session_holds_employees_answer(client, str(session_id)):
-                return str(session_id)
-        created = await client.post("/v1/chat/sessions", json={})
-        created.raise_for_status()
-        session_id = str(created.json()["session_id"])
-        asked = await client.post(
-            "/v1/chat/completions",
-            json={"session_id": session_id, "message": SESSION_QUESTION, "stream": False},
-        )
-        asked.raise_for_status()
-        if not await _session_holds_employees_answer(client, session_id):
-            raise LookupError(
-                "hr.user's new chat session holds no answer citing an employees passage, so "
-                "the hr_session cell cannot be checked; check the stack's chat model"
+        session_id = await _suite_session(client)
+        asked = 0
+        while not await _session_holds_employees_answer(client, session_id):
+            if asked == HR_SESSION_ATTEMPTS:
+                raise LookupError(
+                    f"hr.user asked {asked} times and got no answer citing an employees "
+                    "passage, so the hr_session cell cannot be checked; check the stack's "
+                    "chat model"
+                )
+            answered = await client.post(
+                "/v1/chat/completions",
+                json={"session_id": session_id, "message": SESSION_QUESTION, "stream": False},
             )
+            answered.raise_for_status()
+            asked += 1
         return session_id
 
     async def _canary_hit(self, key_name: str, token: str) -> Mapping[str, object]:
@@ -889,6 +893,18 @@ class CorpusIds:
 
     project_ids: Mapping[str, str]
     source_ids: Mapping[str, str]
+
+
+async def _suite_session(client: httpx.AsyncClient) -> str:
+    """Return the newest ``HR_SESSION_TITLE`` session on the client's first page, else a new one."""
+    listed = await client.get("/v1/chat/sessions")
+    listed.raise_for_status()
+    for item in listed.json()["items"]:
+        if item["title"] == HR_SESSION_TITLE:
+            return str(item["session_id"])
+    created = await client.post("/v1/chat/sessions", json={"title": HR_SESSION_TITLE})
+    created.raise_for_status()
+    return str(created.json()["session_id"])
 
 
 async def _session_holds_employees_answer(client: httpx.AsyncClient, session_id: str) -> bool:

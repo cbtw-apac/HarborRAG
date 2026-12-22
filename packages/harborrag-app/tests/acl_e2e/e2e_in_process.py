@@ -233,6 +233,7 @@ def _serve(patch: pytest.MonkeyPatch, service: AppService, world: LiveCanaryWorl
     """
 
     def admin_service(*, forget_key: object) -> StubAccessAdminResources:
+        """Serve the world's admin service, refusing any other access service's ``forget_key``."""
         if forget_key != world.access.forget_key:
             raise AssertionError("the lifespan passed another access service's forget_key")
         admin: AccessAdminService = world.admin

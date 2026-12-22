@@ -200,7 +200,7 @@ async def _restart_failure(api_url: str, owner: AsyncEngine, container_id: str) 
 
 
 async def _wait_until_ready(api_url: str, owner: AsyncEngine) -> None:
-    """Wait until both SQL and ``/readyz`` answer, retrying only what ``restart_retries``."""
+    """Wait until SQL and ``/readyz`` both answer, retrying what ``restart_retries`` accepts."""
     async with httpx.AsyncClient(base_url=api_url, timeout=REQUEST_TIMEOUT_SECONDS) as client:
 
         async def ready() -> bool:

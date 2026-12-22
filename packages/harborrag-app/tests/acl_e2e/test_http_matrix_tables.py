@@ -41,6 +41,8 @@ from e2e_stack import (
 )
 from e2e_target import (
     COLUMNS,
+    HR_SESSION_ATTEMPTS,
+    HR_SESSION_TITLE,
     KEY_NAMES,
     MATRIX_REQUESTS,
     SCOPE_PICKS,
@@ -608,6 +610,7 @@ def _message(role: str, content: str, cited: str | None = None) -> dict[str, obj
 
 QUESTION = _message("user", SESSION_QUESTION)
 EMPLOYEES_ANSWER = _message("assistant", "The EMPLOYEES note [1].", "employees")
+RECRUITING_ANSWER = _message("assistant", "The RECRUITING note [1].", "recruiting")
 REDACTED_ANSWER = {**_message("assistant", ""), "redacted": True}
 
 
@@ -618,12 +621,11 @@ REDACTED_ANSWER = {**_message("assistant", ""), "redacted": True}
         ([REDACTED_ANSWER, QUESTION], False),
         ([{**EMPLOYEES_ANSWER, "redacted": True}, QUESTION], False),
         ([EMPLOYEES_ANSWER, _message("user", "CANARY-RECRUITING")], False),
-        ([_message("assistant", "The RECRUITING note [1].", "recruiting"), QUESTION], False),
+        ([RECRUITING_ANSWER, QUESTION], False),
         ([QUESTION], False),
-        (
-            [EMPLOYEES_ANSWER, QUESTION, EMPLOYEES_ANSWER, _message("user", "CANARY-RECRUITING")],
-            False,
-        ),
+        ([EMPLOYEES_ANSWER, QUESTION, REDACTED_ANSWER, QUESTION], True),
+        ([RECRUITING_ANSWER, QUESTION, EMPLOYEES_ANSWER, QUESTION], False),
+        ([QUESTION, EMPLOYEES_ANSWER, QUESTION], False),
     ],
     ids=[
         "employees-answer",
@@ -632,42 +634,76 @@ REDACTED_ANSWER = {**_message("assistant", ""), "redacted": True}
         "other-question",
         "no-employees-citation",
         "unanswered",
-        "longer",
+        "after-older-turns",
+        "older-answer-only",
+        "question-unanswered-again",
     ],
 )
 def test_holds_employees_answer_only_for_the_question_and_an_answer_citing_employees(
     messages: list[dict[str, object]], reused: bool
 ) -> None:
-    """hr.user's session is reused only while it holds its question and an EMPLOYEES-citing answer.
+    """hr.user's session serves while its newest turn is the question and an EMPLOYEES answer.
 
     A redacted answer, as the API lists one made under other access, has no citations;
-    the ``redacted`` flag alone also refuses it.
+    the ``redacted`` flag alone also refuses it. Older turns do not count either way.
 
-    Mutant killed: hr.user's newest answered session reused whatever it asked or however
-    it reads now, so every stack run's ``hr_session`` cell fails for lack of EMPLOYEES.
+    Mutant killed: hr.user's session reused whatever it asked or however it reads now, or
+    for an older answer, so every stack run's ``hr_session`` cell fails for lack of EMPLOYEES.
     """
     assert holds_employees_answer(messages) is reused
 
 
-RECRUITING_ANSWER = _message("assistant", "The RECRUITING note [1].", "recruiting")
+class _ChatApi:
+    """hr.user's chat API: its sessions and the answer each completion stores, in turn.
 
-
-def _new_session_target(answer: dict[str, object]) -> E2eTarget:
-    """Return a stack target whose hr.user has no session yet, and whose new one holds ``answer``.
-
-    The API lists no session, makes ``ses_new`` and answers the question there, then lists
-    ``answer`` and the question as that session's messages, newest first.
+    Attributes:
+        answers: What each completion stores after ``QUESTION``, in order.
+        sessions: Each session's title and messages, newest message first, by session ID
+            in the order made.
+        requests: The method and path of every request served, in order.
     """
-    replies: dict[tuple[str, str], object] = {
-        ("GET", "/v1/chat/sessions"): {"items": []},
-        ("POST", "/v1/chat/sessions"): {"session_id": "ses_new"},
-        ("POST", "/v1/chat/completions"): {},
-        ("GET", "/v1/chat/sessions/ses_new/messages"): {"items": [answer, QUESTION]},
-    }
 
-    def api(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=replies[(request.method, request.url.path)])
+    def __init__(
+        self,
+        answers: list[dict[str, object]],
+        sessions: dict[str, tuple[str, list[dict[str, object]]]] | None = None,
+    ) -> None:
+        self.answers = answers
+        self.sessions = dict(sessions or {})
+        self.requests: list[tuple[str, str]] = []
 
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        """Answer one request as the API would, newest session first, and record it."""
+        call = (request.method, request.url.path)
+        self.requests.append(call)
+        match call:
+            case ("GET", "/v1/chat/sessions"):
+                newest_first = reversed(self.sessions.items())
+                body: object = {
+                    "items": [
+                        {"session_id": sid, "title": title} for sid, (title, _) in newest_first
+                    ]
+                }
+            case ("POST", "/v1/chat/sessions"):
+                self.sessions["ses_new"] = (json.loads(request.content)["title"], [])
+                body = {"session_id": "ses_new"}
+            case ("POST", "/v1/chat/completions"):
+                messages = self.sessions[json.loads(request.content)["session_id"]][1]
+                messages[:0] = [self.answers.pop(0), QUESTION]
+                body = {}
+            case ("GET", path) if path.endswith("/messages"):
+                body = {"items": self.sessions[path.split("/")[-2]][1]}
+            case _:
+                return httpx.Response(404)
+        return httpx.Response(200, json=body)
+
+    def count(self, method: str, path: str) -> int:
+        """Return how many requests had ``method`` and ``path``."""
+        return self.requests.count((method, path))
+
+
+def _hr_session_target(api: _ChatApi) -> E2eTarget:
+    """Return a stack target whose hr.user is served by ``api``."""
     return E2eTarget(
         E2eMode.STACK,
         Credentials({"hr.user": "synthetic"}, {}),
@@ -677,29 +713,95 @@ def _new_session_target(answer: dict[str, object]) -> E2eTarget:
     )
 
 
+async def _hr_session(api: _ChatApi) -> str:
+    """Return the session ``_hr_session`` picks for hr.user over ``api``."""
+    target = _hr_session_target(api)
+    try:
+        return await target._hr_session()
+    finally:
+        await target.aclose()
+
+
 @pytest.mark.asyncio
 async def test_hr_session_new_session_with_an_employees_answer_is_used() -> None:
-    """A session made for the run serves the ``hr_session`` cell once its answer cites EMPLOYEES."""
-    target = _new_session_target(EMPLOYEES_ANSWER)
-    try:
-        assert await target._hr_session() == "ses_new"
-    finally:
-        await target.aclose()
+    """A session made for the run, titled for later runs, serves once its answer cites EMPLOYEES."""
+    api = _ChatApi([EMPLOYEES_ANSWER])
+
+    assert await _hr_session(api) == "ses_new"
+    assert api.sessions["ses_new"][0] == HR_SESSION_TITLE
+    assert api.count("POST", "/v1/chat/completions") == 1
 
 
 @pytest.mark.asyncio
-async def test_hr_session_new_session_without_an_employees_answer_is_refused() -> None:
-    """A new session whose answer cites no EMPLOYEES passage stops the run with the cause.
+async def test_hr_session_answer_without_employees_is_asked_again() -> None:
+    """One answer citing no EMPLOYEES passage is asked again in the same session.
 
-    Mutant killed: the new session returned unchecked, so a stack whose model cites no
-    EMPLOYEES passage fails the ``hr_session`` cell with a false "lacks employees".
+    Mutant killed: setup stopped at the first such answer, so one flaky answer of the
+    stack's chat model failed the whole matrix.
     """
-    target = _new_session_target(RECRUITING_ANSWER)
-    try:
-        with pytest.raises(LookupError, match="no answer citing an employees passage"):
-            await target._hr_session()
-    finally:
-        await target.aclose()
+    api = _ChatApi([RECRUITING_ANSWER, EMPLOYEES_ANSWER])
+
+    assert await _hr_session(api) == "ses_new"
+    assert api.count("POST", "/v1/chat/sessions") == 1
+    assert api.count("POST", "/v1/chat/completions") == 2
+
+
+@pytest.mark.asyncio
+async def test_hr_session_without_an_employees_answer_is_refused_after_the_attempts() -> None:
+    """Answers that never cite EMPLOYEES stop the run with the cause after a bounded number.
+
+    Mutant killed: the session returned unchecked, so a stack whose model cites no
+    EMPLOYEES passage fails the ``hr_session`` cell with a false "lacks employees"; or
+    setup asked without bound.
+    """
+    api = _ChatApi([RECRUITING_ANSWER] * (HR_SESSION_ATTEMPTS + 1))
+
+    with pytest.raises(LookupError, match="got no answer citing an employees passage"):
+        await _hr_session(api)
+    assert api.count("POST", "/v1/chat/completions") == HR_SESSION_ATTEMPTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "left",
+    [[], [RECRUITING_ANSWER, QUESTION], [REDACTED_ANSWER, QUESTION], [QUESTION]],
+    ids=["unused", "no-employees-citation", "redacted", "question-only"],
+)
+async def test_hr_session_resumes_the_session_an_earlier_run_left(
+    left: list[dict[str, object]],
+) -> None:
+    """A run asks in the titled session an earlier run left rather than in a new one.
+
+    Mutant killed: each run made a new session, so every run that failed in setup left one
+    more session no later run uses, and no route deletes it.
+    """
+    api = _ChatApi([EMPLOYEES_ANSWER], {"ses_left": (HR_SESSION_TITLE, list(left))})
+
+    assert await _hr_session(api) == "ses_left"
+    assert api.count("POST", "/v1/chat/sessions") == 0
+    assert api.count("POST", "/v1/chat/completions") == 1
+
+
+@pytest.mark.asyncio
+async def test_hr_session_reuses_a_titled_session_holding_the_answer_without_asking() -> None:
+    """A titled session whose newest turn already cites EMPLOYEES serves with no new turn."""
+    api = _ChatApi([], {"ses_left": (HR_SESSION_TITLE, [EMPLOYEES_ANSWER, QUESTION])})
+
+    assert await _hr_session(api) == "ses_left"
+    assert api.count("POST", "/v1/chat/completions") == 0
+
+
+@pytest.mark.asyncio
+async def test_hr_session_never_asks_in_a_session_the_suite_did_not_make() -> None:
+    """hr.user's other sessions, such as a person's on a shared stack, get no new turn.
+
+    Mutant killed: setup asked in any unused session of hr.user's, so it wrote into a
+    conversation a person started.
+    """
+    api = _ChatApi([EMPLOYEES_ANSWER], {"ses_person": ("", [])})
+
+    assert await _hr_session(api) == "ses_new"
+    assert api.sessions["ses_person"][1] == []
 
 
 def test_context_cache_ttl_defaults_to_and_is_capped_at_60_seconds() -> None:
