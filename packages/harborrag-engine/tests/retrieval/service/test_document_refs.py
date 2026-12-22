@@ -90,7 +90,7 @@ SIGNED_PAGE = "https://example.sharepoint.com/sites/a/Doc.aspx?sourcedoc=%7B1%7D
 SAFE_PAGE = "https://example.sharepoint.com/sites/a/Doc.aspx?sourcedoc=%7B1%7D"
 
 
-def _chunk(web_url: object) -> SimpleNamespace:
+def _chunk(web_url: object, uri: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         document_id="doc_1",
         document_version_id="dv_1",
@@ -101,7 +101,7 @@ def _chunk(web_url: object) -> SimpleNamespace:
         connector_type=SimpleNamespace(value="sharepoint"),
         connection_id="conn_1",
         source_scope_id="scope_1",
-        citation_locator=SimpleNamespace(page_start=None),
+        citation_locator=SimpleNamespace(page_start=None, uri=uri),
     )
 
 
@@ -117,6 +117,21 @@ def _chunk(web_url: object) -> SimpleNamespace:
 def test_url_is_sanitized_by_both_constructors(web_url: str, expected: str | None) -> None:
     from_payload = draft_from_payload(_payload(1, web_url=web_url)).ref.url
     from_chunk = draft_from_chunk(_chunk(web_url)).ref.url
+    assert from_payload == from_chunk == expected
+
+
+@pytest.mark.parametrize(
+    ("uri", "expected"),
+    [
+        (SIGNED_PAGE, SAFE_PAGE),
+        ("https://u:p@example.atlassian.net/browse/ABC-1", None),
+        ("file:///srv/repo/README.md", None),
+    ],
+)
+def test_url_falls_back_to_the_sanitized_locator_uri(uri: str, expected: str | None) -> None:
+    """Non-SharePoint sources carry their link only in the citation locator."""
+    from_payload = draft_from_payload(_payload(1, citation_locator={"uri": uri})).ref.url
+    from_chunk = draft_from_chunk(_chunk(None, uri=uri)).ref.url
     assert from_payload == from_chunk == expected
 
 
