@@ -29,7 +29,7 @@ from harborrag_runtime.testing.acl_world import (
 
 pytestmark = [pytest.mark.graybox, pytest.mark.acl, pytest.mark.asyncio]
 
-CPM_CANARY = "CANARY-CPM"
+EMPLOYEES_CANARY = "CANARY-EMPLOYEES"
 UNAVAILABLE_TEXT = "unavailable: permissions could not be read; retry later"
 _PAYLOAD_INDEX_WARNING = "ignore:Payload indexes have no effect:UserWarning"
 
@@ -47,11 +47,11 @@ def _canary_document_id(source_key: str) -> str:
     return str(canary_document_id(document))
 
 
-def _cpm_chunk_id() -> str:
+def _employees_chunk_id() -> str:
     document = next(
         item
         for item in CANARY_CORPUS.documents
-        if item.source_key == "cpm" and item.name == CANARY_DOCUMENT_NAME
+        if item.source_key == "employees" and item.name == CANARY_DOCUMENT_NAME
     )
     return canary_chunk_id(document, document.superseded_versions + 1)
 
@@ -59,14 +59,14 @@ def _cpm_chunk_id() -> str:
 BY_ID_TOOLS: dict[str, tuple[Callable[[str], dict[str, object]], str]] = {
     "fetch_evidence": (
         lambda identifier: {"items": [{"chunk_id": identifier}]},
-        _cpm_chunk_id(),
+        _employees_chunk_id(),
     ),
     "get_document_context": (
         lambda identifier: {"document_id": identifier},
-        _canary_document_id("cpm"),
+        _canary_document_id("employees"),
     ),
 }
-"""Each by-ID tool, how it takes an ID, and the ID of CPM's active canary chunk or document."""
+"""Each by-ID tool, how it takes an ID, and the ID of EMPLOYEES's active canary chunk or document."""
 
 
 def _without_ids(result: Mapping[str, object] | None, *identifiers: str) -> str:
@@ -101,7 +101,7 @@ async def test_by_id_tools_read_in_scope_and_answer_out_of_grant_like_missing(to
     The tools run over the canary world: an embedded Qdrant, the corpus's permission store
     and real readers whose final check runs with the scope the registry opened.
 
-    Kills: the by-ID final check skipped, which hands eng.user the CPM text, and a distinct
+    Kills: the by-ID final check skipped, which hands eng.user the EMPLOYEES text, and a distinct
     answer for an existing document outside the grants.
     """
     arguments, known_id = BY_ID_TOOLS[tool]
@@ -115,8 +115,8 @@ async def test_by_id_tools_read_in_scope_and_answer_out_of_grant_like_missing(to
                 hidden = (await eng.call_tool(tool, arguments(known_id))).structured_content
                 missing = (await eng.call_tool(tool, arguments(random_id))).structured_content
 
-    assert CPM_CANARY in json.dumps(granted)
-    assert CPM_CANARY not in json.dumps(hidden)
+    assert EMPLOYEES_CANARY in json.dumps(granted)
+    assert EMPLOYEES_CANARY not in json.dumps(hidden)
     assert _without_ids(hidden, known_id) == _without_ids(missing, random_id)
 
 
@@ -143,7 +143,7 @@ async def test_by_id_tools_answer_a_permission_outage_as_unavailable(tool: str) 
                 with pytest.raises(ToolError) as raised:
                     await hr.call_tool(tool, arguments(known_id))
 
-    assert CPM_CANARY in json.dumps(granted)
+    assert EMPLOYEES_CANARY in json.dumps(granted)
     assert str(raised.value) == UNAVAILABLE_TEXT
     assert world.store.calls["load_key"] == key_lookups
     assert world.store.calls["document_facts"] > fact_lookups

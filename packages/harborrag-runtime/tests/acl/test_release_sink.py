@@ -45,9 +45,9 @@ from harborrag_core.ports.canary import SinkSource
 from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
     PROJECT_INTERNAL,
+    TENANT_A,
     CanaryDocument,
     CanaryProject,
     CanarySource,
@@ -71,7 +71,7 @@ from harborrag_runtime.testing.acl_release_sink import CANARY_SOURCE_TYPE
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-CBTW_ID = TenantId(CBTW)
+TENANT_A_ID = TenantId(TENANT_A)
 DOCUMENTS_PER_SOURCE = 3
 """The canary document and two notes of every corpus source."""
 FOREIGN_KEY = "foreign"
@@ -320,20 +320,22 @@ async def test_sink_remove_source_purges_its_points_and_rows(live_world: LiveCan
     another graph, which leaves the source's graph records.
     """
     rows = await live_world.row_counts()
-    points = await live_world.point_count(CBTW)
+    points = await live_world.point_count(TENANT_A)
     graph = _graph_scopes(live_world)
     await live_world.add_extra_source("extra")
-    assert await live_world.point_count(CBTW) > points
+    assert await live_world.point_count(TENANT_A) > points
     assert _graph_scopes(live_world)[EXTRA_SCOPE] > 0
 
     await live_world.sink.remove_source(
-        await _held(live_world, CBTW_ID, "extra"), tenant_id=CBTW_ID
+        await _held(live_world, TENANT_A_ID, "extra"), tenant_id=TENANT_A_ID
     )
 
-    assert await live_world.point_count(CBTW) == points
+    assert await live_world.point_count(TENANT_A) == points
     assert await live_world.row_counts() == rows
     assert _graph_scopes(live_world) == graph
-    assert "extra" not in {source.source_key for source in await live_world.sink.sources(CBTW_ID)}
+    assert "extra" not in {
+        source.source_key for source in await live_world.sink.sources(TENANT_A_ID)
+    }
 
 
 async def test_sink_retried_removal_runs_the_failed_cleanup_and_leaves_no_point(
@@ -348,21 +350,21 @@ async def test_sink_retried_removal_runs_the_failed_cleanup_and_leaves_no_point(
     itself, which purges the rows of the already retired documents and leaves their points.
     """
     rows = await live_world.row_counts()
-    points = await live_world.point_count(CBTW)
+    points = await live_world.point_count(TENANT_A)
     graph = _graph_scopes(live_world)
     await live_world.add_extra_source("extra")
     _fail_vector_cleanup_once(monkeypatch)
     with pytest.raises(ConnectionRemovalIncompleteError):
         await live_world.sink.remove_source(
-            await _held(live_world, CBTW_ID, "extra"), tenant_id=CBTW_ID
+            await _held(live_world, TENANT_A_ID, "extra"), tenant_id=TENANT_A_ID
         )
-    assert "extra" in {source.source_key for source in await live_world.sink.sources(CBTW_ID)}
+    assert "extra" in {source.source_key for source in await live_world.sink.sources(TENANT_A_ID)}
 
     await live_world.sink.remove_source(
-        await _held(live_world, CBTW_ID, "extra"), tenant_id=CBTW_ID
+        await _held(live_world, TENANT_A_ID, "extra"), tenant_id=TENANT_A_ID
     )
 
-    assert await live_world.point_count(CBTW) == points
+    assert await live_world.point_count(TENANT_A) == points
     assert await live_world.row_counts() == rows
     assert _graph_scopes(live_world) == graph
 
@@ -373,15 +375,15 @@ async def test_purge_waits_for_claimed_cleanup_and_retries_its_failure(
 ) -> None:
     """Preserve a claimed job's document until its points can be deleted, even on retry."""
     rows = await live_world.row_counts()
-    points = await live_world.point_count(CBTW)
+    points = await live_world.point_count(TENANT_A)
     await live_world.add_extra_source("extra")
-    source = await _held(live_world, CBTW_ID, "extra")
+    source = await _held(live_world, TENANT_A_ID, "extra")
     worker = _PausedCleanupWorker(monkeypatch)
     try:
         with pytest.raises(ConnectionRemovalIncompleteError):
-            await live_world.sink.remove_source(source, tenant_id=CBTW_ID)
-        assert await _held(live_world, CBTW_ID, "extra") == source
-        assert await live_world.point_count(CBTW) > points
+            await live_world.sink.remove_source(source, tenant_id=TENANT_A_ID)
+        assert await _held(live_world, TENANT_A_ID, "extra") == source
+        assert await live_world.point_count(TENANT_A) > points
         if fails:
             _fail_vector_cleanup_once(monkeypatch)
     finally:
@@ -389,8 +391,8 @@ async def test_purge_waits_for_claimed_cleanup_and_retries_its_failure(
 
     assert batch.failed == int(fails)
     assert batch.completed == int(not fails)
-    await live_world.sink.remove_source(source, tenant_id=CBTW_ID)
-    assert await live_world.point_count(CBTW) == points
+    await live_world.sink.remove_source(source, tenant_id=TENANT_A_ID)
+    assert await live_world.point_count(TENANT_A) == points
     assert await live_world.row_counts() == rows
 
 
@@ -406,20 +408,20 @@ async def test_sink_ingest_runs_the_cleanup_a_failed_ingest_left_for_a_stray_doc
     Mutant killed: ``ingest`` running the cleanup only for documents it retires itself,
     which never runs the failed job again and keeps the stray's points through every reset.
     """
-    points = await live_world.point_count(CBTW)
+    points = await live_world.point_count(TENANT_A)
     graph = _versioned_graph_scopes(live_world)
-    tech = await _held(live_world, CBTW_ID, "tech")
+    tech = await _held(live_world, TENANT_A_ID, "tech")
     documents = _documents(CANARY_CORPUS.source("tech"))
-    await live_world.sink.ingest(tech, [*documents, STRAY], tenant_id=CBTW_ID)
-    assert await live_world.point_count(CBTW) > points
+    await live_world.sink.ingest(tech, [*documents, STRAY], tenant_id=TENANT_A_ID)
+    assert await live_world.point_count(TENANT_A) > points
     _fail_vector_cleanup_once(monkeypatch)
 
     with pytest.raises(HarborError) as failed:
-        await live_world.sink.ingest(tech, documents, tenant_id=CBTW_ID)
-    await live_world.sink.ingest(tech, documents, tenant_id=CBTW_ID)
+        await live_world.sink.ingest(tech, documents, tenant_id=TENANT_A_ID)
+    await live_world.sink.ingest(tech, documents, tenant_id=TENANT_A_ID)
 
     assert str(failed.value) == "canary source tech could not clean a retired document"
-    assert await live_world.point_count(CBTW) == points
+    assert await live_world.point_count(TENANT_A) == points
     assert _versioned_graph_scopes(live_world) == graph
 
 
@@ -436,16 +438,16 @@ async def test_sink_refuses_every_call_for_a_tenant_outside_the_corpus(
     """
     rows = await live_world.row_counts()
     points = await _point_counts(live_world)
-    cpm = await _held(live_world, CBTW_ID, "cpm")
+    employees = await _held(live_world, TENANT_A_ID, "employees")
     for tenant in OUTSIDE_TENANTS:
         tenant_id = TenantId(tenant)
         calls = (
             live_world.sink.sources(tenant_id),
-            live_world.sink.ensure_project(CanaryProject(PROJECT_A, "AUTA", tenant)),
-            live_world.sink.ensure_source(CANARY_CORPUS.source("cpm"), tenant_id=tenant_id),
-            live_world.sink.remove_source(cpm, tenant_id=tenant_id),
+            live_world.sink.ensure_project(CanaryProject(PROJECT_A, "Project A", tenant)),
+            live_world.sink.ensure_source(CANARY_CORPUS.source("employees"), tenant_id=tenant_id),
+            live_world.sink.remove_source(employees, tenant_id=tenant_id),
             live_world.sink.ingest(
-                cpm, _documents(CANARY_CORPUS.source("cpm")), tenant_id=tenant_id
+                employees, _documents(CANARY_CORPUS.source("employees")), tenant_id=tenant_id
             ),
         )
         for call in calls:
@@ -469,9 +471,9 @@ async def test_a_second_world_on_a_reset_database_refuses_documents_it_does_not_
     Mutant killed: the sink's check of active documents and their points skipped, which
     lets the second world open with no point at all and every search empty.
     """
-    assert await live_world.point_count(CBTW) > 0
+    assert await live_world.point_count(TENANT_A) > 0
 
-    with pytest.raises(HarborError, match=r"^canary source cpm has documents with no points"):
+    with pytest.raises(HarborError, match=r"^canary source employees has documents with no points"):
         async with live_canary_world(live_endpoints):
             pass
 
@@ -479,19 +481,19 @@ async def test_a_second_world_on_a_reset_database_refuses_documents_it_does_not_
 async def test_sink_refuses_to_remove_a_source_a_grant_names(live_world: LiveCanaryWorld) -> None:
     """A source that a grant names is refused as in use, and nothing of it is removed.
 
-    Mutant killed: the grant check dropped, which purges the CPM documents and points
+    Mutant killed: the grant check dropped, which purges the EMPLOYEES documents and points
     before the grant's foreign key stops the connection delete.
     """
     rows = await live_world.row_counts()
-    points = await live_world.point_count(CBTW)
-    cpm = await _held(live_world, CBTW_ID, "cpm")
+    points = await live_world.point_count(TENANT_A)
+    employees = await _held(live_world, TENANT_A_ID, "employees")
 
     with pytest.raises(HarborInUseError) as refused:
-        await live_world.sink.remove_source(cpm, tenant_id=CBTW_ID)
+        await live_world.sink.remove_source(employees, tenant_id=TENANT_A_ID)
 
     assert refused.value.details["grant_ids"]
     assert await live_world.row_counts() == rows
-    assert await live_world.point_count(CBTW) == points
+    assert await live_world.point_count(TENANT_A) == points
 
 
 async def test_sink_lists_every_source_the_tenant_holds(
@@ -506,7 +508,7 @@ async def test_sink_lists_every_source_the_tenant_holds(
         await SqlConnectionRepository(create_session_factory(owner)).put(
             Connection(
                 id="src_someone_else",
-                tenant_id=CBTW,
+                tenant_id=TENANT_A,
                 project_id=PROJECT_INTERNAL,
                 connection_id=FOREIGN_KEY,
                 source_key=default_source_key(PROJECT_INTERNAL, FOREIGN_KEY),
@@ -516,9 +518,9 @@ async def test_sink_lists_every_source_the_tenant_holds(
             create_only=True,
         )
 
-    held = {source.source_key: source for source in await live_world.sink.sources(CBTW_ID)}
+    held = {source.source_key: source for source in await live_world.sink.sources(TENANT_A_ID)}
 
-    expected = {source.key for source in CANARY_CORPUS.sources if _tenant(source) == CBTW_ID}
+    expected = {source.key for source in CANARY_CORPUS.sources if _tenant(source) == TENANT_A_ID}
     assert set(held) == expected | {FOREIGN_KEY}
     assert held[FOREIGN_KEY] == SinkSource(
         FOREIGN_KEY, ProjectId(PROJECT_INTERNAL), SourceId("src_someone_else")
@@ -539,11 +541,11 @@ async def test_sink_refuses_a_source_of_a_project_the_tenant_lacks(
     unknown = SinkSource("stray", ProjectId(PROJECT_INTERNAL), SourceId("src_stray"))
 
     with pytest.raises(UnknownReferenceError):
-        await live_world.sink.ensure_source(stray, tenant_id=CBTW_ID)
+        await live_world.sink.ensure_source(stray, tenant_id=TENANT_A_ID)
     with pytest.raises(HarborNotFoundError):
-        await live_world.sink.remove_source(unknown, tenant_id=CBTW_ID)
+        await live_world.sink.remove_source(unknown, tenant_id=TENANT_A_ID)
     with pytest.raises(HarborNotFoundError):
-        await live_world.sink.ingest(unknown, [], tenant_id=CBTW_ID)
+        await live_world.sink.ingest(unknown, [], tenant_id=TENANT_A_ID)
     with pytest.raises(KeyError):
         await live_world.add_extra_source("stray")
 
@@ -558,11 +560,11 @@ async def test_sink_ingest_raises_naming_the_source_when_nothing_is_published(
     Mutant killed: the release outcome ignored, so a document that was never published
     passes as ingested.
     """
-    tech = await _held(live_world, CBTW_ID, "tech")
+    tech = await _held(live_world, TENANT_A_ID, "tech")
     blank = CanaryDocument("tech", "blank.md", "   ")
 
     with pytest.raises(HarborError) as failed:
-        await live_world.sink.ingest(tech, [blank], tenant_id=CBTW_ID)
+        await live_world.sink.ingest(tech, [blank], tenant_id=TENANT_A_ID)
 
     assert str(failed.value) == "canary source tech was not published"
     assert "blank.md" not in str(failed.value)

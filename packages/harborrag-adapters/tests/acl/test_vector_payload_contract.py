@@ -35,7 +35,7 @@ from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.testing.label_fakes import InMemoryVectorPayloads
 from harborrag_engine.ingestion import EVIDENCE_INDEX, VectorProjectionPolicy
 
-TENANT = "CANARY-CBTW"
+TENANT = "CANARY-TENANT-A"
 DOCUMENTS = ("doc-alpha", "doc-beta")
 LABELS = SourceLabels(tenant_id=TENANT, project_id="project-one", source_id="source-one")
 OTHER_LABELS = SourceLabels(tenant_id=TENANT, project_id="project-one", source_id="source-two")

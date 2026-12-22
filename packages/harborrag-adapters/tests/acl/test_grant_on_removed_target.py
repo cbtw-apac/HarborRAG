@@ -36,8 +36,8 @@ from harborrag_core.security.access_admin import AuditActor, NewGrant
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
-    CBTW,
     PROJECT_A,
+    TENANT_A,
     canary_project_id,
     canary_source_id,
 )
@@ -50,11 +50,11 @@ from .test_access_admin_store_actor_contract import _HeldStore, _wait_until_bloc
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
 ON_EVERY_DATABASE = pytest.mark.parametrize("world_backend", SQL_WORLD_BACKENDS, indirect=True)
-CBTW_ID = TenantId(CBTW)
+TENANT_A_ID = TenantId(TENANT_A)
 AT = CANARY_ISSUED_AT + timedelta(days=1)
 OPERATOR = AuditActor.system("test-operator")
 PROJECT = canary_project_id(PROJECT_A)
-CPM = canary_source_id("cpm")
+EMPLOYEES = canary_source_id("employees")
 HANG_GUARD_SECONDS = 15.0
 
 
@@ -83,7 +83,9 @@ def _grant(world: SqlCanaryWorld, target: ResourceRef) -> NewGrant:
 
 async def _source_key(engine: AsyncEngine) -> str:
     async with engine.connect() as connection:
-        key = await connection.scalar(sa.select(SourceRow.source_key).where(SourceRow.id == CPM))
+        key = await connection.scalar(
+            sa.select(SourceRow.source_key).where(SourceRow.id == EMPLOYEES)
+        )
     assert key is not None
     return key
 
@@ -99,12 +101,15 @@ async def test_a_source_being_removed_takes_no_grant_and_a_kept_one_does(
     world = await _seeded(engine)
     sessions = create_session_factory(engine)
     connections, store = SqlConnectionRepository(sessions), SqlAccessAdminStore(sessions)
-    key, grant = await _source_key(engine), _grant(world, ResourceRef(CBTW_ID, PROJECT, CPM))
-    await connections.set_status(tenant_id=CBTW, source_key=key, status="deleting")
+    key, grant = (
+        await _source_key(engine),
+        _grant(world, ResourceRef(TENANT_A_ID, PROJECT, EMPLOYEES)),
+    )
+    await connections.set_status(tenant_id=TENANT_A, source_key=key, status="deleting")
 
     with pytest.raises(UnknownReferenceError, match="being removed") as refusal:
         await store.apply(grant, actor=OPERATOR, at=AT)
-    await connections.set_status(tenant_id=CBTW, source_key=key, status="deleted")
+    await connections.set_status(tenant_id=TENANT_A, source_key=key, status="deleted")
 
     assert refusal.value.details == {"field": "source_id"}
     assert await store.apply(grant, actor=OPERATOR, at=AT)
@@ -119,13 +124,15 @@ async def test_a_project_being_removed_takes_no_grant_until_its_job_ends(
     world = await _seeded(engine)
     sessions = create_session_factory(engine)
     jobs, store = SqlJobRepository(sessions), SqlAccessAdminStore(sessions)
-    grant = _grant(world, ResourceRef(CBTW_ID, PROJECT, CPM if target == "source" else None))
+    grant = _grant(
+        world, ResourceRef(TENANT_A_ID, PROJECT, EMPLOYEES if target == "source" else None)
+    )
     job = Job(
         id="job_cascade",
         source_id=PROJECT,
         project_id=PROJECT,
         job_type="delete_project",
-        tenant_id=CBTW,
+        tenant_id=TENANT_A,
         status="running",
     )
     await jobs.save(job)
@@ -145,10 +152,10 @@ async def test_a_project_row_kept_by_a_grant_says_so(engine: AsyncEngine) -> Non
     world = await _seeded(engine)
     sessions = create_session_factory(engine)
     store = SqlAccessAdminStore(sessions)
-    await store.apply(_grant(world, ResourceRef(CBTW_ID, PROJECT)), actor=OPERATOR, at=AT)
+    await store.apply(_grant(world, ResourceRef(TENANT_A_ID, PROJECT)), actor=OPERATOR, at=AT)
 
     with pytest.raises(HarborInUseError, match="connection or an access grant"):
-        await SqlProjectRepository(sessions).delete(PROJECT, tenant_ids=frozenset({CBTW}))
+        await SqlProjectRepository(sessions).delete(PROJECT, tenant_ids=frozenset({TENANT_A}))
 
 
 @pytest.mark.integration
@@ -164,14 +171,14 @@ async def test_a_claim_waits_for_a_grant_that_is_being_stored(acl_postgres_url: 
         world = await _seeded(engine)
         sessions = create_session_factory(engine)
         held, key = _HeldStore(sessions), await _source_key(engine)
-        grant = _grant(world, ResourceRef(CBTW_ID, PROJECT, CPM))
+        grant = _grant(world, ResourceRef(TENANT_A_ID, PROJECT, EMPLOYEES))
         connections = SqlConnectionRepository(sessions)
         async with asyncio.timeout(HANG_GUARD_SECONDS):
             granting = asyncio.create_task(held.apply(grant, actor=OPERATOR, at=AT))
             await held.written.wait()
             claiming = asyncio.create_task(
                 connections.set_status(
-                    tenant_id=CBTW,
+                    tenant_id=TENANT_A,
                     source_key=key,
                     status="deleting",
                     only_from=frozenset({"active"}),
@@ -181,7 +188,7 @@ async def test_a_claim_waits_for_a_grant_that_is_being_stored(acl_postgres_url: 
             held.release.set()
             assert await granting
             assert await claiming
-        named = await held.grants_naming(CBTW_ID, project_id=PROJECT, source_id=CPM)
+        named = await held.grants_naming(TENANT_A_ID, project_id=PROJECT, source_id=EMPLOYEES)
     finally:
         await engine.dispose()
 
@@ -196,10 +203,10 @@ async def test_a_grant_waits_for_a_claim_that_is_being_stored(acl_postgres_url: 
     try:
         world = await _seeded(engine)
         store = SqlAccessAdminStore(create_session_factory(engine))
-        grant = _grant(world, ResourceRef(CBTW_ID, PROJECT, CPM))
+        grant = _grant(world, ResourceRef(TENANT_A_ID, PROJECT, EMPLOYEES))
         async with asyncio.timeout(HANG_GUARD_SECONDS), engine.connect() as claim:
             await claim.execute(
-                sa.update(SourceRow).where(SourceRow.id == CPM).values(status="deleting")
+                sa.update(SourceRow).where(SourceRow.id == EMPLOYEES).values(status="deleting")
             )
             granting = asyncio.create_task(store.apply(grant, actor=OPERATOR, at=AT))
             await _wait_until_blocked(engine)

@@ -56,7 +56,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.ports.canary import SinkSource
 from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CBTW, canary_documents
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, canary_documents
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_engine.security import (
     AccessAdminOptions,
@@ -67,11 +67,13 @@ from harborrag_engine.security import (
 
 WORKER_ROOT = PurePosixPath("/data/sources")
 STAMP = datetime(2026, 12, 1, tzinfo=UTC)
-TENANT = TenantId(CBTW)
-CPM = next(source for source in CANARY_CORPUS.sources if source.key == "cpm")
-PROJECT = next(project for project in CANARY_CORPUS.projects if project.key == CPM.project_key)
-DOCUMENTS = canary_documents(CPM)
-SOURCE_FOLDER = f"{CANARY_FOLDER}/{CBTW}/cpm"
+TENANT = TenantId(TENANT_A)
+EMPLOYEES = next(source for source in CANARY_CORPUS.sources if source.key == "employees")
+PROJECT = next(
+    project for project in CANARY_CORPUS.projects if project.key == EMPLOYEES.project_key
+)
+DOCUMENTS = canary_documents(EMPLOYEES)
+SOURCE_FOLDER = f"{CANARY_FOLDER}/{TENANT_A}/employees"
 _WORD = re.compile(r"[a-z0-9]+")
 
 
@@ -448,7 +450,7 @@ def hit(name: str, text: str) -> SearchHit:
     )
 
 
-def sink_source(key: str = "cpm") -> SinkSource:
+def sink_source(key: str = "employees") -> SinkSource:
     """Return the canary project's source ``key`` as the sink reports it."""
     return SinkSource(key, ProjectId(PROJECT.key), SourceId(f"src_{key}"))
 

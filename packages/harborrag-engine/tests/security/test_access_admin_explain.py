@@ -31,7 +31,7 @@ from .admin_world import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl, pytest.mark.asyncio]
 
-CPM = canary_source_id("cpm")
+EMPLOYEES = canary_source_id("employees")
 TECH = canary_source_id("tech")
 
 
@@ -45,7 +45,7 @@ class _NoActiveVersionStore(InMemoryAccessStore):
         return {key: replace(value, active_version_id=None) for key, value in facts.items()}
 
 
-def _document(world: AdminWorld, source_key: str = "cpm") -> DocumentId:
+def _document(world: AdminWorld, source_key: str = "employees") -> DocumentId:
     return world.store.document(source_key, CANARY_DOCUMENT_NAME).document_id
 
 
@@ -71,7 +71,7 @@ async def test_a_missing_grant_is_the_reason_even_without_an_active_version(
 
     assert (explanation.allowed, explanation.grant_id) == (False, None)
     assert explanation.reason is reason
-    assert explanation.labels.source_id == str(CPM)
+    assert explanation.labels.source_id == str(EMPLOYEES)
 
 
 async def test_a_live_personal_key_is_explained_by_its_users_grant() -> None:
@@ -84,9 +84,9 @@ async def test_a_live_personal_key_is_explained_by_its_users_grant() -> None:
     )
 
     assert explanation.allowed
-    assert explanation.grant_id == await grant_of(world.store, "HR", CPM)
+    assert explanation.grant_id == await grant_of(world.store, "HR", EMPLOYEES)
     assert explanation.reason is None
-    assert explanation.labels.source_id == str(CPM)
+    assert explanation.labels.source_id == str(EMPLOYEES)
 
 
 async def test_a_service_key_is_explained_by_its_groups_grant() -> None:
@@ -119,7 +119,7 @@ async def test_a_dead_key_reads_nothing_whatever_its_owner_may_read(ending: str)
 
     assert (explanation.allowed, explanation.grant_id) == (False, None)
     assert explanation.reason is DenyReason.KEY_NOT_LIVE
-    assert explanation.labels.source_id == str(CPM)
+    assert explanation.labels.source_id == str(EMPLOYEES)
 
 
 async def test_a_key_of_another_environment_reads_nothing_here() -> None:

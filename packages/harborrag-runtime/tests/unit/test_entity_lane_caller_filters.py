@@ -100,16 +100,16 @@ async def test_enrichment_keeps_the_callers_scope_filter() -> None:
 
 @pytest.mark.asyncio
 async def test_selection_keeps_only_entity_evidence_the_fields_trace_allows() -> None:
-    """What retrieve() builds from ``fields.skill_set == banking`` once traced to AUTA-1."""
-    banking = _evidence("banking-chunk", source_item_id="AUTA-1")
-    retail = _evidence("retail-chunk", source_item_id="AUTA-2")
+    """What retrieve() builds from ``fields.skill_set == banking`` once traced to ALPHA-1."""
+    banking = _evidence("banking-chunk", source_item_id="ALPHA-1")
+    retail = _evidence("retail-chunk", source_item_id="ALPHA-2")
     search, _ = _search(
         (banking, retail),
         {"node-a": ("banking-chunk",), "node-b": ("retail-chunk",)},
         (entity_hit("node-a"), entity_hit("node-b")),
     )
     facet = VectorFilter(must=[VectorFilterCondition(field="facet.stage", value="round 2")])
-    traced = SourceFieldTrace.scope(("AUTA-1",), None)
+    traced = SourceFieldTrace.scope(("ALPHA-1",), None)
 
     out = await search.expand(
         (_candidate(banking),),

@@ -45,7 +45,7 @@ from harborrag_core.testing.access_fakes import InMemoryAccessStore
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-TENANT = TenantId("CANARY-CBTW")
+TENANT = TenantId("CANARY-TENANT-A")
 
 
 def build() -> tuple[InMemoryAccessStore, dict[str, str]]:
@@ -312,7 +312,7 @@ async def test_fake_document_facts_of_no_ids_skips_the_store() -> None:
 async def test_put_document_is_visible_to_document_facts() -> None:
     """Kills a ``put_document`` that stores nothing, so a final check cannot see the document."""
     store, _ = build()
-    existing = store.document("cpm", CANARY_DOCUMENT_NAME)
+    existing = store.document("employees", CANARY_DOCUMENT_NAME)
     added = DocumentFacts(DocumentId("doc-added"), existing.labels, existing.active_version_id)
 
     store.put_document(added)

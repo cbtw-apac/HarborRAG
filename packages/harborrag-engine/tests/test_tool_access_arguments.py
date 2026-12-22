@@ -33,7 +33,7 @@ MALFORMED_LISTS = {
     "non_ascii": ["src\u00e7"],
     "padded_over_128": [" " + "x" * 128],
     "nul": ["src\u0000canary"],
-    "trailing_newline": ["src_canary_cpm\n"],
+    "trailing_newline": ["src_canary_employees\n"],
 }
 """Each way a project or source list can be malformed, by test ID."""
 ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
@@ -84,17 +84,17 @@ def test_access_request_ignores_identity_arguments() -> None:
 
 
 def test_access_request_reads_project_and_source_narrowing() -> None:
-    """Kills: the narrowing ignored, so eng.user naming CPM gets its whole scope, not not-found."""
+    """Kills: the narrowing ignored, so eng.user naming EMPLOYEES gets its whole scope, not not-found."""
     request = access_request(
         "vector_search",
-        {"query": "q", "project_ids": ["canary-project-a"], "source_ids": ["src_canary_cpm"]},
+        {"query": "q", "project_ids": ["canary-project-a"], "source_ids": ["src_canary_employees"]},
     )
 
     assert request == AccessRequest(
         Action.SEARCH,
         narrowing=Narrowing(
             project_ids=frozenset({ProjectId("canary-project-a")}),
-            source_ids=frozenset({SourceId("src_canary_cpm")}),
+            source_ids=frozenset({SourceId("src_canary_employees")}),
         ),
     )
 
@@ -135,7 +135,7 @@ def test_list_sources_source_ids_are_not_acl_narrowing() -> None:
     Kills: narrowing read for every tool, so hr.user filtering ``list_sources`` by a source
     scope it may read answers not found.
     """
-    request = access_request("list_sources", {"source_ids": ["canary-cpm"]})
+    request = access_request("list_sources", {"source_ids": ["canary-employees"]})
 
     assert request == AccessRequest(Action.SEARCH)
 

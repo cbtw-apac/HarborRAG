@@ -42,7 +42,7 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 
-TENANT = TenantId("CANARY-CBTW")
+TENANT = TenantId("CANARY-TENANT-A")
 CONTEXT = StorageOperationContext.for_access(reader_access(TENANT))
 DENSE = [1.0, 0.0, 0.0]
 POINT_ID = "0c110381-800c-4f97-a8ba-467de0156db3"

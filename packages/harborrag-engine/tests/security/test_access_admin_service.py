@@ -84,7 +84,7 @@ from .fake_clock import FakeClock
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 NOT_FOUND = "not found"
-CPM = canary_source_id("cpm")
+EMPLOYEES = canary_source_id("employees")
 
 
 async def _bootstrapped(group_name: str = DEFAULT_ADMIN_GROUP) -> tuple[AdminWorld, CallerAccess]:
@@ -810,7 +810,7 @@ async def test_explain_unknown_or_foreign_user_or_document_is_identical_not_foun
     world = corpus_world()
     actor = await world.actor("acl.admin")
     user_id = world.store.user_id("hr.user")
-    document_id = world.store.document("cpm", CANARY_DOCUMENT_NAME).document_id
+    document_id = world.store.document("employees", CANARY_DOCUMENT_NAME).document_id
     if case == "unknown_user":
         user_id = new_user_id()
     elif case == "foreign_user":
@@ -853,13 +853,13 @@ async def test_explain_document_without_active_version_is_not_active() -> None:
     explanation = await admin.explain(
         actor,
         user_id=store.user_id("hr.user"),
-        document_id=store.document("cpm", CANARY_DOCUMENT_NAME).document_id,
+        document_id=store.document("employees", CANARY_DOCUMENT_NAME).document_id,
     )
 
     assert explanation.allowed is False
     assert explanation.grant_id is None
     assert explanation.reason is DenyReason.NOT_ACTIVE
-    assert explanation.labels.source_id == str(CPM)
+    assert explanation.labels.source_id == str(EMPLOYEES)
 
 
 @pytest.mark.asyncio
