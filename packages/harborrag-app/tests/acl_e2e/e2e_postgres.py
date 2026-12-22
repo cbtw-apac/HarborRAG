@@ -34,6 +34,8 @@ POSTGRES_STOP_VARIABLE = "HARBORRAG_E2E_POSTGRES_STOP_COMMAND"
 POSTGRES_START_VARIABLE = "HARBORRAG_E2E_POSTGRES_START_COMMAND"
 READY_AFTER_START = timedelta(minutes=5)
 """Temporal shares PostgreSQL, so readiness waits on it too."""
+FATAL_SQLSTATES = frozenset({"28000", "28P01", "3D000"})
+"""A refused login, a refused password and an unknown database: no restart fixes them."""
 INSPECT = (
     "{{.Id}} {{.State.Running}} "
     '{{if or .HostConfig.AutoRemove (index .HostConfig "Tmpfs")}}ephemeral{{else}}persistent{{end}}'
@@ -158,8 +160,9 @@ async def stack_postgres_stopped(
     """Restart the verified container on exit and wait for both SQL and API readiness.
 
     When the block fails, its own error is raised even if the restart fails too; the
-    restart failure is added to it as a note that names only the error's type, so a leak
-    the block found is never hidden behind a Docker or readiness error.
+    restart failure is added to it as a note that names the step and the error's type,
+    never its message, so a leak the block found is never hidden behind a Docker or
+    readiness error.
     """
     inspection = await _docker("inspect", "--type", "container", "--format", INSPECT, container)
     container_id = checked_container_id(owner.url, inspection)
@@ -167,44 +170,89 @@ async def stack_postgres_stopped(
         await _docker("stop", container_id)
         yield
     except BaseException as failure:
-        try:
-            await _restart(api_url, owner, container_id)
-        except Exception as restart:
-            failure.add_note(
-                f"Restarting PostgreSQL after the failure also failed: {type(restart).__name__}"
-            )
+        note = await _restart_failure(api_url, owner, container_id)
+        if note is not None:
+            failure.add_note(note)
         raise
-    await _restart(api_url, owner, container_id)
-
-
-async def _restart(api_url: str, owner: AsyncEngine, container_id: str) -> None:
-    """Start the stopped container and wait until both SQL and ``/readyz`` answer."""
-    import asyncpg
-
     await _docker("start", container_id)
+    await _wait_until_ready(api_url, owner)
+
+
+async def _restart_failure(api_url: str, owner: AsyncEngine, container_id: str) -> str | None:
+    """Restart PostgreSQL after a failed block; describe the restart if it fails too.
+
+    Returns:
+        ``None`` once SQL and ``/readyz`` answer again, else a note naming the step that
+        failed and its error's type, and warning that PostgreSQL may still be down.
+    """
+    step = "docker start"
+    try:
+        await _docker("start", container_id)
+        step = "the wait for SQL and /readyz"
+        await _wait_until_ready(api_url, owner)
+    except Exception as restart:
+        return (
+            f"Restarting PostgreSQL after the failure also failed at {step} "
+            f"({type(restart).__name__}). PostgreSQL may still be down: start the container "
+            "and check /readyz before the next run."
+        )
+    return None
+
+
+async def _wait_until_ready(api_url: str, owner: AsyncEngine) -> None:
+    """Wait until both SQL and ``/readyz`` answer, retrying only what ``restart_retries``."""
     async with httpx.AsyncClient(base_url=api_url, timeout=REQUEST_TIMEOUT_SECONDS) as client:
 
         async def ready() -> bool:
-            """Tell whether SQL and ``/readyz`` answer, retrying what a restart raises.
-
-            SQLAlchemy passes a connect error on unwrapped. PostgreSQL can answer the
-            readiness probe's SSLRequest while it still refuses sessions with
-            ``CannotConnectNowError``. A socket the server or Docker's port proxy drops
-            raises ``OSError``, or ``ConnectionDoesNotExistError`` when it is lost
-            mid-handshake. A failed query raises a ``DBAPIError``. A refused password or
-            an unknown database still fails at once.
-            """
+            """Tell whether SQL and ``/readyz`` answer; raise what no restart fixes."""
             try:
                 async with owner.connect() as connection:
                     await connection.execute(select(1))
                 return (await client.get("/readyz")).status_code == httpx.codes.OK
-            except (
-                asyncpg.CannotConnectNowError,
-                asyncpg.ConnectionDoesNotExistError,
-                DBAPIError,
-                OSError,
-                httpx.TransportError,
-            ):
+            except Exception as error:
+                if not restart_retries(error):
+                    raise
                 return False
 
         await wait_for(ready, within=READY_AFTER_START, what="SQL and /readyz recovery")
+
+
+def restart_retries(error: BaseException) -> bool:
+    """Tell whether ``error`` is one a restarting PostgreSQL or API raises for a while.
+
+    SQLAlchemy passes a connect error on unwrapped. PostgreSQL can answer the readiness
+    probe's SSLRequest while it still refuses sessions with ``CannotConnectNowError``. A
+    socket the server or Docker's port proxy drops raises ``OSError``, or
+    ``ConnectionDoesNotExistError`` when it is lost mid-handshake, and an API not yet
+    listening raises ``httpx.TransportError``. A failed query raises a ``DBAPIError``,
+    retried unless its SQLSTATE is one of ``FATAL_SQLSTATES``. A refused password or an
+    unknown database, wrapped or not, fails at once.
+
+    Args:
+        error: What one readiness check raised.
+
+    Returns:
+        Whether to check again.
+    """
+    import asyncpg
+
+    if isinstance(error, DBAPIError):
+        return _sqlstate(error) not in FATAL_SQLSTATES
+    return isinstance(
+        error,
+        (
+            asyncpg.CannotConnectNowError,
+            asyncpg.ConnectionDoesNotExistError,
+            OSError,
+            httpx.TransportError,
+        ),
+    )
+
+
+def _sqlstate(error: DBAPIError) -> str | None:
+    """Return the SQLSTATE of the driver error under ``error``, or ``None`` without one."""
+    for candidate in (error.orig, getattr(error.orig, "__cause__", None)):
+        state = getattr(candidate, "sqlstate", None)
+        if isinstance(state, str):
+            return state
+    return None

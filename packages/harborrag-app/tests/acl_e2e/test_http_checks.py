@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 from unittest.mock import Mock
 
+import asyncpg
 import e2e_in_process as in_process
 import e2e_postgres
 import e2e_stack
@@ -30,6 +31,7 @@ from e2e_postgres import (
     POSTGRES_STOP_VARIABLE,
     checked_container_id,
     postgres_container,
+    restart_retries,
     stack_postgres_stopped,
 )
 from e2e_stack import MCP_URL_VARIABLE, StackStores, project_environment
@@ -40,6 +42,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Status, StatusCode
 from sqlalchemy import make_url
+from sqlalchemy.exc import DBAPIError
 
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, canary_documents
 from harborrag_runtime.observability.export import (
@@ -276,8 +279,94 @@ async def test_outage_failed_restart_keeps_the_tests_own_failure(failing_restart
             raise AssertionError("leaked CANARY-EMPLOYEES")
 
     assert failure.value.__notes__ == [
-        "Restarting PostgreSQL after the failure also failed: RuntimeError"
+        "Restarting PostgreSQL after the failure also failed at docker start (RuntimeError). "
+        "PostgreSQL may still be down: start the container and check /readyz before the next run."
     ]
+
+
+class _DriverError(Exception):
+    """A driver error carrying the SQLSTATE PostgreSQL answered with."""
+
+    def __init__(self, sqlstate: str) -> None:
+        """Carry ``sqlstate`` as asyncpg's errors do."""
+        super().__init__(sqlstate)
+        self.sqlstate = sqlstate
+
+
+def _wrapped(sqlstate: str, *, in_cause: bool = False) -> DBAPIError:
+    """Return a ``DBAPIError`` over a driver error, or over an adapter error it caused."""
+    orig: Exception = _DriverError(sqlstate)
+    if in_cause:
+        adapted = Exception("adapted")
+        adapted.__cause__ = orig
+        orig = adapted
+    return DBAPIError("SELECT 1", None, orig)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+async def test_outage_refused_login_stops_the_readiness_wait_and_names_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused login ends the wait for SQL at once, and the note names that step.
+
+    Mutant killed: a wrapped refused password retried until the five-minute wait runs out.
+    """
+
+    async def docker(*args: str) -> str:
+        return f"{CONTAINER_ID} true persistent {PORTS}" if args[0] == "inspect" else ""
+
+    monkeypatch.setattr(e2e_postgres, "_docker", docker)
+    owner = Mock(url=make_url("postgresql+asyncpg://127.0.0.1:5433/acl"))
+    owner.connect.side_effect = _wrapped("28P01")
+
+    with pytest.raises(AssertionError, match="leaked CANARY-EMPLOYEES") as failure:
+        async with stack_postgres_stopped("http://test", owner, "review-pg"):
+            raise AssertionError("leaked CANARY-EMPLOYEES")
+
+    assert failure.value.__notes__ == [
+        "Restarting PostgreSQL after the failure also failed at the wait for SQL and /readyz "
+        "(DBAPIError). PostgreSQL may still be down: start the container and check /readyz "
+        "before the next run."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("error", "retried"),
+    [
+        (asyncpg.CannotConnectNowError("starting up"), True),
+        (asyncpg.ConnectionDoesNotExistError("lost"), True),
+        (ConnectionResetError(), True),
+        (httpx.ConnectError("refused"), True),
+        (_wrapped("57P01"), True),
+        (_wrapped("28P01"), False),
+        (_wrapped("3D000"), False),
+        (_wrapped("28000", in_cause=True), False),
+        (asyncpg.InvalidPasswordError("refused"), False),
+        (ValueError("unexpected"), False),
+    ],
+    ids=[
+        "starting-up",
+        "lost-connection",
+        "reset-socket",
+        "api-unreachable",
+        "wrapped-shutdown",
+        "wrapped-refused-password",
+        "wrapped-unknown-database",
+        "wrapped-refused-login-in-cause",
+        "refused-password",
+        "unexpected",
+    ],
+)
+def test_restart_retries_only_what_a_restarting_server_raises(
+    error: BaseException, *, retried: bool
+) -> None:
+    """A restart's passing errors are retried; a refused login or unknown database is not.
+
+    Mutant killed: every ``DBAPIError`` retried, so a wrong password or database name
+    waits five minutes instead of failing at once.
+    """
+    assert restart_retries(error) is retried
 
 
 @pytest.mark.asyncio

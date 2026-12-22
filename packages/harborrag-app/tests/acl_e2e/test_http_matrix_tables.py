@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -46,7 +47,11 @@ from e2e_target import (
     SESSION_QUESTION,
     UNKNOWN_ID,
     Column,
+    CorpusIds,
+    Credentials,
+    E2eEndpoint,
     E2eMode,
+    E2eTarget,
     holds_employees_answer,
     item_sources,
     text_sources,
@@ -642,6 +647,59 @@ def test_holds_employees_answer_only_for_the_question_and_an_answer_citing_emplo
     it reads now, so every stack run's ``hr_session`` cell fails for lack of EMPLOYEES.
     """
     assert holds_employees_answer(messages) is reused
+
+
+RECRUITING_ANSWER = _message("assistant", "The RECRUITING note [1].", "recruiting")
+
+
+def _new_session_target(answer: dict[str, object]) -> E2eTarget:
+    """Return a stack target whose hr.user has no session yet, and whose new one holds ``answer``.
+
+    The API lists no session, makes ``ses_new`` and answers the question there, then lists
+    ``answer`` and the question as that session's messages, newest first.
+    """
+    replies: dict[tuple[str, str], object] = {
+        ("GET", "/v1/chat/sessions"): {"items": []},
+        ("POST", "/v1/chat/sessions"): {"session_id": "ses_new"},
+        ("POST", "/v1/chat/completions"): {},
+        ("GET", "/v1/chat/sessions/ses_new/messages"): {"items": [answer, QUESTION]},
+    }
+
+    def api(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=replies[(request.method, request.url.path)])
+
+    return E2eTarget(
+        E2eMode.STACK,
+        Credentials({"hr.user": "synthetic"}, {}),
+        CorpusIds({}, {}),
+        E2eEndpoint("http://stack", lambda: httpx.MockTransport(api), timedelta(seconds=60)),
+        Mock(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_hr_session_new_session_with_an_employees_answer_is_used() -> None:
+    """A session made for the run serves the ``hr_session`` cell once its answer cites EMPLOYEES."""
+    target = _new_session_target(EMPLOYEES_ANSWER)
+    try:
+        assert await target._hr_session() == "ses_new"
+    finally:
+        await target.aclose()
+
+
+@pytest.mark.asyncio
+async def test_hr_session_new_session_without_an_employees_answer_is_refused() -> None:
+    """A new session whose answer cites no EMPLOYEES passage stops the run with the cause.
+
+    Mutant killed: the new session returned unchecked, so a stack whose model cites no
+    EMPLOYEES passage fails the ``hr_session`` cell with a false "lacks employees".
+    """
+    target = _new_session_target(RECRUITING_ANSWER)
+    try:
+        with pytest.raises(LookupError, match="no answer citing an employees passage"):
+            await target._hr_session()
+    finally:
+        await target.aclose()
 
 
 def test_context_cache_ttl_defaults_to_and_is_capped_at_60_seconds() -> None:

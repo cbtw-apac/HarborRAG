@@ -775,7 +775,12 @@ class E2eTarget:
         return self._references
 
     async def _hr_session(self) -> str:
-        """Return hr.user's newest session that ``holds_employees_answer``, else ask in a new one."""
+        """Return hr.user's newest session that ``holds_employees_answer``, else ask in a new one.
+
+        Raises:
+            LookupError: The new session's answer cites no employees passage either, so the
+                ``hr_session`` cell could only fail with a false "lacks employees".
+        """
         client = self.client("hr.user")
         listed = await client.get("/v1/chat/sessions")
         listed.raise_for_status()
@@ -783,9 +788,7 @@ class E2eTarget:
             item["session_id"] for item in listed.json()["items"] if item["message_count"] == 2
         ]
         for session_id in paired:
-            messages = await client.get(f"/v1/chat/sessions/{session_id}/messages")
-            messages.raise_for_status()
-            if holds_employees_answer(messages.json()["items"]):
+            if await _session_holds_employees_answer(client, str(session_id)):
                 return str(session_id)
         created = await client.post("/v1/chat/sessions", json={})
         created.raise_for_status()
@@ -795,6 +798,11 @@ class E2eTarget:
             json={"session_id": session_id, "message": SESSION_QUESTION, "stream": False},
         )
         asked.raise_for_status()
+        if not await _session_holds_employees_answer(client, session_id):
+            raise LookupError(
+                "hr.user's new chat session holds no answer citing an employees passage, so "
+                "the hr_session cell cannot be checked; check the stack's chat model"
+            )
         return session_id
 
     async def _canary_hit(self, key_name: str, token: str) -> Mapping[str, object]:
@@ -881,6 +889,13 @@ class CorpusIds:
 
     project_ids: Mapping[str, str]
     source_ids: Mapping[str, str]
+
+
+async def _session_holds_employees_answer(client: httpx.AsyncClient, session_id: str) -> bool:
+    """Read one of the client's chat sessions and tell whether it ``holds_employees_answer``."""
+    messages = await client.get(f"/v1/chat/sessions/{session_id}/messages")
+    messages.raise_for_status()
+    return holds_employees_answer(messages.json()["items"])
 
 
 async def list_items(
