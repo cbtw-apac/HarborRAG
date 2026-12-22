@@ -437,6 +437,11 @@ A preflight that loads its settings but cannot reach a backend or read the
 permission store prints its one line and exits with status `1`. `mcp.sh`
 exits with status `2` in both cases.
 
+Some problems show only when the server connects, such as a database that does
+not answer, a database login that reaches too much, or a `HARBORRAG_QDRANT_URL`
+that is not a valid URL. `--preflight` prints its one line for these too, but
+`harborrag-mcp` without it ends with a traceback and status `1`.
+
 ### Shared corpus access
 
 An MCP call reads only the projects and sources its key's grants cover, in the
