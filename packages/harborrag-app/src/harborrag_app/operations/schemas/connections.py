@@ -275,10 +275,11 @@ class IngestionOut(BaseModel):
         "without one"
     )
     connection_revision: str | None = Field(
-        description="Identifies the connection version the run used. Runs that used the same "
-        "config, advanced settings and credentials share it, and a change to any of them "
-        "gives the next run a new one. A new value behind the same secret reference, such as "
-        "an env: name, does not. It is a digest, not the connection's ETag. null when "
+        description="Identifies the connection version the run used. Runs of one "
+        "connection that used the same config, advanced settings and credentials share it, and "
+        "a change to any of them gives the next run a new one. A new value behind the same "
+        "secret reference, such as an env: name, does not. Two connections never share one, "
+        "even with the same settings. It is a digest, not the connection's ETag. null when "
         "the run recorded none, such as a retry, whose documents keep the connection version "
         "of the original run"
     )
