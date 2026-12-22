@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import SecretStr
 
-from harborrag_core.contracts.errors import HarborAuthError
+from harborrag_core.contracts.errors import HarborAuthError, HarborConfigurationError
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.observability.process_logging import configure_logging
 from harborrag_core.security.api_keys import generate_key, parse_key
@@ -494,6 +494,22 @@ def _preflight(
     return 0
 
 
+def _compose_served(
+    parser: argparse.ArgumentParser,
+    arguments: argparse.Namespace,
+    factory: Callable[..., object],
+) -> _ComposedServer:
+    """Compose the server to serve, or exit with status 2 and the preflight's description.
+
+    It covers settings and a tool configuration no server can be built from. A backend that
+    fails while the server starts is raised by the transport's run instead.
+    """
+    try:
+        return _compose_server(parser, arguments, factory)
+    except (HarborConfigurationError, ValueError) as exc:
+        parser.error(describe_startup_failure(exc))
+
+
 def ui_main(argv: Sequence[str] | None = None) -> int:
     """Start the separate HarborRAG Explorer MCP UI server."""
     return main(argv, ui=True)
@@ -590,7 +606,7 @@ def main(argv: Sequence[str] | None = None, *, ui: bool = False) -> int:
         return _preflight(parser, arguments, factory)
     configure_logging()
     configure_telemetry_export(TelemetryService.MCP_UI if ui else TelemetryService.MCP)
-    server = _compose_server(parser, arguments, factory)
+    server = _compose_served(parser, arguments, factory)
     transport = server.transport
     try:
         if arguments.transport == "http":

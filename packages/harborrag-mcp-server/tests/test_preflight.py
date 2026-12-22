@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -105,6 +106,57 @@ def test_preflight_passes_after_starting_and_stopping_the_runtime(
     assert (runtime.started, runtime.closed) == (True, True)
     assert captured.out == ""
     assert "preflight passed" in captured.err
+
+
+@pytest.fixture
+def _served(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a test serve: stdin is a pipe, and the process's logging and telemetry stay as is."""
+    monkeypatch.setattr("sys.stdin", StringIO())
+    monkeypatch.setattr(cli, "configure_logging", lambda: None)
+    monkeypatch.setattr(cli, "configure_telemetry_export", lambda service: None)
+
+
+@pytest.mark.acl
+@pytest.mark.usefixtures("_served")
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_serving_without_the_access_url_ends_in_the_line_the_preflight_prints(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], transport: str
+) -> None:
+    """Outside dev a server with no access login stops with one line that names the setting.
+
+    Kills: serving left without the preflight's error handling, which ends in a traceback.
+    """
+    monkeypatch.setenv("HARBORRAG_ENV", "staging")
+    monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", "postgresql+asyncpg://mcp@127.0.0.1:1/harbor")
+    monkeypatch.delenv("HARBORRAG_ACCESS_DB_URL", raising=False)
+    assert cli.main(["--transport", transport, "--preflight"]) == 1
+    (preflight,) = _error_lines(capsys)
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["--transport", transport])
+
+    assert exited.value.code == 2
+    reported = _error_lines(capsys)[-1]
+    assert "HARBORRAG_ACCESS_DB_URL is required" in reported
+    assert reported.partition("error: ")[2] == preflight.partition("failed: ")[2]
+
+
+@pytest.mark.usefixtures("_served", "runtime")
+def test_serving_with_a_missing_tool_configuration_names_it_in_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A tool configuration that cannot be used stops the server with its reason.
+
+    Kills: only the settings' own errors reported, while a wrong ``--config`` still ends in
+    a traceback.
+    """
+    missing = tmp_path / "missing.yaml"
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["--http", "--config", str(missing)])
+
+    assert exited.value.code == 2
+    assert _error_lines(capsys)[-1].endswith(f"MCP configuration does not exist: {missing}")
 
 
 def test_preflight_names_the_model_variable_the_configuration_needs(

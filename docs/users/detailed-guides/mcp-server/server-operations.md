@@ -416,6 +416,10 @@ a value that is not secret, such as a host name or an environment:
 - An HTTP bind, host name list or owner token that the auth mode does not
   allow, as [Checks before the HTTP server starts](#checks-before-the-http-server-starts)
   and [Security boundaries](#security-boundaries) describe.
+- The server cannot be built from its settings or its tool configuration, for
+  example because `HARBORRAG_ENV` is `staging` or `prod` and
+  `HARBORRAG_ACCESS_DB_URL` is missing. `--preflight` prints the same reason and
+  exits with status `1`.
 
 A preflight that loads its settings but cannot reach a backend or read the
 permission store prints its one line and exits with status `1`. `mcp.sh`
