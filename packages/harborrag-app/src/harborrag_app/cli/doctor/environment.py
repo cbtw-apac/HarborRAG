@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 import yaml
@@ -217,7 +217,12 @@ def source_root_check() -> Check:
             f"CLI on its line in {env_hint('database')}."
         )
         return Check("source path", "environment", "warn", detail, hint=hint, required=False)
-    if not root.is_dir():
+    # A plain ``PurePosixPath`` (not the concrete ``PosixPath`` a POSIX host's own
+    # ``Path`` returns, which is also an *instance* of ``PurePosixPath``) names a
+    # container path this host cannot see: a Windows CLI reading a root meant for
+    # the Linux API and workers. It has no ``is_dir``, and checking the host
+    # filesystem for it would be meaningless anyway.
+    if type(root) is PurePosixPath or not root.is_dir():
         detail = f"{LOCAL_SOURCE_ROOT_VARIABLE} does not name a directory on this host"
         hint = f"Fine when only the API and workers mount it; otherwise check {LOCAL_SOURCE_ROOT_VARIABLE}."
         return Check("source path", "environment", "warn", detail, hint=hint, required=False)
