@@ -25,6 +25,8 @@ from harborrag_adapters.repositories.vector.qdrant import (
     QdrantVectorConfig,
     QdrantVectorRepository,
 )
+from harborrag_core.indexing import VectorIndexRecord
+from harborrag_core.ports.indexing import VectorIndexRepositoryPort
 from harborrag_core.security.canary_corpus import CanaryCorpus
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.ingestion import EVIDENCE_INDEX
@@ -44,6 +46,8 @@ from harborrag_runtime.testing.deterministic_embedder import EMBEDDING_DIMENSION
 
 CANARY_EMBEDDING_MODEL = "canary-embed"
 """Logical embedding model the canary retrieval embeds queries with."""
+SCAN_PAGE = 256
+"""Points read per page when a canary world lists a tenant's points."""
 _RECORDED_CALLS = frozenset(
     {"query_points", "query_batch_points", "facet", "retrieve", "scroll", "count"}
 )
@@ -257,3 +261,32 @@ async def delete_canary_collections(
             failures.append(error)
     if failures:
         raise ExceptionGroup("canary collection cleanup failed", failures)
+
+
+async def evidence_points(
+    vectors: VectorIndexRepositoryPort, tenant_id: str
+) -> list[VectorIndexRecord]:
+    """Return every evidence point of the tenant, with its payload and vectors.
+
+    Reads the tenant's evidence collection page by page as the system, past every access
+    check, so a test can count or compare what is stored. On a recording client each page
+    is a recorded ``scroll``.
+
+    Args:
+        vectors: The world's vector repository.
+        tenant_id: The tenant whose collection to read.
+
+    Returns:
+        The points, in the order the store pages them.
+    """
+    context = StorageOperationContext.system(tenant_id)
+    points: list[VectorIndexRecord] = []
+    cursor: str | None = None
+    while True:
+        page = await vectors.scan_records(
+            EVIDENCE_INDEX, limit=SCAN_PAGE, cursor=cursor, context=context
+        )
+        points.extend(page.records)
+        cursor = page.next_cursor
+        if cursor is None:
+            return points

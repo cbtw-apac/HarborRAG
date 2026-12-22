@@ -205,7 +205,7 @@ HARBORRAG_ACL_TEST_FALKORDB_URL=redis://127.0.0.1:6379 \
 ### Reset the test tenants on a development stack
 
 `harborrag acl canary-reset --yes` puts the two test tenants of a running development stack,
-`CANARY-CBTW` and `CANARY-TENANT-B`, back to the canary corpus. It restores their users,
+`CANARY-TENANT-A` and `CANARY-TENANT-B`, back to the canary corpus. It restores their users,
 groups, memberships, grants and keys, and the projects, sources and documents the corpus
 names. It touches no other tenant.
 
@@ -300,7 +300,7 @@ expires. Both are UTC. Its shape:
   "environment": "dev",
   "issued_at": "<UTC time the reset started>",
   "expires_at": "<UTC time 7 days later>",
-  "tenants": ["CANARY-CBTW", "CANARY-TENANT-B"],
+  "tenants": ["CANARY-TENANT-A", "CANARY-TENANT-B"],
   "keys": {"<key name>": "<raw key>"},
   "admin_keys": {"<tenant>": "<raw key>"},
   "project_ids": {"<project key>": "<project id>"},
@@ -308,6 +308,112 @@ expires. Both are UTC. Its shape:
   "snapshot": "<snapshot digest>"
 }
 ```
+
+### The HTTP end-to-end suites
+
+`packages/harborrag-app/tests/acl_e2e/` sends a request to every HTTP route the API serves,
+with every canary key. Each answer must have its expected status. Every response, including
+an error, is checked for forbidden canary tokens and ordinary corpus notes.
+A 404 must read exactly as the answer to the same
+request naming unknown IDs. Every passage, citation or listed connection must name exactly
+one source, a source the key reads, and the one source or project the request names when it
+names one. A passage that names no source fails, whatever the other passages hold. The same
+folder holds the access-control demo, one test per step, the outage tests and the check
+that logs and traces hold no document text or key. The expected status of each route and
+key is in `e2e_expected.py`, and the one request the matrix sends to each route is in
+`MATRIX_REQUESTS` in `e2e_target.py`. A new route needs an entry in both, or
+`test_http_matrix_tables.py` fails.
+
+Missing or invalid keys receive 401 before tenant validation. With a valid key an invisible,
+overlong or NUL-containing tenant receives 422. A malformed JSON body receives 422 during
+parsing, before authentication. The suite checks project scope in both JSON and streamed
+chat answers, including the text of the answer and its citations.
+
+| Check | In process | Development stack |
+| --- | --- | --- |
+| HTTP matrix, chat sessions and grant demo | Yes | Yes |
+| PostgreSQL outage | Search login proxy | Optional container restart |
+| Qdrant outage, cache isolation, interrupted writes and captured logs and traces | Yes | No |
+| MCP search during a PostgreSQL outage | No | Optional |
+| Same answers over HTTP and MCP | No; `acl-gates` runs them in process | With `HARBORRAG_E2E_MCP_URL` set |
+
+#### Run in process
+
+The unit tests in `test_http_matrix_tables.py` and `test_http_checks.py` need no services.
+The other tests carry the `e2e` and `acl` markers. The `acl-gates` job and `make acl-e2e`
+run them serially. Leave `HARBORRAG_E2E_API_URL` unset. Use disposable PostgreSQL and Qdrant
+instances. The tests create databases and change login roles on the PostgreSQL server.
+They use a private Qdrant namespace and simulate outages by cutting local proxies.
+
+```bash
+export HARBORRAG_ACL_TEST_POSTGRES_URL='postgresql+asyncpg://<user>:<password>@127.0.0.1:5432/harborrag_acl'
+export HARBORRAG_ACL_TEST_QDRANT_URL=http://127.0.0.1:6333
+make acl-e2e PYTEST=.venv/bin/pytest
+```
+
+#### Run on a development stack
+
+Use an isolated development stack. [Reset the test tenants](#reset-the-test-tenants-on-a-development-stack)
+first. Set `HARBORRAG_CONTROL_DB_URL`, `HARBORRAG_QDRANT_URL` and
+`HARBORRAG_STORAGE_NAMESPACE_PREFIX` to the same stores used by that API. Set
+`HARBORRAG_E2E_KEYS_FILE` if the reset used a custom keys file. Relative paths resolve
+from the checkout root. Match `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` to the API if it
+differs from the 60-second default.
+
+```bash
+unset HARBORRAG_ACL_STRICT HARBORRAG_E2E_POSTGRES_STOP_COMMAND HARBORRAG_E2E_POSTGRES_START_COMMAND
+export HARBORRAG_E2E_API_URL=http://127.0.0.1:8000
+make acl-e2e PYTEST=.venv/bin/pytest
+```
+
+The stack run skips the in-process checks and leaves PostgreSQL running by default.
+Strict mode treats those skips as failures. The demo changes grants and issues temporary
+keys. The suite records the existing IDs before each temporary write. If a response
+is lost, cleanup uses the admin lists to identify the new records and restores HR's grant on
+the `employees` source only if it is missing. If the admin API stays unreachable, reset the
+test tenants before rerunning. The stack retains audit history, the reusable user
+`demo.hr@example.com` and an answered chat session for `hr.user`.
+
+**Same answers over HTTP and MCP.** Export the URL of the stack's MCP endpoint as well, and
+`make acl-e2e` runs the parity suite in `tests/acl/` after the HTTP suites pass:
+
+```bash
+export HARBORRAG_E2E_MCP_URL=http://127.0.0.1:8010/mcp
+make acl-e2e PYTEST=.venv/bin/pytest
+```
+
+It sends each canary key's requests to both transports and compares the answers. It reads
+both URLs and `HARBORRAG_E2E_KEYS_FILE` from the exported environment only, never from an
+env file. Without `HARBORRAG_E2E_MCP_URL` the target runs the HTTP suites alone. To run
+the parity suite by itself, export both URLs and run
+`.venv/bin/pytest tests/acl -m e2e -n 0`.
+
+The API allows one user 60 searches a minute by default, so both suites send one user's
+searches at least 1.2 seconds apart. The parity suite revokes HR's grant on the `employees`
+source and restores it, and leaves the reusable group `mcp-legacy-all` with no grant and no
+live key of its own. If a run is interrupted, the next one restores HR's grant and revokes the
+leftover keys and grants before it uses either.
+
+**Optional PostgreSQL outage.** This stops the entire database container, including any
+Temporal databases it hosts. Use only a dedicated test container whose data survives a
+restart. The test requires the local default Docker context, a fixed loopback port for
+PostgreSQL and a running container without `--rm` or `tmpfs` mounts. Replace
+`acl-test-postgres` with its name. Both commands must name the same container.
+Other command forms are refused.
+
+```bash
+HARBORRAG_E2E_POSTGRES_STOP_COMMAND='docker stop acl-test-postgres' \
+HARBORRAG_E2E_POSTGRES_START_COMMAND='docker start acl-test-postgres' \
+  make acl-e2e PYTEST=.venv/bin/pytest
+```
+
+`HARBORRAG_E2E_MCP_URL` also adds MCP search to the outage test. Each key must
+return its expected search results before the stop and after recovery, and a tool error
+without document content while PostgreSQL is down. The suite checks the API caller
+against the control database and verifies the container's published port. It restarts
+the same container by ID and waits for SQL and `/readyz`.
+After a hard interruption, check that the container is running and reset the test tenants
+before repeating the run.
 
 ## Quality and documentation checks
 
@@ -350,8 +456,9 @@ PostgreSQL and tests PostgreSQL key storage only when adapters are selected.
 **Tooling** changes in a reduced run can omit package tests for docs, the website,
 TypeScript and selected root Markdown files. The website and release tools retain their
 own coverage floors. A missing diff, shared input, migration or security change selects
-every package. This includes the API router, dependency wiring and MCP server entry
-point. Drafts still defer service containers.
+every package. This includes the API router and dependency wiring, and the MCP server's
+entry point, HTTP routes, key checks, caller lookup, masked tool failures and Explorer.
+Drafts still defer service containers.
 
 A stacked target starts with `feat/`, `feature/`, `fix/`, `bugfix/`, `chore/`, `docs/`
 or `HARBORRAG-`. The target branch determines scope, regardless of the source branch.

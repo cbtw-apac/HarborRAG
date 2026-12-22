@@ -2,7 +2,7 @@
 
 One live canary world serves the whole module, because no test here changes it. Searches
 run the production retrieval engine over points the release path wrote, and reads by ID
-read the chunk artifacts the release path stored. The CPM canary document was released in
+read the chunk artifacts the release path stored. The EMPLOYEES canary document was released in
 two versions, so the stale point of the first one is in Qdrant and only the query-time
 checks hide it.
 """
@@ -23,12 +23,13 @@ from harborrag_core.contracts.reader import (
     SourceListRequest,
 )
 from harborrag_core.domain.raw_document import RawDocument
+from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext
-from harborrag_core.security.access_rules import Action
+from harborrag_core.security.access_rules import Action, LocatedResources, Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
+    TENANT_A,
     ExpectedAccess,
     canary_source_scope_id,
 )
@@ -39,7 +40,7 @@ from harborrag_runtime.testing.chat_fakes import FakeChatFacade
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio(loop_scope="module")]
 
 CANARY_TOKEN = re.compile(r"CANARY(?:-[A-Z]+)+")
-"""A canary token, such as ``CANARY-CPM``, matched whole."""
+"""A canary token, such as ``CANARY-EMPLOYEES``, matched whole."""
 ALL_CANARIES = frozenset(source.canary for source in CANARY_CORPUS.sources)
 DOCUMENTS_PER_SOURCE = 3
 ECHOED = "<echoed>"
@@ -74,13 +75,13 @@ async def test_expected_access_holds_for_every_key_and_token(
 
     A search also returns the key's other readable canaries, so only the searched token is
     compared with ``must_find``. No token the key must never find appears anywhere in the
-    report, nor the stale CPM token. Every result comes from a readable source, and every
+    report, nor the stale EMPLOYEES token. Every result comes from a readable source, and every
     document of those sources comes back, the notes that hold no token included.
 
-    Mutants killed: a sink that labels the TECH and CPM documents with each other's source,
-    so eng.user finds CPM; the project arm dropped from the vector access filter, so
+    Mutants killed: a sink that labels the TECH and EMPLOYEES documents with each other's source,
+    so eng.user finds EMPLOYEES; the project arm dropped from the vector access filter, so
     eng.user loses the internal engineering canary; both checks of the active version off,
-    which returns the stale CPM point.
+    which returns the stale EMPLOYEES point.
     """
     scopes = _readable_scopes(expected)
     for token in sorted(ALL_CANARIES):
@@ -89,35 +90,35 @@ async def test_expected_access_holds_for_every_key_and_token(
         found = _tokens(repr(report))
         assert found & {token} == expected.must_find & {token}, token
         assert found & expected.never_find == set(), token
-        assert STALE_CPM_TOKEN not in found, token
+        assert STALE_EMPLOYEES_TOKEN not in found, token
         assert {result.metadata["source_scope_id"] for result in report.results} == scopes
         assert len(report.results) == DOCUMENTS_PER_SOURCE * len(scopes), token
 
 
-async def test_superseded_cpm_version_is_dropped_and_counted_over_real_stores(
+async def test_superseded_employees_version_is_dropped_and_counted_over_real_stores(
     reset_world: LiveCanaryWorld,
 ) -> None:
-    """The stale CPM point stays in Qdrant, yet hr.user never reads it in any way.
+    """The stale EMPLOYEES point stays in Qdrant, yet hr.user never reads it in any way.
 
-    The search finds the current CPM canary, counts the stale candidate once and records one
+    The search finds the current EMPLOYEES canary, counts the stale candidate once and records one
     final-check drop for it, the only drop the test sees. Reading the stale chunk by ID
     answers as a missing ID does.
 
-    Mutants killed: both checks of the active version off, which returns the stale CPM text
+    Mutants killed: both checks of the active version off, which returns the stale EMPLOYEES text
     next to the current one; the shared world handed to each test with its recorders
     still holding the drops of the searches earlier tests ran.
     """
     stale = [
         point
-        for point in await reset_world.points(CBTW)
-        if STALE_CPM_TOKEN in _tokens(str(point.payload["content"]))
+        for point in await reset_world.points(TENANT_A)
+        if STALE_EMPLOYEES_TOKEN in _tokens(str(point.payload["content"]))
     ]
 
-    report = await reset_world.search("hr.user", STALE_CPM_TOKEN)
+    report = await reset_world.search("hr.user", STALE_EMPLOYEES_TOKEN)
 
     assert len(stale) == 1
-    assert STALE_CPM_TOKEN not in _tokens(repr(report))
-    assert "CANARY-CPM" in _tokens(repr(report))
+    assert STALE_EMPLOYEES_TOKEN not in _tokens(repr(report))
+    assert "CANARY-EMPLOYEES" in _tokens(repr(report))
     assert report.diagnostics.stale_candidates == 1
     assert reset_world.drops == [{DropReason.NOT_ACTIVE: 1}]
     hidden = await _read(reset_world, "hr.user", str(stale[0].payload["chunk_id"]))
@@ -188,7 +189,7 @@ async def test_runtime_searches_the_world_within_the_callers_scope(
 ) -> None:
     """The runtime handle's retrieval facade searches the world as the caller may.
 
-    hr.user finds the CPM canary and nothing outside the CPM and RHR sources, and the
+    hr.user finds the EMPLOYEES canary and nothing outside the EMPLOYEES and RECRUITING sources, and the
     handle reads by ID through the world's own knowledge facade.
 
     Mutant killed: the runtime built over the default retrieval double, which finds no
@@ -199,13 +200,39 @@ async def test_runtime_searches_the_world_within_the_callers_scope(
     runtime = reset_world.runtime(FakeChatFacade())
 
     response = await runtime.retrieval.search(
-        RetrievalRequest(access=access, query="CANARY-CPM", top_k=50)
+        RetrievalRequest(access=access, query="CANARY-EMPLOYEES", top_k=50)
     )
 
     found = set(CANARY_TOKEN.findall(repr(response.results)))
-    assert "CANARY-CPM" in found
-    assert found <= {"CANARY-CPM", "CANARY-RHR"}
+    assert "CANARY-EMPLOYEES" in found
+    assert found <= {"CANARY-EMPLOYEES", "CANARY-RECRUITING"}
     assert runtime.knowledge is reset_world.knowledge
+
+
+async def test_reader_is_the_permission_store_the_access_check_reads(
+    reset_world: LiveCanaryWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search that names a source makes its one ``locate`` lookup through ``reader``.
+
+    Mutant killed: ``reader`` returning a reader of its own instead of the one the access
+    service reads, so a test that counts or breaks reads through it changes nothing.
+    """
+    located: list[Narrowing] = []
+    locate = reset_world.reader.locate
+
+    async def counted(tenant_id: TenantId, narrowing: Narrowing) -> LocatedResources:
+        located.append(narrowing)
+        return await locate(tenant_id, narrowing)
+
+    monkeypatch.setattr(reset_world.reader, "locate", counted)
+    tech = reset_world.last_reset.source_ids["tech"]
+
+    report = await reset_world.search(
+        "eng.user", "CANARY-TECH", narrowing=Narrowing(source_ids=frozenset({tech}))
+    )
+
+    assert len(located) == 1
+    assert "CANARY-TECH" in _tokens(repr(report.results))
 
 
 def _recorded(reset_world: LiveCanaryWorld) -> dict[str, int]:
@@ -229,13 +256,13 @@ async def test_reset_recorders_empties_every_recorder_of_the_world(
     Mutant killed: a reset that leaves one recorder behind: the drops, either list of the
     embedder, or the parser's call count.
     """
-    await reset_world.search("hr.user", STALE_CPM_TOKEN)
+    await reset_world.search("hr.user", STALE_EMPLOYEES_TOKEN)
     reset_world.parser.parse(RawDocument("note", "canary", "A note.", "text/plain"))
-    points = len(await reset_world.points(CBTW))
+    points = len(await reset_world.points(TENANT_A))
     before = _recorded(reset_world)
 
     reset_world.reset_recorders()
 
     assert all(before.values()), before
     assert _recorded(reset_world) == dict.fromkeys(before, 0)
-    assert len(await reset_world.points(CBTW)) == points
+    assert len(await reset_world.points(TENANT_A)) == points

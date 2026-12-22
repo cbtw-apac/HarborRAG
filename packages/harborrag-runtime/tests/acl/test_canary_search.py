@@ -23,9 +23,9 @@ from harborrag_core.security.access_rules import Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
-    CBTW,
     PROJECT_A,
     PROJECT_INTERNAL,
+    TENANT_A,
     CanaryDocument,
     ExpectedAccess,
     canary_document_id,
@@ -37,7 +37,7 @@ from harborrag_engine.retrieval.service.contracts import RuntimeRetrievalReport
 from harborrag_engine.security import DropReason
 from harborrag_runtime.testing.acl_world import (
     DRIFT_TOKEN,
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
     CanarySearchWorld,
     canary_search_world,
 )
@@ -45,11 +45,11 @@ from harborrag_runtime.testing.acl_world import (
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio(loop_scope="module")]
 
 CANARY_TOKEN = re.compile(r"CANARY(?:-[A-Z]+)+")
-"""A canary token, such as ``CANARY-CPM`` or ``CANARY-CPM-SUPERSEDED``, matched whole."""
+"""A canary token, such as ``CANARY-EMPLOYEES`` or ``CANARY-EMPLOYEES-SUPERSEDED``, matched whole."""
 ALL_CANARIES = frozenset(source.canary for source in CANARY_CORPUS.sources)
 ENG_SCOPE_FILTER = qm.Filter(
     must=[
-        qm.FieldCondition(key=LABEL_TENANT_KEY, match=qm.MatchValue(value=CBTW)),
+        qm.FieldCondition(key=LABEL_TENANT_KEY, match=qm.MatchValue(value=TENANT_A)),
         qm.Filter(
             should=[
                 qm.FieldCondition(key=LABEL_PROJECT_KEY, match=qm.MatchAny(any=[PROJECT_INTERNAL])),
@@ -88,8 +88,8 @@ def _document(source_key: str, name: str) -> CanaryDocument:
 def _tokens(report: RuntimeRetrievalReport) -> set[str]:
     """Return every canary token in the report's results, with each token's shorter prefixes.
 
-    Results are read with their metadata. ``CANARY-CPM-SUPERSEDED`` also counts as
-    ``CANARY-CPM``, so a ``never_find`` naming the CPM canary catches a superseded CPM point.
+    Results are read with their metadata. ``CANARY-EMPLOYEES-SUPERSEDED`` also counts as
+    ``CANARY-EMPLOYEES``, so a ``never_find`` naming the EMPLOYEES canary catches a superseded EMPLOYEES point.
     """
     tokens: set[str] = set()
     for token in CANARY_TOKEN.findall(repr(report.results)):
@@ -150,20 +150,20 @@ def _carries(query_filter: object, scope_filter: qm.Filter) -> bool:
     return query_filter == scope_filter or scope_filter in (query_filter.must or [])
 
 
-async def test_eng_user_finds_no_cpm_chunk_and_every_query_carries_the_scope(
+async def test_eng_user_finds_no_employees_chunk_and_every_query_carries_the_scope(
     world: CanarySearchWorld,
 ) -> None:
-    """eng.user's hybrid search for the CPM canary reads and returns only its own scope.
+    """eng.user's hybrid search for the EMPLOYEES canary reads and returns only its own scope.
 
     The dense-similarity call carries the same filter, but this corpus never makes it: every
     point in scope fits the dense lane's candidate limit, so no page hit is sparse-only.
 
     Mutants killed: the access filter dropped from the hybrid search's sparse call, and from
     its dense call. The results alone would not show either, because the final check removes
-    the extra candidate; the filters of the raw calls do. Also killed: a superseded CPM point
-    reaching eng.user, whose text holds only ``CANARY-CPM-SUPERSEDED``.
+    the extra candidate; the filters of the raw calls do. Also killed: a superseded EMPLOYEES point
+    reaching eng.user, whose text holds only ``CANARY-EMPLOYEES-SUPERSEDED``.
     """
-    report = await world.search("eng.user", "CANARY-CPM")
+    report = await world.search("eng.user", "CANARY-EMPLOYEES")
 
     expected = _expected("eng.user")
     assert _tokens(report) & expected.never_find == set()
@@ -195,27 +195,29 @@ async def test_every_key_finds_exactly_its_canaries(
     assert _no_out_of_scope_drop(world)
 
 
-async def test_narrowing_to_cpm_is_not_found_and_a_source_filter_only_narrows(
+async def test_narrowing_to_employees_is_not_found_and_a_source_filter_only_narrows(
     world: CanarySearchWorld,
 ) -> None:
-    """Naming the CPM source is not found, and a caller filter only narrows the scope.
+    """Naming the EMPLOYEES source is not found, and a caller filter only narrows the scope.
 
-    Mutant killed: the caller filter combined with the scope by OR, so the CPM filter reads
+    Mutant killed: the caller filter combined with the scope by OR, so the EMPLOYEES filter reads
     the scope's sources too, and the TECH filter returns the internal engineering canary.
     """
     with pytest.raises(HarborNotFoundError) as refused:
         await world.search(
             "eng.user",
-            "CANARY-CPM",
-            narrowing=Narrowing(source_ids=frozenset({canary_source_id("cpm")})),
+            "CANARY-EMPLOYEES",
+            narrowing=Narrowing(source_ids=frozenset({canary_source_id("employees")})),
         )
     assert str(refused.value) == "not found"
     assert world.raw_calls == []
 
-    cpm = await world.search("eng.user", "CANARY-CPM", filters=_source_scope("cpm"))
+    employees = await world.search(
+        "eng.user", "CANARY-EMPLOYEES", filters=_source_scope("employees")
+    )
     tech = await world.search("eng.user", "CANARY-TECH", filters=_source_scope("tech"))
 
-    assert cpm.results == ()
+    assert employees.results == ()
     assert _document_ids(tech) == {
         canary_document_id(document)
         for document in CANARY_CORPUS.documents
@@ -225,59 +227,63 @@ async def test_narrowing_to_cpm_is_not_found_and_a_source_filter_only_narrows(
 
 
 async def test_user_should_cannot_widen_access(world: CanarySearchWorld) -> None:
-    """A caller ``should`` naming a CPM document gives eng.user nothing outside its scope.
+    """A caller ``should`` naming an EMPLOYEES document gives eng.user nothing outside its scope.
 
     The ``should`` names documents by ``document_id``. A literal ``fields.*`` key would be
     refused first, because the evidence collection indexes no ``fields.*`` path.
 
     Mutant killed: the caller ``should`` merged into the scope's source and project arms,
-    which lets Qdrant read the CPM canary and return eng.user's other documents.
+    which lets Qdrant read the EMPLOYEES canary and return eng.user's other documents.
     """
-    cpm_canary = canary_document_id(_document("cpm", CANARY_DOCUMENT_NAME))
+    employees_canary = canary_document_id(_document("employees", CANARY_DOCUMENT_NAME))
     tech_canary = canary_document_id(_document("tech", CANARY_DOCUMENT_NAME))
 
-    cpm_only = await world.search(
+    employees_only = await world.search(
         "eng.user",
-        "CANARY-CPM",
+        "CANARY-EMPLOYEES",
         filters=VectorFilter(
             should=[
                 VectorFilterCondition(
-                    field="document_id", operator=FilterOperator.EQUALS, value=cpm_canary
+                    field="document_id", operator=FilterOperator.EQUALS, value=employees_canary
                 )
             ]
         ),
     )
     with_tech = await world.search(
         "eng.user",
-        "CANARY-CPM",
+        "CANARY-EMPLOYEES",
         filters=VectorFilter(
             should=[
                 VectorFilterCondition(
-                    field="document_id", operator=FilterOperator.IN, value=[cpm_canary, tech_canary]
+                    field="document_id",
+                    operator=FilterOperator.IN,
+                    value=[employees_canary, tech_canary],
                 )
             ]
         ),
     )
 
-    assert cpm_only.results == ()
+    assert employees_only.results == ()
     assert _document_ids(with_tech) == {tech_canary}
     assert _no_out_of_scope_drop(world)
 
 
-async def test_superseded_cpm_version_dropped_and_counted_once(world: CanarySearchWorld) -> None:
-    """hr.user never gets the superseded CPM canary, and its drop is counted once.
+async def test_superseded_employees_version_dropped_and_counted_once(
+    world: CanarySearchWorld,
+) -> None:
+    """hr.user never gets the superseded EMPLOYEES canary, and its drop is counted once.
 
     Mutants killed: the final check without its version comparison, and the request's drops
     adding the search's last pass twice.
     """
-    cpm_canary = _document("cpm", CANARY_DOCUMENT_NAME)
+    employees_canary = _document("employees", CANARY_DOCUMENT_NAME)
 
-    report = await world.search("hr.user", STALE_CPM_TOKEN)
+    report = await world.search("hr.user", STALE_EMPLOYEES_TOKEN)
 
     versions = {result.metadata["document_version_id"] for result in report.results}
-    assert canary_version_id(cpm_canary, 1) not in versions
-    assert canary_version_id(cpm_canary, 2) in versions
-    assert STALE_CPM_TOKEN not in _tokens(report)
+    assert canary_version_id(employees_canary, 1) not in versions
+    assert canary_version_id(employees_canary, 2) in versions
+    assert STALE_EMPLOYEES_TOKEN not in _tokens(report)
     assert report.diagnostics.stale_candidates == 1
     assert world.drops == [{DropReason.NOT_ACTIVE: 1}]
 
@@ -285,7 +291,7 @@ async def test_superseded_cpm_version_dropped_and_counted_once(world: CanarySear
 async def test_drift_point_dropped_as_out_of_scope_and_invisible(qdrant_url: str | None) -> None:
     """A point whose labels disagree with the store is dropped, and the caller cannot tell.
 
-    The drift point carries TECH labels but the document ID of a CPM note. The same eng.user
+    The drift point carries TECH labels but the document ID of an EMPLOYEES note. The same eng.user
     search runs in a world with it and in one without it. The deterministic embedder puts
     every point in scope in the dense lane, so comparing with a search for an unknown token
     would prove nothing.
@@ -336,16 +342,16 @@ async def test_nogroup_user_gets_empty_without_embedding_or_qdrant(
 async def test_partly_covered_project_narrows_to_its_covered_sources(
     world: CanarySearchWorld,
 ) -> None:
-    """hr.user naming project A gets the CPM and RHR canaries only, not a refusal.
+    """hr.user naming project A gets the EMPLOYEES and RECRUITING canaries only, not a refusal.
 
     Mutant killed: a partly covered project narrowed to the whole project, which reads and
     returns the TECH and NOGRANT canaries.
     """
     report = await world.search(
         "hr.user",
-        "CANARY-CPM CANARY-RHR CANARY-TECH CANARY-NOGRANT",
+        "CANARY-EMPLOYEES CANARY-RECRUITING CANARY-TECH CANARY-NOGRANT",
         narrowing=Narrowing(project_ids=frozenset({ProjectId(PROJECT_A)})),
     )
 
-    assert _tokens(report) & ALL_CANARIES == {"CANARY-CPM", "CANARY-RHR"}
+    assert _tokens(report) & ALL_CANARIES == {"CANARY-EMPLOYEES", "CANARY-RECRUITING"}
     assert _no_out_of_scope_drop(world)

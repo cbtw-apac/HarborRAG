@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import logging
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -318,24 +319,48 @@ class McpServer(BaseMcpServer):
     ) -> None:
         """Note, count and audit a call refused while its caller was resolved.
 
-        The call is counted under the tool's name, or ``unknown`` when no served tool has
-        it, a permission outage as an error and any other refusal as refused, as
-        ``call_tool`` counts its own refusals. It is counted before it is audited under the
-        unauthenticated principal, so an audit write that fails, which propagates, never
-        hides an outage from the error alert. The refusal decides the open access decision
-        record, or one of its own where none is open, as on the playground route.
+        It is ``refuse_before_tool`` under the unauthenticated principal, because no caller
+        stands behind the call.
 
         Args:
             name: The tool the call named.
             arguments: The call's arguments, recorded only as a hash.
             error: The access refusal.
         """
-        label = self._tool_label(name)
+        await self.refuse_before_tool(
+            name, arguments, error, principal_id=UNAUTHENTICATED_PRINCIPAL
+        )
+
+    async def refuse_before_tool(
+        self, name: str, arguments: Mapping[str, object], error: Exception, *, principal_id: str
+    ) -> None:
+        """Note, count and audit a call that a transport refused before any tool ran.
+
+        The call is counted under the tool's name, or ``unknown`` when no served tool has
+        it, a permission outage as an error and any other refusal as refused, as
+        ``call_tool`` counts its own refusals. It is counted before it is audited, so an
+        audit write that fails, which propagates, never hides an outage from the error
+        alert. The refusal decides the open access decision record, or one of its own where
+        none is open, as on the playground route.
+
+        Args:
+            name: The tool the call named.
+            arguments: The call's arguments, recorded only as a hash.
+            error: The access refusal, or any other error for a request the caller has to
+                correct, which is recorded as an invalid request.
+            principal_id: Who called: the resolved caller's principal, or
+                ``UNAUTHENTICATED_PRINCIPAL`` when nobody was resolved.
+        """
+        label = self.tool_label(name)
         async with access_decision(self.access_telemetry, transport=Transport.MCP, operation=label):
-            note_refusal(error)
+            if access_outcome(error) is None:
+                _caller_correctable(error)
+                note_invalid_request()
+            else:
+                note_refusal(error)
         self._count_refused_call(label, None, error)
         await asyncio.to_thread(
-            self.audit_refusal, name, arguments, error, principal_id=UNAUTHENTICATED_PRINCIPAL
+            self.audit_refusal, name, arguments, error, principal_id=principal_id
         )
 
     def audit_refusal(
@@ -359,8 +384,15 @@ class McpServer(BaseMcpServer):
             error_type=type(error).__name__,
         )
 
-    def _tool_label(self, name: str) -> str:
-        """Return ``name`` when a served tool has it, else ``UNKNOWN_TOOL``."""
+    def tool_label(self, name: str) -> str:
+        """Return the name under which a call of ``name`` is counted and logged.
+
+        Args:
+            name: The tool a call names, which can be any text the caller typed.
+
+        Returns:
+            ``name`` when a served tool has it, else ``UNKNOWN_TOOL``.
+        """
         return name if self._served_tool(name) is not None else UNKNOWN_TOOL
 
     def _served_tool(self, name: str) -> BaseTool | None:
@@ -396,9 +428,6 @@ class McpServer(BaseMcpServer):
     ) -> BaseTool:
         """Return the served tool called ``name``, or count, audit and refuse the call.
 
-        The call is counted before it is audited, so an audit write that fails, which
-        propagates, never leaves it uncounted.
-
         Args:
             name: The tool the call names.
             payload: The call's arguments.
@@ -410,17 +439,41 @@ class McpServer(BaseMcpServer):
 
         Raises:
             ValueError: No served tool has the name, which a tool closed under ACL is
-                refused as too. It is counted under ``unknown``.
+                refused as too.
         """
         tool = self._served_tool(name)
         if tool is not None:
             return tool
+        raise await self.refuse_unknown_tool(name, payload, caller=caller, context=context)
+
+    async def refuse_unknown_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, object],
+        *,
+        caller: CallerAccess | None,
+        context: ToolInvocationContext | None = None,
+    ) -> ValueError:
+        """Count a call of a tool that is not served under ``unknown``, and audit it.
+
+        The call is counted before it is audited, so an audit write that fails, which
+        propagates, never leaves it uncounted.
+
+        Args:
+            name: The tool the call names.
+            arguments: The call's arguments, recorded only as a hash.
+            caller: The verified key holder behind the call.
+            context: A trusted in-process context, used instead of ``caller``.
+
+        Returns:
+            The refusal, for the caller of this method to raise or to answer with.
+        """
         unknown = _caller_correctable(ValueError(f"Unknown MCP tool: {name}"))
         self._count_refused_call(UNKNOWN_TOOL, _home_tenant(caller, context), unknown)
         await asyncio.to_thread(
-            self.audit_refusal, name, payload, unknown, principal_id=_principal(caller, context)
+            self.audit_refusal, name, arguments, unknown, principal_id=_principal(caller, context)
         )
-        raise unknown
+        return unknown
 
     @asynccontextmanager
     async def _decided(
@@ -578,66 +631,68 @@ class McpServer(BaseMcpServer):
         context: ToolInvocationContext,
         tenant_id: str | None,
     ) -> dict[str, object]:
-        """Run one admitted tool under configuration, policy and audit, as ``call_tool`` says.
+        """Run one admitted tool between the two lines its audit trail holds.
 
-        A refusal the tool raises, arguments it refuses and a tool that is turned off are
-        noted on the call's decision record before its audit line is closed, so an audit write
-        that fails never records the call as allowed.
+        Each audit write runs to its end even when the call is cancelled during it, so every
+        attempt gets exactly one completion line. A refusal the tool raises, arguments it
+        refuses and a tool that is turned off are noted on the call's decision record before
+        its audit line is closed, so an audit write that fails never records the call as
+        allowed.
         """
         name = spec.name
         principal_id = context.access.principal_id
-        invocation_id = await asyncio.to_thread(
-            self.audit.start,
-            name,
-            payload,
-            principal_id=principal_id,
-            tenant_id=tenant_id,
+        invocation_id, cancelled = await _settled(
+            functools.partial(
+                self.audit.start, name, payload, principal_id=principal_id, tenant_id=tenant_id
+            )
+        )
+        finish = functools.partial(
+            self.audit.finish, invocation_id, name, principal_id=principal_id, tenant_id=tenant_id
         )
         try:
-            top_k_default = await self._tenant_top_k_override(name, tenant_id)
-            try:
-                spec, policy, defaults = self._admit(
-                    spec, payload, tenant_id, context, top_k_default
-                )
-            except (ValueError, TypeError, PermissionError) as exc:
-                _caller_correctable(exc)
-                note_invalid_request()
-                raise
-            invoker = self.invoker
-            if invoker is None:
-                raise HarborInvariantError("MCP tool invoker is not configured")
-            result = await invoker.invoke(
-                name,
-                payload,
-                context=dataclasses.replace(context, invocation_id=invocation_id),
-                budget=policy,
-                spec=spec,
-                defaults=defaults,
+            if cancelled is not None:
+                raise cancelled
+            result = await self._invoke_admitted(
+                spec, payload, dataclasses.replace(context, invocation_id=invocation_id), tenant_id
             )
-            reported_error = tool_reported_error(result)
-            if result.get("error_code") == ToolErrorCode.INVALID_REQUEST:
-                note_invalid_request()
-            await asyncio.to_thread(
-                self.audit.finish,
-                invocation_id,
-                name,
-                principal_id=principal_id,
-                outcome="error" if reported_error else "success",
-                error_type="ToolReportedError" if reported_error else None,
-                tenant_id=tenant_id,
-            )
-            return result
         except BaseException as exc:
             note_refusal(exc)
-            self.audit.finish(
-                invocation_id,
-                name,
-                principal_id=principal_id,
-                outcome="error",
-                error_type=type(exc).__name__,
-                tenant_id=tenant_id,
-            )
+            _finish_failed(finish, exc)
             raise
+        if result.get("error_code") == ToolErrorCode.INVALID_REQUEST:
+            note_invalid_request()
+        reported_error = tool_reported_error(result)
+        _, cancelled = await _settled(
+            functools.partial(
+                finish,
+                outcome="error" if reported_error else "success",
+                error_type="ToolReportedError" if reported_error else None,
+            )
+        )
+        if cancelled is not None:
+            raise cancelled
+        return result
+
+    async def _invoke_admitted(
+        self,
+        spec: ToolSpec,
+        payload: dict[str, object],
+        context: ToolInvocationContext,
+        tenant_id: str | None,
+    ) -> dict[str, object]:
+        """Run one tool under its tenant's configuration and policy, as ``call_tool`` says."""
+        top_k_default = await self._tenant_top_k_override(spec.name, tenant_id)
+        try:
+            spec, policy, defaults = self._admit(spec, payload, tenant_id, context, top_k_default)
+        except (ValueError, TypeError, PermissionError) as exc:
+            _caller_correctable(exc)
+            note_invalid_request()
+            raise
+        if self.invoker is None:
+            raise HarborInvariantError("MCP tool invoker is not configured")
+        return await self.invoker.invoke(
+            spec.name, payload, context=context, budget=policy, spec=spec, defaults=defaults
+        )
 
     async def _tenant_top_k_override(self, name: str, tenant_id: str | None) -> int | None:
         """Return the tenant-level ``retrieval.top_k`` override for ``vector_search``.
@@ -701,6 +756,50 @@ class McpServer(BaseMcpServer):
                 raise PermissionError(f"tool {name} is disabled")
             invoker.budget.narrowed(policy).check_call(spec, {**(defaults or {}), **payload})
         return spec, policy, defaults
+
+
+async def _settled[T](write: Callable[[], T]) -> tuple[T, asyncio.CancelledError | None]:
+    """Run one audit write in a thread to its end, even when the call is cancelled meanwhile.
+
+    Args:
+        write: The write.
+
+    Returns:
+        What the write returned, and the cancellation to raise once the trail is complete.
+
+    Raises:
+        CancelledError: The call was cancelled and the write failed; the failure is logged.
+    """
+    writing = asyncio.ensure_future(asyncio.to_thread(write))
+    cancelled: asyncio.CancelledError | None = None
+    while not writing.done():
+        try:
+            await asyncio.wait({writing})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is not None and (failure := writing.exception()) is not None:
+        _log_lost_audit_line(failure)
+        raise cancelled
+    return writing.result(), cancelled
+
+
+def _finish_failed(finish: Callable[..., None], error: BaseException) -> None:
+    """Close the audit trail of a call that ended in ``error``.
+
+    An audit write that fails propagates in place of a failed call's error. It never takes
+    the place of a cancellation, which the event loop needs to see; it is logged instead.
+    """
+    try:
+        finish(outcome="error", error_type=type(error).__name__)
+    except Exception as failure:
+        if isinstance(error, Exception):
+            raise
+        _log_lost_audit_line(failure)
+
+
+def _log_lost_audit_line(failure: BaseException) -> None:
+    """Log that a cancelled call's audit line was not written, by the failure's type only."""
+    logger.error("mcp_audit_write_failed", extra={"error": type(failure).__name__})
 
 
 def _require_read_tools(tools: list[BaseTool]) -> None:

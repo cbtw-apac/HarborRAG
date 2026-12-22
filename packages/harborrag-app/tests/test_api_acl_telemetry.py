@@ -22,6 +22,7 @@ from app_test_access import (
     FakeMonotonic,
     RecordingAccessTelemetry,
     bearer,
+    canary_admin,
     canary_client,
 )
 from app_test_fixtures import MockAppService
@@ -35,7 +36,7 @@ from harborrag_app.api.middleware import AccessDecisionMiddleware
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.base import utc_now
 from harborrag_core.models.errors import HarborChatConnectionError
-from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, canary_source_id
+from harborrag_core.security.canary_corpus import PROJECT_A, TENANT_A, canary_source_id
 from harborrag_core.security.grants import CallerKind
 from harborrag_engine.security import (
     AccessDecision,
@@ -47,7 +48,7 @@ from harborrag_engine.security import (
 )
 from harborrag_runtime.observability.access_telemetry import RuntimeAccessTelemetry
 from harborrag_runtime.testing.acl_world import (
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
     CanarySearchWorld,
     canary_search_world,
 )
@@ -99,7 +100,9 @@ async def client(
     world: CanarySearchWorld, service: MockAppService, recording: RecordingAccessTelemetry
 ) -> AsyncIterator[AsyncClient]:
     """Yield a client of the app started over ``world``, recording into ``recording``."""
-    async with canary_client(world, service, telemetry=recording) as opened:
+    async with canary_client(
+        world, service, admin=canary_admin(world), telemetry=recording
+    ) as opened:
         yield opened
 
 
@@ -115,15 +118,15 @@ async def _allowed_search(
 ) -> Response:
     """Search as hr.user for a canary its grants reach."""
     del service
-    return await _post(client, world, "hr.user", SEARCH_PATH, {"query": "CANARY-CPM"})
+    return await _post(client, world, "hr.user", SEARCH_PATH, {"query": "CANARY-EMPLOYEES"})
 
 
 async def _search_narrowed_outside_grants(
     client: AsyncClient, world: CanarySearchWorld, service: MockAppService
 ) -> Response:
-    """Search as eng.user, narrowed to the CPM source its grants miss."""
+    """Search as eng.user, narrowed to the EMPLOYEES source its grants miss."""
     del service
-    body = {"query": "q", "source_ids": [str(canary_source_id("cpm"))]}
+    body = {"query": "q", "source_ids": [str(canary_source_id("employees"))]}
     return await _post(client, world, "eng.user", SEARCH_PATH, body)
 
 
@@ -143,7 +146,7 @@ async def _search_with_the_store_down(
     del service
     await world.caller("hr.user")
     world.store.fail = True
-    return await _post(client, world, "hr.user", SEARCH_PATH, {"query": "CANARY-RHR"})
+    return await _post(client, world, "hr.user", SEARCH_PATH, {"query": "CANARY-RECRUITING"})
 
 
 async def _chat_with_the_model_down(
@@ -151,7 +154,7 @@ async def _chat_with_the_model_down(
 ) -> Response:
     """Ask hr.user's question while the chat model cannot be reached."""
     service.chat.failure = HarborChatConnectionError("provider unreachable")
-    body = {"message": "CANARY-CPM", "mode": "instant"}
+    body = {"message": "CANARY-EMPLOYEES", "mode": "instant"}
     return await _post(client, world, "hr.user", CHAT_PATH, body)
 
 
@@ -179,7 +182,7 @@ class _Protected:
 
 
 REFUSED_BEFORE_SEARCH: Mapping[str, object] = {
-    "tenant_id": CBTW,
+    "tenant_id": TENANT_A,
     "candidates_before_count": 0,
     "candidates_after_count": 0,
     "dropped": {},
@@ -192,7 +195,7 @@ PROTECTED_REQUESTS = {
         200,
         AccessDecision.ALLOWED,
         SEARCH_OPERATION,
-        {"caller_kind": CallerKind.USER, "tenant_id": CBTW, "grants_count": 3},
+        {"caller_kind": CallerKind.USER, "tenant_id": TENANT_A, "grants_count": 3},
         least_kept=1,
     ),
     "not_found": _Protected(
@@ -219,7 +222,7 @@ PROTECTED_REQUESTS = {
         503,
         AccessDecision.ALLOWED,
         CHAT_OPERATION,
-        {"tenant_id": CBTW},
+        {"tenant_id": TENANT_A},
     ),
 }
 """Protected requests, by the decision they end in. The last is a 503 that is no refusal."""
@@ -325,7 +328,7 @@ async def test_a_chat_connection_outside_the_grants_is_an_access_refusal(
     Kills: the connection's own narrowing check, which runs after the project's, recorded
     as ``allowed``.
     """
-    body = {"message": "q", "mode": "instant", "connections": [f"{PROJECT_A}/cpm"]}
+    body = {"message": "q", "mode": "instant", "connections": [f"{PROJECT_A}/employees"]}
 
     response = await _post(client, world, "eng.user", CHAT_PATH, body)
 
@@ -399,7 +402,7 @@ async def test_streamed_chat_emits_exactly_one_record(
     is open even when the scope closes before the body runs. This test therefore kills no
     mutant of its own. The revoked-key stream test below kills the early-closing scope.
     """
-    body = {"message": STALE_CPM_TOKEN, "mode": "instant", "stream": True}
+    body = {"message": STALE_EMPLOYEES_TOKEN, "mode": "instant", "stream": True}
 
     response = await _post(client, world, "hr.user", CHAT_PATH, body)
 
@@ -432,9 +435,12 @@ async def test_a_key_revoked_while_its_stream_runs_is_one_unauthenticated_record
         monotonic=monotonic,
     )
     service.chat.hold = asyncio.Event()
-    body = {"message": "CANARY-CPM", "mode": "instant", "stream": True}
+    body = {"message": "CANARY-EMPLOYEES", "mode": "instant", "stream": True}
 
-    async with canary_client(replace(world, access=guard), service, telemetry=recording) as client:
+    guarded = replace(world, access=guard)
+    async with canary_client(
+        guarded, service, admin=canary_admin(guarded), telemetry=recording
+    ) as client:
         sent = asyncio.create_task(_post(client, world, "hr.user", CHAT_PATH, body))
         await service.chat.answering.wait()
         world.store.revoke_key("hr.user", utc_now())
@@ -482,7 +488,9 @@ async def test_decision_metrics_for_the_four_requests(
     guarded = replace(world, access=guard)
     four = ("allowed", "not_found", "forbidden", "unavailable")
 
-    async with canary_client(guarded, service, telemetry=telemetry) as client:
+    async with canary_client(
+        guarded, service, admin=canary_admin(guarded), telemetry=telemetry
+    ) as client:
         statuses = [
             (await PROTECTED_REQUESTS[name].send(client, guarded, service)).status_code
             for name in four

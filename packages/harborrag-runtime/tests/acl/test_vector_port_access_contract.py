@@ -53,7 +53,7 @@ The root coverage gate reads this tuple, so a new vector reader must be listed h
 named there as a delegate.
 """
 
-TENANT = TenantId("CANARY-CBTW")
+TENANT = TenantId("CANARY-TENANT-A")
 OTHER_TENANT = TenantId("CANARY-TENANT-B")
 CONTEXT = StorageOperationContext.for_access(reader_access(TENANT))
 DENSE = [1.0, 0.0, 0.0]

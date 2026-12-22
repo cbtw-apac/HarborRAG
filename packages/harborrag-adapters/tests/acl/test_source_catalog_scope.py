@@ -44,9 +44,9 @@ from harborrag_core.security.access_rules import Action, in_scope
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
-    CBTW,
     PROJECT_A,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     CanaryDocument,
     canary_document_id,
@@ -74,16 +74,17 @@ KEY_NAMES = [key.name for key in CANARY_CORPUS.keys]
 PAGE_LIMIT = 21
 """The largest page the catalog serves, more than any corpus tenant's sources."""
 HR_SOURCES = {
-    (PROJECT_A, str(canary_source_id("cpm"))),
-    (PROJECT_A, str(canary_source_id("rhr"))),
+    (PROJECT_A, str(canary_source_id("employees"))),
+    (PROJECT_A, str(canary_source_id("recruiting"))),
 }
 """The project and source labels of hr.user's two granted sources."""
 DOCUMENTS_PER_SOURCE = 3
 """Each corpus source holds its canary document and two notes."""
-CBTW_SOURCES = sum(
-    CANARY_CORPUS.project(source.project_key).tenant_id == CBTW for source in CANARY_CORPUS.sources
+TENANT_A_SOURCES = sum(
+    CANARY_CORPUS.project(source.project_key).tenant_id == TENANT_A
+    for source in CANARY_CORPUS.sources
 )
-"""How many corpus sources the CBTW tenant holds."""
+"""How many corpus sources the TENANT_A tenant holds."""
 UNLABELLED_DOCUMENT_ID = "doc_unlabelled_published"
 UNLABELLED_VERSION_ID = "ver_unlabelled_published_1"
 UNLABELLED_SCOPE_ID = "scope_unlabelled_published"
@@ -176,7 +177,7 @@ async def _access_of(key_name: str) -> AccessContext:
     return await service.check_request(caller, AccessRequest(Action.SEARCH))
 
 
-def _access(scope: AccessScope | None, tenant_id: str = CBTW) -> AccessContext:
+def _access(scope: AccessScope | None, tenant_id: str = TENANT_A) -> AccessContext:
     """Return the access of a caller in ``tenant_id`` whose scope is ``scope``."""
     return AccessContext(
         principal_id="user:usr_catalog", tenant_id=TenantId(tenant_id), scope=scope
@@ -240,12 +241,12 @@ async def _selected_documents(owner: AsyncEngine, scope: AccessScope | None) -> 
 
 
 async def _add_published_unlabelled_document(owner: AsyncEngine) -> None:
-    """Store a CBTW document with an ACTIVE version and no project or source labels."""
+    """Store a TENANT_A document with an ACTIVE version and no project or source labels."""
     async with owner.begin() as connection:
         await connection.execute(
             sa.insert(DOCUMENTS).values(
                 document_id=UNLABELLED_DOCUMENT_ID,
-                tenant_id=CBTW,
+                tenant_id=TENANT_A,
                 source_scope_id=UNLABELLED_SCOPE_ID,
                 connector_type="localfile",
                 connection_id="unlabelled",
@@ -306,21 +307,21 @@ async def test_missing_scope_lists_nothing(catalog: CatalogWorld) -> None:
     Kills: a missing scope read as the whole tenant.
     """
     nothing = await _listed(catalog, _access(None))
-    everything = await _listed(catalog, _access(AccessScope.whole_tenant(TenantId(CBTW))))
+    everything = await _listed(catalog, _access(AccessScope.whole_tenant(TenantId(TENANT_A))))
 
     assert nothing == ()
-    assert len(everything) == CBTW_SOURCES
+    assert len(everything) == TENANT_A_SOURCES
 
 
 async def test_counts_cover_only_active_documents(catalog: CatalogWorld) -> None:
-    """hr.user's CPM source counts its three published documents, not the superseded version.
+    """hr.user's EMPLOYEES source counts its three published documents, not the superseded version.
 
-    Kills: every version counted, which gives the CPM source four documents.
+    Kills: every version counted, which gives the EMPLOYEES source four documents.
     """
     listed = await _listed(catalog, await _access_of("hr.user"))
 
     counts = {_labels(source).source_id: source.active_document_count for source in listed}
-    assert counts[str(canary_source_id("cpm"))] == DOCUMENTS_PER_SOURCE
+    assert counts[str(canary_source_id("employees"))] == DOCUMENTS_PER_SOURCE
 
 
 async def test_filters_and_cursor_select_like_the_adapter(catalog: CatalogWorld) -> None:
@@ -331,7 +332,7 @@ async def test_filters_and_cursor_select_like_the_adapter(catalog: CatalogWorld)
 
     Kills: a cursor or connector filter dropped, in the SQL catalog or the fake.
     """
-    access = _access(AccessScope.whole_tenant(TenantId(CBTW)))
+    access = _access(AccessScope.whole_tenant(TenantId(TENANT_A)))
     full = _rows(await _listed(catalog, access))
     tenant = str(access.tenant_id)
 
@@ -371,18 +372,18 @@ async def test_filters_and_cursor_select_like_the_adapter(catalog: CatalogWorld)
 
 
 SCOPE_CASES = {
-    "nothing": AccessScope.nothing(TenantId(CBTW)),
+    "nothing": AccessScope.nothing(TenantId(TENANT_A)),
     "none": None,
-    "tenant": AccessScope.whole_tenant(TenantId(CBTW)),
+    "tenant": AccessScope.whole_tenant(TenantId(TENANT_A)),
     "partial_project": AccessScope(
-        tenant_id=TenantId(CBTW),
+        tenant_id=TenantId(TENANT_A),
         coverage=ScopeCoverage.PARTIAL,
         project_ids=frozenset({ProjectId(PROJECT_INTERNAL)}),
     ),
     "partial_source": AccessScope(
-        tenant_id=TenantId(CBTW),
+        tenant_id=TenantId(TENANT_A),
         coverage=ScopeCoverage.PARTIAL,
-        source_ids=frozenset({SourceId(canary_source_id("cpm"))}),
+        source_ids=frozenset({SourceId(canary_source_id("employees"))}),
     ),
     "other_tenant": AccessScope(
         tenant_id=TenantId(TENANT_B),
@@ -394,7 +395,7 @@ SCOPE_CASES = {
 SELECTED_COUNTS = {
     "nothing": 0,
     "none": 0,
-    "tenant": CBTW_SOURCES * DOCUMENTS_PER_SOURCE,
+    "tenant": TENANT_A_SOURCES * DOCUMENTS_PER_SOURCE,
     "partial_project": DOCUMENTS_PER_SOURCE,
     "partial_source": DOCUMENTS_PER_SOURCE,
     "other_tenant": 0,
@@ -410,7 +411,7 @@ async def test_scope_condition_selects(catalog: CatalogWorld, case: str) -> None
     Kills: an empty ``PARTIAL`` arm that widens to the tenant, such as a project-only scope
     that also matches every source (the ``[...] or None`` trap); a missing or empty scope
     read as the whole tenant; a ``PARTIAL`` arm without the tenant check, which lets a
-    tenant B scope naming a CBTW project select CBTW documents.
+    tenant B scope naming a TENANT_A project select TENANT_A documents.
     """
     scope = SCOPE_CASES[case]
     expected = {
@@ -453,9 +454,9 @@ async def test_pages_of_one_row_list_every_source_of_a_shared_scope(catalog: Cat
     inside it.
     """
     owner = catalog.sql_owner()
-    await _move_documents(owner, "rhr", "scope-shared")
-    await _move_documents(owner, "cpm", "scope-shared")
-    access = _access(AccessScope.whole_tenant(TenantId(CBTW)))
+    await _move_documents(owner, "recruiting", "scope-shared")
+    await _move_documents(owner, "employees", "scope-shared")
+    access = _access(AccessScope.whole_tenant(TenantId(TENANT_A)))
     full = await _listed(catalog, access)
     paged: list[ReadableSource] = []
     last: ReadableSource | None = None
@@ -482,24 +483,24 @@ async def test_pages_of_one_row_list_every_source_of_a_shared_scope(catalog: Cat
 async def test_each_listed_scope_carries_its_own_labels(catalog: CatalogWorld) -> None:
     """A source scope whose documents carry two label pairs is listed once per pair.
 
-    The RHR documents move into the CPM source scope with their labels, so one scope then
+    The RECRUITING documents move into the EMPLOYEES source scope with their labels, so one scope then
     holds both sources' documents.
 
     Kills: a listing grouped by source scope only, with ``min()`` over the labels, which
-    merges the two sources into one row under the CPM labels with six documents.
+    merges the two sources into one row under the EMPLOYEES labels with six documents.
     """
     access = await _access_of("acl.admin")
-    cpm_scope = next(
+    employees_scope = next(
         source.source_scope_id
         for source in await _listed(catalog, access)
-        if _labels(source).source_id == canary_source_id("cpm")
+        if _labels(source).source_id == canary_source_id("employees")
     )
 
-    await _move_documents(catalog.sql_owner(), "rhr", cpm_scope)
+    await _move_documents(catalog.sql_owner(), "recruiting", employees_scope)
 
-    shared = [row for row in _rows(await _listed(catalog, access)) if row[0] == cpm_scope]
+    shared = [row for row in _rows(await _listed(catalog, access)) if row[0] == employees_scope]
     assert len(shared) == 2
     assert set(shared) == {
-        (cpm_scope, _source_labels("cpm"), DOCUMENTS_PER_SOURCE),
-        (cpm_scope, _source_labels("rhr"), DOCUMENTS_PER_SOURCE),
+        (employees_scope, _source_labels("employees"), DOCUMENTS_PER_SOURCE),
+        (employees_scope, _source_labels("recruiting"), DOCUMENTS_PER_SOURCE),
     }

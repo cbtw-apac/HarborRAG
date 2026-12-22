@@ -25,8 +25,8 @@ from harborrag_core.schemas.ids import (
 from harborrag_core.security.access_admin import AuditActor, GrantRevocation, NewGrant, NewGroup
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
+    TENANT_A,
     TENANT_B,
     CanaryProject,
     canary_documents,
@@ -39,7 +39,7 @@ from harborrag_core.testing.canary_sinks import InMemoryCanarySink
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-TENANT = TenantId(CBTW)
+TENANT = TenantId(TENANT_A)
 ACTOR = AuditActor.system("sink-test")
 AT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -51,9 +51,9 @@ async def _group(store: InMemoryAccessStore) -> GroupId:
     return group_id
 
 
-async def _cpm(sink: InMemoryCanarySink) -> SinkSource:
+async def _employees(sink: InMemoryCanarySink) -> SinkSource:
     await sink.ensure_project(CANARY_CORPUS.project(PROJECT_A))
-    return await sink.ensure_source(CANARY_CORPUS.source("cpm"), tenant_id=TENANT)
+    return await sink.ensure_source(CANARY_CORPUS.source("employees"), tenant_id=TENANT)
 
 
 @pytest.mark.asyncio
@@ -66,7 +66,7 @@ async def test_in_memory_sink_registers_sources_the_store_can_grant_on() -> None
     sink = InMemoryCanarySink(store)
     group_id = await _group(store)
 
-    source = await _cpm(sink)
+    source = await _employees(sink)
     grant = Grant(
         new_grant_id(),
         group_id,
@@ -77,10 +77,10 @@ async def test_in_memory_sink_registers_sources_the_store_can_grant_on() -> None
 
     assert await sink.sources(TENANT) == (source,)
     assert await sink.sources(TenantId(TENANT_B)) == ()
-    assert source.source_key == "cpm"
+    assert source.source_key == "employees"
     assert source.project_id != canary_project_id(PROJECT_A)
-    assert source.source_id != canary_source_id("cpm")
-    assert await _cpm(sink) == source
+    assert source.source_id != canary_source_id("employees")
+    assert await _employees(sink) == source
 
 
 @pytest.mark.asyncio
@@ -93,7 +93,7 @@ async def test_in_memory_sink_refuses_to_remove_a_source_a_grant_names() -> None
     store = InMemoryAccessStore()
     sink = InMemoryCanarySink(store)
     group_id = await _group(store)
-    source = await _cpm(sink)
+    source = await _employees(sink)
     grant = Grant(
         new_grant_id(),
         group_id,
@@ -132,15 +132,17 @@ async def test_in_memory_sink_lists_a_foreign_source_only_in_its_tenant() -> Non
 async def test_in_memory_sink_records_the_last_ingest_and_fails_on_request() -> None:
     """Mutant killed: a failing ingest that still records the source as ingested."""
     sink = InMemoryCanarySink(InMemoryAccessStore())
-    cpm = await _cpm(sink)
+    employees = await _employees(sink)
     tech = await sink.ensure_source(CANARY_CORPUS.source("tech"), tenant_id=TENANT)
     sink.fail_ingest = "tech"
 
-    await sink.ingest(cpm, canary_documents(CANARY_CORPUS.source("cpm")), tenant_id=TENANT)
+    await sink.ingest(
+        employees, canary_documents(CANARY_CORPUS.source("employees")), tenant_id=TENANT
+    )
     with pytest.raises(HarborUnavailableError, match="tech"):
         await sink.ingest(tech, canary_documents(CANARY_CORPUS.source("tech")), tenant_id=TENANT)
 
-    assert sink.ingested == {"cpm": ("canary.md", "note-1.md", "note-2.md")}
+    assert sink.ingested == {"employees": ("canary.md", "note-1.md", "note-2.md")}
     assert sink.calls == ["ensure_project", "ensure_source", "ensure_source", "ingest", "ingest"]
 
 
@@ -154,7 +156,7 @@ async def test_in_memory_sink_refuses_a_source_before_its_project() -> None:
     sink = InMemoryCanarySink(InMemoryAccessStore())
 
     with pytest.raises(UnknownReferenceError):
-        await sink.ensure_source(CANARY_CORPUS.source("cpm"), tenant_id=TENANT)
+        await sink.ensure_source(CANARY_CORPUS.source("employees"), tenant_id=TENANT)
 
     assert await sink.sources(TENANT) == ()
 
@@ -172,11 +174,11 @@ async def test_in_memory_sink_refuses_every_call_for_a_tenant_outside_the_corpus
     store = InMemoryAccessStore()
     sink = InMemoryCanarySink(store)
     tenant_id = TenantId(tenant)
-    source = SinkSource("cpm", ProjectId("prj_any"), SourceId("src_any"))
+    source = SinkSource("employees", ProjectId("prj_any"), SourceId("src_any"))
     calls = (
         sink.sources(tenant_id),
-        sink.ensure_project(CanaryProject(PROJECT_A, "AUTA", tenant)),
-        sink.ensure_source(CANARY_CORPUS.source("cpm"), tenant_id=tenant_id),
+        sink.ensure_project(CanaryProject(PROJECT_A, "Project A", tenant)),
+        sink.ensure_source(CANARY_CORPUS.source("employees"), tenant_id=tenant_id),
         sink.remove_source(source, tenant_id=tenant_id),
         sink.ingest(source, [], tenant_id=tenant_id),
     )

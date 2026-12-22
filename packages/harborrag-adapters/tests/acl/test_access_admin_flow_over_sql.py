@@ -33,9 +33,9 @@ from harborrag_core.security.access_rules import DenyReason
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
-    CBTW,
     PROJECT_A,
     PROJECT_INTERNAL,
+    TENANT_A,
     canary_project_id,
     canary_source_id,
 )
@@ -62,11 +62,11 @@ pytestmark = [
     pytest.mark.parametrize("world_backend", SQL_WORLD_BACKENDS, indirect=True),
 ]
 
-TENANT = TenantId(CBTW)
-CPM = ResourceRef(TENANT, canary_project_id(PROJECT_A), canary_source_id("cpm"))
+TENANT = TenantId(TENANT_A)
+EMPLOYEES = ResourceRef(TENANT, canary_project_id(PROJECT_A), canary_source_id("employees"))
 """Source 1 of the ticket, in Project 1."""
-CPM_IN_ANOTHER_PROJECT = ResourceRef(
-    TENANT, canary_project_id(PROJECT_INTERNAL), canary_source_id("cpm")
+EMPLOYEES_IN_ANOTHER_PROJECT = ResourceRef(
+    TENANT, canary_project_id(PROJECT_INTERNAL), canary_source_id("employees")
 )
 
 
@@ -99,11 +99,11 @@ class _Flow:
         )
 
     def document(self) -> DocumentId:
-        """Return a document of the CPM source."""
+        """Return a document of the EMPLOYEES source."""
         return next(
             self.corpus.document(document.source_key, document.name).document_id
             for document in CANARY_CORPUS.documents
-            if document.source_key == "cpm"
+            if document.source_key == "employees"
         )
 
     async def audited(self) -> list[tuple[str, str]]:
@@ -164,7 +164,9 @@ async def test_ac1_each_step_returns_its_id_and_writes_one_audit_row(flow: _Flow
     user_id = await flow.admin.add_user(actor, email="sam@example.com", display_name="Sam")
     group_id = await flow.admin.create_group(actor, name="Night shift")
     membership = await flow.admin.add_member(actor, group_id=group_id, user_id=user_id)
-    grant_id = await flow.admin.grant(actor, group_id=group_id, target=CPM, role=GrantRole.READER)
+    grant_id = await flow.admin.grant(
+        actor, group_id=group_id, target=EMPLOYEES, role=GrantRole.READER
+    )
     key = await flow.admin.issue_key(
         actor,
         owner=Caller(CallerKind.USER, user_id, TENANT),
@@ -186,9 +188,9 @@ async def test_ac1_each_step_returns_its_id_and_writes_one_audit_row(flow: _Flow
     assert by_key == explained
     labels = explained.labels
     assert (labels.tenant_id, labels.project_id, labels.source_id) == (
-        CPM.tenant_id,
-        CPM.project_id,
-        CPM.source_id,
+        EMPLOYEES.tenant_id,
+        EMPLOYEES.project_id,
+        EMPLOYEES.source_id,
     )
     assert [grant.grant_id for grant in (await flow.access(key.raw_key)).grants] == [grant_id]
 
@@ -231,8 +233,8 @@ async def test_ac3_an_unknown_group_and_a_source_under_another_project_are_refus
     before = await flow.rows(access=True)
 
     for group_id, target, field in (
-        (new_group_id(), CPM, "group_id"),
-        (readers, CPM_IN_ANOTHER_PROJECT, "source_id"),
+        (new_group_id(), EMPLOYEES, "group_id"),
+        (readers, EMPLOYEES_IN_ANOTHER_PROJECT, "source_id"),
     ):
         with pytest.raises(UnknownReferenceError) as refusal:
             await flow.admin.grant(actor, group_id=group_id, target=target, role=GrantRole.READER)
@@ -275,4 +277,4 @@ async def test_ac5_explain_names_no_grant_for_a_user_without_one(flow: _Flow) ->
 
     assert (explained.allowed, explained.grant_id) == (False, None)
     assert explained.reason is DenyReason.NO_COVERING_GRANT
-    assert explained.labels.source_id == CPM.source_id
+    assert explained.labels.source_id == EMPLOYEES.source_id

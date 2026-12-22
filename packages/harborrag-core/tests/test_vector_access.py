@@ -17,12 +17,12 @@ from harborrag_core.security.context import AccessScope, ScopeCoverage
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-TENANT = TenantId("CANARY-CBTW")
+TENANT = TenantId("CANARY-TENANT-A")
 OTHER_TENANT = TenantId("CANARY-TENANT-B")
 PARTIAL_SCOPE = AccessScope(
     tenant_id=TENANT,
     coverage=ScopeCoverage.PARTIAL,
-    project_ids=frozenset({ProjectId("CPM")}),
+    project_ids=frozenset({ProjectId("EMPLOYEES")}),
 )
 
 

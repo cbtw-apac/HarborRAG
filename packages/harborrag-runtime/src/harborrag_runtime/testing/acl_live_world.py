@@ -74,21 +74,20 @@ from harborrag_adapters.repositories.object_store import (
 from harborrag_adapters.repositories.vector.qdrant import QdrantDeployment, QdrantVectorRepository
 from harborrag_core.base import utc_now
 from harborrag_core.indexing import VectorIndexRecord
+from harborrag_core.ports.access import PermissionReader
 from harborrag_core.ports.canary import CanarySourceSink
 from harborrag_core.schemas.ids import SourceId, TenantId
 from harborrag_core.security.access_admin import AuditAction
 from harborrag_core.security.access_rules import Action, Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
+    TENANT_A,
     CanaryCorpus,
     canary_documents,
 )
 from harborrag_core.security.grants import CallerAccess
-from harborrag_core.storage import StorageOperationContext
 from harborrag_core.testing.graph_fakes import FakeKnowledgeGraphRepository
 from harborrag_engine.ingestion import (
-    EVIDENCE_INDEX,
     BM25SparseEncoder,
     VectorProjectionPolicy,
     VectorProjectionStore,
@@ -128,6 +127,7 @@ from harborrag_runtime.testing.canary_retrieval import (
     canary_runtime,
     canary_vector_config,
     delete_canary_collections,
+    evidence_points,
 )
 from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
 from harborrag_runtime.testing.deterministic_embedder import (
@@ -144,8 +144,6 @@ from harborrag_runtime.testing.release_doubles import (
 
 LOOKUP_TIMEOUT = timedelta(seconds=5)
 """Longest one permission lookup of the world may take, on either login."""
-SCAN_PAGE = 256
-"""Points read per page when the world counts or samples a tenant's points."""
 _POOL_RECYCLE_SECONDS = 1800
 _COUNTED_TABLES: Mapping[str, sa.FromClause] = MappingProxyType(
     {
@@ -211,6 +209,7 @@ class LiveWorldParts:
 
     Attributes:
         tools: Admin service, access service and release sink the reset acts through.
+        reader: The permission reader on the search login that the access service reads.
         retrieval: The retrieval engine and its readers over the world's stores.
         embed: The one embedder of both the release path and the queries.
         parser: The release path's parser.
@@ -224,6 +223,7 @@ class LiveWorldParts:
     """
 
     tools: CanaryResetTools
+    reader: PermissionReader
     retrieval: CanaryRetrieval
     embed: DeterministicEmbedClient
     parser: ParagraphTextParser
@@ -261,6 +261,14 @@ class LiveCanaryWorld:
     def access(self) -> AccessService:
         """Access service on the search login; the retrieval's final check uses it too."""
         return self._parts.tools.access
+
+    @property
+    def reader(self) -> PermissionReader:
+        """The permission reader on the search login; ``access`` and its final check read it.
+
+        A test may replace one of its methods to count or break those reads.
+        """
+        return self._parts.reader
 
     @property
     def admin(self) -> AccessAdminService:
@@ -319,8 +327,8 @@ class LiveCanaryWorld:
 
     @property
     def acting_admin_key(self) -> SecretStr:
-        """The raw key CANARY-CBTW's admin acts through since its last reset."""
-        return self._admin_keys[TenantId(CBTW)]
+        """The raw key CANARY-TENANT-A's admin acts through since its last reset."""
+        return self._admin_keys[TenantId(TENANT_A)]
 
     async def reset_again(self, *, tenants: Collection[str] | None = None) -> CanaryResetResult:
         """Run the canary reset again; its keys replace those of the tenants it reset.
@@ -470,17 +478,7 @@ class LiveCanaryWorld:
 
     async def points(self, tenant_id: str) -> list[VectorIndexRecord]:
         """Return every evidence point of the tenant, with its payload and vectors."""
-        context = StorageOperationContext.system(tenant_id)
-        points: list[VectorIndexRecord] = []
-        cursor: str | None = None
-        while True:
-            page = await self._parts.vectors.scan_records(
-                EVIDENCE_INDEX, limit=SCAN_PAGE, cursor=cursor, context=context
-            )
-            points.extend(page.records)
-            cursor = page.next_cursor
-            if cursor is None:
-                return points
+        return await evidence_points(self._parts.vectors, tenant_id)
 
 
 @asynccontextmanager
@@ -547,8 +545,9 @@ def _parts(
     options: LiveWorldOptions,
 ) -> LiveWorldParts:
     """Wire the services, the sink and the retrieval over the world's open stores."""
+    reader = SqlPermissionReader(search, timeout=LOOKUP_TIMEOUT)
     access = AccessService(
-        SqlPermissionReader(search, timeout=LOOKUP_TIMEOUT),
+        reader,
         AccessServiceOptions(environment=RESET_ENVIRONMENT, cache_ttl=options.cache_ttl),
         clock=options.clock,
         monotonic=options.monotonic,
@@ -608,6 +607,7 @@ def _parts(
     )
     return LiveWorldParts(
         tools=CanaryResetTools(admin=admin, access=access, sink=sink),
+        reader=reader,
         retrieval=retrieval,
         embed=embed,
         parser=parser,

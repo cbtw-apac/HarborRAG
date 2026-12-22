@@ -6,7 +6,6 @@ import json
 import logging
 import re
 import secrets
-import traceback
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from html import escape
@@ -18,11 +17,14 @@ from pydantic import ValidationError
 from harborrag_core.contracts.access import access_outcome
 from harborrag_core.contracts.errors import (
     HarborAuthError,
+    HarborAuthorizationUnavailableError,
     HarborValidationError,
-    TenantRequiredError,
 )
+from harborrag_core.domain.validation import has_invisible_character
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.security.access_rules import Action
+from harborrag_engine.security import Transport, access_decision, name_operation, note_caller
+from harborrag_engine.security.access_admin_reach import any_all_grant
 from harborrag_engine.security.access_service import AccessRequest
 from harborrag_engine.tools.access_arguments import named_tenant
 from harborrag_mcp_server.configuration import (
@@ -33,6 +35,7 @@ from harborrag_mcp_server.configuration import (
 )
 from harborrag_mcp_server.server.access_refusals import refusal_status, refusal_text
 from harborrag_mcp_server.server.callers import caller_of_token
+from harborrag_mcp_server.server.failures import log_tool_failure
 from harborrag_mcp_server.server.http_auth import (
     ADMIN_SCOPE,
     authorize_administration,
@@ -51,7 +54,6 @@ from harborrag_mcp_server.server.request_limits import (
     limit_requests,
 )
 from harborrag_mcp_server.server.server import is_caller_correctable
-from harborrag_runtime.observability.mcp_telemetry import UNKNOWN_TOOL
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -69,6 +71,8 @@ _REQUIRED_SCOPE = "mcp:read"
 _MAX_CONFIGURATION_REQUEST_BYTES = 1024 * 1024
 _MAX_TOOL_REQUEST_BYTES = 128 * 1024
 _NO_CALLER_MESSAGE = "tool calls need a HarborRAG key"
+_CATALOG_OPERATION = "list_tools"
+"""The operation of the access decision record a key's catalog request leaves."""
 _STATUS_TEMPLATE = (Path(__file__).parent / "static" / "status.html").read_text(encoding="utf-8")
 _PLACEHOLDER = re.compile(r"__MCP_(?:ENDPOINT|TOOLS|NONCE)__")
 
@@ -437,7 +441,9 @@ def _list_tools_handler(
     over every tenant, the tenants that hold content and the ones the server was
     started with. The response carries the caller's role, so the page can say that
     configuration needs the owner token. The named tenant is checked as a tool call's
-    ``tenant_id`` is, so a blank, ``*`` or over-long one answers 422 for every caller.
+    ``tenant_id`` is, so a blank, ``*`` or over-long one answers 422 for every caller. A
+    key's request leaves one access decision record named ``list_tools``, its refusals and a
+    permission outage included.
     """
 
     @reader_or_owner(token_verifier)
@@ -483,6 +489,9 @@ async def _catalog_tenant(
 ) -> tuple[str | None, bool]:
     """Return the tenant whose catalog to list, and whether the caller may choose any tenant.
 
+    A key's request is recorded as one access decision, however it ends. The owner token
+    has no caller and leaves none.
+
     Args:
         request: The authenticated catalog request.
         registry: The registry whose access service decides a key's tenant.
@@ -496,20 +505,25 @@ async def _catalog_tenant(
         HarborNotFoundError: A key names a tenant outside its grants.
         HarborAuthorizationUnavailableError: The key's permissions could not be read.
     """
-    try:
-        caller = caller_of_token(getattr(request.state, "access_token", None))
-    except HarborAuthError:
-        authorize_administration(request)
-        return named, True
-    if registry.access is None:
-        raise HarborInvariantError("the MCP registry has no access service for key callers")
-    try:
+    async with access_decision(registry.access_telemetry, transport=Transport.MCP):
+        try:
+            caller = caller_of_token(getattr(request.state, "access_token", None))
+        except HarborAuthError:
+            authorize_administration(request)
+            return named, True
+        except HarborAuthorizationUnavailableError:
+            name_operation(_CATALOG_OPERATION)
+            raise
+        name_operation(_CATALOG_OPERATION)
+        note_caller(caller)
+        if named is None and any_all_grant(caller.grants):
+            return None, True
+        if registry.access is None:
+            raise HarborInvariantError("the MCP registry has no access service for key callers")
         context = await registry.access.check_request(
             caller, AccessRequest(Action.SEARCH, tenant_id=named)
         )
-    except TenantRequiredError:
-        return None, True
-    return str(context.tenant_id), False
+        return str(context.tenant_id), False
 
 
 def _call_tool_handler(
@@ -529,8 +543,8 @@ def _call_tool_handler(
     ``call_tool`` raises before the tool runs are the caller's to correct, so they are
     answered in full with 422 or 403. A failure inside the tool is answered with its
     exception type only, and logged with the tool's name and where it was raised,
-    without any exception message. A name no tool of the registry has is logged as
-    ``unknown``, because it is text the caller typed.
+    without any exception message. A name no served tool has is logged as ``unknown``,
+    because it is text the caller typed.
     """
 
     @reader_or_owner(token_verifier)
@@ -558,12 +572,7 @@ def _call_tool_handler(
             if is_caller_correctable(exc):
                 refused = 403 if isinstance(exc, PermissionError) else 422
                 return error_response(str(exc), status_code=refused)
-            logger.error(
-                "MCP playground tool %s failed with %s\n%s",
-                _catalog_name(registry, name),
-                type(exc).__name__,
-                _message_free_traceback(exc),
-            )
+            log_tool_failure(registry.tool_label(name), exc)
             return error_response(
                 f"tool execution failed ({type(exc).__name__})",
                 status_code=500,
@@ -571,30 +580,6 @@ def _call_tool_handler(
         return configuration_response({"name": name, "result": result})
 
     return call_tool
-
-
-def _catalog_name(registry: McpServer, name: str) -> str:
-    """Return ``name`` when it is a tool of the registry's catalog, else ``unknown``."""
-    return name if any(spec.name == name for spec in registry.catalog_specs()) else UNKNOWN_TOOL
-
-
-def _message_free_traceback(error: BaseException) -> str:
-    """Say where ``error`` and the errors behind it were raised, without their messages.
-
-    A tool's error message can quote a credential or the corpus text it read, so
-    only each exception's type and its frames are kept.
-    """
-    sections: list[str] = []
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        frames = "".join(traceback.format_tb(current.__traceback__))
-        sections.append(f"{type(current).__name__} raised at:\n{frames}")
-        current = current.__cause__ or (
-            None if current.__suppress_context__ else current.__context__
-        )
-    return "\n".join(sections).rstrip()
 
 
 async def _tool_call(request: Request) -> tuple[str, dict[str, object]]:
@@ -617,6 +602,8 @@ async def _tool_call(request: Request) -> tuple[str, dict[str, object]]:
     arguments = payload.get("arguments")
     if not isinstance(name, str) or not name.strip():
         raise ValueError("name must be a non-empty string")
+    if has_invisible_character(name.strip()):
+        raise ValueError("name must hold no control or invisible characters")
     if not isinstance(arguments, dict):
         raise ValueError("arguments must be an object")
     return name.strip(), arguments

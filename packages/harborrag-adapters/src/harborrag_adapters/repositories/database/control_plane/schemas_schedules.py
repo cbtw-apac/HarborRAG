@@ -1,4 +1,4 @@
-"""Schedule ORM rows (migration 0050).
+"""Schedule ORM rows (migrations 0050 and 0057).
 
 Kept in its own module and imported from schemas.py so the tables register on
 the shared ``Base`` metadata.
@@ -20,14 +20,16 @@ from harborrag_core.domain.schedule import (
     SlotReason,
 )
 
-from .schemas import Base
+from .schemas import Base, JSONVariant
 
 
 class ScheduleRow(Base):
     """One schedule: a connection operation, its timetable and its runtime state.
 
     ``paused_at`` set means paused. ``queued_at`` marks when one slot started to wait
-    for the connection's current run.
+    for the connection's current run, and ``queued_due_at`` names that slot by its due
+    time. ``counted_runs`` lists the runs counted in ``consecutive_failures`` that were
+    submitted last, each as its submission time and ID, oldest first.
     """
 
     __tablename__ = "schedules"
@@ -56,6 +58,8 @@ class ScheduleRow(Base):
     consecutive_failures: Mapped[int] = mapped_column(sa.Integer, default=0, nullable=False)
     next_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     queued_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    queued_due_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    counted_runs: Mapped[list[str] | None] = mapped_column(JSONVariant, nullable=True)
     version: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     created_by: Mapped[str] = mapped_column(sa.String(256), nullable=False)
     updated_by: Mapped[str] = mapped_column(sa.String(256), nullable=False)

@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 
 import pytest
-from acl_support import ManualClock, mcp_client, served_world
+from acl_support import mcp_client, served_world
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
@@ -41,7 +41,7 @@ from harborrag_core.security.canary_corpus import (
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_runtime.observability.access_telemetry import DECISION_EVENT
 from harborrag_runtime.testing.acl_world import (
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
     CanarySearchWorld,
     canary_chunk_id,
 )
@@ -54,37 +54,37 @@ DOCUMENT_CONTEXT_TOOL = "get_document_context"
 LIST_SOURCES_TOOL = "list_sources"
 LIST_DOCUMENTS_TOOL = "list_documents"
 UNKNOWN_TOOL = "no_such_tool"
-HR_SOURCE_KEYS = ("cpm", "rhr")
+HR_SOURCE_KEYS = ("employees", "recruiting")
 """The sources hr.user's grants reach, in the order ``list_sources`` lists them."""
 CANARY_TOKEN = re.compile(r"CANARY(?:-[A-Z]+)+")
-"""A canary token, such as ``CANARY-CPM`` or ``CANARY-CPM-SUPERSEDED``, matched whole."""
+"""A canary token, such as ``CANARY-EMPLOYEES`` or ``CANARY-EMPLOYEES-SUPERSEDED``, matched whole."""
 ALL_CANARIES = frozenset(source.canary for source in CANARY_CORPUS.sources)
-CPM_SOURCE = str(canary_source_id("cpm"))
-CPM_CANARY = "CANARY-CPM"
-CPM_DOCUMENT = {
+EMPLOYEES_SOURCE = str(canary_source_id("employees"))
+EMPLOYEES_CANARY = "CANARY-EMPLOYEES"
+EMPLOYEES_DOCUMENT = {
     (document.source_key, document.name): document for document in CANARY_CORPUS.documents
-}["cpm", CANARY_DOCUMENT_NAME]
-"""The CPM canary document: every version before its active one is superseded."""
-CPM_SUPERSEDED_VERSION = 1
-"""The first version of the CPM canary document, superseded by the active one."""
-CPM_ACTIVE_VERSION = CPM_DOCUMENT.superseded_versions + 1
-CPM_CHUNK_ID = canary_chunk_id(CPM_DOCUMENT, CPM_ACTIVE_VERSION)
-CPM_DOCUMENT_ID = str(canary_document_id(CPM_DOCUMENT))
+}["employees", CANARY_DOCUMENT_NAME]
+"""The EMPLOYEES canary document: every version before its active one is superseded."""
+EMPLOYEES_SUPERSEDED_VERSION = 1
+"""The first version of the EMPLOYEES canary document, superseded by the active one."""
+EMPLOYEES_ACTIVE_VERSION = EMPLOYEES_DOCUMENT.superseded_versions + 1
+EMPLOYEES_CHUNK_ID = canary_chunk_id(EMPLOYEES_DOCUMENT, EMPLOYEES_ACTIVE_VERSION)
+EMPLOYEES_DOCUMENT_ID = str(canary_document_id(EMPLOYEES_DOCUMENT))
 UNAVAILABLE_TEXT = "unavailable: permissions could not be read; retry later"
 """The whole error text of a call that met a permission outage."""
 UNAVAILABLE_COMPLETION = {"complete": False, "reasons": ["unavailable"]}
 """The completion of a ``fetch_evidence`` call whose one item is unavailable."""
 BLANK_VALUES: tuple[object, ...] = (None, [], {})
 """The values of a field an unavailable item leaves out."""
-CPM_TITLE = re.compile(rf"(?<!\w){re.escape(CPM_DOCUMENT.name)}")
-"""The CPM canary's title as a value of its own; every canary ID embeds it after an underscore."""
+EMPLOYEES_TITLE = re.compile(rf"(?<!\w){re.escape(EMPLOYEES_DOCUMENT.name)}")
+"""The EMPLOYEES canary's title as a value of its own; every canary ID embeds it after an underscore."""
 TEXT_FRAGMENT_LENGTH = 16
-"""How many characters of the CPM canary's text in a row a log record must not repeat."""
-CPM_TEXT_FRAGMENTS = frozenset(
-    CPM_DOCUMENT.text[start : start + TEXT_FRAGMENT_LENGTH]
-    for start in range(len(CPM_DOCUMENT.text) - TEXT_FRAGMENT_LENGTH + 1)
+"""How many characters of the EMPLOYEES canary's text in a row a log record must not repeat."""
+EMPLOYEES_TEXT_FRAGMENTS = frozenset(
+    EMPLOYEES_DOCUMENT.text[start : start + TEXT_FRAGMENT_LENGTH]
+    for start in range(len(EMPLOYEES_DOCUMENT.text) - TEXT_FRAGMENT_LENGTH + 1)
 )
-"""Every stretch of ``TEXT_FRAGMENT_LENGTH`` characters of the CPM canary's text."""
+"""Every stretch of ``TEXT_FRAGMENT_LENGTH`` characters of the EMPLOYEES canary's text."""
 FASTMCP_LOGGER = "fastmcp"
 """FastMCP's logger, which keeps its records from the root logger."""
 SERVER_LOGGERS = ("harborrag", "fastmcp.server", "mcp.server")
@@ -185,8 +185,8 @@ def _document_ids(result: Mapping[str, object]) -> set[str]:
 def _tokens(result: Mapping[str, object]) -> set[str]:
     """Return every canary token in the serialized result, with each token's shorter prefixes.
 
-    ``CANARY-CPM-SUPERSEDED`` also counts as ``CANARY-CPM``, so a ``never_find`` naming the
-    CPM canary catches a superseded CPM passage.
+    ``CANARY-EMPLOYEES-SUPERSEDED`` also counts as ``CANARY-EMPLOYEES``, so a ``never_find`` naming the
+    EMPLOYEES canary catches a superseded EMPLOYEES passage.
     """
     tokens: set[str] = set()
     for token in CANARY_TOKEN.findall(json.dumps(result)):
@@ -200,9 +200,9 @@ def _source_scope_filter(source_key: str) -> dict[str, object]:
     return {"source_scope_id": canary_source_scope_id(source_key)}
 
 
-def _unknown_cpm_document() -> CanaryDocument:
-    """Return a CPM document no corpus holds, so its IDs have the canary IDs' format."""
-    return replace(CPM_DOCUMENT, name=f"{secrets.token_hex(8)}.md")
+def _unknown_employees_document() -> CanaryDocument:
+    """Return an EMPLOYEES document no corpus holds, so its IDs have the canary IDs' format."""
+    return replace(EMPLOYEES_DOCUMENT, name=f"{secrets.token_hex(8)}.md")
 
 
 def _evidence(chunk_id: str) -> dict[str, object]:
@@ -253,7 +253,7 @@ def _record_text(record: logging.LogRecord) -> str:
 
 
 def _restricted_mentions(records: Sequence[logging.LogRecord]) -> list[str]:
-    """Return the text of every record naming the CPM canary's marker, title or text.
+    """Return the text of every record naming the EMPLOYEES canary's marker, title or text.
 
     A record names the text when it repeats any ``TEXT_FRAGMENT_LENGTH`` characters of it in
     a row, so a cut-down copy of the text is caught too.
@@ -261,9 +261,9 @@ def _restricted_mentions(records: Sequence[logging.LogRecord]) -> list[str]:
     return [
         text
         for text in (_record_text(record) for record in records)
-        if CPM_CANARY in text
-        or CPM_TITLE.search(text)
-        or any(fragment in text for fragment in CPM_TEXT_FRAGMENTS)
+        if EMPLOYEES_CANARY in text
+        or EMPLOYEES_TITLE.search(text)
+        or any(fragment in text for fragment in EMPLOYEES_TEXT_FRAGMENTS)
     ]
 
 
@@ -286,9 +286,7 @@ def _server_log(records: Sequence[logging.LogRecord], echoed: str) -> list[tuple
 
 
 @asynccontextmanager
-async def _session(
-    world: CanarySearchWorld, clock: ManualClock, key_name: str
-) -> AsyncIterator[_Session]:
+async def _session(world: CanarySearchWorld, key_name: str) -> AsyncIterator[_Session]:
     """Open an MCP session as ``key_name`` on the reader catalog served over ``world``.
 
     The client lists the tools first, as a client does on connecting, so its first call
@@ -296,13 +294,12 @@ async def _session(
 
     Args:
         world: The canary search world to serve.
-        clock: The clock the world's key cache reads.
         key_name: The canary key that calls.
 
     Yields:
         _Session: The connected client and the served registry's audit trail.
     """
-    app, registry = served_world(world, clock)
+    app, registry = served_world(world)
     async with app.router.lifespan_context(app):
         async with mcp_client(app, f"Bearer {world.keys[key_name]}") as client:
             await client.list_tools()
@@ -384,7 +381,6 @@ def _renamed(value: object, tool: str) -> str:
 
 async def _searches(
     world: CanarySearchWorld,
-    clock: ManualClock,
     key_name: str,
     *calls: Mapping[str, object],
 ) -> list[dict[str, object]]:
@@ -392,30 +388,29 @@ async def _searches(
 
     Args:
         world: The canary search world to serve.
-        clock: The clock the world's key cache reads.
         key_name: The canary key that calls.
         *calls: The arguments of each call, in order.
 
     Returns:
         The structured result of each call, in order.
     """
-    async with _session(world, clock, key_name) as session:
+    async with _session(world, key_name) as session:
         return [_result(await _call(session, SEARCH_TOOL, arguments)) for arguments in calls]
 
 
 async def test_eng_user_retrieval_finds_only_technical_and_internal_docs(
-    world: CanarySearchWorld, clock: ManualClock
+    world: CanarySearchWorld,
 ) -> None:
     """eng.user searching each canary token finds the technical and internal sources only.
 
     Kills: the tool searching with a context the access check did not narrow to the
-    caller's grants, which returns the CPM, RHR and NOGRANT canaries.
+    caller's grants, which returns the EMPLOYEES, RECRUITING and NOGRANT canaries.
     """
     expected = _expected("eng.user")
     tokens = sorted(ALL_CANARIES)
     calls = [{"query": token, "top_k": 20, "lane": "hybrid"} for token in tokens]
 
-    results = await _searches(world, clock, "eng.user", *calls)
+    results = await _searches(world, "eng.user", *calls)
 
     readable = _documents_of("tech", "arch")
     for token, result in zip(tokens, results, strict=True):
@@ -425,31 +420,28 @@ async def test_eng_user_retrieval_finds_only_technical_and_internal_docs(
         assert _tokens(result) & expected.never_find == set(), token
 
 
-async def test_user_filter_on_an_ungranted_source_returns_empty(
-    world: CanarySearchWorld, clock: ManualClock
-) -> None:
-    """eng.user filtering on the CPM source scope gets no passage, and the filter still works.
+async def test_user_filter_on_an_ungranted_source_returns_empty(world: CanarySearchWorld) -> None:
+    """eng.user filtering on the EMPLOYEES source scope gets no passage, and the filter still works.
 
     The same filter on the technical source scope returns that source's documents only.
 
     Kills: the caller filter combined with the scope by OR, which returns eng.user's
-    technical and internal documents for the CPM filter.
+    technical and internal documents for the EMPLOYEES filter.
     """
-    cpm, tech = await _searches(
+    employees, tech = await _searches(
         world,
-        clock,
         "eng.user",
-        {"query": "CANARY-CPM", "top_k": 20, "filters": _source_scope_filter("cpm")},
+        {"query": "CANARY-EMPLOYEES", "top_k": 20, "filters": _source_scope_filter("employees")},
         {"query": "CANARY-TECH", "top_k": 20, "filters": _source_scope_filter("tech")},
     )
 
-    assert cpm["ok"] is True
-    assert cpm["results"] == []
+    assert employees["ok"] is True
+    assert employees["results"] == []
     assert _document_ids(tech) == _documents_of("tech")
 
 
 async def test_nogroup_user_retrieval_is_empty_without_a_store_call(
-    world: CanarySearchWorld, clock: ManualClock
+    world: CanarySearchWorld,
 ) -> None:
     """A key without groups gets no passage, before any query embedding or Qdrant call.
 
@@ -458,10 +450,10 @@ async def test_nogroup_user_retrieval_is_empty_without_a_store_call(
     Kills: the empty-scope short-circuit bypassed on the MCP path, such as a registry
     that searches the whole tenant for a caller whose scope reaches nothing.
     """
-    (nothing,) = await _searches(world, clock, "nogroup.user", {"query": "CANARY-TECH"})
+    (nothing,) = await _searches(world, "nogroup.user", {"query": "CANARY-TECH"})
     raw_calls = list(world.raw_calls)
     embed_requests = list(world.embed_requests)
-    (control,) = await _searches(world, clock, "workflow.service", {"query": "CANARY-TECH"})
+    (control,) = await _searches(world, "workflow.service", {"query": "CANARY-TECH"})
 
     assert nothing["ok"] is True
     assert nothing["results"] == []
@@ -471,42 +463,40 @@ async def test_nogroup_user_retrieval_is_empty_without_a_store_call(
     assert world.raw_calls != []
 
 
-async def test_hr_user_narrowed_to_cpm_finds_only_cpm_passages(
-    world: CanarySearchWorld, clock: ManualClock
+async def test_hr_user_narrowed_to_employees_finds_only_employees_passages(
+    world: CanarySearchWorld,
 ) -> None:
-    """hr.user naming the CPM source gets CPM passages only, from the real engine.
+    """hr.user naming the EMPLOYEES source gets EMPLOYEES passages only, from the real engine.
 
-    Its grants also reach the RHR source, which the narrowing leaves out, so a search for
-    the RHR canary finds nothing of RHR.
+    Its grants also reach the RECRUITING source, which the narrowing leaves out, so a search for
+    the RECRUITING canary finds nothing of RECRUITING.
 
     Kills: the narrowing dropped between the access check and the search, which returns
-    RHR passages too.
+    RECRUITING passages too.
     """
     calls = [
-        {"query": token, "top_k": 20, "source_ids": [CPM_SOURCE]}
-        for token in ("CANARY-CPM", "CANARY-RHR")
+        {"query": token, "top_k": 20, "source_ids": [EMPLOYEES_SOURCE]}
+        for token in ("CANARY-EMPLOYEES", "CANARY-RECRUITING")
     ]
 
-    cpm, rhr = await _searches(world, clock, "hr.user", *calls)
+    employees, recruiting = await _searches(world, "hr.user", *calls)
 
-    for result in (cpm, rhr):
+    for result in (employees, recruiting):
         assert result["ok"] is True
-        assert _document_ids(result) <= _documents_of("cpm")
-        assert "CANARY-RHR" not in _tokens(result)
-    assert "CANARY-CPM" in _tokens(cpm)
+        assert _document_ids(result) <= _documents_of("employees")
+        assert "CANARY-RECRUITING" not in _tokens(result)
+    assert "CANARY-EMPLOYEES" in _tokens(employees)
 
 
-async def test_eng_user_naming_cpm_is_not_found(
-    world: CanarySearchWorld, clock: ManualClock
-) -> None:
-    """eng.user naming the CPM source is answered not found, before any embedding or search.
+async def test_eng_user_naming_employees_is_not_found(world: CanarySearchWorld) -> None:
+    """eng.user naming the EMPLOYEES source is answered not found, before any embedding or search.
 
     Kills: the narrowing dropped, which searches eng.user's whole scope and answers ok.
     """
-    async with _session(world, clock, "eng.user") as eng:
+    async with _session(world, "eng.user") as eng:
         with pytest.raises(ToolError) as raised:
             await eng.client.call_tool(
-                SEARCH_TOOL, {"query": CPM_CANARY, "source_ids": [CPM_SOURCE]}
+                SEARCH_TOOL, {"query": EMPLOYEES_CANARY, "source_ids": [EMPLOYEES_SOURCE]}
             )
 
     assert str(raised.value) == "not_found: not found"
@@ -514,16 +504,16 @@ async def test_eng_user_naming_cpm_is_not_found(
     assert world.embed_requests == []
 
 
-async def test_fetch_evidence_known_cpm_chunk_and_random_chunk_are_identical(
-    world: CanarySearchWorld, clock: ManualClock, logs: pytest.LogCaptureFixture
+async def test_fetch_evidence_known_employees_chunk_and_random_chunk_are_identical(
+    world: CanarySearchWorld, logs: pytest.LogCaptureFixture
 ) -> None:
-    """eng.user fetching the CPM canary chunk gets exactly the answer to a chunk that is missing.
+    """eng.user fetching the EMPLOYEES canary chunk gets exactly the answer to a chunk that is missing.
 
     The random chunk ID has the canary chunk IDs' format, so both reads take the same path to
     the final check. The whole client answer is compared: text blocks, error flag and
-    structured result. hr.user, who holds the CPM grant, reads the same chunk's text.
+    structured result. hr.user, who holds the EMPLOYEES grant, reads the same chunk's text.
 
-    Kills: a read by ID that skips the final check, which hands eng.user the CPM text; a
+    Kills: a read by ID that skips the final check, which hands eng.user the EMPLOYEES text; a
     distinct availability for a chunk outside the grants; a missing chunk that skips the
     permission-store lookup, so a hidden chunk costs one more lookup than a missing one; a
     text block that carries the hidden chunk's title or text, or that differs between the
@@ -532,19 +522,23 @@ async def test_fetch_evidence_known_cpm_chunk_and_random_chunk_are_identical(
     missing one; an access decision line that leaves the compared server log, so the
     comparison no longer shows that both reads leave the same decision.
     """
-    random_chunk_id = canary_chunk_id(_unknown_cpm_document(), CPM_ACTIVE_VERSION)
+    random_chunk_id = canary_chunk_id(_unknown_employees_document(), EMPLOYEES_ACTIVE_VERSION)
 
-    async with _session(world, clock, "hr.user") as hr:
-        granted = await _call(hr, EVIDENCE_TOOL, _evidence(CPM_CHUNK_ID))
-    async with _session(world, clock, "eng.user") as eng:
-        hidden = await _observed_call(world, eng, logs, EVIDENCE_TOOL, _evidence(CPM_CHUNK_ID))
+    async with _session(world, "hr.user") as hr:
+        granted = await _call(hr, EVIDENCE_TOOL, _evidence(EMPLOYEES_CHUNK_ID))
+    async with _session(world, "eng.user") as eng:
+        hidden = await _observed_call(
+            world, eng, logs, EVIDENCE_TOOL, _evidence(EMPLOYEES_CHUNK_ID)
+        )
         missing = await _observed_call(world, eng, logs, EVIDENCE_TOOL, _evidence(random_chunk_id))
 
-    assert CPM_CANARY in json.dumps(_result(granted))
-    assert CPM_CANARY not in json.dumps(asdict(hidden.answer))
-    assert _comparable(hidden.answer, CPM_CHUNK_ID) == _comparable(missing.answer, random_chunk_id)
+    assert EMPLOYEES_CANARY in json.dumps(_result(granted))
+    assert EMPLOYEES_CANARY not in json.dumps(asdict(hidden.answer))
+    assert _comparable(hidden.answer, EMPLOYEES_CHUNK_ID) == _comparable(
+        missing.answer, random_chunk_id
+    )
     assert _shown_fields(_only_item(_result(hidden.answer))) == {
-        "chunk_id": CPM_CHUNK_ID,
+        "chunk_id": EMPLOYEES_CHUNK_ID,
         "availability": "unavailable",
     }
     completions = [_result(read.answer)["completion"] for read in (hidden, missing)]
@@ -552,43 +546,63 @@ async def test_fetch_evidence_known_cpm_chunk_and_random_chunk_are_identical(
     assert world.store.calls["document_facts"] >= 1
     assert (hidden.lookups, missing.lookups) == (1, 1)
     assert _restricted_mentions([*hidden.records, *missing.records]) == []
-    hidden_log = _server_log(hidden.records, CPM_CHUNK_ID)
+    hidden_log = _server_log(hidden.records, EMPLOYEES_CHUNK_ID)
     assert any(DECISION_EVENT in text for _, _, text in hidden_log)
     assert hidden_log == _server_log(missing.records, random_chunk_id)
     assert hidden.audit
     assert hidden.audit == missing.audit
 
 
-async def test_document_context_known_cpm_document_and_random_document_are_identical(
-    world: CanarySearchWorld, clock: ManualClock, logs: pytest.LogCaptureFixture
+async def test_a_chunk_id_of_another_format_answers_as_a_hidden_chunk_does(
+    world: CanarySearchWorld, logs: pytest.LogCaptureFixture
 ) -> None:
-    """eng.user reading the CPM canary document gets exactly the answer to a missing document.
+    """An ID no chunk could have answers eng.user exactly as the EMPLOYEES canary chunk does.
+
+    Kills: an ID of another format refused as malformed or failed as an outage, which tells
+    a caller that a hidden chunk's ID is a real one.
+    """
+    foreign_id = f"random_{secrets.token_hex(8)}"
+
+    async with _session(world, "eng.user") as eng:
+        hidden = await _observed_call(
+            world, eng, logs, EVIDENCE_TOOL, _evidence(EMPLOYEES_CHUNK_ID)
+        )
+        foreign = await _observed_call(world, eng, logs, EVIDENCE_TOOL, _evidence(foreign_id))
+
+    assert _comparable(hidden.answer, EMPLOYEES_CHUNK_ID) == _comparable(foreign.answer, foreign_id)
+    assert hidden.audit == foreign.audit
+
+
+async def test_document_context_known_employees_document_and_random_document_are_identical(
+    world: CanarySearchWorld, logs: pytest.LogCaptureFixture
+) -> None:
+    """eng.user reading the EMPLOYEES canary document gets exactly the answer to a missing document.
 
     The random document ID has the canary document IDs' format. The whole client answer is
-    compared: text blocks, error flag and structured result. hr.user, who holds the CPM
+    compared: text blocks, error flag and structured result. hr.user, who holds the EMPLOYEES
     grant, reads the same document's text.
 
-    Kills: a read by ID that skips the final check, which hands eng.user the CPM window; a
+    Kills: a read by ID that skips the final check, which hands eng.user the EMPLOYEES window; a
     distinct outcome for a document outside the grants; a missing document that skips the
     permission-store lookup, so a hidden document costs one more lookup than a missing one;
     a text block that differs between the hidden and the missing document; a hidden read
     that logs or audits another outcome than a missing one.
     """
-    random_document_id = str(canary_document_id(_unknown_cpm_document()))
+    random_document_id = str(canary_document_id(_unknown_employees_document()))
 
-    async with _session(world, clock, "hr.user") as hr:
-        granted = await _call(hr, DOCUMENT_CONTEXT_TOOL, _document(CPM_DOCUMENT_ID))
-    async with _session(world, clock, "eng.user") as eng:
+    async with _session(world, "hr.user") as hr:
+        granted = await _call(hr, DOCUMENT_CONTEXT_TOOL, _document(EMPLOYEES_DOCUMENT_ID))
+    async with _session(world, "eng.user") as eng:
         hidden = await _observed_call(
-            world, eng, logs, DOCUMENT_CONTEXT_TOOL, _document(CPM_DOCUMENT_ID)
+            world, eng, logs, DOCUMENT_CONTEXT_TOOL, _document(EMPLOYEES_DOCUMENT_ID)
         )
         missing = await _observed_call(
             world, eng, logs, DOCUMENT_CONTEXT_TOOL, _document(random_document_id)
         )
 
-    assert CPM_CANARY in json.dumps(_result(granted))
-    assert CPM_CANARY not in json.dumps(asdict(hidden.answer))
-    assert _comparable(hidden.answer, CPM_DOCUMENT_ID) == _comparable(
+    assert EMPLOYEES_CANARY in json.dumps(_result(granted))
+    assert EMPLOYEES_CANARY not in json.dumps(asdict(hidden.answer))
+    assert _comparable(hidden.answer, EMPLOYEES_DOCUMENT_ID) == _comparable(
         missing.answer, random_document_id
     )
     for read in (hidden, missing):
@@ -598,41 +612,43 @@ async def test_document_context_known_cpm_document_and_random_document_are_ident
         assert result["document_title"] is None
     assert (hidden.lookups, missing.lookups) == (1, 1)
     assert _restricted_mentions([*hidden.records, *missing.records]) == []
-    hidden_log = _server_log(hidden.records, CPM_DOCUMENT_ID)
+    hidden_log = _server_log(hidden.records, EMPLOYEES_DOCUMENT_ID)
     assert hidden_log
     assert hidden_log == _server_log(missing.records, random_document_id)
     assert hidden.audit
     assert hidden.audit == missing.audit
 
 
-async def test_superseded_cpm_chunk_by_id_is_unavailable_for_hr_user(
-    world: CanarySearchWorld, clock: ManualClock
+async def test_superseded_employees_chunk_by_id_is_unavailable_for_hr_user(
+    world: CanarySearchWorld,
 ) -> None:
-    """hr.user fetching version 1 of the CPM canary gets it unavailable, before any snapshot read.
+    """hr.user fetching version 1 of the EMPLOYEES canary gets it unavailable, before any snapshot read.
 
-    hr.user holds the CPM grant, and the active version of the same document reads as available.
+    hr.user holds the EMPLOYEES grant, and the active version of the same document reads as available.
 
     Kills: a check by ID that ignores the version. It keeps the superseded chunk and reads its
     document's snapshot. The reader's own version comparison still hides the text, so the
     snapshot read is what shows the check let the chunk through. Also kills a text block that
     carries the superseded chunk's text.
     """
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         superseded = await _call(
-            hr, EVIDENCE_TOOL, _evidence(canary_chunk_id(CPM_DOCUMENT, CPM_SUPERSEDED_VERSION))
+            hr,
+            EVIDENCE_TOOL,
+            _evidence(canary_chunk_id(EMPLOYEES_DOCUMENT, EMPLOYEES_SUPERSEDED_VERSION)),
         )
         artifact_reads = sum(world.artifacts.calls.values())
-        active = await _call(hr, EVIDENCE_TOOL, _evidence(CPM_CHUNK_ID))
+        active = await _call(hr, EVIDENCE_TOOL, _evidence(EMPLOYEES_CHUNK_ID))
 
     assert _only_item(_result(superseded))["availability"] == "unavailable"
-    assert STALE_CPM_TOKEN not in json.dumps(asdict(superseded))
+    assert STALE_EMPLOYEES_TOKEN not in json.dumps(asdict(superseded))
     assert artifact_reads == 0
     assert _only_item(_result(active))["availability"] == "available"
-    assert CPM_CANARY in json.dumps(_result(active))
+    assert EMPLOYEES_CANARY in json.dumps(_result(active))
 
 
 async def test_final_check_outage_fails_the_whole_call_as_unavailable(
-    world: CanarySearchWorld, clock: ManualClock
+    world: CanarySearchWorld,
 ) -> None:
     """A permission outage during a read by ID fails the call as ``unavailable``.
 
@@ -643,14 +659,14 @@ async def test_final_check_outage_fails_the_whole_call_as_unavailable(
     missing item; the outage answered as a tool failure, such as ``backend_unavailable``.
     """
     reads = (
-        (EVIDENCE_TOOL, _evidence(CPM_CHUNK_ID)),
-        (DOCUMENT_CONTEXT_TOOL, _document(CPM_DOCUMENT_ID)),
+        (EVIDENCE_TOOL, _evidence(EMPLOYEES_CHUNK_ID)),
+        (DOCUMENT_CONTEXT_TOOL, _document(EMPLOYEES_DOCUMENT_ID)),
     )
     refusals: list[str] = []
     fact_lookups: list[int] = []
 
-    async with _session(world, clock, "hr.user") as hr:
-        granted = await _call(hr, EVIDENCE_TOOL, _evidence(CPM_CHUNK_ID))
+    async with _session(world, "hr.user") as hr:
+        granted = await _call(hr, EVIDENCE_TOOL, _evidence(EMPLOYEES_CHUNK_ID))
         key_lookups = world.store.calls["load_key"]
         world.store.fail = True
         for tool, arguments in reads:
@@ -660,14 +676,14 @@ async def test_final_check_outage_fails_the_whole_call_as_unavailable(
             refusals.append(str(raised.value))
             fact_lookups.append(world.store.calls["document_facts"] - before)
 
-    assert CPM_CANARY in json.dumps(_result(granted))
+    assert EMPLOYEES_CANARY in json.dumps(_result(granted))
     assert refusals == [UNAVAILABLE_TEXT, UNAVAILABLE_TEXT]
     assert fact_lookups == [1, 1]
     assert world.store.calls["load_key"] == key_lookups
 
 
-async def test_hr_user_lists_only_cpm_and_rhr(world: CanarySearchWorld, clock: ManualClock) -> None:
-    """hr.user lists exactly the CPM and RHR sources over MCP, each with its labels.
+async def test_hr_user_lists_only_employees_and_recruiting(world: CanarySearchWorld) -> None:
+    """hr.user lists exactly the EMPLOYEES and RECRUITING sources over MCP, each with its labels.
 
     The call runs the real reader over the corpus catalog, and the whole listing is pinned.
     No source outside the grants is named anywhere in the answer, by its labels or its scope.
@@ -676,15 +692,15 @@ async def test_hr_user_lists_only_cpm_and_rhr(world: CanarySearchWorld, clock: M
     such as a catalog that lists every source of the tenant; and the listing left closed,
     which answers ``forbidden``.
     """
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         answer = await _call(hr, LIST_SOURCES_TOOL, {})
 
     result = _result(answer)
     sources = _sources(result)
     serialized = json.dumps(asdict(answer))
     assert {(_labels(item)["project_id"], _labels(item)["source_id"]) for item in sources} == {
-        ("canary-project-a", "src_canary_cpm"),
-        ("canary-project-a", "src_canary_rhr"),
+        ("canary-project-a", "src_canary_employees"),
+        ("canary-project-a", "src_canary_recruiting"),
     }
     assert sources == [_listed_source(key) for key in HR_SOURCE_KEYS]
     assert result["next_cursor"] is None
@@ -698,12 +714,12 @@ async def test_hr_user_lists_only_cpm_and_rhr(world: CanarySearchWorld, clock: M
             assert canary_source_scope_id(source.key) not in serialized, source.key
 
 
-async def test_nogroup_user_lists_nothing(world: CanarySearchWorld, clock: ManualClock) -> None:
+async def test_nogroup_user_lists_nothing(world: CanarySearchWorld) -> None:
     """A key without groups lists no source, and no further page.
 
     Kills: a scope that reaches nothing read as the whole tenant.
     """
-    async with _session(world, clock, "nogroup.user") as nobody:
+    async with _session(world, "nogroup.user") as nobody:
         result = _result(await _call(nobody, LIST_SOURCES_TOOL, {}))
 
     assert _sources(result) == []
@@ -711,19 +727,19 @@ async def test_nogroup_user_lists_nothing(world: CanarySearchWorld, clock: Manua
 
 
 async def test_list_documents_stays_closed(
-    world: CanarySearchWorld, clock: ManualClock, logs: pytest.LogCaptureFixture
+    world: CanarySearchWorld, logs: pytest.LogCaptureFixture
 ) -> None:
     """``list_documents`` is not listed, and a call answers, logs and audits as an unknown tool's.
 
     ``list_sources`` is listed beside it. The whole client answer and the server's log are
-    compared once the tool names are replaced. FastMCP refuses both calls before the
-    registry, so neither is audited, and neither reads the permission store.
+    compared once the tool names are replaced. Both calls are audited under the caller, and
+    neither reads the permission store.
 
     Kills: ``list_documents`` taken out of the closed tools with ``list_sources``, which lists
     it and answers its call as ``forbidden``; a closed tool refused, logged or audited
     differently from an unknown one.
     """
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         listed = [tool.name for tool in await hr.client.list_tools()]
         store_reads = sum(world.store.calls.values())
         closed = await _observed_call(world, hr, logs, LIST_DOCUMENTS_TOOL, {})
@@ -739,36 +755,39 @@ async def test_list_documents_stays_closed(
     closed_log = _server_log(closed.records, LIST_DOCUMENTS_TOOL)
     assert closed_log
     assert closed_log == _server_log(unknown.records, UNKNOWN_TOOL)
-    assert (closed.audit, unknown.audit) == ((), ())
+    assert [entry.get("error_type") for entry in closed.audit] == [None, "ValueError"]
+    assert [_renamed(entry, LIST_DOCUMENTS_TOOL) for entry in closed.audit] == [
+        _renamed(entry, UNKNOWN_TOOL) for entry in unknown.audit
+    ]
     assert unread
 
 
-async def test_a_listed_source_narrows_retrieval(
-    world: CanarySearchWorld, clock: ManualClock
-) -> None:
-    """hr.user's listed CPM source, passed by its ``labels.source_id``, narrows a search to CPM.
+async def test_a_listed_source_narrows_retrieval(world: CanarySearchWorld) -> None:
+    """hr.user's listed EMPLOYEES source, passed by its ``labels.source_id``, narrows a search to EMPLOYEES.
 
-    The CPM item is found by its ``source_id``, the source scope, and its labels name the
+    The EMPLOYEES item is found by its ``source_id``, the source scope, and its labels name the
     ACL source that ``vector_search`` narrows on.
 
     Kills: the two ID kinds mixed up between the ``list_sources`` output and the
     ``vector_search`` input, such as ``labels.source_id`` carrying the source scope, which
     answers the search not found.
     """
-    async with _session(world, clock, "hr.user") as hr:
+    async with _session(world, "hr.user") as hr:
         listing = _result(await _call(hr, LIST_SOURCES_TOOL, {}))
-        cpm = next(
-            item for item in _sources(listing) if item["source_id"] == canary_source_scope_id("cpm")
+        employees = next(
+            item
+            for item in _sources(listing)
+            if item["source_id"] == canary_source_scope_id("employees")
         )
         search = _result(
             await _call(
                 hr,
                 SEARCH_TOOL,
-                {"query": "CANARY", "top_k": 20, "source_ids": [_labels(cpm)["source_id"]]},
+                {"query": "CANARY", "top_k": 20, "source_ids": [_labels(employees)["source_id"]]},
             )
         )
 
     assert search["ok"] is True
     assert _document_ids(search)
-    assert _document_ids(search) <= _documents_of("cpm")
-    assert "CANARY-RHR" not in _tokens(search)
+    assert _document_ids(search) <= _documents_of("employees")
+    assert "CANARY-RECRUITING" not in _tokens(search)

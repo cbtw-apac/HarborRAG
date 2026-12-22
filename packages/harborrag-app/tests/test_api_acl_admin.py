@@ -39,10 +39,10 @@ from harborrag_core.security.api_keys import KEY_ID_LENGTH
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     canary_source_id,
 )
@@ -53,7 +53,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 ADMIN = "/v1/admin"
 _ACCESS = Action.MANAGE_ACCESS
 _USE_CASE = TargetCheck.USE_CASE
-CPM_SOURCE = canary_source_id("cpm")
+EMPLOYEES_SOURCE = canary_source_id("employees")
 UNKNOWN_GROUP_ID = "grp_" + "0" * 32
 UNKNOWN_USER_ID = "usr_" + "0" * 32
 UNKNOWN_GRANT_ID = "gnt_" + "0" * 32
@@ -117,9 +117,9 @@ def _created(client: TestClient, headers: dict[str, str], call: _Call, id_field:
     return created
 
 
-def _cpm_document_id(access: AccessFixture) -> str:
-    """Return the ID of the CPM source's canary document."""
-    return access.store.document("cpm", CANARY_DOCUMENT_NAME).document_id
+def _employees_document_id(access: AccessFixture) -> str:
+    """Return the ID of the EMPLOYEES source's canary document."""
+    return access.store.document("employees", CANARY_DOCUMENT_NAME).document_id
 
 
 def _me_grants(client: TestClient, headers: dict[str, str]) -> list[dict[str, str]]:
@@ -161,7 +161,10 @@ def _bypass_call(route: str, client: TestClient, access: AccessFixture) -> _Call
             }
             return _Call("POST", "/keys", body)
         case "explain_access":
-            params = {"user_id": store.user_id("eng.user"), "document_id": _cpm_document_id(access)}
+            params = {
+                "user_id": store.user_id("eng.user"),
+                "document_id": _employees_document_id(access),
+            }
             return _Call("GET", "/access/explain", params=params)
     raise LookupError(route)
 
@@ -251,7 +254,7 @@ def test_admin_flow_creates_each_record_with_its_id(
     grant_body = {
         "group_id": group_id,
         "project_id": PROJECT_A,
-        "source_id": CPM_SOURCE,
+        "source_id": EMPLOYEES_SOURCE,
         "role": "reader",
     }
     grant_id = _created(client, admin, _Call("POST", "/grants", grant_body), "grant_id")
@@ -278,7 +281,7 @@ def test_admin_flow_creates_each_record_with_its_id(
     explained = _Call(
         "GET",
         "/access/explain",
-        params={"user_id": user_id, "document_id": _cpm_document_id(access)},
+        params={"user_id": user_id, "document_id": _employees_document_id(access)},
     ).send(client, admin)
 
     assert me.status_code == 200, me.text
@@ -286,13 +289,13 @@ def test_admin_flow_creates_each_record_with_its_id(
     assert (caller["user_id"], caller["key_id"]) == (user_id, issued["key_id"])
     assert caller["group_ids"] == [group_id]
     assert [(grant["grant_id"], grant["source_id"]) for grant in caller["grants"]] == [
-        (grant_id, CPM_SOURCE)
+        (grant_id, EMPLOYEES_SOURCE)
     ]
     assert explained.status_code == 200, explained.text
     assert explained.json() == {
         "allowed": True,
         "grant_id": grant_id,
-        "labels": {"tenant_id": CBTW, "project_id": PROJECT_A, "source_id": CPM_SOURCE},
+        "labels": {"tenant_id": TENANT_A, "project_id": PROJECT_A, "source_id": EMPLOYEES_SOURCE},
     }
     assert len(access.store.audit) == audit_before + 5
 
@@ -377,7 +380,7 @@ def _duplicate_call(case: str, access: AccessFixture) -> tuple[_Call, str]:
             body = {
                 "group_id": engineering,
                 "project_id": PROJECT_A,
-                "source_id": CPM_SOURCE,
+                "source_id": EMPLOYEES_SOURCE,
                 "role": "reader",
             }
             return _Call("POST", "/grants", body), "grant_id"
@@ -708,21 +711,23 @@ def test_revoke_grant_is_204_one_audit_row_and_gone_after_ttl(
     """
     admin = access.headers("acl.admin")
     hr = access.headers("hr.user")
-    [cpm_grant] = [
-        grant["grant_id"] for grant in _me_grants(client, hr) if grant["source_id"] == CPM_SOURCE
+    [employees_grant] = [
+        grant["grant_id"]
+        for grant in _me_grants(client, hr)
+        if grant["source_id"] == EMPLOYEES_SOURCE
     ]
     explain = _Call(
         "GET",
         "/access/explain",
         params={
             "user_id": access.store.user_id("hr.user"),
-            "document_id": _cpm_document_id(access),
+            "document_id": _employees_document_id(access),
         },
     )
     allowed_before = explain.send(client, admin)
     audit_before = len(access.store.audit)
 
-    revoked = _Call("DELETE", f"/grants/{cpm_grant}").send(client, admin)
+    revoked = _Call("DELETE", f"/grants/{employees_grant}").send(client, admin)
     allowed_after = explain.send(client, admin)
     access.monotonic.advance(59)
     listed_at_59 = [grant["grant_id"] for grant in _me_grants(client, hr)]
@@ -732,16 +737,16 @@ def test_revoke_grant_is_204_one_audit_row_and_gone_after_ttl(
     assert (revoked.status_code, revoked.content) == (204, b"")
     written = access.store.audit[audit_before:]
     assert [(entry.action, entry.target_id) for entry in written] == [
-        (AuditAction.GRANT_REVOKED, cpm_grant)
+        (AuditAction.GRANT_REVOKED, employees_grant)
     ]
     assert allowed_before.json()["allowed"] is True
     assert allowed_after.json() == {
         "allowed": False,
         "grant_id": None,
-        "labels": {"tenant_id": CBTW, "project_id": PROJECT_A, "source_id": CPM_SOURCE},
+        "labels": {"tenant_id": TENANT_A, "project_id": PROJECT_A, "source_id": EMPLOYEES_SOURCE},
     }
-    assert cpm_grant in listed_at_59
-    assert cpm_grant not in listed_at_61
+    assert employees_grant in listed_at_59
+    assert employees_grant not in listed_at_61
 
 
 def _path_id_calls(kind: str, client: TestClient, access: AccessFixture) -> tuple[_Call, _Call]:

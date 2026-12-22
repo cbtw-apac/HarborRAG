@@ -81,7 +81,7 @@ async def _walk_grants(
     raise AssertionError("list_grants kept returning a cursor")
 
 
-_PROJECT_A_SOURCES = ("cpm", "rhr", "tech", "finance")
+_PROJECT_A_SOURCES = ("employees", "recruiting", "tech", "finance")
 
 
 async def _project_admin_over_known_layout(
@@ -370,7 +370,7 @@ _ALL_PRINCIPAL_CALLS: dict[str, _GroupCall] = {
     "explain_user": lambda w, a, g: w.admin.explain(
         a,
         user_id=w.store.user_id("eng.user"),
-        document_id=w.store.document("cpm", CANARY_DOCUMENT_NAME).document_id,
+        document_id=w.store.document("employees", CANARY_DOCUMENT_NAME).document_id,
     ),
 }
 _USER_CALLS = ["issue_user_key", "rotate_user_key", "revoke_user_key", "explain_user"]
@@ -528,14 +528,14 @@ class _OutageCase:
         admin: Admin service under test.
         actor: The tenant admin.
         empty_group: A group with no grants, members or keys.
-        hr_cpm_grant: HR's reader grant on CPM.
+        hr_employees_grant: HR's reader grant on EMPLOYEES.
     """
 
     store: InMemoryAccessStore
     admin: AccessAdminService
     actor: CallerAccess
     empty_group: GroupId
-    hr_cpm_grant: GrantId
+    hr_employees_grant: GrantId
 
 
 _PRINCIPAL_READS: dict[str, Callable[[_OutageCase], Awaitable[object]]] = {
@@ -570,12 +570,12 @@ _PRINCIPAL_READS: dict[str, Callable[[_OutageCase], Awaitable[object]]] = {
     "grant": lambda c: c.admin.grant(
         c.actor, group_id=c.store.group_id("HR"), target=_TECH_TARGET, role=GrantRole.READER
     ),
-    "revoke_grant": lambda c: c.admin.revoke_grant(c.actor, grant_id=c.hr_cpm_grant),
+    "revoke_grant": lambda c: c.admin.revoke_grant(c.actor, grant_id=c.hr_employees_grant),
     "list_grants": lambda c: c.admin.list_grants(c.actor, group_id=None, limit=10, cursor=None),
     "explain": lambda c: c.admin.explain(
         c.actor,
         user_id=c.store.user_id("hr.user"),
-        document_id=c.store.document("cpm", CANARY_DOCUMENT_NAME).document_id,
+        document_id=c.store.document("employees", CANARY_DOCUMENT_NAME).document_id,
     ),
 }
 
@@ -603,7 +603,7 @@ async def test_principal_reads_fail_closed(method: str) -> None:
         admin,
         actor,
         empty_group=await admin.create_group(actor, name="Empty"),
-        hr_cpm_grant=await grant_of(store, "HR", canary_source_id("cpm")),
+        hr_employees_grant=await grant_of(store, "HR", canary_source_id("employees")),
     )
     before = store_state(store)
     applies = store.calls["apply"]

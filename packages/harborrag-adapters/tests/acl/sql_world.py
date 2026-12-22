@@ -47,7 +47,7 @@ from harborrag_core.schemas.ids import (
 from harborrag_core.security.access_rules import DocumentFacts
 from harborrag_core.security.api_keys import generate_key
 from harborrag_core.security.canary_corpus import (
-    CBTW,
+    TENANT_A,
     CanaryCorpus,
     CanaryDocument,
     CanaryKey,
@@ -231,10 +231,10 @@ class SqlCanaryWorld:
             raise KeyError((group_name, source_key))
 
     async def add_unlabelled_document(self, document_id: DocumentId) -> None:
-        """Insert a CBTW document with no project and no source, as before migration 0054."""
+        """Insert a TENANT_A document with no project and no source, as before migration 0054."""
         async with self._owner.begin() as connection:
             await connection.execute(
-                sa.insert(DOCUMENTS), [_document_row(document_id, CBTW, self._issued_at)]
+                sa.insert(DOCUMENTS), [_document_row(document_id, TENANT_A, self._issued_at)]
             )
 
     async def add_tenant_row(self, tenant_id: TenantId) -> None:

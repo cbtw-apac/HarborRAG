@@ -41,12 +41,12 @@ from harborrag_core.security.access_rules import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-TENANT = TenantId("CANARY-CBTW")
+TENANT = TenantId("CANARY-TENANT-A")
 OTHER_TENANT = TenantId("CANARY-TENANT-B")
 PRJ_A = ProjectId("prj_a")
 PRJ_B = ProjectId("prj_b")
-SRC_CPM = SourceId("src_cpm")
-SRC_RHR = SourceId("src_rhr")
+SRC_EMPLOYEES = SourceId("src_employees")
+SRC_RECRUITING = SourceId("src_recruiting")
 SRC_OTHER = SourceId("src_other")
 GROUP = GroupId("grp_hr")
 DOCUMENT = DocumentId("doc_1")
@@ -64,7 +64,7 @@ def make_grant(
 def make_facts(
     tenant: str = TENANT,
     project: str = PRJ_A,
-    source: str = SRC_CPM,
+    source: str = SRC_EMPLOYEES,
     active: DocumentVersionId | None = ACTIVE_VERSION,
 ) -> DocumentFacts:
     """Build the facts of the test document, with the labels and active version overridable."""
@@ -95,7 +95,7 @@ def build_case(
     """Build the grants, document facts and version for one combination of the truth table."""
     doc_tenant = TENANT if tenant == "same" else OTHER_TENANT
     project = PRJ_A if matches else PRJ_B
-    source = SRC_CPM if matches else SRC_OTHER
+    source = SRC_EMPLOYEES if matches else SRC_OTHER
     targets = {
         "all": ResourceRef(TENANT, all_tenants=True),
         "tenant": ResourceRef(TENANT),
@@ -106,7 +106,7 @@ def build_case(
     if version == "unknown":
         return grants, None, ACTIVE_VERSION
     active = ACTIVE_VERSION if version == "active" else OLD_VERSION
-    facts = make_facts(doc_tenant, PRJ_A, SRC_CPM, active)
+    facts = make_facts(doc_tenant, PRJ_A, SRC_EMPLOYEES, active)
     return grants, facts, ACTIVE_VERSION
 
 
@@ -129,7 +129,7 @@ def test_read_decision_names_most_specific_grant() -> None:
     grants = [
         make_grant(ResourceRef(TENANT), grant_id="gnt_1"),
         make_grant(ResourceRef(TENANT, PRJ_A), grant_id="gnt_2"),
-        make_grant(ResourceRef(TENANT, PRJ_A, SRC_CPM), grant_id="gnt_3"),
+        make_grant(ResourceRef(TENANT, PRJ_A, SRC_EMPLOYEES), grant_id="gnt_3"),
     ]
 
     decision = read_decision(grants, make_facts(), ACTIVE_VERSION)
@@ -173,7 +173,7 @@ def test_read_decision_hides_version_state_without_a_covering_grant(
 
 def test_read_decision_source_grant_does_not_cover_sibling_source() -> None:
     """A grant on one source does not cover another source of the same project."""
-    grants = [make_grant(ResourceRef(TENANT, PRJ_A, SRC_CPM))]
+    grants = [make_grant(ResourceRef(TENANT, PRJ_A, SRC_EMPLOYEES))]
     facts = make_facts(project=PRJ_A, source=SRC_OTHER)
 
     decision = read_decision(grants, facts, ACTIVE_VERSION)
@@ -210,7 +210,7 @@ def test_reader_grant_search_allowed() -> None:
     """A reader grant on a project allows searching a source inside it."""
     grants = [make_grant(ResourceRef(TENANT, PRJ_A))]
 
-    outcome = action_outcome(grants, Action.SEARCH, ResourceRef(TENANT, PRJ_A, SRC_CPM))
+    outcome = action_outcome(grants, Action.SEARCH, ResourceRef(TENANT, PRJ_A, SRC_EMPLOYEES))
 
     assert outcome is ActionOutcome.ALLOWED
 
@@ -237,7 +237,9 @@ def test_ingestor_grant_runs_ingestion_on_covered_source() -> None:
     """An ingestor grant on a project allows running ingestion on a source inside it."""
     grants = [make_grant(ResourceRef(TENANT, PRJ_A), GrantRole.INGESTOR)]
 
-    outcome = action_outcome(grants, Action.RUN_INGESTION, ResourceRef(TENANT, PRJ_A, SRC_CPM))
+    outcome = action_outcome(
+        grants, Action.RUN_INGESTION, ResourceRef(TENANT, PRJ_A, SRC_EMPLOYEES)
+    )
 
     assert outcome is ActionOutcome.ALLOWED
 
@@ -266,27 +268,27 @@ def test_required_role_table_covers_every_action() -> None:
 @pytest.mark.parametrize("action", [Action.RUN_INGESTION, Action.VIEW_SOURCES])
 def test_reader_grant_ingestor_action_forbidden(action: Action) -> None:
     """A reader grant is forbidden from every action that needs ingestor or admin."""
-    grants = [make_grant(ResourceRef(TENANT, PRJ_A, SRC_CPM))]
+    grants = [make_grant(ResourceRef(TENANT, PRJ_A, SRC_EMPLOYEES))]
 
-    outcome = action_outcome(grants, action, ResourceRef(TENANT, PRJ_A, SRC_CPM))
+    outcome = action_outcome(grants, action, ResourceRef(TENANT, PRJ_A, SRC_EMPLOYEES))
 
     assert outcome is ActionOutcome.FORBIDDEN
 
 
 def hr_grants() -> list[Grant]:
-    """Return reader grants on the CPM and RHR sources of project A."""
+    """Return reader grants on the EMPLOYEES and RECRUITING sources of project A."""
     return [
-        make_grant(ResourceRef(TENANT, PRJ_A, SRC_CPM), grant_id="gnt_1"),
-        make_grant(ResourceRef(TENANT, PRJ_A, SRC_RHR), grant_id="gnt_2"),
+        make_grant(ResourceRef(TENANT, PRJ_A, SRC_EMPLOYEES), grant_id="gnt_1"),
+        make_grant(ResourceRef(TENANT, PRJ_A, SRC_RECRUITING), grant_id="gnt_2"),
     ]
 
 
-def test_scope_for_hr_user_is_cpm_and_rhr_sources() -> None:
+def test_scope_for_hr_user_is_employees_and_recruiting_sources() -> None:
     """Two source grants give a partial scope of exactly those two sources and no projects."""
     scope = scope_for(hr_grants(), TENANT)
 
     assert scope.coverage is ScopeCoverage.PARTIAL
-    assert scope.source_ids == frozenset({SRC_CPM, SRC_RHR})
+    assert scope.source_ids == frozenset({SRC_EMPLOYEES, SRC_RECRUITING})
     assert scope.project_ids == frozenset()
 
 
@@ -332,9 +334,9 @@ def test_scope_for_skips_source_inside_covered_project() -> None:
         (AccessScope.whole_tenant(TENANT), SourceLabels(TENANT, "p", "s"), True),
         (AccessScope.whole_tenant(TENANT), SourceLabels(OTHER_TENANT, "p", "s"), False),
         (AccessScope.nothing(TENANT), SourceLabels(TENANT, "p", "s"), False),
-        (scope_for(hr_grants(), TENANT), SourceLabels(TENANT, PRJ_A, SRC_CPM), True),
+        (scope_for(hr_grants(), TENANT), SourceLabels(TENANT, PRJ_A, SRC_EMPLOYEES), True),
         (scope_for(hr_grants(), TENANT), SourceLabels(TENANT, PRJ_A, SRC_OTHER), False),
-        (scope_for(hr_grants(), TENANT), SourceLabels(OTHER_TENANT, PRJ_A, SRC_CPM), False),
+        (scope_for(hr_grants(), TENANT), SourceLabels(OTHER_TENANT, PRJ_A, SRC_EMPLOYEES), False),
     ],
 )
 def test_in_scope(scope: AccessScope, labels: SourceLabels, *, expected: bool) -> None:
@@ -345,8 +347,8 @@ def test_in_scope(scope: AccessScope, labels: SourceLabels, *, expected: bool) -
 LOCATED = LocatedResources(
     projects={PRJ_A: TENANT, PRJ_B: TENANT, ProjectId("prj_x"): OTHER_TENANT},
     sources={
-        SRC_CPM: ResourceRef(TENANT, PRJ_A, SRC_CPM),
-        SRC_RHR: ResourceRef(TENANT, PRJ_A, SRC_RHR),
+        SRC_EMPLOYEES: ResourceRef(TENANT, PRJ_A, SRC_EMPLOYEES),
+        SRC_RECRUITING: ResourceRef(TENANT, PRJ_A, SRC_RECRUITING),
         SRC_OTHER: ResourceRef(TENANT, PRJ_A, SRC_OTHER),
         SourceId("src_x"): ResourceRef(OTHER_TENANT, ProjectId("prj_x"), SourceId("src_x")),
     },
@@ -367,28 +369,28 @@ def test_narrow_partially_covered_project_shrinks_to_covered_sources() -> None:
     result = narrow(scope, Narrowing(project_ids=frozenset({PRJ_A})), LOCATED)
 
     assert result.coverage is ScopeCoverage.PARTIAL
-    assert result.source_ids == frozenset({SRC_CPM, SRC_RHR})
+    assert result.source_ids == frozenset({SRC_EMPLOYEES, SRC_RECRUITING})
     assert result.project_ids == frozenset()
 
 
 def test_narrow_whole_tenant_to_project_and_source() -> None:
     """Narrowing a whole-tenant scope returns exactly the requested project and source."""
     scope = AccessScope.whole_tenant(TENANT)
-    narrowing = Narrowing(project_ids=frozenset({PRJ_B}), source_ids=frozenset({SRC_CPM}))
+    narrowing = Narrowing(project_ids=frozenset({PRJ_B}), source_ids=frozenset({SRC_EMPLOYEES}))
 
     result = narrow(scope, narrowing, LOCATED)
 
     assert result.project_ids == frozenset({PRJ_B})
-    assert result.source_ids == frozenset({SRC_CPM})
+    assert result.source_ids == frozenset({SRC_EMPLOYEES})
 
 
 def test_narrow_covered_project_gives_that_project() -> None:
     """Narrowing a project-wide scope to a source returns that source."""
     scope = scope_for([make_grant(ResourceRef(TENANT, PRJ_A))], TENANT)
 
-    result = narrow(scope, Narrowing(source_ids=frozenset({SRC_RHR})), LOCATED)
+    result = narrow(scope, Narrowing(source_ids=frozenset({SRC_RECRUITING})), LOCATED)
 
-    assert result.source_ids == frozenset({SRC_RHR})
+    assert result.source_ids == frozenset({SRC_RECRUITING})
 
 
 def test_narrow_to_ungranted_source_not_found() -> None:
@@ -402,7 +404,9 @@ def test_narrow_to_ungranted_source_not_found() -> None:
 def test_narrow_nothing_scope_not_found() -> None:
     """Narrowing a scope that covers nothing raises not found."""
     with pytest.raises(HarborNotFoundError):
-        narrow(AccessScope.nothing(TENANT), Narrowing(source_ids=frozenset({SRC_CPM})), LOCATED)
+        narrow(
+            AccessScope.nothing(TENANT), Narrowing(source_ids=frozenset({SRC_EMPLOYEES})), LOCATED
+        )
 
 
 def _raised(scope: AccessScope, narrowing: Narrowing) -> HarborNotFoundError:

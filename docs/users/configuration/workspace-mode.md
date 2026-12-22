@@ -114,10 +114,13 @@ form as the CLI's connection ref:
 
 ```python
 from harborrag_core.schemas.ids import TenantId
-from harborrag_core.security import AccessContext
+from harborrag_core.security import AccessContext, AccessScope
 from harborrag_runtime.sdk import HarborRAG, HarborRAGConfig, IngestionRequest, RetrievalRequest
 
-access = AccessContext(principal_id="user-1", tenant_id=TenantId("tenant-1"))
+tenant_id = TenantId("tenant-1")
+access = AccessContext(
+    principal_id="user-1", tenant_id=tenant_id, scope=AccessScope.whole_tenant(tenant_id)
+)
 
 async def index_and_search() -> None:
     async with HarborRAG(HarborRAGConfig()) as harbor:
@@ -129,7 +132,8 @@ async def index_and_search() -> None:
 ```
 
 `AccessContext` enforces scope; it does not authenticate. Authenticate the caller and
-authorize it for `tenant-1` before you build the context. See the
+authorize it for `tenant-1` before you build the context. `scope` decides what the search
+reads; without one it returns nothing. See the
 [Python SDK](../python-sdk/README.md) and, for `StorageOperationContext`,
 [Tenant Isolation](../../developers/architecture/tenant-isolation.md#storageoperationcontext).
 
@@ -217,19 +221,16 @@ operator; see [Configure API authentication](#configure-api-authentication) and
 [Ask from the CLI](../chat/README.md#ask-from-the-cli). An MCP tool call reads what its
 key's grants cover, and the MCP server ignores the corpus mode; see
 [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#give-mcp-clients-a-harborrag-key).
-SDK callers name one of two corpus access modes:
+An SDK search reads what `AccessContext.scope` covers, and nothing without a scope.
 
-- `source_acl` (the code default): a principal reads a document only when current, trusted
-  permission snapshots allow it for both the document's source and the document. Missing
-  or expired snapshots deny access. Connectors do not synchronize these snapshots, and no
-  command, route or tool imports them, so a tenant on `source_acl` reads nothing.
-- `tenant_shared`: every principal in a shared tenant reads all of that tenant's
-  published documents. Set `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and name the
-  tenant in `HARBORRAG_CORPUS_SHARED_TENANT_ID`; every other tenant stays on
-  `source_acl`, even in the same process. Set `HARBORRAG_CORPUS_SHARED_TENANT_ID=*`
-  instead to share every tenant: a request then reads the whole corpus of the tenant it
-  names. `*` widens what a caller reads inside a tenant, not which tenants it may name;
-  that is still decided by its credential's grants.
+The two corpus access modes, `source_acl` (the code default) and `tenant_shared`, no
+longer widen or narrow any of these reads. The setting still matters in two places:
+
+- `harborrag doctor` reports the mode.
+- A process with `HARBORRAG_SUMMARY_PROCESSING_ALLOWED=true` refuses to start unless its
+  own tenant is on `tenant_shared`. Set `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
+  name the tenant in `HARBORRAG_CORPUS_SHARED_TENANT_ID`, or `*` for every tenant. Every
+  other tenant stays on `source_acl`.
 
 The shipped `env-example/.env.api.example` and `env-example/.env.mcp.example` set
 `tenant_shared` for every tenant (`*`), and `env-example/.env.temporal.example` sets it
@@ -241,7 +242,7 @@ for the worker's own tenant, `DEFAULT`. Without those two lines every tenant is 
 | API and workers | Their own environment |
 | CLI in a checkout | `env/.env.api`; `harborrag doctor` reports the mode, which `harborrag chat` does not use; see [Check the setup](../cli-reference/README.md#check-the-setup) |
 | MCP server | Ignores both: a call reads what its key's grants cover; see [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#give-mcp-clients-a-harborrag-key) |
-| SDK | The application sets `AccessContext.corpus_mode` per request |
+| SDK | Ignores both: a search reads what `AccessContext.scope` covers |
 
 ## One tenant namespace in every store
 
@@ -264,8 +265,9 @@ There is no tenant lifecycle service or `tenant create` command; these are opera
 2. Create its projects and connections with `harborrag projects create --tenant` and
    `harborrag connections create --tenant`, or the API. Parser, model and backend
    settings are shared by the process.
-3. Add tenant-specific MCP policy to `config/mcp/server.yaml`, if needed, and make it the
-   shared tenant (see [Read access inside a tenant](#read-access-inside-a-tenant)).
+3. Add tenant-specific MCP policy to `config/mcp/server.yaml`, if needed, and grant its
+   readers a role on the tenant, a project or a source (see
+   [Administer Access](../access-administration.md)).
 4. Start a tenant-scoped ingestion and keep its run ID; Qdrant collections are created on
    demand.
 5. Before production traffic, compare the tenant's document and chunk counts with direct,

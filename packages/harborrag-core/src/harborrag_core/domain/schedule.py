@@ -143,6 +143,20 @@ class ScheduleSlot:
 
 
 @dataclass(frozen=True, slots=True)
+class EndedRun:
+    """A run that ended, as a schedule counts it toward its auto-pause.
+
+    Args:
+        ingestion_id: The run.
+        submitted_at: When the run was registered. It tells a run of an earlier schedule
+            with the same ID from one of this schedule.
+    """
+
+    ingestion_id: str
+    submitted_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class ScheduleFilter:
     """Filters for listing a tenant's schedules; ``None`` leaves a field unfiltered.
 

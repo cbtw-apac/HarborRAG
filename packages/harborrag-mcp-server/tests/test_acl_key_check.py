@@ -34,7 +34,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.schemas.ids import TenantId, new_grant_id
-from harborrag_core.security.grants import Grant, GrantRole, ResourceRef
+from harborrag_core.security.grants import CallerAccess, Grant, GrantRole, ResourceRef
 from harborrag_mcp_server.server import McpServer, create_mcp_server
 from harborrag_mcp_server.server.api_keys import create_access_key_verifier
 from harborrag_mcp_server.server.callers import (
@@ -159,20 +159,51 @@ async def test_store_outage_lets_the_session_open_but_marks_the_caller_unavailab
 
 
 @pytest.mark.asyncio
-async def test_a_key_shed_under_load_opens_no_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unchecked key is refused, while a store outage still lets a key open its session.
+@pytest.mark.parametrize("route", ["mcp", "side_route"])
+@pytest.mark.parametrize("checks_before", [0, 1])
+async def test_a_key_shed_under_load_is_told_to_retry_and_opens_no_session(
+    route: str,
+    checks_before: int,
+    monkeypatch: pytest.MonkeyPatch,
+    refusals: list[AuthFailureReason],
+) -> None:
+    """A key that could not be checked gets 503 with ``Retry-After``, on every route.
 
-    Kills: a key check dropped under load answered like an outage, which lets a flood of
+    A side route checks its bearer once more than ``/mcp``, so one shed check is enough to
+    stop it. No session opens, and the key is not counted as refused.
+
+    Kills: a key check dropped under load answered 401 ``invalid_token``, which tells a
+    client to drop a valid key; and one answered like an outage, which lets a flood of
     invented keys open sessions until real callers get none.
     """
     access = canary_access()
+    app = verified_app(access)
+    key = access.keys["hr.user"]
+    resolved = await access.service.context_for_key(key)
+    checks = iter([resolved] * (checks_before if route == "side_route" else 0))
 
-    async def shed(raw_key: str) -> None:
+    async def shed(raw_key: str) -> CallerAccess:
+        del raw_key
+        for caller in checks:
+            return caller
         raise KeyChecksBusyError("too many key checks are waiting")
 
     monkeypatch.setattr(access.service, "context_for_key", shed)
 
-    assert await create_access_key_verifier(access.service).verify_token(UNKNOWN_KEY) is None
+    async with app.router.lifespan_context(app):
+        if route == "mcp":
+            response = await raw_initialize(app, _bearer(key))
+        else:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=BASE_URL
+            ) as client:
+                response = await client.get("/api/tools", headers={"Authorization": _bearer(key)})
+
+    assert response.status_code == 503
+    assert response.json() == {"error": "unavailable: permissions could not be read; retry later"}
+    assert response.headers["retry-after"] == "1"
+    assert "mcp-session-id" not in response.headers
+    assert refusals == []
 
 
 @pytest.mark.asyncio
@@ -394,7 +425,7 @@ async def test_caller_reflects_grants_added_after_the_key_was_issued() -> None:
     all_tenants = Grant(
         new_grant_id(),
         access.store.group_id("HR"),
-        ResourceRef(TenantId("CANARY-CBTW"), all_tenants=True),
+        ResourceRef(TenantId("CANARY-TENANT-A"), all_tenants=True),
         GrantRole.READER,
     )
 
