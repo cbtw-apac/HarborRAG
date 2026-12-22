@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from harborrag_adapters.repositories.errors import (
+    MigrationStoppedError,
     MissingOptionalDependencyError,
     SchemaAheadOfBuildError,
 )
@@ -28,10 +29,13 @@ try:
     from alembic.script import ScriptDirectory
     from alembic.script.revision import ResolutionError
     from alembic.util import CommandError
+    from sqlalchemy.exc import DBAPIError
 except ImportError as exc:  # pragma: no cover - exercised by the bare install check
     raise MissingOptionalDependencyError("alembic") from exc
 
 _SCRIPT_LOCATION = Path(__file__).parent / "alembic"
+_RAISE_EXCEPTION_SQLSTATE = "P0001"
+"""What PostgreSQL reports for ``RAISE EXCEPTION``, with which a migration stops on purpose."""
 
 
 def _build_config(dsn: str) -> Config:
@@ -58,7 +62,7 @@ def _packaged_head(config: Config) -> str:
 
 
 def _upgrade_to_head(config: Config) -> None:
-    """Upgrade to head, naming a database stamped by a build newer than this one.
+    """Upgrade to head, naming a newer build's stamp and a migration that stopped on purpose.
 
     Upgrading to ``head`` resolves only the packaged head and the database's stamped
     revision, so a revision Alembic cannot resolve is the database's own stamp: one
@@ -73,6 +77,23 @@ def _upgrade_to_head(config: Config) -> None:
         raise SchemaAheadOfBuildError(
             database_revision=cause.argument, build_head=_packaged_head(config)
         ) from exc
+    except DBAPIError as exc:
+        stopped = _stop_on_purpose(exc)
+        if stopped is None:
+            raise
+        raise stopped from exc
+
+
+def _stop_on_purpose(error: DBAPIError) -> MigrationStoppedError | None:
+    """Return the stop a migration raised itself, or ``None`` for any other database error.
+
+    The message and the hint come from the driver's own error, which SQLAlchemy chains. The
+    text of ``error`` also holds the statement and its parameters, so it is never read.
+    """
+    raised = error.orig.__cause__ if error.orig is not None else None
+    if getattr(raised, "sqlstate", None) != _RAISE_EXCEPTION_SQLSTATE:
+        return None
+    return MigrationStoppedError(getattr(raised, "message", ""), getattr(raised, "hint", None))
 
 
 def current_revision(sync_connection: Connection) -> str | None:
@@ -106,8 +127,14 @@ def run_migrations(dsn: str) -> None:
     (lifespan startup): the loop case runs Alembic on a worker thread so
     env.py's asyncio.run gets a clean thread.
 
-    Raises SchemaAheadOfBuildError when a newer build already migrated the
-    database past every revision this build ships.
+    Args:
+        dsn: The control database.
+
+    Raises:
+        SchemaAheadOfBuildError: A newer build already migrated the database past every
+            revision this build ships.
+        MigrationStoppedError: A migration's own check inside PostgreSQL stopped the
+            upgrade; the migrations before it stay applied.
     """
     config = _build_config(dsn)
     try:

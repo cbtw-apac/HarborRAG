@@ -107,6 +107,17 @@ class ApiKeySchemaUnstamped(RuntimeError):
         )
 
 
+class ApiKeySchemaStopped(RuntimeError):
+    """A pending migration's own check inside PostgreSQL stopped it.
+
+    Args:
+        reason: What stopped it and what to do, as the migration itself says.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+
+
 class ApiKeyRejected(RuntimeError):
     """The database refused a key row; the SQL error is dropped, it carries bound values."""
 
@@ -221,6 +232,7 @@ async def ensure_key_schema(
 
     Raises:
         ApiKeySchemaUnstamped: With ``migrate``, the key table exists without a stamp.
+        ApiKeySchemaStopped: With ``migrate``, a pending migration's own check stopped it.
         ApiKeySchemaMissing: Without ``migrate``, the key table does not exist.
         ApiKeySchemaBehind: Without ``migrate``, the database does not meet ``need``.
     """
@@ -232,6 +244,7 @@ async def ensure_key_schema(
         head_revision,
         run_migrations,
     )
+    from harborrag_adapters.repositories.errors import MigrationStoppedError
 
     dsn = settings.control_db_url.get_secret_value()
     head = head_revision(dsn)
@@ -247,7 +260,10 @@ async def ensure_key_schema(
         if columns is not None and current is None:
             raise ApiKeySchemaUnstamped(describe_target(dsn))
         if behind:
-            run_migrations(dsn)
+            try:
+                run_migrations(dsn)
+            except MigrationStoppedError as error:
+                raise ApiKeySchemaStopped(str(error)) from error
         return behind
     if columns is None:
         raise ApiKeySchemaMissing(describe_target(dsn), remedy=need.remedy)

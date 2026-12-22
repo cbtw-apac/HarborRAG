@@ -71,7 +71,7 @@ def check_storable(value: str, *, field: str) -> None:
         raise invalid(field, f"{field} holds a character that cannot be stored")
 
 
-def check_tenant_id(tenant_id: TenantId) -> None:
+def check_tenant_id(tenant_id: TenantId, *, field: str = "tenant_id") -> None:
     """Refuse a tenant ID that the rest of HarborRAG would not accept as one tenant.
 
     The ID must follow ``tenant_namespace``, which names the tenant's vector collections,
@@ -80,16 +80,17 @@ def check_tenant_id(tenant_id: TenantId) -> None:
     than stripped, so it never names a second tenant that looks like the first.
 
     Args:
-        tenant_id: Tenant named by the operator.
+        tenant_id: Tenant named by the operator or the caller.
+        field: Name of the input that carried it, for the error.
     """
     if has_invisible_character(tenant_id):
-        raise invalid("tenant_id", TENANT_ID_CHARACTER_MESSAGE)
+        raise invalid(field, TENANT_ID_CHARACTER_MESSAGE)
     try:
         tenant_namespace(tenant_id)
     except ValueError:
-        raise invalid("tenant_id", TENANT_ID_MESSAGE) from None
+        raise invalid(field, TENANT_ID_MESSAGE) from None
     if tenant_id in (ALL_TENANTS, PLATFORM_TENANT_ID):
-        raise invalid("tenant_id", TENANT_ID_MESSAGE)
+        raise invalid(field, TENANT_ID_MESSAGE)
 
 
 def checked_email(raw: str) -> str:

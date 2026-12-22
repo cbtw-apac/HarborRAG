@@ -217,6 +217,9 @@ tool that is not served counts as `unknown` and is audited. It writes a record, 
   to check its key. The server logs *too many key checks are waiting* at WARNING.
 - A catalog request with the owner token, which has no caller, and one refused with `422` for
   its `tenant_id`.
+- A request cancelled before its key was checked, because it says nothing about access or
+  about the permission store. One cancelled later, during its access check, is recorded as
+  `unavailable`.
 
 The `reason` label of `harborrag_mcp_auth_failures_total` tells its refusals apart:
 

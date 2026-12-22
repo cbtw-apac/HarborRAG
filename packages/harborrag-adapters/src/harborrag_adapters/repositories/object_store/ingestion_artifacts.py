@@ -122,9 +122,9 @@ class ImmutableArtifactWriter:
         """Write ``artifact`` once; an identical replay returns the stored reference.
 
         ``adopt_existing`` makes the first writer win when the key already holds
-        different bytes: the existing object is returned instead of a conflict. Only
-        a caller whose control plane has not yet recorded any object at this key may
-        ask for it, so nothing can already depend on the bytes being replaced.
+        different bytes: the existing object is returned instead of a conflict, and
+        is never replaced. Only a caller that goes on with the returned reference may
+        ask for it, because its own bytes are then stored nowhere.
         """
 
         checksum = sha256(artifact.payload).hexdigest()

@@ -73,6 +73,7 @@ from harborrag_core.security.grants import (
     GrantRole,
     ResourceRef,
 )
+from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
 from harborrag_engine.security.access_service import AccessService
 from harborrag_runtime.application.control_plane.connection_models import ConnectionRuns
 from harborrag_runtime.application.control_plane.projects import ProjectService
@@ -548,6 +549,13 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
             (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
             id="zero-width-space-in-query",
         ),
+        pytest.param(
+            {}, {"X-Tenant-Id": "acme corp"}, (TENANT_ID_MESSAGE, "X-Tenant-Id"), id="space-header"
+        ),
+        pytest.param({"tenant_id": "-acme"}, {}, (TENANT_ID_MESSAGE, "tenant_id"), id="dash-query"),
+        pytest.param(
+            {"tenant_id": "*"}, {"X-Tenant-Id": "*"}, (TENANT_ID_MESSAGE, "X-Tenant-Id"), id="star"
+        ),
     ],
 )
 def test_malformed_tenant_is_refused_before_the_access_check(
@@ -557,7 +565,7 @@ def test_malformed_tenant_is_refused_before_the_access_check(
     headers: dict[str, str],
     expected: tuple[str, str],
 ) -> None:
-    """A tenant over 128 characters or holding an invisible character answers 422 unread.
+    """A tenant ID that breaks the rule answers 422 unread, naming the field that carried it.
 
     The key reaches every tenant, so a malformed tenant that got through would be looked
     up in the permission store, where PostgreSQL cannot hold a NUL.
@@ -566,7 +574,7 @@ def test_malformed_tenant_is_refused_before_the_access_check(
     signature; a control character, NUL included, passed on as a tenant, which gave 404
     here and an outage on PostgreSQL; format characters and line separators passed on;
     the header's length checked before its characters, which answers a NUL with the
-    length text.
+    length text; a malformed header reported as the query parameter the caller never sent.
     """
     access.store.seed_grant(
         Grant(
@@ -592,6 +600,7 @@ def test_malformed_tenant_is_refused_before_the_access_check(
         pytest.param({"tenant_id": TENANT_B}, {"X-Tenant-Id": TENANT_A}, id="disagreeing"),
         pytest.param({"tenant_id": "T" * 129}, {}, id="long_query"),
         pytest.param({}, {"X-Tenant-Id": "T" * 129}, id="long_header"),
+        pytest.param({}, {"X-Tenant-Id": "acme corp"}, id="malformed_header"),
     ],
 )
 def test_bad_key_is_401_before_the_tenant_is_read(

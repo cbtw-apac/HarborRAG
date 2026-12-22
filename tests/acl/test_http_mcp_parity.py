@@ -99,7 +99,7 @@ FORGED_IDENTITY: Mapping[str, str] = {
 INVISIBLE_TENANT = f"{TENANT_A}​"
 """CANARY-TENANT-A with a zero-width space, which both transports refuse before the access check."""
 PADDED_TENANT = f" {TENANT_A} "
-"""CANARY-TENANT-A with a space on each side, which MCP strips and HTTP looks up as it is."""
+"""CANARY-TENANT-A with a space on each side, which MCP strips and HTTP refuses."""
 
 
 @dataclass(frozen=True)
@@ -479,23 +479,22 @@ async def test_tenant_with_an_invisible_character_is_invalid_on_both_surfaces(
 
 
 class _PaddedTenantDiffers(Exception):
-    """HTTP answered a padded tenant as not found while MCP stripped it and ran the search."""
+    """HTTP refused a padded tenant as invalid while MCP stripped it and ran the search."""
 
 
 @pytest.mark.xfail(
     strict=True,
     raises=_PaddedTenantDiffers,
     reason=(
-        "HTTP looks up a tenant ID with spaces around it as it is and answers not found, "
-        "while MCP strips the spaces and searches the caller's own tenant. The tenant ID "
-        "check both share refuses invisible and control characters, not plain spaces"
+        "HTTP checks a tenant ID with spaces around it as it is sent and refuses it, while "
+        "MCP strips the spaces before the same check and searches the caller's own tenant"
     ),
 )
 async def test_padded_tenant_is_answered_alike(shared_surfaces: Surfaces) -> None:
     """A tenant with a space on each side gets the same outcome on both surfaces.
 
     Today the two transports answer it differently, so the test raises the one known
-    difference, HTTP not found against MCP allowed, as its expected failure. Any other
+    difference, HTTP invalid against MCP allowed, as its expected failure. Any other
     answer fails it outright, and the same outcome on both passes it, which the strict
     mark then reports so the mark is removed.
 
@@ -504,6 +503,6 @@ async def test_padded_tenant_is_answered_alike(shared_surfaces: Surfaces) -> Non
     """
     http, _, mcp = await _tenant_outcomes(shared_surfaces, PADDED_TENANT)
 
-    if (http, mcp) == (AccessOutcome.NOT_FOUND, AccessOutcome.ALLOWED):
+    if (http, mcp) == (ArgumentsOutcome.INVALID, AccessOutcome.ALLOWED):
         raise _PaddedTenantDiffers
     assert http == mcp

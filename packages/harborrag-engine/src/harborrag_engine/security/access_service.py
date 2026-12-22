@@ -25,6 +25,7 @@ from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import (
     HarborAuthError,
     HarborNotFoundError,
+    HarborValidationError,
     KeyChecksBusyError,
     TenantRequiredError,
 )
@@ -49,6 +50,7 @@ from harborrag_core.security.access_rules import (
 from harborrag_core.security.api_keys import KEY_ENVIRONMENTS, hash_key, hash_matches, parse_key
 from harborrag_core.security.context import AccessContext, AccessScope
 from harborrag_core.security.grants import CallerAccess, GrantRole, ResourceRef
+from harborrag_engine.security.access_admin_inputs import check_tenant_id
 from harborrag_engine.security.decision import (
     AccessTelemetry,
     ContextCache,
@@ -56,6 +58,7 @@ from harborrag_engine.security.decision import (
     note_check_cancelled,
     note_check_refusal,
     note_context,
+    note_invalid_request,
     report_context_lookup,
 )
 
@@ -294,8 +297,9 @@ class AccessService:
         The first failure decides: anything outside the grants is not found, a role
         that is too low is forbidden, and an unreadable store is unavailable. A reader
         action that names nothing is allowed and gets the caller's whole scope, which
-        may be empty. The open access decision scope learns the caller first, and the
-        tenant and project only once the request is allowed.
+        may be empty. A named tenant that is no valid tenant ID is refused before any
+        store read. The open access decision scope learns the caller first, and the tenant
+        and project only once the request is allowed.
 
         Args:
             access: The caller, fresh from ``context_for_key`` for this request. Do not hold
@@ -306,6 +310,8 @@ class AccessService:
             The caller, the tenant and the scope every later search must filter on.
 
         Raises:
+            HarborValidationError: The request names a malformed tenant ID;
+                ``details["field"]`` is ``tenant_id``.
             TenantRequiredError: The caller reaches every tenant and the request names none.
             HarborNotFoundError: The tenant or a named item lies outside the grants, or a
                 tenant named by a caller who reaches every tenant does not exist.
@@ -313,6 +319,8 @@ class AccessService:
             HarborAuthorizationUnavailableError: The permission store could not be read.
         """
         note_caller(access)
+        if request.tenant_id is not None:
+            _check_named_tenant(request.tenant_id)
         try:
             return await self._decide(access, request)
         except asyncio.CancelledError:
@@ -468,6 +476,15 @@ def _drop_reason(
     if document.active_version_id != candidate_ref.document_version_id:
         return DropReason.NOT_ACTIVE
     return None
+
+
+def _check_named_tenant(tenant_id: TenantId) -> None:
+    """Refuse a malformed tenant ID, noted as an invalid request for every transport."""
+    try:
+        check_tenant_id(tenant_id)
+    except HarborValidationError:
+        note_invalid_request()
+        raise
 
 
 def _chosen_tenant(access: CallerAccess, request: AccessRequest) -> TenantId:

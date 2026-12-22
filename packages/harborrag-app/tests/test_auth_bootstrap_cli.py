@@ -34,6 +34,7 @@ from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.api_keys import parse_key
 from harborrag_core.security.context import PLATFORM_TENANT_ID
 from harborrag_engine.security import BootstrapRequest
+from harborrag_runtime.composition import access
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.security import access_operations, api_key_operations
 
@@ -822,6 +823,35 @@ def test_interrupt_during_the_commit_keeps_the_file_and_logs_the_key_id(
     assert result.exit_code == 130
     assert _written_key_id(output) in caplog.text
     assert "hrk_" not in caplog.text
+
+
+def test_a_store_that_does_not_close_leaves_a_created_admin_reported_as_created(
+    database: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The command prints the new admin and exits 0, and warns by error type only.
+
+    Kills: the close error reported as an unknown outcome, so the operator goes looking for
+    a key that is live; the warning dropped with the logs of a failed command.
+    """
+    close = access.AccessAdminResources.aclose
+
+    async def close_then_fail(resources: access.AccessAdminResources) -> None:
+        await close(resources)
+        raise OSError("pool said no at synthetic-host")
+
+    monkeypatch.setattr(access.AccessAdminResources, "aclose", close_then_fail)
+    output = tmp_path / "admin.key"
+
+    result = _bootstrap(output, "-o", "json")
+
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout)["key_id"] == _written_key_id(output)
+    [warning] = [r for r in caplog.records if r.name == access_operations.logger.name]
+    assert (warning.levelname, warning.error_type) == ("WARNING", "OSError")
+    assert "synthetic-host" not in caplog.text + result.stderr
 
 
 def test_cancellation_during_the_commit_keeps_the_file_and_is_re_raised(

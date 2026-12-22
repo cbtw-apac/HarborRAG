@@ -19,8 +19,9 @@ A few terms used below:
 
 - A **tenant** is an isolated workspace. Every tool except `whoami` reads one
   tenant: the one its optional `tenant_id` names, or else the key's own tenant.
-  A key whose grants reach every tenant must name one. `tenant_id` holds at
-  most 128 characters, no invisible or control character, and is never `*`.
+  A key whose grants reach every tenant must name one. A `tenant_id` is 1 to
+  128 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit.
+  Spaces around it are ignored.
 - A **chunk** is one indexed passage of a document; its `chunk_id` is what
   you pass to `fetch_evidence` to read and cite it.
 - **Evidence** is source text you may cite.
@@ -219,9 +220,9 @@ Apart from a call to an unknown tool, every call passes these steps in order:
 
 1. **Caller**: the call's caller comes from its HarborRAG key, never from the
    arguments. A call without a usable key is refused as `unauthenticated`.
-2. **Access check**: a `tenant_id` of `*`, longer than 128 characters or
-   holding an invisible or control character, such as NUL or a zero-width
-   space, is refused, and so is a malformed `project_ids` or `source_ids`.
+2. **Access check**: a `tenant_id` that is not a tenant ID, such as `*` or one
+   with a space inside, is refused, and so is a malformed `project_ids` or
+   `source_ids`.
    Then the key's grants decide the tenant, which replaces the `tenant_id`
    argument, and the projects and sources the call may read, narrowed to the
    ones it names.

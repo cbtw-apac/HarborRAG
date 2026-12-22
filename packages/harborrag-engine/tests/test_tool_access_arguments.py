@@ -62,8 +62,17 @@ def test_access_request_strips_and_passes_the_named_tenant() -> None:
 
 @pytest.mark.parametrize(
     "tenant_id",
-    ["", "   ", 7, "x" * 129, "*", " * "],
-    ids=["empty", "blank", "number", "too_long", "wildcard", "padded_wildcard"],
+    ["", "   ", 7, "x" * 129, "*", " * ", "acme corp", "__platform__"],
+    ids=[
+        "empty",
+        "blank",
+        "number",
+        "too_long",
+        "wildcard",
+        "padded_wildcard",
+        "inner_space",
+        "platform",
+    ],
 )
 def test_access_request_rejects_a_malformed_tenant(tenant_id: object) -> None:
     """Kills: ``TenantId("")``, a number, an over-long ID or ``*`` reaching ``check_request``."""

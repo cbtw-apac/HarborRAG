@@ -8,6 +8,7 @@ from harborrag_core.contracts.errors import (
     HarborAuthError,
     HarborAuthorizationUnavailableError,
     HarborNotFoundError,
+    HarborValidationError,
     TenantRequiredError,
 )
 from harborrag_core.ingestion.labels import SourceLabels
@@ -315,6 +316,35 @@ async def test_check_request_all_mode_unknown_tenant_not_found_identically(
     assert str(first) == str(second)
     assert first.args == second.args
     assert vars(first) == vars(second)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key_name", ["acl.admin", "hr.user"])
+@pytest.mark.parametrize(
+    "tenant_id",
+    ["", " ", "CANARY TENANT", " CANARY-TENANT-B", "*", "__platform__", "T" * 129, "CANARY\x00"],
+    ids=["empty", "blank", "inner_space", "padded", "wildcard", "platform", "too_long", "nul"],
+)
+async def test_check_request_malformed_tenant_is_invalid_before_any_store_read(
+    store: InMemoryAccessStore, key_name: str, tenant_id: str
+) -> None:
+    """A tenant ID that names no tenant is the caller's mistake, whatever the caller reaches.
+
+    Kills: the ID passed on for an all-tenants caller, which reads the store with it and
+    fails a blank one as a server error; the refusal without its field; the value quoted.
+    """
+    base = await _access(store, key_name)
+    access = _all_mode_access(base, store) if key_name == "acl.admin" else base
+    reads_before = sum(store.calls.values())
+
+    with pytest.raises(HarborValidationError) as raised:
+        await _service(store).check_request(
+            access, AccessRequest(Action.SEARCH, tenant_id=TenantId(tenant_id))
+        )
+
+    assert raised.value.details == {"field": "tenant_id"}
+    assert sum(store.calls.values()) == reads_before
+    assert "CANARY" not in str(raised.value)
 
 
 @pytest.mark.asyncio

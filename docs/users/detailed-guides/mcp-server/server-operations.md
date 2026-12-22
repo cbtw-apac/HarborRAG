@@ -189,9 +189,9 @@ the server settings: `HARBORRAG_TENANT_ID` (`DEFAULT` when unset) and the
 tenants that `config/mcp/server.yaml` overrides. If the database does not
 answer within two seconds, the list holds the settings tenants only and the
 server logs a warning. A tenant outside a key's grants answers `404`, like one
-that does not exist, and a `tenant_id` of `*`, longer than 128 characters or
-holding an invisible or control character, such as NUL or a zero-width space,
-answers `422`.
+that does not exist. A `tenant_id` must be 1 to 128 ASCII letters, digits, `.`,
+`_` or `-`, starting with a letter or digit; any other, such as `*`, answers
+`422`.
 
 The page loads that tenant's effective catalog and builds argument controls
 from each tool's JSON schema. A tool run goes through the same configuration,

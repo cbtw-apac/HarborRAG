@@ -62,6 +62,23 @@ class SchemaAheadOfBuildError(RuntimeError):
         self.build_head = build_head
 
 
+class MigrationStoppedError(RuntimeError):
+    """A migration's own check inside PostgreSQL stopped the upgrade.
+
+    The operator changes something in the database, then applies the migrations again. The
+    message holds only what the check raised. A database error's own text also quotes the
+    statement and its parameters.
+
+    Args:
+        reason: Why the migration stopped, as it raised it.
+        hint: What the operator does next, if the migration says.
+    """
+
+    def __init__(self, reason: str, hint: str | None) -> None:
+        advice = f". {hint}" if hint else ""
+        super().__init__(f"the migrations stopped: {reason}{advice}")
+
+
 class HarborStorageError(RuntimeError):
     """Stable base exception. Provider details remain available through chaining."""
 
