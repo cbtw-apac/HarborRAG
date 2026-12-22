@@ -394,7 +394,7 @@ async def test_caller_reflects_grants_added_after_the_key_was_issued() -> None:
     all_tenants = Grant(
         new_grant_id(),
         access.store.group_id("HR"),
-        ResourceRef(TenantId("CANARY-CBTW"), all_tenants=True),
+        ResourceRef(TenantId("CANARY-TENANT-A"), all_tenants=True),
         GrantRole.READER,
     )
 

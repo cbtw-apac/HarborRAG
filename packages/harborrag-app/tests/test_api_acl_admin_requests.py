@@ -22,7 +22,7 @@ from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.contract import OPERATIONS
 from harborrag_core.schemas.ids import TenantId, new_grant_id
 from harborrag_core.security.access_rules import Action
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CBTW, TENANT_B
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, TENANT_B
 from harborrag_core.security.grants import Grant, GrantRole, ResourceRef
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
@@ -35,7 +35,7 @@ NUL_ID = "grp_%00"
 def access() -> AccessFixture:
     """The whole canary corpus, with ``acl.admin`` made an admin of every tenant."""
     access = access_fixture(CANARY_CORPUS)
-    everywhere = ResourceRef(TenantId(CBTW), all_tenants=True)
+    everywhere = ResourceRef(TenantId(TENANT_A), all_tenants=True)
     access.store.seed_grant(
         Grant(new_grant_id(), access.store.group_id("ACL-Admins"), everywhere, GrantRole.ADMIN)
     )
@@ -74,7 +74,7 @@ def test_naming_another_tenant_is_refused_on_every_access_route(
 
     The key check lets it act in TENANT-B, but the service always acts in the key's own
     tenant. Mutant killed: the named tenant ignored, so a user meant for TENANT-B is
-    created in CANARY-CBTW and answered ``201``.
+    created in CANARY-TENANT-A and answered ``201``.
     """
     routes = _access_routes(app, "grp_" + "0" * 32)
     before = access.store.row_counts()
@@ -100,7 +100,7 @@ def test_naming_the_keys_own_tenant_is_served(client: TestClient, access: Access
 
     Mutant killed: every named tenant refused, which leaves such an admin no way in.
     """
-    headers = access.headers("acl.admin", **{"X-Tenant-Id": CBTW})
+    headers = access.headers("acl.admin", **{"X-Tenant-Id": TENANT_A})
 
     created = client.post("/v1/admin/groups", json={"name": "Support"}, headers=headers)
 
@@ -111,7 +111,7 @@ def test_an_id_that_cannot_be_stored_is_refused_in_every_path(
     app: FastAPI, client: TestClient, access: AccessFixture
 ) -> None:
     """Mutant killed: a path ID checked for length only, so a NUL reads as a store outage."""
-    headers = access.headers("acl.admin", **{"X-Tenant-Id": CBTW})
+    headers = access.headers("acl.admin", **{"X-Tenant-Id": TENANT_A})
     routes = [route for route in _access_routes(app, NUL_ID) if NUL_ID in route[1]]
 
     answers = {
@@ -142,7 +142,7 @@ def test_an_id_that_cannot_be_stored_is_refused_in_every_body(
     client: TestClient, access: AccessFixture, path: str, body: dict[str, object]
 ) -> None:
     """Mutant killed: a body ID checked for length only, so a NUL reads as a store outage."""
-    headers = access.headers("acl.admin", **{"X-Tenant-Id": CBTW})
+    headers = access.headers("acl.admin", **{"X-Tenant-Id": TENANT_A})
 
     response = client.post(f"/v1/admin{path}", json=body, headers=headers)
 
@@ -155,7 +155,7 @@ def test_an_id_that_cannot_be_stored_is_refused_in_a_query(
     client: TestClient, access: AccessFixture, name: str
 ) -> None:
     """Mutant killed: a query ID checked for length only, so a NUL reads as a store outage."""
-    headers = access.headers("acl.admin", **{"X-Tenant-Id": CBTW})
+    headers = access.headers("acl.admin", **{"X-Tenant-Id": TENANT_A})
     path = "grants" if name == "group_id" else "access/explain"
     params = {} if name == "group_id" else {"user_id": "usr_1", "document_id": "doc_1"}
 

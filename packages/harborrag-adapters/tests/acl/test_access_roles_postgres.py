@@ -36,7 +36,7 @@ from harborrag_adapters.repositories.database.control_plane.reader_grants import
     MCP_READER_LOGIN,
 )
 from harborrag_core.schemas.ids import new_grant_id, new_group_id, new_user_id
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 from harborrag_core.security.grants import GrantRole
 
 pytestmark = [
@@ -138,10 +138,10 @@ def _sqlstate(error: ProgrammingError) -> object:
 
 
 async def _seed_groups_and_grant(owner_url: sa.URL) -> tuple[str, str]:
-    """Insert CBTW, two groups and a tenant reader grant for the first; return both groups."""
+    """Insert TENANT_A, two groups and a tenant reader grant for the first; return both groups."""
     granted, other = new_group_id(), new_group_id()
     await _owner_execute(
-        owner_url, "INSERT INTO tenants VALUES (:tenant, :now)", tenant=CBTW, now=NOW
+        owner_url, "INSERT INTO tenants VALUES (:tenant, :now)", tenant=TENANT_A, now=NOW
     )
     for group_id in (granted, other):
         await _owner_execute(
@@ -149,7 +149,7 @@ async def _seed_groups_and_grant(owner_url: sa.URL) -> tuple[str, str]:
             "INSERT INTO acl_groups (group_id, tenant_id, name, created_at, created_by) "
             "VALUES (:group_id, :tenant, :group_id, :now, 'test')",
             group_id=group_id,
-            tenant=CBTW,
+            tenant=TENANT_A,
             now=NOW,
         )
     await _owner_execute(owner_url, _INSERT_GRANT, **_grant_values(granted))
@@ -157,11 +157,11 @@ async def _seed_groups_and_grant(owner_url: sa.URL) -> tuple[str, str]:
 
 
 def _grant_values(group_id: str) -> dict[str, object]:
-    """Return the values of a CBTW reader grant for ``group_id``, for ``_INSERT_GRANT``."""
+    """Return the values of a TENANT_A reader grant for ``group_id``, for ``_INSERT_GRANT``."""
     return {
         "grant_id": new_grant_id(),
         "group_id": group_id,
-        "tenant": CBTW,
+        "tenant": TENANT_A,
         "role": GrantRole.READER.value,
     }
 
@@ -261,7 +261,7 @@ async def test_audit_log_append_only_for_every_application_role(
         "(occurred_at, tenant_id, actor, action, target_kind, target_id, details) "
         "VALUES (:now, :tenant, :actor, 'grant.create', 'grant', :target, '{}'::jsonb)",
         now=NOW,
-        tenant=CBTW,
+        tenant=TENANT_A,
         actor=f"user:{new_user_id()}",
         target=new_grant_id(),
     )

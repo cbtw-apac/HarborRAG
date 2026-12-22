@@ -64,7 +64,7 @@ from harborrag_core.schemas.ids import (
 )
 from harborrag_core.security.access_rules import Action
 from harborrag_core.security.api_keys import generate_key
-from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, TENANT_B
+from harborrag_core.security.canary_corpus import PROJECT_A, TENANT_A, TENANT_B
 from harborrag_core.security.grants import (
     Caller,
     CallerAccess,
@@ -196,7 +196,7 @@ def world() -> ConnectionWorld:
     """Connection services over fakes, with one canary project and one acme project."""
     return connection_world(
         [
-            Project(id=PROJECT_A, name="Project A", collection="canary_a", tenant_id=CBTW),
+            Project(id=PROJECT_A, name="Project A", collection="canary_a", tenant_id=TENANT_A),
             Project(id="demo", name="Demo", collection="demo", tenant_id="acme"),
         ]
     )
@@ -242,7 +242,7 @@ def _old_jwt() -> str:
     claims = {
         "sub": "u_alex",
         "role": "owner",
-        "tenants": [CBTW],
+        "tenants": [TENANT_A],
         "iat": now,
         "exp": now + 300,
         "iss": "harborrag",
@@ -420,10 +420,10 @@ def test_bypass_forged_tenant_header_is_not_found(
 
 def test_own_tenant_named_explicitly_is_allowed(client: TestClient, access: AccessFixture) -> None:
     """Kills a guard that refuses any named tenant, the caller's own included."""
-    response = client.get("/v1/me", headers=access.headers("hr.user", **{"X-Tenant-Id": CBTW}))
+    response = client.get("/v1/me", headers=access.headers("hr.user", **{"X-Tenant-Id": TENANT_A}))
 
     assert response.status_code == 200
-    assert response.json()["tenant_id"] == CBTW
+    assert response.json()["tenant_id"] == TENANT_A
 
 
 def test_tenant_header_and_query_must_agree(client: TestClient, access: AccessFixture) -> None:
@@ -431,7 +431,7 @@ def test_tenant_header_and_query_must_agree(client: TestClient, access: AccessFi
     response = client.get(
         "/v1/me",
         params={"tenant_id": TENANT_B},
-        headers=access.headers("hr.user", **{"X-Tenant-Id": CBTW}),
+        headers=access.headers("hr.user", **{"X-Tenant-Id": TENANT_A}),
     )
 
     assert response.status_code == 422
@@ -452,8 +452,8 @@ def test_tenant_query_reaches_routes_with_a_query_model(
     headers = access.headers("acl.admin")
 
     plain = client.request(method, path, headers=headers)
-    named = client.request(method, path, params={"tenant_id": CBTW}, headers=headers)
-    typo = client.request(method, path, params={"tenant_idd": CBTW}, headers=headers)
+    named = client.request(method, path, params={"tenant_id": TENANT_A}, headers=headers)
+    typo = client.request(method, path, params={"tenant_idd": TENANT_A}, headers=headers)
 
     assert named.status_code == plain.status_code != 422
     assert typo.status_code == 422
@@ -572,7 +572,7 @@ def test_malformed_tenant_is_refused_before_the_access_check(
         Grant(
             new_grant_id(),
             access.store.group_id("Engineering"),
-            ResourceRef(TenantId(CBTW), all_tenants=True),
+            ResourceRef(TenantId(TENANT_A), all_tenants=True),
             GrantRole.READER,
         )
     )
@@ -589,7 +589,7 @@ def test_malformed_tenant_is_refused_before_the_access_check(
 @pytest.mark.parametrize(
     ("params", "headers"),
     [
-        pytest.param({"tenant_id": TENANT_B}, {"X-Tenant-Id": CBTW}, id="disagreeing"),
+        pytest.param({"tenant_id": TENANT_B}, {"X-Tenant-Id": TENANT_A}, id="disagreeing"),
         pytest.param({"tenant_id": "T" * 129}, {}, id="long_query"),
         pytest.param({}, {"X-Tenant-Id": "T" * 129}, id="long_header"),
     ],
@@ -647,7 +647,7 @@ def test_bypass_identity_in_request_fields_is_ignored(
     body = response.json()
     assert response.status_code == 200
     assert body["principal_id"] == f"user:{access.store.user_id('hr.user')}"
-    assert (body["tenant_id"], body["role"]) == (CBTW, "reader")
+    assert (body["tenant_id"], body["role"]) == (TENANT_A, "reader")
 
 
 def _state(world: ConnectionWorld) -> tuple[object, ...]:
@@ -786,8 +786,8 @@ def _grant(role: GrantRole, target: ResourceRef) -> Grant:
     return Grant(new_grant_id(), new_group_id(), target, role)
 
 
-_TENANT = ResourceRef(TenantId(CBTW))
-_PROJECT = ResourceRef(TenantId(CBTW), ProjectId(PROJECT_A))
+_TENANT = ResourceRef(TenantId(TENANT_A))
+_PROJECT = ResourceRef(TenantId(TENANT_A), ProjectId(PROJECT_A))
 _OTHER_TENANT = ResourceRef(TenantId(TENANT_B))
 
 
@@ -819,20 +819,20 @@ def test_principal_role_counts_only_tenant_wide_grants(
     grants: tuple[Grant, ...], role: str
 ) -> None:
     """Kills the highest role taken over every grant instead of the tenant-wide ones."""
-    caller = Caller(CallerKind.USER, new_user_id(), TenantId(CBTW))
+    caller = Caller(CallerKind.USER, new_user_id(), TenantId(TENANT_A))
 
-    principal = principal_for(_caller_access(caller, grants), TenantId(CBTW))
+    principal = principal_for(_caller_access(caller, grants), TenantId(TENANT_A))
 
     assert principal.role == role
     assert principal.subject == caller.principal_id
     assert principal.user_id == str(caller.id)
-    assert principal.tenant_ids == frozenset({CBTW})
+    assert principal.tenant_ids == frozenset({TENANT_A})
     assert principal.token_kind == "api_key"
 
 
 def test_principal_defaults_to_an_api_key_credential() -> None:
     """Kills the default left at the removed ``jwt``, which records a key's caller as a user."""
-    principal = Principal("user:usr_default", "reader", frozenset({CBTW}))
+    principal = Principal("user:usr_default", "reader", frozenset({TENANT_A}))
 
     assert (principal.token_kind, principal.kind) == ("api_key", "api_key")
 
@@ -841,15 +841,15 @@ def test_principal_defaults_to_an_api_key_credential() -> None:
 def test_principal_refuses_a_blank_user_id(user_id: str) -> None:
     """Kills the blank-user check removed, which would key sessions to an empty owner."""
     with pytest.raises(ValueError, match="must not be blank"):
-        Principal("user:usr_blank", "reader", frozenset({CBTW}), user_id=user_id)
+        Principal("user:usr_blank", "reader", frozenset({TENANT_A}), user_id=user_id)
 
 
 def test_principal_for_service_key_acts_as_its_group() -> None:
     """Kills a service key's user ID taken from the bare group ID, which a user ID could match."""
     group_id = new_group_id()
-    caller = Caller(CallerKind.SERVICE, group_id, TenantId(CBTW))
+    caller = Caller(CallerKind.SERVICE, group_id, TenantId(TENANT_A))
 
-    principal = principal_for(_caller_access(caller, ()), TenantId(CBTW))
+    principal = principal_for(_caller_access(caller, ()), TenantId(TENANT_A))
 
     assert principal.subject == principal.user_id == f"group:{group_id}"
 
@@ -860,10 +860,10 @@ def test_principal_for_a_moved_key_acts_as_its_old_owner() -> None:
     The subject stays the group, which the rate limit counts by.
     """
     group_id = new_group_id()
-    caller = Caller(CallerKind.SERVICE, group_id, TenantId(CBTW))
+    caller = Caller(CallerKind.SERVICE, group_id, TenantId(TENANT_A))
     access = replace(_caller_access(caller, ()), legacy_owner="user-alex")
 
-    principal = principal_for(access, TenantId(CBTW))
+    principal = principal_for(access, TenantId(TENANT_A))
 
     assert principal.user_id == "user-alex"
     assert principal.subject == f"group:{group_id}"
@@ -882,9 +882,9 @@ def test_scope_records_a_personal_key_as_a_user_and_a_service_key_as_a_key(
     the runs people start with their own keys.
     """
     caller_id = new_user_id() if kind is CallerKind.USER else new_group_id()
-    access = _caller_access(Caller(kind, caller_id, TenantId(CBTW)), ())
+    access = _caller_access(Caller(kind, caller_id, TenantId(TENANT_A)), ())
 
-    scope = Scope(principal_for(access, TenantId(CBTW)), CBTW, access=access)
+    scope = Scope(principal_for(access, TenantId(TENANT_A)), TENANT_A, access=access)
 
     assert scope.actor_type == actor_type
     assert scope.actor == access.caller.principal_id

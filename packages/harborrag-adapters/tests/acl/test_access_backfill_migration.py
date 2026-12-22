@@ -21,10 +21,10 @@ from harborrag_adapters.repositories.database.control_plane.migrations import _b
 from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
 from harborrag_core.security.api_keys import generate_key
 from harborrag_core.security.canary_corpus import (
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     canary_project_id,
     canary_source_id,
@@ -89,10 +89,10 @@ def _canary_source(
     return _Source(canary_source_id(key), tenant_id, project_id, f"{project_id}/{key}", status)
 
 
-CPM = _canary_source("cpm", PROJECT_A, CBTW)
-RHR = _canary_source("rhr", PROJECT_A, CBTW)
-ARCH = _canary_source("arch", PROJECT_INTERNAL, CBTW)
-RETIRED = _canary_source("tech", PROJECT_A, CBTW, status="deleted")
+EMPLOYEES = _canary_source("employees", PROJECT_A, TENANT_A)
+RECRUITING = _canary_source("recruiting", PROJECT_A, TENANT_A)
+ARCH = _canary_source("arch", PROJECT_INTERNAL, TENANT_A)
+RETIRED = _canary_source("tech", PROJECT_A, TENANT_A, status="deleted")
 TENANTB = _canary_source("tenantb", PROJECT_B, TENANT_B)
 
 
@@ -277,16 +277,16 @@ def _row_ids(database: SyncDatabase) -> dict[str, list[object]]:
 
 def _seed_access_rows(database: SyncDatabase) -> None:
     """Add a group, a user and a tenant grant to the tenant that 0054 filled."""
-    _insert(database, "acl_groups", [{"group_id": "grp_hr", "tenant_id": CBTW, "name": "HR"}])
+    _insert(database, "acl_groups", [{"group_id": "grp_hr", "tenant_id": TENANT_A, "name": "HR"}])
     _insert(
         database,
         "acl_users",
-        [{"user_id": "usr_hr", "tenant_id": CBTW, "email": "hr.user@example.com"}],
+        [{"user_id": "usr_hr", "tenant_id": TENANT_A, "email": "hr.user@example.com"}],
     )
     _insert(
         database,
         "acl_grants",
-        [{"grant_id": "gnt_hr", "group_id": "grp_hr", "tenant_id": CBTW, "role": "reader"}],
+        [{"grant_id": "gnt_hr", "group_id": "grp_hr", "tenant_id": TENANT_A, "role": "reader"}],
     )
 
 
@@ -315,10 +315,10 @@ def test_populated_database_upgrade_downgrade_upgrade(previous_database: _Migrat
     a head that drifts from the models (``alembic check``).
     """
     database, config = previous_database
-    sources = (CPM, RHR, ARCH, TENANTB, RETIRED)
+    sources = (EMPLOYEES, RECRUITING, ARCH, TENANTB, RETIRED)
     mapped = _documents_of(sources, per_source=3)
     unmapped = [
-        _Document("doc_16", CBTW, "retired-before-0041"),
+        _Document("doc_16", TENANT_A, "retired-before-0041"),
         _Document("doc_17", TENANT_B, "retired-before-0041"),
     ]
     _seed_sources(database, *sources)
@@ -392,16 +392,16 @@ def test_backfill_spans_several_batches(previous_sqlite: _Migrated, small_batche
     """
     del small_batches
     database, config = previous_sqlite
-    mapped = _documents_of((CPM,), per_source=13)
+    mapped = _documents_of((EMPLOYEES,), per_source=13)
     unmapped = mapped.pop(5)._replace(connection_id="retired-before-0041")
-    _seed_sources(database, CPM)
+    _seed_sources(database, EMPLOYEES)
     _seed_documents(database, [*mapped, unmapped])
 
     with _document_updates() as rowcounts:
         command.upgrade(config, "head")
 
     assert _labels(database) == {
-        **_expected_labels(mapped, CPM),
+        **_expected_labels(mapped, EMPLOYEES),
         unmapped.document_id: (None, None),
     }
     assert rowcounts == [5, 4, 3]
@@ -411,7 +411,7 @@ def test_backfill_spans_several_batches(previous_sqlite: _Migrated, small_batche
 def test_unmapped_documents_are_counted_not_guessed(
     previous_sqlite: _Migrated, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Two TENANT-B documents name a CBTW source key; they stay unlabelled and are counted.
+    """Two TENANT-B documents name a TENANT_A source key; they stay unlabelled and are counted.
 
     The console prints only the message, so the IDs and the count must be in it. Kills
     the mutants that match on ``connection_id`` alone across tenants, that log one
@@ -419,14 +419,14 @@ def test_unmapped_documents_are_counted_not_guessed(
     """
     database, config = previous_sqlite
     labelled = [
-        _Document("doc_01", CBTW, CPM.source_key),
+        _Document("doc_01", TENANT_A, EMPLOYEES.source_key),
         _Document("doc_02", TENANT_B, TENANTB.source_key),
     ]
     unmapped = [
-        _Document("doc_03", TENANT_B, CPM.source_key),
-        _Document("doc_04", TENANT_B, CPM.source_key),
+        _Document("doc_03", TENANT_B, EMPLOYEES.source_key),
+        _Document("doc_04", TENANT_B, EMPLOYEES.source_key),
     ]
-    _seed_sources(database, CPM, TENANTB)
+    _seed_sources(database, EMPLOYEES, TENANTB)
     _seed_documents(database, [*labelled, *unmapped])
 
     with caplog.at_level(logging.INFO, logger=MIGRATION_LOGGER):
@@ -434,17 +434,17 @@ def test_unmapped_documents_are_counted_not_guessed(
 
     records = [record for record in caplog.records if record.name == MIGRATION_LOGGER]
     assert _labels(database) == {
-        **_expected_labels(labelled[:1], CPM),
+        **_expected_labels(labelled[:1], EMPLOYEES),
         **_expected_labels(labelled[1:], TENANTB),
         **{document.document_id: (None, None) for document in unmapped},
     }
     fields = ("levelno", "tenant_id", "connection_id", "documents_count")
     assert [tuple(vars(record)[field] for field in fields) for record in records] == [
-        (logging.INFO, TENANT_B, CPM.source_key, 2)
+        (logging.INFO, TENANT_B, EMPLOYEES.source_key, 2)
     ]
     assert records[0].getMessage() == (
         "labels_backfill.unmapped_documents "
-        f"tenant_id={TENANT_B} connection_id={CPM.source_key} documents_count=2"
+        f"tenant_id={TENANT_B} connection_id={EMPLOYEES.source_key} documents_count=2"
     )
     logged = repr(vars(records[0]))
     assert not [document.document_id for document in unmapped if document.document_id in logged]
@@ -456,17 +456,19 @@ def test_same_source_key_in_two_tenants_maps_each_to_its_own_source(
 ) -> None:
     """Kills the mutant that joins the source without ``tenant_id``."""
     database, config = previous_sqlite
-    cbtw_source = _Source("src_shared_cbtw", CBTW, canary_project_id(PROJECT_A), "shared")
+    tenant_a_source = _Source(
+        "src_shared_tenant_a", TENANT_A, canary_project_id(PROJECT_A), "shared"
+    )
     tenant_b_source = _Source("src_shared_b", TENANT_B, canary_project_id(PROJECT_B), "shared")
-    cbtw_document = _Document("doc_01", CBTW, "shared")
+    tenant_a_document = _Document("doc_01", TENANT_A, "shared")
     tenant_b_document = _Document("doc_02", TENANT_B, "shared")
-    _seed_sources(database, cbtw_source, tenant_b_source)
-    _seed_documents(database, [cbtw_document, tenant_b_document])
+    _seed_sources(database, tenant_a_source, tenant_b_source)
+    _seed_documents(database, [tenant_a_document, tenant_b_document])
 
     command.upgrade(config, "head")
 
     assert _labels(database) == {
-        **_expected_labels([cbtw_document], cbtw_source),
+        **_expected_labels([tenant_a_document], tenant_a_source),
         **_expected_labels([tenant_b_document], tenant_b_source),
     }
 
@@ -478,16 +480,16 @@ def test_documents_of_deleted_connections_are_labelled(previous_sqlite: _Migrate
     Kills the mutant that matches only sources whose status is not ``deleted``.
     """
     database, config = previous_sqlite
-    retired = _canary_source("rhr", PROJECT_A, CBTW, status="deleted")
-    live_document = _Document("doc_01", CBTW, CPM.source_key)
-    retired_document = _Document("doc_02", CBTW, retired.source_key)
-    _seed_sources(database, CPM, retired)
+    retired = _canary_source("recruiting", PROJECT_A, TENANT_A, status="deleted")
+    live_document = _Document("doc_01", TENANT_A, EMPLOYEES.source_key)
+    retired_document = _Document("doc_02", TENANT_A, retired.source_key)
+    _seed_sources(database, EMPLOYEES, retired)
     _seed_documents(database, [live_document, retired_document])
 
     command.upgrade(config, "head")
 
     assert _labels(database) == {
-        **_expected_labels([live_document], CPM),
+        **_expected_labels([live_document], EMPLOYEES),
         **_expected_labels([retired_document], retired),
     }
 
@@ -502,16 +504,16 @@ def test_project_label_without_a_source_is_relabelled_or_cleared(
     project. Kills the mutant that updates only documents whose source exists.
     """
     database, config = previous_database
-    mapped = _Document("doc_01", CBTW, CPM.source_key)
-    unmapped = _Document("doc_02", CBTW, "retired-before-0041")
-    _seed_sources(database, CPM, ARCH)
+    mapped = _Document("doc_01", TENANT_A, EMPLOYEES.source_key)
+    unmapped = _Document("doc_02", TENANT_A, "retired-before-0041")
+    _seed_sources(database, EMPLOYEES, ARCH)
     _seed_documents(database, [mapped, unmapped])
     _execute(database, f"UPDATE documents SET project_id = '{ARCH.project_id}'")
 
     command.upgrade(config, REVISION)
 
     assert _labels(database) == {
-        **_expected_labels([mapped], CPM),
+        **_expected_labels([mapped], EMPLOYEES),
         unmapped.document_id: (None, None),
     }
     assert _revision(database) == REVISION
@@ -526,10 +528,10 @@ def test_backfill_rerun_is_noop(previous_sqlite: _Migrated) -> None:
     """
     database, config = previous_sqlite
     documents = [
-        *_documents_of((CPM, TENANTB), per_source=2),
-        _Document("doc_05", CBTW, "retired-before-0041"),
+        *_documents_of((EMPLOYEES, TENANTB), per_source=2),
+        _Document("doc_05", TENANT_A, "retired-before-0041"),
     ]
-    _seed_sources(database, CPM, TENANTB)
+    _seed_sources(database, EMPLOYEES, TENANTB)
     _seed_documents(database, documents)
     command.upgrade(config, REVISION)
     labels_before = _labels(database)
@@ -630,8 +632,8 @@ def test_interrupted_backfill_keeps_committed_batches(
     """
     del small_batches
     database, config = previous_sqlite
-    documents = _documents_of((CPM,), per_source=12)
-    _seed_sources(database, CPM)
+    documents = _documents_of((EMPLOYEES,), per_source=12)
+    _seed_sources(database, EMPLOYEES)
     _seed_documents(database, documents)
     _execute(
         database,
@@ -651,7 +653,7 @@ def test_interrupted_backfill_keeps_committed_batches(
 
     assert labelled_after_failure == [document.document_id for document in documents[:5]]
     assert revision_after_failure == PREVIOUS_REVISION
-    assert _labels(database) == _expected_labels(documents, CPM)
+    assert _labels(database) == _expected_labels(documents, EMPLOYEES)
     assert _revision(database) == REVISION
 
 
@@ -667,8 +669,8 @@ def test_downgrade_clears_labels_in_batches_and_keeps_tenants(
     """
     del small_batches
     database, config = previous_sqlite
-    documents = _documents_of((CPM,), per_source=12)
-    _seed_sources(database, CPM)
+    documents = _documents_of((EMPLOYEES,), per_source=12)
+    _seed_sources(database, EMPLOYEES)
     _seed_documents(database, documents)
     command.upgrade(config, REVISION)
     tenants_before = _query(database, "SELECT * FROM tenants")
@@ -679,7 +681,7 @@ def test_downgrade_clears_labels_in_batches_and_keeps_tenants(
     assert _labels(database) == {document.document_id: (None, None) for document in documents}
     assert rowcounts == [5, 5, 2]
     assert _document_checks(database) == [SOURCE_CHECK]
-    assert [tenant_id for tenant_id, _created_at in tenants_before] == [CBTW]
+    assert [tenant_id for tenant_id, _created_at in tenants_before] == [TENANT_A]
     assert _query(database, "SELECT * FROM tenants") == tenants_before
     assert _revision(database) == PREVIOUS_REVISION
 
@@ -689,7 +691,7 @@ def test_downgrade_clears_labels_in_batches_and_keeps_tenants(
     "labels",
     [
         pytest.param({"project_id": canary_project_id(PROJECT_A)}, id="project-only"),
-        pytest.param({"source_id": canary_source_id("cpm")}, id="source-only"),
+        pytest.param({"source_id": canary_source_id("employees")}, id="source-only"),
     ],
 )
 def test_labels_check_refuses_a_half_labelled_document(
@@ -706,7 +708,7 @@ def test_labels_check_refuses_a_half_labelled_document(
     with pytest.raises(IntegrityError, match=LABELS_CHECK), migrated_sqlite.begin() as connection:
         connection.execute(
             sa.insert(documents).values(
-                **_row(documents, document_id="doc_01", tenant_id=CBTW, **labels)
+                **_row(documents, document_id="doc_01", tenant_id=TENANT_A, **labels)
             )
         )
 

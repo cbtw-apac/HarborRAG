@@ -45,7 +45,7 @@ from harborrag_core.security.access_admin import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-TENANT = TenantId("CANARY-CBTW")
+TENANT = TenantId("CANARY-TENANT-A")
 NOW = datetime(2026, 12, 6, tzinfo=UTC)
 OWNER = Caller(CallerKind.USER, new_user_id(), TENANT)
 

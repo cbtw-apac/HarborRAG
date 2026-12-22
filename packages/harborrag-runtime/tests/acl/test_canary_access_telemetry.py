@@ -10,7 +10,7 @@ from harborrag_core.contracts.reader import EvidenceReadRequest, EvidenceReadSel
 from harborrag_core.schemas.ids import ApiKeyId
 from harborrag_core.security import AccessContext
 from harborrag_core.security.access_rules import Action
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_DOCUMENT_NAME, CBTW
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, CANARY_DOCUMENT_NAME, TENANT_A
 from harborrag_engine.security import (
     AccessRequest,
     ContextCache,
@@ -22,13 +22,13 @@ from harborrag_runtime.testing.acl_world import CanarySearchWorld, canary_chunk_
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-CPM = next(
+EMPLOYEES = next(
     document
     for document in CANARY_CORPUS.documents
-    if document.source_key == "cpm" and document.name == CANARY_DOCUMENT_NAME
+    if document.source_key == "employees" and document.name == CANARY_DOCUMENT_NAME
 )
-CPM_CANARY_CHUNK = canary_chunk_id(CPM, CPM.superseded_versions + 1)
-"""The chunk of the CPM canary document's active version."""
+EMPLOYEES_CANARY_CHUNK = canary_chunk_id(EMPLOYEES, EMPLOYEES.superseded_versions + 1)
+"""The chunk of the EMPLOYEES canary document's active version."""
 
 
 @dataclass
@@ -61,9 +61,9 @@ async def _reader_access(world: CanarySearchWorld, key_name: str) -> AccessConte
 
 
 async def _availability(world: CanarySearchWorld, access: AccessContext) -> list[str]:
-    """Read the CPM canary chunk through the knowledge facade and return its availability."""
+    """Read the EMPLOYEES canary chunk through the knowledge facade and return its availability."""
     response = await world.knowledge.read_evidence(
-        EvidenceReadRequest(access, (EvidenceReadSelector(CPM_CANARY_CHUNK),))
+        EvidenceReadRequest(access, (EvidenceReadSelector(EMPLOYEES_CANARY_CHUNK),))
     )
     return [item.availability for item in response.items]
 
@@ -72,7 +72,7 @@ async def test_by_id_out_of_grant_read_is_not_a_drop(world: CanarySearchWorld) -
     """Kills: drops counted inside ``AccessService.final_check``.
 
     Any caller could then page on-call by asking for a foreign chunk ID, because only a
-    search's drops may feed the drift counts. ``hr.user``, who holds the CPM grant, reads
+    search's drops may feed the drift counts. ``hr.user``, who holds the EMPLOYEES grant, reads
     the same chunk, so the final check dropped a real document rather than an unknown ID.
     """
     assert await _availability(world, await _reader_access(world, "hr.user")) == ["available"]
@@ -84,7 +84,7 @@ async def test_by_id_out_of_grant_read_is_not_a_drop(world: CanarySearchWorld) -
     assert hidden == ["unavailable"]
     [record] = telemetry.records
     assert record.key_id == world.store.key_id("eng.user")
-    assert record.tenant_id == CBTW
+    assert record.tenant_id == TENANT_A
     assert record.dropped == {}
     assert (record.candidates_before_count, record.candidates_after_count) == (0, 0)
     assert world.drops == []

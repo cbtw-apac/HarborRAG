@@ -80,7 +80,7 @@ from harborrag_core.security.access_admin import AuditAction
 from harborrag_core.security.access_rules import Action, Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
+    TENANT_A,
     CanaryCorpus,
     canary_documents,
 )
@@ -319,8 +319,8 @@ class LiveCanaryWorld:
 
     @property
     def acting_admin_key(self) -> SecretStr:
-        """The raw key CANARY-CBTW's admin acts through since its last reset."""
-        return self._admin_keys[TenantId(CBTW)]
+        """The raw key CANARY-TENANT-A's admin acts through since its last reset."""
+        return self._admin_keys[TenantId(TENANT_A)]
 
     async def reset_again(self, *, tenants: Collection[str] | None = None) -> CanaryResetResult:
         """Run the canary reset again; its keys replace those of the tenants it reset.

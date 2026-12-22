@@ -45,10 +45,10 @@ from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_ISSUED_AT,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     canary_project_id,
     canary_source_id,
@@ -64,9 +64,9 @@ ON_SQLITE = pytest.mark.parametrize("world_backend", [SQLITE_WORLD], indirect=Tr
 """SQLite only, for the race its missing row lock allows; PostgreSQL locks the row."""
 
 SOURCE = SourceIdentity(
-    tenant_id=CBTW,
+    tenant_id=TENANT_A,
     connector_type=ConnectorType.LOCAL,
-    connection_id="cpm",
+    connection_id="employees",
     source_item_id="notes/registration.md",
     source_scope_id="scope_registration",
 )
@@ -85,10 +85,10 @@ PROCESSING = ProcessingProfile(
     sparse_encoder_profile="bm25-v1",
     graph_projection_version="graph-v1",
 )
-CPM = SourceLabels(CBTW, canary_project_id(PROJECT_A), canary_source_id("cpm"))
-RHR = SourceLabels(CBTW, canary_project_id(PROJECT_A), canary_source_id("rhr"))
-CPM_IN_ANOTHER_PROJECT = SourceLabels(
-    CBTW, canary_project_id(PROJECT_INTERNAL), canary_source_id("cpm")
+EMPLOYEES = SourceLabels(TENANT_A, canary_project_id(PROJECT_A), canary_source_id("employees"))
+RECRUITING = SourceLabels(TENANT_A, canary_project_id(PROJECT_A), canary_source_id("recruiting"))
+EMPLOYEES_IN_ANOTHER_PROJECT = SourceLabels(
+    TENANT_A, canary_project_id(PROJECT_INTERNAL), canary_source_id("employees")
 )
 TENANT_B_SOURCE = SourceLabels(TENANT_B, canary_project_id(PROJECT_B), canary_source_id("tenantb"))
 
@@ -224,10 +224,10 @@ async def test_create_candidate_writes_labels_on_a_new_document(registry: Regist
     Mutant killed: the ``documents`` insert leaves the label columns out, so the row is
     unlabelled.
     """
-    state = await registry.repository.create_candidate(_candidate("first", CPM))
+    state = await registry.repository.create_candidate(_candidate("first", EMPLOYEES))
 
     assert state == DocumentVersionState.PENDING
-    assert await registry.labels() == {DOCUMENT_ID: CPM}
+    assert await registry.labels() == {DOCUMENT_ID: EMPLOYEES}
 
 
 @ON_BOTH_BACKENDS
@@ -243,9 +243,9 @@ async def test_create_candidate_fills_null_labels_of_an_existing_document(
     await registry.repository.create_candidate(_candidate("first", None))
     assert await registry.labels() == {}
 
-    await registry.repository.create_candidate(_candidate(content, CPM))
+    await registry.repository.create_candidate(_candidate(content, EMPLOYEES))
 
-    assert await registry.labels() == {DOCUMENT_ID: CPM}
+    assert await registry.labels() == {DOCUMENT_ID: EMPLOYEES}
 
 
 @ON_BOTH_BACKENDS
@@ -257,13 +257,13 @@ async def test_create_candidate_with_other_labels_raises_document_mismatch(
     Mutant killed: labels overwritten on mismatch, which would move the document between
     sources silently.
     """
-    await registry.repository.create_candidate(_candidate("first", CPM))
+    await registry.repository.create_candidate(_candidate("first", EMPLOYEES))
 
     with pytest.raises(SourceLabelsInvalidError) as raised:
-        await registry.repository.create_candidate(_candidate("second", RHR))
+        await registry.repository.create_candidate(_candidate("second", RECRUITING))
 
     assert raised.value.gap is LabelGap.DOCUMENT_MISMATCH
-    assert await registry.labels() == {DOCUMENT_ID: CPM}
+    assert await registry.labels() == {DOCUMENT_ID: EMPLOYEES}
     assert await registry.row_counts() == (1, 1)
 
 
@@ -291,7 +291,9 @@ async def test_labels_naming_no_source_raise_source_mapping_invalid(registry: Re
     retryable code.
     """
     with pytest.raises(SourceMappingError) as raised:
-        await registry.repository.create_candidate(_candidate("first", CPM_IN_ANOTHER_PROJECT))
+        await registry.repository.create_candidate(
+            _candidate("first", EMPLOYEES_IN_ANOTHER_PROJECT)
+        )
 
     assert raised.value.gap is MappingGap.SOURCE_MISSING
     assert isinstance(raised.value.__cause__, IntegrityError)
@@ -310,7 +312,9 @@ async def test_filling_labels_that_name_no_source_raises_source_mapping_invalid(
     await registry.repository.create_candidate(_candidate("first", None))
 
     with pytest.raises(SourceMappingError) as raised:
-        await registry.repository.create_candidate(_candidate("second", CPM_IN_ANOTHER_PROJECT))
+        await registry.repository.create_candidate(
+            _candidate("second", EMPLOYEES_IN_ANOTHER_PROJECT)
+        )
 
     assert raised.value.gap is MappingGap.SOURCE_MISSING
     assert isinstance(raised.value.__cause__, IntegrityError)
@@ -334,7 +338,9 @@ async def test_another_integrity_error_holding_the_sqlite_phrase_is_raised_uncha
     await registry.add_legacy_row()
 
     with pytest.raises(IntegrityError):
-        await registry.repository.create_candidate(_candidate("first", CPM, source=PHRASE_SOURCE))
+        await registry.repository.create_candidate(
+            _candidate("first", EMPLOYEES, source=PHRASE_SOURCE)
+        )
 
 
 @ON_SQLITE
@@ -347,13 +353,13 @@ async def test_a_fill_that_loses_to_other_labels_raises_document_mismatch(
     a document labelled with another source.
     """
     await registry.repository.create_candidate(_candidate("first", None))
-    registry.fill_before_next_fill(CPM)
+    registry.fill_before_next_fill(EMPLOYEES)
 
     with pytest.raises(SourceLabelsInvalidError) as raised:
-        await registry.repository.create_candidate(_candidate("second", RHR))
+        await registry.repository.create_candidate(_candidate("second", RECRUITING))
 
     assert raised.value.gap is LabelGap.DOCUMENT_MISMATCH
-    assert await registry.labels() == {DOCUMENT_ID: CPM}
+    assert await registry.labels() == {DOCUMENT_ID: EMPLOYEES}
     assert await registry.row_counts() == (1, 1)
 
 
@@ -365,10 +371,10 @@ async def test_a_fill_that_loses_to_the_same_labels_is_accepted(registry: Regist
     concurrent registrations of the same run.
     """
     await registry.repository.create_candidate(_candidate("first", None))
-    registry.fill_before_next_fill(CPM)
+    registry.fill_before_next_fill(EMPLOYEES)
 
-    state = await registry.repository.create_candidate(_candidate("second", CPM))
+    state = await registry.repository.create_candidate(_candidate("second", EMPLOYEES))
 
     assert state == DocumentVersionState.PENDING
-    assert await registry.labels() == {DOCUMENT_ID: CPM}
+    assert await registry.labels() == {DOCUMENT_ID: EMPLOYEES}
     assert await registry.row_counts() == (1, 2)

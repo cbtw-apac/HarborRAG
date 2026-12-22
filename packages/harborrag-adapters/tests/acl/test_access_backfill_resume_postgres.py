@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 
 from .sync_database import SyncDatabase
 from .test_access_backfill_migration import (
-    CPM,
+    EMPLOYEES,
     LABELS_CHECK,
     PREVIOUS_REVISION,
     REVISION,
@@ -89,9 +89,9 @@ def test_interrupted_backfill_resumes_on_postgresql(
     """
     del small_batches
     database, config = previous_postgres
-    mapped = _documents_of((CPM,), per_source=12)
+    mapped = _documents_of((EMPLOYEES,), per_source=12)
     unmapped = _Document("doc_13", mapped[0].tenant_id, "retired-before-0041")
-    _seed_sources(database, CPM)
+    _seed_sources(database, EMPLOYEES)
     _seed_documents(database, [*mapped, unmapped])
     database.execute(_CREATE_INTERRUPT_FUNCTION)
     database.execute(_CREATE_INTERRUPT_TRIGGER)
@@ -113,7 +113,7 @@ def test_interrupted_backfill_resumes_on_postgresql(
     )
     assert _revision(database) == REVISION
     assert _labels(database) == {
-        **_expected_labels(mapped, CPM),
+        **_expected_labels(mapped, EMPLOYEES),
         unmapped.document_id: (None, None),
     }
     assert database.execute(_DOCUMENT_CONSTRAINT_STATES) == [

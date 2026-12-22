@@ -14,7 +14,7 @@ from pydantic import SecretStr
 from harborrag_app.cli import invoke
 from harborrag_app.cli import main as cli
 from harborrag_app.cli.acl_canary_sink import OperationsSourceSink
-from harborrag_core.security.canary_corpus import CBTW, CanaryProject, CanarySource
+from harborrag_core.security.canary_corpus import TENANT_A, CanaryProject, CanarySource
 from harborrag_runtime.config.settings import RuntimeSettings
 
 pytestmark = [pytest.mark.graybox, pytest.mark.acl]
@@ -24,7 +24,7 @@ async def _seed_foreign_source(settings: RuntimeSettings, host_root: Path) -> No
     """Create a real local-file connection with the same key as the removable extra."""
     async with invoke.local_operations(settings=settings) as operations:
         sink = OperationsSourceSink(operations, host_root=host_root, worker_root=WORKER_ROOT)
-        await sink.ensure_project(CanaryProject("unrelated", "Unrelated", CBTW))
+        await sink.ensure_project(CanaryProject("unrelated", "Unrelated", TENANT_A))
         await sink.ensure_source(CanarySource("extra", "unrelated", "synthetic"), tenant_id=TENANT)
 
 

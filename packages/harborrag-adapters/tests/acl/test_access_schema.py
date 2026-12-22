@@ -22,10 +22,10 @@ from harborrag_core.schemas.ids import new_grant_id, new_group_id, new_user_id
 from harborrag_core.security.api_keys import generate_key
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     canary_project_id,
     canary_source_id,
@@ -273,16 +273,16 @@ def database(request: pytest.FixtureRequest) -> Iterator[_AccessDatabase]:
 
 
 def test_membership_across_tenants_rejected(database: _AccessDatabase) -> None:
-    """A CANARY-CBTW user cannot join a CANARY-TENANT-B group, whichever tenant the row names.
+    """A CANARY-TENANT-A user cannot join a CANARY-TENANT-B group, whichever tenant the row names.
 
     Kills the mutants ``fk_acl_group_memberships_group`` on ``group_id`` alone and
     ``fk_acl_group_memberships_user`` on ``user_id`` alone.
     """
-    user_id = _add_user(database, CBTW)
+    user_id = _add_user(database, TENANT_A)
     group_id = _add_group(database, TENANT_B)
 
     for tenant_id, constraint in (
-        (CBTW, "fk_acl_group_memberships_group"),
+        (TENANT_A, "fk_acl_group_memberships_group"),
         (TENANT_B, "fk_acl_group_memberships_user"),
     ):
         with _foreign_key_refusal(database, constraint):
@@ -294,14 +294,14 @@ def test_membership_across_tenants_rejected(database: _AccessDatabase) -> None:
 
 
 def test_grant_on_other_tenants_project_rejected(database: _AccessDatabase) -> None:
-    """A CBTW group cannot hold TENANT-B's project, whichever tenant the grant names.
+    """A TENANT_A group cannot hold TENANT-B's project, whichever tenant the grant names.
 
     Kills the mutant ``fk_acl_grants_project`` on ``project_id`` alone.
     """
-    group_id = _add_group(database, CBTW)
+    group_id = _add_group(database, TENANT_A)
 
     for tenant_id, constraint in (
-        (CBTW, "fk_acl_grants_project"),
+        (TENANT_A, "fk_acl_grants_project"),
         (TENANT_B, "fk_acl_grants_group"),
     ):
         with _foreign_key_refusal(database, constraint):
@@ -315,15 +315,15 @@ def test_source_grant_under_wrong_project_rejected(database: _AccessDatabase) ->
 
     Kills the mutant ``fk_acl_grants_source`` without ``project_id``.
     """
-    hr = _add_group(database, CBTW, name="HR")
+    hr = _add_group(database, TENANT_A, name="HR")
 
     with _foreign_key_refusal(database, "fk_acl_grants_source"):
         _grant(
             database,
             hr,
-            CBTW,
+            TENANT_A,
             project_id=canary_project_id(PROJECT_INTERNAL),
-            source_id=canary_source_id("cpm"),
+            source_id=canary_source_id("employees"),
         )
 
     assert database.count("acl_grants") == 0
@@ -334,17 +334,17 @@ def test_source_grant_without_project_rejected(database: _AccessDatabase) -> Non
 
     Kills the mutant ``ck_acl_grants_source_names_project`` dropped.
     """
-    hr = _add_group(database, CBTW, name="HR")
+    hr = _add_group(database, TENANT_A, name="HR")
 
     with pytest.raises(IntegrityError, match="ck_acl_grants_source_names_project"):
-        _grant(database, hr, CBTW, source_id=canary_source_id("cpm"))
+        _grant(database, hr, TENANT_A, source_id=canary_source_id("employees"))
 
 
 def test_project_grant_accepted(database: _AccessDatabase) -> None:
     """A grant on one project of the group's own tenant is stored."""
-    engineering = _add_group(database, CBTW, name="Engineering")
+    engineering = _add_group(database, TENANT_A, name="Engineering")
 
-    _grant(database, engineering, CBTW, project_id=canary_project_id(PROJECT_A))
+    _grant(database, engineering, TENANT_A, project_id=canary_project_id(PROJECT_A))
 
     assert database.count("acl_grants") == 1
 
@@ -354,23 +354,25 @@ def test_all_tenants_grant_representable_only_without_project(database: _AccessD
 
     Kills the mutant ``ck_acl_grants_all_tenants_shape`` dropped.
     """
-    admins = _add_group(database, CBTW, name="ACL-Admins")
+    admins = _add_group(database, TENANT_A, name="ACL-Admins")
 
-    _grant(database, admins, CBTW, all_tenants=True)
+    _grant(database, admins, TENANT_A, all_tenants=True)
     with pytest.raises(IntegrityError, match="ck_acl_grants_all_tenants_shape"):
-        _grant(database, admins, CBTW, all_tenants=True, project_id=canary_project_id(PROJECT_A))
+        _grant(
+            database, admins, TENANT_A, all_tenants=True, project_id=canary_project_id(PROJECT_A)
+        )
 
     assert database.count("acl_grants") == 1
 
 
 def test_grant_role_outside_the_three_roles_rejected(database: _AccessDatabase) -> None:
     """Kills the mutant ``ck_acl_grants_role`` dropped."""
-    hr = _add_group(database, CBTW, name="HR")
-    for role, source_key in zip(GrantRole, ("cpm", "rhr", "tech"), strict=True):
-        _grant(database, hr, CBTW, role=role.value, **_source_target(source_key))
+    hr = _add_group(database, TENANT_A, name="HR")
+    for role, source_key in zip(GrantRole, ("employees", "recruiting", "tech"), strict=True):
+        _grant(database, hr, TENANT_A, role=role.value, **_source_target(source_key))
 
     with pytest.raises(IntegrityError, match="ck_acl_grants_role"):
-        _grant(database, hr, CBTW, role="owner")
+        _grant(database, hr, TENANT_A, role="owner")
 
     assert database.count("acl_grants") == len(GrantRole)
 
@@ -381,15 +383,15 @@ def test_duplicate_grant_same_target_any_role_rejected(database: _AccessDatabase
     Kills the mutants ``role`` added to ``uq_acl_grants_target`` and the target
     columns compared without ``coalesce``, which lets NULL targets repeat.
     """
-    hr = _add_group(database, CBTW, name="HR")
-    _grant(database, hr, CBTW)
-    _grant(database, hr, CBTW, **_source_target("cpm"))
+    hr = _add_group(database, TENANT_A, name="HR")
+    _grant(database, hr, TENANT_A)
+    _grant(database, hr, TENANT_A, **_source_target("employees"))
 
     with pytest.raises(IntegrityError, match="uq_acl_grants_target"):
-        _grant(database, hr, CBTW, role=GrantRole.ADMIN.value)
+        _grant(database, hr, TENANT_A, role=GrantRole.ADMIN.value)
     with pytest.raises(IntegrityError, match="uq_acl_grants_target"):
-        _grant(database, hr, CBTW, role=GrantRole.ADMIN.value, **_source_target("cpm"))
-    _grant(database, hr, CBTW, **_source_target("rhr"))
+        _grant(database, hr, TENANT_A, role=GrantRole.ADMIN.value, **_source_target("employees"))
+    _grant(database, hr, TENANT_A, **_source_target("recruiting"))
 
     assert database.count("acl_grants") == 3
 
@@ -402,11 +404,11 @@ def test_all_tenants_grant_and_home_tenant_grant_cannot_coexist(
     ``uq_acl_grants_target`` leaves ``all_tenants`` out on purpose, and the admin store
     matches targets the same way. Kills the mutant ``all_tenants`` added to the index.
     """
-    admins = _add_group(database, CBTW, name="ACL-Admins")
-    _grant(database, admins, CBTW, all_tenants=True)
+    admins = _add_group(database, TENANT_A, name="ACL-Admins")
+    _grant(database, admins, TENANT_A, all_tenants=True)
 
     with pytest.raises(IntegrityError, match="uq_acl_grants_target"):
-        _grant(database, admins, CBTW, role=GrantRole.ADMIN.value)
+        _grant(database, admins, TENANT_A, role=GrantRole.ADMIN.value)
 
     assert database.count("acl_grants") == 1
 
@@ -419,10 +421,10 @@ def test_key_names_exactly_one_owner(
     database: _AccessDatabase, owner_columns: tuple[str, ...]
 ) -> None:
     """Kills the mutant ``ck_acl_api_keys_one_owner`` dropped."""
-    owners = {"user_id": _add_user(database, CBTW), "group_id": _add_group(database, CBTW)}
+    owners = {"user_id": _add_user(database, TENANT_A), "group_id": _add_group(database, TENANT_A)}
 
     with pytest.raises(IntegrityError, match="ck_acl_api_keys_one_owner"):
-        _add_key(database, CBTW, **{column: owners[column] for column in owner_columns})
+        _add_key(database, TENANT_A, **{column: owners[column] for column in owner_columns})
 
     assert database.count("acl_api_keys") == 0
 
@@ -433,10 +435,10 @@ def test_two_keys_cannot_share_a_secret_hash(database: _AccessDatabase) -> None:
     Kills the mutant ``uq_acl_api_keys_secret_hash`` dropped. SQLite names the column
     of a violated unique index, PostgreSQL the index.
     """
-    group_id = _add_group(database, CBTW)
+    group_id = _add_group(database, TENANT_A)
     key = generate_key("dev")
     stored = {
-        "tenant_id": CBTW,
+        "tenant_id": TENANT_A,
         "group_id": group_id,
         "secret_hash": key.secret_hash,
         "environment": "dev",
@@ -461,13 +463,13 @@ _OWNERS: Mapping[str, tuple[str, str, str, Callable[[_AccessDatabase, str], str]
 
 @pytest.mark.parametrize("owner_kind", sorted(_OWNERS))
 def test_key_owner_from_other_tenant_rejected(database: _AccessDatabase, owner_kind: str) -> None:
-    """A TENANT-B key cannot belong to a CBTW user or group.
+    """A TENANT-B key cannot belong to a TENANT_A user or group.
 
     Kills the mutants ``fk_acl_api_keys_user`` and ``fk_acl_api_keys_group`` without
     ``tenant_id``.
     """
     _, owner_column, constraint, add_owner = _OWNERS[owner_kind]
-    owner_id = add_owner(database, CBTW)
+    owner_id = add_owner(database, TENANT_A)
 
     with _foreign_key_refusal(database, constraint):
         _add_key(database, TENANT_B, **{owner_column: owner_id})
@@ -479,8 +481,8 @@ def test_key_owner_from_other_tenant_rejected(database: _AccessDatabase, owner_k
 def test_owner_with_key_cannot_be_deleted(database: _AccessDatabase, owner_kind: str) -> None:
     """Kills the mutant ON DELETE CASCADE on the key's owner foreign key."""
     table_name, owner_column, constraint, add_owner = _OWNERS[owner_kind]
-    owner_id = add_owner(database, CBTW)
-    key_id = _add_key(database, CBTW, **{owner_column: owner_id})
+    owner_id = add_owner(database, TENANT_A)
+    key_id = _add_key(database, TENANT_A, **{owner_column: owner_id})
 
     with _foreign_key_refusal(database, constraint):
         database.delete(table_name, **{owner_column: owner_id})
@@ -496,11 +498,13 @@ def test_database_restricts_deleting_a_group_named_by_memberships_or_grants(
     Kills the mutant ON DELETE CASCADE on ``fk_acl_group_memberships_group``,
     ``fk_acl_grants_group`` or ``fk_acl_group_memberships_user``.
     """
-    user_id = _add_user(database, CBTW)
-    with_member = _add_group(database, CBTW)
-    with_grant = _add_group(database, CBTW)
-    database.insert("acl_group_memberships", group_id=with_member, user_id=user_id, tenant_id=CBTW)
-    _grant(database, with_grant, CBTW)
+    user_id = _add_user(database, TENANT_A)
+    with_member = _add_group(database, TENANT_A)
+    with_grant = _add_group(database, TENANT_A)
+    database.insert(
+        "acl_group_memberships", group_id=with_member, user_id=user_id, tenant_id=TENANT_A
+    )
+    _grant(database, with_grant, TENANT_A)
     tables = ("acl_users", "acl_groups", "acl_group_memberships", "acl_grants")
     before = {table_name: database.rows(table_name) for table_name in tables}
 
@@ -517,10 +521,10 @@ def test_database_restricts_deleting_a_group_named_by_memberships_or_grants(
 
 def test_email_differing_only_in_case_is_the_same_person(database: _AccessDatabase) -> None:
     """Kills the mutant ``uq_acl_users_tenant_email`` on the raw ``email``."""
-    _add_user(database, CBTW, email="hr.user@example.com")
+    _add_user(database, TENANT_A, email="hr.user@example.com")
 
     with pytest.raises(IntegrityError, match="uq_acl_users_tenant_email"):
-        _add_user(database, CBTW, email="HR.User@example.com")
+        _add_user(database, TENANT_A, email="HR.User@example.com")
     _add_user(database, TENANT_B, email="hr.user@example.com")
 
     assert database.count("acl_users") == 2
@@ -540,7 +544,7 @@ def test_audit_log_update_and_delete_refused(database: _AccessDatabase) -> None:
     refusal = ProgrammingError if database.is_postgres else IntegrityError
     entry = {
         "occurred_at": NOW,
-        "tenant_id": CBTW,
+        "tenant_id": TENANT_A,
         "actor": f"user:{new_user_id()}",
         "action": "grant.create",
         "target_kind": "grant",
@@ -577,16 +581,16 @@ def test_tenant_wildcard_rejected(database: _AccessDatabase) -> None:
 def test_document_source_from_other_project_rejected(database: _AccessDatabase) -> None:
     """A document's source must sit in the document's project and tenant.
 
-    The CBTW source ``cpm`` belongs to project A, so a document that names it under
+    The TENANT_A source ``employees`` belongs to project A, so a document that names it under
     ``canary-internal-eng``, or under TENANT-B, is refused.
 
     Kills the mutant ``fk_documents_source_labels`` on ``source_id`` alone. The
     TENANT-B case pins ``tenant_id`` in the key.
     """
     with _foreign_key_refusal(database, "fk_documents_source_labels"):
-        _add_document(database, CBTW, **_labels(PROJECT_INTERNAL, "cpm"))
+        _add_document(database, TENANT_A, **_labels(PROJECT_INTERNAL, "employees"))
     with _foreign_key_refusal(database, "fk_documents_source_labels"):
-        _add_document(database, TENANT_B, **_labels(PROJECT_A, "cpm"))
+        _add_document(database, TENANT_B, **_labels(PROJECT_A, "employees"))
 
     assert database.count("documents") == 0
 
@@ -600,7 +604,7 @@ def test_document_source_without_project_rejected(database: _AccessDatabase) -> 
     mutant that drops 0052's check without the labels check in its place.
     """
     with pytest.raises(IntegrityError, match="ck_documents_labels_complete"):
-        _add_document(database, CBTW, project_id=None, source_id=canary_source_id("cpm"))
+        _add_document(database, TENANT_A, project_id=None, source_id=canary_source_id("employees"))
 
     assert database.count("documents") == 0
 
@@ -611,13 +615,13 @@ def test_unlabelled_document_still_accepted(database: _AccessDatabase) -> None:
     Kills the mutant ``project_id`` or ``source_id`` made NOT NULL, which would refuse
     every document written before the labels backfill.
     """
-    _add_document(database, CBTW, project_id=None, source_id=None)
+    _add_document(database, TENANT_A, project_id=None, source_id=None)
 
     assert database.count("documents") == 1
 
 
 def test_source_whose_project_is_in_another_tenant_rejected(database: _AccessDatabase) -> None:
-    """A TENANT-B source cannot sit in a CBTW project.
+    """A TENANT-B source cannot sit in a TENANT_A project.
 
     Kills the mutant ``fk_sources_project_tenant`` missing, which leaves only the
     foreign key on ``project_id`` alone.
@@ -644,13 +648,13 @@ def test_source_with_labelled_documents_cannot_be_deleted(database: _AccessDatab
     Kills the mutants ON DELETE CASCADE on ``fk_documents_source_labels``, which drops
     the documents with their source, and the foreign key missing.
     """
-    _add_document(database, CBTW, **_labels(PROJECT_A, "cpm"))
+    _add_document(database, TENANT_A, **_labels(PROJECT_A, "employees"))
 
     with _foreign_key_refusal(database, "fk_documents_source_labels"):
-        database.delete("sources", id=canary_source_id("cpm"))
+        database.delete("sources", id=canary_source_id("employees"))
 
     assert database.count("documents") == 1
-    assert canary_source_id("cpm") in {row[0] for row in database.rows("sources")}
+    assert canary_source_id("employees") in {row[0] for row in database.rows("sources")}
 
 
 def _schema_objects(path: Path) -> tuple[set[str], set[str]]:
@@ -685,18 +689,18 @@ def _seed_live_and_deleted_connection(path: Path) -> None:
     try:
         database = _AccessDatabase(sync)
         project_id = canary_project_id(PROJECT_A)
-        database.insert("projects", id=project_id, tenant_id=CBTW)
-        for source_key, status in (("cpm", "active"), ("rhr", "deleted")):
+        database.insert("projects", id=project_id, tenant_id=TENANT_A)
+        for source_key, status in (("employees", "active"), ("recruiting", "deleted")):
             database.insert(
                 "sources",
                 id=canary_source_id(source_key),
-                tenant_id=CBTW,
+                tenant_id=TENANT_A,
                 project_id=project_id,
                 connection_id=source_key,
                 source_key=source_key,
                 status=status,
             )
-        _add_document(database, CBTW, **_labels(PROJECT_A, "rhr"))
+        _add_document(database, TENANT_A, **_labels(PROJECT_A, "recruiting"))
     finally:
         sync.close()
 
@@ -737,7 +741,7 @@ def test_access_schema_round_trips_on_sqlite(tmp_path: Path) -> None:
     assert not {name for name in tables_after_downgrade if name.startswith("acl_")}
     assert "tenants" not in tables_after_downgrade
     assert not (created_objects | LABEL_OBJECTS) & objects_after_downgrade
-    assert sources_after_downgrade == [canary_source_id("cpm")]
+    assert sources_after_downgrade == [canary_source_id("employees")]
     assert projects_after_downgrade == [canary_project_id(PROJECT_A)]
     assert documents_after_downgrade == documents_before
     assert len(documents_before) == 1
@@ -798,7 +802,7 @@ def _seed_document_with_versions(path: Path) -> None:
                     **_row(
                         documents,
                         document_id="doc_rebuild",
-                        tenant_id=CBTW,
+                        tenant_id=TENANT_A,
                         source_item_id="DEMO-1",
                         active_document_version_id="ver_active",
                     )
@@ -879,15 +883,15 @@ def test_sqlite_key_checks_refuse_an_embedded_nul(
     )
     try:
         database = _AccessDatabase(sync)
-        database.insert("tenants", tenant_id=CBTW)
-        owner = _add_group(database, CBTW)
+        database.insert("tenants", tenant_id=TENANT_A)
+        owner = _add_group(database, TENANT_A)
         valid = generate_key("dev")
         row = {"key_id": valid.key_id, "secret_hash": valid.secret_hash, column: value}
 
         with pytest.raises(IntegrityError, match=check):
             database.insert(
                 "acl_api_keys",
-                tenant_id=CBTW,
+                tenant_id=TENANT_A,
                 group_id=owner,
                 environment="dev",
                 created_at=NOW,
