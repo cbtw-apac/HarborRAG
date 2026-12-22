@@ -44,6 +44,7 @@ server, and give each deployment its own Temporal namespace.
 - Set how long one FalkorDB command may run, so label checks on a large tenant can finish. [#188](https://github.com/cbtw-apac/HarborRAG/pull/188)
 - Set how many extra hits a search reads, so hits the access check removes rarely leave a page of results short. [#191](https://github.com/cbtw-apac/HarborRAG/pull/191)
 - Every protected HTTP request and MCP tool call leaves one access decision record and metrics, with IDs and counts only. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- An ingestion from before its connection was deleted may not be retried. Start a new ingestion of the connection instead. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 
 #### harborrag-core
 
@@ -104,6 +105,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** Graph store plug-ins must refuse a traversal that carries no access scope. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
 - **Breaking.** The access-control test corpus uses generic names: tenant `CANARY-TENANT-A`, project "Project A", and sources `employees` and `recruiting`. Import `TENANT_A` and `STALE_EMPLOYEES_TOKEN` from `harborrag_core.security.canary_corpus`. Project IDs are unique across tenants, so before you reset a development stack's test tenants with `harborrag acl canary-reset`, delete the earlier test tenant's projects or start from a fresh control database. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
 - **Breaking.** `ConnectionRevisionRepositoryPort` gains `delete_for_source`. Custom implementations must add it. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- **Breaking.** `IngestionReliabilityPort` gains `renew_cleanup` and loses `start_cleanup`, and a cleanup is ended with the job its claim returned. Custom implementations must follow. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 
 #### harborrag-engine
 

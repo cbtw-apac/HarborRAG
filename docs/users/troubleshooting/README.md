@@ -300,7 +300,8 @@ Qdrant until you delete those points. So delete them first, then cancel the job:
 
    `UPDATE 1` means the job is cancelled. `UPDATE 0` means the job was no longer
    `FAILED`, for example because a removal pass claimed it in the meantime, so check it
-   again as in step 1.
+   again as in step 1. Keep `last_error_code` in the statement: a removal queues the
+   cleanup of a job cancelled without one again.
 
 No removal pass or cleanup runs a cancelled job again. The next removal pass deletes the
 connection's graph records, then, with `--purge`, its Postgres history with the cancelled
