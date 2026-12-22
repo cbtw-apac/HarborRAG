@@ -94,6 +94,12 @@ settings once and stores them with the run as its `settings_revision`. Pausing,
 recovery and retries keep the root run's values, except that a `retry-failures` run
 uses the boot `ingestion.activity_timeout` and `ingestion.max_attempts`.
 
+A change to the connection itself leaves `settings_revision` as it is. The run's
+`connection_revision` shows that change: runs share it while the connection's `config`,
+`advanced` settings and credentials stay the same, and the first run after a change to any
+of them has a new one. It is `null` for a `retry-failures` run, whose documents keep the
+connection version of the original run.
+
 ## Levels and precedence
 
 A level is `tenant`, `project:<project_id>` or

@@ -138,6 +138,7 @@ class FakeScheduleService:
             "error_category": None,
             "triggered_by": {"principal_type": "schedule", "principal_id": key.schedule_id},
             "settings_revision": "rev_1",
+            "connection_revision": None,
             "workflow_id": "harborrag-source:ing_93",
             "run_id": "ing_93",
             "trace_id": "",
