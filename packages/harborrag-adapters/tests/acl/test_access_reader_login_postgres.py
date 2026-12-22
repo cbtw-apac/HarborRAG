@@ -1,7 +1,6 @@
-"""The access reader role loses a login it was given, unless that login may be in use.
+"""The upgrade stops while the access reader role can log in, and changes no role itself.
 
-Every upgrade here runs as a role that holds CREATEROLE and is no superuser. Roles are
-shared by the whole server, so each test puts back the ones it changed.
+Roles are shared by the whole server, so each test puts back the ones it changed.
 """
 
 from __future__ import annotations
@@ -68,17 +67,16 @@ async def _migrate(url: sa.URL, step: Callable[..., None], revision: str) -> Non
 
 @pytest_asyncio.fixture
 async def migrator_url(acl_postgres_url: sa.URL, acl_login_url: LoginUrl) -> AsyncIterator[sa.URL]:
-    """Yield a CREATEROLE login on a database one revision back; restore the access roles.
+    """Yield a login on a database one revision back; take the reader role's login afterwards.
 
-    It may administer the reader role, which PostgreSQL 16 asks for besides CREATEROLE. It
-    owns nothing: the revision under test touches no table but Alembic's own.
+    It holds rights on Alembic's own table only, because the revision under test changes no
+    role and no other table.
     """
     migrator = f"acl_migrator_{uuid4().hex[:12]}"
     await _migrate(acl_postgres_url, command.downgrade, PREVIOUS_REVISION)
     await _execute(
         acl_postgres_url,
-        f"CREATE ROLE {migrator} NOLOGIN CREATEROLE",
-        f"GRANT {ACCESS_READER_ROLE} TO {migrator} WITH ADMIN OPTION",
+        f"CREATE ROLE {migrator} NOLOGIN",
         f"GRANT SELECT, UPDATE ON alembic_version TO {migrator}",
     )
     try:
@@ -92,17 +90,18 @@ async def migrator_url(acl_postgres_url: sa.URL, acl_login_url: LoginUrl) -> Asy
         )
 
 
-@pytest.mark.parametrize("attribute", ["LOGIN", "NOLOGIN"])
-async def test_upgrade_leaves_the_reader_role_without_a_login(
-    attribute: str, acl_postgres_url: sa.URL, search_login_url: sa.URL, migrator_url: sa.URL
+async def test_upgrade_passes_once_the_reader_role_cannot_log_in(
+    acl_postgres_url: sa.URL, search_login_url: sa.URL, migrator_url: sa.URL
 ) -> None:
-    """The reader role cannot log in after an upgrade, a downgrade and a second upgrade.
+    """After the command the stop names, an upgrade, a downgrade and a second upgrade pass.
 
     The search login, which permission lookups sign in with, keeps its own login and still
-    reads the grants. Kills the mutants: a login given to a role created by hand left in
-    place, NOLOGIN set on the search login as well, and a downgrade that gives the login back.
+    reads the grants. Kills the mutants: a stop that ignores whether the role can log in, a
+    revision that needs a right on the role, and a downgrade that gives the login back.
     """
-    await _execute(acl_postgres_url, f"ALTER ROLE {ACCESS_READER_ROLE} {attribute}")
+    await _execute(acl_postgres_url, f"ALTER ROLE {ACCESS_READER_ROLE} LOGIN")
+    await _refused_upgrade(migrator_url)
+    await _execute(acl_postgres_url, f"ALTER ROLE {ACCESS_READER_ROLE} NOLOGIN")
     can_log_in: list[object] = []
 
     for step, revision in (
@@ -123,7 +122,8 @@ async def test_upgrade_passes_without_the_reader_role(
 ) -> None:
     """A database whose operator dropped the role upgrades, and the role is not created again.
 
-    Kills the mutant that alters the role without checking that it exists.
+    Kills the mutant that asks for a reader role that cannot log in, instead of refusing one
+    that can.
     """
     moved = f"acl_moved_{uuid4().hex[:12]}"
     await _execute(acl_postgres_url, f"ALTER ROLE {ACCESS_READER_ROLE} RENAME TO {moved}")
@@ -138,73 +138,39 @@ async def test_upgrade_passes_without_the_reader_role(
     assert stamped != PREVIOUS_REVISION
 
 
-async def _refused_upgrade(migrator_url: sa.URL) -> str:
+async def _refused_upgrade(url: sa.URL) -> str:
     """Return PostgreSQL's message and hint, without the statement, of an upgrade that stops."""
     with pytest.raises(sa.exc.DBAPIError) as refusal:
-        await _migrate(migrator_url, command.upgrade, "head")
+        await _migrate(url, command.upgrade, "head")
     return str(refusal.value.orig)
 
 
-async def test_upgrade_stops_while_only_the_reader_role_can_log_in(
-    acl_postgres_url: sa.URL, migrator_url: sa.URL
+@pytest.mark.usefixtures("migrator_url")
+@pytest.mark.parametrize("search_attribute", ["LOGIN", "NOLOGIN"])
+async def test_upgrade_stops_while_the_reader_role_can_log_in(
+    search_attribute: str, acl_postgres_url: sa.URL
 ) -> None:
-    """A deployment that signs in as the reader role is told what to change, and keeps it.
+    """The upgrade changes nothing and says what to run, whatever the search role may do.
 
-    With no login on the search role, the reader role is the only one permission lookups
-    could be using. Kills the mutant that takes the login without looking at the search role.
+    It runs as a superuser, who could take the login away. No session is open on the reader
+    role, as when every service is stopped for the upgrade. With both logins, nothing then
+    tells a login in use from a leftover one. Kills the mutants: a login taken away because
+    the search role can log in or no session is open, and a stop that names neither the
+    setting to check nor the command to run.
     """
     await _execute(
         acl_postgres_url,
-        f"ALTER ROLE {ACCESS_SEARCH_LOGIN} NOLOGIN",
+        f"ALTER ROLE {ACCESS_SEARCH_LOGIN} {search_attribute}",
         f"ALTER ROLE {ACCESS_READER_ROLE} LOGIN",
     )
 
-    message = await _refused_upgrade(migrator_url)
+    message = await _refused_upgrade(acl_postgres_url)
 
-    assert f"ALTER ROLE {ACCESS_READER_ROLE} NOLOGIN" in message
     assert "HARBORRAG_ACCESS_DB_URL" in message
+    assert ACCESS_SEARCH_LOGIN in message
+    assert f"ALTER ROLE {ACCESS_READER_ROLE} NOLOGIN" in message
     assert await _scalar(acl_postgres_url, _CAN_LOG_IN, role=ACCESS_READER_ROLE) is True
-    assert await _scalar(acl_postgres_url, _STAMPED) == PREVIOUS_REVISION
-
-
-@pytest.mark.usefixtures("search_login_url")
-async def test_upgrade_stops_while_a_session_uses_the_reader_role(
-    acl_postgres_url: sa.URL, acl_login_url: LoginUrl, migrator_url: sa.URL
-) -> None:
-    """A service signed in as the reader role keeps its login although the search login works.
-
-    Once the session is gone, the same upgrade passes. Kills the mutant that does not look
-    at the server's sessions: the service could not open its next connection.
-    """
-    reader_url = await acl_login_url(ACCESS_READER_ROLE)
-    async with _engine(reader_url) as service, service.connect():
-        message = await _refused_upgrade(migrator_url)
-        kept = await _scalar(acl_postgres_url, _CAN_LOG_IN, role=ACCESS_READER_ROLE)
-
-    await _migrate(migrator_url, command.upgrade, "head")
-
-    assert f"ALTER ROLE {ACCESS_READER_ROLE} NOLOGIN" in message
-    assert kept is True
-    assert await _scalar(acl_postgres_url, _CAN_LOG_IN, role=ACCESS_READER_ROLE) is False
-
-
-@pytest.mark.usefixtures("search_login_url")
-async def test_upgrade_that_may_not_change_the_role_names_the_command_to_run(
-    acl_postgres_url: sa.URL, migrator_url: sa.URL
-) -> None:
-    """A migrating role without the right stops with the command for a superuser.
-
-    Kills the mutant that lets PostgreSQL's bare "permission denied" end the upgrade.
-    """
-    await _execute(
-        acl_postgres_url,
-        f"ALTER ROLE {ACCESS_READER_ROLE} LOGIN",
-        f"REVOKE {ACCESS_READER_ROLE} FROM {migrator_url.username}",
-        f"ALTER ROLE {migrator_url.username} NOCREATEROLE",
+    assert await _scalar(acl_postgres_url, _CAN_LOG_IN, role=ACCESS_SEARCH_LOGIN) is (
+        search_attribute == "LOGIN"
     )
-
-    message = await _refused_upgrade(migrator_url)
-
-    assert "As a superuser" in message
-    assert f"ALTER ROLE {ACCESS_READER_ROLE} NOLOGIN" in message
     assert await _scalar(acl_postgres_url, _STAMPED) == PREVIOUS_REVISION

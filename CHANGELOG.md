@@ -112,7 +112,7 @@ server, and give each deployment its own Temporal namespace.
 
 - The upgrade moves every MCP key stored in the control database into the new access tables. Each key keeps its secret, its state and its old owner, and gets read access to its tenant. Keys in `config/mcp/keys.yaml` and the owner token do not move. The old key table then refuses every change, so a 2.0.1 `auth keys` command fails instead of reporting a revocation that has no effect. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - **Breaking.** The MCP server refuses to start when its database login can write to any table, or create objects in the database, temporary tables included, or in a schema. Before, it checked reads only. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
-- The upgrade takes a leftover login away from the read-only access role, or stops and says what to run when that login may be in use. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+- The upgrade stops and says what to run when the read-only access role can log in, because only the search login may. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 
 #### harborrag-runtime
 
