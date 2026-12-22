@@ -26,7 +26,7 @@ from harborrag_core.storage import StorageOperationContext
 
 pytestmark = [pytest.mark.integration, pytest.mark.acl]
 
-TENANT = "CANARY-CBTW"
+TENANT = "CANARY-TENANT-A"
 SCOPE = "scope-live"
 VERSION = "version-live"
 LABELS = SourceLabels(TENANT, "prj_live", "src_live")

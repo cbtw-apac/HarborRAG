@@ -60,14 +60,14 @@ def corpus_store() -> tuple[InMemoryAccessStore, dict[str, str]]:
 async def test_context_for_key_hr_user_has_hr_and_recruitment(
     corpus_store: tuple[InMemoryAccessStore, dict[str, str]], clock: FakeClock
 ) -> None:
-    """An HR and Recruitment user's key resolves to both groups, the key ID and the CPM grant."""
+    """An HR and Recruitment user's key resolves to both groups, the key ID and the EMPLOYEES grant."""
     store, raw_keys = corpus_store
 
     access = await _service(store, clock).context_for_key(raw_keys["hr.user"])
 
     assert access.group_ids == {store.group_id("HR"), store.group_id("Recruitment")}
     assert access.key_id == store.key_id("hr.user")
-    assert str(canary_source_id("cpm")) in _granted_source_ids(access)
+    assert str(canary_source_id("employees")) in _granted_source_ids(access)
 
 
 @pytest.mark.asyncio
@@ -175,15 +175,15 @@ async def test_revoked_grant_invisible_after_ttl(
     """A revoked grant is still seen inside the 60 second cache window and gone just after it."""
     store, raw_keys = corpus_store
     service = _service(store, clock)
-    cpm = str(canary_source_id("cpm"))
+    employees = str(canary_source_id("employees"))
     await service.context_for_key(raw_keys["hr.user"])
-    store.revoke_grant("HR", "cpm")
+    store.revoke_grant("HR", "employees")
 
     clock.advance(59)
-    assert cpm in _granted_source_ids(await service.context_for_key(raw_keys["hr.user"]))
+    assert employees in _granted_source_ids(await service.context_for_key(raw_keys["hr.user"]))
 
     clock.advance(2)
-    assert cpm not in _granted_source_ids(await service.context_for_key(raw_keys["hr.user"]))
+    assert employees not in _granted_source_ids(await service.context_for_key(raw_keys["hr.user"]))
 
 
 @pytest.mark.asyncio
@@ -531,7 +531,7 @@ async def test_context_of_a_moved_key_names_its_old_owner(
     """Kills the old owner dropped between the stored key and the caller's access."""
     store, raw_keys = corpus_store
     issued = generate_key("dev")
-    owner = Caller(CallerKind.SERVICE, store.group_id("HR"), TenantId("CANARY-CBTW"))
+    owner = Caller(CallerKind.SERVICE, store.group_id("HR"), TenantId("CANARY-TENANT-A"))
     await store.apply(
         KeyIssue(
             ApiKeyId(issued.key_id),

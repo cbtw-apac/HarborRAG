@@ -30,7 +30,7 @@ CASES = [
     (GraphSearchClosedError("graph search is closed"), 403, "graph_search_closed", None),
     (ClosedUnderAclError(), 403, "closed_under_acl", "closed under ACL"),
     (
-        HarborAccessFilterRequiredError("search of tenant CANARY-CBTW without filter"),
+        HarborAccessFilterRequiredError("search of tenant CANARY-TENANT-A without filter"),
         500,
         "access_filter_required",
         INTERNAL_MESSAGE,

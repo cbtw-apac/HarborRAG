@@ -46,7 +46,7 @@ from harborrag_runtime.security import access_operations
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-TENANT = "CANARY-CBTW"
+TENANT = "CANARY-TENANT-A"
 OPERATOR = "ops@example.com"
 _CLOSED_POSTGRES = "postgresql+asyncpg://canary:unused@127.0.0.1:1/never"
 ACCESS_OPERATIONS_LOGGER = "harborrag.runtime.security.access_operations"

@@ -24,7 +24,7 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import _build_config
 from harborrag_core.ports.conversation import ConversationIdentity, ConversationMessage
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 
 from .conftest import SQL_WORLD_BACKENDS
 from .sync_database import SyncDatabase
@@ -37,7 +37,7 @@ FINGERPRINT_COLUMN = "access_fingerprint"
 FINGERPRINT = "5f1c" * 16
 """A 64-character hex digest, the length of ``AccessScope.fingerprint()``."""
 WRITTEN_AT = datetime(2026, 12, 8, 9, 30, tzinfo=UTC)
-OWNER = ConversationIdentity(CBTW, "user:usr_alex", "ses_fingerprint", "usr_alex")
+OWNER = ConversationIdentity(TENANT_A, "user:usr_alex", "ses_fingerprint", "usr_alex")
 QUESTION = ConversationMessage("msg_question", "user", "Which runbook covers rollback?", WRITTEN_AT)
 ANSWER = ConversationMessage(
     "msg_answer",

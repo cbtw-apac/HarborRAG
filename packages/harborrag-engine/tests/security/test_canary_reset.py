@@ -30,8 +30,8 @@ from harborrag_core.security.access_admin import (
 )
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
+    TENANT_A,
     TENANT_B,
     CanaryAdmin,
     CanaryCorpus,
@@ -68,11 +68,11 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 OPERATOR = "ops.engineer"
 SYSTEM_ACTOR = f"system:bootstrap:{OPERATOR}"
-CBTW_ID = TenantId(CBTW)
+TENANT_A_ID = TenantId(TENANT_A)
 TENANT_B_ID = TenantId(TENANT_B)
 DOCUMENT_NAMES = ("canary.md", "note-1.md", "note-2.md")
 ADMINS = {
-    CBTW_ID: ("ACL-Admins", "acl.admin@example.com"),
+    TENANT_A_ID: ("ACL-Admins", "acl.admin@example.com"),
     TENANT_B_ID: ("B-Admins", "tenantb.admin@example.com"),
 }
 """Each tenant's admin group and admin email, as the corpus defines them."""
@@ -333,7 +333,7 @@ async def test_reset_refuses_a_tenant_that_is_not_a_test_tenant(tenant: str) -> 
     before = _untouched(world)
 
     with pytest.raises(CanaryResetRefusedError) as refused:
-        await world.reset(corpus=corpus, tenants=[CBTW, tenant])
+        await world.reset(corpus=corpus, tenants=[TENANT_A, tenant])
 
     assert refused.value.reason is CanaryRefusal.NOT_A_TEST_TENANT
     assert refused.value.tenant_id == tenant
@@ -375,7 +375,7 @@ async def test_reset_refuses_a_corpus_tenant_without_the_prefix() -> None:
 
 @pytest.mark.asyncio
 async def test_foreign_source_in_any_tenant_refuses_the_whole_reset_before_any_write() -> None:
-    """Mutant killed: a per-tenant guard interleaved with writes, writing CBTW first."""
+    """Mutant killed: a per-tenant guard interleaved with writes, writing TENANT_A first."""
     world = _reset_world()
     world.sink.add_foreign_source(TENANT_B, "intruder")
     before = _untouched(world)
@@ -400,7 +400,7 @@ async def test_first_reset_bootstraps_each_tenant_admin_from_the_definition() ->
     result = await world.reset()
 
     bootstraps = [row for row in world.store.audit if row.action is AuditAction.TENANT_BOOTSTRAPPED]
-    assert sorted(row.tenant_id for row in bootstraps) == [CBTW_ID, TENANT_B_ID]
+    assert sorted(row.tenant_id for row in bootstraps) == [TENANT_A_ID, TENANT_B_ID]
     assert {row.actor for row in bootstraps} == {SYSTEM_ACTOR}
     for tenant_id, (admin_group, email) in ADMINS.items():
         admin = await world.actor(result.admin_keys[tenant_id])
@@ -422,7 +422,7 @@ async def test_second_reset_resumes_with_a_system_issued_admin_key() -> None:
     assert AuditAction.TENANT_BOOTSTRAPPED not in {row.action for row in rows}
     system_rows = [row for row in rows if row.actor.startswith("system:")]
     assert sorted((row.tenant_id, row.action) for row in system_rows) == [
-        (CBTW_ID, AuditAction.KEY_ISSUED),
+        (TENANT_A_ID, AuditAction.KEY_ISSUED),
         (TENANT_B_ID, AuditAction.KEY_ISSUED),
     ]
     for row in system_rows:
@@ -464,15 +464,17 @@ async def test_reset_restores_revoked_grants_and_removed_members() -> None:
     """Mutant killed: members and grants created on the first run only."""
     world = _reset_world()
     first = await world.reset()
-    admin = await world.actor(first.admin_keys[CBTW_ID])
-    hr = await _group_id(world, CBTW_ID, "HR")
-    rhr = await _sink_source(world, CBTW_ID, "rhr")
-    hr_rhr = next(g for g in await world.grants(CBTW_ID) if g.group_id == hr and g.target == rhr)
-    await world.world.admin.revoke_grant(admin, grant_id=hr_rhr.grant_id)
+    admin = await world.actor(first.admin_keys[TENANT_A_ID])
+    hr = await _group_id(world, TENANT_A_ID, "HR")
+    recruiting = await _sink_source(world, TENANT_A_ID, "recruiting")
+    hr_recruiting = next(
+        g for g in await world.grants(TENANT_A_ID) if g.group_id == hr and g.target == recruiting
+    )
+    await world.world.admin.revoke_grant(admin, grant_id=hr_recruiting.grant_id)
     await world.world.admin.remove_member(
         admin,
-        group_id=await _group_id(world, CBTW_ID, "Recruitment"),
-        user_id=await world.user_id(CBTW_ID, "hr.user@example.com"),
+        group_id=await _group_id(world, TENANT_A_ID, "Recruitment"),
+        user_id=await world.user_id(TENANT_A_ID, "hr.user@example.com"),
     )
 
     second = await world.reset()
@@ -485,11 +487,11 @@ async def test_reset_removes_members_the_definition_does_not_name() -> None:
     """Mutant killed: unnamed members kept, such as ``nogroup.user`` added to HR."""
     world = _reset_world()
     first = await world.reset()
-    admin = await world.actor(first.admin_keys[CBTW_ID])
+    admin = await world.actor(first.admin_keys[TENANT_A_ID])
     await world.world.admin.add_member(
         admin,
-        group_id=await _group_id(world, CBTW_ID, "HR"),
-        user_id=await world.user_id(CBTW_ID, "nogroup.user@example.com"),
+        group_id=await _group_id(world, TENANT_A_ID, "HR"),
+        user_id=await world.user_id(TENANT_A_ID, "nogroup.user@example.com"),
     )
 
     second = await world.reset()
@@ -507,9 +509,9 @@ async def test_reset_revokes_keys_past_the_first_listing_page() -> None:
     """
     world = _reset_world()
     first = await world.reset()
-    admin = await world.actor(first.admin_keys[CBTW_ID])
+    admin = await world.actor(first.admin_keys[TENANT_A_ID])
     owner = Caller(
-        CallerKind.USER, await world.user_id(CBTW_ID, "nogroup.user@example.com"), CBTW_ID
+        CallerKind.USER, await world.user_id(TENANT_A_ID, "nogroup.user@example.com"), TENANT_A_ID
     )
     for number in range(MAX_ADMIN_PAGE_LIMIT):
         await world.world.admin.issue_key(
@@ -518,9 +520,11 @@ async def test_reset_revokes_keys_past_the_first_listing_page() -> None:
 
     second = await world.reset()
 
-    every_key = await world.store.list_keys(CBTW_ID, limit=10 * MAX_ADMIN_PAGE_LIMIT, after=None)
+    every_key = await world.store.list_keys(
+        TENANT_A_ID, limit=10 * MAX_ADMIN_PAGE_LIMIT, after=None
+    )
     live = [key.name for key in every_key.items if key.revoked_at is None]
-    corpus_keys = {key for key in second.keys if CANARY_CORPUS.key(key).tenant_id == CBTW}
+    corpus_keys = {key for key in second.keys if CANARY_CORPUS.key(key).tenant_id == TENANT_A}
     assert len(live) == len(corpus_keys) + 1
     assert all(not name.startswith("extra-") for name in live)
     assert second.snapshot == first.snapshot
@@ -531,16 +535,20 @@ async def test_reset_revokes_grants_the_definition_does_not_name_but_keeps_admin
     """Mutants killed: unnamed grants kept; admin grants revoked, breaking the resume."""
     world = _reset_world()
     first = await world.reset()
-    admin = await world.actor(first.admin_keys[CBTW_ID])
-    engineering = await _group_id(world, CBTW_ID, "Engineering")
-    cpm = await _sink_source(world, CBTW_ID, "cpm")
-    await world.world.admin.grant(admin, group_id=engineering, target=cpm, role=GrantRole.READER)
+    admin = await world.actor(first.admin_keys[TENANT_A_ID])
+    engineering = await _group_id(world, TENANT_A_ID, "Engineering")
+    employees = await _sink_source(world, TENANT_A_ID, "employees")
+    await world.world.admin.grant(
+        admin, group_id=engineering, target=employees, role=GrantRole.READER
+    )
 
     second = await world.reset()
 
     assert second.snapshot == first.snapshot
     assert not [
-        g for g in await world.grants(CBTW_ID) if g.group_id == engineering and g.target == cpm
+        g
+        for g in await world.grants(TENANT_A_ID)
+        if g.group_id == engineering and g.target == employees
     ]
     for tenant_id, (admin_group, _) in ADMINS.items():
         group_id = await _group_id(world, tenant_id, admin_group)
@@ -556,12 +564,14 @@ async def test_reset_replaces_a_named_grant_given_another_role() -> None:
     """Mutant killed: grants matched on group and target only, keeping the wrong role."""
     world = _reset_world()
     first = await world.reset()
-    admin = await world.actor(first.admin_keys[CBTW_ID])
-    hr = await _group_id(world, CBTW_ID, "HR")
-    cpm = await _sink_source(world, CBTW_ID, "cpm")
-    hr_cpm = next(g for g in await world.grants(CBTW_ID) if g.group_id == hr and g.target == cpm)
-    await world.world.admin.revoke_grant(admin, grant_id=hr_cpm.grant_id)
-    await world.world.admin.grant(admin, group_id=hr, target=cpm, role=GrantRole.INGESTOR)
+    admin = await world.actor(first.admin_keys[TENANT_A_ID])
+    hr = await _group_id(world, TENANT_A_ID, "HR")
+    employees = await _sink_source(world, TENANT_A_ID, "employees")
+    hr_employees = next(
+        g for g in await world.grants(TENANT_A_ID) if g.group_id == hr and g.target == employees
+    )
+    await world.world.admin.revoke_grant(admin, grant_id=hr_employees.grant_id)
+    await world.world.admin.grant(admin, group_id=hr, target=employees, role=GrantRole.INGESTOR)
 
     second = await world.reset()
 
@@ -577,18 +587,18 @@ async def test_known_extra_source_is_removed_not_refused() -> None:
     """
     world = _reset_world()
     first = await world.reset()
-    admin = await world.actor(first.admin_keys[CBTW_ID])
-    extra = await world.sink.ensure_source(CANARY_CORPUS.extra_sources[0], tenant_id=CBTW_ID)
+    admin = await world.actor(first.admin_keys[TENANT_A_ID])
+    extra = await world.sink.ensure_source(CANARY_CORPUS.extra_sources[0], tenant_id=TENANT_A_ID)
     await world.world.admin.grant(
         admin,
-        group_id=await _group_id(world, CBTW_ID, "Engineering"),
-        target=ResourceRef(CBTW_ID, extra.project_id, extra.source_id),
+        group_id=await _group_id(world, TENANT_A_ID, "Engineering"),
+        target=ResourceRef(TENANT_A_ID, extra.project_id, extra.source_id),
         role=GrantRole.READER,
     )
 
     second = await world.reset()
 
-    assert "extra" not in {source.source_key for source in await world.sink.sources(CBTW_ID)}
+    assert "extra" not in {source.source_key for source in await world.sink.sources(TENANT_A_ID)}
     assert world.sink.calls.count("remove_source") == 1
     assert "extra" not in second.source_ids
     assert second.snapshot == first.snapshot
@@ -607,7 +617,7 @@ async def test_reset_writes_through_the_admin_service_as_the_admin() -> None:
         acting = await _acting(world, result)
         rows = world.store.audit[start:]
         system_rows = [row for row in rows if row.actor.startswith("system:")]
-        assert sorted(row.tenant_id for row in system_rows) == [CBTW_ID, TENANT_B_ID]
+        assert sorted(row.tenant_id for row in system_rows) == [TENANT_A_ID, TENANT_B_ID]
         assert {row.actor for row in system_rows} == {SYSTEM_ACTOR}
         for row in rows:
             if row in system_rows:
@@ -623,7 +633,7 @@ async def test_reset_reports_one_hidden_key_per_corpus_key() -> None:
     result = await world.reset()
 
     assert set(result.keys) == {key.name for key in CANARY_CORPUS.keys}
-    assert set(result.admin_keys) == {CBTW_ID, TENANT_B_ID}
+    assert set(result.admin_keys) == {TENANT_A_ID, TENANT_B_ID}
     assert all(
         isinstance(raw, SecretStr) for raw in (*result.keys.values(), *result.admin_keys.values())
     )
@@ -648,7 +658,7 @@ async def test_reset_returns_the_sinks_ids() -> None:
 
     result = await world.reset()
 
-    held = [s for tenant in (CBTW_ID, TENANT_B_ID) for s in await world.sink.sources(tenant)]
+    held = [s for tenant in (TENANT_A_ID, TENANT_B_ID) for s in await world.sink.sources(tenant)]
     assert result.source_ids == {s.source_key: s.source_id for s in held}
     assert result.project_ids == {
         project.key: next(s.project_id for s in held if s.source_key == source.key)
@@ -656,7 +666,7 @@ async def test_reset_returns_the_sinks_ids() -> None:
         for source in CANARY_CORPUS.sources
         if source.project_key == project.key
     }
-    assert result.source_ids["cpm"] != canary_source_id("cpm")
+    assert result.source_ids["employees"] != canary_source_id("employees")
     assert result.project_ids[PROJECT_A] != canary_project_id(PROJECT_A)
 
 
@@ -666,17 +676,23 @@ async def test_snapshot_names_the_definition_without_ids() -> None:
 
     Mutants killed: sink IDs in the snapshot instead of project and source keys; an
     over-grant in the reset's definition (HR reader on ``tech``); a dropped grant
-    (Recruitment's on ``rhr``).
+    (Recruitment's on ``recruiting``).
     """
     world = _reset_world()
 
     snapshot = (await world.reset()).snapshot
 
     assert snapshot == _definition_snapshot(CANARY_CORPUS)
-    assert ("CANARY-CBTW", "HR", PROJECT_A, "cpm", "reader") in snapshot.grants
-    assert ("CANARY-CBTW", "Engineering", "canary-internal-eng", None, "reader") in snapshot.grants
+    assert ("CANARY-TENANT-A", "HR", PROJECT_A, "employees", "reader") in snapshot.grants
+    assert (
+        "CANARY-TENANT-A",
+        "Engineering",
+        "canary-internal-eng",
+        None,
+        "reader",
+    ) in snapshot.grants
     assert ("CANARY-TENANT-B", "B-Admins", None, None, "admin") in snapshot.grants
-    assert ("CANARY-CBTW", "Recruitment", "hr.user@example.com") in snapshot.memberships
+    assert ("CANARY-TENANT-A", "Recruitment", "hr.user@example.com") in snapshot.memberships
     assert ("CANARY-TENANT-B", "B-Admins") in snapshot.groups
     assert "tenantb.admin@example.com" in snapshot.users
     assert snapshot.sources == {
@@ -684,14 +700,14 @@ async def test_snapshot_names_the_definition_without_ids() -> None:
         for s in CANARY_CORPUS.sources
     }
     assert snapshot.active_keys == {
-        ("CANARY-CBTW", "user:acl.admin@example.com", CANARY_ADMIN_KEY_NAME),
+        ("CANARY-TENANT-A", "user:acl.admin@example.com", CANARY_ADMIN_KEY_NAME),
         ("CANARY-TENANT-B", "user:tenantb.admin@example.com", CANARY_ADMIN_KEY_NAME),
-        ("CANARY-CBTW", "user:hr.user@example.com", "canary-hr-user"),
-        ("CANARY-CBTW", "user:eng.user@example.com", "canary-eng-user"),
+        ("CANARY-TENANT-A", "user:hr.user@example.com", "canary-hr-user"),
+        ("CANARY-TENANT-A", "user:eng.user@example.com", "canary-eng-user"),
         ("CANARY-TENANT-B", "user:tenantb.user@example.com", "canary-tenantb-user"),
-        ("CANARY-CBTW", "user:acl.admin@example.com", "canary-acl-admin"),
-        ("CANARY-CBTW", "user:nogroup.user@example.com", "canary-nogroup-user"),
-        ("CANARY-CBTW", "group:Workflow-Service", "canary-workflow-service"),
+        ("CANARY-TENANT-A", "user:acl.admin@example.com", "canary-acl-admin"),
+        ("CANARY-TENANT-A", "user:nogroup.user@example.com", "canary-nogroup-user"),
+        ("CANARY-TENANT-A", "group:Workflow-Service", "canary-workflow-service"),
     }
 
 
@@ -705,7 +721,7 @@ async def test_reset_recovers_a_tenant_first_bootstrapped_with_the_default_group
     world = _reset_world()
     await world.world.admin.bootstrap_admin(
         BootstrapRequest(
-            tenant_id=CBTW_ID,
+            tenant_id=TENANT_A_ID,
             email="acl.admin@example.com",
             display_name="ACL Admin",
             operator=OPERATOR,
@@ -720,10 +736,10 @@ async def test_reset_recovers_a_tenant_first_bootstrapped_with_the_default_group
 
     definition = _definition_snapshot(CANARY_CORPUS)
     assert replace(first.snapshot, groups=definition.groups) == definition
-    assert first.snapshot.groups == definition.groups | {(CBTW, DEFAULT_ADMIN_GROUP)}
+    assert first.snapshot.groups == definition.groups | {(TENANT_A, DEFAULT_ADMIN_GROUP)}
     assert second.snapshot == first.snapshot
-    admin = await world.actor(second.admin_keys[CBTW_ID])
-    names = await world.group_names(CBTW_ID)
+    admin = await world.actor(second.admin_keys[TENANT_A_ID])
+    names = await world.group_names(TENANT_A_ID)
     assert {names[group_id] for group_id in admin.group_ids} == {"ACL-Admins"}
 
 
@@ -736,15 +752,15 @@ async def test_reset_recovers_when_admin_rights_moved_to_another_group() -> None
     """
     world = _reset_world()
     first = await world.reset()
-    admin = await world.actor(first.admin_keys[CBTW_ID])
-    engineering = await _group_id(world, CBTW_ID, "Engineering")
-    acl_admins = await _group_id(world, CBTW_ID, "ACL-Admins")
-    acl_admin = await world.user_id(CBTW_ID, "acl.admin@example.com")
+    admin = await world.actor(first.admin_keys[TENANT_A_ID])
+    engineering = await _group_id(world, TENANT_A_ID, "Engineering")
+    acl_admins = await _group_id(world, TENANT_A_ID, "ACL-Admins")
+    acl_admin = await world.user_id(TENANT_A_ID, "acl.admin@example.com")
     await world.world.admin.add_member(admin, group_id=engineering, user_id=acl_admin)
     await world.world.admin.grant(
-        admin, group_id=engineering, target=ResourceRef(CBTW_ID), role=GrantRole.ADMIN
+        admin, group_id=engineering, target=ResourceRef(TENANT_A_ID), role=GrantRole.ADMIN
     )
-    for grant in await world.grants(CBTW_ID):
+    for grant in await world.grants(TENANT_A_ID):
         if grant.group_id == acl_admins:
             await world.world.admin.revoke_grant(admin, grant_id=grant.grant_id)
 
@@ -801,19 +817,19 @@ async def test_failed_run_revokes_the_keys_it_issued() -> None:
     issued = {
         row.target_id
         for row in world.store.audit[start:]
-        if row.action is AuditAction.KEY_ISSUED and row.tenant_id == CBTW_ID
+        if row.action is AuditAction.KEY_ISSUED and row.tenant_id == TENANT_A_ID
     }
-    assert len(issued) == 1 + len([k for k in CANARY_CORPUS.keys if k.tenant_id == CBTW])
-    assert not issued & await _live_key_ids(world, CBTW_ID)
+    assert len(issued) == 1 + len([k for k in CANARY_CORPUS.keys if k.tenant_id == TENANT_A])
+    assert not issued & await _live_key_ids(world, TENANT_A_ID)
     world.sink.fail_ingest = None
     assert (await world.reset()).snapshot == first.snapshot
 
 
 @pytest.mark.asyncio
 async def test_failed_later_tenant_revokes_the_earlier_tenants_run_keys() -> None:
-    """Mutant killed: only the failing tenant's keys revoked; CBTW's keys stay live.
+    """Mutant killed: only the failing tenant's keys revoked; TENANT_A's keys stay live.
 
-    CBTW is reset in full before TENANT-B's ingest fails, and no result carries its keys.
+    TENANT_A is reset in full before TENANT-B's ingest fails, and no result carries its keys.
     """
     world = _reset_world()
     first = await world.reset()
@@ -826,7 +842,7 @@ async def test_failed_later_tenant_revokes_the_earlier_tenants_run_keys() -> Non
     issued = {
         row.target_id for row in world.store.audit[start:] if row.action is AuditAction.KEY_ISSUED
     }
-    live = await _live_key_ids(world, CBTW_ID) | await _live_key_ids(world, TENANT_B_ID)
+    live = await _live_key_ids(world, TENANT_A_ID) | await _live_key_ids(world, TENANT_B_ID)
     assert len(issued) == len(CANARY_CORPUS.keys) + len(CANARY_CORPUS.admins)
     assert not issued & live
     world.sink.fail_ingest = None
@@ -860,13 +876,15 @@ async def test_reset_refuses_clearly_when_the_corpus_admin_cannot_act() -> None:
     """
     world = _reset_world()
     first = await world.reset()
-    admin = await world.actor(first.admin_keys[CBTW_ID])
-    acl_admins = await _group_id(world, CBTW_ID, "ACL-Admins")
+    admin = await world.actor(first.admin_keys[TENANT_A_ID])
+    acl_admins = await _group_id(world, TENANT_A_ID, "ACL-Admins")
     await world.world.admin.add_member(
-        admin, group_id=acl_admins, user_id=await world.user_id(CBTW_ID, "hr.user@example.com")
+        admin, group_id=acl_admins, user_id=await world.user_id(TENANT_A_ID, "hr.user@example.com")
     )
     await world.world.admin.remove_member(
-        admin, group_id=acl_admins, user_id=await world.user_id(CBTW_ID, "acl.admin@example.com")
+        admin,
+        group_id=acl_admins,
+        user_id=await world.user_id(TENANT_A_ID, "acl.admin@example.com"),
     )
     world.sink.calls.clear()
     before = store_state(world.store)
@@ -875,9 +893,9 @@ async def test_reset_refuses_clearly_when_the_corpus_admin_cannot_act() -> None:
         await world.reset()
 
     assert refused.value.reason is CanaryRefusal.NO_ACTING_ADMIN
-    assert refused.value.tenant_id == CBTW
+    assert refused.value.tenant_id == TENANT_A
     assert str(refused.value) == (
-        f"canary reset refused: no_acting_admin, tenant {CBTW}: the corpus admin needs an"
+        f"canary reset refused: no_acting_admin, tenant {TENANT_A}: the corpus admin needs an"
         " admin grant on the whole tenant; add it back to its corpus admin group, then reset"
         " again"
     )
@@ -894,10 +912,10 @@ async def test_reset_of_one_tenant_leaves_the_other_untouched() -> None:
     tenant_b_keys = await _live_key_ids(world, TENANT_B_ID)
     tenant_b_sources = await world.sink.sources(TENANT_B_ID)
 
-    result = await world.reset(tenants=[CBTW])
+    result = await world.reset(tenants=[TENANT_A])
 
-    assert set(result.admin_keys) == {CBTW_ID}
-    assert set(result.keys) == {k.name for k in CANARY_CORPUS.keys if k.tenant_id == CBTW}
+    assert set(result.admin_keys) == {TENANT_A_ID}
+    assert set(result.keys) == {k.name for k in CANARY_CORPUS.keys if k.tenant_id == TENANT_A}
     assert [row for row in world.store.audit if row.tenant_id == TENANT_B_ID] == tenant_b_rows
     assert await _live_key_ids(world, TENANT_B_ID) == tenant_b_keys
     assert await world.sink.sources(TENANT_B_ID) == tenant_b_sources
@@ -949,19 +967,19 @@ async def test_reset_logs_counts_per_tenant_without_keys_or_emails(
     await world.reset()
 
     done = [r for r in caplog.records if r.getMessage() == "canary_reset.tenant_done"]
-    assert [record.__dict__["tenant_id"] for record in done] == [CBTW, TENANT_B]
+    assert [record.__dict__["tenant_id"] for record in done] == [TENANT_A, TENANT_B]
     logged = repr([record.__dict__ for record in done])
     assert "hrk_" not in logged
     assert "@example.com" not in logged
     assert done[0].__dict__["keys_issued"] == 5
 
 
-@pytest.mark.parametrize("key", ["extra", "cpm"])
+@pytest.mark.parametrize("key", ["extra", "employees"])
 @pytest.mark.asyncio
 async def test_project_mismatch_refuses_a_known_source_key(key: str) -> None:
     """A matching key alone cannot establish ownership when sink IDs differ."""
     world = _reset_world()
-    world.sink.add_foreign_source(CBTW, key)
+    world.sink.add_foreign_source(TENANT_A, key)
     before = _untouched(world)
     with pytest.raises(CanaryResetRefusedError) as refused:
         await world.reset()

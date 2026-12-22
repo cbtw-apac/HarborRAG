@@ -13,7 +13,7 @@ from harborrag_core.domain.connection import Connection
 from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 from harborrag_core.testing.control_plane_fakes import FakeJobRepository, FakeLeaseRepository
 from harborrag_runtime.application.control_plane import removal_hold
 from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
@@ -27,15 +27,17 @@ from harborrag_runtime.testing.connection_fakes import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl, pytest.mark.asyncio]
 
-KEY = ConnectionKey(tenant_id=CBTW, project_id="demo", connection_id="demo-tickets")
+KEY = ConnectionKey(tenant_id=TENANT_A, project_id="demo", connection_id="demo-tickets")
 JOB = "job_removal_a"
 OTHER_PROCESS = "other-process"
 
 
 @pytest.fixture
 def world() -> ConnectionWorld:
-    """Return a connection world with project ``demo`` of the canary tenant CBTW."""
-    return connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id=CBTW)])
+    """Return a connection world with project ``demo`` of the canary tenant TENANT_A."""
+    return connection_world(
+        [Project(id="demo", name="DEMO", collection="demo", tenant_id=TENANT_A)]
+    )
 
 
 async def _claimed(world: ConnectionWorld) -> Connection:
@@ -211,7 +213,7 @@ async def test_recovery_goes_on_after_a_connection_whose_pass_breaks(
     Kills the mutant that lets it end the round: every removal behind it waits for good.
     """
     broken = await _claimed(world)
-    other = ConnectionKey(tenant_id=CBTW, project_id="demo", connection_id="demo-wiki")
+    other = ConnectionKey(tenant_id=TENANT_A, project_id="demo", connection_id="demo-wiki")
     await world.service.put(other, JIRA_WRITE, actor="u")
     assert await world.service.claim_removal(
         await world.service.stored(other), job_id="job_removal_b", purge=False

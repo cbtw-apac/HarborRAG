@@ -52,12 +52,12 @@ from harborrag_core.security.access_admin import (
     TenantBootstrap,
 )
 from harborrag_core.security.api_keys import generate_key
-from harborrag_core.security.canary_corpus import CANARY_ISSUED_AT, CBTW
+from harborrag_core.security.canary_corpus import CANARY_ISSUED_AT, TENANT_A
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-CBTW_ID = TenantId(CBTW)
+TENANT_A_ID = TenantId(TENANT_A)
 AT = CANARY_ISSUED_AT + timedelta(days=1)
 SENTINEL_GRANT_ID = GrantId("gnt_sentinel0bound0value0in0no0message")
 ACTOR = AuditActor.system("sentinel-actor")
@@ -107,15 +107,15 @@ async def test_integrity_error_after_checks_becomes_unknown_reference_without_va
     """
     group_id = new_group_id()
     async with revealing_engine.begin() as connection:
-        await connection.execute(sa.insert(TenantRow).values(tenant_id=CBTW, created_at=AT))
+        await connection.execute(sa.insert(TenantRow).values(tenant_id=TENANT_A, created_at=AT))
         await connection.execute(
             sa.insert(AclGroupRow).values(
-                group_id=group_id, tenant_id=CBTW, name="HR", created_at=AT, created_by="seed"
+                group_id=group_id, tenant_id=TENANT_A, name="HR", created_at=AT, created_by="seed"
             )
         )
         await connection.execute(sa.text(REFUSE_GRANT_INSERTS))
     store = SqlAccessAdminStore(create_session_factory(revealing_engine))
-    grant = Grant(SENTINEL_GRANT_ID, group_id, ResourceRef(CBTW_ID), GrantRole.READER)
+    grant = Grant(SENTINEL_GRANT_ID, group_id, ResourceRef(TENANT_A_ID), GrantRole.READER)
 
     with pytest.raises(UnknownReferenceError) as info:
         await store.apply(NewGrant(grant), actor=ACTOR, at=AT)
@@ -136,12 +136,12 @@ async def _assert_unavailable(dsn: str) -> None:
     """Check that a write and a read through ``dsn`` both raise the unavailable error."""
     engine = create_control_plane_engine(dsn)
     store = SqlAccessAdminStore(create_session_factory(engine))
-    change = NewUser(CBTW_ID, new_user_id(), "new.person@example.com", "New Person")
+    change = NewUser(TENANT_A_ID, new_user_id(), "new.person@example.com", "New Person")
     try:
         with pytest.raises(HarborAuthorizationUnavailableError, match="^access store unavailable$"):
             await store.apply(change, actor=ACTOR, at=AT)
         with pytest.raises(HarborAuthorizationUnavailableError, match="^access store unavailable$"):
-            await store.list_users(CBTW_ID, limit=10, after=None)
+            await store.list_users(TENANT_A_ID, limit=10, after=None)
     finally:
         await engine.dispose()
 
@@ -229,18 +229,20 @@ async def test_held_tenant_lock_makes_a_second_bootstrap_unavailable_within_the_
     engine = create_control_plane_engine(acl_postgres_url.render_as_string(hide_password=False))
     store = SqlAccessAdminStore(create_session_factory(engine))
     async with engine.begin() as connection:
-        await connection.execute(sa.insert(TenantRow).values(tenant_id=CBTW, created_at=AT))
+        await connection.execute(sa.insert(TenantRow).values(tenant_id=TENANT_A, created_at=AT))
     try:
         async with engine.connect() as holder:
             await holder.begin()
             await holder.execute(
-                sa.select(TenantRow.tenant_id).where(TenantRow.tenant_id == CBTW).with_for_update()
+                sa.select(TenantRow.tenant_id)
+                .where(TenantRow.tenant_id == TENANT_A)
+                .with_for_update()
             )
             started_on_server = await _server_time(holder)
             started = time.monotonic()
             with pytest.raises(HarborAuthorizationUnavailableError) as refused:
                 async with asyncio.timeout(HANG_GUARD_SECONDS):
-                    await store.apply(_bootstrap(CBTW_ID), actor=ACTOR, at=AT)
+                    await store.apply(_bootstrap(TENANT_A_ID), actor=ACTOR, at=AT)
             waited = time.monotonic() - started
             waited_on_server = (await _server_time(holder) - started_on_server).total_seconds()
             await holder.rollback()
@@ -276,10 +278,10 @@ async def test_every_transaction_starts_with_the_lock_wait_and_the_statement_dea
         pass
     sa.event.listen(engine.sync_engine, "before_cursor_execute", record)
     try:
-        await store.apply(_bootstrap(CBTW_ID), actor=ACTOR, at=AT)
+        await store.apply(_bootstrap(TENANT_A_ID), actor=ACTOR, at=AT)
         written = list(statements)
         statements.clear()
-        await store.find_user_by_email(CBTW_ID, "first.admin@example.com")
+        await store.find_user_by_email(TENANT_A_ID, "first.admin@example.com")
         read = list(statements)
     finally:
         sa.event.remove(engine.sync_engine, "before_cursor_execute", record)
@@ -302,7 +304,7 @@ async def test_a_failure_before_the_commit_says_nothing_was_changed(
     store = SqlAccessAdminStore(create_session_factory(revealing_engine))
 
     with pytest.raises(AccessChangeNotAppliedError, match="^access store unavailable$") as info:
-        await store.apply(_bootstrap(CBTW_ID), actor=ACTOR, at=AT)
+        await store.apply(_bootstrap(TENANT_A_ID), actor=ACTOR, at=AT)
 
     assert "acl_audit_log" in str(info.value.__cause__)
     assert await _row_count(revealing_engine, TenantRow) == 0
@@ -324,6 +326,6 @@ async def test_a_failure_of_the_commit_leaves_the_outcome_open(
     sa.event.listen(revealing_engine.sync_engine, "commit", lose_connection)
 
     with pytest.raises(HarborAuthorizationUnavailableError) as info:
-        await store.apply(_bootstrap(CBTW_ID), actor=ACTOR, at=AT)
+        await store.apply(_bootstrap(TENANT_A_ID), actor=ACTOR, at=AT)
 
     assert type(info.value) is HarborAuthorizationUnavailableError

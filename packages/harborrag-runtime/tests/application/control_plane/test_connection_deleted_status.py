@@ -6,7 +6,7 @@ import pytest
 
 from harborrag_core.contracts.errors import HarborImmutableFieldError, HarborNotFoundError
 from harborrag_core.domain.project import Project
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 from harborrag_runtime.application.control_plane.connection_models import (
     ConnectionKey,
     ConnectionWrite,
@@ -19,7 +19,7 @@ from harborrag_runtime.testing.connection_fakes import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl, pytest.mark.asyncio]
 
-KEY = ConnectionKey(tenant_id=CBTW, project_id="demo", connection_id="demo-tickets")
+KEY = ConnectionKey(tenant_id=TENANT_A, project_id="demo", connection_id="demo-tickets")
 CONFLUENCE_WRITE = ConnectionWrite(
     "confluence", JIRA_WRITE.credentials, {"space_key": "ENG"}, name="DEMO wiki"
 )
@@ -27,8 +27,10 @@ CONFLUENCE_WRITE = ConnectionWrite(
 
 @pytest.fixture
 def world() -> ConnectionWorld:
-    """Return a connection world with project ``demo`` of the canary tenant CBTW."""
-    return connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id=CBTW)])
+    """Return a connection world with project ``demo`` of the canary tenant TENANT_A."""
+    return connection_world(
+        [Project(id="demo", name="DEMO", collection="demo", tenant_id=TENANT_A)]
+    )
 
 
 async def test_delete_without_purge_keeps_source_row_as_deleted(world: ConnectionWorld) -> None:
@@ -47,7 +49,7 @@ async def test_delete_without_purge_keeps_source_row_as_deleted(world: Connectio
     kept, _ = await world.control_plane.connections.list(tenant_ids=None, status="deleted")
     assert job is not None and job.status == "succeeded"
     assert world.removal.calls == [
-        {"tenant_id": CBTW, "source_key": stored.source_key, "purge": False}
+        {"tenant_id": TENANT_A, "source_key": stored.source_key, "purge": False}
     ]
     assert [(row.id, row.status, row.status_detail) for row in kept] == [
         (stored.id, "deleted", {"job_id": job_id})
@@ -140,15 +142,17 @@ async def test_a_deleted_connection_does_not_block_the_same_id_in_another_projec
     """
     world = connection_world(
         [
-            Project(id="demo", name="DEMO", collection="demo", tenant_id=CBTW),
-            Project(id="other", name="OTHER", collection="other", tenant_id=CBTW),
+            Project(id="demo", name="DEMO", collection="demo", tenant_id=TENANT_A),
+            Project(id="other", name="OTHER", collection="other", tenant_id=TENANT_A),
         ]
     )
     await world.service.put(KEY, JIRA_WRITE, actor="u")
     deleted = await world.service.stored(KEY)
     await world.service.delete(KEY, actor="u")
     await world.service.aclose()
-    other_key = ConnectionKey(tenant_id=CBTW, project_id="other", connection_id=KEY.connection_id)
+    other_key = ConnectionKey(
+        tenant_id=TENANT_A, project_id="other", connection_id=KEY.connection_id
+    )
 
     result = await world.service.put(other_key, CONFLUENCE_WRITE, actor="u_ops")
 

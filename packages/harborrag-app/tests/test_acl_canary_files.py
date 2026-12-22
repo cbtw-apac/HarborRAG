@@ -10,11 +10,11 @@ import pytest
 
 from harborrag_app.cli.acl_canary_files import CanaryFiles, check_canary_folder
 from harborrag_core.contracts.errors import HarborUnavailableError
-from harborrag_core.security.canary_corpus import CBTW, CanaryDocument
+from harborrag_core.security.canary_corpus import TENANT_A, CanaryDocument
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-_DOCUMENT = CanaryDocument("cpm", "canary.md", "synthetic canary")
+_DOCUMENT = CanaryDocument("employees", "canary.md", "synthetic canary")
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def files(tmp_path: Path) -> CanaryFiles:
     """Prepare and check a source in a fresh mount."""
     root = tmp_path / "mount"
     root.mkdir()
-    files = CanaryFiles(root, CBTW, _DOCUMENT.source_key)
+    files = CanaryFiles(root, TENANT_A, _DOCUMENT.source_key)
     files.prepare()
     check_canary_folder(root)
     return files

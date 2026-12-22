@@ -23,8 +23,8 @@ from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
     CANARY_ISSUED_AT,
-    CBTW,
     PROJECT_A,
+    TENANT_A,
     canary_project_id,
     canary_source_id,
 )
@@ -49,7 +49,7 @@ from harborrag_engine.security import (
 
 from .fake_clock import FakeClock
 
-TENANT = TenantId(CBTW)
+TENANT = TenantId(TENANT_A)
 BOOTSTRAP_EMAIL = "acl.admin@example.com"
 BOOTSTRAP_OPERATOR = "ops.engineer"
 
@@ -209,9 +209,9 @@ class AdminInputs:
         hr_user: ``hr.user``, a member of HR.
         nogroup_user: ``nogroup.user``, a member of no group.
         hr_key: ``hr.user``'s unrevoked key.
-        hr_cpm_grant_id: HR's reader grant on CPM.
-        hr_cpm_target: Target of that grant.
-        cpm_canary: CPM's canary document.
+        hr_employees_grant_id: HR's reader grant on EMPLOYEES.
+        hr_employees_target: Target of that grant.
+        employees_canary: EMPLOYEES's canary document.
     """
 
     empty_group: GroupId
@@ -219,16 +219,16 @@ class AdminInputs:
     hr_user: UserId
     nogroup_user: UserId
     hr_key: ApiKeyId
-    hr_cpm_grant_id: GrantId
-    hr_cpm_target: ResourceRef
-    cpm_canary: DocumentId
+    hr_employees_grant_id: GrantId
+    hr_employees_target: ResourceRef
+    employees_canary: DocumentId
 
 
 async def admin_inputs(world: AdminWorld) -> AdminInputs:
     """Return the inputs of ``ADMIN_CHANGES``, creating the empty group as ``acl.admin``."""
     admin = await world.actor("acl.admin")
     store = world.store
-    grant_id = await grant_of(store, "HR", canary_source_id("cpm"))
+    grant_id = await grant_of(store, "HR", canary_source_id("employees"))
     found = await store.find_grant(TENANT, grant_id)
     assert found is not None
     return AdminInputs(
@@ -237,9 +237,9 @@ async def admin_inputs(world: AdminWorld) -> AdminInputs:
         hr_user=store.user_id("hr.user"),
         nogroup_user=store.user_id("nogroup.user"),
         hr_key=store.key_id("hr.user"),
-        hr_cpm_grant_id=grant_id,
-        hr_cpm_target=found.target,
-        cpm_canary=store.document("cpm", CANARY_DOCUMENT_NAME).document_id,
+        hr_employees_grant_id=grant_id,
+        hr_employees_target=found.target,
+        employees_canary=store.document("employees", CANARY_DOCUMENT_NAME).document_id,
     )
 
 
@@ -263,7 +263,9 @@ ADMIN_CHANGES: dict[str, Change] = {
         target=ResourceRef(TENANT, canary_project_id(PROJECT_A), canary_source_id("tech")),
         role=GrantRole.READER,
     ),
-    "revoke_grant": lambda admin, actor, i: admin.revoke_grant(actor, grant_id=i.hr_cpm_grant_id),
+    "revoke_grant": lambda admin, actor, i: admin.revoke_grant(
+        actor, grant_id=i.hr_employees_grant_id
+    ),
     "issue_key": lambda admin, actor, i: admin.issue_key(
         actor,
         owner=Caller(CallerKind.USER, i.nogroup_user, TENANT),
@@ -277,7 +279,7 @@ ADMIN_CHANGES: dict[str, Change] = {
         actor, key_id=i.hr_key, grace=timedelta(hours=1), lifetime=timedelta(days=1)
     ),
     "explain": lambda admin, actor, i: admin.explain(
-        actor, user_id=i.hr_user, document_id=i.cpm_canary
+        actor, user_id=i.hr_user, document_id=i.employees_canary
     ),
 }
 """Each admin change and ``explain``, called with ``AdminInputs`` that succeed for an admin."""

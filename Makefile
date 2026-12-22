@@ -4,7 +4,7 @@ PYTEST ?= pytest
 PACKAGE ?=
 PROMETHEUS_IMAGE = $(shell sed -n 's|^ *image: \(prom/prometheus:.*\)|\1|p' deploy/compose/docker-compose.monitoring.yml)
 
-.PHONY: help bootstrap install-dev test test-package coverage coverage-html openapi cli-reference lint complexity file-length alert-rules import-boundaries format typecheck compile doctor deps-check clean hooks
+.PHONY: help bootstrap install-dev test test-package acl-e2e coverage coverage-html openapi cli-reference lint complexity file-length alert-rules import-boundaries format typecheck compile doctor deps-check clean hooks
 
 help:
 	@echo "HarborRAG development targets"
@@ -17,6 +17,7 @@ help:
 	@echo "Quality:"
 	@echo "  make test             Run all root and package-local tests"
 	@echo "  make test-package PACKAGE=harborrag-core"
+	@echo "  make acl-e2e         Run HTTP ACL tests on disposable services or a test stack"
 	@echo "  make coverage         Run tests with 90% coverage gate"
 	@echo "  make openapi          Export the OpenAPI contract to openapi.json"
 	@echo "  make cli-reference    Generate docs/users/cli-reference/commands.md from the CLI and OpenAPI"
@@ -48,6 +49,12 @@ install-dev: bootstrap
 
 test:
 	$(PYTEST)
+
+ifndef HARBORRAG_E2E_API_URL
+acl-e2e: export HARBORRAG_ACL_STRICT = 1
+endif
+acl-e2e:
+	$(PYTEST) packages/harborrag-app/tests/acl_e2e -m acl -n 0 -p no:cacheprovider -rs
 
 test-package:
 	@if [[ -z "$(PACKAGE)" ]]; then \
