@@ -31,6 +31,8 @@ server, and give each deployment its own Temporal namespace.
 - Connection reads, saves and lists show `source_id`, the ID a grant on one source names. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 - Every HTTP route is now checked with every test key for the status it answers, the sources its results come from and the document text the key must not see. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
 - `make acl-e2e` runs the access-control demo and HTTP checks on disposable services or a development stack. PostgreSQL outages require explicit opt-in on a stack. Qdrant outages and log and trace checks run in process. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
+- Search hits show the headings above each passage. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
+- An ingestion shows which version of its connection it used. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 
 #### harborrag-adapters
 
@@ -98,6 +100,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** A session's history leaves out the text and citations of any answer given before your key's access changed, and of every answer stored before this release, and later turns no longer send those answers to the model. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
 - **Breaking.** The connection picker lists only the connections your key may read, and a project outside its grants answers not found. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
 - Search hits say where each passage sits in its document, such as its page or line range. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
+- Reading a passage by its ID returns the same fields as a search hit. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 
 #### harborrag-core
 
@@ -165,6 +168,7 @@ server, and give each deployment its own Temporal namespace.
 - Deleting a connection, or a project with `cascade=true`, removes its schedules first. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - `harborrag_ingestion_source_last_run_status` and `harborrag_ingestion_source_last_success_timestamp_seconds` report each connection once. A failed backfill no longer keeps the *Source run failed* alert firing after later runs succeed, and neither does a deleted connection. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - An open chat or ingestion event stream ends within `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` of its key being revoked. It could stay open for up to twice as long. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- The API description of an ingestion's settings revision no longer says that it identifies the connection. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 
 #### harborrag-adapters
 

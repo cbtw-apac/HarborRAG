@@ -94,6 +94,14 @@ settings once and stores them with the run as its `settings_revision`. Pausing,
 recovery and retries keep the root run's values, except that a `retry-failures` run
 uses the boot `ingestion.activity_timeout` and `ingestion.max_attempts`.
 
+A change to the connection itself leaves `settings_revision` as it is. The run's
+`connection_revision` shows that change: the connection's runs share it while its
+`config`, `advanced` settings and credentials stay the same, and the first run after a
+change to any of them has a new one. Another connection never shares it, even with the
+same settings. A new value behind the same secret reference, such as `env:JIRA_TOKEN`,
+does not change it. It is `null` for a `retry-failures` run, whose documents keep the
+connection version of the original run.
+
 ## Levels and precedence
 
 A level is `tenant`, `project:<project_id>` or
