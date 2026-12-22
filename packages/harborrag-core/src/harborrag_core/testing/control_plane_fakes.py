@@ -295,6 +295,11 @@ class FakeConnectionRevisionRepository:
             if tenant == tenant_id and snapshot.source_key == source_key
         ]
 
+    async def delete_for_source(self, *, tenant_id: str, source_key: str) -> None:
+        """Drop the snapshots of one connection."""
+        for snapshot in await self.list_for_source(tenant_id=tenant_id, source_key=source_key):
+            del self.revisions[(tenant_id, snapshot.fingerprint)]
+
 
 @dataclass(slots=True)
 class FakeJobRepository:
@@ -382,17 +387,24 @@ class FakePendingEffectRepository:
         """Record a failed side effect for later retry."""
         self.effects[effect.id] = effect
 
-    async def list_pending(self, *, limit: int = 100) -> list[PendingControlPlaneEffect]:
-        """Oldest-first pending effects, for the recovery drain.
+    async def list_pending(
+        self, *, limit: int = 100, after: PendingControlPlaneEffect | None = None
+    ) -> list[PendingControlPlaneEffect]:
+        """Oldest-first pending effects after ``after``, for the recovery drain.
 
         Sorted by (created_at, id) rather than insertion/dict order to match
         SqlPendingEffectRepository.list_pending -- otherwise a test seeding
         effects out of timestamp order could pass here while the real drain
         would process them in a different sequence.
         """
-        return sorted(self.effects.values(), key=lambda effect: (effect.created_at, effect.id))[
-            :limit
-        ]
+        ordered = sorted(self.effects.values(), key=lambda effect: (effect.created_at, effect.id))
+        if after is not None:
+            ordered = [
+                effect
+                for effect in ordered
+                if (effect.created_at, effect.id) > (after.created_at, after.id)
+            ]
+        return ordered[:limit]
 
     async def complete(self, effect_id: str) -> None:
         """Drop the effect once its retry has succeeded; a no-op if already gone."""

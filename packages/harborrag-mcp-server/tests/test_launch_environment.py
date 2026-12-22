@@ -11,8 +11,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 from catalog_support import EXPECTED_READER_TOOLS
+from pydantic import ValidationError
 
 from harborrag_mcp_server.configuration.launch import load_launch_environment
+from harborrag_runtime.config.settings import RuntimeSettings
 
 if TYPE_CHECKING:
     from harborrag_mcp_server.configuration import McpConfigurationStore
@@ -67,6 +69,61 @@ def test_checkout_environment_maps_local_backends_and_respects_process_overrides
     assert environment["HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY"] == "object-secret"
     assert environment["HARBORRAG_MCP_CONFIG_PATH"] == str(tmp_path / "config/custom-mcp.yaml")
     assert environment["HARBORRAG_MODEL_CONFIG_PATH"] == str(tmp_path / "config/models/models.yaml")
+
+
+def _settings_of(environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> RuntimeSettings:
+    """Build the settings the server reads from the launched environment alone."""
+    for name in tuple(os.environ):
+        if name.startswith("HARBORRAG_"):
+            monkeypatch.delenv(name)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    return RuntimeSettings()
+
+
+def test_a_checkout_that_moves_the_qdrant_ports_gives_settings_that_dial_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both published Qdrant ports reach the server's settings, which refuse one without the other.
+
+    Kills: the gRPC port left out of the names the database file may give, or never mapped.
+    """
+    _checkout(tmp_path)
+    database = tmp_path / "env/.env.database"
+    database.write_text(
+        database.read_text().replace(
+            "QDRANT_HTTP_PORT=7333\n", "QDRANT_HTTP_PORT=16333\nQDRANT_GRPC_PORT=16334\n"
+        ),
+        encoding="utf-8",
+    )
+    environment: dict[str, str] = {}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+    settings = _settings_of(environment, monkeypatch)
+
+    assert settings.qdrant_url == "http://localhost:16333"
+    assert settings.qdrant_grpc_port == 16334
+
+
+@pytest.mark.parametrize("grpc_line", ["QDRANT_GRPC_PORT=6334\n", ""], ids=["published", "absent"])
+def test_the_local_grpc_port_is_not_given_to_a_qdrant_of_the_operators_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grpc_line: str
+) -> None:
+    """A remote Qdrant on another REST port is still refused until its own gRPC port is set.
+
+    Kills: the local stack's gRPC port attached to a remote host, which silences that
+    refusal, and a gRPC port made up when the file names none.
+    """
+    _checkout(tmp_path)
+    database = tmp_path / "env/.env.database"
+    database.write_text(database.read_text() + grpc_line, encoding="utf-8")
+    environment = {"HARBORRAG_QDRANT_URL": "https://qdrant.example:7443"}
+
+    load_launch_environment(checkout_root=tmp_path, environ=environment)
+
+    assert "HARBORRAG_QDRANT_GRPC_PORT" not in environment
+    with pytest.raises(ValidationError, match="HARBORRAG_QDRANT_GRPC_PORT"):
+        _settings_of(environment, monkeypatch)
 
 
 def test_explicit_environment_file_overrides_checkout_file_but_not_process_env(

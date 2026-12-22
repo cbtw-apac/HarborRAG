@@ -39,8 +39,9 @@ def create_access_key_verifier(access: AccessService) -> TokenVerifier:
     unknown ones wait raises ``KeyChecksBusyError``, so its request is answered 503 and
     opens no session: a flood of invented keys would leave none for real ones. A malformed
     bearer never reaches the store.
-    Any other failure is logged by type only and denies the request. Each token binds
-    its MCP session to a digest of the presented key, the same in an outage.
+    Any other failure is raised, for ``create_counting_verifier`` to refuse and count as
+    the server's fault rather than the key's. Each token binds its MCP session to a digest
+    of the presented key, the same in an outage.
 
     Args:
         access: Resolves keys to callers.
@@ -77,21 +78,23 @@ def create_access_key_verifier(access: AccessService) -> TokenVerifier:
                 return KeyAccessToken.permissions_unavailable(
                     parsed.key_id, session_binding=bind(token)
                 )
-            except Exception as exc:  # noqa: BLE001 - the auth boundary never leaks a 500
-                logger.error("MCP key verification failed: %s", type(exc).__name__)
-                return None
 
     return AccessKeyVerifier(required_scopes=[READ_SCOPE])
 
 
 def create_counting_verifier(verifier: TokenVerifier, telemetry: McpTelemetry) -> TokenVerifier:
-    """Count every bearer token ``verifier`` refuses, then answer exactly as it does.
+    """Refuse and count every bearer token that ``verifier`` refuses or fails to check.
 
-    A key it could not check under load is neither refused nor a verifier failure, so it is
-    not counted here.
+    A verifier that raises is counted as a verifier error, its error is logged by type
+    only, and the bearer is refused, so a fault in the check gives a 401 and never a
+    session or a 500. ``KeyChecksBusyError`` is the exception: a key that could not be
+    checked under load is neither refused nor a fault, so the error is raised on for the
+    503 and nothing is counted.
 
-    Wrap the outermost verifier only. Inside a composite, a token one verifier
-    refuses can still be accepted by the next.
+    Give it to the transport only: its middleware checks the bearer of every request, the
+    side routes' included, so a side route that counted as well would count twice. Wrap the
+    outermost verifier only. Inside a composite, a token one verifier refuses can still be
+    accepted by the next.
     """
     from fastmcp.server.auth import AccessToken
 
@@ -103,9 +106,10 @@ def create_counting_verifier(verifier: TokenVerifier, telemetry: McpTelemetry) -
                 access = await verifier.verify_token(token)
             except KeyChecksBusyError:
                 raise
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - the auth boundary never leaks a 500
+                logger.error("MCP key verification failed: %s", type(exc).__name__)
                 telemetry.record_auth_failure(AuthFailureReason.VERIFIER_ERROR)
-                raise
+                return None
             if access is None:
                 telemetry.record_auth_failure(AuthFailureReason.REJECTED_BEARER)
             return access

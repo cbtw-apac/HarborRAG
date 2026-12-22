@@ -101,6 +101,7 @@ class SearchHit(ApiModel):
         description="How similar the passage is to the query, 0 to 1; null when the lane cannot say"
     )
     text: VerbatimText
+    section_path: list[str] = Field(description="Headings from the document root to the passage")
     citation: SearchCitation
 
     @classmethod
@@ -111,10 +112,11 @@ class SearchHit(ApiModel):
             result: A passage of a search's response.
 
         Returns:
-            The hit, whose locator keeps only a safe source page.
+            The hit, whose locator keeps only a safe source page and whose title is
+            ``None`` when the document has none.
         """
         metadata = result.metadata
-        title = metadata.get("document_title")
+        title, section_path = metadata.get("document_title"), metadata.get("section_path")
         return cls(
             evidence_id=result.id,
             document_id=str(metadata["document_id"]),
@@ -122,8 +124,9 @@ class SearchHit(ApiModel):
             score=result.score,
             relevance=result.relevance,
             text=result.text,
+            section_path=section_path if isinstance(section_path, list) else [],
             citation=SearchCitation(
-                title=title if isinstance(title, str) else None,
+                title=title if isinstance(title, str) and title else None,
                 locator=safe_citation_locator(metadata.get("citation_locator")),
             ),
         )

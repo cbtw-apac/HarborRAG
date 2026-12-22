@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+from collections.abc import Callable
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -14,6 +17,7 @@ import harborrag_mcp_server.__main__ as cli
 from harborrag_engine.security import AccessService
 from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_mcp_server.preflight import describe_startup_failure
+from harborrag_mcp_server.server import McpServer
 from harborrag_runtime.config.settings import RuntimeSettings
 
 pytestmark = pytest.mark.unit
@@ -105,6 +109,160 @@ def test_preflight_passes_after_starting_and_stopping_the_runtime(
     assert (runtime.started, runtime.closed) == (True, True)
     assert captured.out == ""
     assert "preflight passed" in captured.err
+
+
+@pytest.fixture
+def _served(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a test serve: stdin is a pipe, and the process's logging and telemetry stay as is."""
+    monkeypatch.setattr("sys.stdin", StringIO())
+    monkeypatch.setattr(cli, "configure_logging", lambda: None)
+    monkeypatch.setattr(cli, "configure_telemetry_export", lambda service: None)
+
+
+@pytest.mark.acl
+@pytest.mark.usefixtures("_served")
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_serving_without_the_access_url_ends_in_the_line_the_preflight_prints(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], transport: str
+) -> None:
+    """Outside dev a server with no access login stops with one line that names the setting.
+
+    Kills: serving left without the preflight's error handling, which ends in a traceback.
+    """
+    monkeypatch.setenv("HARBORRAG_ENV", "staging")
+    monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", "postgresql+asyncpg://mcp@127.0.0.1:1/harbor")
+    monkeypatch.delenv("HARBORRAG_ACCESS_DB_URL", raising=False)
+    assert cli.main(["--transport", transport, "--preflight"]) == 1
+    (preflight,) = _error_lines(capsys)
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["--transport", transport])
+
+    assert exited.value.code == 2
+    reported = _error_lines(capsys)[-1]
+    assert "HARBORRAG_ACCESS_DB_URL is required" in reported
+    assert reported.partition("error: ")[2] == preflight.partition("failed: ")[2]
+
+
+@pytest.mark.usefixtures("_served", "runtime")
+def test_serving_with_a_missing_tool_configuration_names_it_in_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A tool configuration that cannot be used stops the server with its reason.
+
+    Kills: only the settings' own errors reported, while a wrong ``--config`` still ends in
+    a traceback.
+    """
+    missing = tmp_path / "missing.yaml"
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["--http", "--config", str(missing)])
+
+    assert exited.value.code == 2
+    assert _error_lines(capsys)[-1].endswith(f"MCP configuration does not exist: {missing}")
+
+
+type _Command = Callable[[list[str]], int]
+"""An entry point: ``main`` or ``ui_main``."""
+
+
+@pytest.fixture
+def refused_start(
+    _served: None, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> Callable[..., tuple[str, str]]:
+    """Run the preflight, then the start, of a command line that both refuse.
+
+    The function takes the entry point and its arguments. It returns the one reason both runs
+    gave, and everything they printed or logged, debug records included.
+    """
+
+    def refuse(command: _Command, *arguments: str) -> tuple[str, str]:
+        with caplog.at_level(logging.DEBUG):
+            assert command([*arguments, "--preflight"]) == 1
+            preflight = capsys.readouterr()
+            with pytest.raises(SystemExit) as exited:
+                command([*arguments])
+        served = capsys.readouterr()
+
+        assert exited.value.code == 2
+        (failed,) = [line for line in preflight.err.splitlines() if line.strip()]
+        reason = served.err.splitlines()[-1].partition("error: ")[2]
+        assert reason == failed.partition("failed: ")[2]
+        printed = preflight.out + preflight.err + served.out + served.err
+        assert "Traceback" not in printed
+        return reason, printed + caplog.text
+
+    return refuse
+
+
+@pytest.fixture(params=["harborrag-mcp", "harborrag-mcp-ui"])
+def command(request: pytest.FixtureRequest) -> _Command:
+    """Each entry point; the Explorer's is skipped without the ``ui`` extra."""
+    if request.param == "harborrag-mcp":
+        return cli.main
+    pytest.importorskip("prefab_ui")
+    return cli.ui_main
+
+
+@pytest.mark.acl
+@pytest.mark.parametrize("variable", ["HARBORRAG_CONTROL_DB_URL", "HARBORRAG_ACCESS_DB_URL"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param(
+            "postgresql+asyncpg://mcp:sentinel-a@b:sentinel-c/sentinel-d@127.0.0.1:1/harbor",
+            id="unencoded_password",
+        ),
+        pytest.param("postgresql+asyncpg//mcp:sentinel@127.0.0.1:1/harbor", id="unparsable"),
+        pytest.param("postgresql://mcp:sentinel@127.0.0.1:1/harbor", id="no_async_driver"),
+        pytest.param("postgresql+foo://mcp:sentinel@127.0.0.1:1/harbor", id="unknown_driver"),
+        pytest.param("postgres://mcp:sentinel@127.0.0.1:1/harbor", id="unknown_database"),
+    ],
+)
+def test_a_database_url_no_server_can_use_is_named_and_never_quoted(
+    command: _Command,
+    variable: str,
+    url: str,
+    refused_start: Callable[..., tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A database URL no engine can be built from ends both runs with its variable's name.
+
+    Kills: SQLAlchemy's or the driver's own error reaching the operator, which ends the start
+    in a traceback, or prints the part of the password it took for a port. Also kills a URL
+    of an unknown scheme passed over as if it were SQLite.
+    """
+    usable = "postgresql+asyncpg://mcp@127.0.0.1:1/harbor"
+    monkeypatch.setenv("HARBORRAG_ENV", "staging")
+    monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", usable)
+    monkeypatch.setenv("HARBORRAG_ACCESS_DB_URL", usable)
+    monkeypatch.setenv(variable, url)
+
+    reason, output = refused_start(command, "--http")
+
+    assert reason.startswith(f"HarborConfigurationError: {variable} ")
+    assert "sentinel" not in output
+
+
+@pytest.mark.usefixtures("runtime")
+def test_an_explorer_with_every_tool_disabled_ends_the_start_in_one_line(
+    tmp_path: Path, refused_start: Callable[..., tuple[str, str]]
+) -> None:
+    """The Explorer server with no tool left to serve names the configuration, not a traceback.
+
+    Kills: the refusal raised as a type the start does not report.
+    """
+    pytest.importorskip("prefab_ui")
+    configuration = tmp_path / "disabled.yaml"
+    names = [spec.name for spec in McpServer().list_tools()]
+    configuration.write_text(
+        "tools:\n" + "".join(f"  {name}:\n    enabled: false\n" for name in names),
+        encoding="utf-8",
+    )
+
+    reason, _ = refused_start(cli.ui_main, "--http", "--config", str(configuration))
+
+    assert "every reader tool the Explorer uses is disabled" in reason
 
 
 def test_preflight_names_the_model_variable_the_configuration_needs(

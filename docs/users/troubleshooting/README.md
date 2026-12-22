@@ -160,15 +160,23 @@ run records it as `cancelled` with `error_category` `workflow_not_found`.
 
 A delete answers `202` and removes the connection in the background. Each removal pass
 removes the connection's schedules and retires its documents, then runs every pending or
-failed cleanup of their versions. A cleanup deletes one version's points from Qdrant and
-its records from the graph store. While a cleanup keeps failing or another worker still
-holds it, each pass stops before deleting the connection's graph records, Postgres history and
-stored secrets. The connection stays `deleting`, and searches no longer return its
-documents.
+failed cleanup of their versions, including versions that a stopped ingestion indexed but
+never published. A cleanup deletes one version's points from Qdrant and its records from
+the graph store. While a cleanup keeps failing or another worker still holds it, each
+pass stops before deleting the connection's graph records, Postgres history and stored
+secrets. The connection stays `deleting`, and searches no longer return its documents.
+
+A pass also stops, with `error_type` `HarborAlreadyRunningError` in its log, while an
+ingestion that started just before the delete is still active. The removal goes on once
+that ingestion ends.
 
 A project delete purges each of the project's connections the same way, so it waits on
-the same cleanup. What `DELETE /v1/admin/projects/{project_id}` does depends on the
-connections the project still has:
+the same cleanup. While an access grant names the project or one of its sources, the
+delete answers `409 in_use` with the grants in `details.grant_ids`, and `cascade=true`
+does not change that; revoke them first, as described in
+[Administer access](../access-administration.md). Otherwise, what
+`DELETE /v1/admin/projects/{project_id}` does depends on the connections the project
+still has:
 
 - If every one was deleted without `purge=true`, it purges them inside the request, with
   or without `cascade=true`, and starts no background job. While a cleanup of one of them
@@ -214,7 +222,8 @@ ORDER BY s.connection_id, j.updated_at;
 ```
 
 Each row is a cleanup that the removal of `connection_id` waits for. Another worker
-owns a `RUNNING` job. Wait for it to finish. A failed job remains available for retry
+owns a `RUNNING` job. Wait for it to finish. If that worker crashed, the next pass takes
+the job over once its `updated_at` is an hour old. A failed job remains available for retry
 because the removal keeps its document and manifest. For a `FAILED` job, each attempt
 increases `attempt_count` and sets `last_error_code` to
 `projection_cleanup_` followed by the cause's class name in lower case. `purge` is `true`
@@ -242,24 +251,6 @@ delete purges it, so send that delete again when it purged inside the request.
 When the removal has finished, `connections list --status deleting` no longer lists the
 connection, and the query above returns no row for it.
 
-If a worker crashed while the job was `RUNNING`, first stop all workers that can run
-that cleanup and verify that no worker still owns it. Age alone cannot establish that
-a worker stopped. With those workers stopped, use the job ID and version ID from the
-query to make the abandoned job retryable in the control database.
-
-```sql
-UPDATE projection_cleanup_jobs
-SET status = 'FAILED',
-    last_error_code = 'cleanup_worker_stopped',
-    updated_at = CURRENT_TIMESTAMP
-WHERE cleanup_job_id = 'CLEANUP_JOB_ID'
-  AND document_version_id = 'DOCUMENT_VERSION_ID'
-  AND status = 'RUNNING';
-```
-
-Check for `UPDATE 1`, then restart the workers and retry removal. If no row changed,
-check the current job state again before taking further action.
-
 As a last resort, cancel a cleanup that cannot succeed. Do this only when the stores are
 healthy and the same job still fails, because its state is abnormal, such as a stored
 manifest that no longer validates. A cancelled cleanup deletes nothing. The version's
@@ -269,7 +260,7 @@ their document has no active version, but the removed connection's content stays
 Qdrant until you delete those points. So delete them first, then cancel the job:
 
 1. Check with the query above that the job is `FAILED`. A `RUNNING` job belongs to a
-   cleanup worker. The removal waits until that worker finishes.
+   cleanup worker until that worker finishes or the job is an hour old.
 2. Read the IDs of the version's points from its manifest, as the body of a Qdrant delete
    request. `psql -At` prints the row alone, without a header, so its output is valid
    JSON. The connection URL is `HARBORRAG_CONTROL_DB_URL` without `+asyncpg`:
@@ -309,7 +300,8 @@ Qdrant until you delete those points. So delete them first, then cancel the job:
 
    `UPDATE 1` means the job is cancelled. `UPDATE 0` means the job was no longer
    `FAILED`, for example because a removal pass claimed it in the meantime, so check it
-   again as in step 1.
+   again as in step 1. Keep `last_error_code` in the statement: a removal queues the
+   cleanup of a job cancelled without one again.
 
 No removal pass or cleanup runs a cancelled job again. The next removal pass deletes the
 connection's graph records, then, with `--purge`, its Postgres history with the cancelled
@@ -330,7 +322,7 @@ Chat answers over HTTP and the CLI only; the MCP server exposes retrieval tools 
 | Reading a session's messages returns answers with `content: ""`, no citations and `redacted: true` | The key's access in the tenant changed after those answers were made, a widened grant included, or they were stored before 2.1.0 | Nothing to fix on your side; the questions stay, and asking again answers under the key's current access. See [Redacted answers](../chat/memory.md#redacted-answers) |
 | HTTP chat returns `409 no_indexed_content` | Nothing is published in the connections the turn may read | Ingest a connection of that project first, or check that the key's grants cover a connection with published content; see [Chat](../chat/README.md#handle-errors) |
 | HTTP chat returns `503 llm_unavailable` | Model configuration, credentials, provider reachability or a provider limit failed; provider details are not returned to callers | Read the API logs, and check the chat family with `uv run --env-file env/.env.models python -m harborrag_adapters.models validate config/models/models.yaml --family chat` |
-| The API answers `503 dependency_unavailable` | A store, such as Qdrant, FalkorDB or the S3 object store (MinIO), is down or timing out. `details.dependency` names it when known | Start or fix the store; `uv run harborrag doctor` checks each one. Ingestion retries such failures on its own |
+| The API answers `503 dependency_unavailable` | A store, such as Qdrant, FalkorDB or the S3 object store (MinIO), is down or timing out, or Qdrant, FalkorDB or Postgres refuses HarborRAG's credentials. `details.dependency` names it when known; `graph` is FalkorDB | Start or fix the store, and check its key or password in HarborRAG's configuration; `uv run harborrag doctor` checks each one. Ingestion retries an outage on its own. When Qdrant refuses the key it does not retry: fix the key, then start the run again |
 | An MCP client gets JSON-RPC error `-32000` from `/mcp`, or `/api/tools` answers `429` with a `Retry-After` header | The credential sent more than `HARBORRAG_MCP_RATE_LIMIT` requests per second (10 by default), or had more than `HARBORRAG_MCP_MAX_INFLIGHT` requests running at once (4 by default). Both limits count `/mcp` and `/api/tools` together | Retry after the wait, or slow the client down. To raise a limit, set its variable in `env/.env.mcp` and restart the server; `0` turns that limit off. See [MCP runtime environment](../configuration/config-file-reference.md#mcp-runtime-environment) |
 | `harborrag-mcp` exits at startup with `durable MCP audit directory must be owner-only (mode 0700)`, or `durable MCP audit directory must be owned by this process user` | The directory of the durable audit file, `~/.harborrag` unless `HARBORRAG_MCP_AUDIT_PATH` names another, grants access to other users or belongs to another user. An earlier `harborrag auth keys create` or SharePoint sign-in may have created it with a mode such as 0755 | Run `chmod 700` on the directory the message names, as its owner, or set `HARBORRAG_MCP_AUDIT_PATH` to a file in an owner-only directory. HarborRAG never changes the mode of an existing directory |
 | `harborrag auth bootstrap-admin` ends with `the outcome of the bootstrap is unknown; key <key_id> may be valid and its secret is in <file>`, or a later run refuses with `<file> already exists; remove it if a bootstrap that never completed left it` | The connection to the control database was lost while the key was being saved, or the command was interrupted, after the key's secret file was written. The CLI cannot tell whether the key was committed, so it keeps the file rather than lose a valid admin key | Run `uv run harborrag auth keys list --tenant <tenant_id>` and look for the key ID, the part of the file's key between `_v1_` and the dot. If it is listed, the file holds that key's secret: keep it, and pass a new `--key-name` or `--secret-output` to any later run. If it is not listed, the commit may still be finishing: keep the file, run the same command again with a new `--secret-output`, and delete the first file only if that run succeeds. If that run exits with code 4, the first key is valid after all; see [Issue, list and revoke HarborRAG keys](../detailed-guides/mcp-server/server-operations.md#issue-list-and-revoke-harborrag-keys) |
@@ -340,6 +332,7 @@ Chat answers over HTTP and the CLI only; the MCP server exposes retrieval tools 
 | `mcp.sh --http` prints `HarborRAG MCP preflight failed` and starts nothing | A setting or backend the server needs at start-up is missing or unreachable. The line names it, and a `Note:` line above it lists model variables that no env file sets | Fix what the line names and run the command again; see [Checks before the HTTP server starts](../detailed-guides/mcp-server/server-operations.md#checks-before-the-http-server-starts) |
 | The MCP preflight line ends in `(cause: InvalidPasswordError)` or `(cause: InvalidAuthorizationSpecificationError)` | Postgres refused the server's read-only role, `harborrag_mcp`: its password is wrong or missing, or the role cannot log in yet, for example on a new database volume, when the stack was not started with `dev.sh up` or the step warned at its end | Run `scripts/deployment/dev.sh mcp-access`, then start the server again; see [Read-only database and object-store accounts](../detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts) |
 | The MCP server stops at start-up with `HarborConfigurationError: Postgres login harborrag_mcp reaches ... tables, databases or schemas beyond its read-only MCP allow-list` | The API of this release has not migrated the database yet, so the role keeps the grants of an older release, or someone gave it another table, a write privilege (listed as `write <table>`), a role that has either, or CREATE on the database or a schema | Start the API of the same release, for example with `scripts/deployment/dev.sh api --build`, so it applies the migrations, then start the server again. A grant someone added by hand must be revoked; see [Checks before the HTTP server starts](../detailed-guides/mcp-server/server-operations.md#checks-before-the-http-server-starts) |
+| The same error names another login than `harborrag_mcp` and says to `point HARBORRAG_CONTROL_DB_URL at the harborrag_mcp login` | `HARBORRAG_ENV` is `staging` or `prod`, and `HARBORRAG_CONTROL_DB_URL` signs in as a login that can write or read more than the MCP server needs, such as the database owner | Give the MCP server the URL of `harborrag_mcp`; see [Read-only database and object-store accounts](../detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts) |
 | Every `mcp.sh` or `mcp-ui.sh` command, `down` included, stops with `required variable POSTGRES_MCP_PASSWORD is missing a value: run scripts/deployment/dev.sh mcp-access to set POSTGRES_MCP_PASSWORD`, or the same for `POSTGRES_SEARCH_PASSWORD` or `MINIO_MCP_PASSWORD` | `env/.env.database` has no password for the MCP server's read-only accounts, as in a file older than these accounts | Run `scripts/deployment/dev.sh up` (or `scripts/deployment/dev.sh mcp-access` once the stack is up), or `scripts/deployment/dev.sh bootstrap` to only write the passwords |
 | The MCP HTTP server answers `421 Misdirected Request` or `403 Forbidden Origin` | The request is addressed to a host name other than `127.0.0.1`, `localhost` or `::1`, for example through a reverse proxy, or it comes from a page on another origin | Call the server by a loopback name, or list the proxy's host name in `HARBORRAG_MCP_ALLOWED_HOSTS`, with `HARBORRAG_MCP_AUTH_MODE=api_key`, and restart it |
 | The status page disables **Save**, or `PUT /api/config` answers `409` | The container mounts `config/` read-only | Edit `config/mcp/server.yaml` in the checkout and select **Reload YAML** |

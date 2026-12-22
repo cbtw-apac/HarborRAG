@@ -238,6 +238,9 @@ class ConnectionRevisionRepositoryPort(Protocol):
     async def list_for_source(self, *, tenant_id: str, source_key: str) -> list[ConnectionSnapshot]:
         """Every stored snapshot of one connection, oldest first."""
 
+    async def delete_for_source(self, *, tenant_id: str, source_key: str) -> None:
+        """Delete every stored snapshot of one connection; deleting none is a no-op."""
+
 
 class JobRepositoryPort(Protocol):
     """Read/persist jobs and their event streams (plan §5.3, §6 job_events).
@@ -350,8 +353,19 @@ class PendingEffectRepositoryPort(Protocol):
     async def enqueue(self, effect: PendingControlPlaneEffect) -> None:
         """Durably record replayable work before its recovery identifiers are lost."""
 
-    async def list_pending(self, *, limit: int = 100) -> list[PendingControlPlaneEffect]:
-        """Oldest-first pending effects, for the recovery drain."""
+    async def list_pending(
+        self, *, limit: int = 100, after: PendingControlPlaneEffect | None = None
+    ) -> list[PendingControlPlaneEffect]:
+        """Read one page of pending effects, oldest first.
+
+        Args:
+            limit: Maximum effects to return.
+            after: Last effect of the previous page, exclusive, which may be completed since;
+                ``None`` for the first page.
+
+        Returns:
+            The effects in ``(created_at, id)`` order.
+        """
 
     async def complete(self, effect_id: str) -> None:
         """Remove an effect once its retry has succeeded; a no-op if already gone."""

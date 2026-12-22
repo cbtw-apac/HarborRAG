@@ -13,9 +13,13 @@ from harborrag_core.storage import (
 
 
 class RepositoryConfig(BaseModel):
-    """Common validated configuration shared by provider-specific models."""
+    """Common validated configuration shared by provider-specific models.
 
-    model_config = ConfigDict(extra="forbid")
+    A validation error leaves the rejected input out, because a store's URL can hold a
+    password.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     backend: str
     instance_name: str = Field(default="default", min_length=1)

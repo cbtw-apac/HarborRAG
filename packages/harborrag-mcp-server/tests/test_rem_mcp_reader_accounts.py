@@ -168,7 +168,8 @@ def test_checkout_server_gets_the_database_name_and_ports_it_reads(tmp_path: Pat
     _checkout(
         tmp_path,
         _owner_and_reader_values()
-        + "POSTGRES_PORT=6543\nMINIO_API_PORT=9100\nQDRANT_HTTP_PORT=7333\nFALKORDB_PORT=7379\n",
+        + "POSTGRES_PORT=6543\nMINIO_API_PORT=9100\nQDRANT_HTTP_PORT=7333\n"
+        "QDRANT_GRPC_PORT=7334\nFALKORDB_PORT=7379\n",
     )
     environment: dict[str, str] = {}
 
@@ -183,6 +184,7 @@ def test_checkout_server_gets_the_database_name_and_ports_it_reads(tmp_path: Pat
     assert environment["HARBORRAG_OBJECT_STORE_ENDPOINT_URL"] == "http://localhost:9100"
     assert environment["HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY"] == "object-reader-secret"
     assert environment["HARBORRAG_QDRANT_URL"] == "http://localhost:7333"
+    assert environment["HARBORRAG_QDRANT_GRPC_PORT"] == "7334"
     assert environment["HARBORRAG_FALKORDB_PORT"] == "7379"
 
 

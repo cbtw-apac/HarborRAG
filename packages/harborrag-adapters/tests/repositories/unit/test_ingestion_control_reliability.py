@@ -256,9 +256,10 @@ async def test_failures_cleanup_and_task_results_are_durable_and_idempotent(
         assert (await control_plane.reliability.pending_cleanup_jobs(tenant_id="DEFAULT")) == (
             first,
         )
-        await control_plane.reliability.start_cleanup(first.cleanup_job_id)
-        await control_plane.reliability.fail_cleanup(
-            first.cleanup_job_id,
+        claim = await control_plane.reliability.claim_cleanup(first.cleanup_job_id)
+        assert claim is not None
+        assert await control_plane.reliability.fail_cleanup(
+            claim,
             safe_error_code="qdrant_unavailable",
         )
         failed = (await control_plane.reliability.pending_cleanup_jobs(tenant_id="DEFAULT"))[0]

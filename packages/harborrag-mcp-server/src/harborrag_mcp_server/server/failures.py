@@ -38,7 +38,8 @@ def log_tool_failure(tool: str, error: BaseException) -> None:
     """Log a tool's failure with its type and where it was raised, without any message.
 
     Args:
-        tool: The tool that failed.
+        tool: The tool that failed, as the server registered it, or ``unknown``. It is logged
+            as given, so pass a name a caller typed through ``McpServer.tool_label``.
         error: The failure.
     """
     logger.error(

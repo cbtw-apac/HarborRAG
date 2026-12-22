@@ -14,6 +14,7 @@ from harborrag_adapters.repositories.database import IngestionControlPlaneDataba
 from harborrag_adapters.repositories.database.ingestion_control.connection_records import (
     UnfinishedCleanupError,
 )
+from harborrag_core.ingestion import DocumentVersionState
 from harborrag_core.observability.log_events import log_event
 from harborrag_core.ports import KnowledgeGraphRepositoryPort
 from harborrag_core.storage import StorageOperationContext
@@ -62,7 +63,6 @@ class ConnectionRemovalService:
         cleanup: ProjectionCleanupService,
         graph: KnowledgeGraphRepositoryPort,
     ) -> None:
-        """Share the caller's control plane, cleanup service and graph connection."""
         self._control = control
         self._cleanup = cleanup
         self._graph = graph
@@ -72,8 +72,10 @@ class ConnectionRemovalService:
     ) -> ConnectionRemovalSummary:
         """Remove the connection's documents; safe to run again after a failure.
 
-        Drain outstanding jobs in batches, including those left on previously retired
-        documents. A failed job or a job another worker still holds blocks the purge.
+        Run it only while no ingestion of the connection is active: versions a stopped
+        ingestion left unpublished are failed and cleaned too. Drain outstanding jobs in
+        batches, including those left on previously retired documents. A failed job or a
+        job another worker still holds blocks the purge.
 
         Args:
             tenant_id: Tenant that owns the connection.
@@ -91,6 +93,7 @@ class ConnectionRemovalService:
             tenant_id=tenant_id, connection_id=source_key
         )
         await self._retire(document_ids)
+        await self._queue_missing_cleanups(tenant_id, source_key)
         completed = await self._drain_cleanup(tenant_id, source_key)
         scopes = await records.source_scope_ids(tenant_id=tenant_id, connection_id=source_key)
         context = StorageOperationContext.system(tenant_id, operation_kind="delete_connection")
@@ -121,6 +124,25 @@ class ConnectionRemovalService:
                     group.create_task(
                         self._control.publisher.retire_removed(document_id=document_id)
                     )
+
+    async def _queue_missing_cleanups(self, tenant_id: str, source_key: str) -> None:
+        """Queue the cleanup of every indexed version that none covers.
+
+        A version left unpublished also becomes failed, so a sync of a revived connection
+        indexes it again instead of publishing it without points. Its job is queued first:
+        a pass that stops in between still finds the version unpublished.
+        """
+        versions = await self._control.connection_records.uncleaned_versions(
+            tenant_id=tenant_id, connection_id=source_key
+        )
+        for version in versions:
+            await self._control.reliability.enqueue_cleanup(
+                document_id=version.document_id, document_version_id=version.document_version_id
+            )
+            if version.unpublished:
+                await self._control.document_versions.transition(
+                    version.document_version_id, DocumentVersionState.FAILED
+                )
 
     async def _drain_cleanup(self, tenant_id: str, source_key: str) -> int:
         """Drain only outstanding work. A job another worker holds needs a later pass."""

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from harborrag_core.contracts.access import access_outcome
-from harborrag_core.contracts.errors import HarborAuthError
+from harborrag_core.contracts.errors import HarborAuthError, HarborConfigurationError
 from harborrag_core.contracts.tools import ToolSpec
 from harborrag_engine.security import Transport, access_decision
 from harborrag_engine.security.access_service import INVALID_KEY_MESSAGE
@@ -216,8 +216,9 @@ def create_explorer_server(  # noqa: PLR0913 - the reader server's options, keyw
         The FastMCP server, ready to run on a transport.
 
     Raises:
-        RuntimeError: The ``ui`` extra is missing, ``auth`` is missing, or the
-            configuration disables every tool the Explorer uses.
+        HarborConfigurationError: The configuration disables every tool the Explorer
+            uses.
+        RuntimeError: The ``ui`` extra is missing, or ``auth`` is missing.
     """
     require_explorer_extra()
     from harborrag_mcp_server.server.explorer import EXPLORER_INSTRUCTIONS, build_explorer
@@ -238,7 +239,9 @@ def create_explorer_server(  # noqa: PLR0913 - the reader server's options, keyw
         functools.partial(_resolved_caller, caller_source),
     )
     if app is None:
-        raise RuntimeError("every reader tool the Explorer uses is disabled in the configuration")
+        raise HarborConfigurationError(
+            "every reader tool the Explorer uses is disabled in the configuration"
+        )
     transport.add_provider(app)
     return transport
 

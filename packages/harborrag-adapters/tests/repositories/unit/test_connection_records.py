@@ -29,6 +29,7 @@ from harborrag_core.ingestion import (
     CleanupJobState,
     IngestionTask,
     IngestionTaskState,
+    ProjectionCleanupJob,
     SourceIdentity,
 )
 
@@ -77,6 +78,17 @@ async def _publish(
     return str(version.document_id)
 
 
+async def _retire_and_clean(control_plane: IngestionControlPlaneDatabase, document_id: str) -> None:
+    """Retire a published document and finish its cleanup, as a removal does before a purge."""
+    await control_plane.publisher.retire_removed(document_id=document_id)
+    for job in await control_plane.reliability.pending_cleanup_jobs(
+        tenant_id="DEFAULT", document_ids=[document_id]
+    ):
+        claim = await control_plane.reliability.claim_cleanup(job.cleanup_job_id)
+        assert claim is not None
+        assert await control_plane.reliability.complete_cleanup(claim)
+
+
 @pytest.mark.asyncio
 async def test_connection_records_read_and_purge_only_their_connection(tmp_path: Path) -> None:
     """Reads and the purge reach one connection's documents, scopes and runs, no other."""
@@ -111,6 +123,7 @@ async def test_connection_records_read_and_purge_only_their_connection(tmp_path:
         assert active is not None and active.task_id == "new"
         assert await records.active_task(tenant_id="OTHER", connection_id="wiki") is None
 
+        await _retire_and_clean(control_plane, mine)
         counts = await records.purge(**key)
 
         assert (counts.documents, counts.source_scopes, counts.tasks) == (1, 1, 2)
@@ -211,8 +224,9 @@ async def test_purge_removes_the_manifests_cleanup_jobs_and_summary_state_of_its
             tenant_id="DEFAULT", document_ids=[mine]
         )
         for job in jobs:
-            await control_plane.reliability.claim_cleanup(str(job.cleanup_job_id))
-            await control_plane.reliability.complete_cleanup(str(job.cleanup_job_id))
+            claim = await control_plane.reliability.claim_cleanup(job.cleanup_job_id)
+            assert claim is not None
+            assert await control_plane.reliability.complete_cleanup(claim)
         before = {
             "manifests": await _counts(tmp_path, PROJECTION_MANIFESTS, "document_id"),
             "jobs": await _counts(tmp_path, PROJECTION_CLEANUP_JOBS, "document_id"),
@@ -237,22 +251,25 @@ async def test_purge_removes_the_manifests_cleanup_jobs_and_summary_state_of_its
 
 
 async def _move_job(
-    reliability: IngestionReliabilityRepository, cleanup_job_id: str, state: CleanupJobState
-) -> None:
-    """Take a pending cleanup job to ``state`` the way a worker would."""
-    if state is not CleanupJobState.PENDING:
-        assert await reliability.claim_cleanup(cleanup_job_id)
+    reliability: IngestionReliabilityRepository, job: ProjectionCleanupJob, state: CleanupJobState
+) -> ProjectionCleanupJob:
+    """Take a pending cleanup job to ``state`` the way a worker would; return its claim."""
+    if state is CleanupJobState.PENDING:
+        return job
+    claim = await reliability.claim_cleanup(job.cleanup_job_id)
+    assert claim is not None
     match state:
-        case CleanupJobState.PENDING | CleanupJobState.RUNNING:
-            return
+        case CleanupJobState.RUNNING:
+            pass
         case CleanupJobState.COMPLETED:
-            await reliability.complete_cleanup(cleanup_job_id)
+            assert await reliability.complete_cleanup(claim)
         case CleanupJobState.FAILED:
-            await reliability.fail_cleanup(cleanup_job_id, safe_error_code="cleanup_failed")
+            assert await reliability.fail_cleanup(claim, safe_error_code="cleanup_failed")
         case CleanupJobState.CANCELLED:
-            await reliability.cancel_cleanup(cleanup_job_id, safe_reason_code="cleanup_cancelled")
+            assert await reliability.cancel_cleanup(claim, safe_reason_code="cleanup_cancelled")
         case _:
             assert_never(state)
+    return claim
 
 
 @pytest.mark.asyncio
@@ -271,10 +288,10 @@ async def test_purge_preserves_retryable_cleanup_until_all_jobs_finish(tmp_path:
         for state in CleanupJobState:
             document_id = await _publish(control_plane, "wiki", "scope-wiki", f"page-{state}")
             await control_plane.publisher.retire_removed(document_id=document_id)
-            (jobs[state],) = await reliability.pending_cleanup_jobs(
+            (job,) = await reliability.pending_cleanup_jobs(
                 tenant_id="DEFAULT", document_ids=[document_id]
             )
-            await _move_job(reliability, str(jobs[state].cleanup_job_id), state)
+            jobs[state] = await _move_job(reliability, job, state)
 
         records = control_plane.connection_records
         key = {"tenant_id": "DEFAULT", "connection_id": "wiki"}
@@ -299,14 +316,15 @@ async def test_purge_preserves_retryable_cleanup_until_all_jobs_finish(tmp_path:
         assert await _counts(tmp_path, PROJECTION_CLEANUP_JOBS, "document_id") == all_documents
         assert await _counts(tmp_path, PROJECTION_MANIFESTS, "document_id") == all_documents
         running = jobs[CleanupJobState.RUNNING]
-        await reliability.fail_cleanup(str(running.cleanup_job_id), safe_error_code="worker_failed")
+        assert await reliability.fail_cleanup(running, safe_error_code="worker_failed")
         pending = await reliability.pending_cleanup_jobs(tenant_id="DEFAULT")
         assert sorted(str(job.document_id) for job in pending) == unfinished
         with pytest.raises(HarborConflictError):
             await records.purge(**key)
         for retry in pending:
-            assert await reliability.claim_cleanup(str(retry.cleanup_job_id))
-            await reliability.complete_cleanup(str(retry.cleanup_job_id))
+            claim = await reliability.claim_cleanup(retry.cleanup_job_id)
+            assert claim is not None
+            assert await reliability.complete_cleanup(claim)
         assert await records.unfinished_document_ids(**key, limit=10) == []
         await records.purge(**key)
         assert await records.document_ids(**key) == []
@@ -382,7 +400,8 @@ async def test_purge_locks_the_tenant_then_documents_then_versions_before_deleti
             connection_id="wiki",
             configuration_fingerprint="connection-1",
         )
-        await _publish(control_plane, "wiki", "scope-wiki", "page-1")
+        document_id = await _publish(control_plane, "wiki", "scope-wiki", "page-1")
+        await _retire_and_clean(control_plane, document_id)
         records = control_plane.connection_records
         statements: list[Executable] = []
 
@@ -407,7 +426,7 @@ async def test_purge_locks_the_tenant_then_documents_then_versions_before_deleti
         "lock summary_tenants",
         "lock documents",
         "lock document_versions",
-        *["delete"] * 6,
+        *["delete"] * 8,
     ]
     bound = {"tenant_id_1": "DEFAULT", "connection_id_1": "wiki"}
     row_locks = {name: _postgres_text(lock) for name, lock in named if name in _ROW_LOCKS}
