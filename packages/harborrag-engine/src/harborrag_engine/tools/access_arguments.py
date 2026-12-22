@@ -19,7 +19,7 @@ from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE, has_in
 from harborrag_core.schemas.ids import RESOURCE_ID_PATTERN, ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import Action, Narrowing
 from harborrag_core.security.context import ALL_TENANTS
-from harborrag_engine.security.access_admin_inputs import MAX_TENANT_ID_LENGTH
+from harborrag_engine.security.access_admin_inputs import MAX_TENANT_ID_LENGTH, check_tenant_id
 from harborrag_engine.security.access_service import AccessRequest
 
 from .describe_graph import DescribeGraphTool
@@ -116,10 +116,10 @@ def access_request(tool_name: str, arguments: Mapping[str, object]) -> AccessReq
         named projects and sources.
 
     Raises:
-        HarborValidationError: ``tenant_id`` is present but is not a string of 1 to 128
-            characters once stripped, or it is ``*``. Or a narrowing list is present but is
-            not a list of 1 to 20 unique IDs, each matching ``RESOURCE_ID_PATTERN`` in at
-            most 128 characters as sent; the message names the argument and never a value.
+        HarborValidationError: ``tenant_id`` is present but is not a valid tenant ID once
+            stripped. Or a narrowing list is present but is not a list of 1 to 20 unique IDs,
+            each matching ``RESOURCE_ID_PATTERN`` in at most 128 characters as sent; the
+            message names the argument and never a value.
     """
     narrowing = (
         Narrowing(
@@ -201,7 +201,8 @@ def named_tenant(arguments: Mapping[str, object]) -> TenantId | None:
 
     Raises:
         HarborValidationError: ``tenant_id`` is present but holds an invisible or control
-            character, is not a string of 1 to 128 characters once stripped, or is ``*``.
+            character, is not a string of 1 to 128 characters once stripped, is ``*``, or is
+            not an ID ``check_tenant_id`` accepts.
     """
     raw = arguments.get(_TENANT_ARGUMENT)
     if isinstance(raw, str) and has_invisible_character(raw):
@@ -215,4 +216,6 @@ def named_tenant(arguments: Mapping[str, object]) -> TenantId | None:
         raise HarborValidationError(
             f"{_TENANT_ARGUMENT} must be at most {MAX_TENANT_ID_LENGTH} characters"
         )
-    return TenantId(named)
+    tenant = TenantId(named)
+    check_tenant_id(tenant)
+    return tenant

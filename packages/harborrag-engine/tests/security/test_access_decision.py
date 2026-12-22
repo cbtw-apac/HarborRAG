@@ -14,9 +14,10 @@ from harborrag_core.contracts.errors import (
     HarborAuthorizationUnavailableError,
     HarborNotFoundError,
     HarborUnavailableError,
+    HarborValidationError,
     TenantRequiredError,
 )
-from harborrag_core.schemas.ids import ApiKeyId, ProjectId
+from harborrag_core.schemas.ids import ApiKeyId, ProjectId, TenantId
 from harborrag_core.security.access_rules import Action, ActionOutcome, Narrowing
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, PROJECT_A, canary_project_id
 from harborrag_core.security.context import AccessContext
@@ -325,6 +326,21 @@ async def test_a_narrower_check_refused_after_an_allowed_one_is_recorded(
             await service.check_request(access, AccessRequest(Action.SEARCH, narrowing=outside))
 
     assert [record.decision for record in telemetry.records] == [AccessDecision.NOT_FOUND]
+
+
+@pytest.mark.asyncio
+async def test_a_check_of_a_malformed_tenant_is_recorded_as_an_invalid_request(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """Kills: the refused tenant ID left to the transport, which records a known caller allowed."""
+    access = await _caller(store, "hr.user")
+    service = AccessService(store, AccessServiceOptions(environment="dev"))
+
+    with pytest.raises(HarborValidationError):
+        async with access_decision(telemetry, transport=Transport.MCP, operation=OPERATION):
+            await service.check_request(access, AccessRequest(Action.SEARCH, TenantId(" ")))
+
+    assert [record.decision for record in telemetry.records] == [AccessDecision.INVALID_REQUEST]
 
 
 @pytest.mark.asyncio

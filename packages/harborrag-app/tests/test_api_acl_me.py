@@ -20,7 +20,9 @@ from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
 from harborrag_core.contracts.access import CallerSummary
 from harborrag_core.ports.conversation import ConversationIdentity
-from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, canary_source_id
+from harborrag_core.schemas.ids import TenantId, new_grant_id
+from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, TENANT_B, canary_source_id
+from harborrag_core.security.grants import Grant, GrantRole, ResourceRef
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -157,6 +159,25 @@ def test_me_openapi_body_is_the_caller_summary(app: FastAPI) -> None:
     properties = document["components"]["schemas"]["CallerSummary"]["properties"]
     assert set(properties) == set(CallerSummary.model_fields)
     assert len(properties) == 9
+
+
+@pytest.mark.parametrize("tenant_id", ["%20", "*", "CANARY%20TENANT"])
+def test_me_malformed_tenant_of_an_all_tenants_key_is_a_validation_error(
+    client: TestClient, access: AccessFixture, tenant_id: str
+) -> None:
+    """Kills: a blank tenant answered 500, and another malformed one looked up and not found."""
+    everywhere = ResourceRef(TenantId(TENANT_B), all_tenants=True)
+    access.store.seed_grant(
+        Grant(new_grant_id(), access.store.group_id("ACL-Admins"), everywhere, GrantRole.ADMIN)
+    )
+
+    response = client.get(f"/v1/me?tenant_id={tenant_id}", headers=access.headers("acl.admin"))
+
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "validation_error"
+    assert [detail["field"] for detail in error["details"]] == ["tenant_id"]
+    assert access.store.calls["locate"] == 0
 
 
 def test_me_rejects_a_missing_key(client: TestClient) -> None:
