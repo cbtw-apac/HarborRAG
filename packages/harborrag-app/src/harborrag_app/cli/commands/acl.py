@@ -122,7 +122,6 @@ def canary_reset(
     destination = keys_out if keys_out is not None else root / DEFAULT_KEYS_PATH
     worker_root = _worker_root()
     host_root = _host_root(root)
-    check_keys_destination(destination)
     refuse_checkout_write()
 
     async def call() -> object:
@@ -137,6 +136,7 @@ def canary_reset(
         check_reset_allowed(CANARY_CORPUS, tenants, environment=settings.env)
         validate_canary_database(settings, stack_dsn=os.environ.get(CONTROL_DB_VARIABLE, ""))
         await asyncio.to_thread(check_canary_folder, host_root)
+        check_keys_destination(destination)
         started = utc_now()
         async with invoke.local_operations(settings=settings) as operations:
             sink = OperationsSourceSink(operations, host_root=host_root, worker_root=worker_root)
