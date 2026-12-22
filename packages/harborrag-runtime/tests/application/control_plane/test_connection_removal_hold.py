@@ -299,14 +299,19 @@ async def test_a_removal_drops_the_saved_revisions_of_its_connection_only(
         for jql in ("project = DEMO", "project = OTHER"):
             await revisions.save(
                 ConnectionSnapshot(
-                    tenant_id=CBTW, source_key=source_key, source_type="jira", config={"jql": jql}
+                    tenant_id=KEY.tenant_id,
+                    source_key=source_key,
+                    source_type="jira",
+                    config={"jql": jql},
                 )
             )
 
     await world.service.finish_deletion(connection, job_id=JOB, purge=purge)
 
-    removed = await revisions.list_for_source(tenant_id=CBTW, source_key=connection.source_key)
-    others = await revisions.list_for_source(tenant_id=CBTW, source_key="demo/other")
+    removed = await revisions.list_for_source(
+        tenant_id=KEY.tenant_id, source_key=connection.source_key
+    )
+    others = await revisions.list_for_source(tenant_id=KEY.tenant_id, source_key="demo/other")
     assert (removed, len(others)) == ([], 2)
 
 
@@ -321,10 +326,10 @@ async def test_a_failed_removal_keeps_the_revisions_its_next_pass_reads_secrets_
     connection = await _claimed(world)
     revisions = world.control_plane.connection_revisions
     assert revisions is not None
-    ref = await world.secrets.put("old-token", tenant_id=CBTW)
+    ref = await world.secrets.put("old-token", tenant_id=KEY.tenant_id)
     await revisions.save(
         ConnectionSnapshot(
-            tenant_id=CBTW,
+            tenant_id=KEY.tenant_id,
             source_key=connection.source_key,
             source_type="jira",
             credentials={"api_token": {"secret_ref": ref}},
@@ -333,8 +338,10 @@ async def test_a_failed_removal_keeps_the_revisions_its_next_pass_reads_secrets_
     world.removal.fail = True
 
     await world.service.finish_deletion(connection, job_id=JOB, purge=False)
-    kept = await revisions.list_for_source(tenant_id=CBTW, source_key=connection.source_key)
+    kept = await revisions.list_for_source(
+        tenant_id=KEY.tenant_id, source_key=connection.source_key
+    )
     await world.service.finish_deletion(connection, job_id=JOB, purge=False)
 
     assert len(kept) == 1
-    assert (CBTW, ref) not in world.secrets.values
+    assert (KEY.tenant_id, ref) not in world.secrets.values
