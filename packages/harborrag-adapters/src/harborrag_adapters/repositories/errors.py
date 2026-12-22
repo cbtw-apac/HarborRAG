@@ -91,9 +91,18 @@ class HarborStorageConnectionError(HarborStorageError, HarborUnavailableError):
 
 
 class HarborStorageAuthorizationError(HarborStorageError):
-    """Raised when a storage operation fails because of authorization."""
+    """A storage operation HarborRAG or its backend does not allow."""
 
     pass
+
+
+class HarborStorageCredentialsError(HarborStorageAuthorizationError, HarborUnavailableError):
+    """A storage backend refused HarborRAG's own credentials.
+
+    The store is unavailable to the caller, but a retry fails too until an operator fixes
+    the credentials. A record of another tenant is a ``HarborStorageAuthorizationError``
+    and never this error.
+    """
 
 
 class HarborStorageTimeoutError(HarborStorageError, HarborUnavailableError):
@@ -183,7 +192,7 @@ _FAILURE_ERRORS: dict[StorageFailure, tuple[type[HarborStorageError], bool]] = {
     StorageFailure.TIMEOUT: (HarborStorageTimeoutError, True),
     StorageFailure.RATE_LIMITED: (HarborStorageRateLimitError, True),
     StorageFailure.REJECTED: (HarborStorageValidationError, False),
-    StorageFailure.UNAUTHORIZED: (HarborStorageAuthorizationError, False),
+    StorageFailure.UNAUTHORIZED: (HarborStorageCredentialsError, False),
 }
 
 

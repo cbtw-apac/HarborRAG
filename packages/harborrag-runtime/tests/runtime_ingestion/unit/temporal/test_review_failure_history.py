@@ -18,6 +18,7 @@ from harborrag_adapters.repositories.errors import (
     storage_failure_error,
 )
 from harborrag_adapters.repositories.vector.qdrant.errors import qdrant_storage_error
+from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.ingestion import FailureCategory, SourceItemNotFoundError
 from harborrag_core.models.errors import (
     HarborEmbedAuthenticationError,
@@ -90,10 +91,14 @@ def test_a_request_the_store_rejects_is_not_retried(stage: str, error: Exception
 @pytest.mark.acl
 @pytest.mark.parametrize("status", [401, 403])
 def test_qdrant_credentials_are_permanent_at_the_temporal_boundary(status: int) -> None:
-    """A denied write stops on its first attempt and keeps the vendor body out of history."""
+    """A denied write stops on its first attempt and keeps the vendor body out of history.
+
+    HTTP reports the same error as an unavailable store. Mutant killed: refused credentials
+    classified by that, as an outage the run retries.
+    """
     refusal = UnexpectedResponse(status, "denied", b"private response", httpx.Headers())
     error = qdrant_storage_error(refusal, _storage_context(StorageFamily.VECTOR))
-    assert error is not None
+    assert isinstance(error, HarborUnavailableError)
     failure = ingestion_failure_classifier().classify("WriteVectorProjection", error)
     assert failure.category is FailureCategory.INVALID_CONFIGURATION
     assert not failure.retryable

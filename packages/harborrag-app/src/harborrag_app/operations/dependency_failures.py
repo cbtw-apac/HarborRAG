@@ -1,7 +1,7 @@
-"""Name the dependency behind an unhandled connection failure.
+"""Public names of the dependencies behind connection failures and refused logins.
 
-The error handlers call ``failed_dependency`` only on an exception no layer translated, and
-answer ``503 dependency_unavailable`` when it names one.
+``error_body`` answers ``503 dependency_unavailable`` for any exception ``failed_dependency``
+names, so it must return ``None`` for a failure that is not the dependency's own.
 """
 
 from __future__ import annotations
@@ -9,6 +9,9 @@ from __future__ import annotations
 from collections.abc import Iterator
 from types import TracebackType
 
+from harborrag_core.contracts.errors import HarborUnavailableError
+
+_DEPENDENCY_BY_BACKEND = {"qdrant": "qdrant", "falkordb": "graph"}
 _DEPENDENCY_BY_MODULE: tuple[tuple[str, str], ...] = (
     ("asyncpg", "postgres"),
     ("psycopg", "postgres"),
@@ -27,6 +30,7 @@ _CONNECTION_FAILURE_NAMES = frozenset(
         "InterfaceError",
         "ConnectionDoesNotExistError",
         "CannotConnectNowError",
+        "InvalidAuthorizationSpecificationError",
         "PostgresConnectionError",
         "ResponseHandlingException",
         "RPCError",
@@ -45,7 +49,7 @@ def _chain(exc: BaseException) -> Iterator[BaseException]:
 
 
 def _is_connection_failure(exc: BaseException) -> bool:
-    """Whether the exception reads as a lost or refused connection."""
+    """Whether the exception reads as a lost or refused connection, a refused login included."""
     if isinstance(exc, OSError):
         return True
     return any(klass.__name__ in _CONNECTION_FAILURE_NAMES for klass in type(exc).__mro__)
@@ -73,23 +77,36 @@ def _dependency_of(exc: BaseException) -> str | None:
     return None
 
 
+def _unavailable_store(exc: BaseException) -> str | None:
+    """Name the store a translated storage error reports as unavailable.
+
+    A storage error of another kind, such as a record of another tenant, names none.
+    """
+    if not isinstance(exc, HarborUnavailableError):
+        return None
+    backend = getattr(getattr(exc, "context", None), "backend", None)
+    return _DEPENDENCY_BY_BACKEND.get(backend) if isinstance(backend, str) else None
+
+
 def failed_dependency(exc: BaseException) -> str | None:
-    """Name the dependency whose lost connection raised ``exc``.
+    """Name the dependency that was lost, or refused HarborRAG's login, behind ``exc``.
 
     A failure that passed through a SQLite driver names none: SQLite is a local file,
     not a dependency that can be down.
 
     Args:
-        exc: An exception no service layer translated.
+        exc: An exception a use case raised; its causes are read too.
 
     Returns:
         ``postgres``, ``redis``, ``temporal``, ``qdrant`` or ``graph``; ``None`` when the
-        exception is not a connection failure of one of them.
+        exception is not such a failure of one of them.
     """
     links = list(_chain(exc))
     if any(_LOCAL_DATABASE_MODULES.intersection(_roots(link)) for link in links):
         return None
     for link in links:
+        if (store := _unavailable_store(link)) is not None:
+            return store
         if _is_connection_failure(link) and (dependency := _dependency_of(link)) is not None:
             return dependency
     return None
