@@ -201,6 +201,11 @@ server, and give each deployment its own Temporal namespace.
 - A FalkorDB outage is reported as `graph`, not as `redis`. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 - A malformed tenant ID is refused as invalid input instead of causing a server error or "not found". [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - When a database role or privilege stops a migration, `harborrag auth bootstrap-admin --migrate` says why and what to do, instead of "Internal server error". [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+- `acl canary-reset` stops before it revokes any key when a test source is still ingesting. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
+- A failed `acl canary-reset` prints the warnings it logged, such as the ID of a key it could not revoke. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
+- `acl canary-reset` no longer accepts old text from the index that only contains the new text. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
+- `acl canary-reset` deletes a removed source's files even when the removal takes too long. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
+- Local commands run for a user ID that has no name, as in some containers. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
 
 #### harborrag-adapters
 
@@ -232,6 +237,7 @@ server, and give each deployment its own Temporal namespace.
 - Removing a connection waits for an ingestion that started just before it, and deletes the settings saved for its earlier ingestions. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - Secret clean-ups and audit entries that wait for a retry are no longer held up by older ones that keep failing. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 - Creating or reissuing an admin key reports the key when only closing the database fails. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+- `acl canary-reset` stops when the connector file you named is missing, instead of using `docs`. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
 
 #### harborrag-mcp-server
 
@@ -252,11 +258,16 @@ server, and give each deployment its own Temporal namespace.
 
 - New alert *Ingestion worker down*. The other sync and schedule alerts read what the worker reports, so a stopped worker silenced them. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - The *Sync missed or stale* alert and the *Stale schedules* panel follow each schedule's own period. Weekly and weekday schedules, and schedules that are new or were just resumed, no longer raise false alarms. Schedules that run less than weekly are not covered. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- `dev.sh` reads the local source folder and the passwords it generates from lines with `export` or spaces around `=`. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
 
 #### harborrag-engine
 
 - The graph no longer stores or returns source links that are not web pages, such as `javascript:` and `s3://` links. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - The access log no longer counts a request cancelled before its key was checked as an outage, and a task that outlives its request no longer changes that request's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+
+#### harborrag-core
+
+- `acl canary-reset` says how to give its admin user the rights it needs. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
 
 ### Security
 
