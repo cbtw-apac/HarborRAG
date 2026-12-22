@@ -139,6 +139,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** `vector_search` searches passages only: its graph mode and graph observation option are gone. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - **Breaking.** The source list over MCP shows only the sources your key may read that have labelled documents, and gives the project and source IDs a search can narrow to. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - **Breaking.** The Explorer offers evidence search, reading and the source list only. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- Outside development, the MCP server refuses to start on any database login that can do more than it needs. Before, it checked only the `harborrag_mcp` login. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 
 ### Removed
 
@@ -173,11 +174,16 @@ server, and give each deployment its own Temporal namespace.
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - The MCP server closes all its connections at shutdown even when an earlier one fails to close. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - Deleting a connection again after a failed removal now finishes the failed cleanup before it purges, and a connection or project delete waits while a cleanup of the connection's documents keeps failing. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- The MCP server's database logins are checked before the first read, even when a caller skips the normal start-up. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 
 #### harborrag-mcp-server
 
 - An MCP call refused during a permission outage before its tool runs now counts as a tool-call error, even when the audit trail cannot be written. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
 - Tenant IDs with an invisible or control character are refused the same way on HTTP, MCP, the CLI and `bootstrap-admin`, instead of answering as an outage or running in a stripped tenant. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
+- The auth failure metric counts a refused key once, and counts a key check that broke as a server error. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
+- A server started from a checkout works when the Qdrant ports have been changed. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
+- A server that its settings do not allow to start prints the reason instead of a traceback. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
+- The Tool Playground no longer writes an unknown tool name to the log as it was typed. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 
 #### Deployment
 
