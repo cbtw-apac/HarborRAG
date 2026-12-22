@@ -1,7 +1,8 @@
-"""Engines and the session factory of the control-plane database, one engine kind per login.
+"""Engines and the session factory of the control-plane database, for each of its logins.
 
-``create_control_plane_engine`` serves the owner login and the MCP reader login, whose callers
-choose the pool. ``create_access_engine`` fixes every option of the read-only search login.
+The owner login and the MCP reader login share ``create_control_plane_engine``, and their
+callers choose the pool. The read-only search login has ``create_access_engine``, which fixes
+every option.
 Runtime passes each login's DSN; SQLite runs through aiosqlite, PostgreSQL through asyncpg.
 """
 
@@ -25,7 +26,7 @@ from harborrag_adapters.repositories.backends.sqlalchemy import enforce_sqlite_f
 DEFAULT_DSN = "sqlite+aiosqlite:///./harborrag_control.db"
 _URI_FLAGS = frozenset({"true", "1"})
 ACCESS_POOL_SIZE = 5
-ACCESS_MAX_OVERFLOW = 5
+ACCESS_MAX_OVERFLOW = 8
 ACCESS_POOL_RECYCLE_SECONDS = 1800
 """Age in seconds after which a pooled access connection is replaced at its next checkout.
 
