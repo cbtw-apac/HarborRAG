@@ -13,7 +13,12 @@ from harborrag_adapters.connectors.limits import (
 )
 from harborrag_adapters.connectors.policies.validation import validate_non_negative_limit
 
-from .filesystem_paths import DEFAULT_EXCLUDED_DIR_NAMES, normalize_extension, resolve_path
+from .filesystem_paths import (
+    DEFAULT_EXCLUDED_DIR_NAMES,
+    normalize_extension,
+    resolve_path,
+    source_access,
+)
 
 ChecksumMode = Literal["none", "stat", "sha256"]
 DEFAULT_MAX_FILE_SIZE_BYTES = DEFAULT_MAX_DOCUMENT_BYTES
@@ -25,7 +30,8 @@ class LocalFileConfig:
 
     The local connector treats this path as a trust boundary. Direct loads and
     discovery results must remain inside this scope, including when symlinks are
-    explicitly enabled.
+    explicitly enabled. Construction fails with ``AuthorizationError`` when the
+    process may not look the path up.
     """
 
     source_path: str | Path
@@ -47,10 +53,11 @@ class LocalFileConfig:
     def __post_init__(self) -> None:
         """Resolve paths and normalize filters before connector use."""
         self.source_path = resolve_path(self.source_path)
-        if not self.source_path.exists():
-            raise ValueError(f"Local source path does not exist: {self.source_path}")
-        if not (self.source_path.is_file() or self.source_path.is_dir()):
-            raise ValueError("Local source path must be a regular file or directory")
+        with source_access(self.source_path):
+            if not self.source_path.exists():
+                raise ValueError(f"Local source path does not exist: {self.source_path}")
+            if not (self.source_path.is_file() or self.source_path.is_dir()):
+                raise ValueError("Local source path must be a regular file or directory")
         validate_non_negative_limit("max_depth", self.max_depth)
         validate_non_negative_limit("max_file_size_bytes", self.max_file_size_bytes)
         if self.checksum_mode not in {"none", "stat", "sha256"}:

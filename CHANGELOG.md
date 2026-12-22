@@ -115,6 +115,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** The access-control test corpus uses generic names: tenant `CANARY-TENANT-A`, project "Project A", and sources `employees` and `recruiting`. Import `TENANT_A` and `STALE_EMPLOYEES_TOKEN` from `harborrag_core.security.canary_corpus`. Project IDs are unique across tenants, so before you reset a development stack's test tenants with `harborrag acl canary-reset`, delete the earlier test tenant's projects or start from a fresh control database. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
 - **Breaking.** `ConnectionRevisionRepositoryPort` gains `delete_for_source`. Custom implementations must add it. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - **Breaking.** `IngestionReliabilityPort` gains `renew_cleanup` and loses `start_cleanup`, and a cleanup is ended with the job its claim returned. Custom implementations must follow. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- **Breaking.** `PendingEffectRepositoryPort.list_pending` takes an `after` cursor. Custom implementations must add it. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 
 #### harborrag-engine
 
@@ -175,6 +176,8 @@ server, and give each deployment its own Temporal namespace.
 - `harborrag_ingestion_source_last_run_status` and `harborrag_ingestion_source_last_success_timestamp_seconds` report each connection once. A failed backfill no longer keeps the *Source run failed* alert firing after later runs succeed, and neither does a deleted connection. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - An open chat or ingestion event stream ends within `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` of its key being revoked. It could stay open for up to twice as long. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - The API description of an ingestion's settings revision no longer says that it identifies the connection. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
+- When Qdrant, FalkorDB or PostgreSQL refuses HarborRAG's own credentials, the API answers that the dependency is unavailable instead of an internal error. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
+- A FalkorDB outage is reported as `graph`, not as `redis`. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 
 #### harborrag-adapters
 
@@ -183,6 +186,7 @@ server, and give each deployment its own Temporal namespace.
 - Starting against a Qdrant server that refuses, does not answer or rejects the API key now fails with HarborRAG's storage error instead of the Qdrant client's own. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
 - A cleanup whose worker crashed is picked up by another worker after an hour, so a connection removal no longer stays stuck. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - Purging a connection also removes its failure records and what was left of its summaries. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- An ingestion of a local folder that HarborRAG may not read fails at once instead of retrying for minutes. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 
 #### harborrag-runtime
 
@@ -202,6 +206,7 @@ server, and give each deployment its own Temporal namespace.
 - Triggering a schedule returns the started run even when its slot cannot be recorded. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - Removing a connection also deletes the content of ingestions that stopped before they published it. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - Removing a connection waits for an ingestion that started just before it, and deletes the settings saved for its earlier ingestions. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- Secret clean-ups and audit entries that wait for a retry are no longer held up by older ones that keep failing. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 
 #### harborrag-mcp-server
 

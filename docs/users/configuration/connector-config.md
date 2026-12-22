@@ -117,10 +117,13 @@ path.
 printf '%s' "/data/docs/report.pdf" | sha256sum | cut -c1-12   # digest of a suspect file
 ```
 
-**Discovery errors.** A directory discovery may not list is skipped as `unreadable`;
-one removed meanwhile, as `deleted`. Any other listing error fails discovery, so the
-files below are not retired; Temporal retries from the last checkpoint. A file replaced
-by a FIFO, socket or device fails as `document_unsupported`, with no retry.
+**Discovery errors.** When the worker may not read the `source_path` folder, the run fails
+at once as `authorization_failed`, with no retry: give the worker's user read and
+execute permission on the folder, then start a new run. A directory below it that
+discovery may not list is skipped as `unreadable`; one removed meanwhile, as `deleted`.
+Any other listing error fails discovery, so the files below are not retired; Temporal
+retries from the last checkpoint. A file replaced by a FIFO, socket or device fails as
+`document_unsupported`, with no retry.
 
 ## Remote providers
 
