@@ -7,6 +7,7 @@ import errno
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import stat
 import traceback
@@ -22,7 +23,6 @@ from typer.testing import CliRunner
 from harborrag_adapters.repositories.database.control_plane.access_admin_store import (
     SqlAccessAdminStore,
 )
-from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
 from harborrag_app.cli.commands import auth_bootstrap, auth_keys
 from harborrag_app.cli.main import app, main
 from harborrag_core.contracts.errors import (
@@ -78,10 +78,9 @@ def _management_dsn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def database(tmp_path: Path) -> Path:
+def database(tmp_path: Path, acl_sqlite_template: Path) -> Path:
     """The migrated control database ``HARBORRAG_CONTROL_DB_URL`` already points at."""
-    run_migrations(os.environ["HARBORRAG_CONTROL_DB_URL"])
-    return tmp_path / "control.db"
+    return shutil.copyfile(acl_sqlite_template, tmp_path / "control.db")
 
 
 def _row_counts(database: Path) -> dict[str, int]:
