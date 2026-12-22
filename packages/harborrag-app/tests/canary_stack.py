@@ -446,6 +446,7 @@ def hit(name: str, text: str) -> SearchHit:
         score=1.0,
         relevance=None,
         text=text,
+        section_path=[],
         citation=SearchCitation(title=None, locator={}),
     )
 
@@ -529,6 +530,7 @@ def _ingestion(
         error_category="parse_error" if counters.failed else None,
         triggered_by=TriggeredByOut(principal_type="user", principal_id="cli:alex"),
         settings_revision="",
+        connection_revision=None,
         workflow_id=f"wf-{ingestion_id}",
         run_id=ingestion_id,
         trace_id="",
