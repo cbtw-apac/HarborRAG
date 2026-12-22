@@ -20,7 +20,7 @@ from harborrag_core.ports.labels import LabelPage
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
+    TENANT_A,
     CanaryDocument,
     CanarySource,
     canary_document_id,
@@ -45,12 +45,12 @@ from harborrag_engine.ingestion.projections.vector import EVIDENCE_INDEX
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-TENANT = CBTW
-UNLABELLED_SOURCES = ("cpm", "rhr", "tech", "tenantb")
+TENANT = TENANT_A
+UNLABELLED_SOURCES = ("employees", "recruiting", "tech", "tenantb")
 POINTS_PER_VERSION = 2
 TENANT_LABEL_ONLY = {LABEL_TENANT_KEY: TENANT}
-CPM = canary_source_id("cpm")
-RHR = canary_source_id("rhr")
+EMPLOYEES = canary_source_id("employees")
+RECRUITING = canary_source_id("recruiting")
 TYPO_SOURCE = "src_canary_typo"
 STALE_DOCUMENT = next(
     document
@@ -109,8 +109,8 @@ class _World:
         graph: Graphs of both canary tenants.
         points: ``(tenant_id, point_id, document_id)`` of every seeded point.
         records: ``(tenant_id, record_id)`` of every seeded graph record.
-        must_label: Labels each CBTW must-label record ends with.
-        keep: Properties each CBTW tenant-only or placeholder record ends with.
+        must_label: Labels each TENANT_A must-label record ends with.
+        keep: Properties each TENANT_A tenant-only or placeholder record ends with.
     """
 
     documents: _RecordingDocuments = field(default_factory=_RecordingDocuments)
@@ -227,9 +227,9 @@ def _seed_source(
 
 
 def _seed_tenant_only_records(world: _World, *, unlabelled: Collection[str]) -> None:
-    """Seed the CBTW records rule GL gives the tenant label only.
+    """Seed the TENANT_A records rule GL gives the tenant label only.
 
-    The cpm placeholder written before PR 7 has no label while cpm is unlabelled. Every
+    The employees placeholder written before PR 7 has no label while employees is unlabelled. Every
     one of them ends with the tenant label alone.
     """
     seeded = {
@@ -241,8 +241,8 @@ def _seed_tenant_only_records(world: _World, *, unlabelled: Collection[str]) -> 
         ),
         "placeholder_own_scope_before_pr7": (
             GraphOwnershipScope.SOURCE_SCOPE,
-            "cpm",
-            {} if "cpm" in unlabelled else TENANT_LABEL_ONLY,
+            "employees",
+            {} if "employees" in unlabelled else TENANT_LABEL_ONLY,
         ),
     }
     for record_id, (scope, source_scope_id, properties) in seeded.items():
@@ -267,7 +267,7 @@ def _world(
 
     Args:
         unlabelled: Source keys whose points and graph records carry no labels yet.
-        stale: A CBTW document whose PostgreSQL labels are still NULL, with unlabelled points.
+        stale: A TENANT_A document whose PostgreSQL labels are still NULL, with unlabelled points.
 
     Returns:
         The seeded world.
@@ -326,9 +326,9 @@ async def test_dry_run_counts_per_source_and_changes_nothing() -> None:
 
     assert {row.source_id: row.points_mislabelled for row in report.sources} == {
         canary_source_id("arch"): 0,
-        CPM: 8,
+        EMPLOYEES: 8,
         canary_source_id("finance"): 0,
-        canary_source_id("rhr"): 6,
+        canary_source_id("recruiting"): 6,
         canary_source_id("tech"): 6,
     }
     assert report.tenant_records_mislabelled == 1
@@ -336,9 +336,9 @@ async def test_dry_run_counts_per_source_and_changes_nothing() -> None:
     assert world.graph.calls["stamp_tenant_records"] == 0
     assert {row.source_id: row.graph_mislabelled for row in report.sources} == {
         canary_source_id("arch"): 0,
-        CPM: 7,
+        EMPLOYEES: 7,
         canary_source_id("finance"): 0,
-        canary_source_id("rhr"): 7,
+        canary_source_id("recruiting"): 7,
         canary_source_id("tech"): 7,
     }
     assert world.vectors.calls["set_payload"] == 0
@@ -363,10 +363,10 @@ async def test_apply_labels_every_point_and_graph_record_from_postgres() -> None
     """
     world = _world(stale=STALE_DOCUMENT)
     progress: list[PageProgress] = []
-    last_cpm_document = max(
+    last_employees_document = max(
         canary_document_id(document)
         for document in CANARY_CORPUS.documents
-        if document.source_key == "cpm"
+        if document.source_key == "employees"
     )
 
     report = await _backfill(world, progress.append).run(
@@ -379,12 +379,15 @@ async def test_apply_labels_every_point_and_graph_record_from_postgres() -> None
     assert report.tenant_records_updated == 1
     assert {row.source_id: (row.points_updated, row.graph_updated) for row in report.sources} == {
         canary_source_id("arch"): (2, 2),
-        CPM: (8, 7),
+        EMPLOYEES: (8, 7),
         canary_source_id("finance"): (0, 0),
-        canary_source_id("rhr"): (6, 7),
+        canary_source_id("recruiting"): (6, 7),
         canary_source_id("tech"): (6, 7),
     }
-    assert PageProgress(TENANT, CPM, last_cpm_document, 8, 6, BackfillMode.APPLY) in progress
+    assert (
+        PageProgress(TENANT, EMPLOYEES, last_employees_document, 8, 6, BackfillMode.APPLY)
+        in progress
+    )
     for tenant_id, point_id, document_id in world.points:
         payload = world.vectors.payload(tenant_id, EVIDENCE_INDEX, point_id)
         if tenant_id == TENANT:
@@ -520,7 +523,7 @@ async def test_tenant_records_are_labelled_and_checked_once_only_without_a_sourc
     """
     filtered_world = _world()
     filtered = await _backfill(filtered_world).run(
-        LabelBackfillRequest(TENANT, BackfillMode.APPLY, source_ids=(CPM,))
+        LabelBackfillRequest(TENANT, BackfillMode.APPLY, source_ids=(EMPLOYEES,))
     )
     verify_world = _world()
     verified = await _backfill(verify_world).run(LabelBackfillRequest(TENANT, BackfillMode.VERIFY))
@@ -577,7 +580,9 @@ async def test_after_document_starts_after_the_cursor() -> None:
     progress: list[PageProgress] = []
     world = _world()
     world.vectors.fail_after(1)
-    request = LabelBackfillRequest(TENANT, BackfillMode.APPLY, source_ids=(CPM,), batch_size=1)
+    request = LabelBackfillRequest(
+        TENANT, BackfillMode.APPLY, source_ids=(EMPLOYEES,), batch_size=1
+    )
     with pytest.raises(HarborUnavailableError):
         await _backfill(world, progress.append).run(request)
     cursor = progress[-1].after
@@ -586,18 +591,18 @@ async def test_after_document_starts_after_the_cursor() -> None:
 
     await _backfill(world).run(
         LabelBackfillRequest(
-            TENANT, BackfillMode.APPLY, source_ids=(CPM,), batch_size=1, after_document=cursor
+            TENANT, BackfillMode.APPLY, source_ids=(EMPLOYEES,), batch_size=1, after_document=cursor
         )
     )
     fresh = _world()
     await _backfill(fresh).run(request)
 
     assert cursor is not None
-    assert world.documents.page_calls[0] == (CPM, cursor, 1)
+    assert world.documents.page_calls[0] == (EMPLOYEES, cursor, 1)
     assert _state(world) == _state(fresh)
 
 
-@pytest.mark.parametrize("source_ids", [(), (CPM, canary_source_id("rhr"))])
+@pytest.mark.parametrize("source_ids", [(), (EMPLOYEES, canary_source_id("recruiting"))])
 def test_after_document_needs_exactly_one_source(source_ids: tuple[str, ...]) -> None:
     """A cursor without exactly one source is refused (decision L7).
 
@@ -630,11 +635,11 @@ def _unmapped_document(world: _World) -> str:
 
 
 def _count_gap(world: _World) -> str:
-    labels = _source_labels(CANARY_CORPUS.source("cpm"))
-    document_id = "doc_canary_cpm_extra"
-    version_id = "ver_canary_cpm_extra"
+    labels = _source_labels(CANARY_CORPUS.source("employees"))
+    document_id = "doc_canary_employees_extra"
+    version_id = "ver_canary_employees_extra"
     world.documents.add_document(
-        TENANT, document_id, connection_id="cpm", source_scope_id="cpm", labels=labels
+        TENANT, document_id, connection_id="employees", source_scope_id="employees", labels=labels
     )
     world.documents.add_version(
         TENANT,
@@ -655,7 +660,7 @@ def _count_gap(world: _World) -> str:
                 **labels.payload(),
             },
         )
-    return f"points:{CPM} 8/9"
+    return f"points:{EMPLOYEES} 8/9"
 
 
 def _graph_orphan(world: _World) -> str:
@@ -663,24 +668,26 @@ def _graph_orphan(world: _World) -> str:
     return "unlabelled_graph_records:1"
 
 
-def _rhr_labels() -> dict[str, str]:
-    return _source_labels(CANARY_CORPUS.source("rhr")).payload()
+def _recruiting_labels() -> dict[str, str]:
+    return _source_labels(CANARY_CORPUS.source("recruiting")).payload()
 
 
 def _scope_node_of_another_source(world: _World) -> str:
     world.graph.add_knowledge_record(
         TENANT,
-        "scope_cpm",
+        "scope_employees",
         ownership_scope=GraphOwnershipScope.SOURCE_SCOPE,
-        source_scope_id="cpm",
-        properties=_rhr_labels(),
+        source_scope_id="employees",
+        properties=_recruiting_labels(),
     )
-    return f"graph_mislabelled:{CPM} 1"
+    return f"graph_mislabelled:{EMPLOYEES} 1"
 
 
 def _superseded_point_of_another_source(world: _World) -> str:
     document = next(
-        item for item in CANARY_CORPUS.documents if item.source_key == "cpm" and item.is_canary
+        item
+        for item in CANARY_CORPUS.documents
+        if item.source_key == "employees" and item.is_canary
     )
     document_id = canary_document_id(document)
     version_id = canary_version_id(document, 1)
@@ -689,9 +696,13 @@ def _superseded_point_of_another_source(world: _World) -> str:
         EVIDENCE_INDEX,
         f"pt_{version_id}_0",
         vector=(1.0, 0.0),
-        payload={"document_id": document_id, "document_version_id": version_id, **_rhr_labels()},
+        payload={
+            "document_id": document_id,
+            "document_version_id": version_id,
+            **_recruiting_labels(),
+        },
     )
-    return f"points_mislabelled:{CPM} 1"
+    return f"points_mislabelled:{EMPLOYEES} 1"
 
 
 @pytest.mark.parametrize(
@@ -754,27 +765,27 @@ async def test_verify_accepts_placeholders_and_tenant_records_with_tenant_label_
 async def test_only_an_unfiltered_verify_checks_the_whole_tenant() -> None:
     """A one-source VERIFY checks that source only; the unfiltered one checks the tenant.
 
-    While rhr is still unlabelled, verifying cpm alone passes and leaves both tenant-wide
+    While recruiting is still unlabelled, verifying employees alone passes and leaves both tenant-wide
     counts None. The same VERIFY without a source filter fails on them.
 
     Mutant killed: the tenant-wide checks run for a request limited to named sources, so
     a one-source run fails on the state of every other source.
     """
-    world = _world(unlabelled=("rhr",))
+    world = _world(unlabelled=("recruiting",))
 
     one_source = await _backfill(world).run(
-        LabelBackfillRequest(TENANT, BackfillMode.VERIFY, source_ids=(CPM,))
+        LabelBackfillRequest(TENANT, BackfillMode.VERIFY, source_ids=(EMPLOYEES,))
     )
     whole_tenant = await _backfill(world).run(LabelBackfillRequest(TENANT, BackfillMode.VERIFY))
 
     assert one_source.passed, one_source.gaps
-    assert [row.source_id for row in one_source.sources] == [CPM]
+    assert [row.source_id for row in one_source.sources] == [EMPLOYEES]
     assert one_source.unlabelled_points is None
     assert one_source.unlabelled_graph_records is None
     assert whole_tenant.gaps == (
-        f"points:{RHR} 0/6",
-        f"points_mislabelled:{RHR} 6",
-        f"graph_mislabelled:{RHR} 7",
+        f"points:{RECRUITING} 0/6",
+        f"points_mislabelled:{RECRUITING} 6",
+        f"graph_mislabelled:{RECRUITING} 7",
         "unlabelled_points:6",
         "unlabelled_graph_records:7",
     )
@@ -791,7 +802,7 @@ async def test_unmapped_documents_are_gaps_only_without_a_source_filter() -> Non
     world.documents.add_document(TENANT, "doc_canary_ghost", connection_id="ghost")
 
     one_source = await _backfill(world).run(
-        LabelBackfillRequest(TENANT, BackfillMode.VERIFY, source_ids=(CPM,))
+        LabelBackfillRequest(TENANT, BackfillMode.VERIFY, source_ids=(EMPLOYEES,))
     )
     whole_tenant = await _backfill(world).run(LabelBackfillRequest(TENANT, BackfillMode.VERIFY))
 
@@ -846,7 +857,7 @@ def test_plain_string_mode_is_coerced_and_unknown_mode_is_refused() -> None:
         LabelBackfillRequest(TENANT, "verfy")  # type: ignore[arg-type]  # untyped caller
 
 
-@pytest.mark.parametrize("source_ids", [(TYPO_SOURCE,), (CPM, TYPO_SOURCE)])
+@pytest.mark.parametrize("source_ids", [(TYPO_SOURCE,), (EMPLOYEES, TYPO_SOURCE)])
 @pytest.mark.parametrize("mode", list(BackfillMode))
 @pytest.mark.asyncio
 async def test_named_source_without_documents_is_a_gap(
@@ -888,9 +899,9 @@ async def test_pages_respect_batch_size() -> None:
     assert set(world.documents.fill_limits) == {2}
     assert {row.source_id: row.pages for row in report.sources} == {
         canary_source_id("arch"): 2,
-        CPM: 2,
+        EMPLOYEES: 2,
         canary_source_id("finance"): 2,
-        canary_source_id("rhr"): 2,
+        canary_source_id("recruiting"): 2,
         canary_source_id("tech"): 2,
     }
     assert report.passed, report.gaps
@@ -945,19 +956,19 @@ async def test_page_log_carries_counts_and_never_the_cursor(
     document_ids = [
         canary_document_id(document)
         for document in CANARY_CORPUS.documents
-        if document.source_key == "cpm"
+        if document.source_key == "employees"
     ]
     caplog.set_level(logging.INFO, logger=label_backfill.logger.name)
 
     await _backfill(world).run(
-        LabelBackfillRequest(TENANT, BackfillMode.APPLY, source_ids=(CPM,), batch_size=1)
+        LabelBackfillRequest(TENANT, BackfillMode.APPLY, source_ids=(EMPLOYEES,), batch_size=1)
     )
 
     pages = [record for record in caplog.records if record.msg == "labels.backfill_page"]
     assert pages
     for record in pages:
         assert record.__dict__["tenant_id"] == TENANT
-        assert record.__dict__["source_id"] == CPM
+        assert record.__dict__["source_id"] == EMPLOYEES
         assert record.__dict__["documents_count"] == 1
         assert {"points_updated", "graph_updated"} <= set(record.__dict__)
         assert not [item for item in document_ids if item in repr(record.__dict__)]

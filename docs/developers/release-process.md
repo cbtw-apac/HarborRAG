@@ -60,7 +60,8 @@ uv run python release.py --publish --verbose
 Publishing changes no repository files. Before it does anything, it checks that:
 
 - the worktree is clean and on `main`, with `main` up to date and no unpushed commits;
-- the required workflows passed on the current commit;
+- Quality Gates, Test and Coverage, API Contract and Container Images passed on the
+  `main` push for the current commit;
 - every package has the same version;
 - the changelog has a section for that version;
 - no release tag for that version exists yet;
@@ -68,9 +69,26 @@ Publishing changes no repository files. Before it does anything, it checks that:
 
 After you confirm, it creates and pushes one annotated tag per package, named
 `<package-name>-v<version>`, and creates a GitHub release for each tag. Each release starts
-`.github/workflows/publish.yml`, which reads the package name from the tag and publishes that
-package. The `harborrag-v<version>` release also starts `.github/workflows/docs-dispatch.yml`,
-which notifies the separate documentation-site repository; the site is built and deployed there.
+`.github/workflows/publish.yml`. The workflow independently checks the four push runs
+on the tagged commit. It compares the tag, package version, prerelease flag and built archive
+metadata, then installs the wheel with its workspace dependencies in a clean environment.
+For seven days, the verification job can reuse dependency wheels from the successful
+`main` test run for the same commit. If the artifact is unavailable, it rebuilds the
+workspace wheels. It always builds and tests the package being published.
+Only the publishing job has OIDC access. It downloads the verified wheel and source archive
+from the same run and uploads both to PyPI. Verification requests 35 days of artifact
+retention to cover the environment approval window, subject to repository limits.
+
+The CLI finishes when the GitHub releases are ready. Confirm each package's upload in
+[Publish Packages to PyPI](https://github.com/cbtw-apac/HarborRAG/actions/workflows/publish.yml).
+If a check fails, inspect that package's run and correct the cause before retrying.
+Rerun the failed jobs in GitHub Actions. If the verified files have expired, rerun
+verification as well. Running the CLI again does not republish existing releases.
+
+After the `harborrag-v<version>` package is published successfully, the publishing
+workflow calls `.github/workflows/docs-dispatch.yml` to notify the documentation-site
+repository. That repository builds and deploys the site. A failed verification or
+publication sends no release notification.
 
 ## 4. First publication of a package name
 

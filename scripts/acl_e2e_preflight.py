@@ -1,6 +1,6 @@
-"""Read-only checks that the dev stack is ready for ``make acl-e2e``.
+"""Read-only checks that the dev stack is ready for ``make acl-e2e-stack``.
 
-``make acl-e2e`` runs this before ``harborrag acl canary-reset --yes``, whose CLI start
+``make acl-e2e-stack`` runs this before ``harborrag acl canary-reset --yes``, whose CLI start
 migrates the control database to this checkout's head. A database at another revision
 means the stack runs images built from other code, so the checks refuse before anything
 writes. They migrate nothing, send HTTP requests only to loopback URLs, retry nothing, and
@@ -48,9 +48,9 @@ ENVIRONMENT = "HARBORRAG_ENV"
 API_URL = "HARBORRAG_E2E_API_URL"
 MCP_URL = "HARBORRAG_E2E_MCP_URL"
 DEFAULT_API_URL = "http://127.0.0.1:8000"
-"""The API the stack publishes on loopback; ``make acl-e2e`` passes the same default."""
+"""The API the stack publishes on loopback; ``make acl-e2e-stack`` passes the same default."""
 DEFAULT_MCP_URL = "http://127.0.0.1:8010/mcp"
-"""The MCP endpoint the stack publishes on loopback; ``make acl-e2e`` passes the same default."""
+"""The MCP endpoint the stack publishes on loopback; ``make acl-e2e-stack`` passes the same default."""
 REBUILD = "rebuild the images: scripts/deployment/dev.sh up --build"
 RESTORE = "rebuild the stack from a checkout at that revision, or restore the database backup"
 """The hint for a database ahead of this checkout, which a rebuild from it cannot fix."""
@@ -246,7 +246,7 @@ def main() -> int:
     load_project_environment()
     refusal = asyncio.run(first_refusal())
     if refusal is None:
-        print("the dev stack is ready for make acl-e2e")
+        print("the dev stack is ready for make acl-e2e-stack")
         return 0
     print(refusal, file=sys.stderr)
     return REFUSED

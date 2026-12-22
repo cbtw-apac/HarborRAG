@@ -38,7 +38,7 @@ jobs:
         run: |
           MODE="$INPUT_MODE"
           if [ -z "$MODE" ]; then
-            [ "$SCHEDULE" = "0 2 1 * *" ] && MODE=full || MODE=delta
+            [ "$SCHEDULE" = "0 2 1 * *" ] && MODE="full" || MODE="delta"
           fi
           # Active release branch = most recently committed dev/v* (override via repo variable).
           DEV="${VAR_BRANCH:-$(git for-each-ref --sort=-committerdate \
@@ -51,7 +51,8 @@ jobs:
             BRANCHES="main${DEV:+ $DEV}"             # delta: main (hotfixes) + dev
           fi
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
-          echo "branches=$(printf '%s\n' $BRANCHES | jq -R . | jq -sc unique)" >> "$GITHUB_OUTPUT"
+          read -r -a branch_list <<< "$BRANCHES"
+          echo "branches=$(printf '%s\n' "${branch_list[@]}" | jq -R . | jq -sc unique)" >> "$GITHUB_OUTPUT"
           echo "Mode: $MODE, branches: $BRANCHES"
 
   # 2) Sweep each branch as its own matrix job.

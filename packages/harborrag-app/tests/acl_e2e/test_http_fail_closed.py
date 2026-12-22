@@ -12,7 +12,7 @@ security test names the mutant it kills.
 
 from __future__ import annotations
 
-import os
+import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
@@ -20,22 +20,23 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from e2e_in_process import in_process_stores
-from e2e_stack import MCP_UNAVAILABLE_PREFIX, MCP_URL_VARIABLE, mcp_search_text
+from e2e_admin import issue_temporary_key
+from e2e_checks import assert_outage_response
+from e2e_in_process import in_process_stores, service_proxy
+from e2e_postgres import require_stack_identity, stack_owner
+from e2e_stack import StackStores, mcp_search
 from e2e_target import (
     KEY_NAMES,
     MATRIX_QUERY,
     MATRIX_REQUESTS,
     Column,
-    E2eMode,
     E2eTarget,
-    content_tokens,
-    leaked_tokens,
+    canary_tokens,
     wait_for,
 )
 
 from harborrag_app.operations.contract import OPERATIONS
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 
 pytestmark = [
     pytest.mark.e2e,
@@ -44,7 +45,6 @@ pytestmark = [
     pytest.mark.xdist_group("acl_postgres"),
 ]
 
-UNAVAILABLE = "dependency_unavailable"
 EXPIRY_SLACK = timedelta(seconds=1)
 """How long past the cache TTL the last cached context may still answer."""
 RECOVERY = timedelta(seconds=30)
@@ -61,17 +61,11 @@ QDRANT_CELLS = (
 READERS_WITH_GRANTS = (Column.HR, Column.ENG, Column.TENANT_B_USER, Column.ADMIN, Column.SERVICE)
 
 
-def _code(response: httpx.Response) -> object:
-    """Return the error code of a response, or ``None`` for a success."""
-    if response.status_code < httpx.codes.BAD_REQUEST:
-        return None
-    return response.json()["error"]["code"]
-
-
 def _answers(client: httpx.AsyncClient, path: str, status: int) -> Callable[[], Awaitable[bool]]:
     """Return a check that ``GET path`` answers ``status`` for ``client``."""
 
     async def check() -> bool:
+        """Tell whether ``GET path`` answers ``status``."""
         return (await client.get(path)).status_code == status
 
     return check
@@ -84,41 +78,100 @@ def _me_answers(client: httpx.AsyncClient, status: int) -> Callable[[], Awaitabl
 
 async def _wait_until_every_key_answers(target: E2eTarget) -> None:
     """Wait until every corpus key's ``GET /v1/me`` answers 200 again."""
-    for key_name in KEY_NAMES:
-        await wait_for(
-            _me_answers(target.client(key_name), httpx.codes.OK),
-            within=RECOVERY + target.cache_ttl,
-            what=f"{key_name} answering 200 again",
-        )
-
-
-async def _window_answers(target: E2eTarget, until: float) -> list[tuple[str, str, httpx.Response]]:
-    """Send every key's who-am-I and search until the monotonic time ``until``."""
-    answers: list[tuple[str, str, httpx.Response]] = []
-    while time.monotonic() < until:
+    async with asyncio.timeout((RECOVERY + target.cache_ttl).total_seconds()):
         for key_name in KEY_NAMES:
-            client = target.client(key_name)
-            answers.append((key_name, "me", await client.get("/v1/me")))
-            answers.append((key_name, "search", await client.post("/v1/search", json=SEARCH_BODY)))
-    return answers
+            await wait_for(
+                _me_answers(target.client(key_name), httpx.codes.OK),
+                within=RECOVERY + target.cache_ttl,
+                what=f"{key_name} answering 200 again",
+            )
 
 
-def _window_problems(answers: list[tuple[str, str, httpx.Response]]) -> list[str]:
-    """Return each window answer that is neither 503 nor a 200 that holds nothing it may not."""
-    problems: list[str] = []
-    for key_name, route, response in answers:
-        column = Column(key_name)
-        if response.status_code == httpx.codes.SERVICE_UNAVAILABLE:
-            continue
-        if response.status_code != httpx.codes.OK:
-            problems.append(f"{route} as {key_name}: {response.status_code}")
-        elif leaked := leaked_tokens(column, response.text):
-            problems.append(f"{route} as {key_name} leaked {leaked}")
-        elif route == "search" and response.json()["items"]:
-            problems.append(f"search as {key_name} answered hits")
-    return problems
+async def test_stack_owner_reconnects_on_first_read(target: E2eTarget) -> None:
+    """Catch stale pooled connections and a mismatched reset before any stack outage."""
+    stores = in_process_stores(target)
+    dsn = stores.environment["HARBORRAG_CONTROL_DB_URL"]
+    assert dsn is not None
+    client = target.client("hr.user")
+    # Drop only the owner's connection. The app shares its search pool with later tests.
+    async with service_proxy(dsn) as proxy, AsyncExitStack() as cleanup:
+        owner = stack_owner(proxy.url_for(dsn))
+        cleanup.push_async_callback(owner.dispose)
+        await require_stack_identity(owner, client, target.keys["hr.user"])
+        with pytest.raises(ValueError, match="active canary key"):
+            await require_stack_identity(owner, client, target.keys["eng.user"])
+        await proxy.cut()
+        await proxy.restore()
+        await require_stack_identity(owner, client, target.keys["hr.user"])
 
 
+async def _check_outage_round(target: E2eTarget, *, allow_cached: bool) -> None:
+    """Check one response at a time so a long outage never retains a window of bodies."""
+    for key_name in KEY_NAMES:
+        client = target.client(key_name)
+        me = await client.get("/v1/me")
+        assert_outage_response(me, where=f"me as {key_name}", allow_cached=allow_cached)
+        search = await client.post("/v1/search", json=SEARCH_BODY)
+        assert_outage_response(search, where=f"search as {key_name}", allow_cached=allow_cached)
+        if search.status_code == httpx.codes.OK:
+            assert search.json()["items"] == []
+
+
+async def _wait_for_mcp(target: E2eTarget, url: str) -> None:
+    """Verify every key's search and retry only keys that have yet to recover.
+
+    A search is tried again only after an error a recovering stack causes. While
+    PostgreSQL comes back, the server can answer 401 to a key it cannot check, which the
+    MCP SDK raises as ``MCPError``. A lost connection raises an ``httpx2.TransportError``,
+    from the HTTP library the MCP client uses, which fastmcp wraps in a ``RuntimeError``
+    while it connects. Any other error, a bare ``RuntimeError`` included, fails at once.
+    A wait that runs out names the type of the last error it retried.
+    """
+    import httpx2
+    from mcp import MCPError
+
+    retried = (MCPError, httpx2.TransportError, OSError)
+    pending = set(KEY_NAMES)
+    last_error: BaseException | None = None
+
+    async def ready() -> bool:
+        """Tell whether every key's MCP search is healthy yet; keep the last retried error."""
+        nonlocal last_error
+        for name in sorted(pending):
+            try:
+                result = await mcp_search(url, target.keys[name])
+            except (*retried, RuntimeError) as error:
+                cause = _connect_cause(error)
+                if not isinstance(cause, retried):
+                    raise
+                last_error = cause
+                return False
+            if result.healthy_for(name):
+                pending.remove(name)
+        return not pending
+
+    try:
+        await wait_for(
+            ready, within=RECOVERY + target.cache_ttl, what="MCP search working for every key"
+        )
+    except AssertionError as failure:
+        if last_error is not None:
+            detail = type(last_error).__name__
+            if isinstance(last_error, MCPError):
+                detail += f" with code {last_error.code}"
+            failure.add_note(f"The last MCP error retried was {detail}")
+        raise
+
+
+def _connect_cause(error: Exception) -> BaseException:
+    """Return the error under fastmcp's ``RuntimeError`` for a failed connect, else ``error``."""
+    if isinstance(error, RuntimeError) and error.__cause__ is not None:
+        return error.__cause__
+    return error
+
+
+# Allow one TTL, Docker operations, three rounds of MCP calls, SQL and HTTP recovery.
+@pytest.mark.timeout(900)
 async def test_demo_postgres_stopped_every_key_503_never_unfiltered(target: E2eTarget) -> None:
     """While the permission store is down, no key ever gets an unfiltered or stale answer.
 
@@ -126,33 +179,31 @@ async def test_demo_postgres_stopped_every_key_503_never_unfiltered(target: E2eT
     token the key must never find, and a search 200 holds no hit. After that every key
     gets 503 on both who-am-I and search, with no ``items``. On a stack with
     ``HARBORRAG_E2E_MCP_URL`` set, every key's MCP ``vector_search`` then answers
-    ``unavailable:``.
+    ``unavailable:``. The same searches must work before the cut and after recovery.
 
     Mutant killed: an outage answered from a fallback that skips the permission check,
     which returns hits the key may not read.
     """
+    outage = target.postgres_stopped()
     for key_name in KEY_NAMES:
         assert (await target.client(key_name).get("/v1/me")).status_code == httpx.codes.OK
-    mcp_url = os.environ.get(MCP_URL_VARIABLE) if target.mode is E2eMode.STACK else None
+    mcp_url = target.stores.mcp_url if isinstance(target.stores, StackStores) else None
+    if mcp_url:
+        await _wait_for_mcp(target, mcp_url)
 
-    async with target.postgres_stopped():
+    async with outage:
         until = time.monotonic() + (target.cache_ttl + EXPIRY_SLACK).total_seconds()
-        problems = _window_problems(await _window_answers(target, until))
-        after: dict[str, tuple[int, int, bool]] = {}
-        for key_name in KEY_NAMES:
-            client = target.client(key_name)
-            me = await client.get("/v1/me")
-            search = await client.post("/v1/search", json=SEARCH_BODY)
-            after[key_name] = (me.status_code, search.status_code, "items" in search.json())
-        mcp_texts = {
-            key_name: await mcp_search_text(mcp_url, target.keys[key_name])
-            for key_name in (KEY_NAMES if mcp_url else ())
-        }
+        while time.monotonic() < until:
+            await _check_outage_round(target, allow_cached=True)
+        await _check_outage_round(target, allow_cached=False)
+        if mcp_url:
+            async with asyncio.timeout(90):
+                for key_name in KEY_NAMES:
+                    result = await mcp_search(mcp_url, target.keys[key_name])
+                    result.assert_unavailable()
     await _wait_until_every_key_answers(target)
-
-    assert problems == []
-    assert after == dict.fromkeys(KEY_NAMES, (503, 503, False))
-    assert all(text.startswith(MCP_UNAVAILABLE_PREFIX) for text in mcp_texts.values())
+    if mcp_url:
+        await _wait_for_mcp(target, mcp_url)
 
 
 async def test_every_protected_operation_fails_closed_when_postgres_is_cut(
@@ -176,31 +227,25 @@ async def test_every_protected_operation_fails_closed_when_postgres_is_cut(
                 within=target.cache_ttl + EXPIRY_SLACK,
                 what=f"{column} answering 503",
             )
-        failures: list[str] = []
         for operation in sorted(OPERATIONS):
             for variant, request in MATRIX_REQUESTS[operation].items():
                 for column in columns:
                     response = await target.send(column, request)
-                    code = _code(response)
-                    if (response.status_code, code) != (503, UNAVAILABLE) or content_tokens(
-                        response.text
-                    ):
-                        failures.append(
-                            f"{operation} ({variant}) as {column}: {response.status_code} {code}"
-                        )
+                    assert_outage_response(response, where=f"{operation} ({variant}) as {column}")
     await _wait_until_every_key_answers(target)
-
-    assert failures == []
 
 
 async def _searches_again(target: E2eTarget) -> None:
-    """Wait until hr.user's search finds its CPM canary again."""
+    """Wait until hr.user's search finds its EMPLOYEES canary again, not the superseded one."""
 
     async def found() -> bool:
+        """Tell whether hr.user's search answers 200 and holds CANARY-EMPLOYEES whole."""
         response = await target.client("hr.user").post(
-            "/v1/search", json={"query": "CANARY-CPM", "top_k": 50}
+            "/v1/search", json={"query": "CANARY-EMPLOYEES", "top_k": 50}
         )
-        return response.status_code == httpx.codes.OK and "CANARY-CPM" in response.text
+        return response.status_code == httpx.codes.OK and "CANARY-EMPLOYEES" in canary_tokens(
+            response.text
+        )
 
     await wait_for(found, within=RECOVERY, what="search working again")
 
@@ -217,22 +262,14 @@ async def test_every_search_route_errors_when_qdrant_is_cut(target: E2eTarget) -
     in_process_stores(target)
 
     async with target.qdrant_stopped():
-        failures: list[str] = []
         for column in READERS_WITH_GRANTS:
             for operation, variant in QDRANT_CELLS:
                 response = await target.send(column, MATRIX_REQUESTS[operation][variant])
-                body = response.json()
-                if (
-                    (response.status_code, _code(response)) != (503, UNAVAILABLE)
-                    or "items" in body
-                    or content_tokens(response.text)
-                ):
-                    failures.append(f"{operation} ({variant}) as {column}: {response.status_code}")
+                assert_outage_response(response, where=f"{operation} ({variant}) as {column}")
         me = await target.client("hr.user").get("/v1/me")
         nogroup = await target.client("nogroup.user").post("/v1/search", json=SEARCH_BODY)
     await _searches_again(target)
 
-    assert failures == []
     assert me.status_code == httpx.codes.OK
     assert (nogroup.status_code, nogroup.json()) == (200, {"items": []})
 
@@ -241,24 +278,11 @@ async def _fresh_key(
     target: E2eTarget, undo: AsyncExitStack, email: str, name: str
 ) -> httpx.AsyncClient:
     """Issue a new key to the user with ``email``, revoked when ``undo`` closes."""
-    admin = target.client(CBTW)
-    response = await admin.post(
-        "/v1/admin/keys",
-        json={
-            "user_id": target.references.user_ids[email],
-            "name": f"{name}-{time.monotonic_ns()}",
-            "expires_in_days": 1,
-        },
+    admin = target.client(TENANT_A)
+    issued = await issue_temporary_key(
+        undo, admin, target.references.user_ids[email], f"{name}-{time.monotonic_ns()}"
     )
-    assert response.status_code == httpx.codes.CREATED, response.status_code
-    issued = response.json()
-    undo.push_async_callback(_revoke, admin, issued["key_id"])
     return target.client(None, raw_authorization=f"Bearer {issued['secret']}")
-
-
-async def _revoke(admin: httpx.AsyncClient, key_id: str) -> None:
-    """Revoke one key and require 204."""
-    assert (await admin.delete(f"/v1/admin/keys/{key_id}")).status_code == httpx.codes.NO_CONTENT
 
 
 async def test_cached_context_keeps_admin_and_chat_session_routes_answering_for_one_ttl(

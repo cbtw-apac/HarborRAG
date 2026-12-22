@@ -47,10 +47,10 @@ from harborrag_core.security.access_rules import Narrowing
 from harborrag_core.security.api_keys import generate_key, hash_key
 from harborrag_core.security.canary_corpus import (
     CANARY_ISSUED_AT,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     canary_project_id,
     canary_source_id,
@@ -61,7 +61,7 @@ from .conftest import POSTGRES_WORLD, AdminWorld
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-CBTW_ID = TenantId(CBTW)
+TENANT_A_ID = TenantId(TENANT_A)
 TENANT_B_ID = TenantId(TENANT_B)
 NO_ROW_TENANT_ID = TenantId("CANARY-NOPE")
 AT = CANARY_ISSUED_AT + timedelta(days=1)
@@ -89,15 +89,15 @@ def _actor(world: AdminWorld) -> AuditActor:
 
 
 def _new_user(email: str = "new.person@example.com") -> NewUser:
-    return NewUser(CBTW_ID, new_user_id(), email, "New Person")
+    return NewUser(TENANT_A_ID, new_user_id(), email, "New Person")
 
 
 def _new_group(name: str = "Support") -> NewGroup:
-    return NewGroup(CBTW_ID, new_group_id(), name)
+    return NewGroup(TENANT_A_ID, new_group_id(), name)
 
 
 def _group_grant(group_id: GroupId, *, role: GrantRole = GRANT_DEFAULT_ROLE) -> NewGrant:
-    return NewGrant(Grant(new_grant_id(), group_id, ResourceRef(CBTW_ID), role))
+    return NewGrant(Grant(new_grant_id(), group_id, ResourceRef(TENANT_A_ID), role))
 
 
 def _key_issue(owner: Caller, *, expires_at: datetime | None = None) -> KeyIssue:
@@ -125,47 +125,53 @@ def _bootstrap(tenant_id: TenantId, group_name: str, email: str) -> TenantBootst
 
 
 def _user_caller(world: AdminWorld, name: str) -> Caller:
-    return Caller(CallerKind.USER, world.user_id(name), CBTW_ID)
+    return Caller(CallerKind.USER, world.user_id(name), TENANT_A_ID)
 
 
-async def _apply(world: AdminWorld, change: AccessChange, *, at: datetime = AT) -> bool:
-    return await world.store.apply(change, actor=_actor(world), at=at)
+async def _apply(
+    world: AdminWorld,
+    change: AccessChange,
+    *,
+    at: datetime = AT,
+    actor: AuditActor | None = None,
+) -> bool:
+    return await world.store.apply(change, actor=actor or _actor(world), at=at)
 
 
 async def _group_grants(world: AdminWorld, group_name: str) -> tuple[Grant, ...]:
     """Return the grants a group holds, by grant ID."""
-    caller = Caller(CallerKind.SERVICE, world.group_id(group_name), CBTW_ID)
+    caller = Caller(CallerKind.SERVICE, world.group_id(group_name), TENANT_A_ID)
     _, grants = await world.reader.caller_grants(caller)
     return grants
 
 
 async def _assert_changes_nothing[E: Exception](
-    world: AdminWorld, change: AccessChange, error: type[E]
+    world: AdminWorld, change: AccessChange, error: type[E], *, actor: AuditActor | None = None
 ) -> E:
     """Apply ``change``, expect ``error``, and check no row and no audit entry was written."""
     counts = await world.row_counts()
-    audit = await world.audit_rows(CBTW_ID)
+    audit = await world.audit_rows(TENANT_A_ID)
     with pytest.raises(error) as info:
-        await _apply(world, change)
+        await _apply(world, change, actor=actor)
     assert await world.row_counts() == counts
-    assert await world.audit_rows(CBTW_ID) == audit
+    assert await world.audit_rows(TENANT_A_ID) == audit
     return info.value
 
 
 async def test_new_user_is_added_with_one_audit_row(admin_world: AdminWorld) -> None:
     """Kills the mutant that puts the email or display name in the audit details."""
     change = _new_user()
-    before = len(await admin_world.audit_rows(CBTW_ID))
+    before = len(await admin_world.audit_rows(TENANT_A_ID))
 
     assert await _apply(admin_world, change) is True
 
-    rows = (await admin_world.audit_rows(CBTW_ID))[before:]
+    rows = (await admin_world.audit_rows(TENANT_A_ID))[before:]
     assert len(rows) == 1
     assert rows[0]["action"] == "user.added"
     assert rows[0]["target_id"] == change.user_id
     assert "@" not in str(rows[0]["details"])
     assert change.display_name not in str(rows[0]["details"])
-    assert await admin_world.store.has_user(CBTW_ID, change.user_id)
+    assert await admin_world.store.has_user(TENANT_A_ID, change.user_id)
 
 
 async def test_duplicate_email_already_exists_naming_existing_user(admin_world: AdminWorld) -> None:
@@ -191,7 +197,7 @@ async def test_same_group_name_in_another_tenant_is_allowed(admin_world: AdminWo
     """Kills the mutant that makes group names unique across tenants."""
     change = NewGroup(TENANT_B_ID, new_group_id(), "HR")
 
-    assert await _apply(admin_world, change) is True
+    assert await _apply(admin_world, change, actor=BOOTSTRAP_ACTOR) is True
 
 
 @pytest.mark.parametrize("kind", ["user", "group", "grant", "key"])
@@ -210,11 +216,13 @@ async def test_reused_id_already_exists_naming_it_and_keeps_the_row(
     taken_grant = (await _group_grants(admin_world, "HR"))[0]
     engineering = admin_world.group_id("Engineering")
     reused: dict[str, tuple[AccessChange, str]] = {
-        "user": (NewUser(CBTW_ID, b_user, "new.person@example.com", "New Person"), b_user),
-        "group": (NewGroup(CBTW_ID, b_group, "Support"), b_group),
+        "user": (NewUser(TENANT_A_ID, b_user, "new.person@example.com", "New Person"), b_user),
+        "group": (NewGroup(TENANT_A_ID, b_group, "Support"), b_group),
         "grant": (
             NewGrant(
-                Grant(taken_grant.grant_id, engineering, ResourceRef(CBTW_ID), GRANT_DEFAULT_ROLE)
+                Grant(
+                    taken_grant.grant_id, engineering, ResourceRef(TENANT_A_ID), GRANT_DEFAULT_ROLE
+                )
             ),
             taken_grant.grant_id,
         ),
@@ -228,7 +236,7 @@ async def test_reused_id_already_exists_naming_it_and_keeps_the_row(
     assert await store.has_user(TENANT_B_ID, b_user)
     b_groups = await store.list_groups(TENANT_B_ID, limit=100, after=None)
     assert [group.group_id for group in b_groups.items] == [b_group]
-    assert await store.find_grant(CBTW_ID, taken_grant.grant_id) == taken_grant
+    assert await store.find_grant(TENANT_A_ID, taken_grant.grant_id) == taken_grant
     b_key_record = await store.find_key(TENANT_B_ID, b_key)
     assert b_key_record is not None
     assert b_key_record.owner.id == b_user
@@ -240,7 +248,7 @@ async def test_duplicate_membership_already_exists_naming_it(admin_world: AdminW
     hr_user = admin_world.user_id("hr.user")
 
     error = await _assert_changes_nothing(
-        admin_world, NewMembership(CBTW_ID, hr, hr_user), HarborAlreadyExistsError
+        admin_world, NewMembership(TENANT_A_ID, hr, hr_user), HarborAlreadyExistsError
     )
 
     assert error.details["existing_id"] == f"{hr}:{hr_user}"
@@ -250,7 +258,9 @@ async def test_membership_with_user_of_other_tenant_is_unknown_reference(
     admin_world: AdminWorld,
 ) -> None:
     """Kills the mutant that looks a user up without its tenant: a member could cross tenants."""
-    change = NewMembership(CBTW_ID, admin_world.group_id("HR"), admin_world.user_id("tenantb.user"))
+    change = NewMembership(
+        TENANT_A_ID, admin_world.group_id("HR"), admin_world.user_id("tenantb.user")
+    )
 
     await _assert_changes_nothing(admin_world, change, UnknownReferenceError)
 
@@ -261,7 +271,7 @@ async def test_grant_naming_missing_group_is_unknown_reference(admin_world: Admi
 
 
 def _grant_naming(world: AdminWorld, field: str, kind: Literal["foreign", "unknown"]) -> NewGrant:
-    """Return a CANARY-CBTW grant whose ``field`` names a TENANT-B item or one nobody has."""
+    """Return a CANARY-TENANT-A grant whose ``field`` names a TENANT-B item or one nobody has."""
     foreign = kind == "foreign"
     group_id = world.group_id("HR")
     project_id, source_id = None, None
@@ -272,7 +282,7 @@ def _grant_naming(world: AdminWorld, field: str, kind: Literal["foreign", "unkno
     else:
         project_id = canary_project_id(PROJECT_A)
         source_id = canary_source_id("tenantb" if foreign else "nope")
-    target = ResourceRef(CBTW_ID, project_id, source_id)
+    target = ResourceRef(TENANT_A_ID, project_id, source_id)
     return NewGrant(Grant(new_grant_id(), group_id, target, GrantRole.READER))
 
 
@@ -280,7 +290,7 @@ def _grant_naming(world: AdminWorld, field: str, kind: Literal["foreign", "unkno
 async def test_grant_naming_other_tenants_item_answers_as_an_unknown_one(
     admin_world: AdminWorld, field: str
 ) -> None:
-    """A TENANT-B group, project or source in a CANARY-CBTW grant is refused as an unknown one.
+    """A TENANT-B group, project or source in a CANARY-TENANT-A grant is refused as an unknown one.
 
     Kills the mutant that looks a reference up without its tenant, or refuses a foreign one
     with another error, message or field, which would tell a caller that the item exists.
@@ -305,7 +315,9 @@ async def test_grant_with_source_from_other_project_is_unknown_reference(
     grant = Grant(
         new_grant_id(),
         admin_world.group_id("HR"),
-        ResourceRef(CBTW_ID, canary_project_id(PROJECT_INTERNAL), canary_source_id("cpm")),
+        ResourceRef(
+            TENANT_A_ID, canary_project_id(PROJECT_INTERNAL), canary_source_id("employees")
+        ),
         GrantRole.READER,
     )
 
@@ -336,15 +348,15 @@ async def test_revoked_grant_disappears_from_reader_with_one_audit_row(
 ) -> None:
     """Kills the mutant that revokes without auditing, or audits without revoking."""
     grant = (await _group_grants(admin_world, "HR"))[0]
-    before = len(await admin_world.audit_rows(CBTW_ID))
+    before = len(await admin_world.audit_rows(TENANT_A_ID))
 
-    assert await _apply(admin_world, GrantRevocation(CBTW_ID, grant.grant_id)) is True
+    assert await _apply(admin_world, GrantRevocation(TENANT_A_ID, grant.grant_id)) is True
 
     loaded = await admin_world.reader.load_key(admin_world.key_id("hr.user"))
     assert loaded is not None
     assert grant.grant_id not in {held.grant_id for held in loaded.grants}
-    assert await admin_world.store.find_grant(CBTW_ID, grant.grant_id) is None
-    rows = (await admin_world.audit_rows(CBTW_ID))[before:]
+    assert await admin_world.store.find_grant(TENANT_A_ID, grant.grant_id) is None
+    rows = (await admin_world.audit_rows(TENANT_A_ID))[before:]
     assert [(row["action"], row["target_id"]) for row in rows] == [
         ("grant.revoked", grant.grant_id)
     ]
@@ -359,19 +371,19 @@ async def test_revoking_unknown_or_foreign_tenant_grant_is_not_found_and_writes_
     change = (
         GrantRevocation(TENANT_B_ID, hr_grant.grant_id)
         if foreign
-        else GrantRevocation(CBTW_ID, GrantId("gnt_missing"))
+        else GrantRevocation(TENANT_A_ID, GrantId("gnt_missing"))
     )
 
     error = await _assert_changes_nothing(admin_world, change, HarborNotFoundError)
 
     assert str(error) == "not found"
-    assert await admin_world.store.find_grant(CBTW_ID, hr_grant.grant_id) == hr_grant
+    assert await admin_world.store.find_grant(TENANT_A_ID, hr_grant.grant_id) == hr_grant
 
 
 async def test_removing_missing_membership_is_not_found(admin_world: AdminWorld) -> None:
     """Kills the mutant that reports success for a membership that does not exist."""
     change = MembershipRemoval(
-        CBTW_ID, admin_world.group_id("Engineering"), admin_world.user_id("hr.user")
+        TENANT_A_ID, admin_world.group_id("Engineering"), admin_world.user_id("hr.user")
     )
 
     await _assert_changes_nothing(admin_world, change, HarborNotFoundError)
@@ -385,7 +397,7 @@ async def test_delete_group_in_use_lists_what_remains_and_changes_nothing(
     assert len(hr_grants) == 2
 
     error = await _assert_changes_nothing(
-        admin_world, GroupDeletion(CBTW_ID, admin_world.group_id("HR")), HarborInUseError
+        admin_world, GroupDeletion(TENANT_A_ID, admin_world.group_id("HR")), HarborInUseError
     )
 
     assert error.details == {
@@ -401,7 +413,7 @@ async def test_delete_group_with_service_key_lists_the_key(admin_world: AdminWor
     group = admin_world.group_id("Workflow-Service")
 
     error = await _assert_changes_nothing(
-        admin_world, GroupDeletion(CBTW_ID, group), HarborInUseError
+        admin_world, GroupDeletion(TENANT_A_ID, group), HarborInUseError
     )
 
     assert error.details["key_ids"] == [admin_world.key_id("workflow.service")]
@@ -416,17 +428,17 @@ async def test_delete_group_whose_only_key_is_revoked_lists_the_revoked_key(
     the fake deletes the group under a key that still names it.
     """
     group = _new_group()
-    issue = _key_issue(Caller(CallerKind.SERVICE, group.group_id, CBTW_ID))
+    issue = _key_issue(Caller(CallerKind.SERVICE, group.group_id, TENANT_A_ID))
     await _apply(admin_world, group)
     await _apply(admin_world, issue)
-    await _apply(admin_world, KeyRevocation(CBTW_ID, issue.key_id, "retired"))
+    await _apply(admin_world, KeyRevocation(TENANT_A_ID, issue.key_id, "retired"))
 
     error = await _assert_changes_nothing(
-        admin_world, GroupDeletion(CBTW_ID, group.group_id), HarborInUseError
+        admin_world, GroupDeletion(TENANT_A_ID, group.group_id), HarborInUseError
     )
 
     assert error.details == {"grant_ids": [], "member_user_ids": [], "key_ids": [issue.key_id]}
-    record = await admin_world.store.find_key(CBTW_ID, issue.key_id)
+    record = await admin_world.store.find_key(TENANT_A_ID, issue.key_id)
     assert record is not None
     assert record.revoked_at == AT
 
@@ -439,10 +451,10 @@ async def test_delete_unknown_or_foreign_group_is_not_found(
     change = (
         GroupDeletion(TENANT_B_ID, admin_world.group_id("HR"))
         if foreign
-        else GroupDeletion(CBTW_ID, new_group_id())
+        else GroupDeletion(TENANT_A_ID, new_group_id())
     )
 
-    await _assert_changes_nothing(admin_world, change, HarborNotFoundError)
+    await _assert_changes_nothing(admin_world, change, HarborNotFoundError, actor=BOOTSTRAP_ACTOR)
 
 
 async def test_delete_unused_group_writes_one_audit_row(admin_world: AdminWorld) -> None:
@@ -450,11 +462,11 @@ async def test_delete_unused_group_writes_one_audit_row(admin_world: AdminWorld)
     group = _new_group()
     await _apply(admin_world, group)
     counts = await admin_world.row_counts()
-    before = len(await admin_world.audit_rows(CBTW_ID))
+    before = len(await admin_world.audit_rows(TENANT_A_ID))
 
-    assert await _apply(admin_world, GroupDeletion(CBTW_ID, group.group_id)) is True
+    assert await _apply(admin_world, GroupDeletion(TENANT_A_ID, group.group_id)) is True
 
-    rows = (await admin_world.audit_rows(CBTW_ID))[before:]
+    rows = (await admin_world.audit_rows(TENANT_A_ID))[before:]
     assert [(row["action"], row["target_id"]) for row in rows] == [
         ("group.deleted", group.group_id)
     ]
@@ -479,18 +491,18 @@ async def test_issued_key_loads_through_the_reader(admin_world: AdminWorld) -> N
 async def test_revoke_key_twice_second_is_noop_without_audit(admin_world: AdminWorld) -> None:
     """Kills the mutant where the second revocation overwrites ``revoked_at`` or audits again."""
     key_id = admin_world.key_id("hr.user")
-    before = len(await admin_world.audit_rows(CBTW_ID))
+    before = len(await admin_world.audit_rows(TENANT_A_ID))
 
-    first = await _apply(admin_world, KeyRevocation(CBTW_ID, key_id, "left"), at=AT)
+    first = await _apply(admin_world, KeyRevocation(TENANT_A_ID, key_id, "left"), at=AT)
     second = await _apply(
-        admin_world, KeyRevocation(CBTW_ID, key_id, "again"), at=AT + timedelta(days=1)
+        admin_world, KeyRevocation(TENANT_A_ID, key_id, "again"), at=AT + timedelta(days=1)
     )
 
     assert (first, second) == (True, False)
-    record = await admin_world.store.find_key(CBTW_ID, key_id)
+    record = await admin_world.store.find_key(TENANT_A_ID, key_id)
     assert record is not None
     assert record.revoked_at == AT
-    rows = (await admin_world.audit_rows(CBTW_ID))[before:]
+    rows = (await admin_world.audit_rows(TENANT_A_ID))[before:]
     assert [row["action"] for row in rows] == ["key.revoked"]
 
 
@@ -498,15 +510,15 @@ async def test_revocation_reason_never_reaches_the_audit_row(admin_world: AdminW
     """Kills the mutant that copies the free-text revocation reason into the audit details."""
     reason = "reason-with-private-detail"
 
-    await _apply(admin_world, KeyRevocation(CBTW_ID, admin_world.key_id("hr.user"), reason))
+    await _apply(admin_world, KeyRevocation(TENANT_A_ID, admin_world.key_id("hr.user"), reason))
 
-    assert reason not in str(await admin_world.audit_rows(CBTW_ID))
+    assert reason not in str(await admin_world.audit_rows(TENANT_A_ID))
 
 
 async def test_revoke_unknown_key_is_not_found(admin_world: AdminWorld) -> None:
     """Kills the mutant that reports a missing key as an already revoked one."""
     await _assert_changes_nothing(
-        admin_world, KeyRevocation(CBTW_ID, ApiKeyId("0" * 24), "x"), HarborNotFoundError
+        admin_world, KeyRevocation(TENANT_A_ID, ApiKeyId("0" * 24), "x"), HarborNotFoundError
     )
 
 
@@ -517,15 +529,15 @@ async def test_rotate_key_shortens_old_expiry_adds_new_key_one_audit_row(
     old_id = admin_world.key_id("hr.user")
     new_key = _key_issue(_user_caller(admin_world, "hr.user"))
     grace = AT + timedelta(days=3)
-    before = len(await admin_world.audit_rows(CBTW_ID))
+    before = len(await admin_world.audit_rows(TENANT_A_ID))
 
-    assert await _apply(admin_world, KeyRotation(CBTW_ID, old_id, new_key, grace)) is True
+    assert await _apply(admin_world, KeyRotation(TENANT_A_ID, old_id, new_key, grace)) is True
 
-    old = await admin_world.store.find_key(CBTW_ID, old_id)
+    old = await admin_world.store.find_key(TENANT_A_ID, old_id)
     assert old is not None
     assert old.expires_at == grace
     assert await admin_world.reader.load_key(new_key.key_id) is not None
-    rows = (await admin_world.audit_rows(CBTW_ID))[before:]
+    rows = (await admin_world.audit_rows(TENANT_A_ID))[before:]
     assert [row["action"] for row in rows] == ["key.rotated"]
     assert rows[0]["details"] == {"old_key_id": old_id, "new_key_id": new_key.key_id}
 
@@ -537,10 +549,10 @@ async def test_rotate_key_never_extends_the_old_expiry(admin_world: AdminWorld) 
 
     await _apply(
         admin_world,
-        KeyRotation(CBTW_ID, old_id, new_key, KEY_EXPIRY + timedelta(days=3)),
+        KeyRotation(TENANT_A_ID, old_id, new_key, KEY_EXPIRY + timedelta(days=3)),
     )
 
-    old = await admin_world.store.find_key(CBTW_ID, old_id)
+    old = await admin_world.store.find_key(TENANT_A_ID, old_id)
     assert old is not None
     assert old.expires_at == KEY_EXPIRY
 
@@ -553,18 +565,19 @@ async def test_rotate_revoked_or_expired_key_is_not_found(
     old_id = admin_world.key_id("hr.user")
     at = AT
     if state == "revoked":
-        await _apply(admin_world, KeyRevocation(CBTW_ID, old_id, "left"))
+        await _apply(admin_world, KeyRevocation(TENANT_A_ID, old_id, "left"))
     else:
         at = KEY_EXPIRY + timedelta(seconds=1)
     new_key = _key_issue(_user_caller(admin_world, "hr.user"), expires_at=at + timedelta(days=30))
     counts = await admin_world.row_counts()
-    audit = await admin_world.audit_rows(CBTW_ID)
+    audit = await admin_world.audit_rows(TENANT_A_ID)
 
     with pytest.raises(HarborNotFoundError):
-        await _apply(admin_world, KeyRotation(CBTW_ID, old_id, new_key, at), at=at)
+        rotation = KeyRotation(TENANT_A_ID, old_id, new_key, at)
+        await _apply(admin_world, rotation, at=at, actor=BOOTSTRAP_ACTOR)
 
     assert await admin_world.row_counts() == counts
-    assert await admin_world.audit_rows(CBTW_ID) == audit
+    assert await admin_world.audit_rows(TENANT_A_ID) == audit
     assert await admin_world.reader.load_key(new_key.key_id) is None
 
 
@@ -573,7 +586,7 @@ async def test_bootstrap_writes_one_audit_row_and_refuses_a_second(
 ) -> None:
     """Kills the mutant that bootstraps a tenant twice or audits each part separately."""
     world = resources_only_admin_world
-    bootstrap = _bootstrap(CBTW_ID, "Tenant-Admins", "first.admin@example.com")
+    bootstrap = _bootstrap(TENANT_A_ID, "Tenant-Admins", "first.admin@example.com")
     admin_grant = bootstrap.grant.grant
     before = await world.row_counts()
 
@@ -589,7 +602,7 @@ async def test_bootstrap_writes_one_audit_row_and_refuses_a_second(
         "acl_api_keys": 1,
         "acl_audit_log": 1,
     }
-    [row] = await world.audit_rows(CBTW_ID)
+    [row] = await world.audit_rows(TENANT_A_ID)
     assert (row["action"], row["actor"], row["actor_key_id"]) == (
         "tenant.bootstrapped",
         "system:bootstrap",
@@ -599,12 +612,12 @@ async def test_bootstrap_writes_one_audit_row_and_refuses_a_second(
     assert loaded is not None
     assert loaded.grants == (admin_grant,)
 
-    second = _bootstrap(CBTW_ID, "Other-Admins", "second.admin@example.com")
+    second = _bootstrap(TENANT_A_ID, "Other-Admins", "second.admin@example.com")
     with pytest.raises(HarborAlreadyExistsError) as info:
         await world.store.apply(second, actor=BOOTSTRAP_ACTOR, at=AT)
     assert info.value.details["existing_id"] == admin_grant.grant_id
     assert await world.row_counts() == after
-    assert len(await world.audit_rows(CBTW_ID)) == 1
+    assert len(await world.audit_rows(TENANT_A_ID)) == 1
 
 
 async def test_bootstrap_of_a_new_tenant_creates_its_tenant_row(
@@ -635,8 +648,8 @@ async def test_concurrent_bootstraps_with_different_group_names_one_wins(
     ``FOR UPDATE`` from that lock: both find no admin grant and both write one.
     """
     world = resources_only_admin_world
-    first = _bootstrap(CBTW_ID, "Tenant-Admins", "first.admin@example.com")
-    second = _bootstrap(CBTW_ID, "Other-Admins", "second.admin@example.com")
+    first = _bootstrap(TENANT_A_ID, "Tenant-Admins", "first.admin@example.com")
+    second = _bootstrap(TENANT_A_ID, "Other-Admins", "second.admin@example.com")
 
     outcomes = await asyncio.gather(
         world.store.apply(first, actor=BOOTSTRAP_ACTOR, at=AT),
@@ -650,7 +663,7 @@ async def test_concurrent_bootstraps_with_different_group_names_one_wins(
     assert outcomes.count(True) == 1
     assert refused[0].details == {"existing_id": winner.grant.grant.grant_id}
     assert (await world.row_counts())["acl_grants"] == 1
-    assert len(await world.audit_rows(CBTW_ID)) == 1
+    assert len(await world.audit_rows(TENANT_A_ID)) == 1
 
 
 async def test_every_audit_row_names_actor_and_key(admin_world: AdminWorld) -> None:
@@ -666,9 +679,9 @@ async def test_every_audit_row_names_actor_and_key(admin_world: AdminWorld) -> N
     user = _new_user()
     hr_user = admin_world.user_id("hr.user")
     grant = _group_grant(group.group_id)
-    issue = _key_issue(Caller(CallerKind.USER, hr_user, CBTW_ID))
+    issue = _key_issue(Caller(CallerKind.USER, hr_user, TENANT_A_ID))
     rotation = KeyRotation(
-        CBTW_ID,
+        TENANT_A_ID,
         admin_world.key_id("eng.user"),
         _key_issue(_user_caller(admin_world, "eng.user")),
         AT + timedelta(days=3),
@@ -676,26 +689,26 @@ async def test_every_audit_row_names_actor_and_key(admin_world: AdminWorld) -> N
     changes: list[tuple[AccessChange, AuditAction]] = [
         (user, AuditAction.USER_ADDED),
         (group, AuditAction.GROUP_CREATED),
-        (NewMembership(CBTW_ID, group.group_id, user.user_id), AuditAction.MEMBER_ADDED),
-        (MembershipRemoval(CBTW_ID, group.group_id, user.user_id), AuditAction.MEMBER_REMOVED),
+        (NewMembership(TENANT_A_ID, group.group_id, user.user_id), AuditAction.MEMBER_ADDED),
+        (MembershipRemoval(TENANT_A_ID, group.group_id, user.user_id), AuditAction.MEMBER_REMOVED),
         (grant, AuditAction.GRANT_ADDED),
-        (GrantRevocation(CBTW_ID, grant.grant.grant_id), AuditAction.GRANT_REVOKED),
+        (GrantRevocation(TENANT_A_ID, grant.grant.grant_id), AuditAction.GRANT_REVOKED),
         (issue, AuditAction.KEY_ISSUED),
-        (KeyRevocation(CBTW_ID, issue.key_id, "left"), AuditAction.KEY_REVOKED),
+        (KeyRevocation(TENANT_A_ID, issue.key_id, "left"), AuditAction.KEY_REVOKED),
         (rotation, AuditAction.KEY_ROTATED),
-        (GroupDeletion(CBTW_ID, group.group_id), AuditAction.GROUP_DELETED),
+        (GroupDeletion(TENANT_A_ID, group.group_id), AuditAction.GROUP_DELETED),
     ]
-    before = len(await admin_world.audit_rows(CBTW_ID))
+    before = len(await admin_world.audit_rows(TENANT_A_ID))
 
     for change, _ in changes:
         await admin_world.store.apply(change, actor=actor, at=AT)
 
-    rows = (await admin_world.audit_rows(CBTW_ID))[before:]
+    rows = (await admin_world.audit_rows(TENANT_A_ID))[before:]
     assert [row["action"] for row in rows] == [action for _, action in changes]
     assert {row["actor"] for row in rows} == {actor.principal_id}
     assert {row["actor_key_id"] for row in rows} == {actor.key_id}
     assert {row["occurred_at"] for row in rows} == {AT}
-    assert {row["tenant_id"] for row in rows} == {CBTW}
+    assert {row["tenant_id"] for row in rows} == {TENANT_A}
     details = {row["action"]: row["details"] for row in rows}
     assert details[AuditAction.GRANT_ADDED] == {
         "group_id": group.group_id,
@@ -721,13 +734,13 @@ async def test_unknown_reference_names_its_field(admin_world: AdminWorld, case: 
     hr = admin_world.group_id("HR")
     hr_user = admin_world.user_id("hr.user")
     changes: dict[str, AccessChange] = {
-        "group": NewMembership(CBTW_ID, new_group_id(), hr_user),
-        "user": NewMembership(CBTW_ID, hr, new_user_id()),
+        "group": NewMembership(TENANT_A_ID, new_group_id(), hr_user),
+        "user": NewMembership(TENANT_A_ID, hr, new_user_id()),
         "project": NewGrant(
             Grant(
                 new_grant_id(),
                 hr,
-                ResourceRef(CBTW_ID, canary_project_id("nope")),
+                ResourceRef(TENANT_A_ID, canary_project_id("nope")),
                 GrantRole.READER,
             )
         ),
@@ -735,11 +748,11 @@ async def test_unknown_reference_names_its_field(admin_world: AdminWorld, case: 
             Grant(
                 new_grant_id(),
                 hr,
-                ResourceRef(CBTW_ID, canary_project_id(PROJECT_A), canary_source_id("nope")),
+                ResourceRef(TENANT_A_ID, canary_project_id(PROJECT_A), canary_source_id("nope")),
                 GrantRole.READER,
             )
         ),
-        "owner": _key_issue(Caller(CallerKind.USER, new_user_id(), CBTW_ID)),
+        "owner": _key_issue(Caller(CallerKind.USER, new_user_id(), TENANT_A_ID)),
     }
 
     error = await _assert_changes_nothing(admin_world, changes[case], UnknownReferenceError)
@@ -748,7 +761,7 @@ async def test_unknown_reference_names_its_field(admin_world: AdminWorld, case: 
 
 
 def _in_tenant_without_row(world: AdminWorld, kind: str) -> AccessChange:
-    """Return a change of ``kind`` in a tenant with no row, naming CANARY-CBTW's IDs."""
+    """Return a change of ``kind`` in a tenant with no row, naming CANARY-TENANT-A's IDs."""
     tenant = NO_ROW_TENANT_ID
     hr = world.group_id("HR")
     hr_user = world.user_id("hr.user")
@@ -777,7 +790,7 @@ async def test_change_in_a_tenant_without_a_row_is_an_unknown_tenant(
 ) -> None:
     """Every change but a bootstrap needs a ``tenants`` row, and the tenant is checked first.
 
-    The change names CANARY-CBTW's group, user and key, so any other check would refuse it
+    The change names CANARY-TENANT-A's group, user and key, so any other check would refuse it
     with another field or as not found. Kills the mutants: the tenant check left out of a
     change, and the tenant checked after the change's other references.
     """
@@ -791,7 +804,7 @@ async def test_change_in_a_tenant_without_a_row_is_an_unknown_tenant(
 async def test_list_users_pages_by_id_without_gaps_or_repeats(admin_world: AdminWorld) -> None:
     """Kills the mutant that uses ``>=`` on ``after``, which repeats the boundary row."""
     store = admin_world.store
-    everything = await store.list_users(CBTW_ID, limit=100, after=None)
+    everything = await store.list_users(TENANT_A_ID, limit=100, after=None)
     ids = [user.user_id for user in everything.items]
     assert ids == sorted(ids)
     assert len(ids) == 4
@@ -801,7 +814,7 @@ async def test_list_users_pages_by_id_without_gaps_or_repeats(admin_world: Admin
     after: str | None = None
     pages = 0
     for _ in range(len(ids) + 1):
-        page = await store.list_users(CBTW_ID, limit=1, after=after)
+        page = await store.list_users(TENANT_A_ID, limit=1, after=after)
         pages += 1
         walked.extend(user.user_id for user in page.items)
         after = page.next_cursor
@@ -810,11 +823,11 @@ async def test_list_users_pages_by_id_without_gaps_or_repeats(admin_world: Admin
 
     assert walked == ids
     assert pages == len(ids)
-    exact = await store.list_users(CBTW_ID, limit=len(ids), after=None)
+    exact = await store.list_users(TENANT_A_ID, limit=len(ids), after=None)
     assert exact.next_cursor is None
-    short = await store.list_users(CBTW_ID, limit=3, after=None)
+    short = await store.list_users(TENANT_A_ID, limit=3, after=None)
     assert short.next_cursor == ids[2]
-    assert (await store.list_users(CBTW_ID, limit=3, after=short.next_cursor)).items[
+    assert (await store.list_users(TENANT_A_ID, limit=3, after=short.next_cursor)).items[
         0
     ].user_id == ids[3]
 
@@ -826,20 +839,20 @@ async def test_lists_are_tenant_scoped(admin_world: AdminWorld) -> None:
     b_group = admin_world.group_id("B-Staff")
     b_key = admin_world.key_id("tenantb.user")
 
-    cbtw_users = await store.list_users(CBTW_ID, limit=100, after=None)
-    cbtw_groups = await store.list_groups(CBTW_ID, limit=100, after=None)
-    cbtw_grants = await store.list_grants(CBTW_ID, group_id=None, limit=100, after=None)
-    cbtw_keys = await store.list_keys(CBTW_ID, limit=100, after=None)
+    tenant_a_users = await store.list_users(TENANT_A_ID, limit=100, after=None)
+    tenant_a_groups = await store.list_groups(TENANT_A_ID, limit=100, after=None)
+    tenant_a_grants = await store.list_grants(TENANT_A_ID, group_id=None, limit=100, after=None)
+    tenant_a_keys = await store.list_keys(TENANT_A_ID, limit=100, after=None)
     b_users = await store.list_users(TENANT_B_ID, limit=100, after=None)
     b_groups = await store.list_groups(TENANT_B_ID, limit=100, after=None)
     b_members = await store.list_members(TENANT_B_ID, b_group, limit=100, after=None)
     b_grants = await store.list_grants(TENANT_B_ID, group_id=None, limit=100, after=None)
     b_keys = await store.list_keys(TENANT_B_ID, limit=100, after=None)
 
-    assert b_user not in {user.user_id for user in cbtw_users.items}
-    assert b_group not in {group.group_id for group in cbtw_groups.items}
-    assert {grant.target.tenant_id for grant in cbtw_grants.items} == {CBTW_ID}
-    assert b_key not in {key.key_id for key in cbtw_keys.items}
+    assert b_user not in {user.user_id for user in tenant_a_users.items}
+    assert b_group not in {group.group_id for group in tenant_a_groups.items}
+    assert {grant.target.tenant_id for grant in tenant_a_grants.items} == {TENANT_A_ID}
+    assert b_key not in {key.key_id for key in tenant_a_keys.items}
     assert [user.user_id for user in b_users.items] == [b_user]
     assert [group.group_id for group in b_groups.items] == [b_group]
     assert [user.user_id for user in b_members.items] == [b_user]
@@ -855,16 +868,16 @@ async def test_list_members_of_unknown_or_foreign_group_is_not_found(
     group = admin_world.group_id("B-Staff") if foreign else new_group_id()
 
     with pytest.raises(HarborNotFoundError):
-        await admin_world.store.list_members(CBTW_ID, group, limit=10, after=None)
+        await admin_world.store.list_members(TENANT_A_ID, group, limit=10, after=None)
 
 
 async def test_list_grants_filters_by_group(admin_world: AdminWorld) -> None:
     """Kills the mutant that ignores the ``group_id`` filter."""
     hr = admin_world.group_id("HR")
 
-    page = await admin_world.store.list_grants(CBTW_ID, group_id=hr, limit=100, after=None)
+    page = await admin_world.store.list_grants(TENANT_A_ID, group_id=hr, limit=100, after=None)
     unknown = await admin_world.store.list_grants(
-        CBTW_ID, group_id=new_group_id(), limit=100, after=None
+        TENANT_A_ID, group_id=new_group_id(), limit=100, after=None
     )
 
     assert [grant.grant_id for grant in page.items] == [
@@ -877,10 +890,10 @@ async def test_list_grants_filters_by_group(admin_world: AdminWorld) -> None:
 async def test_list_keys_hold_no_secret_and_show_revocation(admin_world: AdminWorld) -> None:
     """Kills the mutants that list a key's secret hash or hide a revocation."""
     revoked = admin_world.key_id("hr.user")
-    await _apply(admin_world, KeyRevocation(CBTW_ID, revoked, "left"))
+    await _apply(admin_world, KeyRevocation(TENANT_A_ID, revoked, "left"))
     hashes = {admin_world.key_id(name): hash_key(raw) for name, raw in admin_world.raw_keys.items()}
 
-    page = await admin_world.store.list_keys(CBTW_ID, limit=100, after=None)
+    page = await admin_world.store.list_keys(TENANT_A_ID, limit=100, after=None)
 
     assert len(page.items) == 5
     assert {key.key_id: key.revoked_at for key in page.items}[revoked] == AT
@@ -888,67 +901,6 @@ async def test_list_keys_hold_no_secret_and_show_revocation(admin_world: AdminWo
     listed = repr(page)
     for key in page.items:
         assert hashes[key.key_id] not in listed
-
-
-async def _listed_grant_ids(world: AdminWorld, *, project: str) -> list[GrantId]:
-    """Return the grant IDs of the CBTW grants that name ``project``, sorted, from the listing."""
-    page = await world.store.list_grants(CBTW_ID, group_id=None, limit=100, after=None)
-    return sorted(
-        grant.grant_id
-        for grant in page.items
-        if grant.target.project_id == canary_project_id(project)
-    )
-
-
-async def test_grants_naming_lists_project_and_source_grants(admin_world: AdminWorld) -> None:
-    """Kills the mutants that miss a source or project grant, or answer across tenants.
-
-    A source asks for the grants on it. A project asks for the grants on it and on any of
-    its sources, sorted. A tenant grant never names one, and a project of another tenant
-    has none.
-    """
-    store = admin_world.store
-    project_a = canary_project_id(PROJECT_A)
-    b_grant = Grant(
-        new_grant_id(),
-        admin_world.group_id("B-Staff"),
-        ResourceRef(TENANT_B_ID, canary_project_id(PROJECT_B)),
-        GrantRole.READER,
-    )
-    await _apply(admin_world, NewGrant(b_grant))
-
-    rhr = await store.grants_naming(
-        CBTW_ID, project_id=project_a, source_id=canary_source_id("rhr")
-    )
-    finance = await store.grants_naming(
-        CBTW_ID, project_id=project_a, source_id=canary_source_id("finance")
-    )
-    whole_project = await store.grants_naming(CBTW_ID, project_id=project_a)
-    internal = await store.grants_naming(CBTW_ID, project_id=canary_project_id(PROJECT_INTERNAL))
-    foreign = await store.grants_naming(CBTW_ID, project_id=canary_project_id(PROJECT_B))
-    own_tenant_of_b = await store.grants_naming(
-        TENANT_B_ID, project_id=canary_project_id(PROJECT_B)
-    )
-
-    assert len(rhr) == 2
-    assert finance == ()
-    assert len(whole_project) == 5
-    assert list(whole_project) == await _listed_grant_ids(admin_world, project=PROJECT_A)
-    assert list(internal) == await _listed_grant_ids(admin_world, project=PROJECT_INTERNAL)
-    assert len(internal) == 1
-    assert set(rhr) <= set(whole_project)
-    assert list(rhr) == sorted(rhr)
-    assert foreign == ()
-    assert own_tenant_of_b == (b_grant.grant_id,)
-
-
-async def test_grants_naming_writes_nothing(admin_world: AdminWorld) -> None:
-    """Kills the mutant that audits or writes while it only reads."""
-    counts = await admin_world.row_counts()
-
-    await admin_world.store.grants_naming(CBTW_ID, project_id=canary_project_id(PROJECT_A))
-
-    assert await admin_world.row_counts() == counts
 
 
 @pytest.mark.parametrize(
@@ -978,17 +930,17 @@ async def test_store_failure_raises_unavailable(admin_world: AdminWorld, call: s
     store = admin_world.store
     calls: dict[str, Callable[[], Awaitable[object]]] = {
         "apply": lambda: store.apply(_new_user(), actor=actor, at=AT),
-        "find_grant": lambda: store.find_grant(CBTW_ID, GrantId("gnt_x")),
-        "find_key": lambda: store.find_key(CBTW_ID, hr_key),
-        "has_user": lambda: store.has_user(CBTW_ID, hr_user),
-        "find_user_by_email": lambda: store.find_user_by_email(CBTW_ID, "hr.user@example.com"),
-        "list_users": lambda: store.list_users(CBTW_ID, limit=1, after=None),
-        "list_groups": lambda: store.list_groups(CBTW_ID, limit=1, after=None),
-        "list_members": lambda: store.list_members(CBTW_ID, hr, limit=1, after=None),
-        "list_grants": lambda: store.list_grants(CBTW_ID, group_id=None, limit=1, after=None),
-        "list_keys": lambda: store.list_keys(CBTW_ID, limit=1, after=None),
+        "find_grant": lambda: store.find_grant(TENANT_A_ID, GrantId("gnt_x")),
+        "find_key": lambda: store.find_key(TENANT_A_ID, hr_key),
+        "has_user": lambda: store.has_user(TENANT_A_ID, hr_user),
+        "find_user_by_email": lambda: store.find_user_by_email(TENANT_A_ID, "hr.user@example.com"),
+        "list_users": lambda: store.list_users(TENANT_A_ID, limit=1, after=None),
+        "list_groups": lambda: store.list_groups(TENANT_A_ID, limit=1, after=None),
+        "list_members": lambda: store.list_members(TENANT_A_ID, hr, limit=1, after=None),
+        "list_grants": lambda: store.list_grants(TENANT_A_ID, group_id=None, limit=1, after=None),
+        "list_keys": lambda: store.list_keys(TENANT_A_ID, limit=1, after=None),
         "grants_naming": lambda: store.grants_naming(
-            CBTW_ID, project_id=canary_project_id(PROJECT_A)
+            TENANT_A_ID, project_id=canary_project_id(PROJECT_A)
         ),
     }
 

@@ -369,17 +369,19 @@ class Served:
     Args:
         http: A client of the world's HTTP API.
         mcp: The world's MCP transport.
-        pacing: Seconds to wait before each request, for a rate-limited stack.
+        mcp_pacing: Seconds to wait before each MCP request, for a rate-limited stack. A
+            stack's ``http`` client paces itself.
     """
 
-    def __init__(self, http: httpx.AsyncClient, mcp: McpEndpoint, *, pacing: float = 0.0) -> None:
+    def __init__(
+        self, http: httpx.AsyncClient, mcp: McpEndpoint, *, mcp_pacing: float = 0.0
+    ) -> None:
         self._http = http
         self._mcp = mcp
-        self._pacing = pacing
+        self._mcp_pacing = mcp_pacing
 
     async def http(self, authorization: str | None, request: HttpRequest) -> httpx.Response:
         """Send one HTTP request with the given ``Authorization`` value, or none."""
-        await self._pace()
         headers = dict(request.headers)
         if authorization is not None:
             headers["Authorization"] = authorization
@@ -394,19 +396,19 @@ class Served:
     @asynccontextmanager
     async def session(self, authorization: str | None) -> AsyncIterator[McpSession]:
         """Open one MCP session with the given ``Authorization`` value, or none."""
-        await self._pace()
+        await self._pace_mcp()
         async with self._mcp.open_client(authorization) as client:
-            yield McpSession(client, self._pace)
+            yield McpSession(client, self._pace_mcp)
 
     async def initialize(self, authorization: str | None) -> httpx.Response:
         """Send one raw MCP ``initialize`` request with the given ``Authorization`` value."""
-        await self._pace()
+        await self._pace_mcp()
         return await self._mcp.initialize(authorization)
 
-    async def _pace(self) -> None:
-        """Wait the pacing before a request, which is zero in process."""
-        if self._pacing:
-            await asyncio.sleep(self._pacing)
+    async def _pace_mcp(self) -> None:
+        """Wait the pacing before an MCP request, which is zero in process."""
+        if self._mcp_pacing:
+            await asyncio.sleep(self._mcp_pacing)
 
 
 class Surfaces(Protocol):
@@ -424,7 +426,7 @@ class Surfaces(Protocol):
 
     @property
     def admin_key(self) -> str:
-        """The raw key of CANARY-CBTW's tenant admin."""
+        """The raw key of CANARY-TENANT-A's tenant admin."""
         ...
 
     @property
@@ -475,7 +477,7 @@ class IssuedServiceKey:
 
 
 class TenantAdmin:
-    """CANARY-CBTW's tenant admin, acting through the HTTP admin API of one served world.
+    """CANARY-TENANT-A's tenant admin, acting through the HTTP admin API of one served world.
 
     Every call checks its status, so a refused admin step fails the test where it happens.
 
@@ -531,6 +533,11 @@ class TenantAdmin:
         issued = await self._sent(HttpRequest("POST", ADMIN_KEYS, body), 201)
         return IssuedServiceKey(str(issued["key_id"]), str(issued["secret"]))
 
+    async def live_keys(self, group_id: str) -> list[Mapping[str, object]]:
+        """Return every key of the group that is not revoked, without its secret."""
+        keys = await self._listed(ADMIN_KEYS, {})
+        return [key for key in keys if key["owner_id"] == group_id and key["revoked_at"] is None]
+
     async def revoke_key(self, key_id: str) -> None:
         """Revoke a key."""
         await self._sent(HttpRequest("DELETE", f"{ADMIN_KEYS}/{key_id}"), 204)
@@ -560,23 +567,51 @@ class TenantAdmin:
             query = {**query, "cursor": cursor}
 
 
-def cpm_target(ids: CorpusIds) -> Mapping[str, str]:
-    """Return the CPM source as a grant target: its project's ID and its own."""
-    return {"project_id": ids.project_ids[PROJECT_A], "source_id": ids.source_ids["cpm"]}
+def employees_target(ids: CorpusIds) -> Mapping[str, str]:
+    """Return the EMPLOYEES source as a grant target: its project's ID and its own."""
+    return {"project_id": ids.project_ids[PROJECT_A], "source_id": ids.source_ids["employees"]}
 
 
-async def revoke_hr_cpm(admin: TenantAdmin, ids: CorpusIds) -> None:
-    """Revoke the HR group's reader grant on the CPM source."""
-    hr = await admin.group_id(HR_GROUP)
-    source_id = ids.source_ids["cpm"]
-    grants = await admin.grants(hr)
-    (grant_id,) = [str(grant["grant_id"]) for grant in grants if grant["source_id"] == source_id]
+async def _hr_employees_grants(admin: TenantAdmin, ids: CorpusIds) -> list[str]:
+    """Return the ID of each grant the HR group holds on the EMPLOYEES source."""
+    source_id = ids.source_ids["employees"]
+    grants = await admin.grants(await admin.group_id(HR_GROUP))
+    return [str(grant["grant_id"]) for grant in grants if grant["source_id"] == source_id]
+
+
+async def revoke_hr_employees(admin: TenantAdmin, ids: CorpusIds) -> None:
+    """Revoke the HR group's reader grant on the EMPLOYEES source."""
+    (grant_id,) = await _hr_employees_grants(admin, ids)
     await admin.revoke_grant(grant_id)
 
 
-async def restore_hr_cpm(admin: TenantAdmin, ids: CorpusIds) -> None:
-    """Give the HR group its reader grant on the CPM source back."""
-    await admin.grant(await admin.group_id(HR_GROUP), cpm_target(ids))
+@asynccontextmanager
+async def hr_employees_kept(
+    admin: TenantAdmin, surfaces: Surfaces, found: Callable[[], Awaitable[bool]]
+) -> AsyncIterator[None]:
+    """Let the block revoke HR's reader grant on EMPLOYEES, and give it back however it ends.
+
+    A revocation whose answer was lost may still have been applied, so the grant is looked
+    up, never assumed. It is given back before the block too, because an interrupted run may
+    have left it missing. Each time, both surfaces must find EMPLOYEES again before anything
+    else reads the world.
+
+    Args:
+        admin: The tenant admin.
+        surfaces: Both transports of the world.
+        found: Tells whether both surfaces find EMPLOYEES for a member of HR.
+    """
+
+    async def restore() -> None:
+        if not await _hr_employees_grants(admin, surfaces):
+            await admin.grant(await admin.group_id(HR_GROUP), employees_target(surfaces))
+        assert await surfaces.past_ttl(found), "HR does not read EMPLOYEES again"
+
+    await restore()
+    try:
+        yield
+    finally:
+        await restore()
 
 
 @asynccontextmanager
@@ -585,10 +620,10 @@ async def migrated_key(admin: TenantAdmin) -> AsyncIterator[str]:
 
     Moving keys off ``"*"`` gave each one a service group ``mcp-<owner>`` with a reader
     grant on its own tenant only. This key is that shape: a service key of the group
-    ``mcp-legacy-all`` that reads CANARY-CBTW whole and holds no grant over every tenant.
+    ``mcp-legacy-all`` that reads CANARY-TENANT-A whole and holds no grant over every tenant.
     A group that a key, even a revoked one, still names cannot be deleted, so every run
-    reuses that one group and leaves it with no grant and no live key. A grant an
-    interrupted run left is revoked first.
+    reuses that one group and leaves it with no grant and no live key of its own. What an
+    interrupted run left is revoked first, or its key would read the tenant again.
 
     Args:
         admin: The tenant admin.
@@ -597,17 +632,25 @@ async def migrated_key(admin: TenantAdmin) -> AsyncIterator[str]:
         str: The raw key.
     """
     group_id = await admin.group_id_or_new(MIGRATED_GROUP)
-    for leftover in await admin.grants(group_id):
-        await admin.revoke_grant(str(leftover["grant_id"]))
-    grant_id = await admin.grant(group_id, {})
+    await _clear_migrated_group(admin, group_id)
     try:
+        await admin.grant(group_id, {})
         issued = await admin.issue_service_key(group_id, f"{MIGRATED_GROUP}-{secrets.token_hex(4)}")
-        try:
-            yield issued.secret
-        finally:
-            await admin.revoke_key(issued.key_id)
+        yield issued.secret
     finally:
-        await admin.revoke_grant(grant_id)
+        await _clear_migrated_group(admin, group_id)
+
+
+async def _clear_migrated_group(admin: TenantAdmin, group_id: str) -> None:
+    """Revoke every live key ``migrated_key`` ever issued, then every grant of the group.
+
+    Both are looked up, so one whose creation succeeded but lost its answer goes too.
+    """
+    for key in await admin.live_keys(group_id):
+        if str(key["name"]).startswith(f"{MIGRATED_GROUP}-"):
+            await admin.revoke_key(str(key["key_id"]))
+    for grant in await admin.grants(group_id):
+        await admin.revoke_grant(str(grant["grant_id"]))
 
 
 async def revoked_key(admin: TenantAdmin, group_name: str) -> str:

@@ -84,16 +84,24 @@ def names_acl_mark(node: ast.AST) -> bool:
 
 
 def _pytestmarks(body: Sequence[ast.stmt]) -> list[ast.expr]:
-    """Return the values assigned to ``pytestmark`` in a module or class body."""
-    return [
-        statement.value
-        for statement in body
-        if isinstance(statement, ast.Assign)
-        and any(
-            isinstance(target, ast.Name) and target.id == _PYTESTMARK
-            for target in statement.targets
-        )
-    ]
+    """Return the last value a module or class body assigns to ``pytestmark``, if any.
+
+    An annotated assignment counts. An earlier value is left out, since pytest reads only
+    the last one.
+    """
+    values: list[ast.expr] = []
+    for statement in body:
+        if isinstance(statement, ast.Assign):
+            targets = statement.targets
+        elif isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+        else:
+            continue
+        if statement.value is not None and any(
+            isinstance(target, ast.Name) and target.id == _PYTESTMARK for target in targets
+        ):
+            values = [statement.value]
+    return values
 
 
 def body_marks_acl(body: Sequence[ast.stmt]) -> bool:

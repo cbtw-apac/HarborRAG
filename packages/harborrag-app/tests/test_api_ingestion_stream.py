@@ -62,11 +62,12 @@ def _sse_frames_with_id(body: str) -> list[tuple[str, dict[str, object], str | N
     return frames
 
 
-async def _key_still_valid() -> None:
-    """A key check that always passes, for streams whose key is never revoked."""
+async def _key_still_valid() -> float:
+    """A key check that always passes for ten minutes, for streams whose key stays valid."""
+    return 600.0
 
 
-_PASSING_RECHECK = StreamRecheck(_key_still_valid, interval_seconds=600.0, checked_at=0.0)
+_PASSING_RECHECK = StreamRecheck(_key_still_valid, due_at=0.0)
 """The re-check a directly called route gets: it runs once at once, then every ten minutes."""
 
 
@@ -425,13 +426,20 @@ async def test_a_quiet_run_pings_and_outlives_the_request_timeout(
     monkeypatch: pytest.MonkeyPatch,
     access: AccessFixture,
 ) -> None:
-    """The stream deadline is longer than the request deadline: the stream must not be cut."""
+    """The stream deadline is longer than the request deadline: the stream must not be cut.
+
+    The window is timed from the moment the stream opens, not from the request: a fresh
+    app sets up its routes on its first request, and on a loaded CI runner that one-off
+    work took most of the heartbeat budget. The stream still has to outlive the request
+    deadline, which the window covers with room to spare.
+    """
     monkeypatch.setattr("harborrag_app.api.v1.ingestion.routes.HEARTBEAT_SECONDS", 0.2)
     monkeypatch.setattr(api_app, "select_app_service", lambda: (_QuietAppService(), "test"))
     settings = ApiSettings(api_request_timeout_seconds=1.0, api_stream_timeout_seconds=5.0)
     app = create_fastapi_app(settings)
     sent: list[dict[str, object]] = []
     closed = asyncio.Event()
+    stream_opened = asyncio.Event()
 
     requested = False
 
@@ -445,6 +453,8 @@ async def test_a_quiet_run_pings_and_outlives_the_request_timeout(
 
     async def send(message: dict[str, object]) -> None:
         sent.append(message)
+        if message["type"] == "http.response.start":
+            stream_opened.set()
 
     scope = {
         "type": "http",
@@ -467,6 +477,7 @@ async def test_a_quiet_run_pings_and_outlives_the_request_timeout(
     }
     async with app.router.lifespan_context(app):
         call = asyncio.ensure_future(app(scope, receive, send))
+        await asyncio.wait_for(stream_opened.wait(), timeout=10)
         await asyncio.sleep(1.6)
         still_open = not call.done()
         call.cancel()

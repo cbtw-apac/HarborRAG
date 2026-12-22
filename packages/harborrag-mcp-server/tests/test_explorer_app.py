@@ -7,12 +7,15 @@ import re
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
+import fastmcp
 import pytest
 from acl_support import CanaryAccess, reader_callers, tenant_reader
 from catalog_support import CLOSED_ON_MCP, EXPECTED_READER_TOOLS
 from test_reader_tools import FakeReaderKnowledge
 
+from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.domain.retrieval import RetrievalResult
+from harborrag_core.security.grants import CallerAccess
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import McpConfigurationStore
 from harborrag_mcp_server.server import create_explorer_server, create_mcp_server
@@ -26,9 +29,6 @@ from harborrag_mcp_server.server.server import McpServer
 
 pytestmark = pytest.mark.unit
 
-fastmcp = pytest.importorskip("fastmcp")
-pytest.importorskip("prefab_ui")
-
 EXPLORER_TOOLS = [
     "explorer_search",
     "explorer_read",
@@ -36,6 +36,12 @@ EXPLORER_TOOLS = [
     EXPLORER_ENTRY_TOOL,
 ]
 """The Explorer's tools; the graph backend drops out while its reader tools are closed."""
+
+
+@pytest.fixture(autouse=True)
+def _ui_installed() -> None:
+    """Skip each test, not the module, without the ``ui`` extra, so strict ACL runs see it."""
+    pytest.importorskip("prefab_ui")
 
 
 def _hit(chunk_id: str, text: str, score: float) -> RetrievalResult:
@@ -295,6 +301,93 @@ async def test_graph_resolution_preserves_ambiguity() -> None:
     graph = result.structured_content
     assert [row["node_key"] for row in graph["candidates"]] == ["node-1", "node-2"]
     assert graph["summary"].startswith("ambiguous")
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_tenantless_backend_call_needs_a_caller() -> None:
+    """Without a caller, a backend call that names no tenant is refused and audited.
+
+    Kills: the refusal left out of the audit trail, and the error's own message sent
+    instead of the fixed refusal text.
+    """
+    runtime = _Runtime()
+    registry = _registry(runtime)
+    explorer = create_explorer_server(registry=registry, allow_unauthenticated_local=True)
+    async with fastmcp.Client(explorer) as client:
+        result = await client.call_tool(
+            "explorer_browse", {"kind": "sources"}, raise_on_error=False
+        )
+
+    assert result.is_error is True
+    assert result.content[0].text == "unauthenticated: invalid API key"
+    assert runtime.knowledge.source_requests == []
+    assert [
+        (entry["principal_id"], entry.get("error_type"))
+        for entry in _audited(registry, "explorer_browse")
+    ] == [("unauthenticated", None), ("unauthenticated", "HarborAuthError")]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_refusal_group_from_the_caller_source_is_refused_and_audited() -> None:
+    """A group holding an access error from the caller source answers as its refusal.
+
+    Kills: the Explorer classifying the caller's refusal by an exception type tuple, which
+    lets the group escape unaudited instead of answering ``unavailable``.
+    """
+    runtime = _Runtime()
+    registry = _registry(runtime)
+
+    async def callers() -> CallerAccess:
+        raise ExceptionGroup("task group", [HarborAuthorizationUnavailableError("tenant-1")])
+
+    explorer = create_explorer_server(
+        registry=registry, callers=callers, allow_unauthenticated_local=True
+    )
+    async with fastmcp.Client(explorer) as client:
+        result = await client.call_tool(
+            "explorer_browse", {"kind": "sources"}, raise_on_error=False
+        )
+
+    assert result.is_error is True
+    assert result.content[0].text == "unavailable: permissions could not be read; retry later"
+    assert runtime.knowledge.source_requests == []
+    assert [
+        (entry["principal_id"], entry.get("error_type"))
+        for entry in _audited(registry, "explorer_browse")
+    ] == [("unauthenticated", None), ("unauthenticated", "ExceptionGroup")]
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_the_callers_tenant_fills_a_tenantless_call_and_cannot_be_widened() -> None:
+    """A tenantless call runs in the caller's own tenant, and a tenant outside it is refused.
+
+    Kills: the Explorer reading the tenant from token claims, and a typed tenant trusted
+    without the access check.
+    """
+    keys = tenant_reader("tenant-1")
+    runtime = _Runtime()
+    registry = _registry(runtime)
+    registry.access = keys.service
+    async with fastmcp.Client(_explorer(registry, keys)) as client:
+        listed = await client.call_tool("explorer_browse", {"kind": "sources"})
+        refused = await client.call_tool(
+            "explorer_browse", {"kind": "sources", "tenant_id": "tenant-2"}, raise_on_error=False
+        )
+
+    assert listed.structured_content["rows"][0]["name"] == "Local source 1"
+    assert refused.is_error is True
+    assert refused.content[0].text == "not_found: not found"
+    (request,) = runtime.knowledge.source_requests
+    assert request.access.tenant_id == "tenant-1"
+    refusals = [
+        entry
+        for entry in _audited(registry, "list_sources")
+        if entry.get("error_type") == "HarborNotFoundError"
+    ]
+    assert refusals, "a refused explorer call must leave an audit record"
 
 
 def _configured(tmp_path, yaml: str) -> McpServer:

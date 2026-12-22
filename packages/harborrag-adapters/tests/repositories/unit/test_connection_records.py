@@ -24,6 +24,7 @@ from harborrag_adapters.repositories.database.ingestion_control.summary_schema i
     SUMMARY_SCOPES,
 )
 from harborrag_core.chunking import ConnectorType
+from harborrag_core.contracts.errors import HarborConflictError
 from harborrag_core.ingestion import (
     CleanupJobState,
     IngestionTask,
@@ -255,16 +256,8 @@ async def _move_job(
 
 
 @pytest.mark.asyncio
-async def test_purge_keeps_each_unfinished_cleanup_job_and_its_manifest(tmp_path: Path) -> None:
-    """A purge deletes only finished cleanup jobs, and only manifests no unfinished job needs.
-
-    A pending, running or failed job keeps its row and its version's manifest, so the worker
-    that holds the running one still finds the manifest and completes the job. A completed
-    or cancelled job goes, with its manifest.
-
-    Mutant killed: the purge's status filter removed, which deletes a running job and its
-    manifest, so its worker deletes no point and cannot complete the job.
-    """
+async def test_purge_preserves_retryable_cleanup_until_all_jobs_finish(tmp_path: Path) -> None:
+    """Unfinished jobs need the document join, as well as the manifest, for retry."""
     control_plane = make_control_plane(tmp_path)
     async with control_plane:
         await control_plane.source_scans.register_scope(
@@ -283,15 +276,42 @@ async def test_purge_keeps_each_unfinished_cleanup_job_and_its_manifest(tmp_path
             )
             await _move_job(reliability, str(jobs[state].cleanup_job_id), state)
 
-        await control_plane.connection_records.purge(tenant_id="DEFAULT", connection_id="wiki")
+        records = control_plane.connection_records
+        key = {"tenant_id": "DEFAULT", "connection_id": "wiki"}
+        unfinished = sorted(
+            str(jobs[state].document_id)
+            for state in (CleanupJobState.PENDING, CleanupJobState.FAILED, CleanupJobState.RUNNING)
+        )
+        assert await records.unfinished_document_ids(**key, limit=1) == unfinished[:1]
+        assert await records.unfinished_document_ids(**key, limit=10) == unfinished
+        assert not await records.unfinished_document_ids(
+            tenant_id="OTHER", connection_id="wiki", limit=10
+        )
+        assert not await records.unfinished_document_ids(
+            tenant_id="DEFAULT", connection_id="other", limit=10
+        )
+        with pytest.raises(ValueError, match="positive"):
+            await records.unfinished_document_ids(**key, limit=0)
+        with pytest.raises(HarborConflictError):
+            await records.purge(**key)
 
-        unfinished = (CleanupJobState.PENDING, CleanupJobState.RUNNING, CleanupJobState.FAILED)
-        kept = {str(jobs[state].document_id): 1 for state in unfinished}
-        assert await _counts(tmp_path, PROJECTION_CLEANUP_JOBS, "document_id") == kept
-        assert await _counts(tmp_path, PROJECTION_MANIFESTS, "document_id") == kept
+        all_documents = {str(job.document_id): 1 for job in jobs.values()}
+        assert await _counts(tmp_path, PROJECTION_CLEANUP_JOBS, "document_id") == all_documents
+        assert await _counts(tmp_path, PROJECTION_MANIFESTS, "document_id") == all_documents
         running = jobs[CleanupJobState.RUNNING]
-        assert await reliability.projection_manifest(str(running.document_version_id)) is not None
-        await reliability.complete_cleanup(str(running.cleanup_job_id))
+        await reliability.fail_cleanup(str(running.cleanup_job_id), safe_error_code="worker_failed")
+        pending = await reliability.pending_cleanup_jobs(tenant_id="DEFAULT")
+        assert sorted(str(job.document_id) for job in pending) == unfinished
+        with pytest.raises(HarborConflictError):
+            await records.purge(**key)
+        for retry in pending:
+            assert await reliability.claim_cleanup(str(retry.cleanup_job_id))
+            await reliability.complete_cleanup(str(retry.cleanup_job_id))
+        assert await records.unfinished_document_ids(**key, limit=10) == []
+        await records.purge(**key)
+        assert await records.document_ids(**key) == []
+        assert await _counts(tmp_path, PROJECTION_CLEANUP_JOBS, "document_id") == {}
+        assert await _counts(tmp_path, PROJECTION_MANIFESTS, "document_id") == {}
 
 
 def _lock_or_delete(statement: Executable) -> str | None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from acl_support import reader_callers, reader_context, tenant_reader
@@ -16,12 +17,15 @@ from harborrag_core.ingestion import (
     KnowledgeNodeKind,
     ReadableSource,
 )
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.ingestion.source_catalog import SourceEntityFacet
 from harborrag_engine.tools.reader_catalog import (
     FETCH_EVIDENCE_SPEC,
     GET_DOCUMENT_CONTEXT_SPEC,
     LIST_SOURCES_SPEC,
 )
+from harborrag_mcp_server.audit import McpAuditLog
+from harborrag_mcp_server.configuration import McpConfigurationStore
 from harborrag_mcp_server.server import McpServer, create_mcp_server
 from harborrag_runtime.reader_contracts import (
     DOCUMENT_CONTEXT_LIMIT,
@@ -135,6 +139,7 @@ class FakeReaderKnowledge:
                 else ()
             ),
             entity_summaries="idle" if page == 1 else "disabled",
+            labels=SourceLabels("tenant-1", "prj_1", f"src_{page}"),
         )
         return SourceListResponse(f"sources-{page}", (value,), has_more=page == 1)
 
@@ -304,7 +309,10 @@ async def test_document_cursor_is_owner_bound_and_keeps_one_version() -> None:
 
 @pytest.mark.asyncio
 async def test_source_pagination_is_explicit() -> None:
-    """Sources page with a cursor, and each shows the facet vocabulary of its entities."""
+    """Sources page with a cursor, and each shows the facet vocabulary of its entities.
+
+    Mutant killed: a cursor that keeps the scope alone, which skips its other sources.
+    """
     runtime = FakeRuntime()
     server = McpServer(runtime=runtime)  # type: ignore[arg-type]
     sources = await server.call_tool(
@@ -318,6 +326,8 @@ async def test_source_pagination_is_explicit() -> None:
 
     assert [item["source_id"] for item in sources["sources"]] == ["source-1"]
     assert [item["source_id"] for item in next_sources["sources"]] == ["source-2"]
+    resumed = runtime.knowledge.source_requests[-1]
+    assert (resumed.after_source_scope_id, resumed.after_labels) == ("source-1", ("prj_1", "src_1"))
     assert sources["sources"][0]["entity_facets"] == [
         {"name": "skill_set", "type": "text", "field": "Skill Set"}
     ]
@@ -327,6 +337,51 @@ async def test_source_pagination_is_explicit() -> None:
     jsonschema = pytest.importorskip("jsonschema")
     jsonschema.validate(sources, LIST_SOURCES_SPEC.output_schema)
     jsonschema.validate(next_sources, LIST_SOURCES_SPEC.output_schema)
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_alone_continues_a_page_of_another_size(tmp_path: Path) -> None:
+    """With the shipped defaults, a cursor is enough to read on from a page the caller sized.
+
+    Mutant killed: the configured default page size sent along with the cursor, which reads
+    as another request and is refused.
+    """
+    runtime = FakeRuntime()
+    server = McpServer(runtime=runtime)  # type: ignore[arg-type]
+    server.configuration = McpConfigurationStore.load(
+        path=Path(__file__).resolve().parents[3] / "config/mcp/server.yaml",
+        specs=[tool.spec for tool in server.tools or ()],
+        audit=McpAuditLog(path=tmp_path / "audit.jsonl"),
+        environment={},
+    )
+    context = reader_context("tenant-1")
+    sources = await server.call_tool("list_sources", {"limit": 1}, context=context)
+    document = {"document_id": "document-1"}
+    window = await server.call_tool(
+        "get_document_context", {**document, "limit": 1, "include_outline": True}, context=context
+    )
+
+    more_sources = await server.call_tool(
+        "list_sources", {"cursor": sources["next_cursor"]}, context=context
+    )
+    more_text = await server.call_tool(
+        "get_document_context", {**document, "cursor": window["next_cursor"]}, context=context
+    )
+
+    assert [item["source_id"] for item in more_sources["sources"]] == ["source-2"]
+    assert [item["chunk_id"] for item in more_text["chunks"]] == ["chunk-2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["project_ids", "source_ids"])
+async def test_a_trusted_context_refuses_narrowing_it_would_not_apply(field: str) -> None:
+    """Mutant killed: the lists ignored, so the call searches everything the context reaches."""
+    server = McpServer(runtime=FakeRuntime())  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="need a key"):
+        await server.call_tool(
+            "vector_search", {"query": "q", field: ["one"]}, context=reader_context("tenant-1")
+        )
 
 
 @CLOSED_ON_MCP

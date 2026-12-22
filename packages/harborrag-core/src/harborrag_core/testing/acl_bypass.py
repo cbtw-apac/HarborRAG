@@ -48,7 +48,7 @@ BYPASS_TESTS: tuple[BypassRow, ...] = (
         expected="Not found",
         tests=(
             "packages/harborrag-engine/tests/security/test_access_service_requests.py::test_check_request_out_of_scope_targets_raise_identical_not_found",
-            "packages/harborrag-runtime/tests/acl/test_canary_search.py::test_narrowing_to_cpm_is_not_found_and_a_source_filter_only_narrows",
+            "packages/harborrag-runtime/tests/acl/test_canary_search.py::test_narrowing_to_employees_is_not_found_and_a_source_filter_only_narrows",
         ),
     ),
     BypassRow(
@@ -92,7 +92,7 @@ BYPASS_TESTS: tuple[BypassRow, ...] = (
         bypass="Stale data in Qdrant",
         expected="Dropped by the final check, alert raised",
         tests=(
-            "packages/harborrag-runtime/tests/acl/test_canary_search.py::test_superseded_cpm_version_dropped_and_counted_once",
+            "packages/harborrag-runtime/tests/acl/test_canary_search.py::test_superseded_employees_version_dropped_and_counted_once",
             "packages/harborrag-runtime/tests/acl/test_canary_search.py::test_drift_point_dropped_as_out_of_scope_and_invisible",
             "tests/test_access_observability_assets.py::test_access_alerts_watch_the_translated_names_and_reasons",
             "tests/test_access_observability_assets.py::test_access_alert_rules_pass_promtool",
@@ -105,7 +105,7 @@ BYPASS_TESTS: tuple[BypassRow, ...] = (
         tests=(
             "packages/harborrag-engine/tests/security/test_access_service.py::test_revoked_grant_invisible_after_ttl",
             "packages/harborrag-adapters/tests/acl/test_access_service_over_sql.py::test_revoked_grant_invisible_after_ttl_over_sql",
-            "packages/harborrag-runtime/tests/acl/test_canary_reset_world.py::test_revoked_hr_cpm_grant_drops_cpm_without_touching_vectors",
+            "packages/harborrag-runtime/tests/acl/test_canary_reset_world.py::test_revoked_hr_employees_grant_drops_employees_without_touching_vectors",
         ),
     ),
     BypassRow(
@@ -260,7 +260,7 @@ BYPASS_TESTS: tuple[BypassRow, ...] = (
         expected="Every cell passes",
         tests=(
             "packages/harborrag-app/tests/acl_e2e/test_http_leak_matrix.py::test_leak_matrix",
-            "packages/harborrag-app/tests/acl_e2e/test_http_demo_checklist.py::test_demo_revoke_hr_cpm_grant_drops_cpm_within_ttl_no_reembed_one_audit_row",
+            "packages/harborrag-app/tests/acl_e2e/test_http_demo_checklist.py::test_demo_revoke_hr_employees_grant_drops_employees_within_ttl_no_reembed_one_audit_row",
             "packages/harborrag-app/tests/acl_e2e/test_http_fail_closed.py::test_demo_postgres_stopped_every_key_503_never_unfiltered",
         ),
     ),

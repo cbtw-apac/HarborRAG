@@ -1,7 +1,6 @@
 # Python SDK
 
-Ingest sources, retrieve passages, walk the knowledge graph and chat from your own
-Python code. `HarborRAG` is an async context manager that exposes service facades over
+Ingest sources, retrieve passages and chat from your own Python code. `HarborRAG` is an async context manager that exposes service facades over
 one configured runtime: `ingestion`, `retrieval`, `graph` and `chat`, plus `knowledge`
 for evidence and document reads and `memory` for conversation context.
 
@@ -41,6 +40,7 @@ import asyncio
 
 from harborrag import (
     AccessContext,
+    AccessScope,
     ExecutionMode,
     HarborRAG,
     HarborRAGConfig,
@@ -51,7 +51,9 @@ from harborrag import (
 
 async def main() -> None:
     access = AccessContext(
-        principal_id="user-1", tenant_id="DEFAULT", corpus_mode="tenant_shared"
+        principal_id="user-1",
+        tenant_id="DEFAULT",
+        scope=AccessScope.whole_tenant("DEFAULT"),
     )
 
     config = HarborRAGConfig(execution_mode=ExecutionMode.TEMPORAL)
@@ -102,9 +104,8 @@ passages.
   data; see [Tenant and workspace status](../configuration/workspace-mode.md). The SDK
   trusts the context it is given, so your application must authenticate the caller and
   check its tenant before it builds one.
-- `corpus_mode="tenant_shared"` lets this caller read every published document of the
-  tenant. Without it, the search returns only documents the caller has imported
-  permission snapshots for, which is nothing on a fresh stack; see
+- `scope=AccessScope.whole_tenant("DEFAULT")` lets this caller read every published
+  document of the tenant. Without a scope the search returns nothing; see
   [Retrieval](#retrieval).
 - `harborrag-workspace` is the `source_key` of the shipped local-folder connection when
   it was imported from `config/sources/connectors.yaml`. On a stack whose connections
@@ -182,7 +183,6 @@ response = await harbor.retrieval.search(
         query="how is chunking configured",
         top_k=10,
         lane=RetrievalLane.HYBRID,
-        observe_graph=True,
     )
 )
 print(response.lane, response.request_id)
@@ -193,11 +193,11 @@ Lanes are `DENSE`, `SPARSE` and `HYBRID` (the default). Results resolve against 
 authoritative active document version, so a superseded version is never returned, even
 while a reindex is in flight.
 
-`AccessContext.corpus_mode` decides which documents the search may return. The default,
-`source_acl`, returns only documents the principal has current permission snapshots
-for, so a fresh corpus without imported permissions returns nothing. Pass
-`corpus_mode="tenant_shared"` only when your application has decided that the caller may
-read every published document of the tenant. See
+`AccessContext.scope` decides which documents the search may return, whatever the
+`corpus_mode`: those of the projects and sources the scope covers.
+`AccessScope.whole_tenant("DEFAULT")` covers the whole tenant. Without a scope the search
+returns nothing. The search does not read per-document permission snapshots, so give a
+caller a scope only when it may read every document the scope covers. See
 [Tenant and workspace status](../configuration/workspace-mode.md).
 
 `rerank=True` reorders the passages with the `rerank` model of
@@ -207,24 +207,12 @@ request only; the `retrieval.rerank` runtime setting is read by chat, not by the
 Without a `rerank` section, the request is served in retrieval order and a warning is
 logged. See [Rerank chat retrieval](../configuration/runtime-settings.md#rerank-chat-retrieval).
 
-`harbor.retrieval.find_entities(...)` ranks source entities instead of passages.
-
 ## Graph
 
-```python
-from harborrag import GraphTripletQuery, GraphTripletRequest
-
-triplets = await harbor.graph.search_triplets(
-    GraphTripletRequest(access=access, query=GraphTripletQuery(subject="<subject>", limit=10))
-)
-```
-
-A triplet query needs at least one of `subject`, `predicate` or `object`.
-`harbor.graph.find_paths(GraphPathRequest(...))` and
-`harbor.graph.expand_subgraph(GraphSubgraphRequest(...))` follow the same pattern with
-`GraphPathQuery` and `GraphSubgraphQuery`. Each request takes the access context and a
-query, only readable records come back, and each response carries its payload plus
-`diagnostics`.
+Graph reads are closed, because they do not check the caller's scope yet.
+`harbor.graph.search_triplets`, `find_paths` and `expand_subgraph`,
+`harbor.retrieval.find_entities`, `harbor.knowledge.resolve_graph_nodes` and a search with a
+graph option raise `GraphSearchClosedError`.
 
 ## Chat
 
@@ -274,7 +262,7 @@ stored connection. To ingest it, create a connection through the API or
 ## What needs backing services
 
 Building `HarborRAG(...)` or `HarborRAG.from_config(...)` and the request objects needs
-no services. Running ingestion, retrieval, graph or chat calls needs the configured
+no services. Running ingestion, retrieval or chat calls needs the configured
 stores and model provider; see [Deployment](../../developers/deployment/README.md).
 
 ## Related

@@ -146,12 +146,14 @@ only decrease, and a reduction must update `.ruff-complexity-baseline.json` with
 `uv run python scripts/check_ruff_complexity.py --write-baseline`. `make file-length` keeps
 every Python file at 1000 lines or fewer. `uv run make help` lists every target.
 
-The CI quality workflow runs Ruff lint, the complexity ratchet, the file-length check,
-import-linter, type checking, dependency direction and compilation. The test workflow runs
-each package suite once, then combines their coverage for the same 90% gate that
-`make coverage` applies locally; it also runs the website and release-tooling tests with
-their own coverage floors. Configure branch protection to require the
-`Quality Gates / build-test` and `Test and Coverage / Test Summary` statuses.
+Open a draft pull request while iterating on a feature branch. Each update checks lint,
+types, website and release tooling, and affected packages. Mark it ready for review to
+trigger merge checks. A later commit starts fresh checks and cancels the previous run.
+Full validation includes a combined 90% coverage gate and isolated access-control tests.
+It runs on the ready pull request or the required merge queue, and on pushes to
+`main`, `dev/**` and `release/**`. See
+[CI scope and schedules](docs/developers/testing/README.md#ci-scope-and-schedules)
+for branch rules, required checks and how to read timing reports.
 
 ## Git hooks
 

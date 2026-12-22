@@ -27,9 +27,9 @@ from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security.access_rules import LocatedResources, Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
+    TENANT_A,
     TENANT_B,
     ExpectedAccess,
 )
@@ -64,11 +64,15 @@ pytestmark = [pytest.mark.acl, pytest.mark.asyncio(loop_scope="module")]
 
 ENG_USER = "eng.user"
 HR_USER = "hr.user"
+MISSING_TENANT = "CANARY-NOPE"
+"""A tenant that does not exist."""
 NOT_FOUND_TEXT = "not_found: not found"
 """The whole text of an MCP call refused as outside the grants."""
-CBTW_KEYS = tuple(key.name for key in CANARY_CORPUS.keys if key.tenant_id == CBTW)
+TENANT_A_KEYS = tuple(key.name for key in CANARY_CORPUS.keys if key.tenant_id == TENANT_A)
 CANARY_TOKEN = re.compile(r"CANARY(?:-[A-Z]+)+")
-"""A canary token, such as ``CANARY-CPM`` or ``CANARY-CPM-SUPERSEDED``, matched whole."""
+"""A canary token, such as ``CANARY-EMPLOYEES`` or ``CANARY-EMPLOYEES-SUPERSEDED``, matched whole."""
+DOCUMENT_ID = re.compile(r"document:[0-9a-f]{64}|doc_canary_[\w-]+\.md")
+"""A document's ID, as ingestion gives it on a stack or as the in-process corpus names it."""
 DOCUMENTS_PER_SOURCE = 3
 """Each corpus source holds its canary document and two notes."""
 GRANTED_NARROWINGS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -81,7 +85,7 @@ eng.user's grants cover the technical source of project A but not the project, s
 project A narrows to that one source.
 """
 REFUSED_NARROWINGS: tuple[tuple[str, str], ...] = (
-    ("source_ids", "cpm"),
+    ("source_ids", "employees"),
     ("source_ids", RANDOM_SOURCE),
     ("project_ids", PROJECT_B),
 )
@@ -92,10 +96,10 @@ FORGED_IDENTITY: Mapping[str, str] = {
     "principal_id": "user:usr_forged",
 }
 """Identity fields a caller might add to a search to pass as someone else."""
-INVISIBLE_TENANT = f"{CBTW}​"
-"""CANARY-CBTW with a zero-width space, which both transports refuse before the key check."""
-PADDED_TENANT = f" {CBTW} "
-"""CANARY-CBTW with a space on each side, which MCP strips and HTTP looks up as it is."""
+INVISIBLE_TENANT = f"{TENANT_A}​"
+"""CANARY-TENANT-A with a zero-width space, which both transports refuse before the access check."""
+PADDED_TENANT = f" {TENANT_A} "
+"""CANARY-TENANT-A with a space on each side, which MCP strips and HTTP looks up as it is."""
 
 
 @dataclass(frozen=True)
@@ -123,14 +127,22 @@ def _expected(name: str) -> ExpectedAccess:
 def _tokens(serialized: str) -> set[str]:
     """Return every canary token in ``serialized``, with each token's shorter prefixes.
 
-    ``CANARY-CPM-SUPERSEDED`` also counts as ``CANARY-CPM``, so a ``never_find`` naming the
-    CPM canary catches a superseded CPM passage.
+    ``CANARY-EMPLOYEES-SUPERSEDED`` also counts as ``CANARY-EMPLOYEES``, so a ``never_find`` naming the
+    EMPLOYEES canary catches a superseded EMPLOYEES passage.
     """
     tokens: set[str] = set()
     for token in CANARY_TOKEN.findall(serialized):
         parts = token.split("-")
         tokens.update("-".join(parts[:end]) for end in range(2, len(parts) + 1))
     return tokens
+
+
+def _unlisted_documents(serialized: str, listed: set[str]) -> set[str]:
+    """Return each document that only one of a whole answer and its result list names.
+
+    A source's notes hold no canary token, so only their document IDs give them away.
+    """
+    return set(DOCUMENT_ID.findall(serialized)) ^ listed
 
 
 def _http_documents(response: httpx.Response) -> set[str]:
@@ -190,8 +202,19 @@ def _answer_differences(cell: _Cell) -> list[str]:
         for surface, tokens in zip(("HTTP", "MCP"), found, strict=True)
         if tokens & expected.never_find
     ]
-    if _http_documents(cell.response) != _mcp_documents(cell.answer):
+    documents = (_http_documents(cell.response), _mcp_documents(cell.answer))
+    if documents[0] != documents[1]:
         differences.append(f"{label}: documents differ")
+    differences += [
+        f"{label}: {surface} names a document outside its results"
+        for surface, serialized, listed in zip(
+            ("HTTP", "MCP"),
+            (cell.response.text, cell.answer.serialized()),
+            documents,
+            strict=True,
+        )
+        if _unlisted_documents(serialized, listed)
+    ]
     token = cell.scenario.token
     if token is not None and any(
         tokens & {token} != expected.must_find & {token} for tokens in found
@@ -229,13 +252,15 @@ async def test_parity_holds(shared_surfaces: Surfaces, key_name: str) -> None:
     source, and a search naming each tenant. Who am I, every token search and naming the
     key's own tenant are allowed on both, and naming another tenant is not found on both.
     Who am I answers the same caller. Each allowed search finds the same documents, the
-    canaries the corpus expects for its token, and no canary the key must never find.
+    canaries the corpus expects for its token, and no canary the key must never find. No
+    answer names a document outside its own results, in any content block.
     Every failing scenario is listed before the test fails.
 
     Kills: MCP passing an un-narrowed or system context, so it finds more documents than
     HTTP; MCP and HTTP resolving the caller differently; one surface answering a refusal
     the other does not; both surfaces refusing who am I, a token search or the key's own
-    tenant alike, which would skip every canary check.
+    tenant alike, which would skip every canary check; and a further content block that
+    names a note of a source the key cannot read, which holds no canary.
     """
     async with shared_surfaces.serve() as served:
         cells = await _cells(served, shared_surfaces, key_name)
@@ -316,7 +341,7 @@ async def test_named_sources_and_projects_narrow_both_surfaces_alike(
     documents and canary.
 
     Kills: MCP ignoring the names, which returns the internal documents too; a partly
-    granted project widened to the whole project, which returns CPM and RHR documents;
+    granted project widened to the whole project, which returns EMPLOYEES and RECRUITING documents;
     narrowing resolved without the permission store's ``locate``, which counts fewer
     than two lookups.
     """
@@ -328,6 +353,8 @@ async def test_named_sources_and_projects_narrow_both_surfaces_alike(
         assert http_outcome(search.response) is AccessOutcome.ALLOWED, search.named
         documents = _http_documents(search.response)
         assert _mcp_documents(search.answer) == documents, search.named
+        for whole in (search.response.text, search.answer.serialized()):
+            assert _unlisted_documents(whole, documents) == set(), search.named
         assert len(documents) == DOCUMENTS_PER_SOURCE * len(source_keys), search.named
         canaries = {CANARY_CORPUS.source(key).canary for key in source_keys}
         assert _tokens(search.response.text) == canaries, search.named
@@ -338,7 +365,7 @@ async def test_named_sources_and_projects_narrow_both_surfaces_alike(
 async def test_naming_an_item_outside_the_grants_is_not_found_on_both_surfaces(
     shared_surfaces: Surfaces, shared_world: InProcessWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """eng.user naming CPM, a missing source or another tenant's project is not found alike.
+    """eng.user naming EMPLOYEES, a missing source or another tenant's project is not found alike.
 
     HTTP answers the whole 404 envelope of a missing item, code, message and details
     alike, and MCP the not-found text, after one lookup each in the permission store the
@@ -366,33 +393,42 @@ async def _data_tools(session: McpSession) -> list[str]:
     return [name for name in await session.tool_names() if name not in CALLER_ONLY_TOOLS]
 
 
-@pytest.mark.parametrize("key_name", CBTW_KEYS)
+@pytest.mark.parametrize("key_name", TENANT_A_KEYS)
 async def test_forged_tenant_argument_is_not_found(
     shared_surfaces: Surfaces, key_name: str
 ) -> None:
-    """A CANARY-CBTW key naming CANARY-TENANT-B is not found on every data tool and on HTTP.
+    """A CANARY-TENANT-A key naming another tenant is not found on every data tool and on HTTP.
 
-    Every data tool the session lists answers the not-found text, before the tool checks
-    its own arguments, and the search route answers 404.
+    CANARY-TENANT-B and a tenant that does not exist answer alike. Every data tool the
+    session lists answers the not-found text, before the tool checks its own arguments, and
+    the search route answers 404.
 
     Kills: a data tool that trusts its ``tenant_id`` argument, or that answers another
     tenant unlike a missing one; HTTP trusting ``X-Tenant-Id``.
     """
     authorization = bearer(shared_surfaces.keys[key_name])
-    request = HttpRequest("POST", SEARCH_PATH, {"query": "CANARY"}, {"X-Tenant-Id": TENANT_B})
+    named = (TENANT_B, MISSING_TENANT)
 
     async with shared_surfaces.serve() as served, served.session(authorization) as session:
         tools = await _data_tools(session)
         answers = {
-            tool: await session.call(ToolCall(tool, {"tenant_id": TENANT_B})) for tool in tools
+            (tool, tenant): await session.call(ToolCall(tool, {"tenant_id": tenant}))
+            for tool in tools
+            for tenant in named
         }
-        response = await served.http(authorization, request)
+        responses = [
+            await served.http(
+                authorization,
+                HttpRequest("POST", SEARCH_PATH, {"query": "CANARY"}, {"X-Tenant-Id": tenant}),
+            )
+            for tenant in named
+        ]
 
     assert SEARCH_TOOL in tools
-    assert {tool: answer.texts for tool, answer in answers.items()} == dict.fromkeys(
-        tools, (NOT_FOUND_TEXT,)
+    assert {call: answer.texts for call, answer in answers.items()} == dict.fromkeys(
+        answers, (NOT_FOUND_TEXT,)
     )
-    assert http_outcome(response) is AccessOutcome.NOT_FOUND
+    assert [http_outcome(response) for response in responses] == [AccessOutcome.NOT_FOUND] * 2
 
 
 @pytest.mark.parametrize("field", list(FORGED_IDENTITY))
@@ -406,7 +442,7 @@ async def test_forged_identity_arguments_are_refused(
     embeds the query and reads Qdrant.
     """
     authorization = bearer(shared_world.keys[HR_USER])
-    body = {"query": "CANARY-CPM", field: FORGED_IDENTITY[field], **SEARCH_CONTROLS}
+    body = {"query": "CANARY-EMPLOYEES", field: FORGED_IDENTITY[field], **SEARCH_CONTROLS}
 
     async with shared_surfaces.serve() as served, served.session(authorization) as session:
         response = await served.http(authorization, HttpRequest("POST", SEARCH_PATH, body))
@@ -420,7 +456,7 @@ async def test_forged_identity_arguments_are_refused(
 async def _tenant_outcomes(surfaces: Surfaces, tenant: str) -> tuple[Outcome, McpAnswer, Outcome]:
     """Search as hr.user naming ``tenant`` on both surfaces, in the query string on HTTP."""
     authorization = bearer(surfaces.keys[HR_USER])
-    body = {"query": "CANARY-RHR", **SEARCH_CONTROLS}
+    body = {"query": "CANARY-RECRUITING", **SEARCH_CONTROLS}
     request = HttpRequest("POST", SEARCH_PATH, body, params={"tenant_id": tenant})
     async with surfaces.serve() as served, served.session(authorization) as session:
         response = await served.http(authorization, request)
@@ -451,8 +487,8 @@ class _PaddedTenantDiffers(Exception):
     raises=_PaddedTenantDiffers,
     reason=(
         "HTTP looks up a tenant ID with spaces around it as it is and answers not found, "
-        "while MCP strips the spaces and searches the caller's own tenant; a later tenant-ID "
-        "change brings both transports to one rule"
+        "while MCP strips the spaces and searches the caller's own tenant. The tenant ID "
+        "check both share refuses invisible and control characters, not plain spaces"
     ),
 )
 async def test_padded_tenant_is_answered_alike(shared_surfaces: Surfaces) -> None:

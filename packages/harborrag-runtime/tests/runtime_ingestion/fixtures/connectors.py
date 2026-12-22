@@ -6,9 +6,6 @@ from harborrag_adapters.connectors.descriptors import ConnectorDocumentDescripto
 from harborrag_core.domain.raw_document import RawDocument
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import AdmissionSnapshot, SourceObjectVersion
-from harborrag_runtime.testing.deterministic_embedder import (
-    DeterministicEmbedClient as DeterministicEmbedClient,
-)
 from harborrag_runtime.testing.release_doubles import ParagraphTextParser
 
 TextParser = ParagraphTextParser

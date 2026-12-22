@@ -400,13 +400,20 @@
 
             if (banner && statusIndicator && statusText) {
                 if (data.overall_status === 'success') {
-                    banner.className = 'alert alert-success';
+                    const full = data.scope === 'full';
+                    banner.className = full ? 'alert alert-success' : 'alert alert-info';
                     statusIndicator.className = 'status-indicator status-success me-2';
-                    statusText.textContent = 'All tests are passing';
+                    if (full) {
+                        statusText.textContent = 'Full test suite passed';
+                    } else if (data.scope) {
+                        statusText.textContent = 'Selected checks passed (' + data.scope + ' scope)';
+                    } else {
+                        statusText.textContent = 'Checks passed (scope unavailable)';
+                    }
                 } else {
                     banner.className = 'alert alert-danger';
                     statusIndicator.className = 'status-indicator status-failure me-2';
-                    statusText.textContent = 'Some tests are failing';
+                    statusText.textContent = 'CI checks failed';
                 }
                 banner.classList.remove('d-none');
             }

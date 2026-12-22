@@ -9,7 +9,8 @@ A class reads when its own body defines a vector read that takes a scope, throug
 parameter whose name holds ``access``, ``*args`` or ``**kwargs``, or defines a graph read
 by name; when it assigns a read name in its body, or a module assigns one onto it; or when
 it subclasses a reading class and defines anything of its own, such as an override of the
-parent's refusal helper. Protocols are skipped. Doubles local to one test module are out
+parent's refusal helper. Empty subclasses pass reads on to their descendants without
+requiring a separate contract. Protocols are skipped. Doubles local to one test module are out
 of scope.
 """
 
@@ -295,15 +296,14 @@ class _Scan:
             for module, item in self._modules.items()
             for qualname, facts in item.classes.items()
         }
-        ports = {name: set(facts.ports) for name, facts in classes.items()}
+        direct = {name: set(facts.ports) for name, facts in classes.items()}
         for name, attached in self._attached():
-            ports[name] |= attached
+            direct[name] |= attached
+        ports = {name: set(reads) for name, reads in direct.items()}
         changed = True
         while changed:
             changed = False
             for name, facts in classes.items():
-                if not facts.defines_anything:
-                    continue
                 inherited = set().union(
                     *(
                         ports.get(self._base(facts.module, base) or "", set())
@@ -318,6 +318,7 @@ class _Scan:
             for name, found in ports.items()
             if not classes[name].protocol
             for port in found
+            if classes[name].defines_anything or port in direct[name]
         }
 
 
@@ -546,6 +547,16 @@ PARENT = "class Fake:\n    async def search(self, query, *, access, context): ..
             },
             {(Port.VECTOR, "a.fakes:Fake")},
             id="subclass-that-defines-nothing",
+        ),
+        pytest.param(
+            {
+                "a.fakes": PARENT,
+                "b.alias": "from a.fakes import Fake\nclass Proxy(Fake): pass\n",
+                "c.lenient": "from b.alias import Proxy\nclass Lenient(Proxy):\n"
+                "    def _accept(self, *args): pass\n",
+            },
+            {(Port.VECTOR, "a.fakes:Fake"), (Port.VECTOR, "c.lenient:Lenient")},
+            id="override-through-empty-intermediate-class",
         ),
         pytest.param(
             {

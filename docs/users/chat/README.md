@@ -146,7 +146,8 @@ What a turn may read:
 - Each citation names its `chunk_id` (the passage), `document_id` and
   `title`, a `snippet` of the passage of up to about 300 characters, and `url`
   or `page` when the source has one. `url` is set only when the source's link is an
-  `http` or `https` page, and never carries its query or fragment.
+  `http` or `https` page. It never carries a signature or fragment, and a link to the host
+  of `HARBORRAG_OBJECT_STORE_ENDPOINT_URL` or to a public cloud store is left out.
 - `usage` adds up every model call of the turn: the `classic` scope check and
   the answer. `steps` counts the retrieval steps, and `cost_usd` is `null` when
   any of those calls has no known price. See
@@ -235,8 +236,9 @@ answer is complete: `response.started` (`session_id`, `mode`, `replayed`), one
 answered fails with an ordinary HTTP error before the stream opens.
 
 While the stream is open, the API runs the request's key check again at least every
-`HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default), counted from the request's own
-check, and a check that falls due runs before the next event is sent. When it fails,
+`HARBORRAG_ACCESS_CACHE_TTL_SECONDS` (60 by default), counted from when it last read the
+key's permissions, so a revoked key's stream ends within that time. A check that falls due
+runs before the next event is sent. When it fails,
 one `error` event `{"code", "message"}` takes the place of the rest of the stream. The
 check covers the key and the tenant, not the projects the turn named:
 

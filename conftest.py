@@ -52,6 +52,8 @@ _BAD_LAYERS = (
 )
 _POSTGRES_URL, _QDRANT_URL, _FALKORDB_URL = LIVE_URL_VARIABLES
 _TEMPLATE_PREFIX = "harborrag_acl_template_"
+_STRICT_KEY = pytest.StashKey[bool]()
+"""Whether ``ACL_STRICT_ENV`` was on when the session was configured."""
 
 
 def _import_langchain_without_transformers() -> None:
@@ -105,15 +107,14 @@ def fail_skipped_acl_test(item: pytest.Item, report: pytest.TestReport, *, stric
     )
 
 
-@pytest.hookimpl(hookwrapper=True)
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(
-    item: pytest.Item, call: pytest.CallInfo[None]
-) -> Generator[None, Any, None]:
+    item: pytest.Item,
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
     """Apply ``fail_skipped_acl_test`` to each report when strict mode is on."""
-    outcome = yield
-    fail_skipped_acl_test(
-        item, outcome.get_result(), strict=os.environ.get(ACL_STRICT_ENV) == _STRICT_ON
-    )
+    report = yield
+    fail_skipped_acl_test(item, report, strict=item.config.stash.get(_STRICT_KEY, False))
+    return report
 
 
 def _strict_acl_group(config: pytest.Config) -> bool:
@@ -167,11 +168,12 @@ def missing_acl_layers(
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Refuse a strict ``acl`` group run on xdist workers or with a bad layer setting.
+    """Read strict mode once, and refuse a strict ``acl`` group run the checks cannot cover.
 
-    The layer check needs every selected test in one process, and the PostgreSQL fixtures
-    create server-wide roles that parallel workers would race on. The layer setting is
-    checked here, so a bad value stops the run before the long collection.
+    ``HARBORRAG_ACL_STRICT`` is read here, before a fixture can clear it. The layer check
+    needs every selected test in one process, and the PostgreSQL fixtures create server-wide
+    roles that parallel workers would race on. The layer setting is checked here, so a bad
+    value stops the run before the long collection.
 
     Args:
         config: The run's configuration, read for ``-m`` and ``-n``.
@@ -180,6 +182,7 @@ def pytest_configure(config: pytest.Config) -> None:
         pytest.UsageError: The strict ``acl`` group was started with ``-n`` other than 0,
             or ``HARBORRAG_ACL_REQUIRED_LAYERS`` is malformed.
     """
+    config.stash[_STRICT_KEY] = os.environ.get(ACL_STRICT_ENV) == _STRICT_ON
     if not _strict_acl_group(config):
         return
     if config.getoption("numprocesses", None):

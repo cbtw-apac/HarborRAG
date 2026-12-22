@@ -15,16 +15,14 @@ Typical usage example:
 from __future__ import annotations
 
 import asyncio
-import json
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
-from types import MappingProxyType
 from typing import Protocol
 
 import httpx
@@ -39,6 +37,7 @@ from acl_support import (
     served_world,
 )
 from app_test_access import canary_admin, canary_client
+from e2e_stack import PacedTransport, Pacer, key_users, read_keys_file
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from sqlalchemy.pool import NullPool
@@ -53,7 +52,7 @@ from harborrag_core.ports.access import PermissionReader
 from harborrag_core.schemas.ids import GroupId, TenantId, new_grant_id
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
+    TENANT_A,
     canary_project_id,
     canary_source_id,
 )
@@ -74,10 +73,10 @@ from harborrag_runtime.testing.canary_retrieval import evidence_points
 from .parity_support import McpEndpoint, Served, Surfaces, WorldKind
 
 ADMIN_KEY = "acl.admin"
-"""The corpus key of CANARY-CBTW's tenant admin."""
+"""The corpus key of CANARY-TENANT-A's tenant admin."""
 STACK_REQUEST_SECONDS = 30.0
-STACK_PACING_SECONDS = 0.15
-"""The pause before each stack request, which keeps one key under the rate limits."""
+STACK_MCP_PACING_SECONDS = 0.15
+"""The pause before each MCP request, which keeps a key under the server's 10 per second."""
 STACK_TTL_MARGIN = timedelta(seconds=5)
 STACK_POLL_SECONDS = 1.0
 EXPIRY_LIFETIME = timedelta(hours=1)
@@ -140,11 +139,11 @@ class InProcessWorld(Protocol):
         ...
 
     async def grant_every_tenant(self, group_id: GroupId) -> None:
-        """Give a group of CANARY-CBTW a reader grant over every tenant, past the admin checks."""
+        """Give a group of CANARY-TENANT-A a reader grant over every tenant, past the admin checks."""
         ...
 
     async def expired_key(self) -> str:
-        """Return the raw key of a CANARY-CBTW service key that has expired."""
+        """Return the raw key of a CANARY-TENANT-A service key that has expired."""
         ...
 
     async def point_count(self, tenant_id: str) -> int:
@@ -217,7 +216,7 @@ class EmbeddedWorld:
 
     async def grant_every_tenant(self, group_id: GroupId) -> None:
         """Seed the reader grant over every tenant into the in-memory store."""
-        target = ResourceRef(TenantId(CBTW), all_tenants=True)
+        target = ResourceRef(TenantId(TENANT_A), all_tenants=True)
         self.search_world.store.seed_grant(
             Grant(new_grant_id(), group_id, target, GrantRole.READER)
         )
@@ -312,7 +311,7 @@ class LiveWorld:
                     sa.insert(AclGrantRow).values(
                         grant_id=new_grant_id(),
                         group_id=group_id,
-                        tenant_id=CBTW,
+                        tenant_id=TENANT_A,
                         project_id=None,
                         source_id=None,
                         all_tenants=True,
@@ -328,7 +327,7 @@ class LiveWorld:
         """Issue the workflow service a key of the shortest lifetime, then outrun it."""
         actor = await self.live_world.caller(ADMIN_KEY)
         service = await self.live_world.caller("workflow.service")
-        owner = Caller(CallerKind.SERVICE, service.caller.id, TenantId(CBTW))
+        owner = Caller(CallerKind.SERVICE, service.caller.id, TenantId(TENANT_A))
         issued = await self.admin.issue_key(
             actor,
             owner=owner,
@@ -369,7 +368,7 @@ class InProcessSurfaces:
 
     @property
     def admin_key(self) -> str:
-        """The raw key of acl.admin, CANARY-CBTW's tenant admin."""
+        """The raw key of acl.admin, CANARY-TENANT-A's tenant admin."""
         return self.world.keys[ADMIN_KEY]
 
     @property
@@ -413,6 +412,7 @@ class StackConfig:
         admin_keys: The raw key of each tenant's acting admin, by tenant ID.
         project_ids: The ID of each corpus project.
         source_ids: The ID of each corpus source.
+        pacer: Holds each user's HTTP requests under the API's rate limits.
     """
 
     api_url: str
@@ -421,10 +421,15 @@ class StackConfig:
     admin_keys: Mapping[str, str] = field(repr=False)
     project_ids: Mapping[str, str]
     source_ids: Mapping[str, str]
+    pacer: Pacer = field(repr=False)
 
 
+@cache
 def read_stack_config(api_url: str, mcp_url: str, keys_file: Path) -> StackConfig:
     """Read the stack's keys file and return the stack's configuration.
+
+    A stack is read once per process. Every world of a run then shares one pacer, as the
+    API counts a user's requests across the tests that send them.
 
     Args:
         api_url: The API's base URL.
@@ -432,26 +437,21 @@ def read_stack_config(api_url: str, mcp_url: str, keys_file: Path) -> StackConfi
         keys_file: The keys file the canary reset wrote.
 
     Returns:
-        The URLs, the keys and the IDs.
+        The URLs, the keys, the IDs and the pacer.
+
+    Raises:
+        ValueError: The file is not a keys file of this corpus, or it has expired.
     """
-    payload = json.loads(keys_file.read_text(encoding="utf-8"))
-    assert isinstance(payload, dict), "the keys file is not a JSON object"
+    read = read_keys_file(keys_file)
     return StackConfig(
         api_url=api_url,
         mcp_url=mcp_url,
-        keys=_strings(payload, "keys"),
-        admin_keys=_strings(payload, "admin_keys"),
-        project_ids=_strings(payload, "project_ids"),
-        source_ids=_strings(payload, "source_ids"),
+        keys=read.keys,
+        admin_keys=read.admin_keys,
+        project_ids=read.corpus_ids.project_ids,
+        source_ids=read.corpus_ids.source_ids,
+        pacer=Pacer(users=key_users(read)),
     )
-
-
-def _strings(payload: Mapping[str, object], name: str) -> Mapping[str, str]:
-    """Return the keys file's mapping ``name``, checking it maps strings to strings."""
-    value = payload.get(name)
-    assert isinstance(value, dict), f"the keys file has no {name} object"
-    assert all(isinstance(item, str) for pair in value.items() for item in pair), name
-    return MappingProxyType(dict(value))
 
 
 class StackSurfaces:
@@ -480,8 +480,8 @@ class StackSurfaces:
 
     @property
     def admin_key(self) -> str:
-        """The raw key of CANARY-CBTW's acting admin."""
-        return self._config.admin_keys[CBTW]
+        """The raw key of CANARY-TENANT-A's acting admin."""
+        return self._config.admin_keys[TENANT_A]
 
     @property
     def project_ids(self) -> Mapping[str, str]:
@@ -501,9 +501,11 @@ class StackSurfaces:
             partial(_stack_initialize, self._config.mcp_url),
         )
         async with httpx.AsyncClient(
-            base_url=self._config.api_url, timeout=STACK_REQUEST_SECONDS
+            base_url=self._config.api_url,
+            timeout=STACK_REQUEST_SECONDS,
+            transport=PacedTransport(httpx.AsyncHTTPTransport(), self._config.pacer),
         ) as http:
-            yield Served(http, endpoint, pacing=STACK_PACING_SECONDS)
+            yield Served(http, endpoint, mcp_pacing=STACK_MCP_PACING_SECONDS)
 
     async def past_ttl(self, settled: Callable[[], Awaitable[bool]]) -> bool:
         """Poll ``settled`` until it holds or the stack's cache time and a margin have passed."""

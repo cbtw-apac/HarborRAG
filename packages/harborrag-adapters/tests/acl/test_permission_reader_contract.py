@@ -16,10 +16,10 @@ from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
     CANARY_ISSUED_AT,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     CanaryDocument,
     canary_document_id,
@@ -33,9 +33,9 @@ from .conftest import PermissionWorld
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-TENANT = TenantId(CBTW)
+TENANT = TenantId(TENANT_A)
 LOOKUPS = ("load_key", "caller_grants", "locate", "document_facts")
-CPM_CANARY = CanaryDocument("cpm", CANARY_DOCUMENT_NAME, "")
+EMPLOYEES_CANARY = CanaryDocument("employees", CANARY_DOCUMENT_NAME, "")
 
 
 async def _load(world: PermissionWorld, key_name: str) -> LoadedKey:
@@ -57,7 +57,7 @@ def _lookup(
             TENANT,
             Narrowing(
                 project_ids=frozenset({canary_project_id(PROJECT_A), ProjectId("missing")}),
-                source_ids=frozenset({canary_source_id("cpm"), canary_source_id("tenantb")}),
+                source_ids=frozenset({canary_source_id("employees"), canary_source_id("tenantb")}),
             ),
         ),
         "document_facts": lambda: reader.document_facts(canary_ids),
@@ -99,9 +99,9 @@ async def test_load_key_returns_owner_groups_and_grants_for_hr_user(
     assert loaded.group_ids == {world.group_id("HR"), world.group_id("Recruitment")}
     targets = {(g.group_id, g.target.source_id, g.role) for g in loaded.grants}
     assert targets == {
-        (world.group_id("HR"), canary_source_id("cpm"), GrantRole.READER),
-        (world.group_id("HR"), canary_source_id("rhr"), GrantRole.READER),
-        (world.group_id("Recruitment"), canary_source_id("rhr"), GrantRole.READER),
+        (world.group_id("HR"), canary_source_id("employees"), GrantRole.READER),
+        (world.group_id("HR"), canary_source_id("recruiting"), GrantRole.READER),
+        (world.group_id("Recruitment"), canary_source_id("recruiting"), GrantRole.READER),
     }
     assert len(loaded.grants) == len(targets)
     assert hash_matches(raw, loaded.secret_hash)
@@ -204,7 +204,7 @@ async def test_caller_grants_of_a_group_without_grants_names_the_group(
     inner join on their grants, which drops a group that holds none.
     """
     recruitment = permission_world.group_id("Recruitment")
-    await permission_world.revoke_grant("Recruitment", "rhr")
+    await permission_world.revoke_grant("Recruitment", "recruiting")
     hr_user = await _load(permission_world, "hr.user")
 
     as_service = await permission_world.reader.caller_grants(
@@ -254,14 +254,14 @@ async def test_revoke_grant_removes_that_grant_only(permission_world: Permission
     Kills the mutant that joins grants on the tenant, not the group, so other groups'
     grants come back.
     """
-    await permission_world.revoke_grant("HR", "cpm")
+    await permission_world.revoke_grant("HR", "employees")
 
     loaded = await _load(permission_world, "hr.user")
 
-    assert {g.target.source_id for g in loaded.grants} == {canary_source_id("rhr")}
+    assert {g.target.source_id for g in loaded.grants} == {canary_source_id("recruiting")}
     assert len(loaded.grants) == 2
     with pytest.raises(KeyError):
-        await permission_world.revoke_grant("HR", "cpm")
+        await permission_world.revoke_grant("HR", "employees")
 
 
 async def test_revoke_key_and_set_key_expiry(permission_world: PermissionWorld) -> None:
@@ -288,7 +288,7 @@ async def test_canary_grants_per_key(permission_world: PermissionWorld) -> None:
 
     assert {(g.target, g.role) for g in hr.grants} == {
         (ResourceRef(TENANT, canary_project_id(PROJECT_A), canary_source_id(key)), GrantRole.READER)
-        for key in ("cpm", "rhr")
+        for key in ("employees", "recruiting")
     }
     assert {(g.target, g.role) for g in eng.grants} == {
         (
@@ -307,15 +307,15 @@ async def test_canary_grants_per_key(permission_world: PermissionWorld) -> None:
 async def test_readable_versions_hr_active_only_eng_none(
     permission_world: PermissionWorld,
 ) -> None:
-    """HR reads CPM's ACTIVE version only; Engineering reads neither version.
+    """HR reads EMPLOYEES's ACTIVE version only; Engineering reads neither version.
 
     Kills the mutant that leaves the ACTIVE version out of the facts.
     """
-    document_id = canary_document_id(CPM_CANARY)
+    document_id = canary_document_id(EMPLOYEES_CANARY)
     facts = await permission_world.reader.document_facts([document_id])
     hr = await _load(permission_world, "hr.user")
     eng = await _load(permission_world, "eng.user")
-    retired, active = canary_version_id(CPM_CANARY, 1), canary_version_id(CPM_CANARY, 2)
+    retired, active = canary_version_id(EMPLOYEES_CANARY, 1), canary_version_id(EMPLOYEES_CANARY, 2)
 
     assert read_decision(hr.grants, facts[document_id], active).allowed
     assert read_decision(hr.grants, facts[document_id], retired).reason is DenyReason.NOT_ACTIVE
@@ -344,8 +344,8 @@ async def test_locate_returns_existing_items_of_any_tenant_and_skips_unknown(
 
 @pytest.mark.parametrize(
     ("tenant", "exists"),
-    [(CBTW, True), (TENANT_B, True), ("CANARY-NOPE", False)],
-    ids=["CANARY-CBTW-True", "CANARY-TENANT-B-True", "CANARY-NOPE-False"],
+    [(TENANT_A, True), (TENANT_B, True), ("CANARY-NOPE", False)],
+    ids=["CANARY-TENANT-A-True", "CANARY-TENANT-B-True", "CANARY-NOPE-False"],
 )
 async def test_locate_reports_whether_the_request_tenant_exists(
     *, tenant: str, exists: bool, permission_world: PermissionWorld
@@ -390,17 +390,17 @@ async def test_document_facts_gives_active_version_and_skips_unknown(
     permission_world: PermissionWorld,
 ) -> None:
     """Kills the mutant without the ``document_id`` filter, which returns every document."""
-    canary = permission_world.document("cpm", CANARY_DOCUMENT_NAME)
+    canary = permission_world.document("employees", CANARY_DOCUMENT_NAME)
 
     facts = await permission_world.reader.document_facts(
         [canary.document_id, DocumentId("doc_missing")]
     )
 
     assert set(facts) == {canary.document_id}
-    assert canary.document_id == canary_document_id(CPM_CANARY)
+    assert canary.document_id == canary_document_id(EMPLOYEES_CANARY)
     assert facts[canary.document_id] == canary
-    assert facts[canary.document_id].active_version_id == canary_version_id(CPM_CANARY, 2)
-    assert canary.labels.source_id == canary_source_id("cpm")
+    assert facts[canary.document_id].active_version_id == canary_version_id(EMPLOYEES_CANARY, 2)
+    assert canary.labels.source_id == canary_source_id("employees")
 
 
 async def test_document_facts_leaves_out_unlabelled_documents(
@@ -411,7 +411,7 @@ async def test_document_facts_leaves_out_unlabelled_documents(
     Kills the mutant without the ``IS NOT NULL`` filters: the NULL labels would make
     ``SourceLabels`` raise, which surfaces as unavailable.
     """
-    canary = permission_world.document("cpm", CANARY_DOCUMENT_NAME)
+    canary = permission_world.document("employees", CANARY_DOCUMENT_NAME)
     unlabelled = DocumentId("doc_unlabelled")
     await permission_world.add_unlabelled_document(unlabelled)
 
@@ -444,7 +444,7 @@ async def test_locate_and_document_facts_results_are_read_only(
     permission_world: PermissionWorld,
 ) -> None:
     """Kills the mutant that returns plain dicts, which a caller could change."""
-    canary = permission_world.document("cpm", CANARY_DOCUMENT_NAME)
+    canary = permission_world.document("employees", CANARY_DOCUMENT_NAME)
 
     located = await permission_world.reader.locate(
         TENANT, Narrowing(project_ids=frozenset({canary_project_id(PROJECT_A)}))

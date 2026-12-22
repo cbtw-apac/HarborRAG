@@ -7,6 +7,7 @@ translated. Any other client error, and every HarborRAG error, passes through un
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from functools import wraps
 from typing import Any, Protocol, cast
 
@@ -21,13 +22,17 @@ from harborrag_core.storage import StorageOperationContext
 _ResponseHandlingException: Any
 _UnexpectedResponse: Any
 _HttpTimeoutException: Any
+_ResourceExhaustedResponse: Any
 _RpcError: Any
 try:
     import httpx  # installed with qdrant-client, whose HTTP transport it is
+    from qdrant_client.common.client_exceptions import ResourceExhaustedResponse
     from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 except ImportError:  # pragma: no cover - optional dependency
     _ResponseHandlingException = _UnexpectedResponse = _HttpTimeoutException = None
+    _ResourceExhaustedResponse = None
 else:
+    _ResourceExhaustedResponse = ResourceExhaustedResponse
     _ResponseHandlingException = ResponseHandlingException
     _UnexpectedResponse = UnexpectedResponse
     _HttpTimeoutException = httpx.TimeoutException
@@ -39,7 +44,14 @@ else:
     _RpcError = grpc.RpcError
 
 _VENDOR_ERRORS: tuple[type[Exception], ...] = tuple(
-    error for error in (_ResponseHandlingException, _UnexpectedResponse, _RpcError) if error
+    error
+    for error in (
+        _ResponseHandlingException,
+        _UnexpectedResponse,
+        _ResourceExhaustedResponse,
+        _RpcError,
+    )
+    if error
 )
 _HTTP_FAILURES = {
     400: StorageFailure.REJECTED,
@@ -53,6 +65,7 @@ _HTTP_FAILURES = {
     504: StorageFailure.UNAVAILABLE,
 }
 _GRPC_FAILURES = {
+    "RESOURCE_EXHAUSTED": StorageFailure.RATE_LIMITED,
     "UNAVAILABLE": StorageFailure.UNAVAILABLE,
     "DEADLINE_EXCEEDED": StorageFailure.TIMEOUT,
     "INVALID_ARGUMENT": StorageFailure.REJECTED,
@@ -73,6 +86,12 @@ def qdrant_storage_error(
     Returns:
         The storage error to raise from ``error``, or ``None`` to re-raise ``error``.
     """
+    if _ResourceExhaustedResponse is not None and isinstance(error, _ResourceExhaustedResponse):
+        # Both transports raise this SDK error when the server supplies a retry delay.
+        metadata = {**context.metadata, "retry_after_seconds": error.retry_after_s}
+        return storage_failure_error(
+            StorageFailure.RATE_LIMITED, replace(context, metadata=metadata)
+        )
     if _ResponseHandlingException is not None and isinstance(error, _ResponseHandlingException):
         timed_out = isinstance(getattr(error, "source", None), _HttpTimeoutException)
         failure = StorageFailure.TIMEOUT if timed_out else StorageFailure.UNAVAILABLE

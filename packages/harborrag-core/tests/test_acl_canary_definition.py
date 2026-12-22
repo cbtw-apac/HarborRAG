@@ -28,7 +28,7 @@ from harborrag_core.security.access_rules import (
 )
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
+    TENANT_A,
     TENANT_B,
     TEST_TENANT_PREFIX,
     CanaryAdmin,
@@ -111,7 +111,7 @@ def test_canary_tokens_are_unique_one_per_source() -> None:
 def test_canary_tenants_use_reserved_prefix() -> None:
     """Canary tenants use the reserved test prefix, and other names do not count."""
     assert all(t.tenant_id.startswith(TEST_TENANT_PREFIX) for t in CORPUS.tenants)
-    assert is_test_tenant("CANARY-CBTW")
+    assert is_test_tenant("CANARY-TENANT-A")
     assert not is_test_tenant("CANARY-UNKNOWN")
     assert not is_test_tenant("acme")
 
@@ -141,8 +141,8 @@ def test_every_canary_tenant_has_exactly_one_admin() -> None:
     assert set(admin_tenants) == {tenant.tenant_id for tenant in CORPUS.tenants}
 
 
-def test_cbtw_admin_is_the_corpus_acl_admin_holding_its_tenant_admin_grant() -> None:
-    """The CBTW admin is the corpus key ``acl.admin`` in its one admin group.
+def test_tenant_a_admin_is_the_corpus_acl_admin_holding_its_tenant_admin_grant() -> None:
+    """The TENANT_A admin is the corpus key ``acl.admin`` in its one admin group.
 
     That group holds the tenant admin grant. The bootstrap then creates the corpus user,
     group and grant, and no second admin group.
@@ -151,13 +151,13 @@ def test_cbtw_admin_is_the_corpus_acl_admin_holding_its_tenant_admin_grant() -> 
     ``acl.admin`` in two groups; an admin email that differs from the key's, which makes the
     bootstrap create a second user.
     """
-    admin = admin_of(CBTW)
+    admin = admin_of(TENANT_A)
     keys = {key.name: key for key in CORPUS.keys}
 
     assert admin.name in keys
     assert keys[admin.name].group_names == (admin.group_name,)
     assert keys[admin.name].email == admin.email
-    assert CanaryGrant(admin.group_name, GrantRole.ADMIN, CBTW) in CORPUS.grants
+    assert CanaryGrant(admin.group_name, GrantRole.ADMIN, TENANT_A) in CORPUS.grants
 
 
 def test_tenant_b_admin_stays_out_of_the_expected_table() -> None:
@@ -231,13 +231,13 @@ def test_admin_emails_use_the_example_domain() -> None:
     assert all(email.endswith("@example.com") for email in emails)
 
 
-def test_cpm_canary_document_has_one_superseded_version() -> None:
-    """Only the CPM canary document has a superseded version, with its documented ID."""
+def test_employees_canary_document_has_one_superseded_version() -> None:
+    """Only the EMPLOYEES canary document has a superseded version, with its documented ID."""
     superseded = {d.source_key: d.superseded_versions for d in CORPUS.documents if d.is_canary}
 
-    assert superseded == {key: int(key == "cpm") for key in superseded}
-    document = next(d for d in CORPUS.documents if d.is_canary and d.source_key == "cpm")
-    assert canary_version_id(document, 1) == DocumentVersionId("ver_canary_cpm_canary.md_1")
+    assert superseded == {key: int(key == "employees") for key in superseded}
+    document = next(d for d in CORPUS.documents if d.is_canary and d.source_key == "employees")
+    assert canary_version_id(document, 1) == DocumentVersionId("ver_canary_employees_canary.md_1")
 
 
 def test_expected_access_follows_from_grants_by_read_rule() -> None:

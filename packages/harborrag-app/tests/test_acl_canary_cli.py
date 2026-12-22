@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 import pytest
-from canary_stack import Stack, hermetic_cli
+from canary_stack import Stack, deny_creation, hermetic_cli
 from pydantic import SecretStr
 
 from harborrag_app.cli import invoke
@@ -31,7 +31,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.ports.canary import CanarySourceSink
 from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CBTW, TENANT_B
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, TENANT_B
 from harborrag_engine.security import CanaryResetResult, CanarySnapshot
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.security import access_operations
@@ -40,17 +40,17 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 _SECRET_PREFIX = "hrk_"
 _OLD_KEYS = '{"version": 1, "keys": {"eng.user": "hrk_old_secret"}}\n'
-_FAILED_SOURCE = "canary source cpm: ingestion ing_4 ended failed with 0 failed items"
+_FAILED_SOURCE = "canary source employees: ingestion ing_4 ended failed with 0 failed items"
 _STARTED = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
 _UNWRITABLE = PermissionError(errno.EACCES, "Permission denied", "/hidden/.probe-name")
 _POSTGRES_URL = "postgresql+asyncpg://u:p@127.0.0.1:1/never"
 _SNAPSHOT = CanarySnapshot(
     users=frozenset({"acl.admin@example.com"}),
-    groups=frozenset({(CBTW, "ACL-Admins")}),
+    groups=frozenset({(TENANT_A, "ACL-Admins")}),
     memberships=frozenset(),
     grants=frozenset(),
     active_keys=frozenset(),
-    sources=frozenset({(CBTW, "canary-project-a", "cpm")}),
+    sources=frozenset({(TENANT_A, "canary-project-a", "employees")}),
 )
 
 
@@ -63,7 +63,10 @@ def _result() -> CanaryResetResult:
             }
         ),
         admin_keys=MappingProxyType(
-            {TenantId(TENANT_B): SecretStr("hrk_admin_b"), TenantId(CBTW): SecretStr("hrk_admin_a")}
+            {
+                TenantId(TENANT_B): SecretStr("hrk_admin_b"),
+                TenantId(TENANT_A): SecretStr("hrk_admin_a"),
+            }
         ),
         project_ids=MappingProxyType({p.key: ProjectId(p.key) for p in CANARY_CORPUS.projects}),
         source_ids=MappingProxyType(
@@ -109,9 +112,11 @@ class _Served:
 
     Attributes:
         opened: Times the operations were opened.
+        settings: Settings the CLI used for the local stack.
     """
 
     opened: int = 0
+    settings: RuntimeSettings | None = None
 
 
 @pytest.fixture(autouse=True)
@@ -134,8 +139,9 @@ def served(cli_project: Path, monkeypatch: pytest.MonkeyPatch) -> _Served:
     record = _Served()
 
     @asynccontextmanager
-    async def local_operations() -> AsyncIterator[Stack]:
+    async def local_operations(*, settings: RuntimeSettings) -> AsyncIterator[Stack]:
         record.opened += 1
+        record.settings = settings
         yield Stack(cli_project / "docs")
 
     monkeypatch.setattr(invoke, "local_operations", local_operations)
@@ -243,9 +249,9 @@ def test_canary_reset_writes_a_0600_keys_file_and_prints_no_secret(
         "environment": "dev",
         "issued_at": "2026-12-01T09:30:00+00:00",
         "expires_at": "2026-12-08T09:30:00+00:00",
-        "tenants": [CBTW, TENANT_B],
+        "tenants": [TENANT_A, TENANT_B],
         "keys": {name: key.get_secret_value() for name, key in expected.keys.items()},
-        "admin_keys": {CBTW: "hrk_admin_a", TENANT_B: "hrk_admin_b"},
+        "admin_keys": {TENANT_A: "hrk_admin_a", TENANT_B: "hrk_admin_b"},
         "project_ids": dict(expected.project_ids),
         "source_ids": dict(expected.source_ids),
         "snapshot": _SNAPSHOT.digest(),
@@ -261,7 +267,7 @@ def test_canary_reset_summary_names_tenants_counts_file_and_snapshot(
 
     assert code == 0
     assert json.loads(out) == {
-        "tenants": [CBTW, TENANT_B],
+        "tenants": [TENANT_A, TENANT_B],
         "counts": {"keys": 6, "admin_keys": 2, "project_ids": 3, "source_ids": 6},
         "keys_file": str(_keys_file(cli_project)),
         "snapshot": _SNAPSHOT.digest(),
@@ -269,17 +275,22 @@ def test_canary_reset_summary_names_tenants_counts_file_and_snapshot(
 
 
 def test_canary_reset_drives_the_stack_as_the_reset_operator(
-    reset: _Reset, served: _Served, capsys: pytest.CaptureFixture[str]
+    reset: _Reset,
+    served: _Served,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One reset runs over the local operations, for every tenant, as the CLI user.
 
     The operator string tells a reset from a manual key reissue in the audit log.
     """
+    monkeypatch.setenv("HARBORRAG_TENANT_ID", "unused\n")
     code, _, _ = _run(capsys, "--yes", "-o", "json")
 
     [(settings, sink, operator, tenants)] = reset.calls
     assert code == 0
     assert served.opened == 1
+    assert served.settings is settings
     assert isinstance(sink, OperationsSourceSink)
     assert operator == f"canary-reset:cli:{getpass.getuser()}"
     assert (settings.env, tenants) == ("dev", None)
@@ -710,17 +721,20 @@ def test_canary_reset_refuses_a_keys_folder_it_cannot_write(
 ) -> None:
     """A keys folder this user cannot write exits 2 before the reset revokes any key.
 
-    The error names the folder and the reason, not the check's own file. Mutant killed:
-    the write check removed, so the reset runs and its keys are lost at the write.
+    The error names the folder and the reason, not the check's own file. The error panel
+    is read with its borders and line breaks flattened, because Rich wraps the reason
+    wherever the temporary path's length puts it. Mutant killed: the write check removed,
+    so the reset runs and its keys are lost at the write.
     """
     folder = _keys_file(cli_project).parent
     _refusing_mkstemp(monkeypatch, folder)
 
     code, _, err = _run(capsys, "--yes", "-o", "json")
+    message = " ".join(err.replace("│", " ").split())
 
     assert code == 2
-    assert "--keys-out" in err and str(folder) in err
-    assert "PermissionError: Permission denied" in err and ".probe-name" not in err
+    assert "--keys-out" in message and str(folder) in message
+    assert "PermissionError: Permission denied" in message and ".probe-name" not in message
     assert (reset.calls, served.opened) == ([], 0)
     assert not _keys_file(cli_project).exists()
 
@@ -744,7 +758,7 @@ def test_canary_reset_refuses_a_canary_folder_it_cannot_write(
     if unwritable == "source folder":
         folder = folder / CANARY_FOLDER / TENANT_B / "tenantb"
         folder.mkdir(parents=True)
-    _refusing_mkstemp(monkeypatch, folder)
+    deny_creation(monkeypatch, folder)
 
     code, _, err = _run(capsys, "--yes", "-o", "json")
 
@@ -809,3 +823,136 @@ def test_keys_file_records_when_the_reset_started_and_when_its_keys_expire(
     assert code == 0, err
     assert written["issued_at"] == "2026-12-01T09:30:00+00:00"
     assert written["expires_at"] == "2026-12-08T09:30:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "store",
+    [
+        (variable, target)
+        for variable in ("HARBORRAG_CONTROL_DB_URL", "HARBORRAG_ACCESS_DB_URL")
+        for target in ("other", "never?host=other", "")
+    ],
+)
+def test_mismatched_store_refused_before_opening(
+    reset: _Reset,
+    served: _Served,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    store: tuple[str, str],
+) -> None:
+    """Operations, access reads and admin writes must reach the same database."""
+    variable, target = store
+    monkeypatch.setenv(variable, f"postgresql+asyncpg://u:private@127.0.0.1:1/{target}")
+    code, _, err = _run(capsys, "--yes", "-o", "json")
+    assert code == 1
+    assert variable in err and "private" not in err
+    assert (reset.calls, served.opened) == ([], 0)
+
+
+def test_separate_logins_for_one_database_are_accepted(
+    reset: _Reset,
+    served: _Served,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The management DSN still supplies the login for local operations and ACL writes."""
+    monkeypatch.setenv("HARBORRAG_CONTROL_DB_URL", _POSTGRES_URL.replace("u:p", "worker:w"))
+    monkeypatch.setenv("HARBORRAG_ACCESS_DB_URL", _POSTGRES_URL.replace("u:p", "reader:r"))
+    code, _, err = _run(capsys, "--yes", "-o", "json")
+    assert code == 0, err
+    assert served.settings is not None and served.settings is reset.calls[0][0]
+    assert served.settings.control_db_url.get_secret_value() == _POSTGRES_URL
+
+
+def test_missing_management_file_blocks_reset(
+    reset: _Reset,
+    served: _Served,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A configured stack URL alone does not authorize management operations."""
+    monkeypatch.delenv("HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE")
+    code, _, err = _run(capsys, "--yes", "-o", "json")
+    assert code == 1 and "HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE" in err
+    assert (reset.calls, served.opened) == ([], 0)
+
+
+def test_directory_sync_failure_reports_live_replacement(
+    reset: _Reset,
+    served: _Served,
+    cli_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rename already made the new keys visible when syncing their directory fails."""
+    path = _keys_file(cli_project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_OLD_KEYS, encoding="utf-8")
+    sync = os.fsync
+
+    def fail_directory(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.EIO, "sync failed")
+        sync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_directory)
+    code, out, err = _run(capsys, "--yes", "-o", "json")
+    assert code == 1 and len(reset.calls) == 1
+    assert json.loads(path.read_text())["snapshot"] == _SNAPSHOT.digest()
+    assert "live" in err and "durability" in err and str(path) in err
+    assert _SECRET_PREFIX not in err + out
+    assert _leftovers(path.parent) == []
+
+
+@pytest.mark.parametrize("component", ["root", "tenant", "source", "file"])
+def test_preflight_rejects_linked_canary_paths(
+    reset: _Reset,
+    served: _Served,
+    cli_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    component: str,
+) -> None:
+    """A link below the mount must stop the reset before even opening the stores."""
+    outside = cli_project / "outside"
+    outside.mkdir()
+    target = outside / "private"
+    target.write_text("original", encoding="utf-8")
+    root = cli_project / "docs" / CANARY_FOLDER
+    source = root / TENANT_A / "employees"
+    link = {
+        "root": root,
+        "tenant": root / TENANT_A,
+        "source": source,
+        "file": source / "canary.md",
+    }[component]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target if component == "file" else outside)
+    code, _, err = _run(capsys, "--yes", "-o", "json")
+    assert code == 6 and "cannot write" in err
+    assert (reset.calls, served.opened) == ([], 0)
+    assert target.read_text() == "original"
+
+
+@pytest.mark.parametrize("component", ["tenant", "source", "document"])
+def test_preflight_rejects_wrong_entry_type_before_revocation(
+    reset: _Reset,
+    served: _Served,
+    cli_project: Path,
+    capsys: pytest.CaptureFixture[str],
+    component: str,
+) -> None:
+    """A file in place of a folder or a directory at a document path blocks the reset."""
+    tenant = cli_project / "docs" / CANARY_FOLDER / TENANT_B
+    source = tenant / "tenantb"
+    if component == "document":
+        (source / "canary.md").mkdir(parents=True)
+    else:
+        path = tenant if component == "tenant" else source
+        path.parent.mkdir(parents=True)
+        path.touch()
+
+    code, _, err = _run(capsys, "--yes", "-o", "json")
+
+    assert code == 6 and "cannot write" in err
+    assert "canary.md" not in err
+    assert (reset.calls, served.opened) == ([], 0)

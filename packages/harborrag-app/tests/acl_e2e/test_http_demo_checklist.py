@@ -4,21 +4,23 @@ Each test follows one step an operator shows: the bootstrap admin key, people, g
 grants and keys made through the admin API, who each key is, what each key finds, the 404
 for what a key may not see, the 403 for a reader on an admin route, and what a revoked
 grant and a revoked key stop within the cache TTL. A test that changes access puts it back
-before it ends; a user it created stays, because no route deletes users. Every name a
-test creates carries a run token, so a second run never collides with the first. Each
+before it ends. The demo user stays because no route deletes users. Group and key names
+carry a run token, so a second run never collides with the first. Each
 security test names the mutant it kills.
 """
 
 from __future__ import annotations
 
-import re
 import secrets
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from datetime import timedelta
 
 import httpx
 import pytest
+from app_test_access import envelope
+from e2e_admin import ADMIN, created, issue_temporary_key, remove, track_creation
 from e2e_target import (
     KEY_NAMES,
     MUST_FIND,
@@ -30,10 +32,10 @@ from e2e_target import (
 
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     CanaryGrant,
 )
 from harborrag_core.security.grants import CallerKind
@@ -45,7 +47,6 @@ pytestmark = [
     pytest.mark.xdist_group("acl_postgres"),
 ]
 
-ADMIN = "/v1/admin"
 RUN_TOKEN = secrets.token_hex(4)
 """Suffix of every group and key name this run creates."""
 DEMO_EMAIL = "demo.hr@example.com"
@@ -53,16 +54,10 @@ DEMO_EMAIL = "demo.hr@example.com"
 SLACK = timedelta(seconds=5)
 """How long past the cache TTL a revocation may take to show."""
 CANARY_TOKENS = tuple(sorted(source.canary for source in CANARY_CORPUS.sources))
-ID_SHAPES = {
-    "user_id": re.compile(r"^usr_[0-9a-f]{32}$"),
-    "group_id": re.compile(r"^grp_[0-9a-f]{32}$"),
-    "grant_id": re.compile(r"^gnt_[0-9a-f]{32}$"),
-    "key_id": re.compile(r"^[0-9a-f]{24}$"),
-}
 ROLE_RANK = ("reader", "ingestor", "admin")
 
 
-def _admin(target: E2eTarget, tenant_id: str = CBTW) -> httpx.AsyncClient:
+def _admin(target: E2eTarget, tenant_id: str = TENANT_A) -> httpx.AsyncClient:
     """Return the client of a tenant's acting admin, the key the bootstrap handed out."""
     return target.client(tenant_id)
 
@@ -74,33 +69,8 @@ async def _found(client: httpx.AsyncClient, query: str) -> frozenset[str]:
     return canary_tokens(" ".join(hit["text"] for hit in response.json()["items"]))
 
 
-async def _created(response: Awaitable[httpx.Response], id_field: str) -> dict[str, str]:
-    """Require 201 and an ID of its documented shape, and return the body."""
-    created = await response
-    assert created.status_code == httpx.codes.CREATED, created.status_code
-    body: dict[str, str] = created.json()
-    assert ID_SHAPES[id_field].match(body[id_field]), id_field
-    return body
-
-
-async def _removed(client: httpx.AsyncClient, path: str) -> None:
-    """Delete ``path`` and require 204."""
-    response = await client.delete(path)
-    assert response.status_code == httpx.codes.NO_CONTENT, (
-        path.split("/")[3],
-        response.status_code,
-    )
-
-
-def _envelope(response: httpx.Response) -> dict[str, object]:
-    """Return a response's error envelope without its trace ID."""
-    error = dict(response.json()["error"])
-    error.pop("trace_id", None)
-    return error
-
-
 async def test_demo_bootstrap_admin_key_works(target: E2eTarget) -> None:
-    """CANARY-CBTW's bootstrap admin key is a tenant admin that may list the users.
+    """CANARY-TENANT-A's bootstrap admin key is a tenant admin that may list the users.
 
     Mutant killed: who-am-I that drops the caller's role, so the admin key looks like a
     key with no grant.
@@ -111,14 +81,14 @@ async def test_demo_bootstrap_admin_key_works(target: E2eTarget) -> None:
     users = await admin.get(f"{ADMIN}/users")
 
     assert me.status_code == httpx.codes.OK
-    assert (me.json()["tenant_id"], me.json()["role"]) == (CBTW, "admin")
+    assert (me.json()["tenant_id"], me.json()["role"]) == (TENANT_A, "admin")
     assert users.status_code == httpx.codes.OK
 
 
 async def test_demo_admin_api_creates_people_groups_grants_keys(target: E2eTarget) -> None:
     """The admin API makes a person, a group, a membership, a grant and a key, each a 201.
 
-    The new key at once finds the CPM canary its grant reaches, and nothing else. The
+    The new key at once finds the EMPLOYEES canary its grant reaches, and nothing else. The
     person is one fixed demo user, made by the first run and found by every later one,
     because no route deletes users; so repeated runs add no user. The group and key names
     carry the run token, and the teardown revokes the key and the grant, removes the
@@ -129,45 +99,29 @@ async def test_demo_admin_api_creates_people_groups_grants_keys(target: E2eTarge
     admin = _admin(target)
     async with AsyncExitStack() as undo:
         user = await _demo_user(admin)
-        group = await _created(
-            admin.post(f"{ADMIN}/groups", json={"name": f"Demo-HR-{RUN_TOKEN}"}), "group_id"
-        )
-        undo.push_async_callback(_removed, admin, f"{ADMIN}/groups/{group['group_id']}")
-        members = f"{ADMIN}/groups/{group['group_id']}/members"
-        added = await admin.post(members, json={"user_id": user["user_id"]})
+        group_name = f"Demo-HR-{RUN_TOKEN}"
+        await track_creation(undo, admin, "groups", "group_id", name=group_name)
+        group = created(await admin.post(f"{ADMIN}/groups", json={"name": group_name}), "group_id")
+        members = f"groups/{group['group_id']}/members"
+        await track_creation(undo, admin, members, "user_id", user_id=user["user_id"])
+        added = await admin.post(f"{ADMIN}/{members}", json={"user_id": user["user_id"]})
         assert added.status_code == httpx.codes.CREATED
-        undo.push_async_callback(_removed, admin, f"{members}/{user['user_id']}")
-        grant = await _created(
-            admin.post(
-                f"{ADMIN}/grants",
-                json={
-                    "group_id": group["group_id"],
-                    "project_id": target.project_ids[PROJECT_A],
-                    "source_id": target.source_ids["cpm"],
-                    "role": "reader",
-                },
-            ),
-            "grant_id",
-        )
-        undo.push_async_callback(_removed, admin, f"{ADMIN}/grants/{grant['grant_id']}")
-        key = await _created(
-            admin.post(
-                f"{ADMIN}/keys",
-                json={
-                    "user_id": user["user_id"],
-                    "name": f"demo-hr-{RUN_TOKEN}",
-                    "expires_in_days": 1,
-                },
-            ),
-            "key_id",
-        )
-        undo.push_async_callback(_removed, admin, f"{ADMIN}/keys/{key['key_id']}")
+
+        grant = {
+            "group_id": group["group_id"],
+            "project_id": target.project_ids[PROJECT_A],
+            "source_id": target.source_ids["employees"],
+            "role": "reader",
+        }
+        await track_creation(undo, admin, "grants", "grant_id", **grant)
+        created(await admin.post(f"{ADMIN}/grants", json=grant), "grant_id")
+        key = await issue_temporary_key(undo, admin, user["user_id"], f"demo-hr-{RUN_TOKEN}")
 
         found = await _found(
-            target.client(None, raw_authorization=f"Bearer {key['secret']}"), "CANARY-CPM"
+            target.client(None, raw_authorization=f"Bearer {key['secret']}"), "CANARY-EMPLOYEES"
         )
 
-        assert found == {"CANARY-CPM"}
+        assert found == {"CANARY-EMPLOYEES"}
 
 
 async def _demo_user(admin: httpx.AsyncClient) -> dict[str, str]:
@@ -175,8 +129,8 @@ async def _demo_user(admin: httpx.AsyncClient) -> dict[str, str]:
     known = [user for user in await list_items(admin, "users") if user["email"] == DEMO_EMAIL]
     if known:
         return known[0]
-    return await _created(
-        admin.post(f"{ADMIN}/users", json={"email": DEMO_EMAIL, "display_name": "Demo HR"}),
+    return created(
+        await admin.post(f"{ADMIN}/users", json={"email": DEMO_EMAIL, "display_name": "Demo HR"}),
         "user_id",
     )
 
@@ -212,9 +166,9 @@ async def test_demo_who_am_i_for_every_key(target: E2eTarget, key_name: str) -> 
 
     assert me["tenant_id"] == corpus_key.tenant_id
     assert sorted(names[group_id] for group_id in me["group_ids"]) == sorted(corpus_key.group_names)
-    assert sorted(
+    assert Counter(
         (grant["tenant_id"], grant["project_id"], grant["source_id"]) for grant in me["grants"]
-    ) == sorted(_grant_target(target, grant) for grant in grants)
+    ) == Counter(_grant_target(target, grant) for grant in grants)
     roles = [grant.role.value for grant in grants]
     assert me["role"] == max(roles, key=ROLE_RANK.index, default=None)
     assert (me["user_id"] is None) == (corpus_key.kind is CallerKind.SERVICE)
@@ -228,7 +182,7 @@ async def test_demo_hr_and_eng_get_different_results(target: E2eTarget, token: s
     is in that key's must-find set.
 
     Mutants killed: the caller's readable scope widened to the whole tenant, which the
-    vector filter and the final check both read, so both keys get every CBTW canary; the
+    vector filter and the final check both read, so both keys get every TENANT_A canary; the
     same with the final check also keeping every candidate.
     """
     for key_name in ("hr.user", "eng.user"):
@@ -267,7 +221,7 @@ async def test_demo_ungranted_project_and_other_tenant_are_404(
     named, random = await _not_found_pair(target, item)
 
     assert (named.status_code, random.status_code) == (404, 404)
-    assert _envelope(named) == _envelope(random)
+    assert envelope(named) == envelope(random)
     assert "CANARY-" not in named.text
 
 
@@ -282,101 +236,110 @@ async def test_demo_reader_key_on_admin_route_is_403(target: E2eTarget) -> None:
     recruitment = target.references.group_ids["Recruitment"]
     before = await target.audit_count()
 
-    response = await target.client("eng.user").post(
-        f"{ADMIN}/grants", json={"group_id": recruitment, "role": "reader"}
+    async with AsyncExitStack() as undo:
+        await track_creation(
+            undo,
+            _admin(target),
+            "grants",
+            "grant_id",
+            group_id=recruitment,
+            project_id=None,
+            source_id=None,
+            role="reader",
+        )
+        response = await target.client("eng.user").post(
+            f"{ADMIN}/grants", json={"group_id": recruitment, "role": "reader"}
+        )
+        assert response.status_code == httpx.codes.FORBIDDEN
+        assert envelope(response)["code"] == "forbidden"
+        assert await target.audit_count() == before
+
+
+async def _hr_employees_grant_id(target: E2eTarget) -> str | None:
+    """Return the ID of HR's reader grant on EMPLOYEES, or ``None`` after its removal."""
+    grants = await list_items(_admin(target), "grants", group_id=target.references.group_ids["HR"])
+    employees = target.source_ids["employees"]
+    return next(
+        (
+            grant["grant_id"]
+            for grant in grants
+            if grant["source_id"] == employees and grant["role"] == "reader"
+        ),
+        None,
     )
 
-    assert response.status_code == httpx.codes.FORBIDDEN
-    assert _envelope(response)["code"] == "forbidden"
-    assert await target.audit_count() == before
 
-
-async def _hr_cpm_grant_id(target: E2eTarget) -> str:
-    """Return the ID of HR's reader grant on the CPM source, as the admin lists it."""
-    grants = await list_items(_admin(target), "grants", group_id=target.references.group_ids["HR"])
-    cpm = target.source_ids["cpm"]
-    return next(grant["grant_id"] for grant in grants if grant.get("source_id") == cpm)
-
-
-def _finds_cpm(target: E2eTarget, *, expected: bool) -> Callable[[], Awaitable[bool]]:
-    """Return a check that hr.user's search for CANARY-CPM finds it, or does not."""
+def _finds_employees(target: E2eTarget, *, expected: bool) -> Callable[[], Awaitable[bool]]:
+    """Return a check that hr.user's search for CANARY-EMPLOYEES finds it, or does not."""
 
     async def check() -> bool:
-        return ("CANARY-CPM" in await _found(target.client("hr.user"), "CANARY-CPM")) is expected
+        """Tell whether hr.user's search finds CANARY-EMPLOYEES exactly when ``expected``."""
+        return (
+            "CANARY-EMPLOYEES" in await _found(target.client("hr.user"), "CANARY-EMPLOYEES")
+        ) is expected
 
     return check
 
 
-async def _regrant_hr_cpm(target: E2eTarget) -> None:
-    """Grant HR reader on the CPM source again and wait until hr.user finds CPM again."""
-    regranted = await _admin(target).post(
-        f"{ADMIN}/grants",
-        json={
-            "group_id": target.references.group_ids["HR"],
-            "project_id": target.project_ids[PROJECT_A],
-            "source_id": target.source_ids["cpm"],
-            "role": "reader",
-        },
-    )
-    assert regranted.status_code == httpx.codes.CREATED
+async def _regrant_hr_employees(target: E2eTarget) -> None:
+    """Grant HR reader on the EMPLOYEES source again and wait until hr.user finds EMPLOYEES again."""
+    if await _hr_employees_grant_id(target) is None:
+        regranted = await _admin(target).post(
+            f"{ADMIN}/grants",
+            json={
+                "group_id": target.references.group_ids["HR"],
+                "project_id": target.project_ids[PROJECT_A],
+                "source_id": target.source_ids["employees"],
+                "role": "reader",
+            },
+        )
+        assert regranted.status_code == httpx.codes.CREATED
     await wait_for(
-        _finds_cpm(target, expected=True),
+        _finds_employees(target, expected=True),
         within=target.cache_ttl + SLACK,
-        what="hr.user finding CANARY-CPM again",
+        what="hr.user finding CANARY-EMPLOYEES again",
     )
 
 
-async def test_demo_revoke_hr_cpm_grant_drops_cpm_within_ttl_no_reembed_one_audit_row(
+# Both removal and restoration can take the full 60-second TTL plus polling slack.
+@pytest.mark.timeout(180)
+async def test_demo_revoke_hr_employees_grant_drops_employees_within_ttl_no_reembed_one_audit_row(
     target: E2eTarget,
 ) -> None:
-    """Revoking HR's CPM grant hides CPM from hr.user within the TTL, with no re-embedding.
+    """Revoking HR's EMPLOYEES grant hides EMPLOYEES from hr.user within the TTL, with no re-embedding.
 
     The points and their vectors stay as they were: access is checked at read time, not
     baked into the index. One ``grant.revoked`` row is audited. In process, every text
     embedded meanwhile is the poll's own query. The teardown grants it again and waits
-    until hr.user finds CPM, so later tests see the corpus's access.
+    until hr.user finds EMPLOYEES, so later tests see the corpus's access.
 
     Mutants killed: a context cache that never expires, so the revocation never reaches
-    the cached context and CPM stays; a revocation that answers 204 and changes nothing.
+    the cached context and EMPLOYEES stays; a revocation that answers 204 and changes nothing.
     """
-    assert await _finds_cpm(target, expected=True)()
-    grant_id = await _hr_cpm_grant_id(target)
-    points = await target.point_count(CBTW)
-    sample = await target.sample_vector(CBTW)
+    assert await _finds_employees(target, expected=True)()
+    grant_id = await _hr_employees_grant_id(target)
+    assert grant_id is not None, "HR lacks its EMPLOYEES reader grant before the test"
+    points = await target.point_count(TENANT_A)
+    sample = await target.sample_vector(TENANT_A)
     revoked_rows = await target.audit_count("grant.revoked")
     embedded = target.embedded_inputs()
     already_embedded = None if embedded is None else len(embedded)
 
     async with AsyncExitStack() as undo:
-        await _removed(_admin(target), f"{ADMIN}/grants/{grant_id}")
-        undo.push_async_callback(_regrant_hr_cpm, target)
+        undo.push_async_callback(_regrant_hr_employees, target)
+        await remove(_admin(target), f"{ADMIN}/grants/{grant_id}")
         await wait_for(
-            _finds_cpm(target, expected=False),
+            _finds_employees(target, expected=False),
             within=target.cache_ttl + SLACK,
-            what="hr.user losing CANARY-CPM",
+            what="hr.user losing CANARY-EMPLOYEES",
         )
 
-        assert await target.point_count(CBTW) == points
-        assert await target.sample_vector(CBTW) == sample
+        assert await target.point_count(TENANT_A) == points
+        assert await target.sample_vector(TENANT_A) == sample
         assert await target.audit_count("grant.revoked") == revoked_rows + 1
         embedded = target.embedded_inputs()
         if embedded is not None and already_embedded is not None:
-            assert set(embedded[already_embedded:]) <= {"CANARY-CPM"}
-
-
-async def _issued_key(target: E2eTarget) -> dict[str, str]:
-    """Return a fresh key of eng.user, issued by the admin; the test revokes it."""
-    return await _created(
-        _admin(target).post(
-            f"{ADMIN}/keys",
-            json={
-                "user_id": target.references.user_ids["eng.user@example.com"],
-                "name": f"demo-eng-{RUN_TOKEN}",
-                "expires_in_days": 1,
-            },
-        ),
-        "key_id",
-    )
+            assert set(embedded[already_embedded:]) <= {"CANARY-EMPLOYEES"}
 
 
 async def test_demo_revoked_key_401_within_ttl(target: E2eTarget) -> None:
@@ -387,28 +350,26 @@ async def test_demo_revoked_key_401_within_ttl(target: E2eTarget) -> None:
     Mutant killed: a revocation the key check never sees, so the revoked key keeps
     answering 200 from its cached context.
     """
-    issued = await _issued_key(target)
-    client = target.client(None, raw_authorization=f"Bearer {issued['secret']}")
-    path = f"{ADMIN}/keys/{issued['key_id']}"
-    revoked = False
-    try:
+    admin = _admin(target)
+    async with AsyncExitStack() as undo:
+        issued = await issue_temporary_key(
+            undo, admin, target.references.user_ids["eng.user@example.com"], f"demo-eng-{RUN_TOKEN}"
+        )
+        client = target.client(None, raw_authorization=f"Bearer {issued['secret']}")
         assert (await client.get("/v1/me")).status_code == httpx.codes.OK
 
-        await _removed(_admin(target), path)
-        revoked = True
+        await remove(admin, f"{ADMIN}/keys/{issued['key_id']}")
 
         async def refused() -> bool:
+            """Tell whether the revoked key's ``GET /v1/me`` answers 401."""
             return (await client.get("/v1/me")).status_code == httpx.codes.UNAUTHORIZED
 
         await wait_for(
             refused, within=target.cache_ttl + SLACK, what="the revoked key answering 401"
         )
         search = await client.post("/v1/search", json={"query": "CANARY-TECH"})
-    finally:
-        if not revoked:
-            await _removed(_admin(target), path)
     assert search.status_code == httpx.codes.UNAUTHORIZED
-    assert _envelope(search) == {
+    assert envelope(search) == {
         "code": "unauthenticated",
         "message": "missing or invalid credentials",
         "details": None,

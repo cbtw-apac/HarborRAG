@@ -19,7 +19,7 @@ from .fakes import FakeModels
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-TENANT = TenantId("CANARY-CBTW")
+TENANT = TenantId("CANARY-TENANT-A")
 OTHER_TENANT = TenantId("CANARY-TENANT-B")
 INDEX = "evidence"
 USER_FILTER = VectorFilter(
@@ -92,11 +92,13 @@ def test_tenant_scope_is_one_tenant_condition(models: ModuleType) -> None:
 @all_models
 def test_partial_scope_nests_its_arms_under_must(models: ModuleType) -> None:
     """Kills arms in the outer ``should``, where a user's ``should`` would merge and widen it."""
-    result = _access(_partial(projects=("CPM", "RHR"), sources=("S2", "S1")), None, models)
+    result = _access(
+        _partial(projects=("EMPLOYEES", "RECRUITING"), sources=("S2", "S1")), None, models
+    )
     arms = _filter(
         models,
         should=[
-            _any_of(models, LABEL_PROJECT_KEY, ["CPM", "RHR"]),
+            _any_of(models, LABEL_PROJECT_KEY, ["EMPLOYEES", "RECRUITING"]),
             _any_of(models, LABEL_SOURCE_KEY, ["S1", "S2"]),
         ],
     )
@@ -108,7 +110,7 @@ def test_partial_scope_nests_its_arms_under_must(models: ModuleType) -> None:
 @pytest.mark.parametrize(
     ("projects", "sources", "arm"),
     [
-        (("CPM",), (), (LABEL_PROJECT_KEY, ["CPM"])),
+        (("EMPLOYEES",), (), (LABEL_PROJECT_KEY, ["EMPLOYEES"])),
         ((), ("S1",), (LABEL_SOURCE_KEY, ["S1"])),
     ],
     ids=["projects_only", "sources_only"],
@@ -128,8 +130,8 @@ def test_partial_scope_builds_only_non_empty_arms(
 @all_models
 def test_user_filter_with_should_stays_a_nested_filter(models: ModuleType) -> None:
     """Kills user conditions flattened into the outer filter or into the access arms."""
-    result = _access(_partial(projects=("CPM",)), USER_FILTER, models)
-    arms = _filter(models, should=[_any_of(models, LABEL_PROJECT_KEY, ["CPM"])])
+    result = _access(_partial(projects=("EMPLOYEES",)), USER_FILTER, models)
+    arms = _filter(models, should=[_any_of(models, LABEL_PROJECT_KEY, ["EMPLOYEES"])])
     user = _filter(
         models,
         must=[_equals(models, "kind", "note")],

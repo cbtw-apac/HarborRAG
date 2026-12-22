@@ -9,42 +9,68 @@ name: API Contract
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
-    branches: [dev/v2.0.0, main]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited, labeled, unlabeled]
+  merge_group:
+    types: [checks_requested]
   push:
-    branches: [dev/v2.0.0, main]
+    branches: [main, dev/**, release/**]
+  workflow_dispatch:
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+         (github.event.action == 'edited' && !github.event.changes.base && github.run_id) ||
+         (github.event.label && github.event.label.name != 'contract-break-approved' && github.run_id) ||
+         github.event.pull_request.number ||
+         (startsWith(github.ref, 'refs/heads/dev/') && github.ref) ||
+         github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' ||
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/dev/')) }}
 
 permissions:
   contents: read
 
 jobs:
-  openapi:
-    name: Export OpenAPI + breaking-change gate
+  contract:
+    # A skipped label or draft event must not overwrite the required check.
+    name: >-
+      ${{ (github.event.pull_request.draft ||
+          (github.event.action == 'edited' && !github.event.changes.base) ||
+          (github.event.label && github.event.label.name != 'contract-break-approved'))
+          && 'Contract deferred' || 'Contract Summary' }}
+    if: >-
+      github.event.pull_request.draft != true &&
+      (github.event.action != 'edited' || github.event.changes.base) &&
+      (!github.event.label || github.event.label.name == 'contract-break-approved')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
+          # A multi-PR group's base need not be a direct parent.
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
-        with:
-          python-version: "3.12"
+      - uses: ./.github/actions/setup-uv
 
+      # Versions come from uv.lock, so a new FastAPI or pydantic release cannot change
+      # the generated schema and show up in the breaking-change diff below.
       - name: Install packages
         run: |
+          uv export --frozen --all-packages --all-extras --no-dev --no-emit-workspace \
+            --no-hashes --quiet --output-file /tmp/head-constraints.txt
           uv venv --clear
-          uv pip install -e packages/harborrag-core \
+          uv pip install --constraint /tmp/head-constraints.txt \
+            -e packages/harborrag-core \
             -e "packages/harborrag-adapters[control-plane]" \
             -e packages/harborrag-engine \
             -e packages/harborrag-runtime \
             -e "packages/harborrag-app[api]"
 
       - name: Export OpenAPI (head)
-        run: uv run make openapi
+        run: uv run --no-sync make openapi
 
       - name: Upload contract artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -53,18 +79,34 @@ jobs:
           path: openapi.json
 
       - name: Export OpenAPI (base)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          # A pull request is compared with the first parent of its merge commit, which the
+          # depth 2 checkout always holds. The base.sha of the event can be older.
+          BASE_SHA: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha }}
         run: |
-          git worktree add /tmp/base "origin/${{ github.base_ref }}"
+          test -n "$BASE_SHA"
+          git worktree add --detach /tmp/base "$BASE_SHA"
           if [ -f /tmp/base/packages/harborrag-app/src/harborrag_app/api/export_openapi.py ]; then
             uv venv /tmp/base-venv
+            # The base schema is generated with the base branch's locked versions; a
+            # base whose lock this uv cannot export installs unconstrained, as before.
+            # Every base command runs with --directory /tmp/base: uv pip install applies
+            # the override-dependencies of the workspace it runs in, and the head's
+            # overrides can contradict the base lock.
+            base_constraints=()
+            if [ -f /tmp/base/uv.lock ] && uv export --directory /tmp/base --frozen --all-packages \
+                --all-extras --no-dev --no-emit-workspace --no-hashes --quiet \
+                --output-file /tmp/base-constraints.txt; then
+              base_constraints=(--constraint /tmp/base-constraints.txt)
+            fi
             if [ -f /tmp/base/packages/harborrag-core/pyproject.toml ]; then
               base_memory=()
               if [ -f /tmp/base/packages/harborrag-memory/pyproject.toml ]; then
                 # A base branch from before harborrag-memory moved into harborrag-runtime.
                 base_memory=(-e /tmp/base/packages/harborrag-memory)
               fi
-              VIRTUAL_ENV=/tmp/base-venv uv pip install \
+              VIRTUAL_ENV=/tmp/base-venv uv pip install --directory /tmp/base "${base_constraints[@]}" \
                 -e /tmp/base/packages/harborrag-core \
                 -e "/tmp/base/packages/harborrag-adapters[control-plane]" \
                 "${base_memory[@]}" \
@@ -73,9 +115,13 @@ jobs:
                 -e "/tmp/base/packages/harborrag-app[api]"
             else
               # A base branch that publishes the layers as one harborrag distribution.
-              VIRTUAL_ENV=/tmp/base-venv uv pip install -e "/tmp/base[api,control-plane]"
+              VIRTUAL_ENV=/tmp/base-venv uv pip install --directory /tmp/base "${base_constraints[@]}" \
+                -e "/tmp/base[api,control-plane]"
             fi
             /tmp/base-venv/bin/python -m harborrag_app.api.export_openapi > /tmp/openapi-base.json
+          elif [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            echo "::error::Missing merge group baseline exporter"
+            exit 1
           else
             echo '{}' > /tmp/openapi-base.json
             echo "base branch has no contract yet — skipping diff baseline"
@@ -83,34 +129,20 @@ jobs:
 
       - name: Breaking-change gate (oasdiff)
         if: >-
-          github.event_name == 'pull_request' &&
-          !contains(github.event.pull_request.labels.*.name, 'contract-break-approved')
+          github.event_name == 'merge_group' ||
+          (github.event_name == 'pull_request' &&
+           !contains(github.event.pull_request.labels.*.name, 'contract-break-approved'))
         run: |
-          if [ "$(cat /tmp/openapi-base.json)" = "{}" ]; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$(cat /tmp/openapi-base.json)" == "{}" ]]; then
             echo "no baseline — gate skipped"
             exit 0
           fi
-          docker run --rm \
+          docker run --rm --network none \
             -v /tmp/openapi-base.json:/base.json:ro \
-            -v ${{ github.workspace }}/openapi.json:/head.json:ro \
+            -v "$GITHUB_WORKSPACE/openapi.json:/head.json:ro" \
             tufin/oasdiff:v1.23.0 breaking /base.json /head.json --fail-on ERR
 
-  client:
-    name: Generate @harborrag/api-client
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: openapi
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Download contract artifact
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: openapi
-
+      # Build the client directly from this job’s exported schema.
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

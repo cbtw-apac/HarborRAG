@@ -1,4 +1,4 @@
-"""The read-only checks ``make acl-e2e`` runs before it resets and tests the dev stack."""
+"""The read-only checks ``make acl-e2e-stack`` runs before it resets and tests the dev stack."""
 
 from __future__ import annotations
 
