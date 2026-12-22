@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import abstractmethod
 from collections.abc import AsyncIterator
 
-from harborrag_adapters.repositories.lifecycle import RepositoryLifecycle
+from harborrag_adapters._shared.lifecycle import RepositoryLifecycle
 from harborrag_core.schemas.object_store import (
     ObjectMetadata,
     ObjectReference,

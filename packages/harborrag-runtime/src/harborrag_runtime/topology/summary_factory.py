@@ -6,11 +6,11 @@ applies only to the tenant the process runs in.
 
 from dataclasses import dataclass
 
-from harborrag_adapters.models.chat import HarborChatClientConfig
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.models import HarborChatClientConfig
+from harborrag_adapters.repositories import (
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
+    IngestionControlPlaneDatabase,
 )
 from harborrag_adapters.topology import default_extraction_profile
 from harborrag_core.ports.storage import VectorRepositoryPort

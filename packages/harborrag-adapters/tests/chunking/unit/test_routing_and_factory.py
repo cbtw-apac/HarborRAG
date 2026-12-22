@@ -6,6 +6,7 @@ import logging
 
 import pytest
 
+from harborrag_adapters._shared.text.languages import GRAMMAR_SET
 from harborrag_adapters.chunking import (
     CodeStructureRefiner,
     DocumentStructureRefiner,
@@ -19,7 +20,6 @@ from harborrag_adapters.chunking import (
     normalize_language,
     text_refiner_fingerprint,
 )
-from harborrag_adapters.chunking.languages import GRAMMAR_SET
 from harborrag_core.contracts.chunking import SplitBoundaryKind, TextRefinementRequest
 
 

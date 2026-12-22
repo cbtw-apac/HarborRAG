@@ -16,19 +16,17 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.pool import NullPool
 
-from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.database.control_plane.connections import (
+from harborrag_adapters.repositories import (
+    DOCUMENTS,
+    IngestionControlPlaneDatabase,
+    SQLAlchemyDBClient,
     SqlConnectionRepository,
-)
-from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
     create_session_factory,
 )
 from harborrag_adapters.repositories.database.ingestion_control import (
-    IngestionControlPlaneDatabase,
     IngestionReliabilityRepository,
 )
-from harborrag_adapters.repositories.database.ingestion_control.schema import DOCUMENTS
 from harborrag_core.contracts.errors import (
     CanaryRefusal,
     CanaryResetRefusedError,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from harborrag_adapters.connectors.descriptors import ConnectorDocumentDescriptor
+from harborrag_adapters.connectors import ConnectorDocumentDescriptor
 from harborrag_core.domain.raw_document import RawDocument
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import AdmissionSnapshot, SourceObjectVersion

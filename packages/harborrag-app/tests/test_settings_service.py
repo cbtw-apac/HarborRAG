@@ -9,10 +9,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from harborrag_adapters.repositories.database.control_plane.config_store import SqlSettingsStore
-from harborrag_adapters.repositories.database.control_plane.engine import (
-    create_control_plane_engine,
-)
+from harborrag_adapters.repositories import SqlSettingsStore, create_control_plane_engine
 from harborrag_app.operations.errors import error_body
 from harborrag_core.config_store import SettingsRegistry
 from harborrag_core.contracts.errors import HarborAuthError, HarborValidationError

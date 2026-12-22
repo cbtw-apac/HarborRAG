@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 from topology_service_support import Harness
 
-from harborrag_adapters.topology.descriptions import DescriptionRun
+from harborrag_adapters.topology import DescriptionRun
 from harborrag_core.base import utc_now
 from harborrag_core.ingestion import DocumentIdentityBuilder
 from harborrag_core.models.chat import HarborChatUsage

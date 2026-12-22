@@ -20,7 +20,7 @@ from runtime_ingestion.fixtures.release import (
 from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 from temporalio.testing import ActivityEnvironment
 
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.contracts.errors import HarborConnectionError
 from harborrag_core.ingestion import IngestionTask, IngestionTaskState
 from harborrag_core.ingestion.labels import SourceLabels

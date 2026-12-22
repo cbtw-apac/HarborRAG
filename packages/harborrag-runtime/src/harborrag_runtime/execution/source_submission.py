@@ -124,7 +124,7 @@ def prepare_source_submission(
 
 def _require_known_local_filters(query: SourceQuery) -> None:
     """Reject filter keys the local connector would silently ignore."""
-    from harborrag_adapters.connectors.local.filters import LOCAL_QUERY_FILTER_KEYS
+    from harborrag_adapters.connectors import LOCAL_QUERY_FILTER_KEYS
 
     filters = json.loads(query.filters_json)
     if not isinstance(filters, dict):

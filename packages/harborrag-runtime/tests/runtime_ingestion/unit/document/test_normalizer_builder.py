@@ -7,8 +7,8 @@ from dataclasses import replace
 
 import pytest
 
-from harborrag_adapters.connectors.base import BaseConnector
-from harborrag_adapters.connectors.registry import (
+from harborrag_adapters.connectors import (
+    BaseConnector,
     ConnectorProviderDefinition,
     connector_registry,
 )

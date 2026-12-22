@@ -196,13 +196,7 @@ ignore_imports =
     harborrag_adapters.connectors.attachments.processing -> harborrag_adapters.parsers
     harborrag_adapters.connectors.confluence.connector -> harborrag_adapters.parsers
     harborrag_adapters.connectors.jira.connector -> harborrag_adapters.parsers
-    harborrag_adapters.connectors.jira.content -> harborrag_adapters.parsers.common.html_markdown
-    harborrag_adapters.connectors.jira.content -> harborrag_adapters.parsers.common.markdown_tables
-    harborrag_adapters.connectors.jira.content -> harborrag_adapters.parsers.common.normalization
     harborrag_adapters.connectors.sharepoint.config_validation -> harborrag_adapters.parsers.factory
-    harborrag_adapters.connectors.sharepoint.delegated -> harborrag_adapters.repositories.private_directories
-    harborrag_adapters.parsers.markup.engines.markdown.engine -> harborrag_adapters.chunking.languages
-    harborrag_adapters.parsers.text.engines.plain_text.engine -> harborrag_adapters.chunking.languages
     harborrag_adapters.repositories.database.control_plane.model_catalog_rows -> harborrag_adapters.models.chat.registry
     harborrag_adapters.topology.artifacts -> harborrag_adapters.repositories.object_store.ingestion_artifacts
     harborrag_adapters.topology.descriptions -> harborrag_adapters.models.chat.configs
@@ -248,3 +242,13 @@ ignore_imports =
     harborrag_adapters.repositories.database.control_plane.permission_reader -> harborrag_core.security.access_rules
     harborrag_adapters.repositories.database.control_plane.permission_reader -> harborrag_core.security.grants
 unmatched_ignore_imports_alerting = error
+
+[importlinter:contract:19]
+name = Runtime and app import adapters only from a family package
+type = forbidden
+source_modules =
+    harborrag_runtime
+    harborrag_app
+forbidden_modules =
+    harborrag_adapters.*.*
+allow_indirect_imports = true

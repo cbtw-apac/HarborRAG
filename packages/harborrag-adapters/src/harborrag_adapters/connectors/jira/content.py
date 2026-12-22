@@ -11,14 +11,14 @@ import re
 import unicodedata
 from typing import Any
 
-from harborrag_adapters.connectors.attachments.processing import AttachmentMetadata
-from harborrag_adapters.parsers.common.html_markdown import html_to_markdown
-from harborrag_adapters.parsers.common.markdown_tables import (
+from harborrag_adapters._shared.text.html_markdown import html_to_markdown
+from harborrag_adapters._shared.text.markdown_tables import (
     TableCell,
     markdown_table,
     positive_span,
 )
-from harborrag_adapters.parsers.common.normalization import compact_text
+from harborrag_adapters._shared.text.normalization import compact_text
+from harborrag_adapters.connectors.attachments.processing import AttachmentMetadata
 from harborrag_core.ingestion import is_runtime_field
 
 from .schemas import (

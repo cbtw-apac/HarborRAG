@@ -16,8 +16,8 @@ from typing import Any, Literal
 from opentelemetry import trace
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, start_http_server
 
-from harborrag_adapters.connectors.policies.network import ResponseObservation
-from harborrag_adapters.models.runtime import (
+from harborrag_adapters.connectors import ResponseObservation
+from harborrag_adapters.models import (
     LangfuseTelemetry,
     ModelClientConfig,
     OpenTelemetryTelemetry,

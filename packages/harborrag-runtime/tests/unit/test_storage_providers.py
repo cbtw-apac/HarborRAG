@@ -7,14 +7,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from harborrag_adapters.repositories.errors import HarborStorageNotFoundError
-from harborrag_adapters.repositories.object_store.ingestion_artifacts import (
+from harborrag_adapters.repositories import (
     ARTIFACT_BUCKET,
     ImmutableArtifact,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
+    MemoryObjectStore,
 )
-from harborrag_adapters.repositories.object_store.memory import MemoryObjectStore
+from harborrag_adapters.repositories.errors import HarborStorageNotFoundError
 from harborrag_core.contracts import HarborConflictError
 from harborrag_core.storage import StorageOperationContext
 from harborrag_runtime import plugins

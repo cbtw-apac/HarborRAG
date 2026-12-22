@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.types import TypeDecorator
 
-from harborrag_adapters.repositories.lifecycle import AsyncLifecycle
+from harborrag_adapters._shared.lifecycle import AsyncLifecycle
 
 
 def enforce_sqlite_foreign_keys(engine: AsyncEngine) -> None:

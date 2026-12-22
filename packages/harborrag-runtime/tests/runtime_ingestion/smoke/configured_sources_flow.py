@@ -15,7 +15,7 @@ from configured_inspection import (
     inspect_configured_source,
 )
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
+from harborrag_adapters.connectors import DestinationPolicy
 from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 from harborrag_core.ingestion.source_query import SourceQuery
 from harborrag_runtime.config import (

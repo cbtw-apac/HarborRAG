@@ -3,7 +3,7 @@
 import asyncio
 from dataclasses import dataclass
 
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ChunkArtifactReader,
     ImmutableArtifactReader,
     ImmutableArtifactWriter,

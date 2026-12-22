@@ -9,8 +9,8 @@ from temporalio.api.failure.v1 import Failure
 from temporalio.converter import DefaultFailureConverter, DefaultPayloadConverter
 from temporalio.exceptions import ApplicationError
 
-from harborrag_adapters.connectors.exceptions import FetchError, ItemNotFoundError, RateLimitError
-from harborrag_adapters.connectors.policies.network import BlockedDestinationError
+from harborrag_adapters.connectors import BlockedDestinationError, RateLimitError
+from harborrag_adapters.connectors.exceptions import FetchError, ItemNotFoundError
 from harborrag_adapters.repositories.errors import (
     HarborVectorDimensionError,
     StorageErrorContext,

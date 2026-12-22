@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
+from harborrag_adapters.connectors import DestinationPolicy
 from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.domain.project import Project
 from harborrag_core.domain.settings import WorkspaceSettings

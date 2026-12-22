@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Protocol
 
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ARTIFACT_BUCKET,
     ImmutableArtifact,
     ImmutableArtifactReader,

@@ -1,3 +1,8 @@
+"""Sanitized start, success and failure telemetry around storage operations.
+
+A failure event records the exception type name, never its message or payload.
+"""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

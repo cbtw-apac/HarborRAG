@@ -54,8 +54,11 @@ from e2e_target import (
 )
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from harborrag_adapters.repositories.database.control_plane.schemas_access import AclAuditLogRow
-from harborrag_adapters.repositories.vector.qdrant import QdrantVectorConfig, QdrantVectorRepository
+from harborrag_adapters.repositories import (
+    AclAuditLogRow,
+    QdrantVectorConfig,
+    QdrantVectorRepository,
+)
 from harborrag_app.cli.environment import load_project_environment
 from harborrag_core.indexing import VectorIndexRecord
 from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, TENANT_B

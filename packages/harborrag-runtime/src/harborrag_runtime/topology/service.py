@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Protocol
 
-from harborrag_adapters.topology.artifacts import ExtractionArtifacts
+from harborrag_adapters.topology import ExtractionArtifacts
 from harborrag_core.chunking import ChunkRecord, RecordKind
 from harborrag_core.chunking.identity import encoded_identifier
 from harborrag_core.contracts import HarborConflictError

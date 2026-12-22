@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from ipaddress import ip_address
 from typing import Literal
 
 from pydantic import Field, SecretStr, model_validator
 
 from harborrag_adapters.repositories.plugin import RepositoryConfig
+from harborrag_core.security.remote_transport import is_loopback_host
 
 
 class FalkorDBGraphConfig(RepositoryConfig):
@@ -27,7 +27,7 @@ class FalkorDBGraphConfig(RepositoryConfig):
 
     @model_validator(mode="after")
     def validate_transport(self) -> FalkorDBGraphConfig:
-        loopback = _is_loopback(self.host)
+        loopback = is_loopback_host(self.host)
         if (
             (self.password is not None or self.read_password is not None)
             and not self.ssl
@@ -40,13 +40,3 @@ class FalkorDBGraphConfig(RepositoryConfig):
                 "for an explicitly trusted development network"
             )
         return self
-
-
-def _is_loopback(host: str) -> bool:
-    normalized = host.rstrip(".").lower()
-    if normalized == "localhost":
-        return True
-    try:
-        return ip_address(normalized).is_loopback
-    except ValueError:
-        return False

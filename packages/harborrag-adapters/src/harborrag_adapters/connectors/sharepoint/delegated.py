@@ -24,6 +24,7 @@ from typing import Any
 
 import requests
 
+from harborrag_adapters._shared.fs import make_private_directories
 from harborrag_adapters.connectors.exceptions import AuthenticationError
 from harborrag_adapters.connectors.policies.http import (
     ResponseTooLargeError,
@@ -31,7 +32,6 @@ from harborrag_adapters.connectors.policies.http import (
     safe_error_detail,
 )
 from harborrag_adapters.connectors.policies.network import DestinationPolicy, guarded_session
-from harborrag_adapters.repositories.private_directories import make_private_directories
 
 from .permissions import token_claims
 

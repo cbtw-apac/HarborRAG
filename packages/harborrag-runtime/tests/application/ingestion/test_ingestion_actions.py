@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.connectors import DestinationPolicy
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.contracts.errors import (
     HarborAlreadyRunningError,
     HarborConnectionError,

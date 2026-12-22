@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from harborrag_adapters.parsers.common.html_markdown import html_to_markdown_with_engine
-from harborrag_adapters.parsers.common.normalization import (
+from harborrag_adapters._shared.text.html_markdown import html_to_markdown_with_engine
+from harborrag_adapters._shared.text.normalization import (
     _FallbackHTMLTextParser,
     compact_text,
 )

@@ -8,7 +8,7 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import cast
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
+from harborrag_adapters.connectors import DestinationPolicy
 from harborrag_core.contracts.errors import HarborUnavailableError
 from harborrag_core.contracts.events import HarborEvent, event_prefix
 from harborrag_core.ports.events import EventBusPort

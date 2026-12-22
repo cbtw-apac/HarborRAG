@@ -4,10 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from harborrag_adapters.connectors import connector_registry
-from harborrag_adapters.connectors.document_transform import (
-    ConnectorDocumentTransformFactory,
-)
+from harborrag_adapters.connectors import ConnectorDocumentTransformFactory, connector_registry
 from harborrag_engine.ingestion import BaseDocumentNormalizer
 from harborrag_engine.ingestion.normalizers.builder import SourceDocumentNormalizerBuilder
 

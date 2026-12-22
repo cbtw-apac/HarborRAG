@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     CanonicalCommentArtifactRepository,
     CanonicalDocumentArtifactRepository,
     CanonicalTableArtifactRepository,

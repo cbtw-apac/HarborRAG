@@ -13,7 +13,7 @@ from typing import Protocol
 import pytest
 import pytest_asyncio
 
-from harborrag_adapters.repositories.vector.qdrant import (
+from harborrag_adapters.repositories import (
     QdrantDBClient,
     QdrantDeployment,
     QdrantVectorConfig,

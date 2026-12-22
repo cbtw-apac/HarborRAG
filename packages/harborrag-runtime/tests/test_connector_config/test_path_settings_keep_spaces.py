@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from harborrag_adapters.connectors.github.config import GitHubRepositoryConfig
+from harborrag_adapters.connectors import GitHubRepositoryConfig
 from harborrag_runtime.config.connectors.models.github import GitHubConfig
 from harborrag_runtime.config.connectors.models.local_file import LocalFileSyncConfig
 from harborrag_runtime.config.connectors.models.sharepoint import SharePointConfig

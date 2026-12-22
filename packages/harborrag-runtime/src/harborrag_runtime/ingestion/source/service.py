@@ -11,12 +11,11 @@ import asyncio
 import logging
 from collections.abc import Mapping
 
-from harborrag_adapters.connectors.base import BaseConnector
-from harborrag_adapters.connectors.harbor_connector import HarborConnector
-from harborrag_adapters.repositories.database import (
+from harborrag_adapters.connectors import BaseConnector, HarborConnector
+from harborrag_adapters.repositories import (
+    HarborStorageValidationError,
     IngestionControlPlaneDatabase,
 )
-from harborrag_adapters.repositories.errors import HarborStorageValidationError
 from harborrag_core.ingestion import IngestionTaskState
 from harborrag_core.observability.log_events import FailureKind, log_event, log_failure
 from harborrag_engine.ingestion.release.service import DocumentReleaseService

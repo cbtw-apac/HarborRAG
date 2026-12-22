@@ -7,7 +7,7 @@ import re
 from collections.abc import AsyncIterator
 from datetime import datetime
 
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ARTIFACT_BUCKET,
     ImmutableArtifact,
     ImmutableArtifactReader,

@@ -28,7 +28,7 @@ from .tenant_clients import TenantChatClients, TenantChatResolution, TenantClien
 from .tenant_models import TenantModelSources
 
 if TYPE_CHECKING:
-    from harborrag_adapters.models.chat import HarborChatClientConfig
+    from harborrag_adapters.models import HarborChatClientConfig
 
 type ChatClientBuilder = Callable[[RuntimeSettings], AsyncHarborChatClientProtocol]
 type SharedConfigLoader = Callable[[RuntimeSettings], HarborChatClientConfig]
@@ -39,7 +39,7 @@ MODEL_FIELD = "model"
 def _load_shared_config(settings: RuntimeSettings) -> HarborChatClientConfig:
     # Imported here, not at module scope, so importing this package never pulls
     # in the model provider runtime -- the CLI's submission path relies on it.
-    from harborrag_adapters.models.chat import HarborChatClientConfig
+    from harborrag_adapters.models import HarborChatClientConfig
 
     return HarborChatClientConfig.from_file(settings.model_config_path)
 

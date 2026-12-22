@@ -2,12 +2,8 @@
 
 from dataclasses import asdict
 
-from harborrag_adapters.models.embed import HarborEmbedClientConfig
-from harborrag_adapters.models.embed.configs import HarborEmbedModelConfig
-from harborrag_adapters.topology.descriptions import (
-    DESCRIPTION_CONTRACT_VERSION,
-    DESCRIPTION_PROMPT,
-)
+from harborrag_adapters.models import HarborEmbedClientConfig, HarborEmbedModelConfig
+from harborrag_adapters.topology import DESCRIPTION_CONTRACT_VERSION, DESCRIPTION_PROMPT
 from harborrag_core.topology.derived import ContextualIndexProfile, DescriptionOutput
 from harborrag_core.topology.extraction import digest
 from harborrag_engine.topology.parent_builder import PARENT_BUILDER_VERSION, ParentDescriptionPolicy

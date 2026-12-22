@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from harborrag_adapters.connectors.document_transform import ConnectorDocumentTransform
+from harborrag_adapters.connectors import ConnectorDocumentTransform
 from harborrag_core.domain import Document, ParsedDocument, RawDocument
 from harborrag_engine.ingestion import BaseDocumentNormalizer
 

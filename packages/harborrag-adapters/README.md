@@ -104,6 +104,11 @@ picks a parser family, and the family picks the engine.
 | `harborrag_adapters.repositories` | tenant-isolated vector, graph and object storage, and the control-plane and ingestion-control databases | Repositories, below |
 | `harborrag_adapters.topology` | `LLMEntityExtractor`, the model adapter that extracts entities for the knowledge graph | [Graph build configuration](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/configuration/graph-build-config.md) |
 
+Import from the family package, as in the quick start: each one exports the names that
+HarborRAG's own services use. A name that needs an optional library, such as a storage
+client, loads it on first use, so importing `harborrag_adapters.repositories` needs none of
+the storage extras. `harborrag_adapters._shared` is private.
+
 Each family keeps its own registry or factory: connectors, parsers, model providers and
 repository backends are registered separately. There is no registry shared across
 families, so adding one provider never means editing an unrelated family.

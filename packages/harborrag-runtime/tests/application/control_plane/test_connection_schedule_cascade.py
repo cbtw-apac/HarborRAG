@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
+from harborrag_adapters.connectors import DestinationPolicy
 from harborrag_core.contracts.errors import HarborNotFoundError, HarborUnavailableError
 from harborrag_core.domain.project import Project
 from harborrag_core.testing.fakes import FakeSecrets

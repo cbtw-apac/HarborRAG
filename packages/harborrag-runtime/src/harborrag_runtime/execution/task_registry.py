@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.contracts.errors import HarborConflictError
 from harborrag_core.contracts.events import HarborEvent
 from harborrag_core.ingestion import (
@@ -54,9 +54,7 @@ class IngestionTaskRegistry:
         and later upgrades could not migrate them.
         """
         if settings.env == "dev":
-            from harborrag_adapters.repositories.database.control_plane.migrations import (
-                run_migrations,
-            )
+            from harborrag_adapters.repositories import run_migrations
 
             await asyncio.to_thread(run_migrations, settings.control_db_url.get_secret_value())
         control = build_ingestion_control(settings)

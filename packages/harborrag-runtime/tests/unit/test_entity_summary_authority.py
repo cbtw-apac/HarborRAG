@@ -7,7 +7,7 @@ import pytest
 from test_entity_summary_search import PROFILE, Embed, Vectors
 from topology_service_support import Harness
 
-from harborrag_adapters.topology.descriptions import DescriptionRun
+from harborrag_adapters.topology import DescriptionRun
 from harborrag_core.base import utc_now
 from harborrag_core.models.chat import HarborChatUsage
 from harborrag_core.security.context import AccessContext

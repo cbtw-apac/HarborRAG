@@ -9,14 +9,12 @@ from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from time import perf_counter
 
-from harborrag_adapters.connectors.base import BaseConnector
-from harborrag_adapters.connectors.descriptors import (
+from harborrag_adapters.connectors import (
+    BaseConnector,
     ConnectorDocumentDescriptor,
+    HarborConnector,
 )
-from harborrag_adapters.connectors.harbor_connector import HarborConnector
-from harborrag_adapters.repositories.database import (
-    IngestionControlPlaneDatabase,
-)
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.observability.log_events import log_event
 from harborrag_engine.ingestion.source.models import (

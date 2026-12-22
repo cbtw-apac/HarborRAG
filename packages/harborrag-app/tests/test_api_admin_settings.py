@@ -17,10 +17,7 @@ from httpx import Response
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_api_admin_connections import _BODY
 
-from harborrag_adapters.repositories.database.control_plane.config_store import SqlSettingsStore
-from harborrag_adapters.repositories.database.control_plane.engine import (
-    create_control_plane_engine,
-)
+from harborrag_adapters.repositories import SqlSettingsStore, create_control_plane_engine
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings

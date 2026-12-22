@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from harborrag_adapters.repositories.object_store import ARTIFACT_BUCKET, IngestionArtifactLayout
+from harborrag_adapters.repositories import ARTIFACT_BUCKET, IngestionArtifactLayout
 from harborrag_core.base import utc_now
 from harborrag_core.ingestion import (
     ArtifactReference,

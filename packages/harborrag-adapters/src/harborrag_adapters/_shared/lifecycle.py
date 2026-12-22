@@ -1,3 +1,5 @@
+"""Async open and close ownership for adapter resources such as clients and pools."""
+
 from __future__ import annotations
 
 import logging

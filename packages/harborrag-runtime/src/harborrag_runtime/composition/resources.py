@@ -12,21 +12,17 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlsplit
 
-from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
-from harborrag_adapters.repositories.graph.falkordb import (
+from harborrag_adapters.repositories import (
     FalkorDBGraphConfig,
     FalkorKnowledgeGraphRepository,
-)
-from harborrag_adapters.repositories.graph.falkordb.topology import FalkorTopologyRepository
-from harborrag_adapters.repositories.object_store.s3 import (
+    FalkorTopologyRepository,
+    HarborVectorDBClient,
+    IngestionControlPlaneDatabase,
+    QdrantVectorConfig,
     S3ObjectStore,
     S3ObjectStoreConfig,
+    SQLAlchemyDBClient,
 )
-from harborrag_adapters.repositories.vector import (
-    HarborVectorDBClient,
-)
-from harborrag_adapters.repositories.vector.qdrant import QdrantVectorConfig
 from harborrag_core.observability.log_events import log_event
 from harborrag_core.ports.storage import ObjectStorePort, VectorRepositoryPort
 
@@ -43,7 +39,7 @@ from .storage_providers import (
 )
 
 if TYPE_CHECKING:
-    from harborrag_adapters.models.embed import HarborEmbedClientConfig
+    from harborrag_adapters.models import HarborEmbedClientConfig
 
 logger = logging.getLogger("harborrag.runtime.composition")
 
@@ -106,7 +102,7 @@ def evidence_dimension(settings: RuntimeSettings) -> int:
     Reads the configured dimension, or the model catalog when none is set. It never
     calls an embedder.
     """
-    from harborrag_adapters.models.embed import HarborEmbedClientConfig
+    from harborrag_adapters.models import HarborEmbedClientConfig
 
     if settings.embedding_dimensions:
         return settings.embedding_dimensions
@@ -274,13 +270,11 @@ def resource_hints(settings: RuntimeSettings) -> dict[str, str]:
 def build_object_store(settings: RuntimeSettings) -> ObjectStorePort:
     """Resolve the configured immutable artifact provider."""
     if settings.object_store_provider == "memory":
-        from harborrag_adapters.repositories.object_store.memory import (
-            MemoryObjectStore,
-        )
+        from harborrag_adapters.repositories import MemoryObjectStore
 
         return MemoryObjectStore()
     if settings.object_store_provider == "filesystem":
-        from harborrag_adapters.repositories.object_store.filesystem import (
+        from harborrag_adapters.repositories import (
             FilesystemObjectStore,
             FilesystemObjectStoreConfig,
         )

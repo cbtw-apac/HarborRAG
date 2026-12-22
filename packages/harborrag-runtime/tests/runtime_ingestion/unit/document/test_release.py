@@ -8,14 +8,12 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
-from harborrag_adapters.repositories.database.ingestion_control import (
-    IngestionControlPlaneDatabase,
-)
-from harborrag_adapters.repositories.database.ingestion_control.schema import (
+from harborrag_adapters.repositories import (
     DOCUMENT_VERSIONS,
     DOCUMENTS,
+    IngestionControlPlaneDatabase,
+    MemoryObjectStore,
 )
-from harborrag_adapters.repositories.object_store import MemoryObjectStore
 from harborrag_core.contracts.errors import (
     LabelGap,
     MappingGap,
@@ -555,7 +553,7 @@ async def test_release_adopts_an_unrecorded_canonical_left_by_an_earlier_attempt
     "immutable artifact key already contains different content". The deterministic ids are
     learned from a clean run first.
     """
-    from harborrag_adapters.repositories.object_store import (
+    from harborrag_adapters.repositories import (
         CanonicalDocumentArtifactRepository,
         ImmutableArtifactReader,
         ImmutableArtifactWriter,

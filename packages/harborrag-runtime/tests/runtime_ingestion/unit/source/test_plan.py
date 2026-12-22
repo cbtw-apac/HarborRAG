@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from harborrag_adapters.repositories.object_store import (
+from harborrag_adapters.repositories import (
     ImmutableArtifactReader,
     ImmutableArtifactWriter,
     MemoryObjectStore,

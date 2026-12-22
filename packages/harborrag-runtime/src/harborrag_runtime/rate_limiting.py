@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from harborrag_adapters.connectors.rate_limiting import (
+from harborrag_adapters.connectors import (
     ConnectorRateLimiter,
     LocalIntervalRateLimiter,
     RateLimitScope,

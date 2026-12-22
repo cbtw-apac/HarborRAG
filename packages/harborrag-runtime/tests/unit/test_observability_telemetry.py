@@ -21,7 +21,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from prometheus_client import CollectorRegistry, generate_latest
 
-from harborrag_adapters.connectors.policies.network import ResponseObservation
+from harborrag_adapters.connectors import ResponseObservation
 from harborrag_core.domain.parser import ParsedDocument
 from harborrag_core.observability.log_events import log_failure
 from harborrag_core.observability.process_logging import configure_logging

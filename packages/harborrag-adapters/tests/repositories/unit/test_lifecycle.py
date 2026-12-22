@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from harborrag_adapters.repositories.lifecycle import (
+from harborrag_adapters._shared.lifecycle import (
     AsyncLifecycle,
     RepositoryLifecycle,
 )

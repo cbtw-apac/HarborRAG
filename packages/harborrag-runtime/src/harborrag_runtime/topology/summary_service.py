@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from uuid import uuid4
 
-from harborrag_adapters.topology.descriptions import (
+from harborrag_adapters.topology import (
     DESCRIPTION_MAX_REPAIR_ATTEMPTS,
     description_max_chars,
     description_output_tokens,

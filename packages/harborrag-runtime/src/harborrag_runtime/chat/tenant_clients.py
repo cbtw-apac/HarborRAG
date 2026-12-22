@@ -48,7 +48,7 @@ from .tenant_config import TenantChatConfigError, build_tenant_chat_config
 from .tenant_models import TenantModelSources
 
 if TYPE_CHECKING:
-    from harborrag_adapters.models.chat import HarborChatClientConfig
+    from harborrag_adapters.models import HarborChatClientConfig
     from harborrag_core.models.chat import (
         HarborChatMessage,
         HarborChatRequest,

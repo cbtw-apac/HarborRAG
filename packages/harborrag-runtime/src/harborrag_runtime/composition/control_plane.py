@@ -184,58 +184,28 @@ class CompositionRoot:
             HarborConfigurationError: The settings refuse this database, or its
                 migrations or probe failed.
         """
-        from harborrag_adapters.repositories.database.control_plane.access_admin_store import (
+        from harborrag_adapters.repositories import (
             SqlAccessAdminStore,
-        )
-        from harborrag_adapters.repositories.database.control_plane.connections import (
+            SqlActivityRepository,
             SqlConnectionRepository,
             SqlConnectionRevisionRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.conversation import (
             SqlConversationMemoryRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.engine import (
+            SqlGraphConflictRepository,
+            SqlJobRepository,
+            SqlLeaseRepository,
+            SqlMemberRepository,
+            SqlMemoryRepository,
+            SqlModelUsageRepository,
+            SqlPendingEffectRepository,
+            SqlProjectRepository,
+            SqlProviderRepository,
+            SqlScheduleRepository,
+            SqlSecretsRepository,
+            SqlSettingsRepository,
+            SqlSourceFreshnessReader,
+            SqlTenantModelCatalog,
             create_control_plane_engine,
             create_session_factory,
-        )
-        from harborrag_adapters.repositories.database.control_plane.graph_conflicts import (
-            SqlGraphConflictRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.jobs import (
-            SqlActivityRepository,
-            SqlJobRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.leases import (
-            SqlLeaseRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.memory import (
-            SqlMemoryRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.model_catalog import (
-            SqlTenantModelCatalog,
-        )
-        from harborrag_adapters.repositories.database.control_plane.pending_effects import (
-            SqlPendingEffectRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.projects import (
-            SqlProjectRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.schedules import (
-            SqlScheduleRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.secrets import (
-            SqlSecretsRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.usage import (
-            SqlModelUsageRepository,
-        )
-        from harborrag_adapters.repositories.database.control_plane.workspace import (
-            SqlMemberRepository,
-            SqlProviderRepository,
-            SqlSettingsRepository,
-        )
-        from harborrag_adapters.repositories.database.ingestion_control.source_freshness import (
-            SqlSourceFreshnessReader,
         )
         from harborrag_core.contracts.errors import HarborConfigurationError
         from harborrag_runtime.composition.config_store import (
@@ -444,10 +414,7 @@ def _migrate(dsn: str, database_kind: str) -> None:
         HarborConfigurationError: The database is ahead of this build, or the
             migrations failed.
     """
-    from harborrag_adapters.repositories.database.control_plane.migrations import (
-        run_migrations,
-    )
-    from harborrag_adapters.repositories.errors import SchemaAheadOfBuildError
+    from harborrag_adapters.repositories import SchemaAheadOfBuildError, run_migrations
     from harborrag_core.contracts.errors import HarborConfigurationError
 
     try:

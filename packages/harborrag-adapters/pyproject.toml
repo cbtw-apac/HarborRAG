@@ -20,7 +20,7 @@ classifiers = [
 [project.optional-dependencies]
 chunking = ["langchain-text-splitters>=1.1,<2"]
 # Syntax-aware code splitting. Pins must match GRAMMAR_SET in
-# harborrag_adapters/chunking/languages.py: split boundaries depend on them.
+# harborrag_adapters/_shared/text/languages.py: split boundaries depend on them.
 chunking-code = [
     "tree-sitter>=0.25,<0.26",
     "tree-sitter-bash>=0.25,<0.26",

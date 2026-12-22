@@ -14,13 +14,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, ClassVar
 
-from harborrag_adapters.parsers.common.markdown_tables import (
+from harborrag_adapters._shared.text.markdown_tables import (
     MAX_TABLE_SPAN,
     TableCell,
     markdown_table,
     positive_span,
 )
-from harborrag_adapters.parsers.common.normalization import compact_text
+from harborrag_adapters._shared.text.normalization import compact_text
 from harborrag_adapters.parsers.common.resources import read_parse_input_bytes
 from harborrag_adapters.parsers.common.utils import (
     get_parser_logger,

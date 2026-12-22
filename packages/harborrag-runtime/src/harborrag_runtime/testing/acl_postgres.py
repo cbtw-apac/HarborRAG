@@ -24,10 +24,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from harborrag_adapters.repositories.database.control_plane.access_reader_grants import (
-    ACCESS_SEARCH_LOGIN,
-)
-from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
+from harborrag_adapters.repositories import ACCESS_SEARCH_LOGIN, run_migrations
 
 DATABASE_PREFIX = "harborrag_acl_"
 """Start of every database ``database_from_template`` creates; a random suffix follows."""

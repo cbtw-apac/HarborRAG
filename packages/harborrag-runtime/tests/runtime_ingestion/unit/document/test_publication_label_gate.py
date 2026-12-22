@@ -8,12 +8,10 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select, update
 
-from harborrag_adapters.repositories.database.ingestion_control import (
-    IngestionControlPlaneDatabase,
-)
-from harborrag_adapters.repositories.database.ingestion_control.schema import (
+from harborrag_adapters.repositories import (
     DOCUMENT_FAILURES,
     DOCUMENTS,
+    IngestionControlPlaneDatabase,
 )
 from harborrag_core.contracts.errors import LabelGap, SourceLabelsInvalidError
 from harborrag_core.indexing import VectorIndexRecord

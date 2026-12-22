@@ -6,6 +6,11 @@ from collections.abc import AsyncIterator
 from copy import deepcopy
 from datetime import UTC, datetime
 
+from harborrag_adapters._shared.telemetry import (
+    RepositoryTelemetry,
+    StorageTelemetryHook,
+    traced_repository_operation,
+)
 from harborrag_adapters.repositories.errors import (
     HarborStorageAlreadyExistsError,
     HarborStorageNotFoundError,
@@ -15,11 +20,6 @@ from harborrag_adapters.repositories.errors import (
 from harborrag_adapters.repositories.object_store.base import HarborObjectStore
 from harborrag_adapters.repositories.object_store.body import read_body
 from harborrag_adapters.repositories.object_store.keys import validate_object_key
-from harborrag_adapters.repositories.telemetry import (
-    RepositoryTelemetry,
-    StorageTelemetryHook,
-    traced_repository_operation,
-)
 from harborrag_core.schemas.object_store import (
     ObjectMetadata,
     ObjectReference,

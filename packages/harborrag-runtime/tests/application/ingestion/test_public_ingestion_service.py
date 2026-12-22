@@ -6,7 +6,7 @@ from uuid import UUID
 
 import pytest
 
-from harborrag_adapters.repositories.database import IngestionControlPlaneDatabase
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase
 from harborrag_core.contracts.errors import (
     HarborConflictError,
     HarborConnectionError,

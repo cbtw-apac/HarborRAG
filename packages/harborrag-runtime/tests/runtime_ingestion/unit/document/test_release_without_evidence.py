@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harborrag_adapters.repositories.object_store import MemoryObjectStore
+from harborrag_adapters.repositories import MemoryObjectStore
 from harborrag_core.ingestion import DocumentIngestionOutcome, SourceAdmissionDecision
 from harborrag_engine.ingestion.release.models import DocumentReleaseOutcome
 from harborrag_runtime.ingestion.source.documents import SourceDocumentService

@@ -22,10 +22,7 @@ from graph_eval.corpus import GRAPH_NAME, TENANT_ID, build_corpus  # noqa: E402
 from graph_eval.smoke import configure_logging  # noqa: E402
 from graph_eval.smoke.configuration import build_client  # noqa: E402
 from graph_eval.smoke.graph_health import _tenant_report  # noqa: E402
-from harborrag_adapters.repositories.graph.falkordb import (  # noqa: E402
-    FalkorDBGraphConfig,
-    FalkorKnowledgeGraphRepository,
-)
+from harborrag_adapters.repositories import FalkorDBGraphConfig, FalkorKnowledgeGraphRepository
 from harborrag_core.ingestion import GRAPH_SCHEMA_VERSION  # noqa: E402
 from harborrag_core.ingestion.label_rules import GraphWriteLabels  # noqa: E402
 from harborrag_core.ingestion.labels import SourceLabels  # noqa: E402

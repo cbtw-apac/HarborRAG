@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from harborrag_adapters.connectors.policies.network import DestinationPolicy
+from harborrag_adapters.connectors import DestinationPolicy
 from harborrag_runtime.application.control_plane import connection_testing
 from harborrag_runtime.config.errors import ConnectorConfigurationError
 

@@ -13,10 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from temporalio.converter import DataConverter
 
-from harborrag_adapters.repositories.database.control_plane.migrations import head_revision
-from harborrag_adapters.repositories.database.ingestion_control import (
-    IngestionControlPlaneDatabase,
-)
+from harborrag_adapters.repositories import IngestionControlPlaneDatabase, head_revision
 from harborrag_core.contracts.errors import HarborConflictError, HarborValidationError
 from harborrag_core.ingestion import IngestionTaskState
 from harborrag_core.ingestion.labels import SourceLabels

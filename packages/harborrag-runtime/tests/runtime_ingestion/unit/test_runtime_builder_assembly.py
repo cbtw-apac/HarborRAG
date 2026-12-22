@@ -8,10 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from harborrag_adapters.connectors.policies.network import (
-    ALLOWED_HOSTS_VARIABLE,
-    DestinationPolicy,
-)
+from harborrag_adapters.connectors import DestinationPolicy
+from harborrag_adapters.connectors.policies.network import ALLOWED_HOSTS_VARIABLE
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.ingestion import runtime_builder
 from harborrag_runtime.ingestion.connections import ConnectorPool
