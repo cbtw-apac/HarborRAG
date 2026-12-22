@@ -34,12 +34,11 @@ from harborrag_core.ingestion.labels import (
     LABEL_TENANT_KEY,
     SourceLabels,
 )
-from harborrag_core.ingestion.states import GraphOwnershipScope
 from harborrag_core.ports.labels import GraphLabelSelection
 from harborrag_core.storage import StorageFamily, StorageOperationContext
 
 from .client import FalkorDBClient
-from .knowledge_support import RELATIONSHIP_TYPES, is_query_timeout
+from .knowledge_support import RELATIONSHIP_TYPES, TENANT_OWNED, is_query_timeout
 from .mapping import FalkorDBMapper
 
 _COUNT_COLUMN = "records"
@@ -53,7 +52,6 @@ _EMPTY_KEY = "invalid graph operation on empty key"
 
 _BACKEND = "falkordb"
 _INSTANCE = "knowledge_graph"
-_TENANT_OWNED = GraphOwnershipScope.TENANT.value
 _KNOWLEDGE_NODES = "(node:KnowledgeNode)"
 _TOPOLOGY_RECORDS = "(record:TopologyRecord)"
 _SELECTED_TOPOLOGY_LINKS = "()-[link]->(target:TopologyRecord)"
@@ -131,7 +129,7 @@ def _rule_gl(variable: str) -> str:
     """Return the predicate of a tenant's knowledge record that needs all three labels."""
     return (
         f"{_of_tenant(variable)}"
-        f" AND {variable}.ownership_scope <> '{_TENANT_OWNED}'"
+        f" AND {variable}.ownership_scope <> '{TENANT_OWNED}'"
         f" AND coalesce({variable}.placeholder, false) = false"
     )
 
@@ -140,7 +138,7 @@ def _tenant_label_only(variable: str) -> str:
     """Return the predicate of a TENANT-owned or placeholder record of the tenant."""
     return (
         f"{_of_tenant(variable)}"
-        f" AND ({variable}.ownership_scope = '{_TENANT_OWNED}'"
+        f" AND ({variable}.ownership_scope = '{TENANT_OWNED}'"
         f" OR coalesce({variable}.placeholder, false) = true)"
     )
 

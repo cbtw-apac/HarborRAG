@@ -125,6 +125,16 @@ async def test_pruning_pages_through_a_backlog_in_bounded_batches() -> None:
     ]
 
 
+def test_the_graph_acl_matches_the_ownership_the_writers_store() -> None:
+    """Kills: the tenant's own records compared with a spelling no writer stores."""
+    predicate = " ".join(access_predicate("node").split())
+
+    assert (
+        "node.source_scope_id IS NULL "
+        f"AND node.ownership_scope = '{GraphOwnershipScope.TENANT.value}' AND $tenant_visible"
+    ) in predicate
+
+
 @pytest.mark.asyncio
 async def test_a_non_positive_prune_batch_is_rejected() -> None:
     """A prune batch of zero is refused."""
