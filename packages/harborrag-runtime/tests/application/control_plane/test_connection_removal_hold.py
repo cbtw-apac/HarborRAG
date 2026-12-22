@@ -10,6 +10,7 @@ import pytest
 
 from harborrag_core.base import utc_now
 from harborrag_core.domain.connection import Connection
+from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
 from harborrag_core.security.canary_corpus import CBTW
@@ -21,6 +22,7 @@ from harborrag_runtime.testing.connection_fakes import (
     JIRA_WRITE,
     ConnectionWorld,
     connection_world,
+    running_task,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl, pytest.mark.asyncio]
@@ -251,3 +253,88 @@ async def test_a_pass_releases_its_hold_so_recovery_can_finish_a_failed_removal(
     assert failed.status == "deleting"
     assert [row.id for row in kept] == [connection.id]
     assert len(world.removal.calls) == 2
+
+
+async def test_a_pass_waits_for_a_sync_that_started_beside_the_delete(
+    world: ConnectionWorld,
+) -> None:
+    """A run accepted while the delete was accepted ends before its data is removed.
+
+    The schedules go first, so no further slot starts a run while the pass waits. The next
+    pass, after the run ended, finishes the removal.
+
+    Mutants killed: only the request checked for a run, so a removal deletes what a live
+    worker is still writing; the check placed before the schedules are removed, so a slot
+    can start a run right after it.
+    """
+    connection = await _claimed(world)
+    world.runs.active = running_task("ing_late")
+
+    await world.service.finish_deletion(connection, job_id=JOB, purge=False)
+    waiting = await world.service.stored(KEY)
+    calls_while_running = list(world.removal.calls)
+    world.runs.active = None
+    await world.service.finish_deletion(connection, job_id=JOB, purge=False)
+
+    kept, _ = await world.control_plane.connections.list(tenant_ids=None, status="deleted")
+    assert (waiting.status, calls_while_running) == ("deleting", [])
+    assert world.schedule_removals == [KEY, KEY]
+    assert [row.id for row in kept] == [connection.id]
+    assert len(world.removal.calls) == 1
+
+
+@pytest.mark.parametrize("purge", [False, True])
+async def test_a_removal_drops_the_saved_revisions_of_its_connection_only(
+    world: ConnectionWorld, *, purge: bool
+) -> None:
+    """No snapshot of the removed connection's settings stays; other connections keep theirs.
+
+    Mutants killed: revisions kept after a removal, or dropped by a purge only; the
+    source key left out of the delete.
+    """
+    connection = await _claimed(world)
+    revisions = world.control_plane.connection_revisions
+    assert revisions is not None
+    for source_key in (connection.source_key, "demo/other"):
+        for jql in ("project = DEMO", "project = OTHER"):
+            await revisions.save(
+                ConnectionSnapshot(
+                    tenant_id=CBTW, source_key=source_key, source_type="jira", config={"jql": jql}
+                )
+            )
+
+    await world.service.finish_deletion(connection, job_id=JOB, purge=purge)
+
+    removed = await revisions.list_for_source(tenant_id=CBTW, source_key=connection.source_key)
+    others = await revisions.list_for_source(tenant_id=CBTW, source_key="demo/other")
+    assert (removed, len(others)) == ([], 2)
+
+
+async def test_a_failed_removal_keeps_the_revisions_its_next_pass_reads_secrets_from(
+    world: ConnectionWorld,
+) -> None:
+    """The revisions go last, because they alone name the secrets of older settings.
+
+    Kills the mutant that drops them before the secrets are retired: a pass that then
+    stops would leave those secrets stored with nothing naming them.
+    """
+    connection = await _claimed(world)
+    revisions = world.control_plane.connection_revisions
+    assert revisions is not None
+    ref = await world.secrets.put("old-token", tenant_id=CBTW)
+    await revisions.save(
+        ConnectionSnapshot(
+            tenant_id=CBTW,
+            source_key=connection.source_key,
+            source_type="jira",
+            credentials={"api_token": {"secret_ref": ref}},
+        )
+    )
+    world.removal.fail = True
+
+    await world.service.finish_deletion(connection, job_id=JOB, purge=False)
+    kept = await revisions.list_for_source(tenant_id=CBTW, source_key=connection.source_key)
+    await world.service.finish_deletion(connection, job_id=JOB, purge=False)
+
+    assert len(kept) == 1
+    assert (CBTW, ref) not in world.secrets.values
