@@ -1,7 +1,8 @@
-"""Engines and the session factory of the control-plane database, one engine kind per login.
+"""Engines and the session factory of the control-plane database, for each of its logins.
 
-``create_control_plane_engine`` serves the owner login and the MCP reader login, whose callers
-choose the pool. ``create_access_engine`` fixes every option of the read-only search login.
+The owner login and the MCP reader login share ``create_control_plane_engine``, and their
+callers choose the pool. The read-only search login has ``create_access_engine``, which fixes
+every option.
 Runtime passes each login's DSN; SQLite runs through aiosqlite, PostgreSQL through asyncpg.
 """
 
