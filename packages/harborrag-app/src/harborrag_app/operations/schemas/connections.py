@@ -269,7 +269,19 @@ class IngestionOut(BaseModel):
     error_category: str | None
     triggered_by: TriggeredByOut
     settings_revision: str = Field(
-        description="Fingerprint of the connection snapshot the run reads; empty before it starts"
+        description="Revision of the runtime settings the run pinned when it started, such as "
+        "rev_4. Changing the connection does not change it; connection_revision shows that. A "
+        "run that pinned no settings repeats its connection_revision here, or is empty "
+        "without one"
+    )
+    connection_revision: str | None = Field(
+        description="Identifies the connection version the run used. Runs of one "
+        "connection that used the same config, advanced settings and credentials share it, and "
+        "a change to any of them gives the next run a new one. A new value behind the same "
+        "secret reference, such as an env: name, does not. Two connections never share one, "
+        "even with the same settings. It is a digest, not the connection's ETag. null when "
+        "the run recorded none, such as a retry, whose documents keep the connection version "
+        "of the original run"
     )
     workflow_id: str
     run_id: str

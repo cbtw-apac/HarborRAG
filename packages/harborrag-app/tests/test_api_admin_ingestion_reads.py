@@ -42,6 +42,7 @@ _KEYS = {
     "error_category",
     "triggered_by",
     "settings_revision",
+    "connection_revision",
     "workflow_id",
     "run_id",
     "trace_id",
