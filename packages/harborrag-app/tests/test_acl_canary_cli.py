@@ -558,6 +558,9 @@ def test_close_error_after_a_reset_writes_the_keys_then_says_they_are_live(
             "1 keys this canary reset issued could not be revoked",
             id="one-key-left",
         ),
+        pytest.param(
+            ["routing diagnostics: none"], "every key it issued is revoked", id="unrelated-note"
+        ),
     ],
 )
 def test_close_error_of_a_failed_reset_keeps_what_it_says_about_revoked_keys(
@@ -570,8 +573,9 @@ def test_close_error_of_a_failed_reset_keeps_what_it_says_about_revoked_keys(
     """A failed reset whose stores also failed to close keeps its own error and advice.
 
     The close note is added after what the message says about the revoked keys, and is
-    never read as a count of keys left. Mutant killed: every note read as the engine's
-    note on unrevoked keys, so a close note replaces "every key it issued is revoked".
+    never read as a count of keys left. Nor is a note another layer put on the error.
+    Mutant killed: every note read as the engine's note on unrevoked keys, so another one
+    replaces "every key it issued is revoked".
     """
     failure = HarborUnavailableError(_FAILED_SOURCE)
     for note in [*notes, "closing the access stores also failed (OSError)"]:

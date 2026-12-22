@@ -259,17 +259,18 @@ def _failed_reset(failure: Exception, destination: Path) -> ErrorBody:
 
     A failed reset revokes every key it issued. When some could not be revoked, the
     engine's note says how many, and the message gives that note instead. A note that
-    closing the access stores failed as well comes after it. Either way the old keys file
-    may hold revoked keys, so the message says to reset again. The status, code and
-    details stay the failure's own. A configuration error keeps its own message, as a
-    failed setup prints it.
+    closing the access stores failed as well comes after it, and any other note is left
+    out. Either way the old keys file may hold revoked keys, so the message says to reset
+    again. The status, code and details stay the failure's own. A configuration error
+    keeps its own message, as a failed setup prints it.
     """
+    from harborrag_engine.security.canary_reset import UNREVOKED_KEYS_NOTE
     from harborrag_runtime.security.access_operations import UNCLOSED_STORES_NOTE
 
     body = _failure_body(failure)
     notes = [str(note).rstrip(".") for note in getattr(failure, "__notes__", ())]
     unclosed = [note for note in notes if note.startswith(UNCLOSED_STORES_NOTE)]
-    unrevoked = [note for note in notes if note not in unclosed]
+    unrevoked = [note for note in notes if UNREVOKED_KEYS_NOTE in note]
     revoked = "; ".join(unrevoked) if unrevoked else "every key it issued is revoked"
     also = "".join(f"; {note}" for note in unclosed)
     message = (
