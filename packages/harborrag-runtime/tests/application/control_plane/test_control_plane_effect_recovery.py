@@ -74,7 +74,10 @@ class _AlwaysFailsPendingEffects:
     async def enqueue(self, effect: PendingControlPlaneEffect) -> None:
         raise RuntimeError("pending-effect store unavailable")
 
-    async def list_pending(self, *, limit: int = 100) -> list[PendingControlPlaneEffect]:
+    async def list_pending(
+        self, *, limit: int = 100, after: PendingControlPlaneEffect | None = None
+    ) -> list[PendingControlPlaneEffect]:
+        del after
         return list(self.effects.values())[:limit]
 
     async def complete(self, effect_id: str) -> None:
@@ -184,8 +187,10 @@ class _CompleteFailsOnce:
     async def enqueue(self, effect: PendingControlPlaneEffect) -> None:
         await self.inner.enqueue(effect)
 
-    async def list_pending(self, *, limit: int = 100) -> list[PendingControlPlaneEffect]:
-        return await self.inner.list_pending(limit=limit)
+    async def list_pending(
+        self, *, limit: int = 100, after: PendingControlPlaneEffect | None = None
+    ) -> list[PendingControlPlaneEffect]:
+        return await self.inner.list_pending(limit=limit, after=after)
 
     async def complete(self, effect_id: str) -> None:
         if effect_id == self.fails_for:
