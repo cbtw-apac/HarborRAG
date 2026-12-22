@@ -543,7 +543,8 @@ def _call_tool_handler(
     ``call_tool`` raises before the tool runs are the caller's to correct, so they are
     answered in full with 422 or 403. A failure inside the tool is answered with its
     exception type only, and logged with the tool's name and where it was raised,
-    without any exception message.
+    without any exception message. A name no served tool has is logged as ``unknown``,
+    because it is text the caller typed.
     """
 
     @reader_or_owner(token_verifier)
@@ -571,7 +572,7 @@ def _call_tool_handler(
             if is_caller_correctable(exc):
                 refused = 403 if isinstance(exc, PermissionError) else 422
                 return error_response(str(exc), status_code=refused)
-            log_tool_failure(name, exc)
+            log_tool_failure(registry.tool_label(name), exc)
             return error_response(
                 f"tool execution failed ({type(exc).__name__})",
                 status_code=500,

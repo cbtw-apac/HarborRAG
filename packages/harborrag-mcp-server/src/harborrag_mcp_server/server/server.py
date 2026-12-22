@@ -351,7 +351,7 @@ class McpServer(BaseMcpServer):
             principal_id: Who called: the resolved caller's principal, or
                 ``UNAUTHENTICATED_PRINCIPAL`` when nobody was resolved.
         """
-        label = self._tool_label(name)
+        label = self.tool_label(name)
         async with access_decision(self.access_telemetry, transport=Transport.MCP, operation=label):
             if access_outcome(error) is None:
                 _caller_correctable(error)
@@ -384,8 +384,15 @@ class McpServer(BaseMcpServer):
             error_type=type(error).__name__,
         )
 
-    def _tool_label(self, name: str) -> str:
-        """Return ``name`` when a served tool has it, else ``UNKNOWN_TOOL``."""
+    def tool_label(self, name: str) -> str:
+        """Return the name under which a call of ``name`` is counted and logged.
+
+        Args:
+            name: The tool a call names, which can be any text the caller typed.
+
+        Returns:
+            ``name`` when a served tool has it, else ``UNKNOWN_TOOL``.
+        """
         return name if self._served_tool(name) is not None else UNKNOWN_TOOL
 
     def _served_tool(self, name: str) -> BaseTool | None:

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import SecretStr
 
-from harborrag_core.contracts.errors import HarborAuthError
+from harborrag_core.contracts.errors import HarborAuthError, HarborConfigurationError
 from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.observability.process_logging import configure_logging
 from harborrag_core.security.api_keys import generate_key, parse_key
@@ -379,7 +379,8 @@ class _ComposedServer:
         transport: FastMCP server whose lifespan starts and stops the runtime.
         registry: Audited tool registry behind the transport.
         configuration: Tool configuration the registry enforces.
-        auth: Token verifier for the HTTP transport, or ``None`` on stdio.
+        auth: Token verifier for the HTTP side routes, or ``None`` on stdio. It counts no
+            refusal: the transport's own verifier has counted it by then.
         settings: Runtime settings the server was composed from.
         access: The one access service the verifier, the stdio key, the registry and
             retrieval share.
@@ -418,13 +419,7 @@ def _compose_server(
     runtime = open_reader_application(settings)
     access = runtime.access
     http = arguments.transport == "http"
-    auth = (
-        create_counting_verifier(
-            _http_auth(parser, arguments, settings, access), shared_mcp_telemetry()
-        )
-        if http
-        else None
-    )
+    auth = _http_auth(parser, arguments, settings, access) if http else None
     callers = None if http else _stdio_caller(parser, access, settings.env)
     registry = McpServer(
         invoker=runtime.invoker,
@@ -441,7 +436,7 @@ def _compose_server(
         factory(
             registry=registry,
             runtime=runtime,
-            auth=auth,
+            auth=None if auth is None else create_counting_verifier(auth, shared_mcp_telemetry()),
             callers=callers,
             allow_unauthenticated_local=not http,
             manage_runtime_lifecycle=True,
@@ -497,6 +492,22 @@ def _preflight(
         return 1
     print("HarborRAG MCP preflight passed.", file=sys.stderr)
     return 0
+
+
+def _compose_served(
+    parser: argparse.ArgumentParser,
+    arguments: argparse.Namespace,
+    factory: Callable[..., object],
+) -> _ComposedServer:
+    """Compose the server to serve, or exit with status 2 and the preflight's description.
+
+    It covers settings and a tool configuration no server can be built from. A backend that
+    fails while the server starts is raised by the transport's run instead.
+    """
+    try:
+        return _compose_server(parser, arguments, factory)
+    except (HarborConfigurationError, ValueError) as exc:
+        parser.error(describe_startup_failure(exc))
 
 
 def ui_main(argv: Sequence[str] | None = None) -> int:
@@ -595,7 +606,7 @@ def main(argv: Sequence[str] | None = None, *, ui: bool = False) -> int:
         return _preflight(parser, arguments, factory)
     configure_logging()
     configure_telemetry_export(TelemetryService.MCP_UI if ui else TelemetryService.MCP)
-    server = _compose_server(parser, arguments, factory)
+    server = _compose_served(parser, arguments, factory)
     transport = server.transport
     try:
         if arguments.transport == "http":

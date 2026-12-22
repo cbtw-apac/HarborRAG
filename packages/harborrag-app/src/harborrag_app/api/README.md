@@ -90,7 +90,7 @@ key check also reads.
 | `GET` | `/readyz` | none | `200` when Postgres, Redis, Temporal, Qdrant and the graph store answer, else `503`; same body both ways |
 | `GET` | `/v1/me` | `protected`, `reader` | The key's caller, groups, grants and highest role; see [`GET /v1/me`](#get-v1me) |
 | `POST` | `/v1/search` | `protected`, `reader` | The passages the key may read, best first, as `items` with `Cache-Control: no-store`; `project_ids` and `source_ids` narrow the search and answer `404 not_found` for anything outside the grants, `filters` only narrow, and a `facet.*` filter answers `403 graph_search_closed` |
-| `GET` | `/v1/evidence/{evidence_id}` | `protected`, `reader` | One passage by the `evidence_id` of a search hit, with its text, document version, title, section path and `citation_locator`, and `Cache-Control: no-store`; a passage outside the key's grants answers `404 not_found`, the same as an unknown ID, after the same single permission lookup, and `503 dependency_unavailable` while the permission store cannot be read |
+| `GET` | `/v1/evidence/{evidence_id}` | `protected`, `reader` | One passage by the `evidence_id` of a search hit, with the hit's fields except `score` and `relevance`, and `Cache-Control: no-store`; a passage outside the key's grants answers `404 not_found`, the same as an unknown ID, after the same single permission lookup, and `503 dependency_unavailable` while the permission store cannot be read |
 | `GET` | `/v1/admin/source-types` | `admin`, `ingestor` | Source types with their credential and config schemas |
 | `GET` | `/v1/admin/connections` | `admin`, `ingestor` | Connections in the tenant, cursor-paged (`project_id`, `source_type`, `status` including `deleting`, `scheduled`); each carries its `next_run_at` and the `source_id` that access grants name |
 | `GET` `PUT` `DELETE` | `/v1/admin/projects/{project_id}/connections/{connection_id}` | `admin`, `ingestor` | Read, create or update, delete a connection |
@@ -127,8 +127,8 @@ key check also reads.
 | `GET` | `/v1/chat/sessions/{session_id}/messages` | `protected`, `reader` | A session's messages, newest first, with citations, `trace_id` and `redacted`; an answer made under other access than the key has in the tenant now comes back with empty `content`, no citations and `redacted: true`. `404 not_found` for another reader's session |
 | `POST` | `/v1/chat/completions` | `protected`, `reader` | Answer one question in mode `instant` or `classic`, in a session (stored in its history under `completion_id`) or as a one-off, reading only what the key's grants cover and never the knowledge graph; the explorer completion body with `[n]` citations and `usage`, as JSON or SSE. A project or connection outside the grants is `404 not_found`, and a `facet.*` filter `403 graph_search_closed` |
 
-A search hit's `citation.locator`, a passage's `citation_locator` and a chat citation's
-`url` keep a source link only when it is a plain `http` or `https` page, without a signature
+The `citation.locator` of a search hit or an evidence read and a chat citation's `url`
+keep a source link only when it is a plain `http` or `https` page, without a signature
 or fragment. Any other link is left out, and so is a link to the host of
 `HARBORRAG_OBJECT_STORE_ENDPOINT_URL`, to Amazon S3, Google Cloud Storage or Azure Blob
 Storage, or with an object-store signature. The whole host counts, on any port and with

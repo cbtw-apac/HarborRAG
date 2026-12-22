@@ -15,6 +15,8 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag
 
 - `AccessScope` can be imported from `harborrag`, and the SDK examples pass the scope a search needs. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- A check maps every known way around access control to the tests that prove it closed, and fails when a mapped test is missing or leaves the access-control test group. [#223](https://github.com/cbtw-apac/HarborRAG/pull/223)
+- Strict access-control test runs fail when a test layer is missing, when they run in parallel or when an access test skips itself, and `make acl-e2e-stack` checks a development stack and resets its test tenants before it runs the end-to-end suites against it. [#223](https://github.com/cbtw-apac/HarborRAG/pull/223)
 
 #### harborrag-app
 
@@ -31,6 +33,8 @@ server, and give each deployment its own Temporal namespace.
 - Connection reads, saves and lists show `source_id`, the ID a grant on one source names. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 - Every HTTP route is now checked with every test key for the status it answers, the sources its results come from and the document text the key must not see. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
 - `make acl-e2e` runs the access-control demo and HTTP checks on disposable services or a development stack. PostgreSQL outages require explicit opt-in on a stack. Qdrant outages and log and trace checks run in process. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
+- Search hits show the headings above each passage. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
+- An ingestion shows which version of its connection it used. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 
 #### harborrag-adapters
 
@@ -98,6 +102,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** A session's history leaves out the text and citations of any answer given before your key's access changed, and of every answer stored before this release, and later turns no longer send those answers to the model. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
 - **Breaking.** The connection picker lists only the connections your key may read, and a project outside its grants answers not found. [#194](https://github.com/cbtw-apac/HarborRAG/pull/194)
 - Search hits say where each passage sits in its document, such as its page or line range. [#195](https://github.com/cbtw-apac/HarborRAG/pull/195)
+- Reading a passage by its ID returns the same fields as a search hit. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 
 #### harborrag-core
 
@@ -108,6 +113,8 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** Vector store plug-ins must take the caller's access on every search and refuse a call without it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 - **Breaking.** Graph store plug-ins must refuse a traversal that carries no access scope. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
 - **Breaking.** The access-control test corpus uses generic names: tenant `CANARY-TENANT-A`, project "Project A", and sources `employees` and `recruiting`. Import `TENANT_A` and `STALE_EMPLOYEES_TOKEN` from `harborrag_core.security.canary_corpus`. Project IDs are unique across tenants, so before you reset a development stack's test tenants with `harborrag acl canary-reset`, delete the earlier test tenant's projects or start from a fresh control database. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
+- **Breaking.** `ConnectionRevisionRepositoryPort` gains `delete_for_source`. Custom implementations must add it. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- **Breaking.** `IngestionReliabilityPort` gains `renew_cleanup` and loses `start_cleanup`, and a cleanup is ended with the job its claim returned. Custom implementations must follow. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - **Breaking.** `PendingEffectRepositoryPort.list_pending` takes an `after` cursor. Custom implementations must add it. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 
 #### harborrag-engine
@@ -126,6 +133,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** An ingestion run started before the upgrade fails instead of indexing without labels. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - A new document version is published only when its document and every chunk carry the run's source labels. [#186](https://github.com/cbtw-apac/HarborRAG/pull/186)
 - The final-check drop counter replaces the old stale-candidate rejection counter, and the API serves it on `/metrics`, so its alerts need no OpenTelemetry export. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- An ingestion from before its connection was deleted may not be retried. Start a new ingestion of the connection instead. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 
 #### harborrag-engine
 
@@ -148,6 +156,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** `vector_search` searches passages only: its graph mode and graph observation option are gone. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - **Breaking.** The source list over MCP shows only the sources your key may read that have labelled documents, and gives the project and source IDs a search can narrow to. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - **Breaking.** The Explorer offers evidence search, reading and the source list only. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
+- Outside development, the MCP server refuses to start on any database login that can do more than it needs. Before, it checked only the `harborrag_mcp` login. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 
 ### Removed
 
@@ -166,6 +175,7 @@ server, and give each deployment its own Temporal namespace.
 - Deleting a connection, or a project with `cascade=true`, removes its schedules first. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - `harborrag_ingestion_source_last_run_status` and `harborrag_ingestion_source_last_success_timestamp_seconds` report each connection once. A failed backfill no longer keeps the *Source run failed* alert firing after later runs succeed, and neither does a deleted connection. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - An open chat or ingestion event stream ends within `HARBORRAG_ACCESS_CACHE_TTL_SECONDS` of its key being revoked. It could stay open for up to twice as long. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- The API description of an ingestion's settings revision no longer says that it identifies the connection. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 - When Qdrant, FalkorDB or PostgreSQL refuses HarborRAG's own credentials, the API answers that the dependency is unavailable instead of an internal error. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 - A FalkorDB outage is reported as `graph`, not as `redis`. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 
@@ -174,6 +184,8 @@ server, and give each deployment its own Temporal namespace.
 - A source or project that is being removed takes no new access grant. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - Purging a connection waits for all cleanup workers to finish, then deletes the finished jobs, their manifests and the connection’s summary state. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 - Starting against a Qdrant server that refuses, does not answer or rejects the API key now fails with HarborRAG's storage error instead of the Qdrant client's own. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
+- A cleanup whose worker crashed is picked up by another worker after an hour, so a connection removal no longer stays stuck. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- Purging a connection also removes its failure records and what was left of its summaries. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - An ingestion of a local folder that HarborRAG may not read fails at once instead of retrying for minutes. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 
 #### harborrag-runtime
@@ -186,17 +198,24 @@ server, and give each deployment its own Temporal namespace.
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - The MCP server closes all its connections at shutdown even when an earlier one fails to close. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - Deleting a connection again after a failed removal now finishes the failed cleanup before it purges, and a connection or project delete waits while a cleanup of the connection's documents keeps failing. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- The MCP server's database logins are checked before the first read, even when a caller skips the normal start-up. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 - A schedule with `if_running: queue` no longer skips every slot for up to 25 hours after a slot is lost while it starts to wait. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - A database outage of up to about two hours no longer drops a waiting slot or leaves a finished run uncounted. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - One failed run counts once toward `pause_after_failures`, so it can no longer pause a schedule by itself when the count is retried. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - A run started by a deleted schedule no longer counts toward a new schedule with the same ID. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - Triggering a schedule returns the started run even when its slot cannot be recorded. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- Removing a connection also deletes the content of ingestions that stopped before they published it. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- Removing a connection waits for an ingestion that started just before it, and deletes the settings saved for its earlier ingestions. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - Secret clean-ups and audit entries that wait for a retry are no longer held up by older ones that keep failing. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 
 #### harborrag-mcp-server
 
 - An MCP call refused during a permission outage before its tool runs now counts as a tool-call error, even when the audit trail cannot be written. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
 - Tenant IDs with an invisible or control character are refused the same way on HTTP, MCP, the CLI and `bootstrap-admin`, instead of answering as an outage or running in a stripped tenant. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
+- The auth failure metric counts a refused key once, and counts a key check that broke as a server error. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
+- A server started from a checkout works when the Qdrant ports have been changed. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
+- A server with a missing or unusable database URL, or an unusable tool configuration, prints the reason instead of a traceback. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
+- A server that cannot use a database or Qdrant URL no longer prints a part of it, which could be the password. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 - The Explorer refuses a call that names no tenant from a key whose grants reach every tenant, as the reader server does, instead of searching the key's own tenant. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - An Explorer call refused before a reader tool runs, for its arguments, its caller or its tenant, now counts as a tool call, is audited and leaves an access decision record, so a permission outage there reaches the error alert. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
 - A key that could not be checked because too many key checks were waiting gets `503` with `Retry-After` on every route, instead of a `401` that tells the client its key is invalid. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)

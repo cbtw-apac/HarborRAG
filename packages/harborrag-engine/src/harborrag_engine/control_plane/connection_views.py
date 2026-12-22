@@ -184,6 +184,7 @@ def ingestion_view(
     kind = RunKind.of(request)
     workflow_id = kind.workflow_id(task.task_id)
     counters = ingestion_counters(task, counts)
+    connection_revision = _connection_revision(request)
     return {
         "ingestion_id": task.task_id,
         "tenant_id": tenant_id,
@@ -203,9 +204,8 @@ def ingestion_view(
             "principal_id": options.triggered_by
             or str(request.get("actor") or summary.get("actor") or ""),
         },
-        "settings_revision": str(
-            request.get("settings_revision") or request.get("configuration_fingerprint") or ""
-        ),
+        "settings_revision": str(request.get("settings_revision") or connection_revision or ""),
+        "connection_revision": connection_revision,
         "workflow_id": workflow_id,
         "run_id": task.task_id,
         "trace_id": "",
@@ -215,6 +215,16 @@ def ingestion_view(
         "created_at": task.submitted_at,
         "finished_at": task.completed_at,
     }
+
+
+def _connection_revision(request: Mapping[str, object]) -> str | None:
+    """Return the fingerprint of the connection version a run started from, if it stored one.
+
+    It changes only with the connection's credentials, config or advanced settings. A retry
+    run stores none: each of its documents keeps the connection version of the original run.
+    """
+    fingerprint = request.get("configuration_fingerprint")
+    return fingerprint if isinstance(fingerprint, str) and fingerprint else None
 
 
 def _last_ingestion(task: IngestionTask | None) -> dict[str, Any] | None:

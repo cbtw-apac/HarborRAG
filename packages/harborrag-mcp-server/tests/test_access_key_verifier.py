@@ -16,10 +16,12 @@ from harborrag_core.security.grants import CallerAccess
 from harborrag_mcp_server.server.api_keys import (
     create_access_key_verifier,
     create_composite_verifier,
+    create_counting_verifier,
 )
 from harborrag_mcp_server.server.callers import KeyAccessToken, caller_of_token
 from harborrag_runtime.composition.access import open_access_resources
 from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.observability.mcp_telemetry import McpTelemetry
 
 pytestmark = pytest.mark.unit
 
@@ -71,10 +73,13 @@ async def test_an_unexpected_verifier_failure_denies_and_logs_only_its_type(
 ) -> None:
     """A lookup that fails unexpectedly denies the bearer and logs the error class only.
 
+    The counting wrapper, which the server puts around every verifier, does both.
+
     Kills: an unexpected error escaping as a 500, and its message, which can hold a
     database password, written to the log.
     """
-    verifier = create_access_key_verifier(_BrokenAccess())  # type: ignore[arg-type]  # a stand-in
+    keys = create_access_key_verifier(_BrokenAccess())  # type: ignore[arg-type]  # a stand-in
+    verifier = create_counting_verifier(keys, McpTelemetry())
 
     with caplog.at_level("ERROR", logger="harborrag.mcp.server.api_keys"):
         denied = await verifier.verify_token(generate_key("dev").raw_key)

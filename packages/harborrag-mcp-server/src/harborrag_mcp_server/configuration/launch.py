@@ -47,6 +47,7 @@ DATABASE_FILE_NAMES: frozenset[str] = frozenset(
         READER_OBJECT_STORE_PASSWORD,
         "MINIO_API_PORT",
         "QDRANT_HTTP_PORT",
+        "QDRANT_GRPC_PORT",
         "FALKORDB_PORT",
     }
 )
@@ -180,7 +181,9 @@ def _checkout_defaults(root: Path, environ: MutableMapping[str, str], *, check: 
 
     The access login is filled in only together with the control database. A control
     database of the operator's own holds the keys of its own users, so checking them in the
-    local stack would refuse every valid key.
+    local stack would refuse every valid key. Qdrant's gRPC port likewise belongs to the
+    local URL only, and a file that names none leaves it to the settings, which refuse a
+    moved REST port without it.
     """
     if CONTROL_DB_URL not in environ:
         _set_reader_database(environ, check=check)
@@ -191,11 +194,10 @@ def _checkout_defaults(root: Path, environ: MutableMapping[str, str], *, check: 
         f"http://localhost:{environ.get('MINIO_API_PORT', '9000')}",
     )
     _set_reader_object_store(environ, check=check)
-    _set_default(
-        environ,
-        "HARBORRAG_QDRANT_URL",
-        f"http://localhost:{environ.get('QDRANT_HTTP_PORT', '6333')}",
-    )
+    if "HARBORRAG_QDRANT_URL" not in environ:
+        rest_port = environ.get("QDRANT_HTTP_PORT", "6333")
+        environ["HARBORRAG_QDRANT_URL"] = f"http://localhost:{rest_port}"
+        _set_default(environ, "HARBORRAG_QDRANT_GRPC_PORT", environ.get("QDRANT_GRPC_PORT"))
     _set_default(environ, "HARBORRAG_FALKORDB_HOST", "localhost")
     _set_default(environ, "HARBORRAG_FALKORDB_PORT", environ.get("FALKORDB_PORT", "6379"))
     _set_default(environ, "HARBORRAG_MODEL_CONFIG_PATH", str(root / "config/models/models.yaml"))

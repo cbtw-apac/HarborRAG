@@ -31,6 +31,7 @@ _VIEW = {
     "error_category": None,
     "triggered_by": {"principal_type": "user", "principal_id": "u_alex"},
     "settings_revision": "",
+    "connection_revision": None,
     "workflow_id": "harborrag-source:ing_9",
     "run_id": "ing_9",
     "trace_id": "",

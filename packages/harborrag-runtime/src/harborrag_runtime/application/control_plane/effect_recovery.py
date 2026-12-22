@@ -67,13 +67,23 @@ async def retire_refs(
     refs: list[str],
     *,
     tenant_id: str,
-) -> None:
+) -> list[str]:
     """Delete each of one tenant's refs; a failed delete is queued, never raised.
 
     The tenant travels with the queued effect because secret refs are
     tenant-scoped: a replay that presented the ref alone would address
     nothing and silently leave the secret behind.
+
+    Args:
+        control_plane: Repositories that hold the secrets and the queue.
+        refs: Stored secret references to delete.
+        tenant_id: Tenant the refs belong to.
+
+    Returns:
+        The refs that were neither deleted nor queued. Nothing retries them, so a caller
+        about to drop the last record that names them must keep it.
     """
+    lost: list[str] = []
     for ref in refs:
         try:
             await control_plane.secrets.delete(ref, tenant_id=tenant_id)
@@ -85,11 +95,13 @@ async def retire_refs(
                 FailureKind.UNEXPECTED,
                 tenant_id=tenant_id,
             )
-            await _queue_effect(
+            if not await _queue_effect(
                 control_plane,
                 _RETIRE_SECRET_KIND,
                 {"ref": ref, "tenant_id": tenant_id},
-            )
+            ):
+                lost.append(ref)
+    return lost
 
 
 async def log_activity(control_plane: ControlPlaneRepositories, entry: ActivityEntry) -> None:
@@ -216,8 +228,8 @@ async def _recover_effect(
 
 async def _queue_effect(
     control_plane: ControlPlaneRepositories, kind: str, payload: dict[str, Any]
-) -> None:
-    """Durably record a failed side effect; logged (not raised) if even this fails.
+) -> bool:
+    """Durably record a failed side effect; False, and a log line, if even this fails.
 
     Both call sites here run after the primary write they depend on already
     committed, so there is no error left to surface to the caller -- a
@@ -242,6 +254,8 @@ async def _queue_effect(
             **_payload_ids(payload),
             error=error,
         )
+        return False
+    return True
 
 
 def _payload_ids(payload: Mapping[str, object]) -> dict[str, object]:
