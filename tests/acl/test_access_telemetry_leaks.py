@@ -80,6 +80,8 @@ WHOAMI_TOOL = "whoami"
 EXPLORER_SEARCH = "explorer_search"
 CATALOG_PATH = "/api/tools"
 DECISION_EVENT = "access.decision"
+SEARCH_SPANS = {f"POST {SEARCH_PATH}", f"mcp.tool.{SEARCH_TOOL}"}
+"""The span each surface opens for a search: the HTTP server's and the MCP tool call's."""
 KEY_NAMES = tuple(key.name for key in CANARY_CORPUS.keys)
 CANARY_TOKENS = tuple(sorted(source.canary for source in CANARY_CORPUS.sources))
 """The canary token of every corpus source, each searched by every key on both surfaces."""
@@ -480,17 +482,19 @@ async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
 
     The four HTTP and four MCP decision calls each leave one record with their decision,
     and hr.user's search for the superseded EMPLOYEES text keeps its one drop on both surfaces.
-    The logs are checked to hold a decision record and the other captures to be non-empty
-    first, so a capture that misses what it is there for cannot pass.
+    The logs are checked to hold a decision record, the spans to hold a search of each
+    surface and the metrics to be non-empty first, so a capture that misses what it is there
+    for cannot pass.
 
     Kills: a log line or span attribute that carries the query, a refusal's own text or
     a raw key; the log exporter keeping tracebacks, which carry exception messages; a
     tool name a caller typed put into a label or span name, FastMCP's own included; a
     refusal's own error left as the cause of the text a client gets, whose message FastMCP
-    writes to its span; a decision record that loses
-    its drop counts. Its ``traced`` fixture kills the HTTP span patch outliving the test,
-    either never undone or made on the global tracer lookup, which leaves the shared MCP
-    telemetry sending every later tool span to this test's spans.
+    writes to its span; a decision record that loses its drop counts; the HTTP spans or
+    the MCP spans no longer reaching the capture, which the other surface's spans would
+    hide. Its ``traced`` fixture kills the HTTP span patch outliving the test, either never
+    undone or made on the global tracer lookup, which leaves the shared MCP telemetry
+    sending every later tool span to this test's spans.
     """
     capture = _capture(traced)
 
@@ -506,9 +510,11 @@ async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
         decided |= await _decisions_with_the_store_down(surfaces, world.reader, world.clock)
 
     logs = _log_texts(harborrag_logs)
-    spans = span_texts(capture.spans.get_finished_spans())
+    finished = capture.spans.get_finished_spans()
+    spans = span_texts(finished)
     points = _metric_texts(capture.metrics)
-    assert (bool(spans), bool(points)) == (True, True)
+    assert points
+    assert SEARCH_SPANS - {span.name for span in finished} == set()
     assert any(DECISION_EVENT in text for text in logs)
     assert {
         name: [(r.transport, r.decision) for r in records] for name, records in decided.items()
