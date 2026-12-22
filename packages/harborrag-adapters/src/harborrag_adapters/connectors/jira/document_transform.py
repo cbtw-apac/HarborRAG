@@ -33,6 +33,8 @@ class JiraDocumentTransform:
 
         Raw attachment entries are dropped, because their text is already in the
         content, but a compact record per file keeps each upload time queryable.
+        An ingestion loads attachments as documents of their own, so the issue then
+        carries only the file names discovery found.
         The typed custom fields are also kept as one flat map keyed by normalized
         display name. Every chunk inherits it and the vector projection stores it
         as ``fields.<key>``, so a search can be narrowed to ``fields.skill_set``
@@ -84,7 +86,7 @@ class JiraDocumentTransform:
             if str(item.get("title") or item.get("filename") or "").strip()
         )
         extra.pop("attachments", None)
-        extra["attachment_names"] = attachment_names
+        extra["attachment_names"] = attachment_names or self._discovered_names(raw)
         extra["attachment_details"] = [
             {
                 "title": title,
@@ -252,6 +254,11 @@ class JiraDocumentTransform:
             for field in custom_fields
             if not field.is_searchable_prose and field.text
         )
+
+    @staticmethod
+    def _discovered_names(raw: RawDocument) -> tuple[str, ...]:
+        """Return the names of attachments that are ingested separately from the issue."""
+        return tuple(str(name) for name in raw.metadata.get("attachment_names") or ())
 
     @staticmethod
     def _mapping_items(value: object) -> tuple[Mapping[str, object], ...]:

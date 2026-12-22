@@ -214,6 +214,7 @@ server, and give each deployment its own Temporal namespace.
 - A per-request cost limit that cannot be enforced stops the model client at startup instead of rejecting every request.
 - A vector search with a score threshold stops at the first result below it instead of reading the rest of the collection.
 - GitHub discovery walks the repository once instead of again for every page.
+- A Jira issue keeps the names of its attachments. An ingestion stored an empty list instead. An issue already indexed gains the names the next time it changes in Jira or you reprocess it.
 
 #### harborrag-runtime
 

@@ -105,6 +105,28 @@ def test_transform_emits_one_element_per_comment() -> None:
     assert comments[0].metadata["author"] == "Ada"
 
 
+def test_transform_keeps_the_attachment_names_discovery_found() -> None:
+    raw, parsed, document = make_inputs(
+        fields={"summary": "Broken login"},
+        metadata={"attachments": [], "attachment_names": ["trace.log", "steps.pdf"]},
+    )
+
+    result = JiraDocumentTransform().transform(raw, parsed, document)
+
+    assert list(result.provenance.extra["attachment_names"]) == ["trace.log", "steps.pdf"]
+
+
+def test_transform_names_attachments_loaded_with_the_issue() -> None:
+    raw, parsed, document = make_inputs(
+        fields={"summary": "Broken login"},
+        metadata={"attachments": [{"title": "trace.log"}], "attachment_names": []},
+    )
+
+    result = JiraDocumentTransform().transform(raw, parsed, document)
+
+    assert list(result.provenance.extra["attachment_names"]) == ["trace.log"]
+
+
 def test_comment_only_issue_still_produces_content() -> None:
     """An issue whose prose fields are all empty must not lose its comments.
 
