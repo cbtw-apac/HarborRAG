@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -359,7 +358,6 @@ def test_local_extra_is_removed_without_repair(
     assert world.stack.operation_ids().count("delete_connection") == 1
 
 
-@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX user IDs")
 @pytest.mark.parametrize("missing", [KeyError, OSError], ids=["python-3.12", "python-3.13"])
 def test_reset_by_a_user_with_no_name_runs_and_records_the_user_id(
     world: _World,
@@ -378,11 +376,12 @@ def test_reset_by_a_user_with_no_name_runs_and_records_the_user_id(
         raise missing("no passwd entry")
 
     monkeypatch.setattr("getpass.getuser", no_passwd_entry)
+    monkeypatch.setattr("os.getuid", lambda: 4321, raising=False)
 
     code, err = world.run(capsys)
 
     assert code == 0, err
-    user = f"cli:uid-{os.getuid()}"
+    user = "cli:uid-4321"
     assert {call.args[0].principal.subject for call in world.stack.calls} == {user}
     assert f"system:bootstrap:canary-reset:{user}" in {
         entry.actor for entry in world.access.store.audit
