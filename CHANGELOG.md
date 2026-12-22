@@ -109,6 +109,7 @@ server, and give each deployment its own Temporal namespace.
 
 - The upgrade moves every MCP key stored in the control database into the new access tables. Each key keeps its secret, its state and its old owner, and gets read access to its tenant. Keys in `config/mcp/keys.yaml` and the owner token do not move. The old key table then refuses every change, so a 2.0.1 `auth keys` command fails instead of reporting a revocation that has no effect. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - **Breaking.** The MCP server refuses to start when its database login can write to any table, or create objects in the database, temporary tables included, or in a schema. Before, it checked reads only. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
+- The upgrade takes a leftover login away from the read-only access role, or stops and says what to run when that login may be in use. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 
 #### harborrag-runtime
 
@@ -156,12 +157,14 @@ server, and give each deployment its own Temporal namespace.
 - `status=deleting` lists the connections being removed, and ingestion listings keep the runs of a deleted connection. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - Deleting a connection, or a project with `cascade=true`, removes its schedules first. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - `harborrag_ingestion_source_last_run_status` and `harborrag_ingestion_source_last_success_timestamp_seconds` report each connection once. A failed backfill no longer keeps the *Source run failed* alert firing after later runs succeed, and neither does a deleted connection. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+- A malformed tenant ID is refused as invalid input instead of causing a server error or "not found". [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 
 #### harborrag-adapters
 
 - A source or project that is being removed takes no new access grant. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - Purging a connection waits for all cleanup workers to finish, then deletes the finished jobs, their manifests and the connection’s summary state. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 - Starting against a Qdrant server that refuses, does not answer or rejects the API key now fails with HarborRAG's storage error instead of the Qdrant client's own. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
+- Graph readers can see their own tenant's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 
 #### harborrag-runtime
 
@@ -173,6 +176,7 @@ server, and give each deployment its own Temporal namespace.
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - The MCP server closes all its connections at shutdown even when an earlier one fails to close. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - Deleting a connection again after a failed removal now finishes the failed cleanup before it purges, and a connection or project delete waits while a cleanup of the connection's documents keeps failing. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- Creating or reissuing an admin key reports the key when only closing the database fails. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 
 #### harborrag-mcp-server
 
@@ -183,6 +187,11 @@ server, and give each deployment its own Temporal namespace.
 
 - New alert *Ingestion worker down*. The other sync and schedule alerts read what the worker reports, so a stopped worker silenced them. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - The *Sync missed or stale* alert and the *Stale schedules* panel follow each schedule's own period. Weekly and weekday schedules, and schedules that are new or were just resumed, no longer raise false alarms. Schedules that run less than weekly are not covered. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
+
+#### harborrag-engine
+
+- The graph stores and returns only source links that a citation may show. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+- The access log no longer counts a cancelled request as an outage, and a task that outlives its request no longer changes that request's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 
 ### Security
 
