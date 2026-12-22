@@ -303,6 +303,7 @@ class InMemoryGraphWorld:
 
     async def seed(self, records: Sequence[SeedRecord]) -> None:
         """Add the records to the fake; nodes and relations alike are records there."""
+        builds = {record.record_id: record.build_id for record in records}
         for record in records:
             if record.family in (Family.TOPOLOGY_NODE, Family.TOPOLOGY_EDGE):
                 assert record.build_id is not None
@@ -310,6 +311,7 @@ class InMemoryGraphWorld:
                     record.tenant_id,
                     record.record_id,
                     build_id=record.build_id,
+                    target_build_id=builds.get(record.endpoints[1]),
                     properties=record.properties,
                 )
                 continue
@@ -720,8 +722,8 @@ async def test_count_unlabelled_counts_every_unlabelled_record_outside_the_repor
     selected build into that other build.
 
     Kills the mutants that leave out every record of a reported scope, a record without
-    a document, scope or build, or, in FalkorDB, an edge whose target is of another build,
-    which the selection does not reach: each would be counted nowhere.
+    a document, scope or build, or an edge whose target is of another build, which the
+    selection does not reach: each would be counted nowhere.
     """
     ownerless = replace(SCOPE_NODE, record_id="node-ownerless", source_scope_id=None)
     other_entity = replace(ENTITY, record_id="topology-other", build_id="build-other")
@@ -738,7 +740,39 @@ async def test_count_unlabelled_counts_every_unlabelled_record_outside_the_repor
     rest = await port.count_unlabelled(known_source_ids=known, reported=SELECTION, context=context)
 
     assert every == len(SELECTED) + len(unselected)
-    assert selected + rest == every
+    assert (selected, rest) == (len(SELECTED), len(unselected))
+
+
+async def test_an_edge_between_two_builds_reported_apart_is_still_counted(
+    graph_labels: GraphLabelWorld,
+) -> None:
+    """An unlabelled edge from one build into another is in neither build's own count.
+
+    ``reported`` merges both selections, so it names both builds although no count held the
+    edge. Kills the mutant that leaves out an edge whose two builds are both reported: it
+    would be counted nowhere, and verify would pass.
+    """
+    other_entity = replace(ENTITY, record_id="topology-other", build_id="build-other")
+    crossing = replace(
+        MENTION, record_id="edge-crossing", endpoints=(ENTITY.record_id, other_entity.record_id)
+    )
+    await graph_labels.seed((ENTITY, other_entity, crossing))
+    port, context = graph_labels.port, graph_labels.context
+    builds = (BUILD, "build-other")
+
+    apart = [
+        await port.count_mislabelled(
+            LABELS, GraphLabelSelection(build_ids=(build,)), context=context
+        )
+        for build in builds
+    ]
+    rest = await port.count_unlabelled(
+        known_source_ids={LABELS.source_id},
+        reported=GraphLabelSelection(build_ids=builds),
+        context=context,
+    )
+
+    assert (apart, rest) == ([1, 1], 1)
 
 
 async def test_count_unlabelled_counts_an_orphan_record_of_an_unknown_source(

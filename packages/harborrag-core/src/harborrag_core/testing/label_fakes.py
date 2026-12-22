@@ -379,7 +379,8 @@ class _GraphRecord:
     """A graph node or relationship with the fields the label rules read.
 
     A knowledge record with no ``ownership_scope`` that is not a placeholder is in neither
-    label group, as Cypher's three-valued logic leaves it in FalkorDB.
+    label group, as Cypher's three-valued logic leaves it in FalkorDB. ``target_build_id`` is
+    the build of a topology edge's target, and a topology node's own build.
     """
 
     record_id: str
@@ -390,6 +391,7 @@ class _GraphRecord:
     source_scope_id: str | None
     build_id: str | None
     properties: dict[str, str]
+    target_build_id: str | None = None
 
     @property
     def is_topology(self) -> bool:
@@ -413,6 +415,11 @@ class _GraphRecord:
         if self.is_topology:
             return False
         return self.ownership_scope == GraphOwnershipScope.TENANT or bool(self.placeholder)
+
+    @property
+    def joins_two_builds(self) -> bool:
+        """Whether the record is an edge from one build into another."""
+        return self.target_build_id != self.build_id
 
     def lacks(self, wanted: Mapping[str, str]) -> bool:
         """Whether any wanted label is missing from the record or holds another value."""
@@ -468,11 +475,23 @@ class InMemoryGraphLabels:
         record_id: str,
         *,
         build_id: str,
+        target_build_id: str | None = None,
         properties: Mapping[str, str] | None = None,
     ) -> None:
-        """Add a TopologyRecord node, or an edge, of a build."""
+        """Add a TopologyRecord node, or an edge, of a build.
+
+        An edge's target is of ``target_build_id``, or of the edge's own build when None.
+        """
         self._records[(tenant_id, record_id)] = _GraphRecord(
-            record_id, None, None, None, None, None, build_id, dict(properties or {})
+            record_id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            build_id,
+            dict(properties or {}),
+            target_build_id or build_id,
         )
 
     def properties(self, tenant_id: str, record_id: str) -> dict[str, str]:
@@ -502,12 +521,13 @@ class InMemoryGraphLabels:
     @staticmethod
     def _selected(record: _GraphRecord, selection: GraphLabelSelection) -> bool:
         if record.is_topology:
-            return record.build_id in selection.build_ids
+            return {record.build_id, record.target_build_id} <= set(selection.build_ids)
         if not record.needs_labels:
             return False
-        if record.document_id is not None:
-            return record.document_version_id in selection.version_ids
-        return record.source_scope_id in selection.source_scope_ids
+        of_selected_scope = record.source_scope_id in selection.source_scope_ids
+        return record.document_version_id in selection.version_ids or (
+            record.document_id is None and of_selected_scope
+        )
 
     def _mislabelled(
         self, labels: SourceLabels, selection: GraphLabelSelection, context: StorageOperationContext
@@ -575,10 +595,15 @@ class InMemoryGraphLabels:
         reported: GraphLabelSelection = NO_GRAPH_RECORDS,
         context: StorageOperationContext,
     ) -> int:
-        """Count the records with no known source label that ``reported`` does not select."""
+        """Count the records with no known source label that ``reported`` does not select.
+
+        An edge between two builds always counts. ``reported`` may name both builds from two
+        selections, neither of which selected the edge.
+        """
         self._read("count_unlabelled", context)
         return sum(
             1
             for record in self._of_tenant(context)
-            if record.lacks_known_source(known_source_ids) and not self._selected(record, reported)
+            if record.lacks_known_source(known_source_ids)
+            and (record.joins_two_builds or not self._selected(record, reported))
         )
