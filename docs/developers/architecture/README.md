@@ -78,6 +78,17 @@ same layering plus finer rules inside runtime. For example, the app may not impo
 `harborrag_runtime.temporal`, and the MCP server may not import `harborrag_runtime.chat`,
 `harborrag_runtime.memory` or `harborrag_runtime.sdk`.
 
+Three contracts hold inside `harborrag-adapters`:
+
+- The adapter families (`chunking`, `connectors`, `models`, `parsers`, `repositories` and
+  `topology`) never import each other. The contract lists the imports that still break this
+  rule. An entry that no longer matches an import fails the check, so remove it with the
+  import.
+- `_shared`, the code several families use, imports no family.
+- Only the permission store in `repositories/database/control_plane/` imports grants, roles
+  and access rules from `harborrag_core.security`. Every other adapter receives an
+  `AccessScope` that the engine already resolved.
+
 Run both checks:
 
 ```bash
@@ -86,7 +97,7 @@ uv run make deps-check
 ```
 
 A passing run marks every import-linter contract `KEPT`, ends that check with
-`Contracts: 13 kept, 0 broken.` (the count grows as contracts are added), and prints
+`Contracts: 17 kept, 0 broken.` (the count grows as contracts are added), and prints
 `Dependency direction OK: all cross-package imports follow the layering rules.` from the
 dependency checker.
 

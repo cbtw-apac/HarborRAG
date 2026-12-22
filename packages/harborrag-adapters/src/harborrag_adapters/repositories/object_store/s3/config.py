@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import SecretStr, model_validator
 
 from harborrag_adapters.repositories.plugin import RepositoryConfig
-from harborrag_core.security import RemoteTransportPolicy
+from harborrag_core.security.remote_transport import RemoteTransportPolicy
 
 _S3_TRANSPORT = RemoteTransportPolicy(
     service="S3 object storage",
