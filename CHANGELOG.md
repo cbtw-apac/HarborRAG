@@ -100,6 +100,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** Graph storage plug-ins must now accept source labels on every write. [#185](https://github.com/cbtw-apac/HarborRAG/pull/185)
 - **Breaking.** Vector store plug-ins must take the caller's access on every search and refuse a call without it. [#190](https://github.com/cbtw-apac/HarborRAG/pull/190)
 - **Breaking.** Graph store plug-ins must refuse a traversal that carries no access scope. [#193](https://github.com/cbtw-apac/HarborRAG/pull/193)
+- **Breaking.** `ConnectionRevisionRepositoryPort` gains `delete_for_source`. Custom implementations must add it. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 
 #### harborrag-engine
 
@@ -162,6 +163,8 @@ server, and give each deployment its own Temporal namespace.
 - A source or project that is being removed takes no new access grant. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - Purging a connection waits for all cleanup workers to finish, then deletes the finished jobs, their manifests and the connection’s summary state. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
 - Starting against a Qdrant server that refuses, does not answer or rejects the API key now fails with HarborRAG's storage error instead of the Qdrant client's own. [#210](https://github.com/cbtw-apac/HarborRAG/pull/210)
+- A cleanup whose worker crashed is picked up by another worker after an hour, so a connection removal no longer stays stuck. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- Purging a connection also removes its failure records and what was left of its summaries. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 
 #### harborrag-runtime
 
@@ -173,6 +176,8 @@ server, and give each deployment its own Temporal namespace.
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - The MCP server closes all its connections at shutdown even when an earlier one fails to close. [#201](https://github.com/cbtw-apac/HarborRAG/pull/201)
 - Deleting a connection again after a failed removal now finishes the failed cleanup before it purges, and a connection or project delete waits while a cleanup of the connection's documents keeps failing. [#209](https://github.com/cbtw-apac/HarborRAG/pull/209)
+- Removing a connection also deletes the content of ingestions that stopped before they published it. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
+- Removing a connection waits for an ingestion that started just before it, and deletes the settings saved for its earlier ingestions. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 
 #### harborrag-mcp-server
 
