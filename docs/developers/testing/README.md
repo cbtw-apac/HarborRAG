@@ -247,9 +247,9 @@ Check these settings before running the reset.
   as `/data/sources`. If `env/.env.database` lacks it, add it as
   `env-example/.env.database.example` has it.
 - The folder that `LOCAL_SOURCE_PATH` in `env/.env.connector` names, `docs` by default,
-  exists and you can write to it. The stack mounts that folder into its workers. Write it
-  as a plain `LOCAL_SOURCE_PATH=<folder>` line, with no `export` and no spaces around `=`,
-  because `scripts/deployment/dev.sh` reads only that form.
+  exists and you can write to it. The stack mounts that folder into its workers. If
+  `CONNECTOR_ENV_FILE` names another file than `env/.env.connector`, export it for the reset
+  as you did for `scripts/deployment/dev.sh`. The reset stops when that file is missing.
 
 Run the command from the checkout root.
 

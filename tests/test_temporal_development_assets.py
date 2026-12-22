@@ -21,7 +21,7 @@ def test_worker_source_mount_comes_from_the_connector_environment() -> None:
     assert "HARBORRAG_TEMPORAL_API_KEY=" in temporal_env_example
     assert "${HARBORRAG_LOCAL_SOURCE_DIR:-" in temporal
     assert "LOCAL_SOURCE_PATH: /data/sources" in temporal
-    assert "s/^LOCAL_SOURCE_PATH=//p" in script
+    assert 'env_file_value "${CONNECTOR_ENV_FILE}" LOCAL_SOURCE_PATH' in script
     assert "export HARBORRAG_LOCAL_SOURCE_DIR" in script
 
 

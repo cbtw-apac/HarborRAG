@@ -180,9 +180,9 @@ def checkout_local_source_dir(root: Path, environ: Mapping[str, str]) -> Path:
 
     It is read as dev.sh reads it: the last ``LOCAL_SOURCE_PATH`` line of the connector
     env file, which ``CONNECTOR_ENV_FILE`` in ``environ`` may name instead of
-    ``env/.env.connector``. A missing file or a blank value gives ``docs``. A relative
-    path, without a leading ``./``, is anchored at ``root``. An exported
-    ``LOCAL_SOURCE_PATH`` is ignored, as dev.sh ignores it.
+    ``env/.env.connector``. A blank value gives ``docs``, and so does a checkout without
+    ``env/.env.connector``. A relative path, without a leading ``./``, is anchored at
+    ``root``. An exported ``LOCAL_SOURCE_PATH`` is ignored, as dev.sh ignores it.
 
     Args:
         root: The checkout or project directory the command runs in.
@@ -192,11 +192,12 @@ def checkout_local_source_dir(root: Path, environ: Mapping[str, str]) -> Path:
         The folder, whether it exists or not.
 
     Raises:
-        ValueError: The connector env file cannot be parsed.
+        ValueError: The connector env file cannot be parsed, or the one that
+            ``CONNECTOR_ENV_FILE`` names is missing.
     """
     configured = environ.get(CONNECTOR_ENV_OVERRIDE, "").strip()
     env_file = root / (configured or CONNECTOR_ENV_FILE)
-    values = read_compose_env_file(env_file) if env_file.is_file() else {}
+    values = read_compose_env_file(env_file) if configured or env_file.is_file() else {}
     folder = values.get(LOCAL_SOURCE_PATH, "").strip() or DEFAULT_LOCAL_SOURCE_PATH
     return Path(folder) if Path(folder).is_absolute() else root / folder.removeprefix("./")
 
