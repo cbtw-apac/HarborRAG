@@ -212,7 +212,8 @@ control database.
 
 Logs go to stderr at `WARNING` by default. While an operation runs, `invoke.py` holds
 the CLI's log records back, prints them after a success and drops them after a failure,
-so a failure's stderr is its error report alone, as over HTTP. Set
+so a failure's stderr is its error report alone, as over HTTP. `acl canary-reset` prints
+them after a failure too, because they give key IDs its error report leaves out. Set
 `HARBORRAG_LOG_LEVEL=INFO` or `DEBUG` to turn the hold off; `DEBUG` also prints the
 cause and traceback of a failure as it happens. Disable color with either form:
 

@@ -5,7 +5,8 @@ command prints the tenants, the counts, the file's path and the snapshot digest.
 that fails before replacement preserves the old keys file. A directory sync failure
 after replacement leaves the new file visible. The guard, the source
 folders and the destination, including that this user can write them, are all checked
-before the stack's stores are opened.
+before the stack's stores are opened. Once they are open, a failure also prints the
+warnings logged until then, which name a key left live or a store that did not close.
 """
 
 from __future__ import annotations
@@ -41,7 +42,13 @@ from harborrag_app.cli.globals import (
     YesOption,
     current_globals,
 )
-from harborrag_app.cli.invoke import DEBUG_HINT, ReportedError, run_standalone, setup_error
+from harborrag_app.cli.invoke import (
+    DEBUG_HINT,
+    ReportedError,
+    release_held_logs,
+    run_standalone,
+    setup_error,
+)
 from harborrag_app.cli.local_mode import os_user_name
 from harborrag_app.cli.project import invocation_path
 from harborrag_app.cli.typer_app import new_typer
@@ -140,10 +147,14 @@ def canary_reset(
         started = utc_now()
         async with invoke.local_operations(settings=settings) as operations:
             sink = OperationsSourceSink(operations, host_root=host_root, worker_root=worker_root)
-            await sink.check_held_sources()
-            outcome = await _reset(settings, sink, destination)
-            _write_new_keys(destination, _keys_payload(outcome.result, settings.env, started))
-            _report_unclosed_stores(outcome.unclosed, destination)
+            try:
+                await sink.check_held_sources()
+                outcome = await _reset(settings, sink, destination)
+                _write_new_keys(destination, _keys_payload(outcome.result, settings.env, started))
+                _report_unclosed_stores(outcome.unclosed, destination)
+            except Exception:
+                release_held_logs()
+                raise
         return _summary(outcome.result, destination)
 
     run_standalone(call, globals=resolved, tenant_scoped=False)

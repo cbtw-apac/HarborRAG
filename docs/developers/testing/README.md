@@ -306,8 +306,13 @@ file. Check the file after any crash because the rename might not have persisted
 The reset closes its connections to the control database when it ends. If closing fails
 after a reset that succeeded, the command still writes the keys file, then exits 1 with a
 message that the keys in the file are live and names the error's type. The file is
-complete, so there is nothing to run again. If closing fails after a reset that failed,
-the message adds that to what it says about the revoked keys.
+complete, so there is nothing to run again. If closing fails after a reset that failed
+part way, the message adds that to what it says about the revoked keys. After a refusal, or
+when the keys file could not be written, only a warning says that closing failed.
+
+A reset that fails after it reached the stack prints the warnings logged so far, then its
+error. A warning gives the error's type for a store that did not close, and the ID of a key
+that could not be revoked. None shows a raw key.
 
 ### The keys file
 
