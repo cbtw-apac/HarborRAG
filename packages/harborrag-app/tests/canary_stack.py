@@ -37,6 +37,7 @@ from harborrag_app.operations.schemas.connections import (
     IngestionOut,
     IngestionStartRequest,
     JobAcceptedOut,
+    LastIngestionOut,
     LinksOut,
     ProjectOut,
     ProjectWriteRequest,
@@ -64,6 +65,7 @@ from harborrag_engine.security import (
     AccessService,
     AccessServiceOptions,
 )
+from harborrag_runtime.application.ingestion.follower import ENDED_STATUSES
 
 WORKER_ROOT = PurePosixPath("/data/sources")
 STAMP = datetime(2026, 12, 1, tzinfo=UTC)
@@ -117,6 +119,11 @@ class Run:
     out: IngestionOut
     polls_left: int | None
 
+    @property
+    def status(self) -> str:
+        """The run's status as it reads now."""
+        return self.out.status if self.polls_left == 0 else "running"
+
 
 class Stack(FakeOperations):
     """Operations of a stack whose worker scans the sink's files, with failure knobs.
@@ -165,6 +172,21 @@ class Stack(FakeOperations):
         held = Held(out)
         self.held[(tenant_id, project_id, connection_id)] = held
         return held
+
+    def add_run(self, held: Held, status: str) -> str:
+        """Store a run of a held connection that stays in one status.
+
+        Args:
+            held: The connection the run belongs to.
+            status: The ingestion status the run reads as, such as ``paused``.
+
+        Returns:
+            The run's ID.
+        """
+        ingestion_id = f"ing_{len(self.runs) + 1}"
+        counters = CountersOut(discovered=0, processed=0, skipped=0, failed=0)
+        self.runs[ingestion_id] = Run(_ingestion(held.out, ingestion_id, status, counters), 0)
+        return ingestion_id
 
     def connection(self, tenant_id: str, project_id: str, connection_id: str) -> Held:
         """Return a held connection, or raise ``HarborNotFoundError`` as the stack does."""
@@ -327,7 +349,30 @@ class Stack(FakeOperations):
         stats = ConnectionStatsOut(
             documents=len(held.active), chunks=None, entities=None, errors=None
         )
-        return held.out.model_copy(update={"status": held.status, "stats": stats})
+        return held.out.model_copy(
+            update={
+                "status": held.status,
+                "stats": stats,
+                "last_ingestion": self._last_ingestion(held.out),
+            }
+        )
+
+    def _last_ingestion(self, connection: ConnectionOut) -> LastIngestionOut | None:
+        """Return the connection's latest run as it reads now, or ``None`` before its first."""
+        runs = [
+            run
+            for run in self.runs.values()
+            if (run.out.tenant_id, run.out.project_id, run.out.connection_id)
+            == (connection.tenant_id, connection.project_id, connection.connection_id)
+        ]
+        if not runs:
+            return None
+        latest = runs[-1]
+        return LastIngestionOut(
+            ingestion_id=latest.out.ingestion_id,
+            status=latest.status,
+            finished_at=latest.out.finished_at if latest.status in ENDED_STATUSES else None,
+        )
 
     def _scan(self, held: Held) -> CountersOut:
         """Read the connection's folder as the worker would, and return the run's counters."""

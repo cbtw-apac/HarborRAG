@@ -387,3 +387,68 @@ def test_reset_by_a_user_with_no_name_runs_and_records_the_user_id(
     assert f"system:bootstrap:canary-reset:{user}" in {
         entry.actor for entry in world.access.store.audit
     }
+
+
+@pytest.mark.parametrize("status", ["queued", "running", "paused"])
+def test_run_still_going_in_a_later_tenant_refuses_before_any_repair_or_revocation(
+    world: _World, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    """An ingestion that has not ended stops the reset while every key holds.
+
+    The stack refuses a second run of a connection, which the reset would only find out
+    after the first tenant's keys are revoked. The message names the run and how to cancel
+    it. Mutants killed: the check removed; a paused or queued run counted as ended; and
+    the check made after the first tenant's connection is put back.
+    """
+    world.run(capsys)
+    first = _secrets(world.written(), "keys")
+    drifted = world.stack.held[(TENANT_A, "canary-project-a", "employees")]
+    drifted.out = drifted.out.model_copy(update={"config": {}})
+    before = drifted.etag
+    later = world.stack.held[(TENANT_B, "canary-project-b", _TENANT_B_SOURCE)]
+    run_id = world.stack.add_run(later, status)
+
+    code, err = world.run(capsys)
+
+    assert code == 4
+    assert f"ingestion {run_id} of canary source {_TENANT_B_SOURCE} has not ended" in err
+    assert f"harborrag ingestions cancel {run_id} --tenant {TENANT_B}" in err
+    assert drifted.etag == before
+    assert _still_valid(world, first.values())
+
+
+def test_run_still_going_in_a_removable_source_refuses_before_any_revocation(
+    world: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The stack refuses to remove a connection that is still ingesting, so it is checked too.
+
+    Mutant killed: only the sources the corpus keeps are checked for a run.
+    """
+    world.run(capsys)
+    first = _secrets(world.written(), "keys")
+    extra = world.stack.add_connection(TENANT_A, "canary-internal-eng", "extra")
+    run_id = world.stack.add_run(extra, "running")
+
+    code, err = world.run(capsys)
+
+    assert code == 4
+    assert f"ingestion {run_id} of canary source extra has not ended" in err
+    assert _still_valid(world, first.values())
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed", "cancelled"])
+def test_run_that_ended_does_not_stop_the_reset(
+    world: _World, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    """Whatever way the last run ended, the next reset runs.
+
+    Mutant killed: only a successful last run accepted, so one failed ingestion would
+    block every later reset.
+    """
+    world.run(capsys)
+    held = world.stack.held[(TENANT_B, "canary-project-b", _TENANT_B_SOURCE)]
+    world.stack.add_run(held, status)
+
+    code, err = world.run(capsys)
+
+    assert code == 0, err

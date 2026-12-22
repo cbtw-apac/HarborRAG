@@ -235,13 +235,16 @@ class OperationsSourceSink(CanarySourceSink):
 
         The reset ensures sources tenant by tenant, after the tenants before were reset
         and their keys revoked. Going through every tenant's corpus connections first
-        refuses one being removed, or of another source type, and puts back one whose
-        folder, ``fail_on_error`` or ``checksum_mode`` differs, before any key is revoked.
-        Check removable extras without repairing them. A source the stack does not hold
-        yet is left to ``ensure_source``.
+        refuses one being removed, of another source type, or with an ingestion that has
+        not ended, and puts back one whose folder, ``fail_on_error`` or ``checksum_mode``
+        differs, before any key is revoked. Check removable extras without repairing them.
+        A source the stack does not hold yet is left to ``ensure_source``. An ingestion
+        started after this check still fails the reset part way.
 
         Raises:
             CanaryResetRefusedError: A connection has an unexpected project or key.
+            HarborAlreadyRunningError: A held connection's last ingestion has not ended.
+                The message says how to cancel it.
             HarborConflictError: A held connection is being removed or is not a
                 local-file connection. The message names the source key and what to do.
             HarborPreconditionFailedError: A held connection changed during its repair.
@@ -262,6 +265,7 @@ class OperationsSourceSink(CanarySourceSink):
             except HarborNotFoundError:
                 continue
             _refuse_unusable(held.body, scope)
+            _refuse_running(held.body, scope)
             if source in self._corpus.extra_sources:
                 continue
             source_path = (
@@ -283,8 +287,8 @@ class OperationsSourceSink(CanarySourceSink):
                 lists the grants, and nothing is removed.
             HarborNotFoundError: The tenant holds no such source.
             HarborDeadlineExceeded: The connection was still there at the deadline. Its
-                removal job, named in the message, may have failed. Removing it again
-                retries the removal.
+                removal job, named in the message, may have failed. The API retries it,
+                and a reset refuses the connection until it is gone.
             HarborUnavailableError: The source's folder could not be deleted.
         """
         tenant = require_test_tenant(tenant_id, self._corpus)
@@ -396,10 +400,11 @@ class OperationsSourceSink(CanarySourceSink):
         self, scope: Scope, source: SinkSource, job_id: str, deadline: float
     ) -> None:
         """Read the connection until it is gone, never deleting it again."""
+        connection_ref = f"{source.project_id}/{source.source_key}"
         late = (
             f"canary source {source.source_key} is still being removed after "
-            f"{self._polling.wait}; its removal job {job_id} may have failed, and resetting "
-            "again retries it"
+            f"{self._polling.wait}; the API retries its removal job {job_id} if it failed, so "
+            f"{_wait_until_gone(connection_ref, scope)}"
         )
         while True:
             try:
@@ -465,8 +470,8 @@ class OperationsSourceSink(CanarySourceSink):
         run = started.body
         late = (
             f"canary source {key}: ingestion {run.ingestion_id} has not ended after "
-            f"{self._polling.wait} and is left running; cancel it with `harborrag ingestions "
-            f"cancel {run.ingestion_id} --tenant {scope.tenant_id}`, then reset again"
+            f"{self._polling.wait} and is left running; cancel it with "
+            f"{_cancel_command(run.ingestion_id, scope)}, then reset again"
         )
         while run.status not in ENDED_STATUSES:
             if not await self._pause(deadline):
@@ -562,9 +567,8 @@ def _refuse_unusable(connection: ConnectionOut, scope: Scope) -> None:
     key = connection.connection_id
     if connection.status == _DELETING:
         raise HarborConflictError(
-            f"canary source {key} is being removed; wait until `harborrag connections get "
-            f"{connection.connection_ref} --tenant {scope.tenant_id}` finds nothing, then "
-            "reset again"
+            f"canary source {key} is being removed; "
+            f"{_wait_until_gone(connection.connection_ref, scope)}"
         )
     if connection.source_type != _SOURCE_TYPE:
         raise HarborConflictError(
@@ -573,6 +577,35 @@ def _refuse_unusable(connection: ConnectionOut, scope: Scope) -> None:
             f"{connection.connection_ref} --purge --tenant {scope.tenant_id} --yes`, then "
             "reset again"
         )
+
+
+def _refuse_running(connection: ConnectionOut, scope: Scope) -> None:
+    """Refuse a held connection whose last ingestion has not ended, naming the run.
+
+    The stack neither starts another run of it nor removes it until that run ends.
+    """
+    last = connection.last_ingestion
+    if last is None or last.status in ENDED_STATUSES:
+        return
+    raise HarborAlreadyRunningError(
+        f"ingestion {last.ingestion_id} of canary source {connection.connection_id} has not "
+        f"ended; let it end or cancel it with {_cancel_command(last.ingestion_id, scope)}, "
+        "then reset again",
+        details={"ingestion_id": last.ingestion_id},
+    )
+
+
+def _cancel_command(ingestion_id: str, scope: Scope) -> str:
+    """Return the command that cancels a run, in backticks."""
+    return f"`harborrag ingestions cancel {ingestion_id} --tenant {scope.tenant_id}`"
+
+
+def _wait_until_gone(connection_ref: str, scope: Scope) -> str:
+    """Return the advice for a connection being removed: when to reset again."""
+    return (
+        f"wait until `harborrag connections get {connection_ref} --tenant {scope.tenant_id}` "
+        "finds nothing, then reset again"
+    )
 
 
 def _require_clean(run: IngestionOut, source_key: str) -> None:

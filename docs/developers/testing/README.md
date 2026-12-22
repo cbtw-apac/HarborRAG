@@ -266,9 +266,9 @@ It checks project and connection names together across both tenants before repai
 any connection. For example, only `canary-internal-eng/extra` is removable. A connection
 called `extra` in a different project stops the reset.
 
-The command stops if a connection is being removed or uses a connector other than
-`local_file`. After checking all connections, it restores the expected folder,
-`fail_on_error` and `checksum_mode` for each source it keeps.
+The command stops if a connection is being removed, uses a connector other than
+`local_file`, or has an ingestion that has not ended. After checking all connections, it
+restores the expected folder, `fail_on_error` and `checksum_mode` for each source it keeps.
 
 The reset writes the corpus documents to `.harborrag-acl-canary/<tenant>/<source>/` inside
 the mounted folder, with folders at mode 0755 and files at 0644 so the workers' own user can
@@ -288,7 +288,9 @@ Each source's ingestion, and each source removal, waits at most ten minutes in a
 the stack does not answer by then is cancelled, and a write is never cut short. A run still
 going at the end is left running, and the message gives the command that cancels it. A
 removal still going is named by its job, and the command can take a little longer to exit
-while that removal ends in the background.
+while that removal ends in the background. The API retries a removal that failed, and the
+reset refuses to run until the connection is gone. The message gives the command that shows
+when it is.
 
 If resetting the tenants fails, the command tries to revoke every key it issued and
 leaves the keys file as it was. When some keys could not be revoked, the message says
