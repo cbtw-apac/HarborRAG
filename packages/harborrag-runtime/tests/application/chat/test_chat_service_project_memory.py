@@ -15,6 +15,7 @@ from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeRetrievalFacade,
     FakeRuntime,
@@ -72,7 +73,9 @@ def _service(
     answer: str = "Hello",
     retrieval: FakeRetrievalFacade | None = None,
 ) -> ChatApplicationService:
-    runtime = FakeRuntime(FakeChatFacade(answer=answer), retrieval or FakeRetrievalFacade(results))
+    runtime = FakeRuntime(
+        FakeChatFacade(ChatScript(answer=answer)), retrieval or FakeRetrievalFacade(results)
+    )
     catalog = FakeConnectionCatalog()
     catalog.add("proj-1", "proj-1/docs", ("scope-docs",), source_id="src_docs", documents=3)
     return ChatApplicationService(

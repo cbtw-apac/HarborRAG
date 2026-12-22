@@ -27,10 +27,11 @@ it calls the operations in its own process, against the control database, Tempor
 the stores the checkout's environment names, so it needs no running API.
 
 In local mode the CLI acts as the principal `cli:<os-user>`, with the role `owner` in
-every tenant (`*`). The projects and connections it writes, and the runs it starts
-through Temporal, record that principal in `created_by`, `updated_by` and
-`triggered_by`. `harborrag me` shows it, with the tenant the other commands act in,
-resolved as [Global options](#global-options) describes:
+the tenant the command acts in and in no other. The projects and connections it
+writes, and the runs it starts through Temporal, record that principal in
+`created_by`, `updated_by` and `triggered_by`. `harborrag me` shows it, with the
+tenant the other commands act in, resolved as [Global options](#global-options)
+describes:
 
 ```bash
 uv run harborrag me -o yaml
@@ -109,9 +110,9 @@ the three act in the same tenant unless you pass `--tenant`. An exported
 a profile's `tenant`. The `HARBORRAG_TENANT_ID` line of a checkout's `env/.env.api` is
 the last default before `DEFAULT`: the CLI acts in the stack's tenant without exporting
 anything, and a profile's `tenant` still outranks it. Commands that use the resolved
-tenant exit with code 2 if its ID contains whitespace, a control character or an
-invisible character such as a zero-width space. `auth keys revoke --key-id` and
-`acl canary-reset` ignore the default tenant.
+tenant exit with code 2 before they run if its ID is `*`, is longer than 128 characters or
+holds whitespace, a control character or an invisible character such as a zero-width space.
+`auth keys revoke --key-id` and `acl canary-reset` ignore the default tenant.
 
 Three options belong to `harborrag` itself and go before the command: `--no-color` turns
 color off (as `NO_COLOR=1` does), `--project DIR` names a project directory (see
@@ -294,12 +295,15 @@ such as in a pipe, it prints the error envelope instead:
 ```
 
 In a checkout, the CLI reads `env/.env.connector`, `env/.env.parser` and
-`env/.env.models`. From `env/.env.database` it reads only the MinIO credentials, an
+`env/.env.models` whole. From `env/.env.database` it reads only the MinIO credentials, an
 uncommented `HARBORRAG_CONTROL_DB_URL` line and `HARBORRAG_LOCAL_SOURCE_ROOT`. From
-`env/.env.api` it reads only `HARBORRAG_CORPUS_ACCESS_MODE`,
-`HARBORRAG_CORPUS_SHARED_TENANT_ID` and `HARBORRAG_TENANT_ID`, the last as the default
-tenant described under [Global options](#global-options). It does not read
-`env/.env.temporal`. An exported variable always wins over a file.
+`env/.env.api` it reads only `HARBORRAG_TENANT_ID`, as the default tenant described under
+[Global options](#global-options). It does not read `env/.env.temporal`. An exported
+variable always wins over a file. The CLI refuses to start while the removed
+`HARBORRAG_CORPUS_ACCESS_MODE` or `HARBORRAG_CORPUS_SHARED_TENANT_ID` is set, whether your
+shell exports it or one of the three files it reads whole sets it. It ignores both lines
+in `env/.env.api`. See
+[Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
 
 A command that writes refuses the checkout's local SQLite control database (the
 database that stores projects, connections and runs), exits 1 and names the fix. That
@@ -516,7 +520,7 @@ error 422 validation_error: connection default/harborrag-workspace cannot run in
 the answer with its numbered citations; `-o json` prints the completion body.
 
 The CLI takes no key. It reads as the local operator, a reader of the whole tenant the
-command acts in, whatever the corpus access mode. It reads the access database for the
+command acts in. It reads the access database for the
 final access check on every passage and to look up the projects you name: with
 `HARBORRAG_ENV=dev`, the default, through the control database login, and with
 `staging` or `prod` through `HARBORRAG_ACCESS_DB_URL`, which must then be set. Content
@@ -585,10 +589,6 @@ What to expect from a checkout:
   its line in `env/.env.database`. When it names a directory that does not exist on this
   machine, for example `/data/sources`, which only the containers have, the line also
   warns, because the API and workers resolve it in their own filesystem.
-- The `corpus mode` line names the corpus access mode that `HARBORRAG_CORPUS_ACCESS_MODE`
-  and `HARBORRAG_CORPUS_SHARED_TENANT_ID` give the tenant the command acts in. It is `ok`
-  for `tenant_shared` and warns for `source_acl`. `harborrag chat` does not use the mode;
-  see [Ask a grounded question](#ask-a-grounded-question).
 - The `control db` line warns, `using the local sqlite fallback, not the stack's Postgres`,
   while `HARBORRAG_CONTROL_DB_URL` is unset in a checkout; writes refuse that database, as
   [above](#run-from-a-repository-checkout) describes.

@@ -19,6 +19,7 @@ from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.locks import SessionLocks
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeConfigProvider,
     FakeRetrievalFacade,
@@ -62,7 +63,7 @@ async def _client() -> tuple[_Client, InMemoryConversationMemory]:
         source_id="src_demo_tickets",
         documents=4,
     )
-    runtime = FakeRuntime(FakeChatFacade(answer=ANSWER), FakeRetrievalFacade(PASSAGES))
+    runtime = FakeRuntime(FakeChatFacade(ChatScript(answer=ANSWER)), FakeRetrievalFacade(PASSAGES))
     chat = ChatApplicationService(
         lambda: runtime,  # type: ignore[arg-type, return-value]
         RuntimeSettings(),

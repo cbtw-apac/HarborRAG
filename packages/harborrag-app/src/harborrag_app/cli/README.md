@@ -51,7 +51,7 @@ any command builds a service. The kernel modules every command shares:
 | `bodies.py` | Body files (`-f`, `-` for stdin) merged with flags, validated into the request model; `--secret-prompt` |
 | `paging.py` | `--limit`, `--cursor` and `--all` |
 | `tenant_guard.py` | The question before a write into a tenant with no data, and before a deletion |
-| `local_mode.py` | The local-mode principal, `cli:<os-user>` with role `owner` in every tenant |
+| `local_mode.py` | The local-mode principal, `cli:<os-user>` with role `owner` in the tenant the command acts in |
 | `follow.py` | `--wait` and `--watch`: reads a run every 5 seconds until it ends; a read that fails reports the error with the run's ID and how to re-attach |
 | `inline_run.py` | `ingestions start --inline`: runs the pipeline in this process without Temporal |
 | `environment.py` | Loads the checkout's `env/` files and refuses writes to the local SQLite control database |
@@ -151,11 +151,9 @@ The loading is in `environment.py`:
   uncommented `HARBORRAG_CONTROL_DB_URL` line, with the
   `HARBORRAG_SECRETS_ENCRYPTION_KEY` that database's secrets are stored under. The
   `POSTGRES_*` values alone never select the database. From the checkout's `env/.env.api`
-  it reads only `HARBORRAG_CORPUS_ACCESS_MODE`, `HARBORRAG_CORPUS_SHARED_TENANT_ID` and
-  `HARBORRAG_TENANT_ID`, so `doctor` reports the corpus mode the API has; blank values
-  are skipped. The tenant is the last default before `DEFAULT`, below `--tenant`, an
-  exported `HARBORRAG_TENANT_ID` and the profile, and is never exported to the process
-  environment.
+  it reads only `HARBORRAG_TENANT_ID`, and a blank value is skipped. That tenant is the
+  last default before `DEFAULT`, below `--tenant`, an exported `HARBORRAG_TENANT_ID` and
+  the profile, and is never exported to the process environment.
 - `DATABASE_ENV_FILE` and `API_ENV_FILE` name other files for those selected keys and are
   honoured in any directory.
 
@@ -247,14 +245,12 @@ the `HARBORRAG_` variables it reads most often; every runtime variable is in the
 | `HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY` | unset | Object-store credential |
 | `HARBORRAG_STORAGE_NAMESPACE_PREFIX` | `harborrag` | Per-tenant store namespace `{prefix}_{tenant_id}`: Qdrant collection stem, FalkorDB graph, object-store key prefix |
 | `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph projection name |
-| `HARBORRAG_CORPUS_ACCESS_MODE` | `source_acl` | Corpus mode that `doctor` reports; it does not change what chat reads. The shipped `env-example/.env.api.example` sets `tenant_shared`, and a checkout's CLI reads it from `env/.env.api` |
-| `HARBORRAG_CORPUS_SHARED_TENANT_ID` | unset | Tenant in `tenant_shared` mode, or `*` for every tenant |
 | `HARBORRAG_LOG_LEVEL` | `WARNING` for the CLI | Diagnostic logging |
 
-From a checkout the CLI reads only the two corpus-mode lines and the tenant line of
-`env/.env.api` (the file named by `API_ENV_FILE`), where an exported variable outranks the
-file; see
-[Ask a grounded question](../../../../../docs/users/cli-reference/README.md#ask-a-grounded-question).
+From a checkout the CLI reads only the tenant line of `env/.env.api`, or of the file
+`API_ENV_FILE` names, and an exported variable outranks it. The CLI refuses to start while
+a removed shared-tenant corpus setting is set in its environment; see
+[Run from a repository checkout](../../../../../docs/users/cli-reference/README.md#run-from-a-repository-checkout).
 
 `chat` reads its passages from the same object store the worker wrote them to. The
 Compose worker uses `http://minio:9000` on the shared Docker network, while the CLI on

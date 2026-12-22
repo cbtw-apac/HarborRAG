@@ -45,7 +45,9 @@ from harborrag_app.operations.schemas.connections import (
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborNotFoundError
 from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_runtime.application import AppResponse
+from harborrag_runtime.application.composition import selection
 from harborrag_runtime.config.connectors.models.spec import ConnectionValidationError, FieldIssue
+from harborrag_runtime.config.settings import RuntimeSettings
 
 pytestmark = pytest.mark.unit
 
@@ -109,7 +111,10 @@ def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]
 def test_a_command_prints_the_body_as_json_for_the_cli_principal(
     fake: FakeOperations, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A command prints JSON and calls the operation as the local CLI owner in DEFAULT."""
+    """A command prints JSON and calls the operation as the local CLI owner of DEFAULT only.
+
+    Mutant killed: the CLI principal still holding ``*``, which reads as every tenant.
+    """
     code, out, _ = _run(capsys, "projects", "list", "-o", "json")
 
     assert code == 0
@@ -120,7 +125,7 @@ def test_a_command_prints_the_body_as_json_for_the_cli_principal(
     assert (principal.subject, principal.role, principal.tenant_ids) == (
         f"cli:{getpass.getuser()}",
         "owner",
-        frozenset({"*"}),
+        frozenset({"DEFAULT"}),
     )
     assert scope.tenant_id == "DEFAULT"  # type: ignore[attr-defined]  # the call's Scope
 
@@ -185,12 +190,13 @@ def test_an_unknown_profile_is_a_usage_error(
     "case",
     [
         pytest.param(("flag", "acme\x1b[31m"), id="flag-escape"),
+        pytest.param(("flag", " acme "), id="flag-padded"),
         pytest.param(("environment", "acme\n"), id="environment-line-break"),
         pytest.param(("profile", "acme\x00"), id="profile-nul"),
         pytest.param(("profile", "acme\u200b"), id="profile-zero-width-space"),
     ],
 )
-def test_a_tenant_with_an_invisible_character_is_refused_before_any_operation(
+def test_a_tenant_with_a_refused_character_is_refused_before_any_operation(
     fake: FakeOperations,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
@@ -203,7 +209,8 @@ def test_a_tenant_with_an_invisible_character_is_refused_before_any_operation(
     from a profile is the caller's error, not a key store that PostgreSQL answers as
     unreachable.
 
-    Mutant killed: the CLI tenant passed on unchecked, which ran the operation with it.
+    Mutants killed: the CLI tenant passed on unchecked, which ran the operation with it; a
+    padded tenant stripped, where the API refuses it.
     """
     source, tenant = case
     argv = ["projects", "list"]
@@ -557,6 +564,11 @@ def _broken() -> MockAppService:
 _INVALID_PORT = (
     "control_db_port: Input should be a valid integer, unable to parse string as an integer"
 )
+_REMOVED_ACCESS_SETTING = (
+    "Value error, HARBORRAG_CORPUS_SHARED_TENANT_ID was removed in 2.1.0; tenant access now "
+    "comes only from group grants. Unset it; see 'Remove the shared-tenant settings' in the "
+    "2.1.0 upgrade guide"
+)
 
 
 @pytest.mark.parametrize(
@@ -602,6 +614,39 @@ def test_the_renamed_tenant_variable_is_named_in_the_error(
     assert table_err.startswith("error 500 internal_error: ")
     assert "renamed to HARBORRAG_TENANT_ID" in table_err
     assert table_err.count("\n") == 1
+
+
+@pytest.mark.acl
+def test_cli_refuses_a_removed_access_setting_naming_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A removed access variable exported before the CLI starts stops it before any database.
+
+    The variable holds a secret-looking value, and the envelope names only the variable.
+
+    Kills: a CLI that builds its own settings object without the start-up guard, composes
+    and migrates before refusing, or drops the variable while it starts up; a refusal that
+    echoes the value.
+    """
+    composed: list[RuntimeSettings] = []
+    compose = selection._app_service_from
+
+    def recording_compose(settings: RuntimeSettings) -> object:
+        """Record a composition, then compose as the real function does."""
+        composed.append(settings)
+        return compose(settings)
+
+    monkeypatch.setattr(selection, "_app_service_from", recording_compose)
+    monkeypatch.setenv("HARBORRAG_CORPUS_SHARED_TENANT_ID", "secret-tenant")
+
+    code, _, err = _run(capsys, "projects", "list", "-o", "json")
+
+    assert code == 1, err
+    error = json.loads(err)["error"]
+    assert (error["code"], error["message"]) == ("internal_error", _REMOVED_ACCESS_SETTING)
+    assert "secret" not in err
+    assert composed == []
+    assert list(tmp_path.rglob("*.db")) == []
 
 
 def test_a_run_from_a_project_subdirectory_leaves_stderr_to_the_error(

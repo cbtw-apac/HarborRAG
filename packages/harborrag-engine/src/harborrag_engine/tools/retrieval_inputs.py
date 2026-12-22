@@ -6,9 +6,9 @@ import math
 from collections.abc import Mapping
 
 from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.domain.validation import MAX_TENANT_ID_LENGTH
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext
-from harborrag_engine.security.access_admin_inputs import MAX_TENANT_ID_LENGTH
 
 from .context import current_invocation
 from .failures import ToolErrorCode

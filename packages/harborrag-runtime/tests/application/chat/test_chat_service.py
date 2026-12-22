@@ -10,6 +10,7 @@ from harborrag_runtime.application.chat.presenters import citation_marker
 from harborrag_runtime.application.composition.factories import AppServiceFactories
 from harborrag_runtime.application.composition.service import AppService
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeRetrievalFacade,
     FakeRuntime,
@@ -55,7 +56,7 @@ async def test_chat_completion_attaches_access_metadata_and_projects_response() 
         ),
     )
     answer = f"Grounded in {citation_marker(1, results[0])}."
-    chat = FakeChatFacade(answer=answer)
+    chat = FakeChatFacade(ChatScript(answer=answer))
     runtime = FakeRuntime(chat, FakeRetrievalFacade(results))
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
@@ -139,7 +140,9 @@ async def test_both_model_calls_of_a_turn_carry_the_callers_key_id() -> None:
 @pytest.mark.asyncio
 async def test_chat_completion_hides_provider_failure_details() -> None:
     """A provider failure reaches the caller without the provider's error text."""
-    runtime = FakeRuntime(FakeChatFacade(RuntimeError("secret provider response")))
+    runtime = FakeRuntime(
+        FakeChatFacade(ChatScript(failure=RuntimeError("secret provider response")))
+    )
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(

@@ -441,8 +441,8 @@ def _list_tools_handler(
     over every tenant, the tenants that hold content and the ones the server was
     started with. The response carries the caller's role, so the page can say that
     configuration needs the owner token. The named tenant is checked as a tool call's
-    ``tenant_id`` is, so a blank, ``*`` or over-long one answers 422 for every caller. A
-    key's request leaves one access decision record named ``list_tools``, its refusals and a
+    ``tenant_id`` is, so an ID no tenant can have answers 422 for every caller. A key's
+    request leaves one access decision record named ``list_tools``, its refusals and a
     permission outage included.
     """
 

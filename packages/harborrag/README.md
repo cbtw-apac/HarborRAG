@@ -49,13 +49,14 @@ from harborrag import (
     IngestionRequest,
     RetrievalRequest,
 )
+from harborrag_core.schemas.ids import TenantId
+
+tenant = TenantId("DEFAULT")
 
 
 async def main() -> None:
     access = AccessContext(
-        principal_id="user-1",
-        tenant_id="DEFAULT",
-        scope=AccessScope.whole_tenant("DEFAULT"),
+        principal_id="user-1", tenant_id=tenant, scope=AccessScope.whole_tenant(tenant)
     )
 
     async with HarborRAG(HarborRAGConfig()) as harbor:
@@ -79,9 +80,9 @@ asyncio.run(main())
   `config/sources/connectors.yaml` live in tenant `DEFAULT`, so another tenant raises
   `ConnectionNotFoundError`. Your application must authenticate the caller before it
   builds this context.
-- `scope=AccessScope.whole_tenant("DEFAULT")` lets this caller read every published
-  document of the tenant. Without a scope the search returns nothing. The SDK trusts the
-  scope it is given, so decide it from your application's own authorization.
+- `scope=AccessScope.whole_tenant(tenant)` lets this caller read every published document
+  of the tenant. Without a scope, the search returns nothing. The SDK trusts the scope it
+  is given, so decide it from your application's own authorization.
 
 [Python SDK](https://github.com/cbtw-apac/HarborRAG/blob/main/docs/users/python-sdk/README.md)
 explains each part.

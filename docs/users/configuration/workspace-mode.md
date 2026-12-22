@@ -60,7 +60,7 @@ fill model request metadata, or override the tenant at an application boundary.
 
 | Surface | Tenant input | Default | Authorization |
 | --- | --- | --- | --- |
-| CLI | `--tenant` | `HARBORRAG_TENANT_ID`, else the profile's `tenant`, else the `HARBORRAG_TENANT_ID` line of the checkout's `env/.env.api`, else `DEFAULT` | Acts as `cli:<os-user>` with the `owner` role in every tenant; checks no bearer-token grant, and asks before a write into a tenant with no data. |
+| CLI | `--tenant` | `HARBORRAG_TENANT_ID`, else the profile's `tenant`, else the `HARBORRAG_TENANT_ID` line of the checkout's `env/.env.api`, else `DEFAULT` | Acts as `cli:<os-user>` with the `owner` role in that tenant and no other; checks no bearer-token grant, and asks before a write into a tenant with no data. |
 | Python SDK ingestion and retrieval | `AccessContext.tenant_id` | None; required | The embedding application must authenticate and authorize the principal before it builds the context. |
 | `/v1` HTTP API | `X-Tenant-Id` header or `?tenant_id=` | The key's own tenant; a key whose grants span every tenant must name one | The API checks the key's role and grants; another tenant is `404 not_found`. |
 | MCP tools | Optional top-level `tenant_id` argument | The key's own tenant; a key whose grants span every tenant must name one | The server checks the key's grants; a tenant outside them answers `not_found: not found`. |
@@ -117,9 +117,9 @@ from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext, AccessScope
 from harborrag_runtime.sdk import HarborRAG, HarborRAGConfig, IngestionRequest, RetrievalRequest
 
-tenant_id = TenantId("tenant-1")
+tenant = TenantId("tenant-1")
 access = AccessContext(
-    principal_id="user-1", tenant_id=tenant_id, scope=AccessScope.whole_tenant(tenant_id)
+    principal_id="user-1", tenant_id=tenant, scope=AccessScope.whole_tenant(tenant)
 )
 
 async def index_and_search() -> None:
@@ -149,7 +149,9 @@ curl --fail-with-body --header "Authorization: Bearer $KEY" \
 
 Naming a tenant outside the key's grants gets `404 not_found`, whatever its role, the same
 answer as a tenant that does not exist. A key whose grants span every tenant that names
-none gets `400 tenant_required`. A tenant ID is a routing label, not a credential; never
+none gets `400 tenant_required`. A tenant ID that is `*`, is longer than 128 characters or
+holds whitespace or an invisible or control character gets `422 validation_error`, before
+the key is checked. A tenant ID is a routing label, not a credential; never
 authorize a request from its claimed tenant alone.
 
 #### Configure API authentication
@@ -215,34 +217,25 @@ and [Validation](../detailed-guides/mcp-server/tool-configuration.md#validation)
 
 Being in a tenant does not let a principal read every document in it. Over HTTP,
 `POST /v1/search`, `GET /v1/evidence/{evidence_id}`, chat and the connection picker read
-what the key's grants cover, in
-either corpus access mode, and `harborrag chat` reads the whole tenant as the local
+what the key's grants cover, and `harborrag chat` reads the whole tenant as the local
 operator; see [Configure API authentication](#configure-api-authentication) and
 [Ask from the CLI](../chat/README.md#ask-from-the-cli). An MCP tool call reads what its
-key's grants cover, and the MCP server ignores the corpus mode; see
+key's grants cover; see
 [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#give-mcp-clients-a-harborrag-key).
-An SDK search reads what `AccessContext.scope` covers, and nothing without a scope.
+For a group to read a whole tenant, give it a reader grant on the tenant; see
+[Administer access](../access-administration.md).
 
-The two corpus access modes, `source_acl` (the code default) and `tenant_shared`, no
-longer widen or narrow any of these reads. The setting still matters in two places:
+The shared-tenant settings `HARBORRAG_CORPUS_ACCESS_MODE` and
+`HARBORRAG_CORPUS_SHARED_TENANT_ID` were removed in 2.1.0. The API, the workers, the CLI
+and the MCP server refuse to start while either one is set in their environment, and name
+it. See
+[Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
 
-- `harborrag doctor` reports the mode.
-- A process with `HARBORRAG_SUMMARY_PROCESSING_ALLOWED=true` refuses to start unless its
-  own tenant is on `tenant_shared`. Set `HARBORRAG_CORPUS_ACCESS_MODE=tenant_shared` and
-  name the tenant in `HARBORRAG_CORPUS_SHARED_TENANT_ID`, or `*` for every tenant. Every
-  other tenant stays on `source_acl`.
-
-The shipped `env-example/.env.api.example` and `env-example/.env.mcp.example` set
-`tenant_shared` for every tenant (`*`), and `env-example/.env.temporal.example` sets it
-for the worker's own tenant, `DEFAULT`. Without those two lines every tenant is on
-`source_acl`.
-
-| Reader | Reads the two variables from |
-| --- | --- |
-| API and workers | Their own environment |
-| CLI in a checkout | `env/.env.api`; `harborrag doctor` reports the mode, which `harborrag chat` does not use; see [Check the setup](../cli-reference/README.md#check-the-setup) |
-| MCP server | Ignores both: a call reads what its key's grants cover; see [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#give-mcp-clients-a-harborrag-key) |
-| SDK | Ignores both: a search reads what `AccessContext.scope` covers |
+SDK callers set `AccessContext.scope` on each request. `AccessScope.whole_tenant(tenant)`
+reads every document of the tenant, a partial scope reads only the projects and sources
+it names, and a context without a scope reads nothing. The SDK trusts the scope it is
+given, so decide it from your own authorization, as a key's grants decide it over HTTP.
+`AccessContext` no longer takes `corpus_mode`, and passing it raises a `ValidationError`.
 
 ## One tenant namespace in every store
 
@@ -267,6 +260,7 @@ There is no tenant lifecycle service or `tenant create` command; these are opera
    settings are shared by the process.
 3. Add tenant-specific MCP policy to `config/mcp/server.yaml`, if needed, and grant its
    readers a role on the tenant, a project or a source (see
+   [Read access inside a tenant](#read-access-inside-a-tenant) and
    [Administer Access](../access-administration.md)).
 4. Start a tenant-scoped ingestion and keep its run ID; Qdrant collections are created on
    demand.
@@ -317,7 +311,7 @@ deleting authoritative data does not guarantee every rebuildable projection is g
 | Symptom | Check |
 | --- | --- |
 | Retrieval returns no results after a successful ingestion | Compare tenant IDs. For `POST /v1/search` and chat, check the key's grants with `GET /v1/me`; content indexed before the upgrade to 2.1.0 is found only after `harborrag labels backfill` labels it. Over MCP, run `whoami` to see the key's grants. See [Read access inside a tenant](#read-access-inside-a-tenant). |
-| A command reads data under `DEFAULT`, or changing `HARBORRAG_TENANT_ID` hides old data | Pass `--tenant` explicitly; the setting changes the future fallback only. `HARBORRAG_TENANT_ID` changes the default of every CLI command, and of a `*` API credential that sends no `X-Tenant-Id`. |
+| A command reads data under `DEFAULT`, or changing `HARBORRAG_TENANT_ID` hides old data | Pass `--tenant` explicitly; the setting changes the future fallback only. `HARBORRAG_TENANT_ID` changes the default of every CLI command. |
 | `harborrag ingestions start --tenant` fails with `422 reference_not_found` | The project or connection is not in that tenant. Create it there with `harborrag connections create --tenant` or the API. |
 | The CLI stops with `has no data yet; pass --yes to create it` | Check `--tenant`, `HARBORRAG_TENANT_ID` and the profile for a typo; pass `--yes` only when you mean to create the tenant. |
 | The CLI refuses a checkout | A directory found by walking up must be owned by you and not world-writable. Fix its ownership or permissions. |
@@ -345,7 +339,10 @@ See also [Connector configuration](connector-config.md), [Chat](../chat/README.m
 `HarborRAG.from_config` loads only the file your application passes; it does not search
 for one. Every key under `runtime:` must be a `RuntimeSettings` field, such as
 `tenant_id`; any other key stops the load with
-`Unknown HarborRAG runtime configuration fields:`. Keep secrets in the environment or a secret manager.
+`Unknown HarborRAG runtime configuration fields:`. A value in the removed
+`corpus_access_mode` or `corpus_shared_tenant_id` stops it with the error that names the
+removed shared-tenant settings instead. Keep secrets in the environment or a secret
+manager.
 
 ```python
 from harborrag_runtime.sdk import HarborRAG

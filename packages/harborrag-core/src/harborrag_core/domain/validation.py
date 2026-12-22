@@ -23,12 +23,19 @@ _INVISIBLE_CHARACTER_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 """Control, format and surrogate characters, and line and paragraph separators."""
 _MAX_CONFIG_DEPTH = 32
 _MAX_CONFIG_ITEMS = 100_000
+_WILDCARD_TENANT = "*"
+"""Once meant every tenant, so it is refused as a tenant ID."""
 
-TENANT_ID_CHARACTER_MESSAGE = "tenant_id must not hold an invisible or control character"
-"""The one refusal of a tenant ID that holds a character ``has_invisible_character`` finds.
+MAX_TENANT_ID_LENGTH = 128
+"""The longest tenant ID, the length of every tenant ID column."""
 
-Domain records, the admin checks, HTTP and MCP all answer with it. It never holds the
-refused value.
+TENANT_ID_CHARACTER_MESSAGE = (
+    "tenant_id must not hold whitespace or an invisible or control character"
+)
+"""The one refusal of a tenant ID that holds whitespace or an invisible character.
+
+Domain records, the admin checks, the CLI, HTTP and MCP all answer with it. It never holds
+the refused value.
 """
 
 
@@ -65,12 +72,15 @@ def require_source_item_id(value: str, *, label: str) -> None:
 
 
 def has_invisible_character(value: str) -> bool:
-    """Tell whether ``value`` holds a character that a tenant ID may not hold.
+    """Tell whether ``value`` holds an invisible or control character.
 
-    Those are control characters, NUL included; format characters such as a zero-width
-    space, a byte order mark or a soft hyphen; lone surrogates; and line and paragraph
-    separators. None of them prints, so a tenant ID holding one could pass for another,
-    and PostgreSQL text cannot hold a NUL.
+    Those are the Unicode categories Cc, Cf, Cs, Zl and Zp: control characters, NUL
+    included; format characters such as a zero-width space, a byte order mark or a soft
+    hyphen; lone surrogates; and line and paragraph separators. None of them prints, so a
+    tenant ID holding one could pass for another, and PostgreSQL text cannot hold a NUL.
+
+    This is not the whole tenant ID rule. A space or a no-break space (category Zs) is
+    not found here, and ``require_tenant_id`` refuses whitespace as well.
 
     Args:
         value: Text to check, such as a tenant ID a caller sent.
@@ -84,21 +94,31 @@ def has_invisible_character(value: str) -> bool:
 
 
 def require_tenant_id(value: str) -> None:
-    """Reject a tenant ID that is empty, or holds whitespace or an invisible character.
+    """Reject a tenant ID that does not name exactly one tenant.
 
-    An invisible character, which ``has_invisible_character`` finds, is checked first and
-    refused with ``TENANT_ID_CHARACTER_MESSAGE``, so a tab or a line separator gets that
-    text rather than the whitespace one.
+    This is the one tenant ID rule. Domain records, access values, the HTTP API, MCP, the
+    admin checks and the CLI apply it to the ID as sent and pass its message on.
+
+    An invisible character, which ``has_invisible_character`` finds, or whitespace may not
+    stand anywhere in the ID. A padded ID, or one holding a zero-width space, prints like
+    another tenant's. ``*`` is refused too: it once meant every tenant, so it never names
+    one. Characters are checked before the length.
 
     Args:
-        value: Tenant ID to check.
+        value: Tenant ID to check, never stripped first.
 
     Raises:
-        ValueError: The ID holds an invisible character, is empty or holds whitespace.
+        ValueError: The ID is empty, holds such a character, is ``*`` or is longer than
+            ``MAX_TENANT_ID_LENGTH``. The message never holds the ID.
     """
-    if has_invisible_character(value):
+    if not value:
+        raise ValueError("tenant_id must not be empty")
+    if has_invisible_character(value) or any(character.isspace() for character in value):
         raise ValueError(TENANT_ID_CHARACTER_MESSAGE)
-    require_id(value, label="Tenant")
+    if value == _WILDCARD_TENANT:
+        raise ValueError(f"tenant_id must name one tenant, not {_WILDCARD_TENANT}")
+    if len(value) > MAX_TENANT_ID_LENGTH:
+        raise ValueError(f"tenant_id must be at most {MAX_TENANT_ID_LENGTH} characters")
 
 
 def require_identity_fields(**fields: str) -> None:

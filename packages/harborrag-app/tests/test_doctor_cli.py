@@ -17,8 +17,11 @@ from harborrag_app.cli.doctor.checks import Check, DoctorReport
 from harborrag_app.cli.exit_codes import UNAVAILABLE, USAGE
 from harborrag_app.cli.project import activate_from_argv
 
+pytestmark = pytest.mark.unit
+
 
 def test_report_is_ok_only_when_required_checks_pass() -> None:
+    """The report is ok only when every required check passes, whatever the warnings and skips."""
     report = DoctorReport(
         (
             Check("a", "config", "ok", "fine"),
@@ -34,6 +37,7 @@ def test_report_is_ok_only_when_required_checks_pass() -> None:
 
 
 def test_probes_report_unreachable_ports() -> None:
+    """The TCP and HTTP probes report a port nothing listens on."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         free_port = probe.getsockname()[1]
@@ -42,8 +46,9 @@ def test_probes_report_unreachable_ports() -> None:
 
 
 def test_doctor_json_lists_checks_and_fails_on_missing_services(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """JSON output lists every check and exits unavailable when a service is down."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     unreachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
@@ -62,7 +67,10 @@ def test_doctor_json_lists_checks_and_fails_on_missing_services(
     assert payload["diagnostics"]["runtime"]["ready"] is True
 
 
-def test_doctor_flags_a_blank_provider_key(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_doctor_flags_a_blank_provider_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A blank provider key fails the models catalog, naming the variables."""
     project(tmp_path, monkeypatch, api_key=None)
     unreachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
@@ -77,8 +85,9 @@ def test_doctor_flags_a_blank_provider_key(tmp_path: Path, monkeypatch, capsys) 
 
 
 def test_doctor_ignores_variables_in_commented_out_model_config(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A variable named only in a commented-out part of the model catalog is not required."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     models = tmp_path / "config" / "models" / "models.yaml"
     models.write_text(
@@ -98,7 +107,7 @@ def test_doctor_ignores_variables_in_commented_out_model_config(
 
 @pytest.mark.parametrize("extra", ["notes: first\n", "embed:\n  default_model: primary\n"])
 def test_doctor_fails_a_model_config_the_model_loader_refuses(
-    tmp_path: Path, monkeypatch, capsys, extra: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], extra: str
 ) -> None:
     """The model loader refuses an unknown top-level key and a repeated one."""
     project(tmp_path, monkeypatch, api_key="sk-test")
@@ -115,8 +124,9 @@ def test_doctor_fails_a_model_config_the_model_loader_refuses(
 
 
 def test_doctor_fails_the_connector_catalog_when_one_definition_is_invalid(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """One invalid connector definition fails the catalog check, naming it."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     connectors = tmp_path / "config" / "sources" / "connectors.yaml"
     connectors.write_text(
@@ -137,8 +147,9 @@ def test_doctor_fails_the_connector_catalog_when_one_definition_is_invalid(
 
 
 def test_doctor_always_runs_the_runtime_health_check_for_temporal(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The Temporal row comes from the runtime health check, not from a port probe."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
     readiness(monkeypatch, postgres=True, temporal=None)
@@ -151,7 +162,10 @@ def test_doctor_always_runs_the_runtime_health_check_for_temporal(
 
 
 @pytest.mark.parametrize("option", ["--temporal", "--json"])
-def test_doctor_rejects_the_removed_options(option: str, tmp_path: Path, monkeypatch) -> None:
+def test_doctor_rejects_the_removed_options(
+    option: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The removed ``--temporal`` and ``--json`` options are usage errors."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
@@ -160,8 +174,9 @@ def test_doctor_rejects_the_removed_options(option: str, tmp_path: Path, monkeyp
 
 
 def test_doctor_fails_with_the_unavailable_code_when_a_readiness_check_fails(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A failed readiness check exits unavailable and shows in the services group."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
     readiness(monkeypatch, postgres=True, redis=False)
@@ -177,8 +192,9 @@ def test_doctor_fails_with_the_unavailable_code_when_a_readiness_check_fails(
 
 
 def test_doctor_a_configuration_failure_outranks_a_service_failure(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A configuration failure exits 1 even when services are down too."""
     project(tmp_path, monkeypatch, api_key=None)
     unreachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
@@ -186,7 +202,11 @@ def test_doctor_a_configuration_failure_outranks_a_service_failure(
     assert cli.main(["doctor", "-o", "json"]) == 1
 
 
-def test_doctor_lists_the_tenants_that_hold_data(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_doctor_lists_the_tenants_that_hold_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The payload lists the tenants that hold data."""
+
     class TwoTenants(MockAppService):
         async def tenants_with_data(self) -> list[str]:
             return ["DEFAULT", "acme"]
@@ -201,8 +221,9 @@ def test_doctor_lists_the_tenants_that_hold_data(tmp_path: Path, monkeypatch, ca
 
 
 def test_doctor_without_a_project_still_runs_legacy_checks(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Without a project, doctor warns about it and still runs the other checks."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("HARBORRAG_PROJECT", raising=False)
     unreachable(monkeypatch)
@@ -215,7 +236,10 @@ def test_doctor_without_a_project_still_runs_legacy_checks(
     assert checks["connectors catalog"]["status"] == "fail"
 
 
-def test_doctor_human_output_lists_every_check(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_doctor_human_output_lists_every_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The table output lists every check, its hint and the tenants."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     unreachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
@@ -228,8 +252,9 @@ def test_doctor_human_output_lists_every_check(tmp_path: Path, monkeypatch, caps
 
 
 def test_doctor_reports_missing_optional_clients_with_the_extra_to_install(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A missing optional client fails the packages check and names the extra to install."""
     import importlib.util
 
     from harborrag_app.cli.doctor import environment as suite
@@ -252,7 +277,10 @@ def test_doctor_reports_missing_optional_clients_with_the_extra_to_install(
     assert 'pip install "harborrag[local]"' in checks["python packages"]["hint"]
 
 
-def test_doctor_reports_installed_clients_as_ok(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_doctor_reports_installed_clients_as_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Installed clients pass the packages check."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     unreachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
@@ -264,8 +292,9 @@ def test_doctor_reports_installed_clients_as_ok(tmp_path: Path, monkeypatch, cap
 
 
 def test_doctor_warns_about_blank_connector_credentials_and_still_passes(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Blank connector credentials warn and name the connector and its variables, and doctor exits 0."""
     project(tmp_path, monkeypatch, api_key="sk-test", connectors="github")
     for name in ("GITHUB_TOKEN", "GITHUB_REPOSITORY_URL"):
         monkeypatch.delenv(name, raising=False)
@@ -285,8 +314,9 @@ def test_doctor_warns_about_blank_connector_credentials_and_still_passes(
 
 
 def test_doctor_names_only_the_blank_variables_never_their_values(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The credentials hint names only blank variables and never prints a set value."""
     project(tmp_path, monkeypatch, api_key="sk-test", connectors="github")
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.setenv("GITHUB_REPOSITORY_URL", "https://example.invalid/demo-repo")
@@ -303,8 +333,9 @@ def test_doctor_names_only_the_blank_variables_never_their_values(
 
 
 def test_doctor_judges_the_local_source_root_not_a_catalog_variable(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """An unset local source root warns with its own hint, apart from the catalog variables."""
     project(tmp_path, monkeypatch, api_key="sk-test", connectors="github")
     monkeypatch.delenv("HARBORRAG_LOCAL_SOURCE_ROOT", raising=False)
     reachable(monkeypatch)
@@ -325,8 +356,9 @@ def test_doctor_judges_the_local_source_root_not_a_catalog_variable(
 
 
 def test_doctor_warns_when_the_local_source_root_is_missing_on_this_host(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A local source root that exists only in containers warns without printing its path."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", str(tmp_path / "container-only"))
     reachable(monkeypatch)
@@ -342,8 +374,7 @@ def test_doctor_warns_when_the_local_source_root_is_missing_on_this_host(
 
 
 def test_report_separates_readiness_from_the_raw_fail_count() -> None:
-    """`ready` is the exit-code decision; `summary.fail` counts optional failures too."""
-
+    """`ready` decides the exit code, while `summary.fail` counts optional failures too."""
     report = DoctorReport(
         (
             Check("a", "config", "ok", "fine"),
@@ -358,13 +389,13 @@ def test_report_separates_readiness_from_the_raw_fail_count() -> None:
 
 
 def test_doctor_converts_an_escaping_exception_into_the_error_envelope(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """`service.health()` is called outside any except block inside run_doctor.
 
-    A factory failure is already reported as a check; a raising `health()` is not, so
-    without the boundary in the command it reaches the interpreter as a traceback and
-    `-o json` consumers get no envelope at all.
+    A factory failure is already reported as a check. A raising `health()` is not, so
+    without the boundary in the command it would reach the interpreter as a traceback, and
+    `-o json` consumers would get no envelope at all.
     """
 
     class UnreportableHealth(MockAppService):
@@ -383,12 +414,16 @@ def test_doctor_converts_an_escaping_exception_into_the_error_envelope(
     assert "Traceback" not in captured.err
 
 
-def test_an_unhealthy_temporal_blocks_readiness(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_an_unhealthy_temporal_blocks_readiness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unhealthy Temporal fails a required check and blocks readiness."""
+
     class UnhealthyTemporal(MockAppService):
         async def runtime_health(self):
             from harborrag_runtime.application import AppResponse
 
-            return AppResponse(False, {}, "temporal is unreachable")
+            return AppResponse(ok=False, error="temporal is unreachable")
 
     project(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
@@ -404,7 +439,10 @@ def test_an_unhealthy_temporal_blocks_readiness(tmp_path: Path, monkeypatch, cap
     assert payload["ready"] is False
 
 
-def test_doctor_exits_zero_when_every_check_passes(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_doctor_exits_zero_when_every_check_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Doctor exits 0 and reports ready when every check passes."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
@@ -416,7 +454,10 @@ def test_doctor_exits_zero_when_every_check_passes(tmp_path: Path, monkeypatch, 
     assert payload["tenants"] == []
 
 
-def test_doctor_builds_the_application_service_once(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_doctor_builds_the_application_service_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One doctor run builds the application service once."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     unreachable(monkeypatch)
     calls: list[int] = []
@@ -434,10 +475,9 @@ def test_doctor_builds_the_application_service_once(tmp_path: Path, monkeypatch,
 
 
 def test_doctor_reports_the_project_main_activated_even_when_it_is_world_writable(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`--project` is the opt-in; doctor must not re-run discovery and trip the safety rule."""
-
+    """`--project` is the opt-in, so doctor must not re-run discovery and trip its safety rule."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     tmp_path.chmod(0o777)
     monkeypatch.chdir(tmp_path.parent)
@@ -452,8 +492,9 @@ def test_doctor_reports_the_project_main_activated_even_when_it_is_world_writabl
 
 
 def test_doctor_inside_an_unsafe_directory_fails_cleanly(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A world-writable project directory fails with a message, not a traceback."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     tmp_path.chmod(0o777)
 
@@ -463,21 +504,21 @@ def test_doctor_inside_an_unsafe_directory_fails_cleanly(
     assert "world-writable" in captured.err and "Traceback" not in captured.err
 
 
-def _doctor_checks(capsys) -> dict[str, dict]:
+def _doctor_checks(capsys: pytest.CaptureFixture[str]) -> dict[str, dict]:
     return {c["name"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
 
 
-def _checkout(tmp_path: Path, monkeypatch, *, api_key: str | None) -> None:
-    """A repository checkout: the project's catalogs, but no harborrag.yaml."""
-
+def _checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, api_key: str | None) -> None:
+    """Lay out a repository checkout, which has the project's catalogs but no harborrag.yaml."""
     project(tmp_path, monkeypatch, api_key=api_key)
     (tmp_path / "harborrag.yaml").unlink()
     monkeypatch.delenv("HARBORRAG_CONTROL_DB_URL", raising=False)
 
 
 def test_doctor_fails_object_store_with_bad_credentials(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Rejected object-store credentials fail the check with the S3 code and a hint."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
     monkeypatch.setattr(probes, "s3_credentials", lambda *a, **k: "InvalidAccessKeyId")
@@ -492,8 +533,9 @@ def test_doctor_fails_object_store_with_bad_credentials(
 
 
 def test_doctor_checks_a_filesystem_object_store_without_probing_s3(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A filesystem object store is checked on disk, and S3 is never probed."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
     probed: list[object] = []
@@ -511,8 +553,9 @@ def test_doctor_checks_a_filesystem_object_store_without_probing_s3(
 
 
 def test_doctor_fails_a_filesystem_object_store_it_cannot_write(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A filesystem object store below a file fails, with a hint naming its root setting."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
     blocker = tmp_path / "not-a-directory"
@@ -528,7 +571,10 @@ def test_doctor_fails_a_filesystem_object_store_it_cannot_write(
     assert "HARBORRAG_OBJECT_STORE_ROOT" in store["hint"]
 
 
-def test_doctor_skips_an_in_memory_object_store(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_doctor_skips_an_in_memory_object_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An in-memory object store is skipped as optional."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
     monkeypatch.setattr(probes, "s3_credentials", lambda *a, **k: "Denied")
@@ -542,7 +588,10 @@ def test_doctor_skips_an_in_memory_object_store(tmp_path: Path, monkeypatch, cap
     assert store["required"] is False
 
 
-def test_doctor_warns_on_checkout_sqlite_fallback(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_doctor_warns_on_checkout_sqlite_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A checkout on the SQLite fallback warns and points at the database env file."""
     _checkout(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
@@ -556,8 +605,9 @@ def test_doctor_warns_on_checkout_sqlite_fallback(tmp_path: Path, monkeypatch, c
 
 
 def test_doctor_has_no_control_db_check_in_project_mode(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A project has no control-database row."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     monkeypatch.delenv("HARBORRAG_CONTROL_DB_URL", raising=False)
     reachable(monkeypatch)
@@ -568,7 +618,10 @@ def test_doctor_has_no_control_db_check_in_project_mode(
     assert "control db" not in _doctor_checks(capsys)
 
 
-def test_doctor_hints_name_the_checkout_files(tmp_path: Path, monkeypatch, capsys) -> None:
+def test_doctor_hints_name_the_checkout_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """In a checkout, hints name its env files and dev.sh, not Compose."""
     _checkout(tmp_path, monkeypatch, api_key=None)
     unreachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
@@ -582,8 +635,9 @@ def test_doctor_hints_name_the_checkout_files(tmp_path: Path, monkeypatch, capsy
 
 
 def test_doctor_warns_when_the_object_store_credentials_cannot_be_verified(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Credentials that cannot be verified without botocore warn as optional."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     reachable(monkeypatch)
     monkeypatch.setattr(probes, "s3_credentials", lambda *a, **k: "unverified")
@@ -597,7 +651,10 @@ def test_doctor_warns_when_the_object_store_credentials_cannot_be_verified(
     assert "credentials not verified: botocore not installed" in store["detail"]
 
 
-def test_s3_credentials_probe_without_botocore_is_unverified(monkeypatch) -> None:
+def test_s3_credentials_probe_without_botocore_is_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without botocore the credentials probe answers unverified."""
     import importlib.util
 
     real_find_spec = importlib.util.find_spec
@@ -611,6 +668,7 @@ def test_s3_credentials_probe_without_botocore_is_unverified(monkeypatch) -> Non
 
 
 def test_s3_credentials_probe_reports_only_a_code_for_an_unreachable_endpoint() -> None:
+    """An unreachable endpoint gives only a code, never the key or the secret."""
     pytest.importorskip("botocore")
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -622,7 +680,8 @@ def test_s3_credentials_probe_reports_only_a_code_for_an_unreachable_endpoint() 
     assert result == "unreachable"
 
 
-def test_s3_access_denied_counts_as_authenticated(monkeypatch) -> None:
+def test_s3_access_denied_counts_as_authenticated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AccessDenied on the bucket listing still proves the credentials authenticate."""
     pytest.importorskip("botocore")
     import botocore.session
     from botocore.exceptions import ClientError
@@ -640,7 +699,8 @@ def test_s3_access_denied_counts_as_authenticated(monkeypatch) -> None:
     assert probes.s3_credentials("http://x:9000", None, "k", "s", None) is None
 
 
-def test_s3_rejected_credentials_report_the_code(monkeypatch) -> None:
+def test_s3_rejected_credentials_report_the_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rejected credentials report the S3 error code."""
     pytest.importorskip("botocore")
     import botocore.session
     from botocore.exceptions import ClientError
@@ -658,18 +718,20 @@ def test_s3_rejected_credentials_report_the_code(monkeypatch) -> None:
     assert probes.s3_credentials("http://x:9000", None, "k", "s", None) == "SignatureDoesNotMatch"
 
 
-@pytest.mark.unit
 def test_env_hint_outside_project_and_checkout_names_checkout_files(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Outside a project and a checkout, hints name the checkout's files."""
     monkeypatch.chdir(tmp_path)
 
     assert environment.env_hint("models") == "env/.env.models"
     assert environment.env_hint("services") == "scripts/deployment/dev.sh data"
 
 
-@pytest.mark.unit
-def test_env_hint_in_a_project_names_its_env_file(tmp_path: Path, monkeypatch) -> None:
+def test_env_hint_in_a_project_names_its_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a project, hints name its .env file and docker compose."""
     project(tmp_path, monkeypatch, api_key="sk-test")
     activate_from_argv([])
 
@@ -678,8 +740,10 @@ def test_env_hint_in_a_project_names_its_env_file(tmp_path: Path, monkeypatch) -
 
 
 def test_doctor_control_plane_hint_says_shell_in_checkout_mode(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """In a checkout, a failed control plane hints at the shell, not the database env file."""
+
     class Broken:
         def __init__(self) -> None:
             raise RuntimeError("boom")
@@ -695,83 +759,21 @@ def test_doctor_control_plane_hint_says_shell_in_checkout_mode(
     assert "env/.env.database" not in plane["hint"]
 
 
-def _corpus_mode_row(capsys) -> dict[str, object]:
-    return {c["name"]: c for c in json.loads(capsys.readouterr().out)["checks"]}["corpus mode"]
-
-
-def test_doctor_reports_shared_corpus_mode_for_the_acting_tenant(
-    tmp_path: Path, monkeypatch, capsys
+@pytest.mark.acl
+def test_doctor_runs_no_corpus_mode_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Doctor reports no corpus-mode row, because tenant access comes only from grants.
+
+    Kills: the corpus-mode check kept in the doctor suite.
+    """
     project(tmp_path, monkeypatch, api_key="sk-test")
-    monkeypatch.setenv("HARBORRAG_CORPUS_ACCESS_MODE", "tenant_shared")
-    monkeypatch.setenv("HARBORRAG_CORPUS_SHARED_TENANT_ID", "DEFAULT")
     reachable(monkeypatch)
     monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
 
     code = cli.main(["doctor", "-o", "json"])
 
-    row = _corpus_mode_row(capsys)
+    checks = _doctor_checks(capsys)
     assert code == 0
-    assert row["status"] == "ok"
-    assert row["group"] == "config"
-    assert row["detail"] == "tenant_shared for tenant DEFAULT"
-
-
-def test_doctor_warns_when_the_acting_tenant_reads_by_source_acl(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
-    project(tmp_path, monkeypatch, api_key="sk-test")
-    monkeypatch.setenv("HARBORRAG_CORPUS_ACCESS_MODE", "tenant_shared")
-    monkeypatch.setenv("HARBORRAG_CORPUS_SHARED_TENANT_ID", "DEFAULT")
-    reachable(monkeypatch)
-    monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
-
-    code = cli.main(["doctor", "--tenant", "other", "-o", "json"])
-
-    row = _corpus_mode_row(capsys)
-    assert code == 0
-    assert row["status"] == "warn"
-    assert row["required"] is False
-    assert row["detail"] == (
-        "source_acl for tenant other; the shared corpus belongs to tenant DEFAULT"
-    )
-    assert "--tenant DEFAULT" in str(row["hint"])
-    assert "workspace mode" in str(row["hint"])
-
-
-@pytest.mark.unit
-def test_doctor_acts_in_the_tenant_of_the_api_env_file(tmp_path: Path, monkeypatch, capsys) -> None:
-    project(tmp_path, monkeypatch, api_key="sk-test")
-    api_file = tmp_path / "api.env"
-    api_file.write_text(
-        "HARBORRAG_TENANT_ID=ACME\nHARBORRAG_CORPUS_ACCESS_MODE=tenant_shared\n"
-        "HARBORRAG_CORPUS_SHARED_TENANT_ID=ACME\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("API_ENV_FILE", str(api_file))
-    for name in ("HARBORRAG_CORPUS_ACCESS_MODE", "HARBORRAG_CORPUS_SHARED_TENANT_ID"):
-        monkeypatch.delenv(name, raising=False)
-    reachable(monkeypatch)
-    monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
-
-    code = cli.main(["doctor", "-o", "json"])
-
-    row = _corpus_mode_row(capsys)
-    assert code == 0
-    assert row["detail"] == "tenant_shared for tenant ACME"
-
-
-def test_doctor_warns_by_default_when_no_corpus_mode_is_set(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
-    project(tmp_path, monkeypatch, api_key="sk-test")
-    monkeypatch.delenv("HARBORRAG_CORPUS_ACCESS_MODE", raising=False)
-    monkeypatch.delenv("HARBORRAG_CORPUS_SHARED_TENANT_ID", raising=False)
-    reachable(monkeypatch)
-    monkeypatch.setattr(cli_runner, "runtime_app_service", MockAppService)
-
-    code = cli.main(["doctor", "-o", "json"])
-
-    row = _corpus_mode_row(capsys)
-    assert code == 0
-    assert row["status"] == "warn"
+    assert "corpus mode" not in checks
+    assert "runtime settings" not in checks

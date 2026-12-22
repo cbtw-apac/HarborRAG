@@ -1,16 +1,18 @@
-"""The key adapters read and revoke ``acl_api_keys``; a migrated key keeps its old owner."""
+"""The key manager reads and revokes ``acl_api_keys``, and a migrated key keeps its old owner.
+
+Servers check keys through the access service, so the tests that a key acts for its old
+owner, or stops working once revoked, resolve it there.
+"""
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
-from alembic import command
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import NullPool
 
@@ -23,14 +25,9 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
 )
 from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
     SqlApiKeyManager,
-    SqlApiKeyReader,
 )
-from harborrag_adapters.repositories.database.control_plane.migrations import _build_config
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
     SqlPermissionReader,
-)
-from harborrag_adapters.repositories.database.control_plane.reader_grants import (
-    MCP_READER_LOGIN,
 )
 from harborrag_adapters.repositories.database.control_plane.schemas import ActivityRow
 from harborrag_adapters.repositories.database.control_plane.schemas_access import (
@@ -39,6 +36,7 @@ from harborrag_adapters.repositories.database.control_plane.schemas_access impor
     AclGroupRow,
 )
 from harborrag_app.operations.principal import principal_for
+from harborrag_core.contracts.errors import HarborAuthError
 from harborrag_core.schemas.ids import ApiKeyId, TenantId, new_group_id
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.security.access_admin import AuditAction
@@ -57,15 +55,10 @@ from harborrag_engine.security import (
     AccessAdminService,
     AccessService,
     AccessServiceOptions,
-    ApiKeyVerificationService,
-    VerifiedKey,
 )
-from harborrag_runtime.testing.acl_postgres import enable_login
 
 from .conftest import SQL_WORLD_BACKENDS, WorldBackend
 from .sql_world import SqlCanaryWorld
-from .sync_database import SyncDatabase
-from .test_access_backfill_migration import _insert
 
 pytestmark = pytest.mark.acl
 
@@ -79,7 +72,7 @@ PLATFORM = StorageOperationContext.platform(OPERATOR)
 """The context of every operation that names a key by its ID alone."""
 LEGACY_OWNER = "user-alex"
 MIGRATION_ACTOR = "system:migration:0055"
-PREVIOUS_REVISION = "0054"
+LOOKUP_TIMEOUT = timedelta(seconds=5)
 
 
 def _in_tenant(tenant_id: str) -> StorageOperationContext:
@@ -91,28 +84,25 @@ def _in_tenant(tenant_id: str) -> StorageOperationContext:
 
 @dataclass(frozen=True)
 class _KeyWorld:
-    """The canary corpus with the key adapters on the owner's engine.
+    """The canary corpus with the key manager on the owner's engine.
 
     Attributes:
         canary: The seeded corpus.
         owner: Engine with write access to the corpus database.
-        reader: The key reader under test.
         manager: The key manager under test.
     """
 
     canary: SqlCanaryWorld
     owner: AsyncEngine
-    reader: SqlApiKeyReader
     manager: SqlApiKeyManager
 
-    def verification(self) -> ApiKeyVerificationService:
-        """Return the dev key verifier over ``reader``, its clock stopped at ``AT``."""
-        return ApiKeyVerificationService(self.reader, environment="dev", clock=lambda: AT)
+    def access(self) -> AccessService:
+        """Return a new dev access service over the owner's engine, its clock at ``AT``.
 
-    def access_service(self) -> AccessService:
-        """Return the API's dev key check over the SQL reader, its clock stopped at ``AT``."""
+        Each one starts with an empty cache, so it reads every key's row afresh.
+        """
         return AccessService(
-            SqlPermissionReader(self.owner, timeout=timedelta(seconds=5)),
+            SqlPermissionReader(self.owner, timeout=LOOKUP_TIMEOUT),
             AccessServiceOptions(environment="dev"),
             clock=lambda: AT,
         )
@@ -144,8 +134,7 @@ async def key_world(world_backend: WorldBackend | None) -> AsyncIterator[_KeyWor
         canary = await SqlCanaryWorld.seed(
             owner, CANARY_CORPUS, environment="dev", issued_at=CANARY_ISSUED_AT
         )
-        sessions = create_session_factory(owner)
-        yield _KeyWorld(canary, owner, SqlApiKeyReader(sessions), SqlApiKeyManager(sessions))
+        yield _KeyWorld(canary, owner, SqlApiKeyManager(create_session_factory(owner)))
     finally:
         await owner.dispose()
 
@@ -206,15 +195,15 @@ async def _activity_rows(owner: AsyncEngine) -> int:
 
 @ON_SQL_WORLDS
 @pytest.mark.asyncio
-async def test_reader_reads_acl_api_keys_owner_as_principal(key_world: _KeyWorld) -> None:
+async def test_manager_reads_acl_api_keys_owner_as_principal(key_world: _KeyWorld) -> None:
     """A personal key's owner is ``user:<id>``, a service key's ``group:<id>``.
 
     Kills the mutants: the owner read from the wrong owner column, which gives a service
     key ``user:None``; and the owner left bare, without its ``user:`` or ``group:`` prefix.
     """
     world = key_world.canary
-    personal = await key_world.reader.get_by_key_id(world.key_id("hr.user"), context=PLATFORM)
-    service = await key_world.reader.get_by_key_id(
+    personal = await key_world.manager.get_by_key_id(world.key_id("hr.user"), context=PLATFORM)
+    service = await key_world.manager.get_by_key_id(
         world.key_id("workflow.service"), context=PLATFORM
     )
     records = await key_world.manager.list_for_tenant(TENANT_A, context=_in_tenant(TENANT_A))
@@ -231,27 +220,28 @@ async def test_reader_reads_acl_api_keys_owner_as_principal(key_world: _KeyWorld
 
 @ON_SQL_WORLDS
 @pytest.mark.asyncio
-async def test_migrated_key_keeps_its_owner_for_http_and_mcp(key_world: _KeyWorld) -> None:
+async def test_migrated_key_keeps_its_owner(key_world: _KeyWorld) -> None:
     """A migrated key acts as ``user-alex``, so its conversations stay its own.
 
     The API and the MCP server both check keys through the access service, whose HTTP
-    principal is checked here; ``test_acl_key_check.py`` covers the MCP path. The repointed
-    reader is kept only until the cleanup revision. Kills the mutant: ``legacy_owner``
-    ignored by either check, which makes the key act as ``group:<id>`` and orphans the
+    principal is checked here; ``test_acl_key_check.py`` covers the MCP path. Kills the
+    mutants: ``legacy_owner`` ignored by the access store's key read, or by the manager's
+    lookup, which makes the key act as ``group:<id>`` and orphans the
     conversations ``user-alex`` owns.
     """
     migrated = await _add_migrated_key(key_world.owner, TENANT_A, LEGACY_OWNER)
 
-    verified = await key_world.verification().verify_key(migrated.raw_key)
-    access = await key_world.access_service().context_for_key(migrated.raw_key)
+    access = await key_world.access().context_for_key(migrated.raw_key)
+    stored = await key_world.manager.get_by_key_id(migrated.key_id, context=PLATFORM)
 
-    assert verified is not None
-    assert (verified.key_id, verified.tenant_id, verified.owner) == (
+    assert (access.key_id, access.caller.tenant_id, access.legacy_owner) == (
         migrated.key_id,
         TENANT_A,
         LEGACY_OWNER,
     )
     assert principal_for(access, TenantId(TENANT_A)).user_id == LEGACY_OWNER
+    assert stored is not None
+    assert stored.owner == LEGACY_OWNER
 
 
 @ON_SQL_WORLDS
@@ -286,9 +276,8 @@ async def test_rotated_migrated_key_still_acts_for_its_old_owner(key_world: _Key
         lifetime=timedelta(days=7),
     )
 
-    verified = await key_world.verification().verify_key(rotated.raw_key)
-    assert verified is not None
-    assert (verified.key_id, verified.owner) == (rotated.key_id, LEGACY_OWNER)
+    resolved = await key_world.access().context_for_key(rotated.raw_key)
+    assert (resolved.key_id, resolved.legacy_owner) == (rotated.key_id, LEGACY_OWNER)
 
 
 @ON_SQL_WORLDS
@@ -308,7 +297,7 @@ async def test_revoke_writes_one_acl_audit_row_and_no_activity_row(key_world: _K
     second = await key_world.manager.revoke(
         key_id, at=AT, by="other@example.com", reason="again", context=PLATFORM
     )
-    stored = await key_world.reader.get_by_key_id(key_id, context=PLATFORM)
+    stored = await key_world.manager.get_by_key_id(key_id, context=PLATFORM)
 
     assert (first, second) == (True, False)
     assert await _audit_rows(key_world.owner) == [
@@ -408,7 +397,7 @@ async def test_revoke_by_group_includes_the_keys_moved_into_it(key_world: _KeyWo
         reason="left the team",
         context=_in_tenant(TENANT_A),
     )
-    stored = await key_world.reader.get_by_key_id(moved.key_id, context=PLATFORM)
+    stored = await key_world.manager.get_by_key_id(moved.key_id, context=PLATFORM)
 
     assert revoked == [moved.key_id]
     assert stored is not None
@@ -417,83 +406,22 @@ async def test_revoke_by_group_includes_the_keys_moved_into_it(key_world: _KeyWo
 
 @ON_SQL_WORLDS
 @pytest.mark.asyncio
-async def test_mcp_verifier_accepts_acl_key_and_refuses_revoked_one(key_world: _KeyWorld) -> None:
-    """The repointed key reader accepts a key of ``acl_api_keys``, and refuses it once revoked.
+async def test_a_key_the_cli_revokes_is_refused_by_the_access_service(
+    key_world: _KeyWorld,
+) -> None:
+    """A key the operator CLI revokes no longer resolves for a server checking it afresh.
 
-    Kills the mutants: the reader still on ``mcp_api_keys``, where the key is unknown; and
-    a revocation that the reader does not see, which keeps the key working.
+    Kills the mutant: a revocation written where the access store does not read it, which
+    keeps the key working.
     """
     world = key_world.canary
-    verification = key_world.verification()
     raw_key = world.raw_keys["eng.user"]
 
-    accepted = await verification.verify_key(raw_key)
+    accepted = await key_world.access().context_for_key(raw_key)
     await key_world.manager.revoke(
         world.key_id("eng.user"), at=AT, by=OPERATOR, reason="laptop lost", context=PLATFORM
     )
-    refused = await verification.verify_key(raw_key)
 
-    assert accepted is not None
-    assert (accepted.owner, accepted.tenant_id) == (f"user:{world.user_id('eng.user')}", TENANT_A)
-    assert refused is None
-
-
-async def _verify_as_mcp(login_url: sa.URL, raw_key: str) -> VerifiedKey | None:
-    """Verify ``raw_key`` through the repointed key reader on the MCP login."""
-    engine = create_control_plane_engine(
-        login_url.render_as_string(hide_password=False), poolclass=NullPool
-    )
-    try:
-        reader = SqlApiKeyReader(create_session_factory(engine))
-        return await ApiKeyVerificationService(reader, environment="dev").verify_key(raw_key)
-    finally:
-        await engine.dispose()
-
-
-@pytest.mark.integration
-@pytest.mark.xdist_group("acl_postgres")
-def test_mcp_login_verifies_a_migrated_key_end_to_end(empty_database_url: sa.URL) -> None:
-    """The MCP login reads a key 0055 moved through the repointed reader, as its old owner.
-
-    The key is issued at 0054, the database upgraded to head, and the key verified
-    through the repointed reader on a connection of ``harborrag_mcp``. Kills the mutant:
-    the reader left on ``mcp_api_keys``, which 0055 closed to that login, so every key is
-    refused.
-    """
-    issued = generate_key("dev")
-    now = datetime.now(UTC)
-    database = SyncDatabase(empty_database_url)
-    try:
-        config = _build_config(database.dsn)
-        command.upgrade(config, PREVIOUS_REVISION)
-        _insert(
-            database,
-            "mcp_api_keys",
-            [
-                {
-                    "key_id": issued.key_id,
-                    "tenant_id": TENANT_A,
-                    "owner": LEGACY_OWNER,
-                    "name": "alex-laptop",
-                    "secret_hash": issued.secret_hash,
-                    "environment": "dev",
-                    "created_at": now - timedelta(hours=1),
-                    "created_by": OPERATOR,
-                    "expires_at": now + timedelta(days=1),
-                }
-            ],
-        )
-        command.upgrade(config, "head")
-    finally:
-        database.close()
-
-    owner_url = empty_database_url.render_as_string(hide_password=False)
-    login_url = sa.make_url(asyncio.run(enable_login(owner_url, MCP_READER_LOGIN)))
-    verified = asyncio.run(_verify_as_mcp(login_url, issued.raw_key))
-
-    assert verified is not None
-    assert (verified.owner, verified.tenant_id, verified.key_id) == (
-        LEGACY_OWNER,
-        TENANT_A,
-        issued.key_id,
-    )
+    assert accepted.caller.principal_id == f"user:{world.user_id('eng.user')}"
+    with pytest.raises(HarborAuthError):
+        await key_world.access().context_for_key(raw_key)

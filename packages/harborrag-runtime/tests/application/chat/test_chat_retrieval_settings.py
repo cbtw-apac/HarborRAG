@@ -12,6 +12,7 @@ from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeConfigProvider,
     FakeRetrievalFacade,
@@ -44,7 +45,7 @@ async def _complete(
     catalog = FakeConnectionCatalog()
     catalog.add("demo", "demo/docs", ("scope-docs",), source_id="src_docs", documents=1)
     retrieval = FakeRetrievalFacade()
-    runtime = FakeRuntime(FakeChatFacade(answer="Hello"), retrieval)
+    runtime = FakeRuntime(FakeChatFacade(ChatScript(answer="Hello")), retrieval)
     service = ChatApplicationService(
         lambda: runtime,  # type: ignore[arg-type]
         RuntimeSettings(chat_retrieval_top_k=env_top_k),
@@ -115,7 +116,7 @@ async def test_chat_without_a_provider_keeps_env_top_k() -> None:
     memory = InMemoryConversationMemory()
     await memory.create(ConversationIdentity("ACME", "reader-1", "session-1", "reader-1"))
     retrieval = FakeRetrievalFacade()
-    runtime = FakeRuntime(FakeChatFacade(answer="Hello"), retrieval)
+    runtime = FakeRuntime(FakeChatFacade(ChatScript(answer="Hello")), retrieval)
     service = ChatApplicationService(
         lambda: runtime,  # type: ignore[arg-type]
         RuntimeSettings(chat_retrieval_top_k=9),

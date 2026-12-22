@@ -47,13 +47,14 @@ from harborrag import (
     IngestionRequest,
     RetrievalRequest,
 )
+from harborrag_core.schemas.ids import TenantId
+
+tenant = TenantId("DEFAULT")
 
 
 async def main() -> None:
     access = AccessContext(
-        principal_id="user-1",
-        tenant_id="DEFAULT",
-        scope=AccessScope.whole_tenant("DEFAULT"),
+        principal_id="user-1", tenant_id=tenant, scope=AccessScope.whole_tenant(tenant)
     )
 
     config = HarborRAGConfig(execution_mode=ExecutionMode.TEMPORAL)
@@ -104,9 +105,8 @@ passages.
   data; see [Tenant and workspace status](../configuration/workspace-mode.md). The SDK
   trusts the context it is given, so your application must authenticate the caller and
   check its tenant before it builds one.
-- `scope=AccessScope.whole_tenant("DEFAULT")` lets this caller read every published
-  document of the tenant. Without a scope the search returns nothing; see
-  [Retrieval](#retrieval).
+- `scope=AccessScope.whole_tenant(tenant)` lets this caller read every published document
+  of the tenant. Without a scope, the search returns nothing; see [Retrieval](#retrieval).
 - `harborrag-workspace` is the `source_key` of the shipped local-folder connection when
   it was imported from `config/sources/connectors.yaml`. On a stack whose connections
   existed before database migration 0041, the key is `default/harborrag-workspace`.
@@ -193,12 +193,15 @@ Lanes are `DENSE`, `SPARSE` and `HYBRID` (the default). Results resolve against 
 authoritative active document version, so a superseded version is never returned, even
 while a reindex is in flight.
 
-`AccessContext.scope` decides which documents the search may return, whatever the
-`corpus_mode`: those of the projects and sources the scope covers.
-`AccessScope.whole_tenant("DEFAULT")` covers the whole tenant. Without a scope the search
-returns nothing. The search does not read per-document permission snapshots, so give a
-caller a scope only when it may read every document the scope covers. See
-[Tenant and workspace status](../configuration/workspace-mode.md).
+`AccessContext.scope` decides which documents the search may return.
+`AccessScope.whole_tenant(tenant)` reads the whole tenant. A partial scope, with
+`coverage=ScopeCoverage.PARTIAL` and `project_ids` or `source_ids`, reads only those
+projects and sources. A context without a scope reads nothing. The SDK trusts the scope it
+is given, so set it from your application's own authorization. The search does not read
+per-document permission snapshots, so give a caller a scope only when it may read every
+document the scope covers. `AccessContext` no longer takes `corpus_mode`, and passing it
+raises a `ValidationError`. See
+[Read access inside a tenant](../configuration/workspace-mode.md#read-access-inside-a-tenant).
 
 `rerank=True` reorders the passages with the `rerank` model of
 `config/models/models.yaml`: retrieval fetches a larger pool, keeps the first `top_k` in

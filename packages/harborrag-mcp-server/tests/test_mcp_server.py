@@ -595,8 +595,7 @@ async def test_the_audit_records_which_tenant_a_call_touched() -> None:
 
     The ``vector_search`` call is rejected for its missing query; the point is
     that the attempt is recorded against the tenant it aimed at. ``whoami`` takes no
-    tenant, and ``vector_search`` records the canonical stripped value that drove
-    policy and validation.
+    tenant, and ``vector_search`` records the tenant that drove policy and validation.
     """
     from harborrag_mcp_server.audit import McpAuditLog
 
@@ -607,7 +606,7 @@ async def test_the_audit_records_which_tenant_a_call_touched() -> None:
 
     await server.call_tool("whoami", {}, caller=caller)
     with contextlib.suppress(Exception):
-        await server.call_tool("vector_search", {"tenant_id": "  ACME  "}, caller=caller)
+        await server.call_tool("vector_search", {"tenant_id": "ACME"}, caller=caller)
 
     tenants = [entry["tenant_id"] for entry in log.entries]
     assert tenants[0] is None

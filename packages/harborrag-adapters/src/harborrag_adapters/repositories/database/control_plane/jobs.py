@@ -37,7 +37,11 @@ class SqlJobRepository:
         *,
         tenant_ids: frozenset[str] | None,
     ) -> list[Job]:
-        """Jobs visible to ``tenant_ids`` (None: unrestricted), newest-first."""
+        """Jobs visible to ``tenant_ids`` (None: unrestricted), newest-first.
+
+        A row that fails job validation, such as one in tenant ``*``, is logged and left
+        out, so one stale row never stops work that lists every tenant's jobs.
+        """
         statement = sa.select(JobRow).order_by(JobRow.enqueued_at.desc())
         if status is not None:
             statement = statement.where(JobRow.status == status)
@@ -47,7 +51,7 @@ class SqlJobRepository:
             statement = statement.where(JobRow.tenant_id.in_(tenant_ids))
         async with self.sessions() as session:
             rows = await session.scalars(statement)
-            return [job_to_domain(row) for row in rows]
+            return [job for row in rows if (job := _listed(row)) is not None]
 
     async def get(self, job_id: str, *, tenant_ids: frozenset[str] | None) -> Job | None:
         """One job by id within ``tenant_ids``, or None."""
@@ -183,3 +187,25 @@ class SqlActivityRepository:
                 )
                 for row in rows
             ]
+
+
+def _listed(row: JobRow) -> Job | None:
+    """Map a listed row; log and skip one that fails job validation.
+
+    The warning names the table and the row ID only, never the row's content.
+
+    Args:
+        row: The stored row.
+
+    Returns:
+        The job, or ``None`` when the row fails validation.
+    """
+    try:
+        return job_to_domain(row)
+    except (TypeError, ValueError) as error:
+        logger.warning(
+            "Skipping a job row that fails validation table=jobs row_id=%s error_type=%s",
+            row.id,
+            type(error).__name__,
+        )
+        return None

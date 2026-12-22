@@ -9,9 +9,11 @@ import re
 import stat
 from datetime import timedelta
 from pathlib import Path
+from typing import Any, NoReturn
 from unittest.mock import AsyncMock
 
 import pytest
+from click.testing import Result
 from typer.testing import CliRunner
 
 from harborrag_app.cli.commands import auth_keys
@@ -24,13 +26,16 @@ _ESCAPES = re.compile(r"\x1b\[[0-9;]*m")
 
 
 @pytest.fixture(autouse=True)
-def _schema_present(monkeypatch):
-    """Every command checks the key table first; assume it exists unless a test says otherwise."""
+def _schema_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Assume the key table exists, which every command checks first.
+
+    A test that needs it missing says so.
+    """
     monkeypatch.setattr(api_key_operations, "ensure_key_schema", AsyncMock(return_value=False))
 
 
 @pytest.fixture(autouse=True)
-def _management_dsn(tmp_path: Path, monkeypatch) -> Path:
+def _management_dsn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Every command refuses to start without a management DSN file."""
 
     dsn_file = tmp_path / "management.dsn"
@@ -41,8 +46,8 @@ def _management_dsn(tmp_path: Path, monkeypatch) -> Path:
     return dsn_file
 
 
-def _error(result) -> dict:
-    """The ``error`` object of the common envelope; stderr holds nothing else."""
+def _error(result: Result) -> dict[str, Any]:
+    """Return the ``error`` object of the common envelope, which is all stderr holds."""
     return json.loads(result.stderr)["error"]
 
 
@@ -51,7 +56,7 @@ def _plain(text: str) -> str:
     return " ".join(_ESCAPES.sub("", text).split())
 
 
-def test_help_lists_the_two_commands():
+def test_help_lists_the_two_commands() -> None:
     """``auth keys`` has ``list`` and ``revoke``; ``create`` is gone."""
     result = CliRunner().invoke(app, ["auth", "keys", "--help"])
     create = CliRunner().invoke(app, ["auth", "keys", "create", "--help"])
@@ -67,19 +72,21 @@ def test_help_lists_the_two_commands():
     ("text", "expected"),
     [("90d", timedelta(days=90)), ("12h", timedelta(hours=12)), ("30m", timedelta(minutes=30))],
 )
-def test_duration_forms(text, expected):
+def test_duration_forms(text: str, expected: timedelta) -> None:
     """A number followed by d, h or m is a lifetime."""
     assert auth_keys.parse_duration(text) == expected
 
 
 @pytest.mark.parametrize("text", ["", "90", "1w", "d", "-1d"])
-def test_bad_durations_are_rejected(text):
+def test_bad_durations_are_rejected(text: str) -> None:
     """Anything else is a usage error that shows the accepted forms."""
     with pytest.raises(Exception, match="d, h or m"):
         auth_keys.parse_duration(text)
 
 
-def test_a_failure_leaves_stderr_as_the_error_envelope_alone(monkeypatch):
+def test_a_failure_leaves_stderr_as_the_error_envelope_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Held operator notices are dropped when the command fails."""
     from harborrag_engine.security import ApiKeyPolicyError
 
@@ -97,7 +104,7 @@ def test_a_failure_leaves_stderr_as_the_error_envelope_alone(monkeypatch):
     assert "SQLite" not in result.stderr
 
 
-def test_list_delegates_and_shows_no_secret_material(monkeypatch):
+def test_list_delegates_and_shows_no_secret_material(monkeypatch: pytest.MonkeyPatch) -> None:
     """``list`` prints the runtime's safe view of each key."""
     monkeypatch.setattr(auth_keys, "operator_identity", lambda: "op@host")
     rows = [
@@ -115,8 +122,10 @@ def test_list_delegates_and_shows_no_secret_material(monkeypatch):
     assert listing.call_args.kwargs == {"operator": "op@host", "tenant_id": "engineering"}
 
 
-def test_revoke_by_id_is_idempotent_and_by_owner_reports_ids(monkeypatch):
-    """Revoking a key twice succeeds twice; revoking by owner lists the keys it revoked."""
+def test_revoke_by_id_is_idempotent_and_by_owner_reports_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Revoking a key twice succeeds twice, and revoking by owner lists the keys it revoked."""
     monkeypatch.setattr(auth_keys, "operator_identity", lambda: "op@host")
     revoke = AsyncMock(side_effect=["revoked", "already_revoked"])
     monkeypatch.setattr(api_key_operations, "revoke_key", revoke)
@@ -142,7 +151,9 @@ def test_revoke_by_id_is_idempotent_and_by_owner_reports_ids(monkeypatch):
     assert by_owner.call_args.kwargs["operator"] == "op@host"
 
 
-def test_revoke_owner_needs_an_explicit_tenant_whatever_the_environment_says(monkeypatch):
+def test_revoke_owner_needs_an_explicit_tenant_whatever_the_environment_says(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """``--owner`` never falls back to ``HARBORRAG_TENANT_ID``."""
     monkeypatch.setenv("HARBORRAG_TENANT_ID", "engineering")
     by_owner = AsyncMock(return_value=[])
@@ -157,7 +168,7 @@ def test_revoke_owner_needs_an_explicit_tenant_whatever_the_environment_says(mon
     by_owner.assert_not_called()
 
 
-def test_revoke_help_says_the_tenant_is_explicit():
+def test_revoke_help_says_the_tenant_is_explicit() -> None:
     """The ``--tenant`` help says it is required with ``--owner`` and never defaults."""
     result = CliRunner().invoke(app, ["auth", "keys", "revoke", "--help"])
 
@@ -166,7 +177,7 @@ def test_revoke_help_says_the_tenant_is_explicit():
     assert "default: the profile" not in text
 
 
-def test_revoke_help_names_the_owner_forms():
+def test_revoke_help_names_the_owner_forms() -> None:
     """The ``--owner`` help names the three forms an owner takes."""
     result = CliRunner().invoke(app, ["auth", "keys", "revoke", "--help"])
 
@@ -175,14 +186,14 @@ def test_revoke_help_names_the_owner_forms():
     )
 
 
-def test_revoke_requires_exactly_one_selector():
+def test_revoke_requires_exactly_one_selector() -> None:
     """``revoke`` without ``--key-id`` or ``--owner`` is a usage error naming the selectors."""
     result = CliRunner().invoke(app, ["auth", "keys", "revoke", "--reason", "x"])
     assert result.exit_code != 0
     assert "--key-id" in _ESCAPES.sub("", result.output)
 
 
-def test_unexpected_errors_are_reported_without_their_text(monkeypatch):
+def test_unexpected_errors_are_reported_without_their_text(monkeypatch: pytest.MonkeyPatch) -> None:
     """An unexpected exception is an internal error whose text, which may hold secrets, is dropped."""
     monkeypatch.setattr(
         api_key_operations,
@@ -197,7 +208,7 @@ def test_unexpected_errors_are_reported_without_their_text(monkeypatch):
     assert "hunter2" not in result.stderr
 
 
-def test_secret_file_is_created_exclusively(tmp_path: Path):
+def test_secret_file_is_created_exclusively(tmp_path: Path) -> None:
     """The secret file is owner-only and never overwrites an existing file."""
     target = tmp_path / "k.key"
     auth_keys.write_secret_file(target, "secret")
@@ -207,17 +218,17 @@ def test_secret_file_is_created_exclusively(tmp_path: Path):
         auth_keys.write_secret_file(target, "again")
 
 
-def test_an_absurd_duration_is_a_usage_error_not_a_traceback():
+def test_an_absurd_duration_is_a_usage_error_not_a_traceback() -> None:
     """A duration too large for ``timedelta`` is the same usage error as any malformed one."""
     with pytest.raises(Exception, match="d, h or m"):
         auth_keys.parse_duration("99999999999d")
 
 
-def test_settings_failures_use_the_common_error_envelope(monkeypatch):
+def test_settings_failures_use_the_common_error_envelope(monkeypatch: pytest.MonkeyPatch) -> None:
     """Invalid settings are an internal error that does not echo the settings' values."""
     from harborrag_runtime.config import settings as settings_module
 
-    def broken(*args, **kwargs):
+    def broken(*args: object, **kwargs: object) -> NoReturn:
         raise ValueError("HARBORRAG_CONTROL_DB_URL=postgresql://u:hunter2@db/x is invalid")
 
     monkeypatch.setattr(settings_module, "RuntimeSettings", broken)
@@ -229,7 +240,9 @@ def test_settings_failures_use_the_common_error_envelope(monkeypatch):
     assert "hunter2" not in result.output
 
 
-def test_the_default_secret_output_gets_a_private_key_directory(tmp_path: Path, monkeypatch):
+def test_the_default_secret_output_gets_a_private_key_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """``~/.harborrag/keys`` is created owner-only when it is missing."""
     monkeypatch.setenv("HOME", str(tmp_path))
 
@@ -243,7 +256,7 @@ def test_the_default_secret_output_gets_a_private_key_directory(tmp_path: Path, 
     assert not destination.exists()
 
 
-def test_a_missing_secret_output_directory_is_created_private(tmp_path: Path):
+def test_a_missing_secret_output_directory_is_created_private(tmp_path: Path) -> None:
     """Each missing directory above a chosen secret file is created owner-only."""
     destination = tmp_path / "private" / "nested" / "demo-laptop.key"
 
@@ -254,7 +267,7 @@ def test_a_missing_secret_output_directory_is_created_private(tmp_path: Path):
     assert not destination.exists()
 
 
-def test_missing_schema_is_reported_with_the_fix(monkeypatch):
+def test_missing_schema_is_reported_with_the_fix(monkeypatch: pytest.MonkeyPatch) -> None:
     """A missing key table is ``not_ready`` and says how to apply the migrations."""
     from harborrag_runtime.security.api_key_operations import ApiKeySchemaMissing
 
@@ -279,7 +292,9 @@ def test_missing_schema_is_reported_with_the_fix(monkeypatch):
     ],
     ids=["list", "revoke-key", "revoke-owner"],
 )
-def test_list_and_revoke_need_only_the_key_move(monkeypatch, argv):
+def test_list_and_revoke_need_only_the_key_move(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
     """``list`` and ``revoke`` ask for ``KEYS_MOVED``, whose refusal never names ``--migrate``.
 
     Mutant killed: ``list`` or ``revoke`` asking for ``HEAD``, whose refusal tells the
@@ -301,7 +316,9 @@ def test_list_and_revoke_need_only_the_key_move(monkeypatch, argv):
     assert "--migrate" not in api_key_operations.KeySchemaNeed.KEYS_MOVED.remedy
 
 
-def test_settings_come_from_the_checkout_unless_exported(tmp_path: Path, monkeypatch):
+def test_settings_come_from_the_checkout_unless_exported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A checkout supplies the database URL and environment unless they are exported."""
     (tmp_path / "env").mkdir()
     (tmp_path / "env/.env.database").write_text(
@@ -430,8 +447,11 @@ def test_a_sqlite_dsn_is_warned_about(monkeypatch, caplog):
 
 
 def test_the_sqlite_hint_reaches_stderr_when_the_command_fails(
-    cli_project: Path, _management_dsn: Path, monkeypatch, capsys
-):
+    cli_project: Path,
+    _management_dsn: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """The SQLite warning prints at once, so a failure on the wrong database carries it."""
     monkeypatch.chdir(cli_project)
     monkeypatch.setenv(auth_keys.MANAGEMENT_DSN_FILE_ENV, str(_management_dsn))
@@ -476,7 +496,7 @@ def test_list_works_for_a_user_with_no_passwd_entry(monkeypatch):
     assert listing.call_args.kwargs["operator"].endswith(f"@{auth_keys.socket.gethostname()}")
 
 
-def test_constraint_rejection_is_explained_without_values(monkeypatch):
+def test_constraint_rejection_is_explained_without_values(monkeypatch: pytest.MonkeyPatch) -> None:
     """A rejected row is ``invalid_state`` with the fix, never the bound values."""
     from sqlalchemy.exc import IntegrityError
 
@@ -507,7 +527,7 @@ def test_constraint_rejection_is_explained_without_values(monkeypatch):
         assert "hunter2" not in result.output
 
 
-def test_unstamped_schema_is_reported_with_the_fix(monkeypatch):
+def test_unstamped_schema_is_reported_with_the_fix(monkeypatch: pytest.MonkeyPatch) -> None:
     """A key table without a migration stamp is ``not_ready`` and names the fix."""
     from harborrag_runtime.security.api_key_operations import ApiKeySchemaUnstamped
 
@@ -525,7 +545,7 @@ def test_unstamped_schema_is_reported_with_the_fix(monkeypatch):
     assert "no migration stamp" in error["message"] and "alembic" in error["message"]
 
 
-def test_schema_behind_head_is_reported_with_the_fix(monkeypatch):
+def test_schema_behind_head_is_reported_with_the_fix(monkeypatch: pytest.MonkeyPatch) -> None:
     """A database behind the release is ``not_ready`` and names both revisions."""
     from harborrag_runtime.security.api_key_operations import ApiKeySchemaBehind
 
@@ -542,7 +562,9 @@ def test_schema_behind_head_is_reported_with_the_fix(monkeypatch):
     assert "0054" in error["message"] and "start the API once" in error["message"]
 
 
-def test_an_unavailable_key_store_is_named_without_its_cause(monkeypatch):
+def test_an_unavailable_key_store_is_named_without_its_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A store outage is ``dependency_unavailable`` with the adapter's own message."""
     from harborrag_core.ports.api_keys import AuthStoreUnavailable
 
@@ -562,7 +584,7 @@ def test_an_unavailable_key_store_is_named_without_its_cause(monkeypatch):
     )
 
 
-def test_revoking_an_unknown_key_is_not_found(monkeypatch):
+def test_revoking_an_unknown_key_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     """A key ID with no key is ``not_found``."""
     monkeypatch.setattr(api_key_operations, "revoke_key", AsyncMock(return_value="not_found"))
 
@@ -574,7 +596,7 @@ def test_revoking_an_unknown_key_is_not_found(monkeypatch):
     assert _error(result)["code"] == "not_found"
 
 
-def test_revoke_by_owner_with_only_expired_keys_says_so(monkeypatch):
+def test_revoke_by_owner_with_only_expired_keys_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     """An owner with no active key gets an empty list, not an error."""
     monkeypatch.setattr(api_key_operations, "revoke_owner", AsyncMock(return_value=[]))
 
@@ -606,6 +628,35 @@ def test_settings_validation_detail_names_the_dsn_file(_management_dsn: Path, mo
     assert "hunter2" not in result.output
 
 
+@pytest.mark.acl
+def test_operator_settings_refuse_a_removed_access_setting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The operator commands' settings refuse a removed access variable before any key read.
+
+    ``auth bootstrap``, ``auth keys`` and ``labels backfill`` share these settings, and
+    ``auth bootstrap`` may migrate. The envelope names the variable, not its value.
+
+    Kills: the operator commands' settings built without the start-up guard.
+    """
+    listing = AsyncMock(return_value=[])
+    monkeypatch.setattr(api_key_operations, "list_keys", listing)
+    monkeypatch.setenv("HARBORRAG_CORPUS_SHARED_TENANT_ID", "leak-7f3a")
+
+    result = CliRunner().invoke(
+        app, ["auth", "keys", "list", "--tenant", "engineering", "-o", "json"]
+    )
+
+    assert result.exit_code == 1, result.output
+    error = _error(result)
+    assert error["code"] == "internal_error"
+    assert "HARBORRAG_CORPUS_SHARED_TENANT_ID was removed in 2.1.0" in error["message"]
+    assert "leak-7f3a" not in result.output
+    listing.assert_not_awaited()
+    api_key_operations.ensure_key_schema.assert_not_awaited()
+    assert list(tmp_path.rglob("*.db")) == []
+
+
 def test_a_settings_error_the_dsn_did_not_cause_keeps_its_own_detail(monkeypatch):
     monkeypatch.setenv("HARBORRAG_ENV", "qa")
 
@@ -616,7 +667,7 @@ def test_a_settings_error_the_dsn_did_not_cause_keeps_its_own_detail(monkeypatch
     assert "env" in message and auth_keys.MANAGEMENT_DSN_FILE_ENV not in message
 
 
-def test_list_honours_the_output_option(monkeypatch):
+def test_list_honours_the_output_option(monkeypatch: pytest.MonkeyPatch) -> None:
     """``list`` prints YAML or a table on request."""
     rows = [{"key_id": "0" * 24, "name": "laptop", "owner": "user-demo", "state": "active"}]
     monkeypatch.setattr(api_key_operations, "list_keys", AsyncMock(return_value=rows))
@@ -629,7 +680,9 @@ def test_list_honours_the_output_option(monkeypatch):
     assert "laptop" in as_table.stdout and not as_table.stdout.lstrip().startswith("{")
 
 
-def test_list_defaults_the_tenant_like_the_resource_commands(monkeypatch):
+def test_list_defaults_the_tenant_like_the_resource_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """``list`` takes the default tenant, then ``HARBORRAG_TENANT_ID``."""
     listing = AsyncMock(return_value=[])
     monkeypatch.setattr(api_key_operations, "list_keys", listing)

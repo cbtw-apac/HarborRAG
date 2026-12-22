@@ -13,12 +13,15 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from harborrag_app.api.capacity_dependency import ApiCapacityDependency, capacity_scope_for
-from harborrag_app.api.capacity_scope import SHARED_TENANT_KEY, CapacityScope
+from harborrag_app.api.capacity_scope import MULTI_TENANT_CAPACITY_KEY, CapacityScope
 from harborrag_app.api.rate_limit import LocalRateLimiter
 from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.contract import OPERATIONS, OperationSpec, protected
 from harborrag_app.operations.principal import Principal
+from harborrag_core.domain.validation import require_tenant_id
 from harborrag_core.security.access_rules import Action
+
+pytestmark = pytest.mark.unit
 
 
 def _principal(*, tenants: frozenset[str], user_id: str = "DEFAULT_USER") -> Principal:
@@ -110,13 +113,22 @@ def test_capacity_scope_charges_a_single_tenant_credential_to_that_tenant() -> N
 
 @pytest.mark.parametrize(
     "tenants",
-    [frozenset({"*"}), frozenset({"acme", "globex"}), frozenset()],
+    [frozenset({"acme", "globex"}), frozenset()],
+    ids=["two_tenants", "no_tenant"],
 )
-def test_wildcard_and_multi_tenant_credentials_share_one_aggregate_pool(
-    tenants: frozenset[str],
-) -> None:
+def test_multi_tenant_credentials_share_one_aggregate_pool(tenants: frozenset[str]) -> None:
     """Adding a second tenant id must not mint a private tenant ceiling."""
-    assert capacity_scope_for(_principal(tenants=tenants)).tenant_id == SHARED_TENANT_KEY
+    assert capacity_scope_for(_principal(tenants=tenants)).tenant_id == MULTI_TENANT_CAPACITY_KEY
+
+
+def test_the_multi_tenant_pool_key_can_never_name_a_tenant() -> None:
+    """No tenant can share the pool's bucket, because its key is not a valid tenant ID.
+
+    Mutant killed: a pool key a tenant could be named, such as ``@multi-tenant``, whose
+    tenant ceiling every multi-tenant caller would then share.
+    """
+    with pytest.raises(ValueError):
+        require_tenant_id(MULTI_TENANT_CAPACITY_KEY)
 
 
 def test_capacity_scope_uses_direct_caller_default_and_preserves_audit_subject() -> None:

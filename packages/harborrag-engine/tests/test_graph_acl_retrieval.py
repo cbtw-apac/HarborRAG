@@ -21,10 +21,11 @@ from harborrag_core.retrieval import (
     GraphTripletQuery,
     GraphTripletResult,
 )
-from harborrag_core.security import AccessContext
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.retrieval import AuthoritativeGraphSearch
 from harborrag_engine.retrieval.graph_visibility import apply_graph_permissions
+
+pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 
 class ScopedAuthorizer:
@@ -41,18 +42,22 @@ class ScopedAuthorizer:
         self.sources = set(sources)
 
     async def allowed_document_ids(self, tenant_id, *, access, limit=10000):
+        """List the readable documents, refusing more than ``limit``."""
         del tenant_id, access
         return _within_budget(sorted(self.documents), limit, "document")
 
     async def allowed_source_scope_ids(self, tenant_id, *, access, limit=10000):
+        """List the readable source scopes, refusing more than ``limit``."""
         del tenant_id, access
         return _within_budget(sorted(self.sources), limit, "source")
 
     async def authorized_document_ids(self, tenant_id, document_ids, *, access):
+        """Return the requested documents that are readable."""
         del tenant_id, access
         return set(document_ids) & self.documents
 
     async def authorized_source_scope_ids(self, tenant_id, source_scope_ids, *, access):
+        """Return the requested source scopes that are readable."""
         del tenant_id, access
         return set(source_scope_ids) & self.sources
 
@@ -98,6 +103,11 @@ def _link(
 
 @pytest.mark.asyncio
 async def test_graph_acl_drops_denied_items_without_leaking_them_in_diagnostics() -> None:
+    """A denied triplet is dropped and counted nowhere in the diagnostics.
+
+    Mutant killed: the permission pass skipped, so every record keeps the state it was read
+    with and the denied triplet is returned.
+    """
     search = AuthoritativeGraphSearch(
         Repository(),
         ActiveVersions(),
@@ -117,6 +127,11 @@ async def test_graph_acl_drops_denied_items_without_leaking_them_in_diagnostics(
 
 @pytest.mark.asyncio
 async def test_graph_acl_is_attached_before_the_repository_applies_its_limit() -> None:
+    """The allowlists reach the store, so its limit is spent on readable records only.
+
+    Mutant killed: the triplet query sent to the store without its access scope, which spends
+    the limit on records the caller may not read.
+    """
     visible = _source("visible", "visible")
     target = _source("target", "visible")
     visible_triplet = GraphTriplet(
@@ -149,6 +164,11 @@ async def test_graph_acl_is_attached_before_the_repository_applies_its_limit() -
 
 @pytest.mark.asyncio
 async def test_subgraph_never_connects_visible_nodes_through_a_hidden_intermediate() -> None:
+    """Two visible nodes joined only through a hidden one are not shown as connected.
+
+    Mutant killed: the walk run over every candidate and filtered afterwards, which shows C as
+    reachable from A through the hidden B.
+    """
     visible_a = _source("A", "visible")
     hidden_b = _source("B", "hidden")
     visible_c = _source("C", "visible")
@@ -181,7 +201,6 @@ async def test_subgraph_never_connects_visible_nodes_through_a_hidden_intermedia
 
 def _tenant_node(key: str) -> GraphNodeRecord:
     """A tenant-scoped node: no document and no source to authorize against."""
-
     return GraphNodeRecord(
         node_key=key,
         node_kind=KnowledgeNodeKind.TENANT,
@@ -200,8 +219,9 @@ async def test_tenant_nodes_are_authorized_without_a_readable_neighbor() -> None
     Tenant visibility used to be derived from the batch's own allowlists, so a
     batch holding nothing but tenant-scoped nodes produced empty lists and
     denied every one of them to a reader who was fully authorized.
-    """
 
+    Mutant killed: tenant visibility derived again from the batch's allowlists.
+    """
     records = {"n-1": _tenant_node("n-1"), "n-2": _tenant_node("n-2")}
     authorizer = ScopedAuthorizer(documents={"doc-1"}, sources={"scope-1"})
 
@@ -223,8 +243,9 @@ async def test_tenant_nodes_survive_a_reader_holding_more_than_one_grant() -> No
     the budget allows, so probing with ``limit=1`` raised for every reader with
     two grants -- and the exception left ``asyncio.gather`` and failed the whole
     traversal rather than denying one node.
-    """
 
+    Mutant killed: the readability probe asking with ``limit=1``.
+    """
     records = {"n-1": _tenant_node("n-1")}
     authorizer = ScopedAuthorizer(documents={"doc-1", "doc-2"}, sources={"scope-1", "scope-2"})
 
@@ -239,40 +260,13 @@ async def test_tenant_nodes_survive_a_reader_holding_more_than_one_grant() -> No
 
 
 @pytest.mark.asyncio
-async def test_a_shared_corpus_reader_never_consults_an_allowlist() -> None:
-    """Shared mode reads the whole tenant, so no enumeration decides the answer.
-
-    ``graph_access_scope`` already skips the allowlists in this mode; the
-    readability probe has to agree, or a shared corpus large enough to exceed
-    the enumeration budget would deny its own tenant-scoped nodes.
-    """
-
-    class RefusingAuthorizer(ScopedAuthorizer):
-        async def allowed_document_ids(self, tenant_id, *, access, limit=10000):
-            raise AssertionError("shared mode must not enumerate documents")
-
-        async def allowed_source_scope_ids(self, tenant_id, *, access, limit=10000):
-            raise AssertionError("shared mode must not enumerate sources")
-
-    records = {"n-1": _tenant_node("n-1")}
-    shared = AccessContext(
-        principal_id="reader-1", tenant_id="tenant-1", corpus_mode="tenant_shared"
-    )
-
-    states = await apply_graph_permissions(
-        records,
-        dict.fromkeys(records, "active"),
-        RefusingAuthorizer(),
-        StorageOperationContext.for_access(shared),
-    )
-
-    assert states == {"n-1": "active"}
-
-
-@pytest.mark.asyncio
 async def test_a_reader_with_no_grants_still_sees_no_tenant_nodes() -> None:
-    """The predicate stays fail-closed: no grant anywhere means no tenant node."""
+    """The predicate stays fail-closed: no grant anywhere means no tenant node.
 
+    The system context's scope covers the whole tenant, so this also kills the old
+    tenant-wide answer kept in ``_tenant_readable`` under a scope predicate, such as
+    ``access.scope.coverage is ScopeCoverage.TENANT``.
+    """
     records = {"n-1": _tenant_node("n-1")}
 
     states = await apply_graph_permissions(
@@ -287,8 +281,14 @@ async def test_a_reader_with_no_grants_still_sees_no_tenant_nodes() -> None:
 
 @pytest.mark.asyncio
 async def test_a_readable_document_does_not_unlock_tenant_nodes_beside_it() -> None:
-    """The converse leak: one readable document used to authorize the batch."""
+    """A tenant node is decided by the reader's own grants, not by a record beside it.
 
+    The reader holds a source grant and no document grant, so both are visible here. What
+    matters is that ``n-1`` was decided by that grant, not by ``s-1`` sharing the batch.
+
+    Mutant killed: the readability probe reading document grants only, which denies tenant
+    nodes to a reader whose grants are on sources.
+    """
     tenant_node = _tenant_node("n-1")
     readable = _source("s-1", "scope-1")
     records = {"n-1": tenant_node, "s-1": readable}
@@ -300,8 +300,5 @@ async def test_a_readable_document_does_not_unlock_tenant_nodes_beside_it() -> N
         StorageOperationContext.system("tenant-1"),
     )
 
-    # The reader holds a source grant, so both are legitimately visible here;
-    # what matters is that "n-1" was decided by that grant rather than by
-    # "s-1" happening to share the batch.
     assert states["s-1"] == "active"
     assert states["n-1"] == "active"
