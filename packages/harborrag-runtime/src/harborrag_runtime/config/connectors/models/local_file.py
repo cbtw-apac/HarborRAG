@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
+import posixpath
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from pydantic import Field
@@ -15,8 +16,22 @@ from .spec import AuthMethodSpec, Capabilities, FieldIssue, Setup, SourceTypeSpe
 
 LOCAL_SOURCE_ROOT_VARIABLE = "HARBORRAG_LOCAL_SOURCE_ROOT"
 
+# A container path such as "/data/sources" is always POSIX-absolute, even when
+# this module runs somewhere else, such as a Windows host CLI re-validating an
+# already-stored connection. ``Path`` would parse it with that host's own
+# flavour (``WindowsPath("/data/sources").is_absolute()`` is False), wrongly
+# refusing a path that is perfectly absolute in the container. A leading "/" is
+# the tell: no Windows path (drive-letter or UNC) is ever written that way, so
+# that shape routes to lexical POSIX parsing regardless of host OS, while
+# anything else (an operator's own native path, or a test fixture's) keeps
+# resolving through the host's real filesystem as before. Lexical-only parsing
+# cannot follow symlinks to catch an escape; the worker's own file reads are the
+# real backstop for that (see harborrag_adapters.connectors.local.secure_read).
+def _is_container_path(value: str) -> bool:
+    return value.startswith("/")
 
-def local_source_root(environ: Mapping[str, str] | None = None) -> Path | None:
+
+def local_source_root(environ: Mapping[str, str] | None = None) -> Path | PurePosixPath | None:
     """The directory local connections must stay inside, when the install sets one.
 
     Read only from ``HARBORRAG_LOCAL_SOURCE_ROOT``; ``LOCAL_SOURCE_PATH`` names a
@@ -24,7 +39,11 @@ def local_source_root(environ: Mapping[str, str] | None = None) -> Path | None:
     """
     env = os.environ if environ is None else environ
     value = env.get(LOCAL_SOURCE_ROOT_VARIABLE)
-    return Path(value).expanduser().resolve() if value else None
+    if not value:
+        return None
+    if _is_container_path(value):
+        return PurePosixPath(posixpath.normpath(value))
+    return Path(value).expanduser().resolve()
 
 
 def local_source_issues(config: Mapping[str, Any]) -> list[FieldIssue]:
@@ -32,7 +51,13 @@ def local_source_issues(config: Mapping[str, Any]) -> list[FieldIssue]:
     root = local_source_root()
     if root is None or not isinstance(config.get("source_path"), str):
         return []
-    path = Path(config["source_path"]).expanduser()
+    value = config["source_path"]
+    if _is_container_path(value):
+        path = PurePosixPath(posixpath.normpath(value))
+        if not isinstance(root, PurePosixPath) or not path.is_relative_to(root):
+            return [FieldIssue("config.source_path", f"must be inside {root}")]
+        return []
+    path = Path(value).expanduser()
     if not path.is_absolute():
         return [FieldIssue("config.source_path", "must be an absolute path")]
     if not path.resolve().is_relative_to(root):
