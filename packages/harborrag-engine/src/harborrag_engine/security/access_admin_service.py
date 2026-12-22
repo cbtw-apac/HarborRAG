@@ -185,7 +185,9 @@ class AccessAdminService:
     the same 404 as an unknown ID taken from the path, while an unknown reference in the
     body (``issue_key``'s owner, ``grant``'s group) gives ``UnknownReferenceError``.
     ``list_grants`` hides its grants, but ``list_groups`` and ``list_keys`` still list the
-    group and its keys.
+    group and its keys. ``list_users`` still lists its members too, so a tenant admin who
+    gets a 404 from ``explain`` for a listed user and a known document can infer that the
+    user holds an ALL grant. This is accepted.
 
     Every method that takes an actor, read or write, first re-loads the actor's key. A key
     that is revoked, expired, gone or not the actor's gives ``HarborAuthError`` without

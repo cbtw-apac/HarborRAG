@@ -467,3 +467,21 @@ deployment-specific authorization policy, TLS and network policy, secret deliver
 restore, resource limits, alert thresholds, and end-to-end tests against their chosen source
 systems. Review the [runtime reliability boundary](../architecture/runtime-reliability.md)
 before choosing worker, retry, timeout, retention and recovery policy.
+
+### Limit refused requests at the reverse proxy
+
+HarborRAG limits the requests of each caller, but some refused requests never count towards
+a limit, so no HarborRAG limit slows down a client that keeps sending them:
+
+- **HTTP API.** A `/v1` request counts once its key, tenant and role checks pass. A missing
+  or bad key (`401`), a role that is too low (`403`) and a tenant the key does not reach
+  (`404`) never count. After the checks every request counts, even one that then fails, such
+  as a `404` for an unknown passage. See
+  [Request rates and concurrency](../../users/chat/limits.md#request-rates-and-concurrency).
+- **MCP server.** A request to `/mcp` or `/api/tools` counts once its credential is verified,
+  so a refused tool call counts too. A missing or bad key (`401`) never counts, and neither
+  does any request to `/api/config`, `/healthz` or the status page. See
+  [Request limits](../../users/detailed-guides/mcp-server/server-operations.md#request-limits).
+
+Limit requests per client address at the reverse proxy in front of both services. Callers
+behind one shared address share that limit, so set it above what they need together.

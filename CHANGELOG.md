@@ -216,6 +216,7 @@ server, and give each deployment its own Temporal namespace.
 - Purging a connection also removes its failure records and what was left of its summaries. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - An ingestion of a local folder that HarborRAG may not read fails at once instead of retrying for minutes. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 - Graph readers can see their own tenant's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+- A graph label check that times out now says what it was reading. [#237](https://github.com/cbtw-apac/HarborRAG/pull/237)
 
 #### harborrag-runtime
 
@@ -237,6 +238,7 @@ server, and give each deployment its own Temporal namespace.
 - Removing a connection waits for an ingestion that started just before it, and deletes the settings saved for its earlier ingestions. [#227](https://github.com/cbtw-apac/HarborRAG/pull/227)
 - Secret clean-ups and audit entries that wait for a retry are no longer held up by older ones that keep failing. [#230](https://github.com/cbtw-apac/HarborRAG/pull/230)
 - Creating or reissuing an admin key reports the key when only closing the database fails. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+- A worker that refuses its settings no longer starts exporting telemetry first. [#237](https://github.com/cbtw-apac/HarborRAG/pull/237)
 - `acl canary-reset` stops when the connector file you named is missing, instead of using `docs`. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
 
 #### harborrag-mcp-server
@@ -264,6 +266,7 @@ server, and give each deployment its own Temporal namespace.
 
 - The graph no longer stores or returns source links that are not web pages, such as `javascript:` and `s3://` links. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - The access log no longer counts a request cancelled before its key was checked as an outage, and a task that outlives its request no longer changes that request's record. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+- `labels verify` reports each unlabelled graph record once. [#237](https://github.com/cbtw-apac/HarborRAG/pull/237)
 
 #### harborrag-core
 

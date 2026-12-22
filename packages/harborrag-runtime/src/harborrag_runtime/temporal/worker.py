@@ -502,8 +502,13 @@ def export_sdk_metrics() -> None:
 
 
 def main() -> None:
-    """Run the ingestion worker until SIGINT or SIGTERM."""
+    """Run the ingestion worker until SIGINT or SIGTERM.
+
+    The settings are read after logging is configured, so their warnings are logged, and
+    before telemetry is, so a worker that refuses them installs no exporter.
+    """
     configure_logging()
+    settings = RuntimeSettings()
     if configure_telemetry_export(TelemetryService.WORKER):
         export_sdk_metrics()
     with asyncio.Runner() as runner:
@@ -513,7 +518,7 @@ def main() -> None:
         try:
             runner.run(
                 run_workers(
-                    RuntimeSettings(),
+                    settings,
                     stop_event=stop_event,
                 )
             )

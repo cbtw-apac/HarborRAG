@@ -114,8 +114,8 @@ async def test_vector_fake_fail_flag_raises_instead_of_counting_zero() -> None:
 async def test_graph_fake_stamps_only_selected_rule_gl_records_once() -> None:
     """Kills the mutants that stamp placeholders or TENANT records, or stamp twice.
 
-    The placeholder and the TENANT record still lack the tenant label, which only the
-    tenant-record stamp gives, so the audit counts both.
+    The placeholder and the TENANT record still lack the tenant label, which only their own
+    count reports. The audit counts the record of the document outside the selection.
     """
     graph = InMemoryGraphLabels()
     own = GraphOwnershipScope.DOCUMENT_VERSION
@@ -155,7 +155,31 @@ async def test_graph_fake_stamps_only_selected_rule_gl_records_once() -> None:
     assert graph.properties(TENANT, "n3") == {}
     assert graph.properties(TENANT, "n5") == {}
     assert graph.properties(TENANT, "t1") == LABELS.payload()
-    assert await graph.count_unlabelled(known_source_ids={"source-1"}, context=CONTEXT) == 3
+    assert await graph.count_tenant_records_mislabelled(context=CONTEXT) == 2
+    assert await graph.count_unlabelled(known_source_ids={"source-1"}, context=CONTEXT) == 1
+
+
+@pytest.mark.asyncio
+async def test_graph_fake_selects_a_version_s_record_that_names_no_document() -> None:
+    """A selected version selects its record with or without a document ID, as in FalkorDB.
+
+    Kills the mutant that looks only at the source scope of a record without a document.
+    """
+    graph = InMemoryGraphLabels()
+    graph.add_knowledge_record(
+        TENANT,
+        "n1",
+        ownership_scope=GraphOwnershipScope.DOCUMENT_VERSION,
+        document_version_id="v-d1",
+        source_scope_id="scope-1",
+    )
+    version = GraphLabelSelection(version_ids=("v-d1",))
+    known = {"source-1"}
+
+    selected = await graph.count_mislabelled(LABELS, version, context=CONTEXT)
+    rest = await graph.count_unlabelled(known_source_ids=known, reported=version, context=CONTEXT)
+
+    assert (selected, rest) == (1, 0)
 
 
 @pytest.mark.asyncio
