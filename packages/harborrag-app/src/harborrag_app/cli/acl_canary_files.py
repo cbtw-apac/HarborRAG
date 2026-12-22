@@ -226,7 +226,7 @@ class CanaryFiles:
             return written
 
     def remove(self) -> None:
-        """Remove the source directory after purge, tolerating missing directories."""
+        """Remove the source directory once its purge is accepted, tolerating missing directories."""
         path = self.root / self.relative
         with _report_errors(path, self.source), suppress(FileNotFoundError), ExitStack() as stack:
             parent = stack.enter_context(_directory(self.root))

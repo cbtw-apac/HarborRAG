@@ -276,7 +276,10 @@ class OperationsSourceSink(CanarySourceSink):
             await self._repaired(scope, held, source_path)
 
     async def remove_source(self, source: SinkSource, *, tenant_id: TenantId) -> None:
-        """Purge the source's connection, wait until it is gone, then delete its files.
+        """Purge the source's connection, delete its files and wait until it is gone.
+
+        The files go as soon as the stack accepts the purge. It then starts no more runs of
+        the source, and a wait that fails leaves none behind.
 
         Args:
             source: Source to remove, as ``sources`` or ``ensure_source`` returned it.
@@ -296,8 +299,8 @@ class OperationsSourceSink(CanarySourceSink):
         scope = cli_scope(tenant)
         deadline = self._deadline()
         accepted = await self._operations.delete_connection(scope, _ref(source), purge=True)
-        await self._wait_until_removed(scope, source, accepted.job_id, deadline)
         await asyncio.to_thread(files.remove)
+        await self._wait_until_removed(scope, source, accepted.job_id, deadline)
 
     async def ingest(
         self, source: SinkSource, documents: Sequence[CanaryDocument], *, tenant_id: TenantId

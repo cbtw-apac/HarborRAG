@@ -538,8 +538,10 @@ async def test_sink_removal_gives_up_naming_the_job_when_the_row_stays_deleting(
     """A never-ending removal raises at the deadline naming its job, after one delete.
 
     The API retries it, and a reset refuses the connection until then, so the message says
-    what to wait for. Mutant killed: no deadline on the removal, a delete sent again on
-    every read, or the message promising that another reset retries it.
+    what to wait for. The files are gone by then, since the connection takes no more runs
+    and no later reset removes them. Mutant killed: no deadline on the removal, a delete
+    sent again on every read, the message promising that another reset retries it, or the
+    folder deleted only after the wait, which leaves it behind for good.
     """
     sink = _short_sink(stack, host_root)
     source = await _ready_source(sink)
@@ -553,7 +555,7 @@ async def test_sink_removal_gives_up_naming_the_job_when_the_row_stays_deleting(
     gone = f"`harborrag connections get {PROJECT.key}/employees --tenant {TENANT_A}` finds nothing"
     _assert_names_only(str(raised.value), "employees", "job_7", f"wait until {gone}")
     assert stack.operation_ids().count("delete_connection") == 1
-    assert (host_root / SOURCE_FOLDER).is_dir()
+    assert not (host_root / SOURCE_FOLDER).exists()
 
 
 @pytest.mark.asyncio
