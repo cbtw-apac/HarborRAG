@@ -61,6 +61,7 @@ class ReaderApplication:
     access: AccessService = field(init=False, repr=False)
     _access_resources: AccessResources = field(init=False, repr=False)
     _config_engine: AsyncEngine | None = field(default=None, init=False, repr=False)
+    _logins_checked: bool = field(default=False, init=False, repr=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -84,14 +85,29 @@ class ReaderApplication:
     async def _retrieval_service(self) -> RuntimeRetrievalService:
         """Connect the retrieval backends on first use and reuse them afterwards.
 
-        Retrieval checks with this application's access service and never closes it.
+        Both database logins are checked before the first connect, so a caller that never
+        ran ``start`` gets no retrieval with a login ``start`` would refuse. Retrieval checks
+        with this application's access service and never closes it.
         """
         async with self._lock:
             if self._service is None:
                 from harborrag_runtime.retrieval.composition import connect_retrieval_service
 
+                await self._check_logins()
                 self._service = await connect_retrieval_service(self.settings, access=self.access)
             return self._service
+
+    async def _check_logins(self) -> None:
+        """Refuse an over-privileged control or access login, once per application.
+
+        The checks run again only when one of them failed or could not be completed.
+        """
+        if self._logins_checked:
+            return
+        if self._config_engine is not None:
+            await _require_reader_grants(self._config_engine)
+        await self._access_resources.start()
+        self._logins_checked = True
 
     async def start(self) -> None:
         """Start the settings provider, check both logins' grants, then connect retrieval.
@@ -110,9 +126,6 @@ class ReaderApplication:
         """
         if self.config_provider is not None:
             await self.config_provider.start()
-        if self._config_engine is not None:
-            await _require_reader_grants(self._config_engine)
-        await self._access_resources.start()
         await self._retrieval_service()
 
     def _build_control_database_readers(self) -> None:

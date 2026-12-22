@@ -12,6 +12,7 @@ import pytest
 from pydantic import SecretStr
 
 from harborrag_core.contracts.errors import HarborConfigurationError
+from harborrag_core.contracts.reader import SourceListRequest
 from harborrag_core.contracts.tools import ToolInvocationContext
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext
@@ -285,6 +286,72 @@ async def test_reader_application_refuses_a_writable_access_login_before_retriev
         await application.aclose()
 
     connect.assert_not_awaited()
+
+
+def _source_request() -> SourceListRequest:
+    """A source listing, the simplest read a facade offers."""
+    access = AccessContext(principal_id="reader", tenant_id=TenantId("acme"))
+    return SourceListRequest(access=access)
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", ["reader login", "access login"])
+async def test_a_facade_call_before_start_is_refused_with_an_over_privileged_login(
+    monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    """A read before ``start`` meets the same login checks, and connects no retrieval backend.
+
+    Kills: either login check run by ``start`` alone, so a caller that skips ``start`` reads
+    through a login that can write.
+    """
+    refusal = HarborConfigurationError("HARBORRAG_ACCESS_DB_URL names a login that can write")
+    access_check = AsyncMock(side_effect=refusal if refused == "access login" else None)
+    _access_resources(monkeypatch, access_check)
+    application, _, connect = _postgres_application(
+        monkeypatch, beyond=("write acl_api_keys",) if refused == "reader login" else ()
+    )
+    connect.return_value = SimpleNamespace(list_readable_sources=AsyncMock(), aclose=AsyncMock())
+
+    try:
+        with pytest.raises(HarborConfigurationError):
+            await application.knowledge.list_sources(_source_request())
+    finally:
+        await application.aclose()
+
+    connect.assert_not_awaited()
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_the_login_checks_run_once_for_facade_calls_a_start_and_a_failed_connect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both logins are checked once, whoever connects retrieval first and however often.
+
+    The first connect fails after the checks passed, so the second one must not repeat them.
+
+    Kills: checks repeated by ``start`` after a facade call, or by each retry while a
+    retrieval backend is down, which queries the control database on every read.
+    """
+    resources = _access_resources(monkeypatch, AsyncMock())
+    application, reader_check, connect = _postgres_application(monkeypatch, beyond=())
+    service = SimpleNamespace(list_readable_sources=AsyncMock(), aclose=AsyncMock())
+    connect.side_effect = [ConnectionError("vector store"), service]
+
+    try:
+        with pytest.raises(ConnectionError):
+            await application.knowledge.list_sources(_source_request())
+        reader_check.assert_awaited_once()
+        resources.start.assert_awaited_once()
+        await application.knowledge.list_sources(_source_request())
+        await application.start()
+    finally:
+        await application.aclose()
+
+    reader_check.assert_awaited_once()
+    resources.start.assert_awaited_once()
+    assert connect.await_count == 2
 
 
 @pytest.mark.asyncio
