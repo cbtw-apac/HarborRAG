@@ -15,6 +15,8 @@ server, and give each deployment its own Temporal namespace.
 #### harborrag
 
 - `AccessScope` can be imported from `harborrag`, and the SDK examples pass the scope a search needs. [#214](https://github.com/cbtw-apac/HarborRAG/pull/214)
+- A check maps every known way around access control to the tests that prove it closed, and fails when a mapped test is missing or leaves the access-control test group. [#223](https://github.com/cbtw-apac/HarborRAG/pull/223)
+- Strict access-control test runs fail when a test layer is missing, when they run in parallel or when an access test skips itself, and `make acl-e2e-stack` checks a development stack and resets its test tenants before it runs the end-to-end suites against it. [#223](https://github.com/cbtw-apac/HarborRAG/pull/223)
 
 #### harborrag-app
 

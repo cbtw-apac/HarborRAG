@@ -364,6 +364,14 @@ jobs:
       fail-fast: false
       matrix:
         shard: [adapters, runtime, remaining]
+        # The test layers each shard holds; together they must cover all six.
+        include:
+          - shard: adapters
+            layers: unit,contract,integration,chaos
+          - shard: runtime
+            layers: unit,contract,integration,graybox
+          - shard: remaining
+            layers: unit,integration,graybox,chaos,e2e
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -411,10 +419,13 @@ jobs:
           sync: standard
 
       # -n 0: the PostgreSQL fixtures create server-wide roles, so xdist workers
-      # must not run them side by side. Strict mode fails any skipped acl test.
+      # must not run them side by side; strict mode refuses any other -n. Strict
+      # mode also fails any skipped acl test, and a shard that selects no test of
+      # one of the layers its matrix entry names.
       - name: Run the ACL group with coverage
         env:
           HARBORRAG_ACL_STRICT: "1"
+          HARBORRAG_ACL_REQUIRED_LAYERS: ${{ matrix.layers }}
           HARBORRAG_ACL_TEST_POSTGRES_URL: postgresql+asyncpg://harborrag_ci:${{ needs.plan.outputs.postgres_password }}@127.0.0.1:5432/harborrag_acl
           HARBORRAG_ACL_TEST_QDRANT_URL: http://127.0.0.1:6333
           HARBORRAG_ACL_TEST_FALKORDB_URL: redis://127.0.0.1:6379
