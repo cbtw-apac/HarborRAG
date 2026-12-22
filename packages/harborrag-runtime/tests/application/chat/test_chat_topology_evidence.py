@@ -19,7 +19,12 @@ from harborrag_runtime.application.composition.factories import AppServiceFactor
 from harborrag_runtime.application.composition.service import AppService
 from harborrag_runtime.contracts import RetrievalResponse
 from harborrag_runtime.sdk import RetrievalLane
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRetrievalFacade, FakeRuntime
+from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
+    FakeChatFacade,
+    FakeRetrievalFacade,
+    FakeRuntime,
+)
 
 from ..application_fixtures import FakeComposition
 from .test_chat_service import _options
@@ -200,7 +205,7 @@ class _TopologyRetrieval(FakeRetrievalFacade):
 @pytest.mark.asyncio
 async def test_chat_searches_flat_and_cites_original_passages_only() -> None:
     """Chat never observes the graph, so a topology bundle adds no guidance to its prompt."""
-    chat = FakeChatFacade(answer=f"Grounded in {citation_marker(1, _result())}.")
+    chat = FakeChatFacade(ChatScript(answer=f"Grounded in {citation_marker(1, _result())}."))
     retrieval = _TopologyRetrieval()
     runtime = FakeRuntime(chat, retrieval)
     service = AppService(
@@ -236,7 +241,7 @@ async def test_a_long_question_still_gets_evidence_instead_of_a_503() -> None:
     that survived the budget, so a non-empty value means the retrieved evidence
     actually reached the model rather than being dropped.
     """
-    chat = FakeChatFacade(answer="Grounded in [1].")
+    chat = FakeChatFacade(ChatScript(answer="Grounded in [1]."))
     runtime = FakeRuntime(chat, _TopologyRetrieval())
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),

@@ -34,11 +34,7 @@ from fastapi.testclient import TestClient
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.auth.access import api_routes, authorize_request
-from harborrag_app.api.settings import (
-    REMOVED_AUTH_VARIABLES,
-    ApiSettings,
-    reject_removed_auth_settings,
-)
+from harborrag_app.api.settings import ApiSettings
 from harborrag_app.operations.contract import (
     OPERATIONS,
     OperationSpec,
@@ -498,7 +494,7 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
         pytest.param(
             {"tenant_id": "T" * 129},
             {},
-            ("tenant_id is longer than 128 characters", "tenant_id"),
+            ("tenant_id must be at most 128 characters", "tenant_id"),
             id="over-long-query",
         ),
         pytest.param(
@@ -528,7 +524,7 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
         pytest.param(
             {},
             {"X-Tenant-Id": "T" * 129},
-            ("X-Tenant-Id is longer than 128 characters", "X-Tenant-Id"),
+            ("tenant_id must be at most 128 characters", "X-Tenant-Id"),
             id="over-long-header",
         ),
         pytest.param(
@@ -550,11 +546,47 @@ def test_every_v1_operation_documents_the_tenant_once(app: FastAPI) -> None:
             id="zero-width-space-in-query",
         ),
         pytest.param(
-            {}, {"X-Tenant-Id": "acme corp"}, (TENANT_ID_MESSAGE, "X-Tenant-Id"), id="space-header"
+            {"tenant_id": f" {TENANT_B} "},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="padded-query",
+        ),
+        pytest.param(
+            {"tenant_id": " "},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="whitespace-only-query",
+        ),
+        pytest.param(
+            {},
+            {"X-Tenant-Id": "CANARY TENANT-B"},
+            (TENANT_ID_CHARACTER_MESSAGE, "X-Tenant-Id"),
+            id="inner-space-in-header",
+        ),
+        pytest.param(
+            {"tenant_id": f"{TENANT_B}\u00a0"},
+            {},
+            (TENANT_ID_CHARACTER_MESSAGE, "tenant_id"),
+            id="no-break-space-in-query",
+        ),
+        pytest.param(
+            {"tenant_id": "*"},
+            {},
+            ("tenant_id must name one tenant, not *", "tenant_id"),
+            id="wildcard-query",
+        ),
+        pytest.param(
+            {},
+            {"X-Tenant-Id": "*"},
+            ("tenant_id must name one tenant, not *", "X-Tenant-Id"),
+            id="wildcard-header",
         ),
         pytest.param({"tenant_id": "-acme"}, {}, (TENANT_ID_MESSAGE, "tenant_id"), id="dash-query"),
         pytest.param(
-            {"tenant_id": "*"}, {"X-Tenant-Id": "*"}, (TENANT_ID_MESSAGE, "X-Tenant-Id"), id="star"
+            {"tenant_id": "*"},
+            {"X-Tenant-Id": "*"},
+            ("tenant_id must name one tenant, not *", "X-Tenant-Id"),
+            id="wildcard-in-both",
         ),
     ],
 )
@@ -565,16 +597,21 @@ def test_malformed_tenant_is_refused_before_the_access_check(
     headers: dict[str, str],
     expected: tuple[str, str],
 ) -> None:
-    """A tenant ID that breaks the rule answers 422 unread, naming the field that carried it.
+    """A tenant ID that breaks the rule answers 422 unread, with the text MCP gives.
+
+    The error names the field that carried it.
 
     The key reaches every tenant, so a malformed tenant that got through would be looked
     up in the permission store, where PostgreSQL cannot hold a NUL.
 
     Mutants killed: the 128-character limit lost when the query parameter left the
     signature; a control character, NUL included, passed on as a tenant, which gave 404
-    here and an outage on PostgreSQL; format characters and line separators passed on;
-    the header's length checked before its characters, which answers a NUL with the
-    length text; a malformed header reported as the query parameter the caller never sent.
+    here and an outage on PostgreSQL; format characters, line separators and spaces passed
+    on; ``*`` passed on, which fails the access scope and answers 500; the header's length
+    checked before its characters, which answers a NUL with the length text; a
+    whitespace-only tenant read as naming none, which reads the key's own tenant where MCP
+    refuses the call; a malformed header reported as the query parameter the caller never
+    sent; an ID no store can be named after passed on, which answers not found.
     """
     access.store.seed_grant(
         Grant(
@@ -897,40 +934,6 @@ def test_scope_records_a_personal_key_as_a_user_and_a_service_key_as_a_key(
 
     assert scope.actor_type == actor_type
     assert scope.actor == access.caller.principal_id
-
-
-@pytest.mark.parametrize("name", ["HARBORRAG_AUTH_MODE", "HARBORRAG_AUTH_SECRET"])
-def test_removed_auth_settings_refuse_start(name: str) -> None:
-    """Kills the removed setting silently ignored."""
-    with pytest.raises(HarborConfigurationError) as raised:
-        reject_removed_auth_settings({name: "none"})
-
-    assert name in REMOVED_AUTH_VARIABLES
-    assert name in str(raised.value)
-    reject_removed_auth_settings({name: ""})
-
-
-def test_removed_auth_setting_message_never_holds_its_value() -> None:
-    """Kills a refusal that echoes the old signing secret."""
-    secret = "sentinel-signing-secret-0123456789abcdef"
-
-    with pytest.raises(HarborConfigurationError) as raised:
-        reject_removed_auth_settings({"HARBORRAG_AUTH_SECRET": secret})
-
-    assert secret not in str(raised.value)
-
-
-def test_mcp_auth_mode_is_not_a_removed_setting() -> None:
-    """Kills a refusal that matches the MCP server's own ``HARBORRAG_MCP_AUTH_MODE``."""
-    reject_removed_auth_settings({"HARBORRAG_MCP_AUTH_MODE": "api_key"})
-
-
-def test_app_factory_refuses_a_removed_auth_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Kills the factory not calling ``reject_removed_auth_settings``."""
-    monkeypatch.setenv("HARBORRAG_AUTH_MODE", "none")
-
-    with pytest.raises(HarborConfigurationError, match="HARBORRAG_AUTH_MODE"):
-        create_fastapi_app(ApiSettings())
 
 
 def test_raw_key_never_logged(

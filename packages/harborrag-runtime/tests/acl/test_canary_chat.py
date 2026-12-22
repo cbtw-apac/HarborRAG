@@ -19,7 +19,7 @@ from harborrag_runtime.testing.acl_world import (
     CanarySearchWorld,
     canary_connection_catalog,
 )
-from harborrag_runtime.testing.chat_fakes import FakeChatFacade
+from harborrag_runtime.testing.chat_fakes import ChatScript, FakeChatFacade
 from harborrag_runtime.testing.chat_service_double import ChatServiceFixture
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
@@ -58,7 +58,7 @@ async def test_chat_prompt_and_citations_hold_only_checked_passages(
     reaches the prompt), and a filter that refuses everything (the key's own canaries are
     missing).
     """
-    chat = FakeChatFacade(answer="[1] [2] [3]")
+    chat = FakeChatFacade(ChatScript(answer="[1] [2] [3]"))
     app = _ChatOverWorld(world, chat)
     caller = await world.caller("eng.user")
     expected = next(item for item in CANARY_CORPUS.expected if item.key_name == "eng.user")

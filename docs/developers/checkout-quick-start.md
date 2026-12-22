@@ -238,7 +238,7 @@ admission fast path, not an error: it skips parsing, chunking and encoding. Use
 ### 9. Chat over the ingested documents
 
 `harborrag chat` reads as the local operator, a reader of the whole tenant it acts in,
-whatever the corpus access mode, and needs no key. It checks every passage against the
+and needs no key. It checks every passage against the
 access tables, through the control database login while `HARBORRAG_ENV` is `dev`; see
 [Ask from the CLI](../users/chat/README.md#ask-from-the-cli).
 

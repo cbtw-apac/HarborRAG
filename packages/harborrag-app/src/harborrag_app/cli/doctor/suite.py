@@ -33,7 +33,6 @@ from . import probes
 from .checks import SERVICES_GROUP, Check, DoctorReport
 from .environment import (
     check_error_detail,
-    corpus_mode_check,
     credentials_check,
     env_hint,
     models_check,
@@ -56,15 +55,12 @@ _TEMPORAL_HINT = (
 )
 
 
-async def run_doctor(
-    *, service_factory: Callable[[], BaseAppService], tenant_id: str
-) -> DoctorReport:
+async def run_doctor(*, service_factory: Callable[[], BaseAppService]) -> DoctorReport:
     """Run every check and list the tenants that hold data.
 
     Args:
         service_factory: Builds the application service the control-plane, Temporal and
-            tenant checks use; a failure to build it is a failed check, not an error.
-        tenant_id: Tenant the CLI acts in; the corpus-mode check judges chat for it.
+            tenant checks use. A failure to build it is a failed check, not an error.
 
     Returns:
         The checks in order: project and configuration, control plane, readiness, object
@@ -75,7 +71,6 @@ async def run_doctor(
     if settings is None:
         return DoctorReport(tuple(checks))
     checks.extend(_configuration_checks(settings))
-    checks.append(corpus_mode_check(settings, tenant_id))
     control_db = _control_db_check(settings)
     if control_db is not None:
         checks.append(control_db)
@@ -332,7 +327,10 @@ def _secret(value: SecretStr | None) -> str | None:
 def _service_check(
     name: str, target: str, error: str | None, *, hint_extra: str | None = None
 ) -> Check:
-    """``target`` is shown verbatim on success, so callers pass an already-safe string."""
+    """Build a services check that shows ``target`` verbatim on success.
+
+    Callers therefore pass a string that is already safe to show.
+    """
     if error is None:
         return Check(name, "services", "ok", target)
     hint = f"Start the local services: {env_hint('services')}"
@@ -376,7 +374,7 @@ def _diagnostics(service: BaseAppService | None) -> dict[str, object] | None:
 async def _readiness_checks(
     settings: RuntimeSettings, service: BaseAppService | None
 ) -> list[Check]:
-    """Run the checks ``/readyz`` runs; Redis is the runtime's only, as there is no API."""
+    """Run the checks ``/readyz`` runs, with the runtime's Redis only, as there is no API."""
     checks = build_readiness_checks(
         settings, capacity_redis_url=None, temporal=_temporal_probe(service)
     )

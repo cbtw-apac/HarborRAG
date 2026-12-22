@@ -333,6 +333,7 @@ def test_mcp_entrypoint_names_the_fix_when_the_data_network_is_missing(
 
 @pytest.mark.unit
 def test_mcp_check_runs_the_image_without_any_network(tmp_path: Path) -> None:
+    """Docker passes env-file quotes raw, unlike Compose, so the check run gets no env file."""
     script, docker_log, env = _mcp_project(tmp_path)
 
     result = _run_mcp(
@@ -342,6 +343,8 @@ def test_mcp_check_runs_the_image_without_any_network(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
     docker_calls = docker_log.read_text(encoding="utf-8")
+    check_run = next(line for line in docker_calls.splitlines() if "--network none" in line)
+    assert "--env-file" not in check_run
     assert "run --rm --network none" in docker_calls
     assert "/config:/app/config:ro" in docker_calls
     assert "harborrag-mcp-mcp --transport stdio --check" in docker_calls

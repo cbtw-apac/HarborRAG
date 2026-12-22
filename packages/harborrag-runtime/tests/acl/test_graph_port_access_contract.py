@@ -1,4 +1,4 @@
-"""Every graph read refuses a missing or tenant-shared scope before any query.
+"""Every graph read refuses a missing scope before any query.
 
 The core fake, both engine fakes and the FalkorDB repository run through the same inputs,
 so a double that drifts from the adapter fails here. Each implementation runs every read it
@@ -48,6 +48,8 @@ named there as a delegate.
 
 CONTEXT = StorageOperationContext.system("tenant-acl")
 LISTED = GraphAccessScope(document_ids=("document-readable",), source_scope_ids=("scope-readable",))
+NOT_A_SCOPE: Any = {"document_ids": ("document-readable",)}
+"""A value with a scope's field that is no ``GraphAccessScope``."""
 FALKORDB = GRAPH_CONTRACT_IMPLEMENTATIONS[0]
 
 
@@ -174,18 +176,23 @@ async def test_graph_read_without_scope_is_refused_before_any_query(graph: str, 
     assert factory.graphs == []
 
 
-@pytest.mark.parametrize(("graph", "read"), CASES)
+@pytest.mark.parametrize(
+    "graph", GRAPH_CONTRACT_IMPLEMENTATIONS, ids=lambda graph: graph.rpartition(":")[2]
+)
 @pytest.mark.asyncio
-async def test_graph_read_with_a_tenant_shared_scope_is_refused(graph: str, read: str) -> None:
-    """A tenant-shared scope is refused like a missing one, before any tenant client.
+async def test_traverse_with_a_value_that_is_no_scope_is_refused(graph: str) -> None:
+    """A value that only looks like a scope is refused like a missing one, before any client.
 
-    Mutants killed: a tenant-shared scope read as the whole tenant; a fake that checks
-    only for ``None``.
+    Only ``traverse`` takes its scope as an argument. The other reads take it in a query
+    model, which validates the field.
+
+    Mutants killed: ``require_graph_access`` passing any value but ``None``; a fake that
+    checks only for ``None``.
     """
     factory = _RecordingFactory()
 
     with pytest.raises(HarborAccessFilterRequiredError) as raised:
-        await READS[read](GRAPHS[graph](factory), GraphAccessScope(tenant_shared=True))
+        await READS["traverse"](GRAPHS[graph](factory), NOT_A_SCOPE)
 
     assert str(raised.value) == GRAPH_ACCESS_REQUIRED_MESSAGE
     assert factory.graphs == []

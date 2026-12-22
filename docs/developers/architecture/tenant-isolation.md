@@ -70,8 +70,7 @@ object / state stores     telemetry metadata
 | --- | --- |
 | `principal_id` | Required, non-empty caller identity, up to 255 characters. |
 | `tenant_id` | Required `TenantId`, used as the operational data boundary. |
-| `scope` | The projects and sources a search may read; without one it returns nothing. |
-| `corpus_mode` | `source_acl` (default) or `tenant_shared`; it does not widen a search. See [Read access inside a tenant](../../users/configuration/workspace-mode.md#read-access-inside-a-tenant). |
+| `scope` | The part of the tenant the principal may read, an `AccessScope` built from its grants; `None` reads nothing. See [Read access inside a tenant](../../users/configuration/workspace-mode.md#read-access-inside-a-tenant). |
 
 Create one after authentication and tenant authorization, and pass the same context
 through SDK ingestion, vector retrieval and graph retrieval. Do not rebuild it from

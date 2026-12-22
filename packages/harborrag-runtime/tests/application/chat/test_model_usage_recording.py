@@ -17,6 +17,7 @@ from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeRetrievalFacade,
     FakeRuntime,
@@ -41,7 +42,7 @@ def _service(
     usage: FakeUsageRepository | None = None,
     cost: float | None = None,
 ) -> ChatApplicationService:
-    runtime = FakeRuntime(FakeChatFacade(cost=cost), FakeRetrievalFacade())
+    runtime = FakeRuntime(FakeChatFacade(ChatScript(cost=cost)), FakeRetrievalFacade())
     return ChatApplicationService(
         lambda: runtime,  # type: ignore[arg-type]
         RuntimeSettings(),

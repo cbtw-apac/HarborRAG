@@ -110,14 +110,19 @@ closed in this release: the MCP server does not serve `find_entities`, and
 `vector_search` answers a `facet.*` filter with `forbidden: forbidden`. The
 settings below still decide which cards the summary worker writes.
 
-Background summaries need their own approval. For a shared `DEFAULT` corpus,
-set `HARBORRAG_TENANT_ID=DEFAULT` and
-`HARBORRAG_SUMMARY_PROCESSING_ALLOWED=true`, and change
-`HARBORRAG_SUMMARY_PROCESSING_REVISION` whenever that approval changes. The
+Background summaries need their own approval. To summarize every source scope
+with a published document in the worker's tenant, set
+`HARBORRAG_SUMMARY_PROCESSING_ALLOWED=true` in the worker's environment, beside
+`HARBORRAG_TENANT_ID`, and change `HARBORRAG_SUMMARY_PROCESSING_REVISION`, `v1`
+by default, whenever that approval changes. On the development stack all three go
+in `env/.env.temporal`. The approval covers that one tenant only. The
 summarization switch, model and budget of
-[graph build](../../configuration/graph-build-config.md#summarization) must
-also be configured. HarborRAG keys never authorize model calls. Deployments that
-use `source_acl` keep their snapshot-based processing rules.
+[graph build](../../configuration/graph-build-config.md#summarization) must also
+be configured. HarborRAG keys never authorize model calls. Without the approval,
+a scope is summarized only while current permission snapshots allow processing.
+A card written under the approval depends on no permission snapshot, so no caller
+can read it until graph search reopens with its own access filter. The worker still
+spends model calls on those cards.
 
 Two settings decide what a card is and whether it can be searched:
 

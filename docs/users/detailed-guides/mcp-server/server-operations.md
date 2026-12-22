@@ -416,6 +416,9 @@ an environment:
 
 - `HARBORRAG_MCP_KEY_STORE` is set to anything but `postgres`.
 - `HARBORRAG_MCP_READER_TENANT_ID` has a value.
+- `HARBORRAG_CORPUS_ACCESS_MODE` or `HARBORRAG_CORPUS_SHARED_TENANT_ID` has a
+  value, whatever the case of its name. Both were removed in 2.1.0; see
+  [Remove the shared-tenant settings](../../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
 - A stdio server's `HARBORRAG_MCP_API_KEY` is missing, is not a HarborRAG key,
   or holds a key issued for another environment than the server's
   `HARBORRAG_ENV`. The line names both environments.
@@ -442,14 +445,15 @@ not answer, a database login that reaches too much, or a `HARBORRAG_QDRANT_URL`
 that is not a valid URL. `--preflight` prints its one line for these too, but
 `harborrag-mcp` without it ends with a traceback and status `1`.
 
-### Shared corpus access
+<a name="shared-corpus-access" id="shared-corpus-access"></a>
+
+### What an MCP call reads
 
 An MCP call reads only the projects and sources its key's grants cover, in the
-tenant the call resolves to. The corpus mode settings,
-`HARBORRAG_CORPUS_ACCESS_MODE` and `HARBORRAG_CORPUS_SHARED_TENANT_ID`, do not
-change what the MCP server reads. Run `whoami` to see a key's grants,
-`list_sources` for the sources they reach, and search over MCP or
-`POST /v1/search` for the passages they cover.
+tenant the call resolves to. For a group to read a whole tenant, give it a reader
+grant on the tenant; see [Administer access](../../access-administration.md).
+Run `whoami` to see a key's grants, `list_sources` for the sources they reach,
+and search over MCP or `POST /v1/search` for the passages they cover.
 
 Both HTTP modes bind to loopback; put TLS and any remote access at a reverse
 proxy on the same host, and list the proxy's host name in

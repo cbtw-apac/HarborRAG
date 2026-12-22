@@ -1,4 +1,8 @@
-"""Authoritative graph retrieval over rebuildable projections."""
+"""Authoritative graph retrieval over rebuildable projections.
+
+Every record the graph store returns is checked against the active document versions in
+the control database and the caller's permissions before it is shown.
+"""
 
 from __future__ import annotations
 
@@ -34,21 +38,34 @@ from .graph_visibility import (
     store_truncated,
 )
 
-# Stale and unpublished records are dropped *after* the store has answered, so asking for
-# exactly what the caller wants yields fewer than that whenever the neighborhood contains
-# superseded versions. Widening the request first keeps the shortfall a property of the
-# graph rather than of the filter. The ceiling matches the le=100 bound on every query
-# model, so a widened request can never exceed what the contract allows.
 _CANDIDATE_MULTIPLIER = 4
+"""How much wider than asked a request to the graph store is.
+
+Stale and unpublished records are dropped after the store has answered, so asking for
+exactly what the caller wants yields fewer whenever the neighborhood holds superseded
+versions. Widening first keeps the shortfall a property of the graph, not of the filter.
+"""
 _MAX_CANDIDATES = 100
+"""The ``le=100`` bound of every query model, which a widened request never exceeds."""
 
 
 def _candidate_limit(requested: int) -> int:
+    """Return the widened limit of a request for ``requested`` results."""
     return min(_MAX_CANDIDATES, max(requested, requested * _CANDIDATE_MULTIPLIER))
 
 
 @dataclass(frozen=True, slots=True)
 class GraphSearchDiagnostics:
+    """What a graph search dropped and why, without counting denied records.
+
+    Attributes:
+        candidate_count: Store results the caller may read.
+        accepted_count: Results returned.
+        stale_count: Results of a superseded document version.
+        unpublished_count: Results of a document with no active version.
+        projection_truncated: The graph holds more than was returned.
+    """
+
     candidate_count: int
     accepted_count: int
     stale_count: int
@@ -58,24 +75,51 @@ class GraphSearchDiagnostics:
 
 @dataclass(frozen=True, slots=True)
 class AuthoritativeTripletResult:
+    """The triplets a search returned, with its diagnostics.
+
+    Attributes:
+        triplets: Active triplets the caller may read.
+        diagnostics: What the search dropped.
+    """
+
     triplets: tuple[GraphTriplet, ...]
     diagnostics: GraphSearchDiagnostics
 
 
 @dataclass(frozen=True, slots=True)
 class AuthoritativePathResult:
+    """The paths a search returned, with its diagnostics.
+
+    Attributes:
+        paths: Active paths the caller may read.
+        diagnostics: What the search dropped.
+    """
+
     paths: tuple[GraphPath, ...]
     diagnostics: GraphSearchDiagnostics
 
 
 @dataclass(frozen=True, slots=True)
 class AuthoritativeSubgraphResult:
+    """The neighborhood a search returned, with its diagnostics.
+
+    Attributes:
+        graph: The active nodes and relations the caller may read.
+        diagnostics: What the search dropped.
+    """
+
     graph: KnowledgeGraphTraversal
     diagnostics: GraphSearchDiagnostics
 
 
 class AuthoritativeGraphSearch:
-    """Reject graph records whose document versions are not active in Postgres."""
+    """Reject graph records whose document versions are not active in Postgres.
+
+    Args:
+        repository: The graph store.
+        active_versions: Reads the active version of each document.
+        authorizer: The caller's permission reads, or ``None`` to skip them.
+    """
 
     def __init__(
         self,
@@ -95,11 +139,17 @@ class AuthoritativeGraphSearch:
     ) -> AuthoritativeTripletResult:
         """Return active triplets the caller may read that match the query.
 
+        Args:
+            query: The triplet to match.
+            context: Storage context of the caller and tenant.
+
+        Returns:
+            The matching triplets and the search's diagnostics.
+
         Raises:
             HarborAuthorizationUnavailableError: Past the document enumeration budget,
                 a selector is not a node key.
         """
-
         access_scope = await graph_access_scope(self._authorizer, context)
         require_node_key_selectors(access_scope, (query.subject, query.object))
         candidate_limit = _candidate_limit(query.limit)
@@ -151,7 +201,7 @@ class AuthoritativeGraphSearch:
                 stale_count=stale,
                 unpublished_count=unpublished,
                 projection_truncated=(
-                    store_truncated(candidates.truncated, access_scope)
+                    store_truncated(access_scope, truncated=candidates.truncated)
                     or len(accepted) > query.limit
                 ),
             ),
@@ -165,11 +215,17 @@ class AuthoritativeGraphSearch:
     ) -> AuthoritativePathResult:
         """Return active paths the caller may read between the two selectors.
 
+        Args:
+            query: The two selectors and the path bounds.
+            context: Storage context of the caller and tenant.
+
+        Returns:
+            The paths and the search's diagnostics.
+
         Raises:
             HarborAuthorizationUnavailableError: Past the document enumeration budget,
                 a selector is not a node key.
         """
-
         access_scope = await graph_access_scope(self._authorizer, context)
         require_node_key_selectors(access_scope, (query.start_node, query.end_node))
         # TODO: fetch longer readable paths when the shortest ones cross a denied document
@@ -210,7 +266,7 @@ class AuthoritativeGraphSearch:
                 stale_count=stale,
                 unpublished_count=unpublished,
                 projection_truncated=(
-                    store_truncated(candidates.truncated, access_scope)
+                    store_truncated(access_scope, truncated=candidates.truncated)
                     or len(accepted) > query.max_paths
                 ),
             ),
@@ -224,11 +280,17 @@ class AuthoritativeGraphSearch:
     ) -> AuthoritativeSubgraphResult:
         """Return the active neighborhood the caller may read around the selector.
 
+        Args:
+            query: The selector and the neighborhood bounds.
+            context: Storage context of the caller and tenant.
+
+        Returns:
+            The neighborhood and the search's diagnostics.
+
         Raises:
             HarborAuthorizationUnavailableError: Past the document enumeration budget,
                 a selector is not a node key.
         """
-
         access_scope = await graph_access_scope(self._authorizer, context)
         require_node_key_selectors(access_scope, (query.start_node,))
         candidates = await self._repository.expand_subgraph(
@@ -242,7 +304,7 @@ class AuthoritativeGraphSearch:
         )
         return await self._accept_subgraph(
             candidates.model_copy(
-                update={"truncated": store_truncated(candidates.truncated, access_scope)}
+                update={"truncated": store_truncated(access_scope, truncated=candidates.truncated)}
             ),
             max_nodes=query.max_nodes,
             selector=query.start_node,
@@ -259,6 +321,13 @@ class AuthoritativeGraphSearch:
         direction: GraphDirection,
         context: StorageOperationContext,
     ) -> AuthoritativeSubgraphResult:
+        """Keep the reachable active neighborhood the caller may read.
+
+        Truncation means the graph holds more than was returned, which tells a caller
+        whether to widen. Rejected nodes alone do not set it: the request was widened
+        before filtering, so a short result that was not cut means the neighborhood really
+        is that small, and ``stale_count`` reports the rejections.
+        """
         visibility = await self._visibility(candidates.nodes, candidates.relations, context=context)
         active_nodes = tuple(
             node for node in candidates.nodes if visibility.get(node.node_key) == "active"
@@ -278,10 +347,6 @@ class AuthoritativeGraphSearch:
         )
         stale = sum(visibility[node.node_key] == "stale" for node in candidates.nodes)
         unpublished = sum(visibility[node.node_key] == "unpublished" for node in candidates.nodes)
-        # Truncation now means "the graph holds more than you were given", which is what a
-        # caller needs to decide whether to widen. Rejected nodes alone do not set it: the
-        # request was widened before filtering, so a short result that was not cut means
-        # the neighborhood really is that small, and stale_count reports the rejections.
         truncated = candidates.truncated or reachable_count > max_nodes
         return AuthoritativeSubgraphResult(
             graph=KnowledgeGraphTraversal(
@@ -307,6 +372,7 @@ class AuthoritativeGraphSearch:
         *,
         context: StorageOperationContext,
     ) -> dict[str, str]:
+        """Return each record's state: active, stale, unpublished or denied."""
         unique: dict[str, GraphNodeRecord | GraphEdgeRecord] = {
             node.node_key: node for node in nodes
         }
@@ -328,14 +394,17 @@ class AuthoritativeGraphSearch:
         node: GraphNodeRecord | GraphEdgeRecord,
         active: Mapping[str, ActiveDocumentVersion],
     ) -> str:
+        """Return a record's state against the active document versions.
+
+        An old source-owned assertion has no support that can be checked on its own, so it
+        is stale until its scope is rebuilt with supports.
+        """
         if node.ownership_scope != GraphOwnershipScope.DOCUMENT_VERSION:
             if (
                 isinstance(node, GraphEdgeRecord)
                 and node.relation_type.value != "has_data_source"
                 and node.attributes.get("logical_view") is not True
             ):
-                # Old source-owned assertions have no independently verifiable
-                # support. Fail closed until their scope is rebuilt with supports.
                 return "stale"
             return "active"
         version = active.get(str(node.document_id))
@@ -352,6 +421,7 @@ class AuthoritativeGraphSearch:
         relations: Sequence[GraphEdgeRecord],
         visibility: Mapping[str, str],
     ) -> str:
+        """Return the worst state among an item's nodes and relations."""
         states = {visibility.get(node.node_key, "unpublished") for node in nodes}
         states.update(visibility.get(relation.relation_id, "unpublished") for relation in relations)
         if "denied" in states:

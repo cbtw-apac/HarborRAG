@@ -1,11 +1,13 @@
 """The launched MCP server: one access service, the stdio key, refused settings, the preflight.
 
-Every key is synthetic and lives in memory; a test never prints one.
+Every key is synthetic and lives in memory. A test never prints one.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from io import StringIO
 from pathlib import Path
@@ -44,6 +46,7 @@ OTHER_ENVIRONMENT = "prod"
 PAST_CACHE_TTL = 61
 UNAVAILABLE_TEXT = "unavailable: permissions could not be read; retry later"
 UNAUTHENTICATED_TEXT = "unauthenticated: invalid API key"
+LEAKED_VALUE = "leak-7f3a"
 PACKAGED_CONFIG = Path(harborrag_mcp_server.__file__).parent / "defaults" / "mcp.yaml"
 _LAUNCH_VARIABLES = (
     API_KEY_VARIABLE,
@@ -54,6 +57,8 @@ _LAUNCH_VARIABLES = (
     "HARBORRAG_MCP_KEY_STORE",
     "HARBORRAG_MCP_KEYS_PATH",
     "HARBORRAG_MCP_READER_TENANT_ID",
+    "HARBORRAG_CORPUS_ACCESS_MODE",
+    "HARBORRAG_CORPUS_SHARED_TENANT_ID",
     "HARBORRAG_ENV",
 )
 
@@ -144,6 +149,15 @@ def launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Launch:
 
     monkeypatch.setattr(access_composition, "open_access_resources", open_access_resources)
     return state
+
+
+@pytest.fixture
+def restored_environment() -> Iterator[None]:
+    """Put back the process environment, which ``--env-file`` loading writes to directly."""
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
 
 
 @pytest.fixture
@@ -364,6 +378,121 @@ def test_reader_tenant_binding_is_refused_at_start(
 
     assert exited.value.code == 2
     assert "HARBORRAG_MCP_READER_TENANT_ID" in capsys.readouterr().err
+    assert transport.runs == []
+    assert launch.services == []
+
+
+@pytest.mark.parametrize(
+    "exported",
+    [
+        "HARBORRAG_CORPUS_ACCESS_MODE",
+        "HARBORRAG_CORPUS_SHARED_TENANT_ID",
+        pytest.param("harborrag_corpus_shared_tenant_id", id="lowercase"),
+    ],
+)
+def test_mcp_check_refuses_a_removed_access_setting(
+    launch: _Launch,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exported: str,
+) -> None:
+    """A removed shared-tenant access variable, in any case, fails ``--check`` naming it.
+
+    ``--check`` builds no settings, so only the launch refusal can stop it.
+
+    Kills: a refusal left to the server's settings alone, or placed after the ``--check``
+    return, so ``--check`` passes with the variable set; an exact-case match; a refusal
+    that echoes the value.
+    """
+    monkeypatch.setenv(exported, LEAKED_VALUE)
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["--check"])
+
+    error = capsys.readouterr().err
+    assert exited.value.code == 2
+    assert exported.upper() in error
+    assert LEAKED_VALUE not in error
+    assert launch.services == []
+
+
+@pytest.mark.usefixtures("restored_environment")
+def test_mcp_check_refuses_a_removed_access_setting_from_an_env_file(
+    launch: _Launch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A removed variable set only in an ``--env-file`` fails ``--check`` naming it.
+
+    Kills: a refusal placed before the env files are loaded, which an installed server's
+    ``--env-file`` or a checkout's ``env/.env.mcp`` then gets past.
+    """
+    env_file = tmp_path / "reader.env"
+    env_file.write_text(f"HARBORRAG_CORPUS_SHARED_TENANT_ID={LEAKED_VALUE}\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["--check", "--env-file", str(env_file)])
+
+    error = capsys.readouterr().err
+    assert exited.value.code == 2
+    assert "HARBORRAG_CORPUS_SHARED_TENANT_ID" in error
+    assert LEAKED_VALUE not in error
+    assert launch.services == []
+
+
+@pytest.mark.parametrize(
+    "name", ["HARBORRAG_CORPUS_ACCESS_MODE", "HARBORRAG_CORPUS_SHARED_TENANT_ID"]
+)
+def test_mcp_start_refuses_a_removed_access_setting(
+    launch: _Launch,
+    transport: _Transport,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    """A removed shared-tenant access variable stops the server with exit status 2, naming it.
+
+    Kills: a server start that opens its runtime before the launch refusal; a refusal that
+    echoes the value.
+    """
+    monkeypatch.setenv(name, LEAKED_VALUE)
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["--transport", "http"])
+
+    error = capsys.readouterr().err
+    assert exited.value.code == 2
+    assert name in error
+    assert LEAKED_VALUE not in error
+    assert transport.runs == []
+    assert launch.services == []
+
+
+@pytest.mark.parametrize(
+    "name", ["HARBORRAG_CORPUS_ACCESS_MODE", "HARBORRAG_CORPUS_SHARED_TENANT_ID"]
+)
+def test_mcp_preflight_refuses_a_removed_access_setting(
+    launch: _Launch,
+    transport: _Transport,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    """A removed shared-tenant access variable stops ``--http --preflight`` with status 2.
+
+    ``mcp.sh --http`` runs this preflight before it starts the server. The error names the
+    variable, not its value.
+
+    Kills: a refusal placed below the preflight branch, where the preflight reports a
+    failed start with status 1 instead; a refusal that echoes the value.
+    """
+    monkeypatch.setenv(name, LEAKED_VALUE)
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["--http", "--preflight"])
+
+    error = capsys.readouterr().err
+    assert exited.value.code == 2
+    assert name in error
+    assert LEAKED_VALUE not in error
     assert transport.runs == []
     assert launch.services == []
 

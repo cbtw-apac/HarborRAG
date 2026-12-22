@@ -16,6 +16,7 @@ from harborrag_runtime.application.memory import ConversationSessionService
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeConfigProvider,
     FakeRetrievalFacade,
@@ -116,7 +117,7 @@ class ChatServiceFixture:
 
     def _compose_chat(self) -> None:
         self.chat_runtime = FakeRuntime(
-            FakeChatFacade(answer=ANSWER), FakeRetrievalFacade(PASSAGES)
+            FakeChatFacade(ChatScript(answer=ANSWER)), FakeRetrievalFacade(PASSAGES)
         )
         self.settings_overrides = FakeConfigProvider()
         self.catalog = FakeConnectionCatalog()

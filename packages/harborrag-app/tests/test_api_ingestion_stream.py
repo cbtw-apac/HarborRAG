@@ -206,7 +206,7 @@ async def test_stream_closes_the_app_service_generator_on_early_disconnect() -> 
         "t1",
         operations=LocalOperations(_HangingAppService()),
         scope=Scope(
-            Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
+            Principal(subject="test", role="editor", tenant_ids=frozenset({"DEFAULT"})), "DEFAULT"
         ),
         context=_context(),
         recheck=_PASSING_RECHECK,
@@ -242,7 +242,7 @@ async def test_stream_sends_a_ping_comment_while_the_run_is_quiet(
         "t1",
         operations=LocalOperations(_QuietAppService()),
         scope=Scope(
-            Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
+            Principal(subject="test", role="editor", tenant_ids=frozenset({"DEFAULT"})), "DEFAULT"
         ),
         context=_context(),
         recheck=_PASSING_RECHECK,
@@ -277,7 +277,7 @@ async def test_disconnect_while_idle_between_pings_closes_cleanly(
         "t1",
         operations=LocalOperations(_IdleAppService()),
         scope=Scope(
-            Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
+            Principal(subject="test", role="editor", tenant_ids=frozenset({"DEFAULT"})), "DEFAULT"
         ),
         context=_context(),
         recheck=_PASSING_RECHECK,
@@ -315,7 +315,7 @@ async def test_stream_past_its_deadline_ends_with_a_deadline_exceeded_error_even
         "t1",
         operations=LocalOperations(_EndlessAppService()),
         scope=Scope(
-            Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
+            Principal(subject="test", role="editor", tenant_ids=frozenset({"DEFAULT"})), "DEFAULT"
         ),
         context=_context(0.05),
         recheck=_PASSING_RECHECK,
@@ -408,7 +408,7 @@ async def test_a_quiet_run_opens_at_once_and_ends_with_a_deadline_error_event(
         "t1",
         operations=LocalOperations(_QuietAppService()),
         scope=Scope(
-            Principal(subject="test", role="editor", tenant_ids=frozenset({"*"})), "DEFAULT"
+            Principal(subject="test", role="editor", tenant_ids=frozenset({"DEFAULT"})), "DEFAULT"
         ),
         context=_context(0.1),
         recheck=_PASSING_RECHECK,

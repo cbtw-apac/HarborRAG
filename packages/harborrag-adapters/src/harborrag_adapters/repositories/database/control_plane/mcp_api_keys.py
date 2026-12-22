@@ -1,10 +1,9 @@
-"""SQL implementations of the API key ports, over ``acl_api_keys``.
+"""SQL implementation of the API key port, over ``acl_api_keys``.
 
 A key that migration 0055 moved keeps its old owner, ``legacy_owner``, so it still acts
 for the owner its conversations and memories belong to. Every other key's owner is
-``user:<user_id>`` or ``group:<group_id>``, read from the key row alone: the MCP login
-may read no other access table. Each revocation writes one ``acl_audit_log`` row that
-names the operator and never the reason.
+``user:<user_id>`` or ``group:<group_id>``, read from the key row alone. Each revocation
+writes one ``acl_audit_log`` row that names the operator and never the reason.
 """
 
 from __future__ import annotations
@@ -129,44 +128,13 @@ async def _fetch_record(sessions: SessionFactory, key_id: str) -> ApiKeyRecord |
 
 
 @dataclass(slots=True)
-class SqlApiKeyReader:
-    """ApiKeyReader over ``acl_api_keys``: one primary-key lookup, never cached.
-
-    The lookup is global by nature: the tenant is read from the record it finds,
-    so it demands a platform-scoped context rather than a tenant's.
-
-    Attributes:
-        sessions: Session factory on a login that may read ``acl_api_keys``.
-    """
-
-    sessions: SessionFactory
-
-    async def get_by_key_id(
-        self, key_id: str, *, context: StorageOperationContext
-    ) -> ApiKeyRecord | None:
-        """Return the stored key with this ID, read from its row alone.
-
-        Args:
-            key_id: Public identifier taken from the presented key.
-            context: Must be platform-scoped.
-
-        Returns:
-            The key, or ``None`` when no key has this ID.
-
-        Raises:
-            AuthStoreUnavailable: The store could not be read.
-        """
-        context.require_platform()
-        return await _fetch_record(self.sessions, key_id)
-
-
-@dataclass(slots=True)
 class SqlApiKeyManager:
-    """ApiKeyManager over ``acl_api_keys``; each revocation commits with its audit row.
+    """ApiKeyManager over ``acl_api_keys``.
 
-    Store failures raise ``AuthStoreUnavailable`` like the reader. Operations on one
-    tenant's keys need a context scoped to that tenant; those addressed by key ID alone
-    (``get_by_key_id``, ``revoke``) need a platform-scoped one.
+    Each revocation commits with its audit row. Store failures raise
+    ``AuthStoreUnavailable``. Operations on one tenant's keys need a context scoped to
+    that tenant. Those addressed by key ID alone (``get_by_key_id``, ``revoke``) need a
+    platform-scoped one, because the tenant is read from the row they find.
 
     Attributes:
         sessions: Session factory on the owner login.
@@ -177,7 +145,9 @@ class SqlApiKeyManager:
     async def get_by_key_id(
         self, key_id: str, *, context: StorageOperationContext
     ) -> ApiKeyRecord | None:
-        """Return the stored key with this ID, as ``SqlApiKeyReader`` does.
+        """Return the stored key with this ID, in any tenant, revoked and expired included.
+
+        ``auth keys revoke`` reads it to tell an unknown key from one already revoked.
 
         Args:
             key_id: Public identifier of the key.

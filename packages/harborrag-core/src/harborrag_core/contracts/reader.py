@@ -380,7 +380,7 @@ class RetrievalRequest:
     """One passage search within the caller's tenant.
 
     Attributes:
-        access: Caller identity, tenant and corpus mode; every read is scoped by it.
+        access: Caller identity, tenant and scope; every read is scoped by it.
         query: Question to search for; must not be blank.
         top_k: Passages to return, from 1 to 100.
         filters: Evidence filter; ``facet.*`` keys select source entities and

@@ -1,10 +1,10 @@
-"""Host-side connection settings derived from a checkout's Compose env files.
+"""Host-side connection settings derived from a repository checkout's Compose env files.
 
-The Compose stack reads ``env/.env.database`` itself. A process on the host (the
-MCP checkout launcher, the operator CLI) has to translate the same values into
-the ``HARBORRAG_*`` settings it would receive in a container. This is the one
-place that translation lives, so both agree on quoting (python-dotenv follows
-the same rules Compose applies) and on how the control-database URL is built.
+The Compose stack reads ``env/.env.database`` itself. A process on the host, such as the
+MCP checkout launcher or the operator CLI, translates the same values into the
+``HARBORRAG_*`` settings it would receive in a container. This is the one place that
+translation lives, so both agree on quoting, which python-dotenv reads as Compose does, and
+on how the control-database URL is built.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ CONTROL_DB_URL = "HARBORRAG_CONTROL_DB_URL"
 SECRETS_ENCRYPTION_KEY = "HARBORRAG_SECRETS_ENCRYPTION_KEY"  # noqa: S105 - a variable name
 LOCAL_SOURCE_ROOT = "HARBORRAG_LOCAL_SOURCE_ROOT"
 TENANT_ID = "HARBORRAG_TENANT_ID"
-CORPUS_MODE_KEYS = ("HARBORRAG_CORPUS_ACCESS_MODE", "HARBORRAG_CORPUS_SHARED_TENANT_ID")
 CONNECTOR_ENV_FILE = Path("env/.env.connector")
 CONNECTOR_ENV_OVERRIDE = "CONNECTOR_ENV_FILE"
 LOCAL_SOURCE_PATH = "LOCAL_SOURCE_PATH"
@@ -31,11 +30,21 @@ DEFAULT_LOCAL_SOURCE_PATH = "docs"
 """The host folder ``scripts/deployment/dev.sh`` mounts when nothing names one."""
 
 _REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
-"""``${NAME}`` and ``${NAME:-default}``, the two forms the env-example files use."""
+"""The ``${NAME}`` and ``${NAME:-default}`` references the env-example files use."""
 
 
 def read_compose_env_file(path: Path) -> dict[str, str]:
-    """Parse a Compose-style env file, unquoting values as Compose does."""
+    """Parse a Compose-style env file, unquoting values as Compose does.
+
+    Args:
+        path: The env file to read.
+
+    Returns:
+        Each variable the file sets, with its value.
+
+    Raises:
+        ValueError: The file does not exist, or a line does not parse.
+    """
     from dotenv.parser import parse_stream
 
     if not path.is_file():
@@ -51,13 +60,12 @@ def read_compose_env_file(path: Path) -> dict[str, str]:
 
 
 def checkout_object_store_credentials(path: Path) -> dict[str, str]:
-    """Return the MinIO root pair as the object-store settings a host CLI reads.
+    """Map the MinIO root pair of ``path`` to the object-store settings a host CLI reads.
 
-    The rest of ``env/.env.database`` (Postgres passwords above all) is not mapped. The
-    control database is only taken from it through an explicit ``HARBORRAG_CONTROL_DB_URL``
-    line (see :func:`checkout_control_db_override`), together with the secrets key that
-    database's stored secrets are encrypted under. A missing file, or one without both
-    values, yields ``{}``.
+    Nothing else in ``env/.env.database`` is mapped, Postgres passwords above all. The
+    control database comes from that file only through an explicit
+    ``HARBORRAG_CONTROL_DB_URL`` line, as :func:`checkout_control_db_override` reads it. A
+    missing file, or one without both values, yields ``{}``.
     """
     if not path.is_file():
         return {}
@@ -74,7 +82,7 @@ def checkout_object_store_credentials(path: Path) -> dict[str, str]:
 def missing_control_db_values(
     values: Mapping[str, str], *, user_name: str = OWNER_USER, password_name: str = OWNER_PASSWORD
 ) -> list[str]:
-    """Return the names of the database values that are missing or blank."""
+    """Return the names of the values a control-database URL needs and ``values`` lacks."""
     return [name for name in (user_name, password_name, "POSTGRES_DB") if not values.get(name)]
 
 
@@ -85,11 +93,22 @@ def control_db_url_from_compose(
     password_name: str = OWNER_PASSWORD,
     host: str = "localhost",
 ) -> str:
-    """Return the asyncpg URL a host process uses to reach the Compose PostgreSQL.
+    """Build the asyncpg URL a host process uses to reach the Compose PostgreSQL.
 
-    ``user_name``/``password_name`` select which credential pair to embed (the
-    owner account, or the MCP reader role once provisioned). Raises ValueError
-    naming the values that are missing.
+    ``user_name`` and ``password_name`` choose the credential pair to embed, the owner
+    account or the MCP reader role once it is provisioned.
+
+    Args:
+        values: The database env file's values.
+        user_name: Variable that holds the login to embed.
+        password_name: Variable that holds that login's password.
+        host: Host the URL dials.
+
+    Returns:
+        The URL, with every part quoted.
+
+    Raises:
+        ValueError: A value the URL needs is missing. The message names it, never a value.
     """
     missing = missing_control_db_values(values, user_name=user_name, password_name=password_name)
     if missing:
@@ -110,10 +129,21 @@ def checkout_control_db_url(root: Path) -> str | None:
 
 
 def resolve_compose_references(value: str, lookup: Mapping[str, str], *, label: str) -> str:
-    """Substitute ``${NAME}`` and ``${NAME:-default}`` from ``lookup``, verbatim.
+    """Substitute ``${NAME}`` and ``${NAME:-default}`` in ``value`` from ``lookup``.
 
-    Raises ValueError naming ``label`` and every reference that resolves to nothing, so a
-    caller never builds a URL with an empty user or database. Values are never echoed.
+    Substitution is verbatim, and no value is ever echoed.
+
+    Args:
+        value: Text holding the references.
+        lookup: Values the references resolve from.
+        label: Name of ``value`` in the error message.
+
+    Returns:
+        ``value`` with every reference replaced.
+
+    Raises:
+        ValueError: A reference resolves to nothing. The message names ``label`` and every
+            such reference, so a caller never builds a URL with an empty user or database.
     """
     unresolved: list[str] = []
 
@@ -132,13 +162,23 @@ def resolve_compose_references(value: str, lookup: Mapping[str, str], *, label: 
 
 
 def checkout_control_db_override(path: Path, environ: Mapping[str, str]) -> str | None:
-    """Return the ``HARBORRAG_CONTROL_DB_URL`` line of ``path``, interpolated, or None.
+    """Return the control-database line of ``path``, interpolated, or None without one.
 
-    The line is opt-in: a file that only holds the ``POSTGRES_*`` values never points a
+    The line is opt-in, so a file that only holds the ``POSTGRES_*`` values never points a
     host process at the stack's database. References resolve as Compose resolves them,
     ``environ`` first and then the file, so the line can reuse the file's credentials.
-    Substitution is verbatim, not URL-quoted. Raises ValueError naming any reference that
-    resolves to nothing, rather than yielding a URL with an empty user or database.
+    Substitution is verbatim, not URL-quoted.
+
+    Args:
+        path: The database env file.
+        environ: The process environment, which outranks the file.
+
+    Returns:
+        The URL, or None when the file or its line is missing or blank.
+
+    Raises:
+        ValueError: A reference resolves to nothing, which would leave the URL without a
+            user or a database.
     """
     if not path.is_file():
         return None
@@ -152,7 +192,7 @@ def checkout_control_db_override(path: Path, environ: Mapping[str, str]) -> str 
 
 
 def checkout_secrets_encryption_key(path: Path) -> str | None:
-    """Return the stack's ``HARBORRAG_SECRETS_ENCRYPTION_KEY``, or None when blank.
+    """Return the stack's secrets encryption key from ``path``, or None when it is blank.
 
     A host process that uses the file's control-database line reads secrets the API and
     worker stored under this key, so the two must travel together.
@@ -164,7 +204,7 @@ def checkout_secrets_encryption_key(path: Path) -> str | None:
 
 
 def checkout_local_source_root(path: Path) -> str | None:
-    """Return the stack's ``HARBORRAG_LOCAL_SOURCE_ROOT``, or None when blank.
+    """Return the stack's local source root from ``path``, or None when it is blank.
 
     The API and workers see local sources under this container path, so a host CLI
     validates stored ``local_file`` connections against the same root.
@@ -201,20 +241,8 @@ def checkout_local_source_dir(root: Path, environ: Mapping[str, str]) -> Path:
     return Path(folder) if Path(folder).is_absolute() else root / folder.removeprefix("./")
 
 
-def checkout_corpus_mode(path: Path) -> dict[str, str]:
-    """Return the non-blank corpus-mode lines of ``path``, the API's env file.
-
-    The API reads chat from the corpus in the mode these two variables name, so a host CLI
-    must agree with it. Nothing else in that file (its hostnames, tokens and DSNs) is read.
-    """
-    if not path.is_file():
-        return {}
-    values = read_compose_env_file(path)
-    return {name: values[name].strip() for name in CORPUS_MODE_KEYS if values.get(name, "").strip()}
-
-
 def checkout_tenant_id(path: Path) -> str | None:
-    """Return the stack's ``HARBORRAG_TENANT_ID`` from the API's env file, or None.
+    """Return the default tenant the API env file ``path`` names, or None when blank.
 
     The stack's workers and API act in this tenant, so it is the tenant a host CLI falls
     back to when nothing more specific names one.
