@@ -19,6 +19,7 @@ from harborrag_core.contracts.errors import (
     CanaryRefusal,
     CanaryResetRefusedError,
     HarborAlreadyExistsError,
+    HarborNotFoundError,
     HarborUnavailableError,
     HarborValidationError,
 )
@@ -204,6 +205,83 @@ class _Opened:
         self._events.append(f"{self._name}.aclose")
         if self._fail_close is not None:
             raise self._fail_close
+
+
+class _UnclosableAdmin:
+    """Admin resources whose close raises once it has closed the real ones.
+
+    Args:
+        resources: The opened resources to act through and close.
+    """
+
+    def __init__(self, resources: AccessAdminResources) -> None:
+        self.service = resources.service
+        self._resources = resources
+
+    async def aclose(self) -> None:
+        """Close the real resources, then fail."""
+        await self._resources.aclose()
+        raise OSError(CLOSE_ERROR_TEXT)
+
+
+@pytest.fixture
+def admin_close_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make closing the admin store fail after each operation."""
+
+    def open_admin(
+        settings: RuntimeSettings, *, forget_key: Callable[[ApiKeyId], None]
+    ) -> _UnclosableAdmin:
+        return _UnclosableAdmin(open_access_admin(settings, forget_key=forget_key))
+
+    monkeypatch.setattr(access_operations, "open_access_admin", open_admin)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("admin_close_fails")
+async def test_a_committed_admin_key_is_returned_when_closing_the_store_fails(
+    settings: RuntimeSettings, engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A bootstrap and a reissue that committed report their key, with a warning.
+
+    Kills: the close error raised in place of the result, which reports a live, delivered key
+    as a failure; the close error dropped without a trace; its message logged.
+    """
+    delivered: list[str] = []
+
+    async def deliver(issued: IssuedKey) -> None:
+        delivered.append(issued.key_id)
+
+    with caplog.at_level(logging.WARNING, logger=ACCESS_OPERATIONS_LOGGER):
+        created = await access_operations.bootstrap_admin(settings, _request(), deliver=deliver)
+        reissued = await access_operations.reissue_admin_key(settings, _request(), deliver=deliver)
+
+    assert delivered == [created.key.key_id, reissued.key_id]
+    async with engine.connect() as connection:
+        stored = (await connection.execute(sa.text("SELECT key_id FROM acl_api_keys"))).scalars()
+        assert set(stored) == set(delivered)
+    logged = [r.error_type for r in caplog.records if r.name == ACCESS_OPERATIONS_LOGGER]
+    assert logged == ["OSError", "OSError"]
+    assert CLOSE_ERROR_TEXT not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("admin_close_fails")
+async def test_a_refused_admin_key_stays_refused_when_closing_the_store_fails_too(
+    settings: RuntimeSettings, engine: AsyncEngine
+) -> None:
+    """Kills: the close error raised in place of the refusal, or a failure reported as success."""
+    undelivered = OSError("disk full")
+
+    async def refuse(issued: IssuedKey) -> None:
+        raise undelivered
+
+    with pytest.raises(OSError) as raised:
+        await access_operations.bootstrap_admin(settings, _request(), deliver=refuse)
+    assert raised.value is undelivered
+    with pytest.raises(HarborNotFoundError):
+        await access_operations.reissue_admin_key(settings, _request(), deliver=_deliver_nowhere)
+
+    assert await _audit_actions(engine) == []
 
 
 def _unmigrated(tmp_path: Path) -> RuntimeSettings:
