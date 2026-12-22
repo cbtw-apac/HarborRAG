@@ -7,13 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Upgrade to 2.1.0 first.
+Upgrade to 2.1.0 first, then follow the [upgrade guide](docs/users/upgrading/2.2.0.md).
 
 ### Changed
 
 #### harborrag-adapters
 
 - Startup warns that model budget windows are counted per process when budgets run beside Redis-backed services.
+
+### Removed
+
+#### harborrag-adapters
+
+- **Breaking.** `python -m harborrag_adapters.models` is gone; check a model catalog with `harborrag doctor`.
+- **Breaking.** The `chunking-tokens` extra is gone, with the Markdown chunker and the token counter it served.
+- **Breaking.** Adapter code that no HarborRAG service used is gone: the generic graph and object-store clients, the cloud secret resolvers and the old parser aliases. The upgrade guide lists what replaces each name.
+
+#### harborrag-core
+
+- **Breaking.** The graph port no longer has the three methods that removed graph records left by earlier releases; nothing called them.
 
 ### Fixed
 

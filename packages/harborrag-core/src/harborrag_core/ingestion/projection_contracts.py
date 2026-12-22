@@ -119,24 +119,6 @@ class GraphProjectionVerification(StrictModel):
         return self
 
 
-class GraphSchemaMigrationVerification(StrictModel):
-    """Tenant-level gate required before schema-v1 graph records are removed."""
-
-    valid: bool
-    missing_chunk_ids: tuple[str, ...] = ()
-    invalid_source_item_ids: tuple[str, ...] = ()
-    content_field_records: int = Field(default=0, ge=0)
-
-    @model_validator(mode="after")
-    def validate_outcome(self) -> GraphSchemaMigrationVerification:
-        expected = not (
-            self.missing_chunk_ids or self.invalid_source_item_ids or self.content_field_records
-        )
-        if self.valid != expected:
-            raise ValueError("graph migration verification validity does not match findings")
-        return self
-
-
 class VectorProjectionVerification(StrictModel):
     """Read-after-write verification for the Qdrant evidence collection."""
 

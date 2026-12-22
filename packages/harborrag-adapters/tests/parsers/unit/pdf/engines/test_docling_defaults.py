@@ -7,7 +7,8 @@ from typing import Any
 
 import pytest
 
-from harborrag_adapters.parsers.compat import DoclingBackend, DoclingBackendOptions
+from harborrag_adapters.parsers.pdf.engines.docling.config import DoclingPDFConfig
+from harborrag_adapters.parsers.pdf.engines.docling.engine import DoclingPDFEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
@@ -31,7 +32,7 @@ def test_docling_backend_parse_omits_image_paths_metadata_by_default():
         def convert(self, *args: Any, **kwargs: Any) -> Any:
             return SimpleNamespace(document=document)
 
-    backend = DoclingBackend(DoclingBackendOptions(converter=_RecordingConverter()))
+    backend = DoclingPDFEngine(DoclingPDFConfig(converter=_RecordingConverter()))
     result = backend.parse_input(ParseInput(content=_plain_pdf(), filename="plain.pdf"))
 
     assert "docling_image_paths" not in result.metadata
@@ -45,7 +46,7 @@ def test_docling_backend_pre_check_does_not_block_normal_pdfs():
             calls.append("converted")
             return SimpleNamespace(document=SimpleNamespace())
 
-    backend = DoclingBackend(DoclingBackendOptions(converter=_RecordingConverter()))
+    backend = DoclingPDFEngine(DoclingPDFConfig(converter=_RecordingConverter()))
     backend.parse_input(ParseInput(content=_plain_pdf(), filename="plain.pdf"))
 
     assert calls == ["converted"]

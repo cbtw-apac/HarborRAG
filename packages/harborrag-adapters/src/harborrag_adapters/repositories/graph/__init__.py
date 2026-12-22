@@ -1,4 +1,1 @@
-from harborrag_adapters.repositories.graph.base import HarborGraphRepository
-from harborrag_adapters.repositories.graph.client import HarborGraphDBClient
-
-__all__ = ["HarborGraphDBClient", "HarborGraphRepository"]
+"""Graph-store repositories: the FalkorDB knowledge and topology graphs."""

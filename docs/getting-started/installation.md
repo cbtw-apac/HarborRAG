@@ -279,9 +279,9 @@ It prints the names the public facade exports, such as `HarborRAG` and `Retrieva
 - Model configuration fails with `environment variable <NAME> is not set`: every `${NAME}` in
   `config/models/models.yaml` is expanded when the file loads, so each one must be set. A set
   but blank value is refused too: a blank model name when the catalog loads, and a blank key
-  when the model's client is built. `harborrag doctor` names each blank key variable, and
-  `python -m harborrag_adapters.models validate` does too for the family it checks. Both name
-  a blank model by its catalog field, such as `models.primary.deployments.0.model`.
+  when the model's client is built. `harborrag doctor` names each blank key variable in its
+  `models catalog` check, and a blank model by its catalog field, such as
+  `models.primary.deployments.0.model`.
 - uv uses an unwritable global cache in a restricted environment: set `UV_CACHE_DIR` to a
   writable project or temporary directory.
 

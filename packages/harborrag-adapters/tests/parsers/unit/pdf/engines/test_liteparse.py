@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from harborrag_adapters.parsers.compat import LiteParseBackend, LiteParseBackendOptions
+from harborrag_adapters.parsers.pdf.engines.liteparse.config import LiteParsePDFConfig
+from harborrag_adapters.parsers.pdf.engines.liteparse.engine import LiteParsePDFEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = pytest.mark.unit
@@ -35,8 +36,8 @@ class FakeLiteParse:
 def test_liteparse_backend_uses_llamaindex_liteparse_api_shape():
     fake_parser = FakeLiteParse()
 
-    backend = LiteParseBackend(
-        LiteParseBackendOptions(
+    backend = LiteParsePDFEngine(
+        LiteParsePDFConfig(
             parser=fake_parser,
             output_format="markdown",
             ocr_enabled=False,
@@ -65,7 +66,7 @@ def test_liteparse_backend_treats_empty_text_as_empty_not_missing():
             # the whole result object as content.
             return SimpleNamespace(text="", pages=[])
 
-    backend = LiteParseBackend(LiteParseBackendOptions(parser=_FakeEmptyLiteParse()))
+    backend = LiteParsePDFEngine(LiteParsePDFConfig(parser=_FakeEmptyLiteParse()))
 
     document = backend.parse_input(ParseInput(content=b"%PDF", filename="empty.pdf"))
 
@@ -74,8 +75,8 @@ def test_liteparse_backend_treats_empty_text_as_empty_not_missing():
 
 @pytest.mark.whitebox
 def test_liteparse_constructor_kwargs_match_documented_python_options():
-    backend = LiteParseBackend(
-        LiteParseBackendOptions(
+    backend = LiteParsePDFEngine(
+        LiteParsePDFConfig(
             output_format="markdown",
             image_mode="off",
             extract_links=False,
@@ -111,7 +112,7 @@ class _FencedLiteParse:
 
 
 def test_liteparse_strips_spurious_code_fences_by_default() -> None:
-    backend = LiteParseBackend(parser=_FencedLiteParse())
+    backend = LiteParsePDFEngine(parser=_FencedLiteParse())
 
     result = backend.parse_input(ParseInput(content=b"%PDF-1.4", filename="runbook.pdf"))
 
@@ -123,7 +124,7 @@ def test_liteparse_strips_spurious_code_fences_by_default() -> None:
 
 
 def test_liteparse_strips_fences_from_page_elements_too() -> None:
-    backend = LiteParseBackend(parser=_FencedLiteParse())
+    backend = LiteParsePDFEngine(parser=_FencedLiteParse())
 
     result = backend.parse_input(ParseInput(content=b"%PDF-1.4", filename="runbook.pdf"))
 
@@ -133,7 +134,7 @@ def test_liteparse_strips_fences_from_page_elements_too() -> None:
 
 
 def test_liteparse_keeps_code_fences_when_disabled() -> None:
-    backend = LiteParseBackend(parser=_FencedLiteParse(), strip_code_fences=False)
+    backend = LiteParsePDFEngine(parser=_FencedLiteParse(), strip_code_fences=False)
 
     result = backend.parse_input(ParseInput(content=b"%PDF-1.4", filename="runbook.pdf"))
 
@@ -142,7 +143,7 @@ def test_liteparse_keeps_code_fences_when_disabled() -> None:
 
 def test_liteparse_strip_code_fences_is_not_a_constructor_argument() -> None:
     # It post-processes LiteParse output; passing it through would raise.
-    backend = LiteParseBackend(options=LiteParseBackendOptions(strip_code_fences=True))
+    backend = LiteParsePDFEngine(options=LiteParsePDFConfig(strip_code_fences=True))
 
     assert "strip_code_fences" not in backend._constructor_kwargs()
 
@@ -150,17 +151,17 @@ def test_liteparse_strip_code_fences_is_not_a_constructor_argument() -> None:
 @pytest.mark.parametrize("num_workers", [0, -2, 1.5, True, "three"])
 def test_liteparse_options_invalid_num_workers_is_rejected(num_workers: object) -> None:
     with pytest.raises(ValueError, match="num_workers must be an integer of at least 1"):
-        LiteParseBackendOptions(num_workers=num_workers)  # type: ignore[arg-type]  # invalid on purpose
+        LiteParsePDFConfig(num_workers=num_workers)  # type: ignore[arg-type]  # invalid on purpose
 
 
 def test_liteparse_backend_invalid_num_workers_override_is_rejected() -> None:
     with pytest.raises(ValueError, match="got 0"):
-        LiteParseBackend(num_workers=0)
+        LiteParsePDFEngine(num_workers=0)
 
 
 @pytest.mark.parametrize("num_workers", [None, 1, 3])
 def test_liteparse_options_valid_num_workers_is_kept(num_workers: int | None) -> None:
-    assert LiteParseBackendOptions(num_workers=num_workers).num_workers == num_workers
+    assert LiteParsePDFConfig(num_workers=num_workers).num_workers == num_workers
 
 
 @pytest.mark.parametrize(
@@ -191,7 +192,7 @@ def test_liteparse_options_value_outside_permitted_set_is_rejected(
     expected = f"LiteParse {option} must be .*got {re.escape(repr(value))}"
 
     with pytest.raises(ValueError, match=expected):
-        LiteParseBackendOptions(**{option: value})
+        LiteParsePDFConfig(**{option: value})
 
 
 @pytest.mark.parametrize(
@@ -212,7 +213,7 @@ def test_liteparse_options_value_outside_permitted_set_is_rejected(
     ],
 )
 def test_liteparse_options_permitted_value_is_kept(option: str, value: object) -> None:
-    assert getattr(LiteParseBackendOptions(**{option: value}), option) == value
+    assert getattr(LiteParsePDFConfig(**{option: value}), option) == value
 
 
 @pytest.mark.parametrize(
@@ -228,7 +229,7 @@ def test_liteparse_options_choice_is_kept_lowercase_and_trimmed(
     written: str,
     kept: str,
 ) -> None:
-    assert getattr(LiteParseBackendOptions(**{option: written}), option) == kept
+    assert getattr(LiteParsePDFConfig(**{option: written}), option) == kept
 
 
 @pytest.mark.parametrize(
@@ -244,7 +245,7 @@ def test_liteparse_options_choice_is_kept_lowercase_and_trimmed(
     ],
 )
 def test_liteparse_options_explicit_none_is_kept(option: str) -> None:
-    assert getattr(LiteParseBackendOptions(**{option: None}), option) is None
+    assert getattr(LiteParsePDFConfig(**{option: None}), option) is None
 
 
 @pytest.mark.parametrize(
@@ -252,24 +253,24 @@ def test_liteparse_options_explicit_none_is_kept(option: str) -> None:
     ["ocr_language", "ocr_server_url", "target_pages", "tessdata_path"],
 )
 def test_liteparse_options_blank_text_is_unset(option: str) -> None:
-    assert getattr(LiteParseBackendOptions(**{option: "  "}), option) is None
+    assert getattr(LiteParsePDFConfig(**{option: "  "}), option) is None
 
 
 def test_liteparse_options_false_image_mode_is_off() -> None:
-    assert LiteParseBackendOptions(image_mode=False).image_mode == "off"  # type: ignore[arg-type]  # YAML reads an unquoted off as false
+    assert LiteParsePDFConfig(image_mode=False).image_mode == "off"  # type: ignore[arg-type]  # YAML reads an unquoted off as false
 
 
 def test_liteparse_options_rejected_ocr_server_url_is_not_shown() -> None:
     wrong_shape = {"url": "https://reader:synthetic-token@ocr.example.test/ocr"}
 
     with pytest.raises(ValueError, match="LiteParse ocr_server_url must be .*got dict") as error:
-        LiteParseBackendOptions(ocr_server_url=wrong_shape)  # type: ignore[arg-type]  # invalid on purpose
+        LiteParsePDFConfig(ocr_server_url=wrong_shape)  # type: ignore[arg-type]  # invalid on purpose
 
     assert "synthetic-token" not in str(error.value)
 
 
 def test_liteparse_options_integer_beyond_float_range_is_checked() -> None:
-    assert LiteParseBackendOptions(dpi=10**400).dpi == 10**400
+    assert LiteParsePDFConfig(dpi=10**400).dpi == 10**400
 
 
 @pytest.mark.parametrize("extra_options", [["quiet"], "quiet=true", {1: True}])
@@ -277,17 +278,17 @@ def test_liteparse_options_extra_options_of_the_wrong_shape_are_rejected(
     extra_options: object,
 ) -> None:
     with pytest.raises(ValueError, match="LiteParse extra_options must be a mapping"):
-        LiteParseBackendOptions(extra_options=extra_options)  # type: ignore[arg-type]  # invalid on purpose
+        LiteParsePDFConfig(extra_options=extra_options)  # type: ignore[arg-type]  # invalid on purpose
 
 
 def test_liteparse_options_extra_option_with_its_own_setting_is_rejected() -> None:
     with pytest.raises(ValueError, match="LiteParse extra_options .*num_workers"):
-        LiteParseBackendOptions(extra_options={"num_workers": 0})
+        LiteParsePDFConfig(extra_options={"num_workers": 0})
 
 
 def test_liteparse_options_extra_options_error_names_keys_without_values() -> None:
     with pytest.raises(ValueError) as error:
-        LiteParseBackendOptions(extra_options={"password": "synthetic-secret-value"})
+        LiteParsePDFConfig(extra_options={"password": "synthetic-secret-value"})
 
     assert "password" in str(error.value)
     assert "synthetic-secret-value" not in str(error.value)

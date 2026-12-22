@@ -25,7 +25,6 @@ from harborrag_core.ingestion import (
     GraphEdgeRecord,
     GraphNodeRecord,
     GraphProjectionVerification,
-    GraphSchemaMigrationVerification,
     KnowledgeGraphTraversal,
 )
 from harborrag_core.ingestion.label_rules import GraphWriteLabels
@@ -311,23 +310,6 @@ class FalkorKnowledgeGraphRepository:
             context=context,
         )
 
-    async def retire_legacy_source_relations(
-        self,
-        source_scope_id: str,
-        nodes: Sequence[GraphNodeRecord],
-        relations: Sequence[GraphEdgeRecord],
-        *,
-        context: StorageOperationContext,
-    ) -> None:
-        """Verify rebuilt scope manifests before deleting unsupported legacy assertions."""
-        await knowledge_repair.retire_legacy_source_relations(
-            await self.database_for(context, write=True),
-            source_scope_id,
-            nodes,
-            relations,
-            context=context,
-        )
-
     async def delete_source_item(
         self,
         source_item_node_key: str,
@@ -364,32 +346,6 @@ class FalkorKnowledgeGraphRepository:
         await knowledge_admin.delete_source_scope(
             await self.database_for(context, write=True),
             source_scope_id,
-            context=context,
-        )
-
-    async def verify_schema_v2_migration(
-        self,
-        *,
-        evidence_chunk_ids: Sequence[str],
-        active_source_item_node_keys: Sequence[str],
-        context: StorageOperationContext,
-    ) -> GraphSchemaMigrationVerification:
-        """Check that every active chunk and source item exists in the schema-v2 graph."""
-        return await knowledge_admin.verify_schema_v2_migration(
-            await self.database_for(context),
-            evidence_chunk_ids=tuple(evidence_chunk_ids),
-            active_source_item_node_keys=tuple(active_source_item_node_keys),
-            context=context,
-        )
-
-    async def delete_legacy_tenant_projection(
-        self,
-        *,
-        context: StorageOperationContext,
-    ) -> None:
-        """Delete the tenant's records written before graph schema v2."""
-        await knowledge_admin.delete_legacy_tenant_projection(
-            await self.database_for(context, write=True),
             context=context,
         )
 

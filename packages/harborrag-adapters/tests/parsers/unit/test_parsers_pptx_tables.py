@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from harborrag_adapters.parsers.compat import PptxParser
+from harborrag_adapters.parsers.presentation.engines.python_pptx.engine import (
+    PythonPptxPresentationEngine,
+)
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
 if TYPE_CHECKING:
@@ -67,4 +69,6 @@ def _parse(change_table: Callable[[Table], object]) -> ParsedDocument:
     change_table(shape.table)
     buffer = io.BytesIO()
     deck.save(buffer)
-    return PptxParser().parse(ParseInput(content=buffer.getvalue(), filename="deck.pptx"))
+    return PythonPptxPresentationEngine().parse(
+        ParseInput(content=buffer.getvalue(), filename="deck.pptx")
+    )

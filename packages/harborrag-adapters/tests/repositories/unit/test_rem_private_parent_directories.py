@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from harborrag_adapters.repositories.backends.sqlite import prepare_sqlite_database
 from harborrag_adapters.repositories.object_store.filesystem import (
     repository as filesystem_repository,
 )
@@ -54,19 +53,6 @@ async def test_tool_audit_creates_missing_parents_owner_only(tmp_path: Path) -> 
 
     assert _mode(shared / ".harborrag") == 0o700
     assert _mode(shared / ".harborrag" / "audit") == 0o700
-    assert _mode(shared) == 0o755
-
-
-@posix_only
-@pytest.mark.usefixtures("permissive_umask")
-def test_sqlite_creates_missing_parents_owner_only(tmp_path: Path) -> None:
-    shared = tmp_path / "shared"
-    shared.mkdir(mode=0o755)
-
-    prepare_sqlite_database(str(shared / ".harborrag" / "state" / "control.db"))
-
-    assert _mode(shared / ".harborrag") == 0o700
-    assert _mode(shared / ".harborrag" / "state") == 0o700
     assert _mode(shared) == 0o755
 
 

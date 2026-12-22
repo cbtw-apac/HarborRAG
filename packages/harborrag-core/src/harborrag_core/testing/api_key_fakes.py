@@ -1,8 +1,8 @@
-"""In-memory API key and tenant stores that enforce their ports' storage contexts.
+"""In-memory API key store that enforces its port's storage contexts.
 
-Each method checks its ``context`` the way the SQL adapters do: operations addressed by
-key ID alone, and tenant discovery, need a platform-scoped context; operations on one
-tenant's keys need a context scoped to exactly that tenant.
+Each method checks its ``context`` the way the SQL adapter does: operations addressed by
+key ID alone need a platform-scoped context; operations on one tenant's keys need a context
+scoped to exactly that tenant.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from harborrag_core.schemas.storage import StorageOperationContext
 
 if TYPE_CHECKING:
     from harborrag_core.ports.api_keys import ApiKeyManager
-    from harborrag_core.ports.known_tenants import KnownTenants
 
 
 @dataclass(slots=True)
@@ -84,20 +83,7 @@ class FakeApiKeyStore:
         return mine
 
 
-@dataclass(slots=True)
-class FakeKnownTenants:
-    """``KnownTenants`` over a fixed set of known tenant IDs."""
-
-    known: set[str] = field(default_factory=set)
-
-    async def exists(self, tenant_id: str, *, context: StorageOperationContext) -> bool:
-        """Whether ``tenant_id`` is known; tenant discovery needs a platform context."""
-        context.require_platform()
-        return tenant_id in self.known
-
-
 if TYPE_CHECKING:
-    # mypy checks src but not tests: these assignments fail type checking when a fake
+    # mypy checks src but not tests: this assignment fails type checking when the fake
     # stops matching its port.
     _manager: ApiKeyManager = FakeApiKeyStore()
-    _known: KnownTenants = FakeKnownTenants()
