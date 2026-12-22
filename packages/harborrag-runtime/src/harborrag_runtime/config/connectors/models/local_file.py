@@ -16,19 +16,29 @@ from .spec import AuthMethodSpec, Capabilities, FieldIssue, Setup, SourceTypeSpe
 
 LOCAL_SOURCE_ROOT_VARIABLE = "HARBORRAG_LOCAL_SOURCE_ROOT"
 
-# A container path such as "/data/sources" is always POSIX-absolute, even when
-# this module runs somewhere else, such as a Windows host CLI re-validating an
-# already-stored connection. ``Path`` would parse it with that host's own
-# flavour (``WindowsPath("/data/sources").is_absolute()`` is False), wrongly
-# refusing a path that is perfectly absolute in the container. A leading "/" is
-# the tell: no Windows path (drive-letter or UNC) is ever written that way, so
-# that shape routes to lexical POSIX parsing regardless of host OS, while
-# anything else (an operator's own native path, or a test fixture's) keeps
-# resolving through the host's real filesystem as before. Lexical-only parsing
-# cannot follow symlinks to catch an escape; the worker's own file reads are the
-# real backstop for that (see harborrag_adapters.connectors.local.secure_read).
+# A container path such as "/data/sources" is always POSIX-absolute. On a
+# POSIX host, ``Path`` already agrees ("/..." is absolute there too), so the
+# existing resolve()-based check (which also catches a symlink escape) stays
+# exactly as it was. Only on a non-POSIX host (a Windows CLI re-validating an
+# already-stored connection) does ``Path`` disagree: ``WindowsPath("/data/
+# sources").is_absolute()`` is False, since Windows absolute paths need a
+# drive letter or UNC prefix. That mismatch is what this module works around,
+# and only there: a single leading "/" is the tell that a value is a container
+# path, but it is only treated as one on a host that cannot parse it correctly
+# natively, so every POSIX host (including CI and every test fixture, whose
+# tmp_path is also POSIX-absolute) keeps its original behaviour unchanged. A
+# leading "//" is excluded: that is a native Windows UNC path ("//server/
+# share/..."), which ``WindowsPath`` already parses as absolute correctly, and
+# forcing it through POSIX parsing would compare it against a UNC root that
+# ``Path`` resolved on its own, each with no shared notion of "relative to".
+# Lexical-only parsing cannot follow symlinks to catch an escape; the worker's
+# own file reads are the real backstop for that (see
+# harborrag_adapters.connectors.local.secure_read).
+_NATIVE_POSIX = os.name == "posix"
+
+
 def _is_container_path(value: str) -> bool:
-    return value.startswith("/")
+    return not _NATIVE_POSIX and value.startswith("/") and not value.startswith("//")
 
 
 def local_source_root(environ: Mapping[str, str] | None = None) -> Path | PurePosixPath | None:
