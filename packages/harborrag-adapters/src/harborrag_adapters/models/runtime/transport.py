@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from pydantic import SecretStr
 
 from harborrag_core.models.headers import is_sensitive_header
-from harborrag_core.security import is_loopback_host
+from harborrag_core.security.remote_transport import is_loopback_host
 
 from .security import HeaderValue, reveal_secret
 
