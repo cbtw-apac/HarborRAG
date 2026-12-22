@@ -444,6 +444,7 @@ def hit(name: str, text: str) -> SearchHit:
         score=1.0,
         relevance=None,
         text=text,
+        section_path=[],
         citation=SearchCitation(title=None, locator={}),
     )
 

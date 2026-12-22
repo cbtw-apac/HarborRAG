@@ -698,9 +698,8 @@ async def test_evidence_by_id_inside_grants_returns_text_and_a_safe_locator(
         "document_id": CPM_DOCUMENT_ID,
         "document_version_id": str(canary_version_id(document, 2)),
         "text": document.text,
-        "document_title": CANARY_DOCUMENT_NAME,
         "section_path": [CANARY_DOCUMENT_NAME],
-        "citation_locator": {"source_element_ids": []},
+        "citation": {"title": CANARY_DOCUMENT_NAME, "locator": {"source_element_ids": []}},
     }
     assert CPM_CANARY in response.json()["text"]
 
