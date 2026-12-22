@@ -644,6 +644,20 @@ class IngestionApplicationService:
         task = await store.get(task_id)
         if task is None or task.status in TERMINAL_STATES:
             return True
+        return (await self.reconcile_task(task)).status in TERMINAL_STATES
+
+    async def reconcile_task(self, task: IngestionTask) -> IngestionTask:
+        """Read the effective run state, settling ended workflows in the registry.
+
+        A native Temporal pause prevents workflow tasks, not activities already running.
+        Reflect it in the read without changing the durable ingestion lifecycle: an
+        in-flight activity must still be able to finalize the run. Unpausing then exposes
+        the stored lifecycle again, including any cooperative ingestion pause.
+        """
+        if task.status in TERMINAL_STATES:
+            return task
+        task_id = task.task_id
+        store = await self._task_store_provider()
         try:
             async with asyncio.timeout(_WORKFLOW_LOOKUP_SECONDS):
                 status = await (await self._client_provider()).execution_status(
@@ -657,10 +671,13 @@ class IngestionApplicationService:
                 task_id=task_id,
                 error=error,
             )
-            return False
+            return await self._required_task(store, task_id)
         state = _ENDED_WORKFLOW_STATES.get(status)
         if state is None:
-            return False
+            current = await self._required_task(store, task_id)
+            if status == "paused" and current.status not in TERMINAL_STATES:
+                return current.model_copy(update={"status": IngestionTaskState.PAUSED})
+            return current
         await store.close_abandoned(task_id, state, reason=f"workflow_{status}")
         log_event(
             logger,
@@ -670,7 +687,7 @@ class IngestionApplicationService:
             workflow_status=status,
             task_status=state.value,
         )
-        return True
+        return await self._required_task(store, task_id)
 
     async def retry_failures(
         self,

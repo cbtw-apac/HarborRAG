@@ -118,6 +118,69 @@ async def _finish_with_failures(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", [IngestionTaskState.PENDING, IngestionTaskState.RUNNING])
+async def test_get_reflects_native_temporal_pause_and_unpause(
+    service_resources: _Resources, state: IngestionTaskState
+) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources, state)
+    operations = _operations(service_resources, _Clock())
+    initial = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+    temporal.statuses[task_id] = "paused"
+
+    paused = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+    repeated = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+
+    assert paused["status"] == repeated["status"] == "paused"
+    assert paused["finished_at"] is None
+    assert paused["counters"] == initial["counters"]
+    stored = await control.tasks.get(task_id)
+    assert stored is not None and stored.status is state
+
+    temporal.statuses[task_id] = "running"
+    resumed = await operations.get(tenant_id=_TENANT, ingestion_id=task_id)
+    assert resumed["status"] == initial["status"]
+    assert temporal.paused == temporal.resumed == []
+
+
+@pytest.mark.asyncio
+async def test_native_pause_cannot_hide_a_concurrent_ingestion_completion(
+    service_resources: _Resources,
+) -> None:
+    _, control, temporal = service_resources
+    task_id = await _start(service_resources)
+
+    async def completed_during_lookup(*_args: object) -> str:
+        await control.tasks.finalize(
+            task_id, IngestionTaskState.COMPLETED, summary={"stage": "COMPLETED"}
+        )
+        return "paused"
+
+    with patch.object(temporal, "execution_status", side_effect=completed_during_lookup):
+        view = await _operations(service_resources, _Clock()).get(
+            tenant_id=_TENANT, ingestion_id=task_id
+        )
+
+    assert view["status"] == "succeeded"
+    assert view["finished_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_native_unpause_does_not_clear_a_cooperative_ingestion_pause(
+    service_resources: _Resources,
+) -> None:
+    _, _, temporal = service_resources
+    task_id = await _start(service_resources, IngestionTaskState.PAUSED)
+    temporal.statuses[task_id] = "running"
+
+    view = await _operations(service_resources, _Clock()).get(
+        tenant_id=_TENANT, ingestion_id=task_id
+    )
+
+    assert view["status"] == "paused"
+
+
+@pytest.mark.asyncio
 async def test_get_settles_a_workflow_terminated_outside_harborrag(
     service_resources: _Resources,
 ) -> None:
