@@ -207,6 +207,8 @@ different tenants is recorded with its key and no tenant. These requests write n
 
 - An MCP call refused before any tool runs, because its key's rate window is full or its
   bearer token is rejected. `harborrag_mcp_auth_failures_total` counts the rejected tokens.
+- A request cancelled before its key was checked, because it says nothing about access or
+  about the permission store.
 
 A record's Loki line has these fields:
 

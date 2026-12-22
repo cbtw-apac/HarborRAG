@@ -14,6 +14,7 @@ Typical usage example:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections import Counter
@@ -131,7 +132,11 @@ class AccessTelemetry(Protocol):
 
 @dataclass(slots=True)
 class _Notes:
-    """What the open scope of one request has learned, shared by every task of it."""
+    """What the open scope of one request has learned, shared by every task of it.
+
+    ``closed`` is set once the request ended. A task that outlives its request still holds
+    these notes, so ``_current_notes`` leaves closed ones out.
+    """
 
     telemetry: AccessTelemetry
     transport: Transport
@@ -146,14 +151,18 @@ class _Notes:
     refusal: AccessDecision | None = None
     kept: int = 0
     dropped: Counter[DropReason] = field(default_factory=Counter)
+    closed: bool = False
+
+    @property
+    def undecided(self) -> bool:
+        """Whether nothing was refused, no caller is known and no tenant was reached."""
+        return self.refusal is None and self.key_id is None and self.tenant_id is None
 
     def decision(self) -> AccessDecision:
         """Return the first refusal, else allowed once anything was decided, else unavailable."""
         if self.refusal is not None:
             return self.refusal
-        if self.key_id is not None or self.tenant_id is not None:
-            return AccessDecision.ALLOWED
-        return AccessDecision.UNAVAILABLE
+        return AccessDecision.UNAVAILABLE if self.undecided else AccessDecision.ALLOWED
 
     def record(self, operation: str) -> DecisionRecord:
         """Build the record of the request as it stands now."""
@@ -177,6 +186,12 @@ class _Notes:
 _open_notes: ContextVar[_Notes | None] = ContextVar("harborrag_access_decision", default=None)
 
 
+def _current_notes() -> _Notes | None:
+    """Return the notes of the open scope, or ``None`` outside one or after it closed."""
+    notes = _open_notes.get()
+    return None if notes is None or notes.closed else notes
+
+
 @asynccontextmanager
 async def access_decision(
     telemetry: AccessTelemetry, *, transport: Transport, operation: str | None = None
@@ -186,7 +201,10 @@ async def access_decision(
     The outermost scope emits one record on exit, but only once an operation is named. A scope
     opened inside another adds only its operation, and only when none is named yet. An
     exception that leaves the block is noted as a refusal when it is an access error, then
-    re-raised unchanged. A record the telemetry fails to take is logged and dropped.
+    re-raised unchanged. A request cancelled before anything was decided, such as a client
+    that hangs up during the key lookup, leaves no record. A task that outlives the scope adds
+    nothing to it, and may open a scope of its own. A record the telemetry fails to take is
+    logged and dropped.
 
     Args:
         telemetry: Where the record goes.
@@ -196,7 +214,7 @@ async def access_decision(
     Yields:
         None: Control while the request runs.
     """
-    outer = _open_notes.get()
+    outer = _current_notes()
     if outer is not None:
         if outer.operation is None:
             outer.operation = operation
@@ -205,12 +223,17 @@ async def access_decision(
         return
     notes = _Notes(telemetry, transport, operation, started=time.perf_counter())
     token = _open_notes.set(notes)
+    cancelled = False
     try:
         with _refusals_noted():
             yield
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
+        notes.closed = True
         _open_notes.reset(token)
-        if notes.operation is not None:
+        if notes.operation is not None and not (cancelled and notes.undecided):
             with _failures_logged(_Recording.DECISION):
                 telemetry.record_decision(notes.record(notes.operation))
 
@@ -265,7 +288,7 @@ def name_operation(operation: str) -> None:
     Args:
         operation: The operation the request runs, such as a route or tool name.
     """
-    notes = _open_notes.get()
+    notes = _current_notes()
     if notes is not None:
         notes.operation = operation
 
@@ -279,7 +302,7 @@ def note_caller(access: CallerAccess) -> None:
     Args:
         access: The caller the key acts for.
     """
-    notes = _open_notes.get()
+    notes = _current_notes()
     if notes is None or notes.key_id is not None:
         return
     with _failures_logged(_Recording.CALLER):
@@ -302,7 +325,7 @@ def note_context(context: AccessContext, narrowing: Narrowing) -> None:
         context: The context the access check built.
         narrowing: The projects and sources the request named.
     """
-    notes = _open_notes.get()
+    notes = _current_notes()
     if notes is None:
         return
     with _failures_logged(_Recording.CONTEXT):
@@ -320,7 +343,7 @@ def note_final_check(*, kept: int, dropped: Mapping[DropReason, int]) -> None:
         kept: Candidates the final check kept.
         dropped: Candidates it dropped, per reason.
     """
-    notes = _open_notes.get()
+    notes = _current_notes()
     if notes is None:
         return
     with _failures_logged(_Recording.FINAL_CHECK):
@@ -357,7 +380,7 @@ def note_refusal(error: BaseException) -> None:
     Args:
         error: The error the request failed with.
     """
-    notes = _open_notes.get()
+    notes = _current_notes()
     if notes is None:
         return
     with _failures_logged(_Recording.REFUSAL):
@@ -374,7 +397,7 @@ def note_check_refusal(error: BaseException) -> None:
     Args:
         error: The error the access check raised.
     """
-    notes = _open_notes.get()
+    notes = _current_notes()
     if notes is None:
         return
     with _failures_logged(_Recording.REFUSAL):
@@ -386,7 +409,7 @@ def note_invalid_request() -> None:
 
     An access refusal noted before it stands. Does nothing outside a scope.
     """
-    notes = _open_notes.get()
+    notes = _current_notes()
     if notes is not None and notes.refusal is None:
         notes.refusal = AccessDecision.INVALID_REQUEST
 
@@ -399,7 +422,7 @@ def _refuse(notes: _Notes, outcome: AccessOutcome | None) -> None:
 
 def current_operation() -> str | None:
     """Return the operation of the open scope, or ``None`` outside a scope or before naming."""
-    notes = _open_notes.get()
+    notes = _current_notes()
     return None if notes is None else notes.operation
 
 

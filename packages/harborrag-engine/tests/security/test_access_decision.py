@@ -399,6 +399,113 @@ async def test_nothing_decided_is_unavailable(telemetry: RecordingAccessTelemetr
 
 
 @pytest.mark.asyncio
+async def test_a_request_cancelled_before_its_key_is_checked_leaves_no_record(
+    telemetry: RecordingAccessTelemetry,
+) -> None:
+    """A client that hangs up during the key lookup says nothing about the permission store.
+
+    Kills: ``unavailable`` recorded for it, which counts a hang-up as a store outage.
+    """
+    lookup_started = asyncio.Event()
+
+    async def protected_request() -> None:
+        async with access_decision(telemetry, transport=Transport.HTTP):
+            name_operation(OPERATION)
+            lookup_started.set()
+            await asyncio.Event().wait()
+
+    request = asyncio.create_task(protected_request())
+    await lookup_started.wait()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    assert telemetry.records == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal", "expected"),
+    [
+        pytest.param(None, AccessDecision.ALLOWED, id="caller_known"),
+        pytest.param(
+            HarborAuthorizationUnavailableError("permission store unavailable"),
+            AccessDecision.UNAVAILABLE,
+            id="store_outage_noted",
+        ),
+    ],
+)
+async def test_a_request_cancelled_after_a_decision_keeps_its_record(
+    store: InMemoryAccessStore,
+    telemetry: RecordingAccessTelemetry,
+    refusal: Exception | None,
+    expected: AccessDecision,
+) -> None:
+    """Kills: every cancelled request left out, which hides decisions and a real outage."""
+    access = await _caller(store, "hr.user")
+
+    with pytest.raises(asyncio.CancelledError):
+        async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+            if refusal is None:
+                note_caller(access)
+            else:
+                note_refusal(refusal)
+            raise asyncio.CancelledError
+
+    assert [record.decision for record in telemetry.records] == [expected]
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_outlives_its_request_writes_nothing_into_the_closed_scope(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """A task left running copied the request's scope and reports outside it once it closed.
+
+    Kills: the notes still taken after the record was emitted, which reports the late caller
+    to the telemetry, and the closed request's operation still named for the late work.
+    """
+    access = await _caller(store, "hr.user")
+    request_ended = asyncio.Event()
+
+    async def late_work() -> str | None:
+        await request_ended.wait()
+        note_caller(access)
+        return current_operation()
+
+    async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+        late = asyncio.create_task(late_work())
+    request_ended.set()
+
+    assert await late is None
+    assert telemetry.key_ids == []
+    assert [record.key_id for record in telemetry.records] == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_scope_opened_after_its_request_ended_emits_its_own_record(
+    store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
+) -> None:
+    """Kills: a scope nested in the closed one, whose decision is then lost."""
+    access = await _caller(store, "hr.user")
+    request_ended = asyncio.Event()
+
+    async def late_request() -> None:
+        await request_ended.wait()
+        async with access_decision(telemetry, transport=Transport.SDK, operation="read_document"):
+            note_caller(access)
+
+    async with access_decision(telemetry, transport=Transport.HTTP, operation=OPERATION):
+        late = asyncio.create_task(late_request())
+    request_ended.set()
+    await late
+
+    assert [(record.operation, record.decision) for record in telemetry.records] == [
+        (OPERATION, AccessDecision.UNAVAILABLE),
+        ("read_document", AccessDecision.ALLOWED),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_record_holds_ids_and_counts_only(
     store: InMemoryAccessStore, telemetry: RecordingAccessTelemetry
 ) -> None:
