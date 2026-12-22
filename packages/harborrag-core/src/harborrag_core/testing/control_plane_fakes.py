@@ -295,6 +295,11 @@ class FakeConnectionRevisionRepository:
             if tenant == tenant_id and snapshot.source_key == source_key
         ]
 
+    async def delete_for_source(self, *, tenant_id: str, source_key: str) -> None:
+        """Drop the snapshots of one connection."""
+        for snapshot in await self.list_for_source(tenant_id=tenant_id, source_key=source_key):
+            del self.revisions[(tenant_id, snapshot.fingerprint)]
+
 
 @dataclass(slots=True)
 class FakeJobRepository:

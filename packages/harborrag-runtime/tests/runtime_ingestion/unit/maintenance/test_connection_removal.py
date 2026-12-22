@@ -29,6 +29,7 @@ def _service(
             side_effect=[["doc-1", "doc-2"] for _ in cleanup_batches] + [[]]
         ),
         source_scope_ids=AsyncMock(return_value=["scope-a", "scope-b"]),
+        uncleaned_versions=AsyncMock(return_value=[]),
         purge=AsyncMock(),
     )
     control = SimpleNamespace(

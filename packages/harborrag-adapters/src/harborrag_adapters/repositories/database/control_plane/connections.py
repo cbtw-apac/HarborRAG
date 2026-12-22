@@ -261,6 +261,16 @@ class SqlConnectionRevisionRepository:
             rows = await session.scalars(statement)
             return [ConnectionSnapshot.from_json(row.snapshot_json) for row in rows]
 
+    async def delete_for_source(self, *, tenant_id: str, source_key: str) -> None:
+        """Delete every stored snapshot of one connection; deleting none is a no-op."""
+        async with self.sessions.begin() as session:
+            await session.execute(
+                sa.delete(ConnectionRevisionRow).where(
+                    ConnectionRevisionRow.tenant_id == tenant_id,
+                    ConnectionRevisionRow.source_key == source_key,
+                )
+            )
+
 
 def _listed(row: SourceRow) -> Connection | None:
     """Map a listed row; log and skip one that fails connection validation."""

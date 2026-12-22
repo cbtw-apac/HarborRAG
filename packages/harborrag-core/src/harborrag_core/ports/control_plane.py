@@ -238,6 +238,9 @@ class ConnectionRevisionRepositoryPort(Protocol):
     async def list_for_source(self, *, tenant_id: str, source_key: str) -> list[ConnectionSnapshot]:
         """Every stored snapshot of one connection, oldest first."""
 
+    async def delete_for_source(self, *, tenant_id: str, source_key: str) -> None:
+        """Delete every stored snapshot of one connection; deleting none is a no-op."""
+
 
 class JobRepositoryPort(Protocol):
     """Read/persist jobs and their event streams (plan §5.3, §6 job_events).
