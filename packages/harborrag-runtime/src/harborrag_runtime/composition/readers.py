@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("harborrag.runtime.composition")
 
-_POSTGRES_DSN_PREFIX = "postgresql"
+_SQLITE_DSN_PREFIX = "sqlite"
 _CONFIG_POOL_SIZE = 2
 _CONFIG_MAX_OVERFLOW = 2
 
@@ -74,7 +74,8 @@ class ReaderApplication:
 
         Raises:
             HarborConfigurationError: The access database URL is missing outside dev, or
-                is not a usable database URL.
+                the access or the control database URL is not usable. The message names
+                the setting, never its URL.
         """
         from harborrag_runtime.composition import access as access_composition
 
@@ -138,10 +139,15 @@ class ReaderApplication:
         """Build the settings provider and the tenant directory over Postgres.
 
         Both exist before :meth:`start` and share one small connection pool. The
-        settings provider is not started here.
+        settings provider is not started here. Only a SQLite URL is passed over, so a URL
+        of an unknown database is refused instead of served without the login check.
+
+        Raises:
+            HarborConfigurationError: ``HARBORRAG_CONTROL_DB_URL`` is not a valid database
+                URL, or names no installed async driver.
         """
         dsn = self.settings.control_db_url.get_secret_value()
-        if not dsn.startswith(_POSTGRES_DSN_PREFIX):
+        if dsn.startswith(_SQLITE_DSN_PREFIX):
             return
         from harborrag_adapters.repositories.database.control_plane.engine import (
             create_control_plane_engine,
@@ -149,11 +155,16 @@ class ReaderApplication:
         from harborrag_adapters.repositories.database.ingestion_control.tenant_directory import (
             SqlTenantDirectory,
         )
+        from harborrag_runtime.composition.access import CONTROL_DB_VARIABLE, url_errors_name
         from harborrag_runtime.composition.config_store import build_config_provider
 
-        self._config_engine = create_control_plane_engine(
-            dsn, pool_size=_CONFIG_POOL_SIZE, max_overflow=_CONFIG_MAX_OVERFLOW, pool_pre_ping=True
-        )
+        with url_errors_name(CONTROL_DB_VARIABLE):
+            self._config_engine = create_control_plane_engine(
+                dsn,
+                pool_size=_CONFIG_POOL_SIZE,
+                max_overflow=_CONFIG_MAX_OVERFLOW,
+                pool_pre_ping=True,
+            )
         self.config_provider = build_config_provider(self.settings, engine=self._config_engine)
         self.tenant_directory = SqlTenantDirectory(self._config_engine)
 

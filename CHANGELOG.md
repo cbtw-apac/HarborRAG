@@ -183,6 +183,7 @@ server, and give each deployment its own Temporal namespace.
 - The auth failure metric counts a refused key once, and counts a key check that broke as a server error. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 - A server started from a checkout works when the Qdrant ports have been changed. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 - A server that its settings do not allow to start prints the reason instead of a traceback. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
+- A server that cannot use a database or Qdrant URL no longer prints a part of it, which could be the password. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 - The Tool Playground no longer writes an unknown tool name to the log as it was typed. [#228](https://github.com/cbtw-apac/HarborRAG/pull/228)
 
 #### Deployment

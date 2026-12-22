@@ -13,7 +13,10 @@ from acl_support import CanaryAccess, reader_callers, tenant_reader
 from catalog_support import CLOSED_ON_MCP, EXPECTED_READER_TOOLS
 from test_reader_tools import FakeReaderKnowledge
 
-from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
+from harborrag_core.contracts.errors import (
+    HarborAuthorizationUnavailableError,
+    HarborConfigurationError,
+)
 from harborrag_core.domain.retrieval import RetrievalResult
 from harborrag_core.security.grants import CallerAccess
 from harborrag_mcp_server.audit import McpAuditLog
@@ -450,7 +453,7 @@ def test_a_server_with_nothing_to_explore_refuses_to_start(tmp_path) -> None:
     )
     registry = _configured(tmp_path, disabled)
     assert explorer_tool_names(registry) == []
-    with pytest.raises(RuntimeError, match="disabled"):
+    with pytest.raises(HarborConfigurationError, match="disabled"):
         _explorer(registry)
 
 

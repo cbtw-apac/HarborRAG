@@ -405,8 +405,9 @@ caller of the old file a HarborRAG key.
 
 `harborrag-mcp` checks these settings before it serves, on both transports and
 with `--preflight`. A refused setting prints one line that names the variable
-and exits with status `2`. The line never prints a key or a token. It may show
-a value that is not secret, such as a host name or an environment:
+and exits with status `2`. The line never prints a key, a token or any part of
+a database URL. It may show a value that is not secret, such as a host name or
+an environment:
 
 - `HARBORRAG_MCP_KEY_STORE` is set to anything but `postgres`.
 - `HARBORRAG_MCP_READER_TENANT_ID` has a value.
@@ -416,10 +417,16 @@ a value that is not secret, such as a host name or an environment:
 - An HTTP bind, host name list or owner token that the auth mode does not
   allow, as [Checks before the HTTP server starts](#checks-before-the-http-server-starts)
   and [Security boundaries](#security-boundaries) describe.
-- The server cannot be built from its settings or its tool configuration, for
-  example because `HARBORRAG_ENV` is `staging` or `prod` and
-  `HARBORRAG_ACCESS_DB_URL` is missing. `--preflight` prints the same reason and
-  exits with status `1`.
+- `HARBORRAG_CONTROL_DB_URL` or `HARBORRAG_ACCESS_DB_URL` cannot be used. Start
+  each URL with `postgresql+asyncpg://`, and percent-encode the characters of
+  the password that have a meaning in a URL, such as `@`, `:`, `/` and `%`.
+- The server cannot be built from its other settings or its tool configuration,
+  for example because `HARBORRAG_ENV` is `staging` or `prod` and
+  `HARBORRAG_ACCESS_DB_URL` is missing, or because the configuration disables
+  every tool that `harborrag-mcp-ui` shows.
+
+For the last two, `--preflight` prints the same reason and exits with status
+`1`.
 
 A preflight that loads its settings but cannot reach a backend or read the
 permission store prints its one line and exits with status `1`. `mcp.sh`

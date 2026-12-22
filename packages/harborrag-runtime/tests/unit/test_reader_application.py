@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -461,6 +462,36 @@ async def test_reader_application_offers_a_tenant_directory_only_over_postgres()
     finally:
         await over_postgres.aclose()
         await over_sqlite.aclose()
+
+
+@pytest.mark.parametrize(
+    ("url", "problem"),
+    [
+        ("postgresql+asyncpg://mcp:url-a@b:url-secret/c@db.internal/x", "is not a valid"),
+        ("postgresql+asyncpg//mcp:url-secret@db.internal/x", "is not a valid"),
+        ("url-secret-pasted-as-the-url", "is not a valid"),
+        ("postgresql://mcp:url-secret@db.internal/x", "names no installed async"),
+        ("postgres://mcp:url-secret@db.internal/x", "names no installed async"),
+    ],
+    ids=["unencoded_password", "unparsable", "not_a_url", "no_async_driver", "unknown_database"],
+)
+def test_reader_application_names_an_unusable_control_url_and_never_quotes_it(
+    url: str, problem: str
+) -> None:
+    """A control database URL no engine can be built from is refused by the setting's name.
+
+    Kills: the engine built outside the check the access URL passes, and a URL of an unknown
+    scheme taken for SQLite, whose login is then never checked.
+    """
+    settings = RuntimeSettings(control_db_url=SecretStr(url), access_db_url=_POSTGRES_URL)
+
+    with pytest.raises(HarborConfigurationError) as refused:
+        open_reader_application(settings)
+
+    assert str(refused.value).startswith(f"HARBORRAG_CONTROL_DB_URL {problem}")
+    text = "".join(traceback.format_exception(refused.value))
+    assert "url-secret" not in text
+    assert "db.internal" not in text
 
 
 def test_mcp_factory_uses_reader_application_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
