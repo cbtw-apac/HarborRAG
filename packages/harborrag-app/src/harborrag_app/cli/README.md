@@ -152,7 +152,7 @@ The loading is in `environment.py`:
   `HARBORRAG_SECRETS_ENCRYPTION_KEY` that database's secrets are stored under. The
   `POSTGRES_*` values alone never select the database. From the checkout's `env/.env.api`
   it reads only `HARBORRAG_CORPUS_ACCESS_MODE`, `HARBORRAG_CORPUS_SHARED_TENANT_ID` and
-  `HARBORRAG_TENANT_ID`, so `chat` reads the corpus in the mode the API does; blank values
+  `HARBORRAG_TENANT_ID`, so `doctor` reports the corpus mode the API has; blank values
   are skipped. The tenant is the last default before `DEFAULT`, below `--tenant`, an
   exported `HARBORRAG_TENANT_ID` and the profile, and is never exported to the process
   environment.
@@ -247,8 +247,8 @@ the `HARBORRAG_` variables it reads most often; every runtime variable is in the
 | `HARBORRAG_OBJECT_STORE_SECRET_ACCESS_KEY` | unset | Object-store credential |
 | `HARBORRAG_STORAGE_NAMESPACE_PREFIX` | `harborrag` | Per-tenant store namespace `{prefix}_{tenant_id}`: Qdrant collection stem, FalkorDB graph, object-store key prefix |
 | `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph projection name |
-| `HARBORRAG_CORPUS_ACCESS_MODE` | `source_acl` | Whether chat retrieval reads the shared corpus or the caller's source permissions; the shipped `env-example/.env.api.example` sets `tenant_shared`, and a checkout's CLI reads it from `env/.env.api` |
-| `HARBORRAG_CORPUS_SHARED_TENANT_ID` | unset | Tenant whose retrieval reads the shared corpus in `tenant_shared` mode |
+| `HARBORRAG_CORPUS_ACCESS_MODE` | `source_acl` | Corpus mode that `doctor` reports; it does not change what chat reads. The shipped `env-example/.env.api.example` sets `tenant_shared`, and a checkout's CLI reads it from `env/.env.api` |
+| `HARBORRAG_CORPUS_SHARED_TENANT_ID` | unset | Tenant in `tenant_shared` mode, or `*` for every tenant |
 | `HARBORRAG_LOG_LEVEL` | `WARNING` for the CLI | Diagnostic logging |
 
 From a checkout the CLI reads only the two corpus-mode lines and the tenant line of

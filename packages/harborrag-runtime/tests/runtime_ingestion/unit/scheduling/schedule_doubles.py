@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from harborrag_core.base import utc_now
 from harborrag_core.config_store.levels import SettingsLevel
 from harborrag_core.config_store.resolution import EffectiveSettings, EffectiveValue
 from harborrag_core.contracts.errors import (
@@ -16,6 +17,7 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.domain.schedule import (
     RECENT_SLOT_LIMIT,
+    EndedRun,
     Schedule,
     ScheduleFilter,
     SchedulePause,
@@ -34,7 +36,8 @@ class FakeSchedules:
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str], Schedule] = {}
         self.slots: dict[tuple[str, str], list[ScheduleSlot]] = {}
-        self.waiting: set[tuple[str, str]] = set()
+        self.waiting: dict[tuple[str, str], datetime] = {}
+        self.counted: set[tuple[str, str, EndedRun]] = set()
 
     async def get(self, *, tenant_id: str, schedule_id: str) -> Schedule | None:
         return self.rows.get((tenant_id, schedule_id))
@@ -120,22 +123,36 @@ class FakeSchedules:
         if current is not None:
             self.rows[(tenant_id, schedule_id)] = replace(current, next_run_at=next_run_at)
 
-    async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
+    async def record_run_outcome(
+        self, *, tenant_id: str, schedule_id: str, failed: bool, run: EndedRun | None
+    ) -> int:
         current = self.rows.get((tenant_id, schedule_id))
         if current is None:
             return 0
+        if run is not None:
+            counted = (tenant_id, schedule_id, run)
+            if counted in self.counted or run.submitted_at < current.created_at:
+                return current.consecutive_failures
+            self.counted.add(counted)
         failures = current.consecutive_failures + 1 if failed else 0
         self.rows[(tenant_id, schedule_id)] = replace(current, consecutive_failures=failures)
         return failures
 
-    async def claim_queue(self, *, tenant_id: str, schedule_id: str) -> bool:
-        if (tenant_id, schedule_id) in self.waiting:
+    async def claim_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> bool:
+        key = (tenant_id, schedule_id)
+        recorded = any(
+            slot.due_at == due_at and not slot.manual for slot in self.slots.get(key, [])
+        )
+        if key in self.waiting or recorded:
             return False
-        self.waiting.add((tenant_id, schedule_id))
+        self.waiting[key] = due_at
         return True
 
-    async def release_queue(self, *, tenant_id: str, schedule_id: str) -> None:
-        self.waiting.discard((tenant_id, schedule_id))
+    async def release_queue(
+        self, *, tenant_id: str, schedule_id: str, due_at: datetime | None
+    ) -> None:
+        if due_at is not None and self.waiting.get((tenant_id, schedule_id)) == due_at:
+            del self.waiting[(tenant_id, schedule_id)]
 
     async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
         if (tenant_id, schedule_id) in self.rows:
@@ -238,7 +255,7 @@ class FakeRuns:
             task_id=task_id,
             source_scope_id="scope-1",
             status=status,
-            submitted_at=submitted_at,
+            submitted_at=submitted_at or utc_now(),
             request={"tenant_id": tenant_id, **request},
             summary={"error_code": "connector_auth"},
         )

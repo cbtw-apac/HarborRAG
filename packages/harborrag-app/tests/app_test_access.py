@@ -1,9 +1,9 @@
 """API keys and access administration over the in-memory access store, for the app tests.
 
 Every fixture builds its own store and keys, so a revoked key or a failing store never
-reaches another test. ``canary_client`` serves the app over the canary search world
-instead, optionally with a ``RecordingAccessTelemetry`` that keeps each access decision.
-People are synthetic and use ``example.com``.
+reaches another test. ``canary_client`` serves the app over a canary world instead, the
+embedded search world or the live one, optionally with a ``RecordingAccessTelemetry`` that
+keeps each access decision. People are synthetic and use ``example.com``.
 
 Typical usage example:
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import pytest
 from app_test_fixtures import MockAppService
@@ -43,6 +43,7 @@ from harborrag_runtime.config.settings import RuntimeSettings
 
 if TYPE_CHECKING:
     from harborrag_runtime.testing.acl_world import CanarySearchWorld
+    from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
 
 KEY_ENVIRONMENT = "dev"
 """Environment of every key; the app tests run with ``HARBORRAG_ENV=dev``."""
@@ -194,6 +195,19 @@ class StubAccessAdminResources:
         """Do nothing: no engine to close."""
 
 
+class ServedWorld(Protocol):
+    """A canary world the app is served over: the embedded search world or the live one."""
+
+    @property
+    def access(self) -> AccessService:
+        """The access service the world's key check, access check and final check use."""
+        ...
+
+    def runtime(self, chat: FakeChatFacade) -> FakeRuntime:
+        """Return a runtime handle whose retrieval and knowledge facades read the world."""
+        ...
+
+
 def access_fixture(corpus: CanaryCorpus = CANARY_CORPUS) -> AccessFixture:
     """Build a store from ``corpus`` and an access service over it with a fake clock."""
     store, keys = InMemoryAccessStore.from_corpus(corpus, environment=KEY_ENVIRONMENT)
@@ -221,26 +235,47 @@ def bearer(raw_key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {raw_key}"}
 
 
-@asynccontextmanager
-async def canary_client(
-    world: CanarySearchWorld,
-    service: MockAppService | None = None,
-    *,
-    telemetry: AccessTelemetry | None = None,
-) -> AsyncIterator[AsyncClient]:
-    """Serve the app over the canary search world, started in the caller's event loop.
+def canary_admin(world: CanarySearchWorld) -> AccessAdminService:
+    """Return an access admin service over the canary search world's own store.
 
-    ``TestClient`` runs the app on a loop of its own, while the world's embedded Qdrant
-    client belongs to the loop that opened it, so the lifespan and the client run here.
-    The key check uses ``world.access``, the access service the world's final check reads,
-    access administration reads and writes ``world.store``, and the app service searches and
-    chats through the world's real retrieval facade. Chat keeps every passage retrieval
-    returns, over one connection per corpus source. The patches are undone when the block
-    exits.
+    A key it revokes leaves ``world.access``'s cache at once.
 
     Args:
-        world: An opened canary search world.
+        world: An opened canary search world, read through its in-memory store.
+
+    Returns:
+        A service that issues ``dev`` keys and audits into ``world.store``.
+    """
+    return AccessAdminService(
+        world.store,
+        world.store,
+        AccessAdminOptions(environment=KEY_ENVIRONMENT),
+        forget_key=world.access.forget_key,
+    )
+
+
+@asynccontextmanager
+async def canary_client(
+    world: ServedWorld,
+    service: MockAppService | None = None,
+    *,
+    admin: AccessAdminService,
+    telemetry: AccessTelemetry | None = None,
+) -> AsyncIterator[AsyncClient]:
+    """Serve the app over a canary world, started in the caller's event loop.
+
+    ``TestClient`` runs the app on a loop of its own, while the world's Qdrant and database
+    clients belong to the loop that opened it, so the lifespan and the client run here.
+    The key check uses ``world.access``, the access service the world's final check reads,
+    the admin routes use ``admin``, and the app service searches and chats through the
+    world's real retrieval facade. Chat keeps every passage retrieval returns, over one
+    connection per corpus source. The patches are undone when the block exits.
+
+    Args:
+        world: An opened canary world, embedded or live.
         service: The app service to serve; a new one when ``None``.
+        admin: The access admin service of the admin routes. A key it revokes must leave
+            ``world.access``'s cache, as ``canary_admin`` and the live world's admin do.
         telemetry: Where the app sends each request's access decision; the process's
             shared access telemetry when ``None``.
 
@@ -267,14 +302,7 @@ async def canary_client(
         patch.setattr(
             api_app,
             "select_access_admin_service",
-            lambda *, forget_key: StubAccessAdminResources(
-                AccessAdminService(
-                    world.store,
-                    world.store,
-                    AccessAdminOptions(environment=KEY_ENVIRONMENT),
-                    forget_key=forget_key,
-                )
-            ),
+            lambda *, forget_key: StubAccessAdminResources(admin),
         )
         app = create_fastapi_app(ApiSettings())
         if telemetry is not None:

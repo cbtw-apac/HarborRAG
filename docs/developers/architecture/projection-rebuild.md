@@ -117,18 +117,17 @@ repeats context headers.
 ## Access control is not projected
 
 `security.permission_set_id` and `visibility` stay on the `ChunkRecord` in the object store;
-they are not projected as grants into Qdrant or FalkorDB. Under the default
-`HARBORRAG_CORPUS_ACCESS_MODE=source_acl`, retrieval gets an allowlist of authorized documents
-from the canonical permission repository before vector ranking, and checks it again before it
-returns candidates. Missing or expired permission snapshots deny access.
+they are not projected as grants into Qdrant or FalkorDB. Each vector point carries its
+document's labels instead: the tenant, the project and the source. The vector search filters
+on the labels the caller's scope covers, and a caller without a scope gets no results.
 `AuthoritativeProjectionSearch` handles version activeness; the surrounding retrieval service
 applies access control.
 
 Connectors do not synchronize permission snapshots yet, and 2.0.0 has no command, route or
 tool that imports them (the runtime function `import_permissions` in
-`harborrag_runtime/topology/security_operations.py` has no operator entry point). Run a tenant
-whose corpus is deliberately shared in `tenant_shared` mode; see
-[Shared corpus access](../../users/detailed-guides/mcp-server/server-operations.md#shared-corpus-access).
+`harborrag_runtime/topology/security_operations.py` has no operator entry point). Searches do
+not read them; see
+[Read access inside a tenant](../../users/configuration/workspace-mode.md#read-access-inside-a-tenant).
 
 ## Entering the graph
 

@@ -21,7 +21,13 @@ from harborrag_core.domain.member import Member
 from harborrag_core.domain.pending_effect import PendingControlPlaneEffect
 from harborrag_core.domain.project import Project
 from harborrag_core.domain.provider import Provider
-from harborrag_core.domain.schedule import Schedule, ScheduleFilter, SchedulePause, ScheduleSlot
+from harborrag_core.domain.schedule import (
+    EndedRun,
+    Schedule,
+    ScheduleFilter,
+    SchedulePause,
+    ScheduleSlot,
+)
 from harborrag_core.domain.settings import WorkspaceSettings
 from harborrag_core.security.context import AccessContext
 
@@ -528,27 +534,59 @@ class ScheduleRepositoryPort(Protocol):
     ) -> None:
         """Store the next slot time read from the timer; a missing schedule is a no-op."""
 
-    async def record_run_outcome(self, *, tenant_id: str, schedule_id: str, failed: bool) -> int:
+    async def record_run_outcome(
+        self, *, tenant_id: str, schedule_id: str, failed: bool, run: EndedRun | None
+    ) -> int:
         """Count a failed run, or reset the count after a successful one.
+
+        A run is counted once: repeating the call with it changes nothing, also after any
+        number of other runs were counted or the schedule was resumed. A run submitted
+        before the schedule was created belongs to a deleted schedule with the same ID,
+        so it changes nothing either.
 
         Args:
             tenant_id: Tenant that owns the schedule.
             schedule_id: Schedule whose run ended.
             failed: The run failed; False resets the count.
+            run: The run, or None for a start that was refused before it had one, which
+                every call counts.
 
         Returns:
-            ``consecutive_failures`` after the change; 0 for a missing schedule.
+            ``consecutive_failures`` as stored after the call; 0 for a missing schedule.
         """
 
-    async def claim_queue(self, *, tenant_id: str, schedule_id: str) -> bool:
-        """Mark that one slot waits for the connection's run; False when one already waits.
+    async def claim_queue(self, *, tenant_id: str, schedule_id: str, due_at: datetime) -> bool:
+        """Mark that a slot waits for the connection's run, unless another one does.
 
         A mark older than ``QUEUE_WAIT_LIMIT`` plus an hour no longer holds the place,
-        so a slot whose release was lost cannot block queueing for good.
+        so a slot whose release was lost cannot block queueing for good. A mark that names
+        no slot, as releases before 2.1.0 stored it, holds the place like any other.
+
+        Args:
+            tenant_id: Tenant that owns the schedule.
+            schedule_id: Schedule whose slot waits.
+            due_at: When the slot came due, which names it.
+
+        Returns:
+            Whether the slot now holds the place; False also when the slot is already
+            recorded, since a slot settled as failed must not wait, or when the
+            schedule is missing.
         """
 
-    async def release_queue(self, *, tenant_id: str, schedule_id: str) -> None:
-        """Clear the waiting-slot mark; a missing schedule is a no-op."""
+    async def release_queue(
+        self, *, tenant_id: str, schedule_id: str, due_at: datetime | None
+    ) -> None:
+        """Clear the waiting-slot mark of one slot; another slot keeps its own.
+
+        A mark that names no slot was stored by a release before 2.1.0. It is cleared too,
+        unless it was set before ``due_at``, when this slot could not have set it yet.
+
+        Args:
+            tenant_id: Tenant that owns the schedule.
+            schedule_id: Schedule whose slot no longer waits.
+            due_at: When the slot came due, which names it. None, from a slot that a
+                release before 2.1.0 was giving up, clears only a mark that names no slot.
+        """
 
     async def record_slot(self, *, tenant_id: str, schedule_id: str, slot: ScheduleSlot) -> None:
         """Append a slot and keep only the newest ``RECENT_SLOT_LIMIT``; a missing schedule is a no-op."""

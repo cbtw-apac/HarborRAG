@@ -2,7 +2,8 @@
 
 Every key is checked by the access service; nothing here stores or compares a key
 itself. A verifier answers ``None`` for every refused bearer, so FastMCP sends one 401,
-and it never logs or keeps the presented key.
+and it never logs or keeps the presented key. A key that could not be checked under load is
+not refused: ``KeyChecksBusyError`` leaves every verifier here, and the request gets a 503.
 """
 
 from __future__ import annotations
@@ -35,8 +36,9 @@ def create_access_key_verifier(access: AccessService) -> TokenVerifier:
     at most 60 seconds. Every bad key gets ``None``, so FastMCP answers the same 401.
     When the store cannot be read, a well-formed key still opens the session, with a
     token whose calls answer unavailable. A key that was not checked because too many
-    unknown ones wait is refused, or a flood of invented keys would open sessions until
-    none is left for real ones. A malformed bearer never reaches the store.
+    unknown ones wait raises ``KeyChecksBusyError``, so its request is answered 503 and
+    opens no session: a flood of invented keys would leave none for real ones. A malformed
+    bearer never reaches the store.
     Any other failure is logged by type only and denies the request. Each token binds
     its MCP session to a digest of the presented key, the same in an outage.
 
@@ -46,19 +48,22 @@ def create_access_key_verifier(access: AccessService) -> TokenVerifier:
     Returns:
         The token verifier.
     """
-    from fastmcp.server.auth import AccessToken, TokenVerifier
+    from fastmcp.server.auth import AccessToken
 
     from harborrag_mcp_server.server.callers import KeyAccessToken, session_binder
+    from harborrag_mcp_server.server.key_checks import KeyVerifier
 
     bind = session_binder()
 
-    class AccessKeyVerifier(TokenVerifier):
+    class AccessKeyVerifier(KeyVerifier):
         async def verify_token(self, token: str) -> AccessToken | None:
             try:
                 return KeyAccessToken.for_caller(
                     await access.context_for_key(token), session_binding=bind(token)
                 )
-            except (HarborAuthError, KeyChecksBusyError):
+            except KeyChecksBusyError:
+                raise
+            except HarborAuthError:
                 return None
             except HarborAuthorizationUnavailableError as exc:
                 parsed = parse_key(token)
@@ -82,15 +87,22 @@ def create_access_key_verifier(access: AccessService) -> TokenVerifier:
 def create_counting_verifier(verifier: TokenVerifier, telemetry: McpTelemetry) -> TokenVerifier:
     """Count every bearer token ``verifier`` refuses, then answer exactly as it does.
 
+    A key it could not check under load is neither refused nor a verifier failure, so it is
+    not counted here.
+
     Wrap the outermost verifier only. Inside a composite, a token one verifier
     refuses can still be accepted by the next.
     """
-    from fastmcp.server.auth import AccessToken, TokenVerifier
+    from fastmcp.server.auth import AccessToken
 
-    class CountingVerifier(TokenVerifier):
+    from harborrag_mcp_server.server.key_checks import KeyVerifier
+
+    class CountingVerifier(KeyVerifier):
         async def verify_token(self, token: str) -> AccessToken | None:
             try:
                 access = await verifier.verify_token(token)
+            except KeyChecksBusyError:
+                raise
             except Exception:
                 telemetry.record_auth_failure(AuthFailureReason.VERIFIER_ERROR)
                 raise
@@ -109,12 +121,14 @@ def create_composite_verifier(verifiers: Sequence[TokenVerifier]) -> TokenVerifi
     editor while every tool call presents a key. Each verifier applies its own claims, and
     nothing is merged.
     """
-    from fastmcp.server.auth import AccessToken, TokenVerifier
+    from fastmcp.server.auth import AccessToken
+
+    from harborrag_mcp_server.server.key_checks import KeyVerifier
 
     if not verifiers:
         raise ValueError("composite verifier needs at least one verifier")
 
-    class CompositeVerifier(TokenVerifier):
+    class CompositeVerifier(KeyVerifier):
         async def verify_token(self, token: str) -> AccessToken | None:
             for verifier in verifiers:
                 access = await verifier.verify_token(token)

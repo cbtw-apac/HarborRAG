@@ -7,17 +7,19 @@ from __future__ import annotations
 
 import secrets
 import tempfile
-from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, TypedDict, Unpack
 
 import httpx
+import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.server import telemetry as fastmcp_telemetry
 from pydantic import SecretStr
 from starlette.middleware import Middleware
 
@@ -53,7 +55,7 @@ from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_engine.tools.retrieval_inputs import TENANT_PROPERTY
 from harborrag_mcp_server.audit import McpAuditLog
 from harborrag_mcp_server.configuration import McpConfiguration, McpConfigurationStore
-from harborrag_mcp_server.server import McpServer, create_mcp_server
+from harborrag_mcp_server.server import McpServer, create_explorer_server, create_mcp_server
 from harborrag_mcp_server.server.api_keys import (
     create_access_key_verifier,
     create_composite_verifier,
@@ -72,10 +74,13 @@ from harborrag_runtime.observability.mcp_telemetry import McpTelemetry, shared_m
 from harborrag_runtime.testing.chat_fakes import FakeChatFacade
 
 if TYPE_CHECKING:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import ReadableSpan
     from starlette.applications import Starlette
 
     from harborrag_core.ports.reader import ReaderServices
-    from harborrag_runtime.testing.acl_world import CanarySearchWorld
+    from harborrag_runtime.retrieval.facades import KnowledgeFacade
+    from harborrag_runtime.testing.chat_fakes import FakeRuntime
 
 MCP_PATH = "/mcp"
 BASE_URL = "http://testserver"
@@ -205,14 +210,29 @@ def verified_app(access: CanaryAccess) -> Starlette:
     return app
 
 
-def served_app(  # noqa: PLR0913 - each keyword replaces one part of the served registry
-    access: CanaryAccess,
-    *,
-    tools: list[BaseTool] | None = None,
-    owner_token: str | None = None,
-    configuration: McpConfiguration | None = None,
-    access_telemetry: AccessTelemetry | None = None,
-    telemetry: McpTelemetry | None = None,
+class ServedParts(TypedDict, total=False):
+    """The parts of a served registry a test may replace; each one omitted keeps its default.
+
+    Attributes:
+        tools: The catalog to serve; the reader catalog over no runtime when omitted.
+        owner_token: A static owner token accepted beside the keys; keys only when omitted.
+        configuration: The tool configuration in force when the tools are registered; the
+            empty one when omitted.
+        access_telemetry: Takes the registry's access decision records; the process's
+            shared access telemetry when omitted.
+        telemetry: Traces and counts the registry's tool calls; the process's shared MCP
+            telemetry when omitted. The key verifier always counts into the shared one.
+    """
+
+    tools: list[BaseTool]
+    owner_token: str
+    configuration: McpConfiguration
+    access_telemetry: AccessTelemetry
+    telemetry: McpTelemetry
+
+
+def served_app(
+    access: CanaryAccess | AccessService, **parts: Unpack[ServedParts]
 ) -> tuple[Starlette, McpServer]:
     """Serve a registry that opens every call through ``access``, as ``verified_app`` serves it.
 
@@ -220,36 +240,34 @@ def served_app(  # noqa: PLR0913 - each keyword replaces one part of the served 
     in a second; ``test_request_limits.py`` covers the limits.
 
     Args:
-        access: The permission store and access service the verifier and the registry read.
-        tools: The catalog to serve; the reader catalog over no runtime when omitted.
-        owner_token: A static owner token accepted beside the keys, or ``None`` for keys only.
-        configuration: The tool configuration in force when the tools are registered; the
-            empty one when omitted.
-        access_telemetry: Takes the registry's access decision records; the process's
-            shared access telemetry when omitted.
-        telemetry: Traces and counts the registry's tool calls; the process's shared MCP
-            telemetry when omitted. The key verifier always counts into the shared one.
+        access: The access service the verifier and the registry read, or the canary access
+            that holds it.
+        **parts: The parts of the registry to replace, as ``ServedParts`` names them.
 
     Returns:
         The ASGI app, and the registry it serves. Enter the app's lifespan once per test.
     """
+    owner_token = parts.get("owner_token")
+    telemetry = parts.get("telemetry")
+    access_telemetry = parts.get("access_telemetry")
+    service = access if isinstance(access, AccessService) else access.service
     audit = McpAuditLog()
     registry = McpServer(
-        tools=tools,
+        tools=parts.get("tools"),
         audit=audit,
-        access=access.service,
+        access=service,
         telemetry=telemetry or shared_mcp_telemetry(),
         access_telemetry=access_telemetry or shared_access_telemetry(),
     )
     store = McpConfigurationStore(
         path=UNUSED_CONFIGURATION_PATH,
-        configuration=configuration or McpConfiguration(),
+        configuration=parts.get("configuration") or McpConfiguration(),
         specs=registry.catalog_specs(),
         audit=audit,
         environment={},
     )
     registry.configuration = store
-    keys = create_access_key_verifier(access.service)
+    keys = create_access_key_verifier(service)
     accepted = (
         keys
         if owner_token is None
@@ -272,29 +290,82 @@ def served_app(  # noqa: PLR0913 - each keyword replaces one part of the served 
     return app, registry
 
 
-def world_access(world: CanarySearchWorld, clock: ManualClock) -> CanaryAccess:
-    """Return the canary world's permission store, keys and access service as one ``CanaryAccess``.
-
-    The world's access service reads its wall time from the real clock. Its key cache
-    follows ``clock`` only when the world was opened with ``monotonic=clock.monotonic``.
+def explorer_app(registry: McpServer, *, owner_token: str | None = None) -> Starlette:
+    """Serve the Explorer over ``registry``, verifying every bearer as a HarborRAG key.
 
     Args:
-        world: The canary search world.
-        clock: The clock the world's key cache reads.
+        registry: The registry to serve, with its access service.
+        owner_token: The static owner token to accept beside the keys, as the launched
+            server accepts it.
 
     Returns:
-        The world's store, keys and service, with ``clock``.
+        The ASGI app. Enter its lifespan once per test.
     """
-    return CanaryAccess(store=world.store, keys=world.keys, clock=clock, service=world.access)
+    if registry.access is None:
+        raise AssertionError("the Explorer needs a registry with an access service")
+    keys = create_access_key_verifier(registry.access)
+    accepted = (
+        keys
+        if owner_token is None
+        else create_composite_verifier([create_local_token_verifier(owner_token), keys])
+    )
+    verifier = create_counting_verifier(accepted, shared_mcp_telemetry())
+    server = create_explorer_server(registry=registry, auth=verifier)
+    if not isinstance(server, FastMCP):
+        raise TypeError("create_explorer_server must return a FastMCP server")
+    return server.http_app(
+        path=MCP_PATH, middleware=[Middleware(McpAuthRefusalCounter, path=MCP_PATH)]
+    )
 
 
-def world_reader_services(world: CanarySearchWorld) -> ReaderServices:
+@contextmanager
+def fastmcp_spans_on(tracer: trace.Tracer) -> Iterator[None]:
+    """Send the server spans FastMCP itself opens to ``tracer`` while the block runs."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fastmcp_telemetry, "get_tracer", lambda version=None: tracer)
+        yield
+
+
+def span_texts(spans: Sequence[ReadableSpan]) -> list[str]:
+    """Return each finished span's name, attributes, events and status description."""
+    return [
+        repr(
+            (
+                span.name,
+                dict(span.attributes or {}),
+                [(event.name, dict(event.attributes or {})) for event in span.events],
+                span.status.description,
+            )
+        )
+        for span in spans
+    ]
+
+
+class CanaryWorld(Protocol):
+    """A canary world MCP serves: the embedded search world or the live one."""
+
+    @property
+    def access(self) -> AccessService:
+        """The access service the world's key check, access check and final check use."""
+        ...
+
+    @property
+    def knowledge(self) -> KnowledgeFacade:
+        """The world's knowledge facade, for reads by ID."""
+        ...
+
+    def runtime(self, chat: FakeChatFacade) -> FakeRuntime:
+        """Return a runtime handle whose retrieval and knowledge facades read the world."""
+        ...
+
+
+def world_reader_services(world: CanaryWorld) -> ReaderServices:
     """Return the canary world's real retrieval and knowledge facades as reader services.
 
     ``graph`` is ``None``: every graph tool is closed under ACL, so no served tool reads it.
 
     Args:
-        world: The canary search world.
+        world: The canary world, embedded or live.
 
     Returns:
         The reader services a tool catalog is built over.
@@ -303,26 +374,24 @@ def world_reader_services(world: CanarySearchWorld) -> ReaderServices:
     return SimpleNamespace(retrieval=runtime.retrieval, knowledge=world.knowledge, graph=None)
 
 
-def served_world(
-    world: CanarySearchWorld, clock: ManualClock, **kwargs: object
-) -> tuple[Starlette, McpServer]:
-    """Serve the reader catalog over the canary world, as ``served_app`` serves a catalog.
+def served_world(world: CanaryWorld, **parts: Unpack[ServedParts]) -> tuple[Starlette, McpServer]:
+    """Serve the reader catalog over a canary world, as ``served_app`` serves a catalog.
 
     Every served tool reads the world's real readers, and the key check, the access check
-    and the final check all use the world's permission store.
+    and the final check all use the world's access service. A world opened over a manual
+    monotonic clock expires its key cache only when that clock is advanced.
 
     Args:
-        world: The canary search world.
-        clock: The clock the world's key cache reads.
-        **kwargs: Further ``served_app`` arguments, such as ``configuration``.
+        world: The canary world, embedded or live.
+        **parts: Further parts of the registry to replace, such as ``configuration``.
 
     Returns:
         The ASGI app, and the registry it serves. Enter the app's lifespan once per test.
     """
     return served_app(
-        world_access(world, clock),
+        world.access,
         tools=build_reader_tool_catalog(world_reader_services(world), KnowledgeReferenceStore()),
-        **kwargs,  # type: ignore[arg-type]  # served_app's own signature types each keyword
+        **parts,
     )
 
 

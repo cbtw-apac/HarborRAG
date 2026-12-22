@@ -141,7 +141,7 @@ Each slot's `outcome` and `reason`:
 | `skipped` | `disabled_by_setting` | `schedules.enabled` is `false`. |
 | `skipped` | `connection_deleting` | The connection is being deleted. |
 | `skipped` | `reference_not_found` | The project or the connection no longer exists. |
-| `skipped` | `start_failed` | The run could not be started, for example because the database or Temporal was down. It is recorded once the database answers again, for up to about two hours after the slot came due, and does not count toward `pause_after_failures`. When the run had been registered before the failure, the slot is `started` instead, and the run starts once Temporal is back. |
+| `skipped` | `start_failed` | The run could not be started, for example because the database or Temporal was down. It is recorded once the database answers again, for up to about two hours after the slot came due, and does not count toward `pause_after_failures`. When the run had been registered before the failure, the slot is `started` instead, and the run starts once Temporal is back. A `queued` slot can be followed by this one with the same `due_at`: it no longer waits, and a later slot may. |
 | `skipped` | `null` | The run's own checks refused it, for example because the connection's stored settings no longer match its source type. The slot counts as a failed run toward `pause_after_failures`, and the API logs `Schedule slot could not start a run schedule_id=<schedule_id> error_type=<error_type>`. |
 
 A paused schedule fires no slots and records none, and a slot dropped after its catch-up
@@ -230,7 +230,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 The answer is `202` with the run, as `POST /v1/admin/ingestions` returns it, and a
 `Location` header such as `/v1/admin/ingestions/{ingestion_id}`. The slot is recorded
 with `manual: true`, and the run counts toward `pause_after_failures` like a scheduled
-one. A trigger is refused with:
+one. When the run starts but its slot cannot be stored, the answer is still `202`; the run
+is missing from `recent_slots`, and the API logs
+`Could not record the slot of a triggered run schedule_id=<schedule_id> ingestion_id=<ingestion_id>`.
+A trigger is refused with:
 
 - `409 already_running` when the connection has a run, which `details.ingestion_id`
   names;
@@ -282,7 +285,12 @@ the schedule started keeps going. Deleting a connection, or a project with
   `Paused after <n> failed runs in a row (<error_category>)`, and the API logs
   `Schedule paused after failed runs schedule_id=<schedule_id> failures=<n>`. A
   succeeded run resets the count, a cancelled run leaves it as it is, and a run still
-  going after 7 days is not counted. Resume the schedule once the cause is fixed.
+  going after 7 days is not counted. When you delete a schedule and create another with the
+  same ID, the runs of the deleted one do not count toward the new one. Resume the schedule
+  once the cause is fixed.
+- While a slot waits for a run, or follows the run it started, it rides out a database
+  outage of up to about two hours. After a longer one, a waiting slot does not start its
+  run, and a followed run is not counted.
 - Do not edit these schedules in the Temporal UI: the next write from the API replaces
   the whole Temporal Schedule.
 

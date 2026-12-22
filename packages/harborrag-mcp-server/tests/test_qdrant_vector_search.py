@@ -1,3 +1,9 @@
+"""``vector_search`` over a real Qdrant, only on the one ``HARBOR_SMOKE_QDRANT_URL`` names.
+
+The tests create and delete a collection there, so there is no default address: without the
+variable they skip before they contact anything.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -15,7 +21,7 @@ from harborrag_core.domain.retrieval import RetrievalQuery, RetrievalResult
 from harborrag_engine.tools.vector_search import VectorSearchTool
 from harborrag_runtime.sdk import RetrievalLane
 
-_DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
+QDRANT_URL_VARIABLE = "HARBOR_SMOKE_QDRANT_URL"
 SMOKE_DIMENSION = 8
 
 
@@ -24,10 +30,6 @@ def deterministic_embed(text: str, *, dim: int = SMOKE_DIMENSION) -> list[float]
     raw = [((digest[i] / 255.0) * 2.0 - 1.0) for i in range(dim)]
     magnitude = math.sqrt(sum(v * v for v in raw)) or 1.0
     return [v / magnitude for v in raw]
-
-
-def _qdrant_url() -> str:
-    return os.getenv("HARBOR_SMOKE_QDRANT_URL", _DEFAULT_QDRANT_URL).strip()
 
 
 def _collection_name() -> str:
@@ -151,13 +153,21 @@ def _sync_retrieve(
     )
 
 
+def _named_qdrant_url() -> str:
+    """Return the Qdrant the variable names, or skip when it names none."""
+    url = os.getenv(QDRANT_URL_VARIABLE, "").strip()
+    if not url:
+        pytest.skip(f"{QDRANT_URL_VARIABLE} is not set")
+    return url
+
+
 @pytest.fixture(scope="module")
 def qdrant_url() -> str:
     pytest.importorskip("qdrant_client")
 
     import httpx
 
-    url = _qdrant_url()
+    url = _named_qdrant_url()
     try:
         response = httpx.get(f"{url}/healthz", timeout=3.0)
         response.raise_for_status()
@@ -190,6 +200,20 @@ def seeded_pipeline(qdrant_url: str):
     asyncio.run(_setup())
     yield pipeline
     asyncio.run(_teardown())
+
+
+@pytest.mark.parametrize("value", [None, "", " "])
+def test_no_qdrant_is_assumed_when_none_is_named(
+    monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    """Kills the mutant where an unset variable falls back to a Qdrant on this machine."""
+    if value is None:
+        monkeypatch.delenv(QDRANT_URL_VARIABLE, raising=False)
+    else:
+        monkeypatch.setenv(QDRANT_URL_VARIABLE, value)
+
+    with pytest.raises(pytest.skip.Exception, match=QDRANT_URL_VARIABLE):
+        _named_qdrant_url()
 
 
 def test_qdrant_pipeline_returns_results(seeded_pipeline: QdrantRetrievalPipeline) -> None:
