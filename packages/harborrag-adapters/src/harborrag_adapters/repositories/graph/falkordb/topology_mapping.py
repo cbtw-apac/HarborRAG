@@ -1,9 +1,14 @@
-"""Deterministic, text-free mapping for isolated semantic build generations."""
+"""Deterministic, text-free mapping for isolated semantic build generations.
+
+Every record and link row carries the labels of the build's document. A record's
+``payload_sha256`` hashes its own fields only, so the labels never enter it.
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.topology.extraction import digest
 from harborrag_core.topology.records import (
     CanonicalAssertion,
@@ -13,6 +18,7 @@ from harborrag_core.topology.records import (
 
 
 def _validate_ownership(build: DocumentTopologyBuild, tenant_id: str) -> None:
+    """Refuse a build without identities or with observations of another owner."""
     if not tenant_id.strip() or not build.build_id.strip():
         raise ValueError("topology projection requires tenant and build identities")
     records: tuple[CanonicalMention | CanonicalAssertion, ...] = (
@@ -29,16 +35,28 @@ def _validate_ownership(build: DocumentTopologyBuild, tenant_id: str) -> None:
 
 
 def projection_rows(
-    build: DocumentTopologyBuild, tenant_id: str
+    build: DocumentTopologyBuild, tenant_id: str, *, labels: SourceLabels
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Return a semantic-v1 build's record rows and link rows, each stamped with ``labels``.
+
+    Args:
+        build: The accepted build.
+        tenant_id: Tenant that owns the build.
+        labels: Labels of the build's document.
+
+    Returns:
+        The record rows and the link rows, each sorted by key.
+    """
     _validate_ownership(build, tenant_id)
     common = {"tenant_id": tenant_id, "build_id": build.build_id}
+    stamped = labels.payload()
     nodes: dict[str, dict[str, Any]] = {}
     edges: dict[str, dict[str, str]] = {}
 
-    def node(key: str, kind: str, **values: Any) -> None:
-        payload = {**common, "record_key": key, "kind": kind, **values}
+    def node(key: str, kind: str, **values: object) -> None:
+        payload: dict[str, Any] = {**common, "record_key": key, "kind": kind, **values}
         payload["payload_sha256"] = digest(payload)
+        payload.update(stamped)
         previous = nodes.setdefault(key, payload)
         if previous != payload:
             raise ValueError("conflicting topology record identity")
@@ -47,6 +65,7 @@ def projection_rows(
         key = digest([source, target, role])
         edges[key] = {
             **common,
+            **stamped,
             "relation_key": key,
             "source": source,
             "target": target,

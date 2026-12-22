@@ -88,6 +88,11 @@ class ReindexJob(StrictModel):
         return self
 
 
+TASK_PROVENANCE_KEYS = ("actor", "actor_type")
+DEFAULT_ACTOR_TYPE = "user"
+"""Actor type of a run whose request records none."""
+
+
 class IngestionTask(StrictModel):
     task_id: str = Field(min_length=1)
     source_scope_id: str = Field(min_length=1)

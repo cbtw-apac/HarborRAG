@@ -1,11 +1,14 @@
+"""Builders for the ingestion control plane on a throwaway SQLite file."""
+
 from __future__ import annotations
 
 from pathlib import Path
 
+from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
+from harborrag_adapters.repositories.backends.sqlite import prepare_sqlite_database
 from harborrag_adapters.repositories.database.ingestion_control import (
     IngestionControlPlaneDatabase,
 )
-from harborrag_adapters.repositories.database.sqlite.client import SQLiteDBClient
 from harborrag_core.chunking import ConnectorType
 from harborrag_core.ingestion import (
     AdmissionSnapshot,
@@ -17,16 +20,31 @@ from harborrag_core.ingestion import (
     ProjectionManifest,
     SourceIdentity,
 )
+from harborrag_core.ingestion.labels import SourceLabels
+
+
+def sqlite_client(database: Path) -> SQLAlchemyDBClient:
+    """Return a database client on the SQLite file ``database``."""
+    return SQLAlchemyDBClient(
+        backend="sqlite",
+        url=prepare_sqlite_database(str(database)),
+        pool_size=None,
+        max_overflow=None,
+        pool_recycle_seconds=1800,
+        echo=False,
+    )
 
 
 def make_control_plane(tmp_path: Path) -> IngestionControlPlaneDatabase:
+    """Return a control plane that creates its tables in a file under ``tmp_path``."""
     return IngestionControlPlaneDatabase(
-        SQLiteDBClient(database=str(tmp_path / "control-plane.db")),
+        sqlite_client(tmp_path / "control-plane.db"),
         create_schema=True,
     )
 
 
 def source_identity(source_item_id: str = "page-1") -> SourceIdentity:
+    """Return a Confluence page of the ``scope-engineering`` source scope."""
     return SourceIdentity(
         tenant_id="DEFAULT",
         connector_type=ConnectorType.CONFLUENCE,
@@ -40,7 +58,18 @@ def candidate(
     content: str,
     *,
     source: SourceIdentity | None = None,
+    labels: SourceLabels | None = None,
 ) -> DocumentVersionCandidate:
+    """Return the candidate version of ``source`` that holds ``content``.
+
+    Args:
+        content: The version's text, which every fingerprint derives from.
+        source: The source item, ``source_identity()`` when omitted.
+        labels: The project and source the document is stored under, or ``None``.
+
+    Returns:
+        The candidate, not yet registered.
+    """
     selected_source = source or source_identity()
     fingerprints = ChangeFingerprintBuilder().build(
         admission=AdmissionSnapshot(source_version=content),
@@ -73,6 +102,7 @@ def candidate(
         document_version_id=version_id,
         source_identity=selected_source,
         fingerprints=fingerprints,
+        labels=labels,
     )
 
 
@@ -80,6 +110,7 @@ async def advance_to_verified(
     control_plane: IngestionControlPlaneDatabase,
     value: DocumentVersionCandidate,
 ) -> None:
+    """Register ``value`` and move it through every stage to verified, ready to publish."""
     repository = control_plane.document_versions
     await repository.create_candidate(value)
     for state in (

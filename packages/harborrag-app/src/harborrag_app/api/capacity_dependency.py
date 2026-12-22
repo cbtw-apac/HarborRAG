@@ -9,8 +9,8 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
-from harborrag_app.api.auth.dependencies import get_principal
-from harborrag_app.api.auth.principal import Principal
+from harborrag_app.api.auth.access import AuthorizedDependency
+from harborrag_app.operations.principal import Principal
 from harborrag_core.contracts.errors import HarborConnectionError, HarborDeadlineExceeded
 
 from .capacity import ApiCapacityLimiter
@@ -23,12 +23,10 @@ logger = logging.getLogger("harborrag.app.api.capacity")
 def capacity_scope_for(principal: Principal) -> CapacityScope:
     """Charge a request to its user, its credential, and its tenant.
 
-    The tenant key is the principal's single tenant id, or one shared pool
-    for wildcard (dev) and multi-tenant credentials: a per-combination key
-    would let a caller mint a private aggregate ceiling just by adding a
-    second tenant id to its token. Enforcing the aggregate against every
-    tenant in the set would be stricter still, but their keys hash to
-    different Redis Cluster slots, which would cost the atomic reservation.
+    The key check gives every HTTP principal exactly one tenant, the one the request
+    acts in, and that tenant is the key. A principal that holds several tenants falls
+    back to one shared pool. A key per combination of tenants would give its holder a
+    private aggregate ceiling.
     """
     tenant_ids = principal.tenant_ids
     tenant_id = next(iter(tenant_ids)) if len(tenant_ids) == 1 else SHARED_TENANT_KEY
@@ -40,17 +38,26 @@ def capacity_scope_for(principal: Principal) -> CapacityScope:
 
 
 async def hold_api_capacity(
-    request: Request,
-    principal: Annotated[Principal, Depends(get_principal)],
+    request: Request, authorized: AuthorizedDependency
 ) -> AsyncIterator[None]:
     """Hold a user, principal and tenant slot for the full request body.
 
     Request-scoped (FastAPI's default for yield dependencies): the lease is
     released only after the response -- for ``StreamingResponse`` bodies, after
     the last frame -- so in-flight streams keep counting against the caller.
+
+    Redis leases expire automatically. Do not replace an otherwise successful response merely
+    because best-effort cleanup failed.
+
+    Args:
+        request: The request being served.
+        authorized: The caller the key check verified.
+
+    Yields:
+        None: Nothing; the slot is held until the response ends.
     """
     limiter: ApiCapacityLimiter = request.app.state.api_capacity_limiter
-    scope = capacity_scope_for(principal)
+    scope = capacity_scope_for(authorized.principal)
     lease_id = await limiter.reserve(scope)
     try:
         yield
@@ -58,8 +65,6 @@ async def hold_api_capacity(
         try:
             await limiter.release(scope, lease_id)
         except HarborConnectionError:
-            # Redis leases expire automatically. Do not replace an otherwise
-            # successful response merely because best-effort cleanup failed.
             logger.exception("Failed to release API capacity lease")
 
 
@@ -84,10 +89,3 @@ async def require_api_capacity(
 
 
 ApiCapacityDependency = Annotated[None, Depends(require_api_capacity, scope="function")]
-
-__all__ = [
-    "ApiCapacityDependency",
-    "capacity_scope_for",
-    "hold_api_capacity",
-    "require_api_capacity",
-]

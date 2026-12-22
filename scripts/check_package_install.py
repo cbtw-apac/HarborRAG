@@ -24,9 +24,8 @@ MODULES = {
         "harborrag_adapters",
         "harborrag_adapters.connectors.registry",
         "harborrag_adapters.parsers.registry",
-        "harborrag_adapters.repositories.state.sql_base",
+        "harborrag_adapters.repositories.backends.sqlalchemy",
     ],
-    "harborrag-memory": ["harborrag_memory", "harborrag_memory.context"],
     "harborrag-engine": [
         "harborrag_engine",
         "harborrag_engine.chat.prompts",
@@ -38,11 +37,13 @@ MODULES = {
         "harborrag_runtime.sdk",
         "harborrag_runtime.config.settings",
         "harborrag_runtime.topology.summary_operations",
+        "harborrag_runtime.memory",
+        "harborrag_runtime.memory.context",
     ],
     "harborrag-app": [
         "harborrag_app",
         "harborrag_app.cli.main",
-        "harborrag_app.workflow_control",
+        "harborrag_runtime.application",
     ],
     "harborrag-mcp-server": ["harborrag_mcp_server", "harborrag_mcp_server.__main__"],
     "harborrag": ["harborrag", "harborrag_app.cli.main"],
@@ -62,7 +63,7 @@ prefix = pathlib.Path(sys.prefix).resolve()
 for name in modules:
     module = importlib.import_module(name)
     assert pathlib.Path(module.__file__).resolve().is_relative_to(prefix), module.__file__
-    if name in {'harborrag', 'harborrag_runtime', 'harborrag_memory'}:
+    if name in {'harborrag', 'harborrag_runtime', 'harborrag_runtime.memory'}:
         for attribute in module.__all__:
             getattr(module, attribute)
 for distribution in importlib.metadata.distributions():
@@ -83,6 +84,7 @@ print(f'{package}: bare installed-wheel imports and resources passed')
 
 
 def main() -> None:
+    """Install the requested wheel in a fresh environment and smoke-test it."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", choices=MODULES)
     parser.add_argument("--wheel-dir", type=Path, default=Path("dist"))

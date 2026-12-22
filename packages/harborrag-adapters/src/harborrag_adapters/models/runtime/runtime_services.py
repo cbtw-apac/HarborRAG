@@ -91,10 +91,13 @@ def build_runtime_services(
 
 
 def _budget_policy(config: ModelClientConfig, *, shared_redis: bool) -> ModelBudgetPolicy:
+    """Build the budget policy, warning when several workers would each count it alone.
+
+    Redis-backed services mean several workers, and budgets are not shared between them.
+    """
     if not config.budget.enabled:
         return NoopBudgetPolicy()
     if shared_redis:
-        # Redis-backed services mean several workers, and budgets are not shared yet.
         logger.warning(
             "Model budget windows are enforced per process: with N workers the rpm, tpm, "
             "daily and monthly limits each allow up to N times their configured value"

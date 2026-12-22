@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from prefab_ui.actions import Action
+    from prefab_ui.components import Column
 
 type ToolHandler = Callable[..., Awaitable[dict[str, Any]]]
 
@@ -30,7 +31,19 @@ SELECTOR_LABELS = {
 
 @dataclass(frozen=True, slots=True)
 class ExplorerLayout:
-    """What the rendered view offers: enabled backends, their modes, and the catalog."""
+    """What the rendered view offers: enabled backends, their modes, and the catalog.
+
+    Attributes:
+        search: The search backend, or ``None`` when no search mode is enabled.
+        read: The reading backend, or ``None`` when no reading mode is enabled.
+        browse: The listing backend, or ``None`` when no listing is enabled.
+        graph: The graph backend, or ``None`` when no graph action is enabled.
+        search_modes: The enabled search modes, in the order the view offers them.
+        browse_kinds: The enabled listings, one tab each.
+        graph_actions: The enabled graph actions.
+        top_k_limit: The largest result count the search form offers.
+        catalog: The name, capability and first sentence of each reader tool.
+    """
 
     search: ToolHandler | None
     read: ToolHandler | None
@@ -43,7 +56,38 @@ class ExplorerLayout:
     catalog: list[Any] = field(default_factory=list)
 
 
-def explorer_view(layout: ExplorerLayout, *, tenant: str, query: str, mode: str) -> Any:
+def opening_tab(layout: ExplorerLayout) -> str:
+    """Return the tab the view opens on, always one the layout renders.
+
+    Search comes first, then the first listing, then the reader, then the catalog.
+
+    Args:
+        layout: The enabled backends and their modes.
+
+    Returns:
+        The tab's value.
+    """
+    if layout.search is not None:
+        return "search"
+    if layout.browse is not None and layout.browse_kinds:
+        return layout.browse_kinds[0]
+    if layout.read is not None:
+        return "reader"
+    return "tools"
+
+
+def explorer_view(layout: ExplorerLayout, *, tenant: str, query: str, mode: str) -> Column:
+    """Render the Explorer view, with one tab for each enabled backend and the catalog.
+
+    Args:
+        layout: The enabled backends, their modes and the reader catalog.
+        tenant: The tenant the view opens in.
+        query: The search the view opens with, or an empty string.
+        mode: The search mode the view opens with.
+
+    Returns:
+        The root component of the view.
+    """
     from prefab_ui.components import (
         Alert,
         AlertDescription,
@@ -64,7 +108,7 @@ def explorer_view(layout: ExplorerLayout, *, tenant: str, query: str, mode: str)
         with Row(gap=3, align="center", justify="between"):
             with Column(gap=1):
                 Heading("HarborRAG Explorer", level=2)
-                Muted("Search, read and trace evidence through the audited MCP tools.")
+                Muted("Search and read evidence through the audited MCP tools.")
             Badge(label=str(STATE.tenant_id.default("no tenant")), variant="secondary")
         with Grid(columns=[1], gap=2):
             Input(
@@ -75,8 +119,7 @@ def explorer_view(layout: ExplorerLayout, *, tenant: str, query: str, mode: str)
         with If(STATE.error), Alert(variant="destructive", icon="circle-alert"):
             AlertTitle("Request failed")
             AlertDescription(str(STATE.error))
-        first = "search" if layout.search is not None else "documents"
-        with Tabs(name="tab", value=first):
+        with Tabs(name="tab", value=opening_tab(layout)):
             if layout.search is not None:
                 _search_tab(layout, query=query, mode=mode)
             if layout.read is not None:
@@ -99,7 +142,6 @@ def call(
     then: Sequence[Action] = (),
 ) -> Action:
     """Call a backend tool, store its result under ``key``, and surface failures."""
-
     from prefab_ui.actions import SetState, ShowToast
     from prefab_ui.actions.mcp import CallTool
     from prefab_ui.rx import ERROR, RESULT
@@ -483,6 +525,3 @@ def _tools_tab(catalog: list[Any]) -> None:
             rows=catalog,
             search=True,
         )
-
-
-__all__ = ["ExplorerLayout", "SEARCH_MODE_LABELS", "call", "explorer_view"]

@@ -17,13 +17,13 @@ from harborrag_core.ingestion import (
     BindingKind,
     IngestionTaskState,
 )
+from harborrag_core.ingestion.connector_contracts import ConnectorSkip
 from harborrag_core.storage import StorageFamily
+from harborrag_engine.ingestion.release.service import DocumentReleaseService
+from harborrag_engine.ingestion.source.models import DISCOVERY_SKIPS_KEY
+from harborrag_engine.ingestion.source.tasks import source_scan_id
 from harborrag_runtime.errors import RuntimeConfigurationError
-from harborrag_runtime.ingestion import (
-    DocumentReleaseService,
-    SourceIngestionService,
-)
-from harborrag_runtime.ingestion.source.tasks import source_scan_id
+from harborrag_runtime.ingestion import SourceIngestionService
 
 from ...fixtures.connectors import DescriptorConnector
 from ...fixtures.release import (
@@ -34,6 +34,31 @@ from ...fixtures.release import (
     build_release_service,
     source_request,
 )
+
+pytestmark = pytest.mark.unit
+
+
+def _event(caplog: pytest.LogCaptureFixture, event: str) -> logging.LogRecord:
+    """Return the one captured record of ``event``, with no dropped fields."""
+    records = [record for record in caplog.records if record.__dict__.get("event") == event]
+    assert len(records) == 1
+    assert "dropped_fields" not in records[0].__dict__
+    return records[0]
+
+
+class _SkippingConnector(DescriptorConnector):
+    """A connector whose discovery left one file out for its extension."""
+
+    @property
+    def skipped(self) -> tuple[ConnectorSkip, ...]:
+        """The file the extension filters dropped."""
+        return (
+            ConnectorSkip(
+                path="notes.txt",
+                reason="unsupported_extension",
+                detail="extension '.txt' is not allowed",
+            ),
+        )
 
 
 @pytest.mark.asyncio
@@ -80,9 +105,39 @@ async def test_source_scan_dispatches_root_and_attachment_as_documents(
             relation.relation_type == RelationType.HAS_ATTACHMENT
             for relation in resources.graph.relations.values()
         )
-        assert "Source ingestion started task_id=task-1" in caplog.text
-        assert "Source dispatch completed task_id=task-1 published=2" in caplog.text
-        assert "Source ingestion completed task_id=task-1" in caplog.text
+        assert _event(caplog, "ingestion.source_started").__dict__["task_id"] == "task-1"
+        dispatched = _event(caplog, "ingestion.dispatch_completed")
+        assert (dispatched.__dict__["task_id"], dispatched.__dict__["published_count"]) == (
+            "task-1",
+            2,
+        )
+        completed = _event(caplog, "ingestion.source_completed")
+        assert completed.levelno == logging.INFO
+        assert completed.__dict__["task_id"] == "task-1"
+        assert completed.__dict__["status"] == IngestionTaskState.COMPLETED.value
+
+
+@pytest.mark.asyncio
+async def test_finalization_logs_the_skips_as_reason_count_pairs(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    control = build_control_plane(tmp_path)
+    resources = build_release_resources(control)
+    async with control, resources.store:
+        service = SourceIngestionService(
+            control=control,
+            documents=build_release_service(resources),
+        )
+
+        with caplog.at_level(
+            logging.INFO, logger="harborrag.runtime.ingestion.source_finalization"
+        ):
+            await service.ingest(source_request("task-skips"), _SkippingConnector())
+
+    completed = _event(caplog, "ingestion.finalization_completed")
+    assert completed.__dict__["skipped_count"] == 1
+    assert completed.__dict__["skipped_reason"] == "unsupported_extension:1"
 
 
 @pytest.mark.asyncio
@@ -188,6 +243,8 @@ async def test_graceful_cancellation_converges_task_state(
             documents=build_release_service(resources),
         )
         await service.discover(source_request("task-cancel"), DescriptorConnector())
+        discovered = await control.tasks.get("task-cancel")
+        assert discovered is not None and discovered.summary["discovered"]
 
         await service.cancel("task-cancel")
         await service.cancel("task-cancel")
@@ -195,7 +252,13 @@ async def test_graceful_cancellation_converges_task_state(
         task = await control.tasks.get("task-cancel")
         assert task is not None
         assert task.status == IngestionTaskState.CANCELLED
-        assert task.summary == {"cancelled_at_safe_boundary": True}
+        assert task.summary == {
+            **discovered.summary,
+            "skipped": 0,
+            "skipped_by_reason": {},
+            DISCOVERY_SKIPS_KEY: {},
+            "cancelled_at_safe_boundary": True,
+        }
 
 
 @pytest.mark.asyncio
@@ -257,9 +320,13 @@ async def test_direct_source_ingestion_persists_terminal_discovery_failure(
 async def test_direct_ingestion_cancelled_during_discovery_releases_task_and_scan(
     tmp_path: Path,
 ) -> None:
-    # Ctrl-C on `harborrag ingest run` reaches the run as CancelledError, which an
-    # `except Exception` never sees; the scan must not stay STARTED and block the scope.
     class InterruptedConnector(DescriptorConnector):
+        """Ctrl-C during an inline ingestion leaves no scan stuck in STARTED.
+
+        Ctrl-C on `harborrag ingestions start --inline` reaches the run as CancelledError, which an
+        `except Exception` never sees; the scan must not stay STARTED and block the scope.
+        """
+
         def discover(self, query):
             del query
             raise asyncio.CancelledError
@@ -329,7 +396,7 @@ async def test_direct_ingestion_persists_a_failure_that_escapes_dispatch(
         monkeypatch.setattr(service, "_dispatch", broken_dispatch)
 
         with pytest.raises(RuntimeError, match="control plane write failed"):
-            await service.ingest(source_request("task-failed-dispatch"), DescriptorConnector())
+            await service.ingest(source_request("task-failed-dispatch"), _SkippingConnector())
 
         task = await control.tasks.get("task-failed-dispatch")
         assert task is not None
@@ -337,6 +404,7 @@ async def test_direct_ingestion_persists_a_failure_that_escapes_dispatch(
         assert task.summary == {
             "failed_stage": "dispatch",
             "error_code": "dispatch_runtimeerror",
+            DISCOVERY_SKIPS_KEY: {"unsupported_extension": 1},
         }
 
 
@@ -347,7 +415,6 @@ async def test_a_failure_to_persist_the_failure_does_not_mask_the_original_error
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """With the control DB down, the run's own error is still the one raised."""
-
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     async with control, resources.store:
@@ -373,12 +440,14 @@ async def test_a_failure_to_persist_the_failure_does_not_mask_the_original_error
         ):
             await service.ingest(source_request("task-fail-unpersisted"), DescriptorConnector())
 
-    persisted = [
-        record for record in caplog.records if "could not be persisted" in record.getMessage()
-    ]
-    assert len(persisted) == 1
-    assert persisted[0].exc_info is not None
-    assert persisted[0].exc_info[0] is ConnectionError
+    failed = _event(caplog, "ingestion.source_failed")
+    assert (failed.levelno, failed.exc_info) == (logging.ERROR, None)
+    assert (failed.__dict__["stage"], failed.__dict__["error_type"]) == ("dispatch", "RuntimeError")
+    persisted = _event(caplog, "ingestion.source_failure_record_failed")
+    assert persisted.levelno == logging.ERROR
+    assert persisted.exc_info is not None
+    assert persisted.exc_info[0] is ConnectionError
+    assert "control database unreachable" not in persisted.getMessage()
 
 
 @pytest.mark.asyncio
@@ -431,13 +500,13 @@ async def test_finalization_failure_preserves_discovery_and_dispatch_counts(
         service = SourceIngestionService(
             control=control,
             documents=build_release_service(resources),
-            relations=FailingRelationRepair(),  # type: ignore[arg-type]
+            relations=FailingRelationRepair(),  # type: ignore[arg-type]  # only repair() is called
         )
 
         with pytest.raises(RuntimeError, match="repair unavailable"):
             await service.ingest(
                 source_request("task-failed-finalization"),
-                DescriptorConnector(),
+                _SkippingConnector(),
             )
 
         task = await control.tasks.get("task-failed-finalization")
@@ -447,6 +516,7 @@ async def test_finalization_failure_preserves_discovery_and_dispatch_counts(
         assert task.summary["discovered"] == 2
         assert task.summary["admitted"] == 2
         assert task.summary["published"] == 2
+        assert task.summary[DISCOVERY_SKIPS_KEY] == {"unsupported_extension": 1}
 
 
 @pytest.mark.asyncio
@@ -454,8 +524,11 @@ async def test_inline_tasks_are_never_outbox_candidates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # An inline run creates its task in-process; if it stops before RUNNING, the
-    # API outbox must not mistake the PENDING row for an unsubmitted durable run.
+    """An inline run's PENDING task never looks like an unsubmitted durable run.
+
+    The run creates its task in-process. If it stops before RUNNING, the API
+    outbox must not submit the row again.
+    """
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     async with control, resources.store:
@@ -531,8 +604,11 @@ async def test_other_provision_validation_errors_propagate_unchanged(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Only the ensure_index schema mismatch is a configuration verdict; other
-    # validation failures (e.g. an invalid tenant or index name) keep their type.
+    """Only the ``ensure_index`` schema mismatch becomes a configuration error.
+
+    Other validation failures, such as an invalid tenant or index name, keep
+    their type.
+    """
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     async with control, resources.store:

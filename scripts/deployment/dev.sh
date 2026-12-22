@@ -25,13 +25,17 @@ Usage: scripts/deployment/dev.sh [--build] COMMAND [OPTION...]
 Commands:
   bootstrap          Create missing protected env files, then stop for review
   up [--no-worker] [--build] [--device cpu|gpu]
-                     Start data, Temporal, worker (default), and API
+                     Start data, Temporal, worker (default), and API, then
+                     refresh the MCP server's read-only accounts
   down [--volumes]   Stop API, Temporal/worker, and data services
   data               Start only PostgreSQL, Qdrant, FalkorDB, Redis, and MinIO
   temporal           Start only Temporal server services; never starts a worker
   worker [--build] [--device cpu|gpu]
                      Start only the ingestion worker; reuse its image by default
-  api [--build]      Start only the API; reuse its image and never start a worker
+  api [--build]      Start only the API, then refresh the MCP server's read-only
+                     accounts; reuse its image and never start a worker
+  mcp-access         Set the passwords of the MCP server's read-only PostgreSQL logins
+                     and create or refresh its MinIO user; 'up' and 'api' already run it
   sharepoint-login [--logout] [--device cpu|gpu]
                      Sign the worker in to SharePoint (auth_mode: device_code);
                      the token stays in the harborrag-sharepoint-tokens volume
@@ -55,7 +59,7 @@ EOF
 require_control_plane_encryption_key() {
     require_file "${DATABASE_ENV_FILE}" "database environment"
     local configured
-    if [[ -v HARBORRAG_SECRETS_ENCRYPTION_KEY ]]; then
+    if [[ -n "${HARBORRAG_SECRETS_ENCRYPTION_KEY+set}" ]]; then
         configured="${HARBORRAG_SECRETS_ENCRYPTION_KEY}"
     else
         configured="$(
@@ -66,7 +70,7 @@ require_control_plane_encryption_key() {
     configured="${configured#"${configured%%[![:space:]]*}"}"
     configured="${configured%"${configured##*[![:space:]]}"}"
     if [[ -z "${configured}" || "${configured}" == '""' || "${configured}" == "''" ]]; then
-        [[ -v HARBORRAG_SECRETS_ENCRYPTION_KEY ]] &&
+        [[ -n "${HARBORRAG_SECRETS_ENCRYPTION_KEY+set}" ]] &&
             fail "HARBORRAG_SECRETS_ENCRYPTION_KEY is set but blank in this shell; unset it or give it a value."
         generate_encryption_key
     fi
@@ -85,7 +89,7 @@ generate_encryption_key() {
         fail "OpenSSL is required to generate HARBORRAG_SECRETS_ENCRYPTION_KEY."
     key="$(openssl rand -hex 32)"
     if grep -Eq '^HARBORRAG_SECRETS_ENCRYPTION_KEY=' "${target_path}"; then
-        sed -i "s/^HARBORRAG_SECRETS_ENCRYPTION_KEY=.*/HARBORRAG_SECRETS_ENCRYPTION_KEY=${key}/" "${target_path}"
+        replace_env_line "s/^HARBORRAG_SECRETS_ENCRYPTION_KEY=.*/HARBORRAG_SECRETS_ENCRYPTION_KEY=${key}/" "${target_path}"
     else
         printf '\nHARBORRAG_SECRETS_ENCRYPTION_KEY=%s\n' "${key}" >>"${target_path}"
     fi
@@ -93,47 +97,94 @@ generate_encryption_key() {
     echo "Generated HARBORRAG_SECRETS_ENCRYPTION_KEY in ${DATABASE_ENV_FILE}; back it up: stored connection secrets cannot be read without it."
 }
 
-# Prometheus reads the copy in env/api-scrape-token; the API reads the variable.
+# The monitoring stack reads the same value from env/.env.monitoring.
 ensure_metrics_scrape_token() {
-    local target_path="${ROOT_DIR}/${API_ENV_FILE}"
-    local token_path="${ROOT_DIR}/env/api-scrape-token"
-    local token
-
     require_file "${API_ENV_FILE}" "API environment"
-    token="$(sed -n 's/^HARBORRAG_METRICS_SCRAPE_TOKEN=//p' "${target_path}" | tail -n 1)"
-    token="${token%$'\r'}"
-    if [[ -z "${token}" ]]; then
-        command -v openssl >/dev/null ||
-            fail "OpenSSL is required to generate HARBORRAG_METRICS_SCRAPE_TOKEN."
-        token="$(openssl rand -hex 32)"
-        if grep -Eq '^HARBORRAG_METRICS_SCRAPE_TOKEN=' "${target_path}"; then
-            sed -i "s/^HARBORRAG_METRICS_SCRAPE_TOKEN=.*/HARBORRAG_METRICS_SCRAPE_TOKEN=${token}/" "${target_path}"
-        else
-            printf '\nHARBORRAG_METRICS_SCRAPE_TOKEN=%s\n' "${token}" >>"${target_path}"
-        fi
-        chmod 600 "${target_path}"
-        echo "Generated HARBORRAG_METRICS_SCRAPE_TOKEN in ${API_ENV_FILE}."
-    fi
-    [[ -d "${token_path}" ]] &&
-        fail "env/api-scrape-token is a directory; remove it and run this command again."
-    printf '%s' "${token}" >"${token_path}"
-    chmod 644 "${token_path}"
+    ensure_generated_value "${API_ENV_FILE}" HARBORRAG_METRICS_SCRAPE_TOKEN
 }
 
-ensure_environment_file() {
-    local target="$1"
-    local template="$2"
+# The API may already sign in to this stack's database as harborrag_search, with the
+# password in HARBORRAG_ACCESS_DB_URL. 'mcp-access' sets that role's password, so any other
+# one would lock the API out. The MCP server's Compose file pastes the password into a URL,
+# so it must also read the same there as in ALTER ROLE.
+require_known_search_password() {
+    local url login password
 
-    if [[ -f "${ROOT_DIR}/${target}" ]]; then
-        chmod 600 "${ROOT_DIR}/${target}"
-        return
+    [[ -f "${ROOT_DIR}/${API_ENV_FILE}" ]] || return 0
+    url="$(env_file_value "${API_ENV_FILE}" HARBORRAG_ACCESS_DB_URL)"
+    case "${url}" in
+        *://harborrag_search:*@localhost[:/]* | *://harborrag_search:*@127.0.0.1[:/]* | \
+            *://harborrag_search:*@postgres[:/]* | *://harborrag_search:*@host.docker.internal[:/]*) ;;
+        *) return 0 ;;
+    esac
+    login="${url#*://harborrag_search:}"
+    password="${login%@*}"
+    [[ "${password}" =~ ^[A-Za-z0-9._~-]+$ ]] ||
+        fail "The harborrag_search password in HARBORRAG_ACCESS_DB_URL (${API_ENV_FILE}) must use only letters, digits and . _ ~ -, because the MCP server puts it in a URL. Choose such a password, set it there and in POSTGRES_SEARCH_PASSWORD in ${DATABASE_ENV_FILE}, then run this command again."
+    [[ "${password}" == "$(env_file_value "${DATABASE_ENV_FILE}" POSTGRES_SEARCH_PASSWORD)" ]] ||
+        fail "HARBORRAG_ACCESS_DB_URL in ${API_ENV_FILE} signs in with another harborrag_search password. Set POSTGRES_SEARCH_PASSWORD in ${DATABASE_ENV_FILE} to the same password, then run this command again."
+}
+
+# The MCP server's Compose file needs every password for every command, even one that
+# opens no database, so bootstrap writes them before any account exists.
+ensure_mcp_store_passwords() {
+    require_known_search_password
+    ensure_generated_value "${DATABASE_ENV_FILE}" POSTGRES_MCP_PASSWORD
+    ensure_generated_value "${DATABASE_ENV_FILE}" POSTGRES_SEARCH_PASSWORD
+    ensure_generated_value "${DATABASE_ENV_FILE}" MINIO_MCP_PASSWORD
+}
+
+# Give the MCP server's read-only PostgreSQL role and the harborrag_search login that
+# permission lookups use their login passwords, and create or refresh its MinIO user, with
+# the passwords in the database env file, generating blank ones first. The control-plane
+# migrations create both roles and their table grants, so this runs after the API has
+# started once, and changes neither password while either role is missing. The passwords
+# reach psql through the environment and the statements are kept out of the server log.
+grant_mcp_store_access() {
+    require_file "${DATABASE_ENV_FILE}" "database environment"
+    ensure_mcp_store_passwords
+    require_data_network
+
+    echo "Setting the MCP server's PostgreSQL passwords and MinIO user..."
+    # shellcheck disable=SC2016  # expanded by the shell inside the container
+    POSTGRES_MCP_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" POSTGRES_MCP_PASSWORD)" \
+    POSTGRES_SEARCH_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" POSTGRES_SEARCH_PASSWORD)" \
+        data_compose exec -T -e POSTGRES_MCP_PASSWORD -e POSTGRES_SEARCH_PASSWORD postgres \
+        sh -c 'psql -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}"' <<'SQL'
+\getenv mcp_password POSTGRES_MCP_PASSWORD
+\getenv search_password POSTGRES_SEARCH_PASSWORD
+BEGIN;
+SET LOCAL log_statement = 'none';
+SET LOCAL log_min_error_statement = panic;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'harborrag_mcp') THEN
+        RAISE EXCEPTION 'harborrag_mcp does not exist yet: start the API once so the migrations create it, then run mcp-access again';
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'harborrag_search') THEN
+        RAISE EXCEPTION 'harborrag_search does not exist yet: start the API once so the migrations create it, then run mcp-access again';
+    END IF;
+END
+$$;
+ALTER ROLE harborrag_mcp LOGIN PASSWORD :'mcp_password';
+ALTER ROLE harborrag_search LOGIN PASSWORD :'search_password';
+COMMIT;
+SQL
+    MINIO_MCP_PASSWORD="$(env_file_value "${DATABASE_ENV_FILE}" MINIO_MCP_PASSWORD)" \
+        data_compose exec -T -e MINIO_MCP_PASSWORD minio \
+        bash -c "$(<"${ROOT_DIR}/scripts/deployment/common/mcp-minio-user.sh")" \
+        <"${ROOT_DIR}/deploy/compose/minio/mcp-reader-policy.json"
+    echo "The MCP server reads as harborrag_mcp and harborrag_search in PostgreSQL and harborrag-mcp in MinIO."
+}
+
+# Best effort after the API is healthy: a failure here must not fail a start whose API is
+# already up. It runs as a child 'mcp-access' so errexit still stops it at the first failed
+# step; called through 'if !' in this shell, bash would ignore errexit inside the function.
+refresh_mcp_store_access() {
+    if ! HARBORRAG_MCP_ACCESS_FROM_START=1 bash "${BASH_SOURCE[0]}" mcp-access; then
+        echo "Warning: could not refresh the MCP server's read-only accounts; the API is up." >&2
+        echo "Fix the error above, then run '$0 mcp-access' before starting the MCP server." >&2
     fi
-    umask 077
-    mkdir -p "$(dirname "${ROOT_DIR}/${target}")"
-    cp "${ROOT_DIR}/${template}" "${ROOT_DIR}/${target}"
-    chmod 600 "${ROOT_DIR}/${target}"
-    echo "Created ${target} from ${template}."
-    created_environment=1
 }
 
 ensure_mcp_environment_file() {
@@ -149,7 +200,7 @@ ensure_mcp_environment_file() {
     command -v openssl >/dev/null ||
         fail "OpenSSL is required to generate the local MCP bearer token."
     bearer_token="$(openssl rand -hex 32)"
-    sed -i "s/^HARBORRAG_MCP_BEARER_TOKEN=.*/HARBORRAG_MCP_BEARER_TOKEN=${bearer_token}/" "${target_path}"
+    replace_env_line "s/^HARBORRAG_MCP_BEARER_TOKEN=.*/HARBORRAG_MCP_BEARER_TOKEN=${bearer_token}/" "${target_path}"
     chmod 600 "${target_path}"
     echo "Generated a protected MCP bearer token in ${target}."
 }
@@ -158,6 +209,7 @@ bootstrap_environment() {
     created_environment=0
     ensure_environment_file "${DATABASE_ENV_FILE}" "env-example/.env.database.example"
     require_control_plane_encryption_key
+    ensure_mcp_store_passwords
     ensure_environment_file "${TEMPORAL_ENV_FILE}" "env-example/.env.temporal.example"
     ensure_environment_file "${CONNECTOR_ENV_FILE}" "env-example/.env.connector.example"
     ensure_environment_file "${PARSER_ENV_FILE}" "env-example/.env.parser.example"
@@ -246,7 +298,7 @@ prepare_worker_mount() {
 
 worker_replicas() {
     local replicas
-    if [[ -v HARBORRAG_TEMPORAL_WORKER_REPLICAS ]]; then
+    if [[ -n "${HARBORRAG_TEMPORAL_WORKER_REPLICAS+set}" ]]; then
         replicas="${HARBORRAG_TEMPORAL_WORKER_REPLICAS}"
     else
         replicas="$(
@@ -314,7 +366,11 @@ start_api() {
     resolve_local_source_dir
 
     api_compose config --quiet
-    mapfile -t compose_services < <(api_compose config --services)
+    local -a compose_services=()
+    local service
+    while IFS= read -r service; do
+        compose_services+=("${service}")
+    done < <(api_compose config --services)
     if [[ "${#compose_services[@]}" -ne 1 || "${compose_services[0]:-}" != "api" ]]; then
         fail "API Compose configuration must contain only the api service."
     fi
@@ -342,7 +398,12 @@ start_api() {
     api_port="${api_port:-8000}"
     echo "HarborRAG API is healthy at http://127.0.0.1:${api_port}/healthz"
     echo "Swagger UI: http://127.0.0.1:${api_port}/docs (when HARBORRAG_DOCS_ENABLED)"
-    echo "Prometheus metrics: http://127.0.0.1:9465/metrics with the bearer token in env/api-scrape-token"
+    echo "Prometheus metrics: http://127.0.0.1:9465/metrics with HARBORRAG_METRICS_SCRAPE_TOKEN from ${API_ENV_FILE} as the bearer token"
+
+    # A healthy API has run the migrations, so every table exists. Refreshing the MCP
+    # accounts here covers a fresh database volume (whose role cannot log in yet) and
+    # the tables an upgrade adds; the step is idempotent.
+    refresh_mcp_store_access
 }
 
 stop_stack() {
@@ -442,10 +503,12 @@ case "${command}" in
         fi
         start_data
         start_temporal
+        # The API migrates the control database on start; workers follow once it is
+        # healthy, the order the upgrade guide requires.
+        start_api "${rebuild_images}"
         if ((start_worker_flag)); then
             start_worker "${rebuild_images}"
         fi
-        start_api "${rebuild_images}"
         ;;
     down)
         stop_stack "$@"
@@ -484,6 +547,13 @@ case "${command}" in
         [[ "$#" -eq 0 ]] || fail "Unknown api option: $1"
         start_api "${rebuild_image}"
         ;;
+    mcp-access)
+        [[ "$#" -eq 0 ]] || fail "mcp-access accepts no options."
+        grant_mcp_store_access
+        # A start that refreshes the accounts in passing does not imply the MCP server is used.
+        [[ -n "${HARBORRAG_MCP_ACCESS_FROM_START:-}" ]] ||
+            echo "Start or restart the MCP server to use them: scripts/deployment/mcp.sh --http"
+        ;;
     sharepoint-login)
         login_args=()
         while [[ "$#" -gt 0 ]]; do
@@ -499,7 +569,7 @@ case "${command}" in
             esac
             shift
         done
-        sharepoint_login "${login_args[@]}"
+        sharepoint_login ${login_args[@]+"${login_args[@]}"}
         ;;
     -h|--help|help)
         usage

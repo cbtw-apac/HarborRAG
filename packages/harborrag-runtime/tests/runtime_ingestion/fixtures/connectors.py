@@ -2,26 +2,32 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 from harborrag_adapters.connectors.descriptors import ConnectorDocumentDescriptor
-from harborrag_core.domain.element import DocumentElement
-from harborrag_core.domain.parser import ParsedDocument
 from harborrag_core.domain.raw_document import RawDocument
 from harborrag_core.domain.source import SourceRecord
 from harborrag_core.ingestion import AdmissionSnapshot, SourceObjectVersion
+from harborrag_runtime.testing.release_doubles import ParagraphTextParser
+
+TextParser = ParagraphTextParser
+"""The release path's parser double, under the name the ingestion tests import."""
 
 
 class SourceConnector:
+    """Connector double that loads one text document and counts its loads.
+
+    A test may change ``body``, ``labels`` and ``title`` before a load. Setting ``title``
+    to ``None`` withholds it, so ``DocumentNormalizer._title`` falls back to the record ID,
+    the one case the title-as-content fallback rejects.
+    """
+
     def __init__(self) -> None:
         self.loads = 0
         self.body = "The worker timeout is 30 seconds."
         self.labels = ["operations"]
-        # Settable so a test can withhold it: DocumentNormalizer._title then falls back
-        # to the record id, which is the one case the title-as-content fallback rejects.
         self.title: str | None = "Worker guide"
 
     def load(self, record: SourceRecord) -> RawDocument:
+        """Count the load and return the record's document with the current body and title."""
         self.loads += 1
         metadata: dict[str, object] = {
             "labels": list(self.labels),
@@ -39,7 +45,10 @@ class SourceConnector:
 
 
 class DescriptorConnector(SourceConnector):
+    """Source connector that discovers one document with one attachment bound to it."""
+
     def discover(self, query):
+        """Yield the one worker guide record, whatever the query."""
         del query
         yield SourceRecord(
             id="docs/worker.txt",
@@ -49,6 +58,7 @@ class DescriptorConnector(SourceConnector):
         )
 
     def describe(self, record: SourceRecord) -> ConnectorDocumentDescriptor:
+        """Describe the record with its bound attachment and a ``has_attachment`` relation."""
         attachment = SourceRecord(
             id=f"{record.id}/attachments/a1",
             source_type="text/plain",
@@ -83,6 +93,7 @@ class DescriptorConnector(SourceConnector):
         )
 
     def load(self, record: SourceRecord) -> RawDocument:
+        """Load the attachment's own text, or the parent document as ``SourceConnector`` does."""
         if record.metadata.get("binding_kind") != "ATTACHMENT":
             return super().load(record)
         self.loads += 1
@@ -106,7 +117,10 @@ class DescriptorConnector(SourceConnector):
 
 
 class LinkedDocumentsConnector(SourceConnector):
+    """Source connector that discovers two documents, the first linking to the second."""
+
     def discover(self, query):
+        """Yield the two linked document records, whatever the query."""
         del query
         yield SourceRecord(
             id="docs/a.txt",
@@ -122,6 +136,7 @@ class LinkedDocumentsConnector(SourceConnector):
         )
 
     def describe(self, record: SourceRecord) -> ConnectorDocumentDescriptor:
+        """Describe the record, adding a ``links_to`` relation from ``a.txt`` to ``b.txt``."""
         if record.id.endswith("a.txt"):
             record.metadata["relations"] = [
                 {
@@ -136,6 +151,7 @@ class LinkedDocumentsConnector(SourceConnector):
         )
 
     def load(self, record: SourceRecord) -> RawDocument:
+        """Load the document with the record's metadata merged into its own."""
         raw = super().load(record)
         return RawDocument(
             id=raw.id,
@@ -143,41 +159,4 @@ class LinkedDocumentsConnector(SourceConnector):
             content=raw.content,
             content_type=raw.content_type,
             metadata={**raw.metadata, **record.metadata},
-        )
-
-
-class TextParser:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def parse(self, raw: RawDocument) -> ParsedDocument:
-        self.calls += 1
-        return ParsedDocument(
-            content=raw.text(),
-            parser_name="text",
-            parser_version="1",
-            elements=[
-                DocumentElement(
-                    id="paragraph-1",
-                    type="paragraph",
-                    content=raw.text(),
-                )
-            ],
-        )
-
-
-class DeterministicEmbedClient:
-    def __init__(self) -> None:
-        self.inputs: list[str] = []
-
-    async def aembed(self, *, request):
-        self.inputs.extend(request.inputs)
-        return SimpleNamespace(
-            embeddings=tuple(
-                SimpleNamespace(
-                    index=index,
-                    value=(float(len(text)), 1.0, 0.5),
-                )
-                for index, text in enumerate(request.inputs)
-            )
         )

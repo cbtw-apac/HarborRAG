@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from harborrag_adapters.connectors.jira.config import JiraDeploymentType
 from harborrag_adapters.connectors.limits import DEFAULT_ALLOWED_EXTENSIONS
 from harborrag_runtime.config import load_connector_catalog
 from harborrag_runtime.config.connectors.models import (
@@ -106,7 +107,7 @@ connectors:
       allowed_extensions: [md, txt, pdf, docx]
       include_pages: false
       requests_per_minute: 120
-      page_size: 200
+      page_size: 100
     secrets:
       tenant_id_env: MICROSOFT_TENANT_ID
       client_id_env: MICROSOFT_CLIENT_ID
@@ -260,6 +261,35 @@ def test_schemas_refuse_what_the_connector_would_refuse(
     assert issue in caught.value.issues[0].issue
 
 
+_SHAREPOINT_SITE = {"site_url": "https://acme.sharepoint.com/sites/knowledge"}
+
+
+@pytest.mark.parametrize("method", ["app", "oauth"])
+@pytest.mark.parametrize("tenant_id", ["a/b", "..", "t?x=1", "evil.example/../x", "two words"])
+def test_sharepoint_refuses_a_tenant_id_that_is_not_a_plain_id(method: str, tenant_id: str) -> None:
+    credentials = {"method": method, "tenant_id": tenant_id, "client_id": "cid"}
+    if method == "app":
+        credentials["client_secret"] = "secret"
+
+    with pytest.raises(ConnectionValidationError) as caught:
+        validate("sharepoint", credentials, _SHAREPOINT_SITE)
+
+    assert [issue.field for issue in caught.value.issues] == ["credentials.tenant_id"]
+    assert "plain id" in caught.value.issues[0].issue
+    assert tenant_id not in caught.value.issues[0].issue
+
+
+@pytest.mark.parametrize(
+    "tenant_id", ["11111111-2222-3333-4444-555555555555", "acme.onmicrosoft.com"]
+)
+def test_sharepoint_accepts_a_guid_or_a_domain_tenant_id(tenant_id: str) -> None:
+    credentials = {"method": "oauth", "tenant_id": tenant_id, "client_id": "cid"}
+
+    validated = validate("sharepoint", credentials, _SHAREPOINT_SITE)
+
+    assert validated.credentials["tenant_id"] == tenant_id
+
+
 def test_jira_accepts_the_spec_example_body() -> None:
     validated = validate(
         "jira",
@@ -268,12 +298,12 @@ def test_jira_accepts_the_spec_example_body() -> None:
             "email": "bot@acme.com",
             "api_token": "ATATT3xFfGF0…",
         },
-        {"jql": "project = CPM"},
+        {"jql": "project = DEMO"},
     )
 
     assert validated.credentials["method"] == "api_token"
-    assert validated.config == {"jql": "project = CPM"}
-    assert source_types.get("jira").query_filters(validated.config) == {"jql": "project = CPM"}
+    assert validated.config == {"jql": "project = DEMO"}
+    assert source_types.get("jira").query_filters(validated.config) == {"jql": "project = DEMO"}
 
 
 def test_validation_lists_every_failing_field() -> None:
@@ -346,7 +376,7 @@ def test_migration_0041_field_layout_matches_the_registry() -> None:
 def test_example_yaml_entries_split_into_valid_parts(tmp_path: Path) -> None:
     source = tmp_path / "docs"
     source.mkdir()
-    catalog = load_connector_catalog(REPO_ROOT / "config" / "connectors.example.yaml")
+    catalog = load_connector_catalog(REPO_ROOT / "config" / "sources" / "connectors.example.yaml")
 
     for name in catalog.names():
         definition = catalog.get(name)
@@ -354,6 +384,46 @@ def test_example_yaml_entries_split_into_valid_parts(tmp_path: Path) -> None:
         spec = source_types.get(definition.provider)
         credentials, config, tuning = spec.split_flat(flat)
         validate(spec.source_type, credentials, config, tuning)
+
+
+@pytest.mark.parametrize(
+    ("source_type", "flat", "method"),
+    [
+        (
+            "jira",
+            {"base_url": "https://jira.acme.internal", "deployment_type": "cloud"},
+            "api_token",
+        ),
+        ("jira", {"base_url": "https://acme.atlassian.net"}, "api_token"),
+        ("confluence", {"base_url": "https://acme.atlassian.net/wiki"}, "api_token"),
+        (
+            "jira",
+            {"base_url": "https://acme.atlassian.net", "deployment_type": JiraDeploymentType.CLOUD},
+            "api_token",
+        ),
+        ("jira", {"base_url": "https://jira.acme.internal"}, "pat"),
+        (
+            "jira",
+            {"base_url": "https://acme.atlassian.net", "deployment_type": "datacenter"},
+            "pat",
+        ),
+        (
+            "jira",
+            {
+                "base_url": "https://jira.acme.internal",
+                "deployment_type": "datacenter",
+                "email": "bot@acme.com",
+            },
+            "api_token",
+        ),
+    ],
+)
+def test_an_atlassian_entry_without_its_email_keeps_the_method_of_its_deployment(
+    source_type: str, flat: dict[str, Any], method: str
+) -> None:
+    credentials, _, _ = source_types.get(source_type).split_flat({**flat, "token": "t"})
+
+    assert credentials["method"] == method
 
 
 @pytest.mark.parametrize(

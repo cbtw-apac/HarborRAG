@@ -1,3 +1,9 @@
+"""Create and validate the tenant-scoped Qdrant collections and their payload indexes.
+
+The tenant index of a spec is created with ``is_tenant`` and rebuilt when an existing
+index lacks it.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -7,6 +13,7 @@ from typing import Any
 from harborrag_adapters.repositories.errors import HarborStorageValidationError
 from harborrag_adapters.repositories.telemetry import traced_repository_operation
 from harborrag_adapters.repositories.vector.qdrant.client import QdrantDBClient
+from harborrag_adapters.repositories.vector.qdrant.errors import translate_qdrant_errors
 from harborrag_adapters.repositories.vector.qdrant.mapping import QdrantMapper
 from harborrag_adapters.repositories.vector.qdrant.query import QdrantQueryExecutor
 from harborrag_core.indexing import VectorIndexSpec
@@ -23,6 +30,21 @@ _INTEGER_PAYLOAD_FIELDS = frozenset({"token_count"})
 _FLOAT_PAYLOAD_FIELDS = frozenset({"quality_score"})
 
 
+def _is_tenant(existing: object) -> bool:
+    """Return whether a stored payload index is marked ``is_tenant``."""
+    params = (
+        existing.get("params")
+        if isinstance(existing, Mapping)
+        else getattr(existing, "params", None)
+    )
+    flag = (
+        params.get("is_tenant")
+        if isinstance(params, Mapping)
+        else getattr(params, "is_tenant", None)
+    )
+    return flag is True
+
+
 class QdrantCollectionMixin:
     """Create and validate tenant-scoped Qdrant collections."""
 
@@ -32,12 +54,14 @@ class QdrantCollectionMixin:
     _collection_locks: dict[tuple[str, str], asyncio.Lock]
 
     @traced_repository_operation("ensure_index")
+    @translate_qdrant_errors
     async def ensure_index(
         self,
         spec: VectorIndexSpec,
         *,
         context: StorageOperationContext,
     ) -> None:
+        """Create the tenant's collection, or add and rebuild the payload indexes it lacks."""
         if not spec.tenant_scoped:
             raise HarborStorageValidationError(
                 "the Qdrant adapter requires tenant_scoped=True",
@@ -152,16 +176,21 @@ class QdrantCollectionMixin:
         return options
 
     @staticmethod
-    def _payload_schema(field: str, spec: VectorIndexSpec | None = None) -> Any:
+    def _payload_schema(
+        field: str, spec: VectorIndexSpec | None = None
+    ) -> qm.PayloadSchemaType | qm.KeywordIndexParams:
         """Choose the index kind a payload field can actually be filtered with.
 
         A keyword index answers equality and set membership only. Giving one to a
         numeric field would leave every range filter on it doing a full scan while
         still reporting the field as indexed, so the numeric fields are named here
         even before anything asks to index them -- or, for a declared source field
-        such as ``fields.years_of_experience``, named numeric by the spec.
+        such as ``fields.years_of_experience``, named numeric by the spec. The spec's
+        tenant index is a keyword index marked ``is_tenant``, so Qdrant stores each
+        tenant's points together.
         """
-
+        if spec is not None and field == spec.tenant_index:
+            return qm.KeywordIndexParams(type=qm.KeywordIndexType.KEYWORD, is_tenant=True)
         if field in _INTEGER_PAYLOAD_FIELDS:
             return qm.PayloadSchemaType.INTEGER
         if field in _FLOAT_PAYLOAD_FIELDS or (
@@ -182,28 +211,37 @@ class QdrantCollectionMixin:
         if current is None:
             return True
         expected = cls._payload_schema(field, spec)
-        return (
+        expected_type = getattr(expected, "type", expected)
+        if (
             str(getattr(current, "value", current)).lower()
-            == str(getattr(expected, "value", expected)).lower()
-        )
+            != str(getattr(expected_type, "value", expected_type)).lower()
+        ):
+            return False
+        if spec is not None and field == spec.tenant_index:
+            return _is_tenant(existing)
+        return True
 
     @traced_repository_operation("index_exists")
+    @translate_qdrant_errors
     async def index_exists(
         self,
         name: str,
         *,
         context: StorageOperationContext,
     ) -> bool:
+        """Return whether the tenant's collection exists."""
         physical_name = self._queries.collection_name(name, context)
         return bool(await self._database.raw.collection_exists(physical_name))
 
     @traced_repository_operation("delete_index")
+    @translate_qdrant_errors
     async def delete_index(
         self,
         name: str,
         *,
         context: StorageOperationContext,
     ) -> None:
+        """Delete the tenant's collection; a missing one is not an error."""
         physical_name = self._queries.collection_name(name, context)
         if await self._database.raw.collection_exists(physical_name):
             await self._database.raw.delete_collection(collection_name=physical_name)

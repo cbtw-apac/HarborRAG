@@ -30,9 +30,36 @@ _COMPLETION = {
 }
 _CITATION = {"type": "object"}
 _SECTION_PATH = {"type": "array", "items": {"type": "string"}, "maxItems": 50}
+_CHUNK_KINDS = {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 10}
+"""Kinds of content a chunk holds, its own kind first, such as text and table."""
+_CONTEXT_DOCUMENT_TITLE = {"type": ["string", "null"]}
+"""Title taken from the window's own chunks, so it costs no extra read.
+
+It is null when no chunk was read (unavailable, version_changed, past the end).
+A refused read discloses nothing about the document beyond its outcome.
+"""
+_ENTITY_FACETS = {
+    "type": "array",
+    "maxItems": 12,
+    "items": {
+        "type": "object",
+        "required": ["name", "type", "field"],
+        "properties": {
+            "name": {"type": "string", "minLength": 1},
+            "type": {"type": "string", "enum": ["text", "integer"]},
+            "field": {"type": "string", "minLength": 1},
+        },
+        "additionalProperties": False,
+    },
+}
+"""The closed facet vocabulary find_entities filters a source's entities by.
+
+It is empty when the source declares none, which is the common case.
+"""
 
 
 def reader_success_schema(properties: dict[str, object], required: list[str]) -> dict[str, object]:
+    """Wrap a reader tool's output properties in the shared success envelope."""
     return success_or_failure_schema(
         {
             "type": "object",
@@ -78,7 +105,7 @@ EVIDENCE_ITEM_SCHEMA = {
         "document_title": {"type": ["string", "null"]},
         "source_scope_id": {"type": ["string", "null"]},
         "connector_type": {"type": ["string", "null"]},
-        "chunk_kind": {"type": ["string", "null"]},
+        "chunk_kind": _CHUNK_KINDS,
         "ordinal": {"type": ["integer", "null"]},
         "section_path": _SECTION_PATH,
         "citation_locator": _CITATION,
@@ -93,7 +120,7 @@ FETCH_EVIDENCE_SPEC = ToolSpec(
     "reauthorized and never silently replaced by a newer version.",
     {
         "type": "object",
-        "required": ["tenant_id", "items"],
+        "required": ["items"],
         "properties": {
             "tenant_id": TENANT_PROPERTY,
             "items": {
@@ -124,8 +151,9 @@ _CONTEXT_CHUNK = {
     "properties": {
         "chunk_id": {"type": "string", "minLength": 1},
         "ordinal": {"type": "integer", "minimum": 0},
+        "record_kind": {"type": "string", "enum": ["evidence"]},
         "text": {"type": "string"},
-        "chunk_kind": {"type": "string", "minLength": 1},
+        "chunk_kind": {**_CHUNK_KINDS, "minItems": 1},
         "section_path": _SECTION_PATH,
         "citation_locator": _CITATION,
     },
@@ -140,7 +168,7 @@ GET_DOCUMENT_CONTEXT_SPEC = ToolSpec(
     "explicitly; historical versions are not substituted.",
     {
         "type": "object",
-        "required": ["tenant_id", "document_id"],
+        "required": ["document_id"],
         "properties": {
             "tenant_id": TENANT_PROPERTY,
             "document_id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -173,10 +201,7 @@ GET_DOCUMENT_CONTEXT_SPEC = ToolSpec(
             },
             "document_id": {"type": "string", "minLength": 1},
             "document_version_id": {"type": ["string", "null"]},
-            # Taken from the window's own chunks, so it costs no extra read. Null when
-            # no chunk was read (unavailable, version_changed, past the end): a refused
-            # read discloses nothing about the document beyond its outcome.
-            "document_title": {"type": ["string", "null"]},
+            "document_title": _CONTEXT_DOCUMENT_TITLE,
             "chunks": {
                 "type": "array",
                 "items": _CONTEXT_CHUNK,
@@ -204,6 +229,34 @@ GET_DOCUMENT_CONTEXT_SPEC = ToolSpec(
     behavior=ToolBehavior(read_only=True, idempotent=True),
 )
 
+_SOURCE_LABELS = {
+    "type": ["object", "null"],
+    "description": "Tenant, project and source of this source's documents. Pass project_id "
+    "and source_id in vector_search's project_ids and source_ids to narrow a search.",
+    "required": ["tenant_id", "project_id", "source_id"],
+    "properties": {
+        "tenant_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Tenant of the source's documents.",
+        },
+        "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A value for vector_search's project_ids. Not filters.project_id, "
+            "a connector's own project field.",
+        },
+        "source_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A value for vector_search's source_ids. Not this source's "
+            "source_id, which is its source-scope ID.",
+        },
+    },
+    "additionalProperties": False,
+}
+"""Tenant, project and source of a listed source's documents: the IDs narrowing takes."""
+
 _SOURCE = {
     "type": "object",
     "required": [
@@ -217,7 +270,12 @@ _SOURCE = {
         "active_document_count",
     ],
     "properties": {
-        "source_id": {"type": "string", "minLength": 1},
+        "source_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Source-scope ID: the source_scope_id filter of vector_search. "
+            "To narrow vector_search with source_ids, pass labels.source_id instead.",
+        },
         "name": {"type": "string", "minLength": 1},
         "connector_type": {"type": "string", "minLength": 1},
         "ingestion_state": {"type": ["string", "null"]},
@@ -231,42 +289,26 @@ _SOURCE = {
             "format": "date-time",
         },
         "active_document_count": {"type": "integer", "minimum": 0},
-        # The closed facet vocabulary find_entities filters this source's entities
-        # by; empty when the source declares none, which is the common case.
-        "entity_facets": {
-            "type": "array",
-            "maxItems": 12,
-            "items": {
-                "type": "object",
-                "required": ["name", "type", "field"],
-                "properties": {
-                    "name": {"type": "string", "minLength": 1},
-                    "type": {"type": "string", "enum": ["text", "integer"]},
-                    "field": {"type": "string", "minLength": 1},
-                },
-                "additionalProperties": False,
-            },
-        },
+        "entity_facets": _ENTITY_FACETS,
         "entity_summaries": {
             "type": ["string", "null"],
             "enum": ["disabled", "idle", "queued", "running", "blocked", "failed", None],
         },
+        "labels": _SOURCE_LABELS,
     },
     "additionalProperties": False,
 }
 
 LIST_SOURCES_SPEC = ToolSpec(
     "list_sources",
-    "List corpus scopes readable by the authenticated principal, with safe connector and "
-    "freshness metadata. Source IDs can be used as source_scope_id filters in vector_search "
-    "and resolve_graph_nodes. Each source also lists entity_facets -- the facet names and "
-    "types find_entities accepts for its entities (field is the connector field each is "
-    "copied from) -- and entity_summaries: disabled means its entities have no summaries, "
-    "so find_entities cannot reach them and vector_search is the way in. Connection "
+    "List the sources your key's grants reach that hold labelled published documents, "
+    "with safe connector and freshness metadata. Each source's labels name the tenant, "
+    "project and source of its documents: pass labels.project_id and labels.source_id in "
+    "vector_search's project_ids and source_ids to narrow a search. source_id is the "
+    "source-scope ID that vector_search's source_scope_id filter takes. Connection "
     "configuration and storage addresses are excluded.",
     {
         "type": "object",
-        "required": ["tenant_id"],
         "properties": {
             "tenant_id": TENANT_PROPERTY,
             "source_ids": {
@@ -274,6 +316,8 @@ LIST_SOURCES_SPEC = ToolSpec(
                 "items": {"type": "string", "minLength": 1},
                 "maxItems": SOURCE_LIST_LIMIT,
                 "uniqueItems": True,
+                "description": "Source-scope IDs to list, the source_id values this tool "
+                "returns. Not the labels.source_id values vector_search's source_ids take.",
             },
             "connector_types": {
                 "type": "array",
@@ -336,7 +380,7 @@ RESOLVE_GRAPH_NODES_SPEC = ToolSpec(
     "ambiguity; fuzzy and partial-title matching are not performed.",
     {
         "type": "object",
-        "required": ["tenant_id", "selector"],
+        "required": ["selector"],
         "properties": {
             "tenant_id": TENANT_PROPERTY,
             "selector": {
@@ -379,13 +423,3 @@ RESOLVE_GRAPH_NODES_SPEC = ToolSpec(
     ),
     behavior=ToolBehavior(read_only=True, idempotent=True),
 )
-
-__all__ = [
-    "CONTRACT_REVISION",
-    "EVIDENCE_ITEM_SCHEMA",
-    "FETCH_EVIDENCE_SPEC",
-    "GET_DOCUMENT_CONTEXT_SPEC",
-    "LIST_SOURCES_SPEC",
-    "RESOLVE_GRAPH_NODES_SPEC",
-    "reader_success_schema",
-]

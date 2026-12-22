@@ -1,8 +1,8 @@
-"""Chat session history: list sessions and read a session's messages.
+"""Chat sessions: create one, list the caller's own, and read a session's history.
 
-The owner of a session is assembled from verified tenant and user claims,
-never from request fields. A caller cannot widen a listing or read another
-user's history by guessing a session ID.
+The owner of a session is assembled from the verified key and its tenant, never
+from request fields. A caller cannot widen a listing or read another reader's
+history by guessing a session ID: both answer as if the session did not exist.
 """
 
 from __future__ import annotations
@@ -11,16 +11,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Response
 
-from harborrag_app.api.auth.access import require_role
-from harborrag_app.api.auth.dependencies import authorize_tenant
-from harborrag_app.api.auth.principal import Principal
+from harborrag_app.api.dependencies import OperationsDependency, ScopeDependency
 from harborrag_app.api.errors import documented_error_responses
-from harborrag_app.workflow_control.memory import MemoryAccess
-
-from .dependencies import ConversationServiceDependency
-from .schemas import (
-    ConversationMessageListResponse,
-    SessionListResponse,
+from harborrag_app.operations.contract import route_kwargs
+from harborrag_app.operations.schemas.chat import (
+    ChatSessionCreateRequest,
+    MessageList,
+    Session,
+    SessionList,
 )
 
 
@@ -31,105 +29,83 @@ def _no_store(response: Response) -> None:
 
 router = APIRouter(prefix="/sessions", dependencies=[Depends(_no_store)])
 
-ERROR_RESPONSES = documented_error_responses(
+CREATE_ERRORS = documented_error_responses(
     {
-        403: "Tenant access is not permitted, or the role is insufficient",
-        404: "Conversation was not found for this caller",
-        422: "Invalid tenant, identifier, or paging cursor",
-        503: "Conversation history is not configured",
+        404: "project_id is unknown or outside the key's grants (not_found)",
+        422: "A field fails the schema (validation_error)",
+        503: "The conversation store or the permission store is unavailable",
+    }
+)
+LIST_ERRORS = documented_error_responses(
+    {
+        422: "A malformed or foreign cursor, or a limit out of range",
+        503: "The conversation store is unavailable",
+    }
+)
+READ_ERRORS = documented_error_responses(
+    {
+        404: "The session does not exist or is not the caller's",
+        422: "A malformed or foreign cursor, or a limit out of range",
+        503: "The conversation store is unavailable",
     }
 )
 
-_IDENTIFIER = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
-
-TenantQuery = Annotated[
-    str,
-    Query(
-        min_length=1,
-        max_length=128,
-        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
-        description="Tenant the conversations belong to.",
-    ),
-]
 CursorQuery = Annotated[
     str | None,
-    Query(
-        min_length=1,
-        max_length=512,
-        description="Opaque cursor from a previous page's next_cursor.",
-    ),
+    Query(min_length=1, max_length=512, description="next_cursor from the previous page"),
 ]
-AfterQuery = Annotated[
-    str | None,
-    Query(
-        min_length=1,
-        max_length=128,
-        pattern=_IDENTIFIER,
-        description="Return messages after this message id.",
-    ),
+LimitQuery = Annotated[int, Query(ge=1, le=100, description="Page size")]
+SessionPath = Annotated[
+    str, Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 ]
-SessionPath = Annotated[str, Path(min_length=1, max_length=128, pattern=_IDENTIFIER)]
 
 
-def _access(principal: Principal, tenant: str, session_id: str | None = None) -> MemoryAccess:
-    """The caller's own conversation key, built only from verified claims."""
-
-    return MemoryAccess(
-        tenant_id=tenant,
-        principal_id=principal.subject,
-        user_id=principal.user_id or principal.subject,
-        session_id=session_id,
-    )
+@router.post(
+    "",
+    responses=CREATE_ERRORS,
+    name="create_chat_session",
+    **route_kwargs("create_chat_session"),
+)
+async def create_chat_session(
+    request: ChatSessionCreateRequest, operations: OperationsDependency, scope: ScopeDependency
+) -> Session:
+    """Start a session, scoped to one project of the tenant for its whole life."""
+    return await operations.create_chat_session(scope, request)
 
 
 @router.get(
     "",
-    response_model=SessionListResponse,
-    response_model_exclude_none=True,
-    responses=ERROR_RESPONSES,
+    responses=LIST_ERRORS,
     name="list_chat_sessions",
+    **route_kwargs("list_chat_sessions"),
 )
 async def list_sessions(
-    service: ConversationServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("reader", tenant=False))],
-    tenant_id: TenantQuery = "DEFAULT",
+    operations: OperationsDependency,
+    scope: ScopeDependency,
     cursor: CursorQuery = None,
-    limit: Annotated[int, Query(ge=1, le=100)] = 20,
-) -> SessionListResponse:
-    """The caller's chat sessions, newest activity first."""
-
-    authorize_tenant(principal, tenant_id)
-    result = await service.list_conversations(
-        _access(principal, tenant_id), cursor=cursor, limit=limit
-    )
-    return SessionListResponse.model_validate(
-        {
-            "sessions": result.data["conversations"],
-            "next_cursor": result.data.get("next_cursor"),
-        }
-    )
+    limit: LimitQuery = 20,
+    q: Annotated[str | None, Query(max_length=200, description="Search titles")] = None,
+) -> SessionList:
+    """The caller's sessions, newest activity first."""
+    return await operations.list_chat_sessions(scope, cursor=cursor, limit=limit, q=q)
 
 
 @router.get(
     "/{session_id}/messages",
-    response_model=ConversationMessageListResponse,
-    response_model_exclude_none=True,
-    responses=ERROR_RESPONSES,
+    responses=READ_ERRORS,
+    **route_kwargs("list_conversation_messages"),
 )
-async def list_conversation_messages(  # noqa: PLR0913 - one parameter per documented query filter
+async def list_conversation_messages(
     session_id: SessionPath,
-    service: ConversationServiceDependency,
-    principal: Annotated[Principal, Depends(require_role("reader", tenant=False))],
-    tenant_id: TenantQuery = "DEFAULT",
-    after: AfterQuery = None,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
-) -> ConversationMessageListResponse:
-    """One conversation's messages, oldest first; ``404`` when it is not the caller's."""
+    operations: OperationsDependency,
+    scope: ScopeDependency,
+    cursor: CursorQuery = None,
+    limit: LimitQuery = 20,
+) -> MessageList:
+    """A session's messages with their citations, newest first.
 
-    authorize_tenant(principal, tenant_id)
-    result = await service.conversation_messages(
-        _access(principal, tenant_id, session_id),
-        after=after,
-        limit=limit,
+    An answer made under other access than the key has in the tenant now is redacted.
+    """
+    return await operations.list_conversation_messages(
+        scope, session_id, cursor=cursor, limit=limit
     )
-    return ConversationMessageListResponse.model_validate(result.data)

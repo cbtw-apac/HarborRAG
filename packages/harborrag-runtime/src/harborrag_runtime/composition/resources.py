@@ -1,7 +1,15 @@
+"""Production builders for the control database, object, vector and graph stores.
+
+Startup logs and connection hints name backends and settings, never a URL, host or
+credential.
+"""
+
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+import asyncio
+import logging
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlsplit
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
@@ -19,9 +27,14 @@ from harborrag_adapters.repositories.vector import (
     HarborVectorDBClient,
 )
 from harborrag_adapters.repositories.vector.qdrant import QdrantVectorConfig
+from harborrag_core.observability.log_events import log_event
 from harborrag_core.ports.storage import ObjectStorePort, VectorRepositoryPort
 
-from ..config.settings import RuntimeSettings
+from ..config.settings import (
+    CONTROL_DB_POOL_RECYCLE_SECONDS,
+    QDRANT_DEFAULT_GRPC_PORT,
+    RuntimeSettings,
+)
 from ..errors import RuntimeConfigurationError
 from .storage_providers import (
     RuntimeKnowledgeGraphPort,
@@ -29,12 +42,19 @@ from .storage_providers import (
     storage_providers,
 )
 
+if TYPE_CHECKING:
+    from harborrag_adapters.models.embed import HarborEmbedClientConfig
+
+logger = logging.getLogger("harborrag.runtime.composition")
+
+_logged_vector_targets: set[str] = set()
+"""Vector store targets this process already logged; repositories are built many times."""
+
 
 def build_ingestion_control(
     settings: RuntimeSettings,
 ) -> IngestionControlPlaneDatabase:
     """Create the Postgres authority without importing projection providers."""
-
     url = settings.control_db_url.get_secret_value()
     backend = "postgresql" if url.startswith("postgresql+asyncpg://") else "sqlite"
     client = SQLAlchemyDBClient(
@@ -42,7 +62,7 @@ def build_ingestion_control(
         url=url,
         pool_size=(settings.control_db_pool_size if backend == "postgresql" else None),
         max_overflow=(settings.control_db_max_overflow if backend == "postgresql" else None),
-        pool_recycle_seconds=1800,
+        pool_recycle_seconds=CONTROL_DB_POOL_RECYCLE_SECONDS,
         echo=False,
     )
     return IngestionControlPlaneDatabase(
@@ -51,21 +71,19 @@ def build_ingestion_control(
 
 
 def summarization_enabled(settings: RuntimeSettings) -> bool:
-    """Whether summaries are produced, per config/topology/graph_build.yaml.
+    """Return whether summaries are produced, per config/graph/build.yaml.
 
     Resolved here rather than by callers because the ingestion runtime builds
     its control database from raw settings, before the YAML is applied.
     """
-
     from harborrag_runtime.config.graph_build import GraphBuildConfig
 
     config = GraphBuildConfig.from_settings(settings)
     return config.effective_settings(settings).topology_parent_enabled
 
 
-def embedding_dimensions(config: Any, model_name: str) -> int:
+def embedding_dimensions(config: HarborEmbedClientConfig, model_name: str) -> int:
     """Resolve one unambiguous embedding dimension from the model catalog."""
-
     _, model = config.model_for(model_name)
     expected = {
         deployment.expected_dimensions
@@ -82,7 +100,23 @@ def embedding_dimensions(config: Any, model_name: str) -> int:
     )
 
 
-def check_embedding_dimensions(config: Any, model: str, dimensions: int) -> None:
+def evidence_dimension(settings: RuntimeSettings) -> int:
+    """Return the embedding dimension the evidence collection was created with.
+
+    Reads the configured dimension, or the model catalog when none is set. It never
+    calls an embedder.
+    """
+    from harborrag_adapters.models.embed import HarborEmbedClientConfig
+
+    if settings.embedding_dimensions:
+        return settings.embedding_dimensions
+    config = HarborEmbedClientConfig.from_file(settings.model_config_path)
+    return embedding_dimensions(config, settings.embedding_model or config.default_model)
+
+
+def check_embedding_dimensions(
+    config: HarborEmbedClientConfig, model: str, dimensions: int
+) -> None:
     """Fail fast when an explicit dimension contradicts the model catalog.
 
     Only the deployments' ``expected_dimensions`` can contradict it: a model's
@@ -91,7 +125,6 @@ def check_embedding_dimensions(config: Any, model: str, dimensions: int) -> None
     deployments that disagree among themselves, are not a conflict either: the
     explicit value is then the only source of truth.
     """
-
     try:
         _, entry = config.model_for(model)
         pinned = {
@@ -112,13 +145,12 @@ def check_embedding_dimensions(config: Any, model: str, dimensions: int) -> None
 
 
 def _authority(url: str, *, schemes: Callable[[str], bool]) -> tuple[str, str, int | None] | None:
-    """(scheme, host, port) of a cleanly parsed URL, else ``None``.
+    """Return (scheme, host, port) of a cleanly parsed URL, else ``None``.
 
     Never the path, query or userinfo: an unencoded ``/``, ``?`` or ``#`` in a
     password splits it, so what looks like a host or port may be a credential
     fragment. Anything that does not parse cleanly is treated as unrenderable.
     """
-
     parts = urlsplit(url)
     if not schemes(parts.scheme):
         return None
@@ -147,8 +179,7 @@ def _display_url(url: str) -> str | None:
 
 
 def resource_targets(settings: RuntimeSettings) -> dict[str, str]:
-    """Credential-free display strings for the resources startup connects to."""
-
+    """Return credential-free display strings for the resources startup connects to."""
     control_url = settings.control_db_url.get_secret_value()
     if control_url.lower().startswith("sqlite"):
         control = "sqlite"
@@ -165,27 +196,49 @@ def resource_targets(settings: RuntimeSettings) -> dict[str, str]:
         )
     else:
         object_store = f"object store ({settings.object_store_provider})"
-    origin = _origin(settings.qdrant_url)
-    if origin is None:
-        vector = "Qdrant (configured URL)"
-    elif settings.qdrant_prefer_grpc:
-        vector = f"Qdrant gRPC {origin[1]}:6334"
-    else:
-        vector = f"Qdrant {_display_url(settings.qdrant_url)}"
     return {
         "control": control,
         "object_store": object_store,
-        "vector": vector,
+        "vector": _qdrant_target(settings),
         "graph": f"FalkorDB {settings.falkordb_host}:{settings.falkordb_port}",
     }
 
 
+def _qdrant_target(settings: RuntimeSettings) -> str:
+    """Return the credential-free Qdrant endpoint the client dials.
+
+    It names the gRPC port when gRPC is preferred.
+    """
+    host, port = _qdrant_endpoint(settings)
+    if host is None:
+        return "Qdrant (configured URL)"
+    if settings.qdrant_prefer_grpc:
+        return f"Qdrant gRPC {host}:{port}"
+    return f"Qdrant {_display_url(settings.qdrant_url)}"
+
+
+def _qdrant_endpoint(settings: RuntimeSettings) -> tuple[str | None, int | None]:
+    """Return the credential-free host and port the Qdrant client dials.
+
+    The port is the gRPC port when gRPC is preferred. Both are ``None`` when the URL
+    does not parse, and the port is ``None`` when an HTTP URL leaves it implicit.
+    """
+    origin = _origin(settings.qdrant_url)
+    if origin is None:
+        return None, None
+    _, host, port = origin
+    if not settings.qdrant_prefer_grpc:
+        return host, port
+    if settings.qdrant_grpc_port is None:
+        return host, QDRANT_DEFAULT_GRPC_PORT
+    return host, settings.qdrant_grpc_port
+
+
 def resource_hints(settings: RuntimeSettings) -> dict[str, str]:
-    """What to check when a resource is unreachable, for the configured provider.
+    """Return what to check when a resource is unreachable, per configured provider.
 
     Hints name settings, never their values: they end up in a RuntimeConnectionError.
     """
-
     provider = settings.object_store_provider
     if provider == "s3":
         object_store = (
@@ -199,7 +252,10 @@ def resource_hints(settings: RuntimeSettings) -> dict[str, str]:
     if settings.vector_provider != "qdrant":
         vector = "check the configuration of HARBORRAG_VECTOR_PROVIDER"
     elif settings.qdrant_prefer_grpc:
-        vector = "start Qdrant or set HARBORRAG_QDRANT_PREFER_GRPC=false to use HTTP"
+        vector = (
+            "start Qdrant, check HARBORRAG_QDRANT_GRPC_PORT, or set "
+            "HARBORRAG_QDRANT_PREFER_GRPC=false to use HTTP"
+        )
     else:
         vector = "start Qdrant and check HARBORRAG_QDRANT_URL"
     graph = (
@@ -217,7 +273,6 @@ def resource_hints(settings: RuntimeSettings) -> dict[str, str]:
 
 def build_object_store(settings: RuntimeSettings) -> ObjectStorePort:
     """Resolve the configured immutable artifact provider."""
-
     if settings.object_store_provider == "memory":
         from harborrag_adapters.repositories.object_store.memory import (
             MemoryObjectStore,
@@ -256,18 +311,36 @@ def build_vector_repository(
     settings: RuntimeSettings,
 ) -> VectorRepositoryPort:
     """Resolve the configured vector projection provider."""
-
     if settings.vector_provider != "qdrant":
         return storage_providers.vector_repository(settings)
 
+    _log_vector_target(settings)
     return HarborVectorDBClient.default().create_from_config(
         QdrantVectorConfig(
             url=settings.qdrant_url,
             api_key=settings.qdrant_api_key,
             prefer_grpc=settings.qdrant_prefer_grpc,
+            grpc_port=settings.qdrant_grpc_port,
             namespace_prefix=settings.storage_namespace_prefix,
-            allow_insecure_remote=settings.qdrant_allow_insecure_remote,
+            allow_insecure_remote=settings.env == "dev" and settings.qdrant_allow_insecure_remote,
         )
+    )
+
+
+def _log_vector_target(settings: RuntimeSettings) -> None:
+    """Log the Qdrant host, port and transport vectors go to, once per endpoint and process."""
+    target = _qdrant_target(settings)
+    if target in _logged_vector_targets:
+        return
+    _logged_vector_targets.add(target)
+    host, port = _qdrant_endpoint(settings)
+    log_event(
+        logger,
+        "composition.vector_store_selected",
+        backend="qdrant",
+        transport_kind="grpc" if settings.qdrant_prefer_grpc else "http",
+        server_address=host,
+        server_port=port,
     )
 
 
@@ -275,7 +348,6 @@ def build_knowledge_graph(
     settings: RuntimeSettings,
 ) -> RuntimeKnowledgeGraphPort:
     """Resolve the configured document-versioned graph provider."""
-
     if settings.graph_provider != "falkordb":
         return storage_providers.knowledge_graph(settings)
 
@@ -284,14 +356,13 @@ def build_knowledge_graph(
 
 def build_topology_repository(settings: RuntimeSettings) -> RuntimeTopologyPort:
     """Resolve topology through the same provider choice as the knowledge graph."""
-
     if settings.graph_provider != "falkordb":
         return storage_providers.topology(settings)
     return FalkorTopologyRepository(build_graph_config(settings))
 
 
 def build_graph_config(settings: RuntimeSettings) -> FalkorDBGraphConfig:
-    """Trusted tenant registry routing is mandatory in production composition."""
+    """Build the FalkorDB config; production composition always isolates tenants."""
     return FalkorDBGraphConfig(
         host=settings.falkordb_host,
         port=settings.falkordb_port,
@@ -300,10 +371,36 @@ def build_graph_config(settings: RuntimeSettings) -> FalkorDBGraphConfig:
         graph_name=settings.falkordb_graph,
         ssl=settings.falkordb_ssl,
         max_connections=settings.falkordb_max_connections,
-        allow_insecure_remote=settings.falkordb_allow_insecure_remote,
+        operation_timeout_seconds=settings.falkordb_operation_timeout_seconds,
+        allow_insecure_remote=settings.env == "dev" and settings.falkordb_allow_insecure_remote,
         tenant_isolation=True,
         namespace_prefix=settings.storage_namespace_prefix,
         max_cached_tenants=settings.falkordb_max_cached_tenants,
         read_username=settings.falkordb_read_username,
         read_password=settings.falkordb_read_password,
     )
+
+
+class _Store(Protocol):
+    """A store connected before use and closed after."""
+
+    async def connect(self) -> None: ...
+
+    async def close(self) -> None: ...
+
+
+async def connect_all(stores: Sequence[_Store]) -> None:
+    """Connect every store; on a failure close the ones that connected and re-raise it."""
+    results = await asyncio.gather(*(store.connect() for store in stores), return_exceptions=True)
+    errors = [result for result in results if isinstance(result, BaseException)]
+    if not errors:
+        return
+    await asyncio.gather(
+        *(
+            store.close()
+            for store, result in zip(stores, results, strict=True)
+            if not isinstance(result, BaseException)
+        ),
+        return_exceptions=True,
+    )
+    raise errors[0]

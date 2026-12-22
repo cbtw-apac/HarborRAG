@@ -1,3 +1,9 @@
+"""Read-back checks of the smoke run's vector points and graph projection.
+
+Every graph walk runs inside the source scopes the evidence points carry, because the
+graph refuses an unscoped read.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +18,8 @@ from harborrag_core.ingestion import (
     DocumentIdentityBuilder,
     reject_runtime_fields,
 )
-from harborrag_core.retrieval import GraphDirection, GraphTraversalQuery
+from harborrag_core.retrieval import GraphAccessScope
+from harborrag_core.retrieval.graph import GraphDocumentAccess
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_core.schemas.vector import VectorIndexRecord
 from harborrag_engine.ingestion import EVIDENCE_INDEX
@@ -53,10 +60,24 @@ _ALLOWED_VECTOR_PAYLOAD_FIELDS = _REQUIRED_VECTOR_PAYLOAD_FIELDS | frozenset(
 
 @dataclass(frozen=True, slots=True)
 class ChunkObservation:
+    """One evidence point as the smoke run read it back from Qdrant.
+
+    Attributes:
+        collection: Qdrant collection the point is in.
+        chunk_id: Chunk the point projects.
+        document_id: Document the chunk belongs to.
+        chunk_kind: Kinds of content the chunk holds, its own kind first.
+        dense_dimensions: Length of the dense vector.
+        sparse_terms: Number of terms in the sparse vector.
+        content: Chunk text stored in the payload.
+        payload_fields: Payload keys, sorted.
+        citation_fields: Citation locator keys, sorted.
+    """
+
     collection: str
     chunk_id: str
     document_id: str
-    chunk_kind: str
+    chunk_kind: tuple[str, ...]
     dense_dimensions: int
     sparse_terms: int
     content: str
@@ -66,6 +87,22 @@ class ChunkObservation:
 
 @dataclass(frozen=True, slots=True)
 class GraphObservation:
+    """One document's graph projection as the smoke run read it back.
+
+    Attributes:
+        document_id: Document the graph belongs to.
+        nodes: Nodes found.
+        relations: Relations found.
+        duplicate_relations: Relations found more than once.
+        relation_types: Relation types found, sorted.
+        entity_types: Entity types found, sorted.
+        outgoing_relations: Relations leaving the document's nodes.
+        incoming_relations: Relations reaching the document's nodes.
+        reviewable_nodes: Nodes a reviewer can inspect.
+        sourced_nodes: Nodes that cite a source.
+        truncated: The read hit its bounds.
+    """
+
     document_id: str
     nodes: int
     relations: int
@@ -81,6 +118,14 @@ class GraphObservation:
 
 @dataclass(frozen=True, slots=True)
 class ProjectionStores:
+    """The stores the smoke run reads projections back from.
+
+    Attributes:
+        vectors: Qdrant evidence repository.
+        graph: FalkorDB knowledge graph repository.
+        objects: Object store holding canonical artifacts.
+    """
+
     vectors: HarborVectorRepository
     graph: FalkorKnowledgeGraphRepository
     objects: S3ObjectStore
@@ -93,6 +138,19 @@ async def inspect_projections(
     versions: frozenset[str],
     context: StorageOperationContext,
 ) -> tuple[tuple[ChunkObservation, ...], tuple[GraphObservation, ...]]:
+    """Read the smoke run's vector points and graph back, and assert their content.
+
+    The graph is walked inside the source scopes the evidence points carry.
+
+    Args:
+        stores: Stores the run projected into.
+        documents: ``(document_id, document_version_id)`` of each published document.
+        versions: Active document versions whose points are read.
+        context: Storage context of the smoke tenant.
+
+    Returns:
+        The evidence chunks and each document's graph, as read back.
+    """
     points = await _projection_points(
         stores.vectors,
         versions=versions,
@@ -102,10 +160,23 @@ async def inspect_projections(
     graphs = await _graph_observations(
         stores.graph,
         documents=documents,
+        access_scope=_source_scope_access(points),
         context=context,
     )
     _assert_projection_content(chunks, graphs)
     return chunks, graphs
+
+
+def _source_scope_access(
+    points: tuple[tuple[str, VectorIndexRecord], ...],
+) -> GraphAccessScope:
+    """Return a graph scope admitting every document of the points' source scopes."""
+    return GraphAccessScope(
+        source_scope_ids=tuple(
+            sorted({str(point.payload["source_scope_id"]) for _, point in points})
+        ),
+        document_access=GraphDocumentAccess.BY_SOURCE_SCOPE,
+    )
 
 
 async def _projection_points(
@@ -152,7 +223,7 @@ def _chunk_observations(
                 collection=collection,
                 chunk_id=str(point.payload["chunk_id"]),
                 document_id=str(point.payload["document_id"]),
-                chunk_kind=str(point.payload["chunk_kind"]),
+                chunk_kind=_chunk_kinds(point.payload.get("chunk_kind")),
                 dense_dimensions=len(point.vector),
                 sparse_terms=len(sparse.indices),
                 content=str(point.payload["content"]),
@@ -167,6 +238,7 @@ async def _graph_observations(
     repository,
     *,
     documents: tuple[tuple[str, str], ...],
+    access_scope: GraphAccessScope,
     context: StorageOperationContext,
 ) -> tuple[GraphObservation, ...]:
     identities = DocumentIdentityBuilder()
@@ -179,20 +251,14 @@ async def _graph_observations(
         traversal, outgoing, incoming = await asyncio.gather(
             *(
                 repository.traverse(
-                    GraphTraversalQuery(
-                        start_node_key=node_key,
-                        max_depth=3,
-                        max_nodes=200,
-                        direction=direction,
-                        access_scope=None,
-                    ),
+                    node_key,
+                    max_depth=3,
+                    max_nodes=200,
+                    direction=direction,
+                    access_scope=access_scope,
                     context=context,
                 )
-                for direction in (
-                    GraphDirection.BOTH,
-                    GraphDirection.OUTGOING,
-                    GraphDirection.INCOMING,
-                )
+                for direction in ("both", "outgoing", "incoming")
             )
         )
         relation_keys = tuple(
@@ -228,12 +294,21 @@ async def _graph_observations(
     return tuple(observations)
 
 
+def _chunk_kinds(value: object) -> tuple[str, ...]:
+    """Read the payload's ``chunk_kind``, which must be a non-empty list of kind names."""
+    if not isinstance(value, list) or not value:
+        raise AssertionError("Qdrant payload chunk_kind is not a non-empty list")
+    kinds = tuple(kind for kind in value if isinstance(kind, str) and kind.strip())
+    if len(kinds) != len(value):
+        raise AssertionError("Qdrant payload chunk_kind holds a blank or non-string kind")
+    return kinds
+
+
 def validate_vector_payload(
     collection: str,
     point: VectorIndexRecord,
 ) -> None:
     """Assert the retrieval payload is complete, bounded, and runtime-free."""
-
     reject_runtime_fields(point.payload)
     _assert_payload_shape(collection, point)
     _assert_vector_shape(point)
@@ -267,7 +342,7 @@ def _assert_projection_content(
 ) -> None:
     if not any(chunk.collection == EVIDENCE_INDEX for chunk in chunks):
         raise AssertionError("Qdrant evidence collection has no smoke chunk")
-    if not any(chunk.chunk_kind == "table" for chunk in chunks):
+    if not any("table" in chunk.chunk_kind for chunk in chunks):
         raise AssertionError("Qdrant evidence collection has no table chunk")
     content = "\n".join(chunk.content for chunk in chunks)
     for expected in (

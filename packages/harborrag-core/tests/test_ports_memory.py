@@ -1,6 +1,6 @@
 """Scope-isolation tests for the memory port's ``visible_to`` predicate.
 
-These are the security-relevant contract for ``harborrag-memory``: every
+These are the security-relevant contract for ``harborrag_runtime.memory``: every
 adapter's ``search`` must agree with this pure function, so it is exercised
 directly, independent of any storage backend.
 """
@@ -18,7 +18,6 @@ from harborrag_core.ports.memory import (
     MemoryQuery,
     MemoryScope,
     MemoryType,
-    ResolvedEntity,
     scope_owner_fields,
     visible_to,
 )
@@ -157,32 +156,3 @@ def test_memory_match_is_frozen_and_sorts_by_score() -> None:
     )
     ordered = sorted(matches, key=lambda item: item.score, reverse=True)
     assert [item.memory_id for item in ordered] == ["mem-high", "mem-low"]
-
-
-@pytest.mark.whitebox
-def test_resolved_entity_validates_confidence_and_identity() -> None:
-    resolved = ResolvedEntity(mention="Ingest pipeline", entity_id="node-7", confidence=0.75)
-    assert (resolved.mention, resolved.entity_id, resolved.confidence) == (
-        "Ingest pipeline",
-        "node-7",
-        0.75,
-    )
-    for confidence in (float("nan"), float("inf"), float("-inf"), -0.01, 1.01):
-        with pytest.raises(ValueError, match="confidence must be finite"):
-            ResolvedEntity(mention="m", entity_id="node-7", confidence=confidence)
-
-
-@pytest.mark.whitebox
-def test_resolved_entity_rejects_blank_mention_or_entity_id() -> None:
-    with pytest.raises(ValueError, match="must be non-empty"):
-        ResolvedEntity(mention="  ", entity_id="node-7", confidence=1.0)
-    with pytest.raises(ValueError, match="must be non-empty"):
-        ResolvedEntity(mention="Ingest", entity_id="  ", confidence=1.0)
-
-
-@pytest.mark.whitebox
-def test_resolved_entity_is_frozen_and_accepts_the_bounds() -> None:
-    resolved = ResolvedEntity(mention="Ingest", entity_id="node-7", confidence=0.0)
-    assert ResolvedEntity(mention="Ingest", entity_id="node-7", confidence=1.0).confidence == 1.0
-    with pytest.raises(AttributeError):
-        resolved.confidence = 0.9  # type: ignore[misc]

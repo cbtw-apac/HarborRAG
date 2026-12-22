@@ -2,36 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-import jwt
 import pytest
-from app_test_connections import ConnectionWorld, connection_world
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi.testclient import TestClient
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
-from harborrag_app.workflow_control.control_plane.projects import ProjectService
 from harborrag_core.domain.project import Project
+from harborrag_core.testing.control_plane_fakes import FakeConnectionRepository
+from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
+from harborrag_runtime.application.control_plane.projects import ProjectService
 from harborrag_runtime.config.connectors.models import to_connector_config, validate
+from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connection_world
 
-_SECRET = "test-secret-at-least-32-bytes-long-for-hs256"
-_PATH = "/v1/admin/projects/cpm/connections/cpm-tickets"
+pytestmark = pytest.mark.unit
+
+_PATH = "/v1/admin/projects/demo/connections/demo-tickets"
 _ROUTE = "/v1/admin/projects/{project_id}/connections/{connection_id}"
 _BODY = {
     "source_type": "jira",
-    "name": "CPM tickets",
+    "name": "DEMO tickets",
     "credentials": {
         "base_url": "https://acme.atlassian.net",
         "email": "bot@acme.com",
         "api_token": "ATATT3xFfGF0-sentinel-9f2c",
     },
-    "config": {"jql": "project = CPM"},
+    "config": {"jql": "project = DEMO"},
 }
 
 
@@ -42,6 +46,7 @@ class _ConnectionApp(MockAppService):
         super().__init__()
         self.world = world
         self.connection_service = world.service
+        self.ingestion_operations = world.operations
         self.project_service = ProjectService(
             control_plane=lambda: world.control_plane,
             runs=world.service._runs,
@@ -49,40 +54,28 @@ class _ConnectionApp(MockAppService):
         )
 
 
-def _token(role: str, tenants: list[str]) -> str:
-    now = datetime.now(UTC)
-    return jwt.encode(
-        {
-            "sub": "u_huy",
-            "role": role,
-            "tenants": tenants,
-            "iat": now - timedelta(seconds=1),
-            "exp": now + timedelta(minutes=5),
-            "iss": "harborrag",
-            "aud": "harborrag-api",
-        },
-        _SECRET,
-        algorithm="HS256",
-    )
-
-
 @pytest.fixture
 def app_service() -> _ConnectionApp:
+    """The connection app service over a world holding one demo project of tenant acme."""
     return _ConnectionApp(
-        connection_world([Project(id="cpm", name="CPM", collection="cpm", tenant_id="acme")])
+        connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id="acme")])
     )
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, app_service: _ConnectionApp) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, app_service: _ConnectionApp, access: AccessFixture
+) -> Iterator[TestClient]:
+    """A test client of the app, signed in as the acme admin."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (app_service, "test"))
-    app = create_fastapi_app(ApiSettings(auth_mode="hmac", auth_secret=_SECRET))
+    app = create_fastapi_app(ApiSettings())
     with TestClient(app) as test_client:
-        test_client.headers["Authorization"] = f"Bearer {_token('admin', ['acme'])}"
+        test_client.headers.update(access.headers("acme.admin"))
         yield test_client
 
 
 def test_source_types_publish_every_v2_type(client: TestClient) -> None:
+    """The five v2 source types are listed, Jira's API token secret and write-only."""
     response = client.get("/v1/admin/source-types")
     jira = next(item for item in response.json()["items"] if item["source_type"] == "jira")
 
@@ -100,19 +93,22 @@ def test_source_types_publish_every_v2_type(client: TestClient) -> None:
     assert {item["source_type"] for item in files} == {"sharepoint", "local_file"}
 
 
-def test_three_calls_add_a_jira_connection(client: TestClient, app_service: _ConnectionApp) -> None:
+def test_three_calls_add_a_jira_connection(
+    client: TestClient, app_service: _ConnectionApp, access: AccessFixture
+) -> None:
+    """A PUT creates the Jira connection with a masked token, then a POST starts a run."""
     created = client.put(_PATH, json=_BODY)
     started = client.post(
-        "/v1/admin/ingestions", json={"project_id": "cpm", "connection_id": "cpm-tickets"}
+        "/v1/admin/ingestions", json={"project_id": "demo", "connection_id": "demo-tickets"}
     )
 
     body = created.json()
     assert created.status_code == 201
     assert created.headers["ETag"] == 'W/"rev-1"'
-    assert body["connection_ref"] == "cpm/cpm-tickets"
+    assert body["connection_ref"] == "demo/demo-tickets"
     assert body["credentials"]["api_token"]["from"] == "stored"
     assert body["credentials"]["api_token"]["last4"] == "9f2c"
-    assert body["created_by"] == body["updated_by"] == "u_huy"
+    assert body["created_by"] == body["updated_by"] == access.principal_id("acme.admin")
     assert "ingestion" not in body
     assert started.status_code == 202 and started.json()["ingestion_id"] == "ing_1"
     assert "sentinel" not in created.text
@@ -131,13 +127,36 @@ def test_three_calls_add_a_jira_connection(client: TestClient, app_service: _Con
     assert overwritten.status_code == 200 and overwritten.headers["ETag"] == 'W/"rev-2"'
 
 
+def test_connection_out_carries_its_access_source_id(
+    client: TestClient, app_service: _ConnectionApp
+) -> None:
+    """Saved, read and listed connections name the source ID that access grants name.
+
+    Mutant killed: the view leaves the stored row's ID out, or puts the connection's
+    ``connection_id`` or ref in its place.
+    """
+    saved = client.put(_PATH, json=_BODY).json()
+    read = client.get(_PATH).json()
+    listed = client.get("/v1/admin/connections", params={"project_id": "demo"}).json()["items"]
+
+    stored = asyncio.run(
+        app_service.connection_service.stored(ConnectionKey("acme", "demo", "demo-tickets"))
+    )
+    assert stored.id not in {"demo-tickets", "demo/demo-tickets"}
+    assert saved["source_id"] == read["source_id"] == stored.id
+    assert [item["source_id"] for item in listed] == [stored.id]
+
+
 def test_the_raw_token_reaches_no_log_line(
     client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The raw API token is in no log line across create, run, rename, read and test."""
     caplog.set_level(logging.DEBUG)
 
     client.put(_PATH, json=_BODY)
-    client.post("/v1/admin/ingestions", json={"project_id": "cpm", "connection_id": "cpm-tickets"})
+    client.post(
+        "/v1/admin/ingestions", json={"project_id": "demo", "connection_id": "demo-tickets"}
+    )
     client.put(_PATH, json={**_BODY, "name": "Renamed"})
     client.get(_PATH)
     client.get("/v1/admin/connections")
@@ -148,6 +167,7 @@ def test_the_raw_token_reaches_no_log_line(
 
 
 def test_put_errors_follow_the_spec(client: TestClient) -> None:
+    """PUT answers stale, duplicate, retyped, invalid and unknown bodies per the spec."""
     client.put(_PATH, json=_BODY)
 
     stale = client.put(_PATH, json=_BODY, headers={"If-Match": 'W/"rev-9"'})
@@ -160,7 +180,7 @@ def test_put_errors_follow_the_spec(client: TestClient) -> None:
     )
     unknown_type = client.put(_PATH, json={**_BODY, "source_type": "notion"})
     no_project = client.put("/v1/admin/projects/missing/connections/x", json=_BODY)
-    bad_id = client.put("/v1/admin/projects/cpm/connections/Bad%20Id", json=_BODY)
+    bad_id = client.put("/v1/admin/projects/demo/connections/Bad%20Id", json=_BODY)
 
     assert (stale.status_code, stale.json()["error"]["code"]) == (412, "precondition_failed")
     assert (exists.status_code, exists.json()["error"]["code"]) == (412, "precondition_failed")
@@ -184,17 +204,18 @@ def test_put_errors_follow_the_spec(client: TestClient) -> None:
 
 
 def test_list_test_sync_and_delete(
-    client: TestClient, app_service: _ConnectionApp, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    client: TestClient, app_service: _ConnectionApp, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """Listing, testing, syncing and deleting behave per spec, including a busy delete."""
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", str(tmp_path))
     client.put(_PATH, json=_BODY)
 
-    listed = client.get("/v1/admin/connections", params={"project_id": "cpm", "limit": 1})
+    listed = client.get("/v1/admin/connections", params={"project_id": "demo", "limit": 1})
     tested = client.post(
         f"{_PATH}/test",
         json={"source_type": "local_file", "config": {"source_path": str(tmp_path / "nope")}},
     )
-    target = {"project_id": "cpm", "connection_id": "cpm-tickets"}
+    target = {"project_id": "demo", "connection_id": "demo-tickets"}
     synced = client.post("/v1/admin/ingestions", json={**target, "mode": "force"})
     app_service.world.runs.active = app_service.world.runs.tasks["ing_1"]
     again = client.post("/v1/admin/ingestions", json=target)
@@ -203,7 +224,7 @@ def test_list_test_sync_and_delete(
     deleted = client.delete(_PATH, params={"purge": "true"})
 
     assert listed.status_code == 200 and listed.json()["next_cursor"] is None
-    assert [item["connection_ref"] for item in listed.json()["items"]] == ["cpm/cpm-tickets"]
+    assert [item["connection_ref"] for item in listed.json()["items"]] == ["demo/demo-tickets"]
     assert tested.status_code == 200 and tested.json()["ok"] is False
     assert tested.json()["error_category"] == "unreachable"
     assert synced.status_code == 202
@@ -218,26 +239,60 @@ def test_list_test_sync_and_delete(
     assert deleted.status_code == 202 and deleted.json()["job_id"].startswith("job_")
 
 
-def test_projects_and_reader_chips(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, app_service: _ConnectionApp
+def test_the_list_filters_by_the_deleting_status_and_by_an_active_schedule(
+    client: TestClient, app_service: _ConnectionApp
 ) -> None:
+    """The list filters by the deleting status and by having an active schedule."""
+    client.put(_PATH, json=_BODY)
+    client.put("/v1/admin/projects/demo/connections/demo-wiki", json=_BODY)
+    connections = app_service.world.control_plane.connections
+    assert isinstance(connections, FakeConnectionRepository)
+    connections.active_schedules = {("acme", "demo", "demo-wiki")}
+    leaving = next(c for c in connections.connections.values() if c.connection_id == "demo-tickets")
+    leaving.status = "deleting"
+
+    def refs(**params: str) -> list[str]:
+        response = client.get("/v1/admin/connections", params=params)
+        assert response.status_code == 200
+        return [item["connection_ref"] for item in response.json()["items"]]
+
+    assert refs(status="deleting") == ["demo/demo-tickets"]
+    assert refs(status="active") == ["demo/demo-wiki"]
+    assert refs(scheduled="true") == ["demo/demo-wiki"]
+    assert refs(scheduled="false") == ["demo/demo-tickets"]
+    assert refs() == ["demo/demo-tickets", "demo/demo-wiki"]
+
+
+def test_a_connection_without_schedules_has_no_next_run(client: TestClient) -> None:
+    """A connection with no schedule has a null next_run_at on create, read and list."""
+    created = client.put(_PATH, json=_BODY)
+
+    listed = client.get("/v1/admin/connections").json()["items"]
+
+    assert created.json()["next_run_at"] is None
+    assert client.get(_PATH).json()["next_run_at"] is None
+    assert [item["next_run_at"] for item in listed] == [None]
+
+
+def test_projects_and_reader_chips(client: TestClient, access: AccessFixture) -> None:
+    """Projects are created, renamed and deleted, and a tenant reader sees connections."""
     created = client.put("/v1/admin/projects/hr", json={"project_name": "HR"})
     updated = client.put(
         "/v1/admin/projects/hr", json={"project_name": "HR team"}, headers={"If-Match": 'W/"rev-1"'}
     )
     listed = client.get("/v1/admin/projects")
     client.put(_PATH, json=_BODY)
-    in_use = client.delete("/v1/admin/projects/cpm")
+    in_use = client.delete("/v1/admin/projects/demo")
     empty = client.delete("/v1/admin/projects/hr")
-    reader = {"Authorization": f"Bearer {_token('reader', ['acme'])}"}
-    chips = client.get("/v1/projects/cpm/connections", headers=reader)
+    reader = access.headers("acme.reader")
+    chips = client.get("/v1/projects/demo/connections", headers=reader)
     forbidden = client.get("/v1/admin/projects", headers=reader)
 
     assert created.status_code == 201 and created.headers["ETag"] == 'W/"rev-1"'
     assert updated.status_code == 200 and updated.json()["project_name"] == "HR team"
-    assert [item["project_id"] for item in listed.json()["items"]] == ["cpm", "hr"]
+    assert [item["project_id"] for item in listed.json()["items"]] == ["demo", "hr"]
     assert (in_use.status_code, in_use.json()["error"]["code"]) == (409, "in_use")
-    assert in_use.json()["error"]["details"] == {"connection_refs": ["cpm/cpm-tickets"]}
+    assert in_use.json()["error"]["details"] == {"connection_refs": ["demo/demo-tickets"]}
     assert empty.status_code == 204
     assert chips.status_code == 200 and chips.json()["items"][0]["documents"] == 7
     assert (forbidden.status_code, forbidden.json()["error"]["code"]) == (403, "forbidden")
@@ -246,27 +301,28 @@ def test_projects_and_reader_chips(
 def test_the_tenant_comes_from_the_credential_or_x_tenant_id(
     client: TestClient,
 ) -> None:
-    several = {"Authorization": f"Bearer {_token('admin', ['acme', 'other'])}"}
-
-    missing = client.get("/v1/admin/connections", headers=several)
-    picked = client.get("/v1/admin/connections", headers={**several, "X-Tenant-Id": "acme"})
+    """The tenant comes from the credential or X-Tenant-Id, and a foreign one gets 404."""
+    own = client.get("/v1/admin/connections")
+    picked = client.get("/v1/admin/connections", headers={"X-Tenant-Id": "acme"})
     foreign = client.get("/v1/admin/connections", headers={"X-Tenant-Id": "other"})
 
-    assert (missing.status_code, missing.json()["error"]["code"]) == (400, "tenant_required")
+    assert own.status_code == 200
     assert picked.status_code == 200
-    assert (foreign.status_code, foreign.json()["error"]["code"]) == (403, "tenant_forbidden")
+    assert (foreign.status_code, foreign.json()["error"]["code"]) == (404, "not_found")
 
 
 def test_listing_ingestions_is_not_deprecated(client: TestClient) -> None:
+    """Listing ingestions carries no Deprecation header."""
     assert "Deprecation" not in client.get("/v1/admin/ingestions").headers
 
 
 def test_openapi_documents_the_connection_routes(client: TestClient) -> None:
+    """OpenAPI documents the connection routes, not the removed sync and v1 routes."""
     schema = client.app.openapi()  # type: ignore[attr-defined]
     paths = schema["paths"]
 
     assert set(
-        paths[_PATH.replace("cpm-tickets", "{connection_id}").replace("cpm", "{project_id}")]
+        paths[_PATH.replace("demo-tickets", "{connection_id}").replace("demo", "{project_id}")]
     ) == {
         "get",
         "put",
@@ -280,14 +336,15 @@ def test_openapi_documents_the_connection_routes(client: TestClient) -> None:
 
 
 def test_local_connections_stay_inside_the_source_root(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """A local path outside the source root gets 422, and one inside it is created."""
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", str(tmp_path))
     body = {"source_type": "local_file", "credentials": {}, "config": {"source_path": "/proc/self"}}
 
-    refused = client.put("/v1/admin/projects/cpm/connections/files", json=body)
+    refused = client.put("/v1/admin/projects/demo/connections/files", json=body)
     accepted = client.put(
-        "/v1/admin/projects/cpm/connections/files",
+        "/v1/admin/projects/demo/connections/files",
         json={**body, "config": {"source_path": str(tmp_path)}},
     )
 
@@ -302,6 +359,7 @@ def _templates(client: TestClient, route: str, method: str) -> dict[str, Any]:
 
 
 def test_templates_are_offered_per_setup(client: TestClient) -> None:
+    """The PUT route offers one named template per setup, each described as a template."""
     templates = _templates(client, _ROUTE, "put")
 
     assert {name: template["summary"] for name, template in templates.items()} == {
@@ -322,15 +380,16 @@ def test_templates_are_offered_per_setup(client: TestClient) -> None:
 
 
 def test_every_template_creates_a_connection_that_builds_its_connector(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """Every published template creates a connection whose connector then builds."""
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", "/data/sources")
     monkeypatch.delenv("LOCAL_SOURCE_PATH", raising=False)
     templates = _templates(client, _ROUTE, "put")
 
     created = {
         name: client.put(
-            f"/v1/admin/projects/cpm/connections/{name.replace('_', '-')}",
+            f"/v1/admin/projects/demo/connections/{name.replace('_', '-')}",
             json=template["value"],
         )
         for name, template in templates.items()
@@ -362,6 +421,7 @@ def test_every_template_creates_a_connection_that_builds_its_connector(
 
 
 def test_test_route_templates_are_the_put_bodies(client: TestClient) -> None:
+    """The test route offers exactly the example bodies of the PUT route."""
     paths = client.app.openapi()["paths"]  # type: ignore[attr-defined]
     put = paths[_ROUTE]["put"]["requestBody"]["content"]["application/json"]["examples"]
     test = paths[f"{_ROUTE}/test"]["post"]["requestBody"]["content"]["application/json"]
@@ -373,13 +433,15 @@ def test_test_route_templates_are_the_put_bodies(client: TestClient) -> None:
 
 
 def test_a_project_named_by_its_display_name_points_at_its_id(client: TestClient) -> None:
-    response = client.put("/v1/admin/projects/CPM/connections/cpm-tickets", json=_BODY)
+    """A display name used as a project ID answers 404 with a did-you-mean hint."""
+    response = client.put("/v1/admin/projects/DEMO/connections/demo-tickets", json=_BODY)
 
     assert response.status_code == 404
-    assert response.json()["error"]["message"] == "project 'CPM' not found; did you mean 'cpm'?"
+    assert response.json()["error"]["message"] == "project 'DEMO' not found; did you mean 'demo'?"
 
 
 def test_advanced_settings_are_kept_replaced_and_reset(client: TestClient) -> None:
+    """Advanced settings are kept when omitted, replaced when sent, reset when empty."""
     created = client.put(_PATH, json={**_BODY, "advanced": {"page_size": 20}})
     kept = client.put(_PATH, json=_BODY)
     replaced = client.put(_PATH, json={**_BODY, "advanced": {"page_size": None, "max_retries": 5}})
@@ -399,7 +461,28 @@ def test_advanced_settings_are_kept_replaced_and_reset(client: TestClient) -> No
     assert client.get(_PATH).json()["advanced"] == {}
 
 
+def test_sharepoint_page_size_above_100_is_refused_without_saving(client: TestClient) -> None:
+    """A SharePoint page size above 100 gets 422 on create and update, saving nothing."""
+    body = _templates(client, _ROUTE, "put")["sharepoint-device_code"]["value"]
+    path = "/v1/admin/projects/demo/connections/sharepoint-docs"
+
+    refused_create = client.put(path, json={**body, "advanced": {"page_size": 200}})
+    missing = client.get(path)
+    created = client.put(path, json={**body, "advanced": {"page_size": 100}})
+    refused_update = client.put(path, json={**body, "advanced": {"page_size": 200}})
+    stored = client.get(path)
+
+    for refused in (refused_create, refused_update):
+        assert refused.status_code == 422
+        assert refused.json()["error"]["details"][0]["field"] == "advanced.page_size"
+    assert missing.status_code == 404
+    assert created.status_code == 201
+    assert stored.json()["advanced"] == {"page_size": 100}
+    assert stored.headers["ETag"] == created.headers["ETag"]
+
+
 def test_source_types_publish_their_advanced_schema(client: TestClient) -> None:
+    """Source types publish an advanced schema and UI group that include the page size."""
     items = {
         item["source_type"]: item for item in client.get("/v1/admin/source-types").json()["items"]
     }
@@ -409,6 +492,7 @@ def test_source_types_publish_their_advanced_schema(client: TestClient) -> None:
 
 
 def test_a_read_body_sent_back_keeps_its_secrets(client: TestClient) -> None:
+    """A body read from the API and sent back unchanged keeps the stored secrets."""
     created = client.put(_PATH, json=_BODY)
     read = client.get(_PATH).json()
 
@@ -431,6 +515,7 @@ def test_a_read_body_sent_back_keeps_its_secrets(client: TestClient) -> None:
 
 
 def test_put_body_schema_documents_method_and_secret_shapes(client: TestClient) -> None:
+    """The PUT body schema lists the auth methods and the shapes of a credential value."""
     schemas = client.app.openapi()["components"]["schemas"]  # type: ignore[attr-defined]
     credentials = schemas["ConnectionWriteRequest"]["properties"]["credentials"]
 
@@ -451,6 +536,7 @@ def test_put_body_schema_documents_method_and_secret_shapes(client: TestClient) 
 def test_a_body_built_only_from_the_published_schema_is_accepted(
     client: TestClient, source_type: str
 ) -> None:
+    """A body built only from a type's published schemas is accepted per auth method."""
     described = next(
         item
         for item in client.get("/v1/admin/source-types").json()["items"]
@@ -465,7 +551,7 @@ def test_a_body_built_only_from_the_published_schema_is_accepted(
             "config": config,
         }
         response = client.put(
-            f"/v1/admin/projects/cpm/connections/{source_type}-{method['auth_method_id']}",
+            f"/v1/admin/projects/demo/connections/{source_type}-{method['auth_method_id']}",
             json=body,
         )
 
@@ -473,7 +559,7 @@ def test_a_body_built_only_from_the_published_schema_is_accepted(
 
 
 def _sample(schema: dict[str, Any]) -> dict[str, Any]:
-    """Fill the required fields of ``schema``, plus the first ``anyOf`` branch, from the schema alone."""
+    """Fill ``schema``'s required fields and first ``anyOf`` branch from it alone."""
     required = list(schema.get("required", []))
     for option in schema.get("anyOf", [])[:1]:
         required.extend(option.get("required", []))
@@ -492,17 +578,18 @@ def _sample(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_local_connections_need_a_source_root_through_the_api(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """A local connection is refused on put and test until a source root is set."""
     monkeypatch.delenv("HARBORRAG_LOCAL_SOURCE_ROOT", raising=False)
     monkeypatch.delenv("LOCAL_SOURCE_PATH", raising=False)
     body = {"source_type": "local_file", "credentials": {}, "config": {"source_path": "/proc/self"}}
 
-    put = client.put("/v1/admin/projects/cpm/connections/secrets", json=body)
-    tested = client.post("/v1/admin/projects/cpm/connections/secrets/test", json=body)
+    put = client.put("/v1/admin/projects/demo/connections/secrets", json=body)
+    tested = client.post("/v1/admin/projects/demo/connections/secrets/test", json=body)
     monkeypatch.setenv("HARBORRAG_LOCAL_SOURCE_ROOT", str(tmp_path))
     inside = client.put(
-        "/v1/admin/projects/cpm/connections/docs",
+        "/v1/admin/projects/demo/connections/docs",
         json={**body, "config": {"source_path": str(tmp_path)}},
     )
 

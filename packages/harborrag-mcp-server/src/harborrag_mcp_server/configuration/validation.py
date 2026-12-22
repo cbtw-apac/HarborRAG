@@ -1,4 +1,9 @@
-"""Schema validation for MCP tool configuration overrides."""
+"""Schema validation for MCP tool configuration overrides.
+
+A configured default never stands in for an argument the access check reads: the
+access check sees only the caller's own arguments, so such a default would be advertised
+and then silently dropped.
+"""
 
 from __future__ import annotations
 
@@ -10,16 +15,39 @@ from jsonschema.exceptions import ValidationError
 from jsonschema.validators import validator_for
 
 from harborrag_core.contracts.tools import ToolSpec
+from harborrag_engine.tools.access_arguments import NARROWING_PROPERTIES, NARROWING_TOOLS
 
 from .models import McpConfiguration, ToolConfiguration
 
 logger = logging.getLogger("harborrag.mcp.configuration")
+
+RETIRED_DEFAULTS: Mapping[str, Mapping[str, tuple[object, ...]]] = {
+    "vector_search": {"observe_graph": (), "mode": ("flat",)}
+}
+"""By tool and field, the default values this release still takes of a field it closed.
+
+Graph search is closed, so ``vector_search`` has no ``observe_graph`` and one ``mode``.
+"""
 
 
 def validate_tools(
     configuration: McpConfiguration,
     specs: Mapping[str, ToolSpec],
 ) -> None:
+    """Refuse a configuration that names an unknown tool or overrides one unsafely.
+
+    Each global override is checked on its own, and each tenant override merged over
+    the global one.
+
+    Args:
+        configuration: The configuration to check.
+        specs: The tools the configuration may name, by name.
+
+    Raises:
+        ValueError: A tool is unknown, or an override names an unknown field, defaults a
+            required, tenant or narrowing field, breaks a field's schema, or sets a limit
+            the field does not support.
+    """
     configured_names = set(configuration.tools)
     for tenant in configuration.tenants.values():
         configured_names.update(tenant.tools)
@@ -61,14 +89,16 @@ def _validate_tool_override(
     if unknown:
         raise ValueError(f"Unknown fields for MCP tool {tool_name}: {', '.join(sorted(unknown))}")
     required = set(spec.input_schema.get("required", []))
-    protected_defaults = set(override.defaults) & (required | {"tenant_id"})
+    protected_defaults = set(override.defaults) & (
+        required | {"tenant_id"} | _narrowing_fields(spec)
+    )
     if protected_defaults:
         raise ValueError(
-            f"MCP tool {tool_name} must not default required or tenant fields: "
+            f"MCP tool {tool_name} must not default required, tenant or narrowing fields: "
             f"{', '.join(sorted(protected_defaults))}"
         )
-    for field_name, value in override.defaults.items():
-        _validate_property(tool_name, field_name, value, properties[field_name])
+    for field_name in override.defaults:
+        _validate_property(tool_name, field_name, override.defaults, properties[field_name])
     for field_name, limit in override.limits.items():
         _validate_limit(
             tool_name,
@@ -77,6 +107,16 @@ def _validate_tool_override(
             properties[field_name],
             override.defaults,
         )
+
+
+def _narrowing_fields(spec: ToolSpec) -> frozenset[str]:
+    """Return the fields that narrow the access check of ``spec``'s tool.
+
+    Only a tool in ``NARROWING_TOOLS`` has them. Another tool may take a field of the same
+    name that means something else, such as the source scope IDs of ``list_sources``, and
+    a default for that field still applies.
+    """
+    return frozenset(NARROWING_PROPERTIES) if spec.name in NARROWING_TOOLS else frozenset()
 
 
 def _validate_limit(
@@ -106,7 +146,7 @@ def _validate_limit(
 def _validate_property(
     tool_name: str,
     field_name: str,
-    value: Any,
+    defaults: Mapping[str, Any],
     schema: object,
 ) -> None:
     if not isinstance(schema, dict):
@@ -114,24 +154,25 @@ def _validate_property(
     try:
         validator = validator_for(schema)
         validator.check_schema(schema)
-        validator(schema).validate(value)
+        validator(schema).validate(defaults[field_name])
     except ValidationError as exc:
         raise ValueError(f"Invalid default for MCP tool {tool_name}.{field_name}") from exc
 
 
-def clamp_to_safety_maxima(
+def fit_to_release(
     configuration: McpConfiguration,
     specs: Mapping[str, ToolSpec],
 ) -> McpConfiguration:
-    """Lower configured numeric defaults and limits above a tool's safety maximum.
+    """Fit a file written for an earlier release to this one's tools.
 
-    Applied to a file read from disk only. A tool's built-in ``maximum`` can
+    Applied to a file read from disk only. Settings this release closed, as
+    ``RETIRED_DEFAULTS`` lists them, are dropped, and numeric defaults and limits above a
+    tool's safety maximum are lowered. A tool's built-in ``maximum`` can
     tighten between releases (alpha2 capped graph ``max_depth`` at 4 and
     ``max_paths`` at 5), and a file written for the older ceiling must not stop
-    the server starting. Each lowered value is logged as a WARNING so the
-    operator can update the file; the configuration editor still rejects them.
+    the server starting. Each change is logged as a WARNING so the operator can
+    update the file; the configuration editor still rejects them.
     """
-
     raw = configuration.model_dump(mode="python")
     scopes = [("", raw["tools"])] + [
         (f"tenant {tenant_id!r} ", tenant["tools"]) for tenant_id, tenant in raw["tenants"].items()
@@ -142,10 +183,27 @@ def clamp_to_safety_maxima(
             spec = specs.get(tool_name)
             properties = spec.input_schema.get("properties") if spec is not None else None
             if isinstance(properties, dict):
+                changed |= _drop_retired(f"{scope}{tool_name}", tool_name, override["defaults"])
                 for section in ("defaults", "limits"):
                     label = f"{scope}{tool_name}"
                     changed |= _clamp_section(label, section, override[section], properties)
     return McpConfiguration.model_validate(raw) if changed else configuration
+
+
+def _drop_retired(label: str, tool_name: str, defaults: dict[str, Any]) -> bool:
+    """Drop the defaults of ``tool_name`` that this release no longer takes."""
+    changed = False
+    for field_name, still_valid in RETIRED_DEFAULTS.get(tool_name, {}).items():
+        if field_name in defaults and defaults[field_name] not in still_valid:
+            del defaults[field_name]
+            changed = True
+            logger.warning(
+                "MCP configuration %s.%s default is no longer supported and is ignored. "
+                "Remove it from the configuration file.",
+                label,
+                field_name,
+            )
+    return changed
 
 
 def _clamp_section(
@@ -178,6 +236,3 @@ def _clamp_section(
         values[field_name] = maximum
         changed = True
     return changed
-
-
-__all__ = ["clamp_to_safety_maxima", "validate_tools"]

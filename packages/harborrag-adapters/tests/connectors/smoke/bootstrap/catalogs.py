@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
+from harborrag_adapters.connectors.policies.network import DestinationPolicy
 from harborrag_runtime.config import (
     ConnectorConfigurationError,
     load_connector_catalog,
@@ -19,24 +20,27 @@ if TYPE_CHECKING:
     from harborrag_runtime.config import ConnectorDefinition
 
 _ATTACHMENT_PROVIDERS = frozenset({"confluence", "jira"})
+_NETWORK_PROVIDERS = frozenset({"confluence", "github", "jira", "sharepoint"})
+_TENANT_ENV = "HARBORRAG_TENANT_ID"
+_DEFAULT_TENANT_ID = "DEFAULT"
 
 
-def _catalog_source(filename: str):
-    """Prefer a real `config/<filename>.yaml`; fall back to its example."""
-    real = CONFIG_DIR / f"{filename}.yaml"
+def _catalog_source(folder: str, filename: str):
+    """Prefer a real `config/<folder>/<filename>.yaml`; fall back to its example."""
+    real = CONFIG_DIR / folder / f"{filename}.yaml"
     if real.exists():
         return real
-    example = CONFIG_DIR / f"{filename}.example.yaml"
+    example = CONFIG_DIR / folder / f"{filename}.example.yaml"
     print(f"[config] {real.name} not found; falling back to {example.name}")
     return example
 
 
 def connector_catalog():
-    return load_connector_catalog(_catalog_source("connectors"))
+    return load_connector_catalog(_catalog_source("sources", "connectors"))
 
 
 def parser_catalog():
-    return load_parser_catalog(_catalog_source("parsers"))
+    return load_parser_catalog(_catalog_source("ingestion", "parsers"))
 
 
 def _connector_environment(provider: str) -> dict[str, str]:
@@ -97,7 +101,7 @@ def build_connector(
     parser: HarborParserRegistry | None = None,
     expected_provider: str | None = None,
 ) -> HarborConnector:
-    """Build one configured connection from `config/connectors.yaml`.
+    """Build one configured connection from `config/sources/connectors.yaml`.
 
     Raises:
         ConnectorConfigurationError: If the connection is undefined,
@@ -116,7 +120,14 @@ def build_connector(
         if include_attachments:
             overrides["custom_parsers"] = attachment_custom_parsers()
 
-    connector_kwargs = {"parser": parser} if definition.provider in _ATTACHMENT_PROVIDERS else None
+    if definition.provider == "sharepoint":
+        overrides["harborrag_tenant_id"] = os.environ.get(_TENANT_ENV) or _DEFAULT_TENANT_ID
+
+    connector_kwargs: dict[str, object] = {}
+    if definition.provider in _ATTACHMENT_PROVIDERS:
+        connector_kwargs["parser"] = parser
+    if definition.provider in _NETWORK_PROVIDERS:
+        connector_kwargs["destination_policy"] = DestinationPolicy.from_environ()
     return definition.build(
         environment=_connector_environment(definition.provider),
         overrides=overrides,

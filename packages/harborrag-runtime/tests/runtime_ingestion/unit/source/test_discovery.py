@@ -13,7 +13,6 @@ import pytest
 from temporalio.exceptions import ApplicationError
 
 from harborrag_adapters.connectors.descriptors import ConnectorDocumentDescriptor
-from harborrag_adapters.connectors.schemas import ConnectorCapabilities, ConnectorPage
 from harborrag_adapters.repositories.object_store import (
     ARTIFACT_BUCKET,
     ImmutableArtifactReader,
@@ -21,19 +20,20 @@ from harborrag_adapters.repositories.object_store import (
     IngestionArtifactLayout,
 )
 from harborrag_core.domain.source import SourceRecord
+from harborrag_core.ingestion.connector_contracts import ConnectorCapabilities, ConnectorPage
+from harborrag_core.ingestion.source_query import ProcessingProfileInput
 from harborrag_core.schemas.storage import StorageOperationContext
 from harborrag_runtime.ingestion import SourceIngestionService, SourcePlanRepository
 from harborrag_runtime.ingestion.connections import ConnectionHealth
 from harborrag_runtime.temporal.ingestion_activities import (
     IngestionActivities,
 )
-from harborrag_runtime.temporal.schemas import (
-    ProcessingProfileInput,
-    SourceIngestionInput,
-)
+from harborrag_runtime.temporal.schemas import SourceIngestionInput
 
 from ...fixtures.connectors import DescriptorConnector
 from ...fixtures.release import (
+    RELEASE_LABELS,
+    FixedLabelResolver,
     build_control_plane,
     build_release_resources,
     build_release_service,
@@ -41,18 +41,29 @@ from ...fixtures.release import (
     source_request,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class CountingDescriptorConnector(DescriptorConnector):
+    """Descriptor connector that counts its discovery walks."""
+
     def __init__(self) -> None:
         super().__init__()
         self.discovery_calls = 0
 
     def discover(self, query):
+        """Count the walk, then discover as the descriptor connector does."""
         self.discovery_calls += 1
         return super().discover(query)
 
 
 class CheckpointedDescriptorConnector(DescriptorConnector):
+    """Paginated connector of three files whose second page fails once.
+
+    Attributes:
+        capabilities: Native pagination with concurrent descriptions.
+    """
+
     capabilities = ConnectorCapabilities(pagination=True, concurrent_describe=True)
 
     def __init__(self) -> None:
@@ -64,9 +75,11 @@ class CheckpointedDescriptorConnector(DescriptorConnector):
         self._descriptor_lock = threading.Lock()
 
     def discover(self, query):
+        """Fail: a paginated connector is only walked page by page."""
         raise AssertionError("native pagination must not call discover")
 
     def discover_page(self, query, *, cursor, page_size):
+        """Return the page at ``cursor``; the second page fails on its first request."""
         del query, page_size
         self.page_cursors.append(cursor)
         if cursor is None:
@@ -80,6 +93,7 @@ class CheckpointedDescriptorConnector(DescriptorConnector):
         return ConnectorPage((self._record("three.txt"),), None)
 
     def describe(self, record: SourceRecord) -> ConnectorDocumentDescriptor:
+        """Describe ``record`` slowly, tracking how many descriptions overlap."""
         with self._descriptor_lock:
             self.active_descriptors += 1
             self.max_active_descriptors = max(
@@ -107,6 +121,7 @@ class CheckpointedDescriptorConnector(DescriptorConnector):
 async def test_discovery_replay_uses_plan_written_before_scan_completion(
     tmp_path,
 ) -> None:
+    """A plan stored before the scan completed is replayed, not discovered again."""
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     connector = CountingDescriptorConnector()
@@ -138,6 +153,7 @@ async def test_discovery_replay_uses_plan_written_before_scan_completion(
             source_plans=plans,
             connector=AsyncMock(return_value=connector),
             connection_health=ConnectionHealth(None),
+            source_labels=FixedLabelResolver(),
         )
         activities = IngestionActivities(cast(Any, runtime))
 
@@ -164,6 +180,12 @@ async def test_discovery_replay_uses_plan_written_before_scan_completion(
 
 @pytest.mark.asyncio
 async def test_native_discovery_resumes_from_immutable_page_checkpoint(tmp_path) -> None:
+    """The index maps document indexes onto the pages discovery persisted.
+
+    A document workflow never has to load the whole plan. Two provider pages of two roots; the first
+    page's roots carry a descriptor each. The index is the plan handed on: no artifact ever holds
+    every document.
+    """
     control = build_control_plane(tmp_path)
     resources = build_release_resources(control)
     connector = CheckpointedDescriptorConnector()
@@ -180,6 +202,7 @@ async def test_native_discovery_resumes_from_immutable_page_checkpoint(tmp_path)
             source_plans=plans,
             connector=AsyncMock(return_value=connector),
             connection_health=ConnectionHealth(None),
+            source_labels=FixedLabelResolver(),
         )
         activities = IngestionActivities(cast(Any, runtime))
         source = _source_input(
@@ -202,17 +225,13 @@ async def test_native_discovery_resumes_from_immutable_page_checkpoint(tmp_path)
             context=StorageOperationContext.system(source.tenant_id),
         )
         assert checkpoint is not None
-        # The index maps document indexes onto the pages discovery persisted,
-        # so a document workflow never has to load the whole plan.
         index = await plans.find_index(
             task_id=source.task_id,
             scan_id=result.scan_id,
             context=StorageOperationContext.system(source.tenant_id),
         )
         assert index is not None and index.document_count == 6
-        # Two provider pages of two roots; the first page's roots carry a descriptor each.
         assert [page.count for page in index.pages] == [4, 2]
-        # The index is the plan handed on: no artifact ever holds every document.
         assert result.plan_reference.key.endswith(f"/{result.scan_id}/index.json")
         whole_plan = await reader.find(
             bucket=ARTIFACT_BUCKET,
@@ -248,4 +267,5 @@ def _source_input(
             sparse_encoder_profile=processing.sparse_encoder_profile,
             graph_projection_version=processing.graph_projection_version,
         ),
+        labels=RELEASE_LABELS,
     )

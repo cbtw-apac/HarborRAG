@@ -1,3 +1,5 @@
+"""The SDK's direct and Temporal executors start, control and close ingestion runs."""
+
 from __future__ import annotations
 
 import asyncio
@@ -7,6 +9,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from harborrag_core.ingestion import IngestionTaskState
+from harborrag_core.ingestion.run_contracts import PreparedSourceSubmission, RunSettings
+from harborrag_core.ingestion.source_query import ProcessingProfileInput
 from harborrag_core.security import AccessContext
 from harborrag_runtime.config.errors import ConnectorConfigurationError
 from harborrag_runtime.config.settings import RuntimeSettings
@@ -16,9 +20,9 @@ from harborrag_runtime.execution import build_ingestion_executor
 from harborrag_runtime.execution.direct import DirectIngestionExecutor
 from harborrag_runtime.execution.temporal import TemporalIngestionExecutor
 from harborrag_runtime.ingestion.connections import ConnectionNotFoundError
-from harborrag_runtime.ingestion_contracts import PreparedSourceSubmission
-from harborrag_runtime.source_query import ProcessingProfileInput
 from harborrag_runtime.temporal.gateway import to_temporal_source
+
+pytestmark = pytest.mark.unit
 
 
 def _request() -> IngestionRequest:
@@ -43,6 +47,7 @@ def _request() -> IngestionRequest:
 
 
 def test_execution_factory_selects_direct_and_temporal_strategies() -> None:
+    """Each execution mode builds its own executor."""
     settings = RuntimeSettings()
 
     assert isinstance(
@@ -60,6 +65,7 @@ def test_execution_factory_selects_direct_and_temporal_strategies() -> None:
 async def test_direct_executor_rebuilds_runtime_after_failed_startup(
     monkeypatch, failure_type
 ) -> None:
+    """A runtime whose startup failed or was cancelled is rebuilt on the next run."""
     from harborrag_runtime.execution import direct as direct_module
 
     failed = SimpleNamespace(start=AsyncMock(side_effect=failure_type()), close=AsyncMock())
@@ -83,6 +89,7 @@ async def test_direct_executor_rebuilds_runtime_after_failed_startup(
 
 @pytest.mark.asyncio
 async def test_direct_concurrent_startup_waits_for_runtime_readiness(monkeypatch) -> None:
+    """Concurrent runs wait for the one runtime startup instead of starting another."""
     from harborrag_runtime.execution import direct as direct_module
 
     entered = asyncio.Event()
@@ -113,6 +120,7 @@ async def test_direct_concurrent_startup_waits_for_runtime_readiness(monkeypatch
 
 @pytest.mark.asyncio
 async def test_direct_retains_runtime_when_startup_cleanup_fails(monkeypatch) -> None:
+    """A runtime whose cleanup after a failed startup also fails is kept for a later close."""
     from harborrag_runtime.execution import direct as direct_module
 
     failed = SimpleNamespace(
@@ -141,6 +149,7 @@ async def test_direct_retains_runtime_when_startup_cleanup_fails(monkeypatch) ->
 
 @pytest.mark.asyncio
 async def test_direct_shutdown_waits_for_startup_and_retries_failed_close(monkeypatch) -> None:
+    """Shutdown waits for a startup in progress and retries a close that failed."""
     from harborrag_runtime.execution import direct as direct_module
 
     entered = asyncio.Event()
@@ -176,6 +185,7 @@ async def test_direct_shutdown_waits_for_startup_and_retries_failed_close(monkey
 
 @pytest.mark.asyncio
 async def test_direct_executor_runs_and_closes_runtime(monkeypatch) -> None:
+    """The direct executor runs a request on its runtime and closes it afterwards."""
     from harborrag_runtime.execution import direct as direct_module
 
     calls: list[object] = []
@@ -190,6 +200,7 @@ async def test_direct_executor_runs_and_closes_runtime(monkeypatch) -> None:
                 published=2,
                 unchanged=2,
                 failed=0,
+                skipped=3,
             )
 
     class Runtime:
@@ -205,16 +216,27 @@ async def test_direct_executor_runs_and_closes_runtime(monkeypatch) -> None:
         connection_resolver = object()
         connection_stores = None
 
-        async def connector(self, *, tenant_id: str, task_id: str, configuration_fingerprint: str):
-            calls.append((task_id, configuration_fingerprint))
+        async def connector(
+            self,
+            *,
+            tenant_id: str,
+            task_id: str,
+            configuration_fingerprint: str,
+            run_settings: object = None,
+        ):
+            calls.append((task_id, configuration_fingerprint, run_settings))
             return "connector"
 
         async def close(self) -> None:
             self.closed += 1
 
     runtime = Runtime()
+    pinned = RunSettings("rev_2", max_document_mb=5)
     source_input = SimpleNamespace(
-        tenant_id="tenant-1", task_id="task-1", configuration_fingerprint="fingerprint-1"
+        tenant_id="tenant-1",
+        task_id="task-1",
+        configuration_fingerprint="fingerprint-1",
+        run_settings=pinned,
     )
     monkeypatch.setattr(
         direct_module,
@@ -244,23 +266,25 @@ async def test_direct_executor_runs_and_closes_runtime(monkeypatch) -> None:
     assert runtime.started == 1
     assert runtime.closed == 1
     assert calls == [
-        ("task-1", "fingerprint-1"),
+        ("task-1", "fingerprint-1", pinned),
         (("converted", source_input), "connector"),
     ]
     assert result.task_id == "task-1"
     assert result.status == "COMPLETED"
-    assert (result.discovered, result.published, result.unchanged, result.failed) == (
-        4,
-        2,
-        2,
-        0,
-    )
+    assert (
+        result.discovered,
+        result.published,
+        result.unchanged,
+        result.failed,
+        result.skipped,
+    ) == (4, 2, 2, 0, 3)
 
 
 @pytest.mark.asyncio
 async def test_temporal_executor_submits_controls_and_reads_results(
     monkeypatch,
 ) -> None:
+    """The Temporal executor submits, controls and reads runs over one client and store."""
     from harborrag_runtime.execution import temporal as temporal_module
 
     calls: list[object] = []
@@ -291,6 +315,7 @@ async def test_temporal_executor_submits_controls_and_reads_results(
                 published=2,
                 unchanged=1,
                 failed=0,
+                skipped=2,
             )
 
         async def get_status(self, task_id: str):
@@ -321,9 +346,18 @@ async def test_temporal_executor_submits_controls_and_reads_results(
             cls.connect_calls += 1
             return client
 
-    stores = SimpleNamespace(connections=object(), revisions=object(), aclose=AsyncMock())
+    stores = SimpleNamespace(
+        connections=object(),
+        revisions=object(),
+        projects=object(),
+        engine=object(),
+        config_store=object(),
+        aclose=AsyncMock(),
+    )
     monkeypatch.setattr(temporal_module, "IngestionTemporalClient", ClientFactory)
+    config = SimpleNamespace(start=AsyncMock(), aclose=AsyncMock())
     monkeypatch.setattr(temporal_module, "build_connection_stores", Mock(return_value=stores))
+    monkeypatch.setattr(temporal_module, "build_config_provider", Mock(return_value=config))
     monkeypatch.setattr(
         temporal_module, "resolve_request_connection", AsyncMock(return_value="connection")
     )
@@ -346,14 +380,17 @@ async def test_temporal_executor_submits_controls_and_reads_results(
 
     assert ClientFactory.connect_calls == 1
     stores.aclose.assert_awaited_once_with()
+    config.start.assert_awaited_once_with()
+    config.aclose.assert_awaited_once_with()
     assert (reference.task_id, reference.workflow_id) == ("task-1", "workflow-1")
     assert result.status == "completed"
-    assert (result.discovered, result.published, result.unchanged, result.failed) == (
-        3,
-        2,
-        1,
-        0,
-    )
+    assert (
+        result.discovered,
+        result.published,
+        result.unchanged,
+        result.failed,
+        result.skipped,
+    ) == (3, 2, 1, 0, 2)
     assert status.paused is True
     assert status.cancel_requested is False
     assert calls == [
@@ -370,6 +407,7 @@ async def test_temporal_executor_submits_controls_and_reads_results(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["pause", "resume", "cancel"])
 async def test_temporal_controls_connect_a_fresh_executor(monkeypatch, operation: str) -> None:
+    """A control call on a fresh executor connects its client first."""
     from harborrag_runtime.execution import temporal as temporal_module
 
     calls: list[tuple[str, str]] = []
@@ -400,6 +438,7 @@ async def test_temporal_controls_connect_a_fresh_executor(monkeypatch, operation
 def test_submission_maps_public_request_without_losing_query_controls(
     monkeypatch,
 ) -> None:
+    """An SDK request becomes a submission that keeps every query control."""
     from harborrag_runtime.execution import submission as submission_module
 
     captured = None
@@ -441,6 +480,7 @@ def test_submission_maps_public_request_without_losing_query_controls(
 
 @pytest.mark.asyncio
 async def test_direct_rejects_an_unknown_connection_before_connecting(monkeypatch) -> None:
+    """The direct path refuses an unknown connection before it starts the runtime."""
     from harborrag_runtime.execution import direct as direct_module
 
     runtime = SimpleNamespace(
@@ -463,6 +503,7 @@ async def test_direct_rejects_an_unknown_connection_before_connecting(monkeypatc
 
 @pytest.mark.asyncio
 async def test_direct_resolves_connector_before_connecting(monkeypatch) -> None:
+    """The direct path resolves the connection before it starts the runtime."""
     from harborrag_runtime.execution import direct as direct_module
 
     runtime = SimpleNamespace(
@@ -479,7 +520,10 @@ async def test_direct_resolves_connector_before_connecting(monkeypatch) -> None:
         "build_ingestion_input",
         Mock(
             return_value=SimpleNamespace(
-                tenant_id="tenant-1", task_id="task-1", configuration_fingerprint="f"
+                tenant_id="tenant-1",
+                task_id="task-1",
+                configuration_fingerprint="f",
+                run_settings=None,
             )
         ),
     )
@@ -494,6 +538,7 @@ async def test_direct_resolves_connector_before_connecting(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_direct_rejects_reused_terminal_run_id(monkeypatch) -> None:
+    """The direct path refuses a run ID that already finished."""
     from harborrag_runtime.execution import direct as direct_module
 
     finished = SimpleNamespace(status=IngestionTaskState.COMPLETED)
@@ -513,7 +558,10 @@ async def test_direct_rejects_reused_terminal_run_id(monkeypatch) -> None:
         "build_ingestion_input",
         Mock(
             return_value=SimpleNamespace(
-                tenant_id="tenant-1", task_id="task-1", configuration_fingerprint="f"
+                tenant_id="tenant-1",
+                task_id="task-1",
+                configuration_fingerprint="f",
+                run_settings=None,
             )
         ),
     )
@@ -528,6 +576,7 @@ async def test_direct_rejects_reused_terminal_run_id(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_direct_mode_migrates_then_imports_on_a_fresh_database(tmp_path, monkeypatch) -> None:
+    """Direct mode migrates a fresh database before it imports the connector catalog."""
     from harborrag_runtime.composition.connection_stores import build_connection_stores
 
     source = tmp_path / "docs"
@@ -546,8 +595,8 @@ async def test_direct_mode_migrates_then_imports_on_a_fresh_database(tmp_path, m
     runtime = SimpleNamespace(connection_stores=stores)
     executor = DirectIngestionExecutor(settings)
 
-    await executor._import_connectors_once(runtime)  # type: ignore[arg-type]
-    await executor._import_connectors_once(runtime)  # type: ignore[arg-type]
+    await executor._import_connectors_once(runtime)  # type: ignore[arg-type]  # namespace stands in for the runtime
+    await executor._import_connectors_once(runtime)  # type: ignore[arg-type]  # namespace stands in for the runtime
 
     imported = await stores.connections.get_by_source_key(
         tenant_id="DEFAULT", source_key="workspace"

@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import http.server
+import threading
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
 
 import pytest
 
 from harborrag_adapters.connectors.exceptions import AuthenticationError
+from harborrag_adapters.connectors.harbor_connector import HarborConnector
+from harborrag_adapters.connectors.policies.network import (
+    ALLOWED_HOSTS_VARIABLE,
+    BlockedDestinationError,
+    DestinationPolicy,
+)
 from harborrag_adapters.parsers import HarborParserFactory
 from harborrag_core.domain.connection import ConnectionBuilder
+from harborrag_core.ingestion.run_contracts import RunSettings
 from harborrag_core.testing.control_plane_fakes import (
     FakeConnectionRepository,
     FakeConnectionRevisionRepository,
@@ -24,9 +34,14 @@ from harborrag_runtime.ingestion.connections import (
     ConnectionResolver,
     ConnectionUnavailableError,
     ConnectorPool,
+    _narrow_capture_limits,
     build_connector,
 )
-from runtime_ingestion.connection_support import connection_row
+from runtime_ingestion.connection_support import connection_row, label_resolver
+
+pytestmark = pytest.mark.unit
+
+type _Stores = tuple[FakeConnectionRepository, FakeConnectionRevisionRepository]
 
 
 class _Closing:
@@ -40,20 +55,18 @@ class _Closing:
 
 
 @pytest.fixture
-def stores() -> tuple[FakeConnectionRepository, FakeConnectionRevisionRepository]:
+def stores() -> _Stores:
+    """Empty connection and snapshot stores."""
     return FakeConnectionRepository(), FakeConnectionRevisionRepository()
 
 
-async def _github(
-    connections: FakeConnectionRepository, *, branch: str = "main", **changes: Any
-) -> None:
+async def _github(connections: FakeConnectionRepository, *, branch: str = "main") -> None:
     row = connection_row(
         "github",
         source_key="handbook",
         connection_id="handbook",
         credentials={"method": "pat", "token": {"secret_ref": "env:TEST_GITHUB_TOKEN"}},
         config={"owner": "acme", "repo": "handbook", "branch": branch},
-        **changes,
     )
     existing = await connections.get_by_source_key(tenant_id="tenant-1", source_key="handbook")
     if existing is not None:
@@ -61,7 +74,8 @@ async def _github(
     await connections.put(row)
 
 
-def _pool(revisions: FakeConnectionRevisionRepository, **kwargs: Any) -> ConnectorPool:
+def _pool(revisions: FakeConnectionRevisionRepository, **kwargs: object) -> ConnectorPool:
+    kwargs.setdefault("destination_policy", DestinationPolicy())
     return ConnectorPool(
         revisions=revisions,
         secrets=default_secret_resolver(
@@ -73,13 +87,14 @@ def _pool(revisions: FakeConnectionRevisionRepository, **kwargs: Any) -> Connect
 
 
 @pytest.mark.asyncio
-async def test_resolver_validates_and_saves_the_run_snapshot(stores: Any) -> None:
+async def test_resolver_validates_and_saves_the_run_snapshot(stores: _Stores) -> None:
+    """The resolver validates the connection and saves the secret-free snapshot a run uses."""
     connections, revisions = stores
     await _github(connections)
 
-    resolved = await ConnectionResolver(connections, revisions).resolve(
-        tenant_id="tenant-1", source_key="handbook"
-    )
+    resolved = await ConnectionResolver(
+        connections, revisions, labels=label_resolver(connections)
+    ).resolve(tenant_id="tenant-1", source_key="handbook")
 
     assert resolved.provider == "github"
     assert resolved.fingerprint.startswith("connection-")
@@ -90,9 +105,10 @@ async def test_resolver_validates_and_saves_the_run_snapshot(stores: Any) -> Non
 
 
 @pytest.mark.asyncio
-async def test_resolver_refuses_missing_deleting_and_invalid_connections(stores: Any) -> None:
+async def test_resolver_refuses_missing_deleting_and_invalid_connections(stores: _Stores) -> None:
+    """A missing, deleting or schema-invalid connection starts no run."""
     connections, revisions = stores
-    resolver = ConnectionResolver(connections, revisions)
+    resolver = ConnectionResolver(connections, revisions, labels=label_resolver(connections))
 
     with pytest.raises(ConnectionNotFoundError):
         await resolver.resolve(tenant_id="tenant-1", source_key="missing")
@@ -111,10 +127,11 @@ async def test_resolver_refuses_missing_deleting_and_invalid_connections(stores:
 
 @pytest.mark.asyncio
 async def test_a_change_reaches_the_next_run_on_every_worker_without_a_restart(
-    stores: Any,
+    stores: _Stores,
 ) -> None:
+    """An edited connection reaches the next run on every worker; a started run keeps its own."""
     connections, revisions = stores
-    resolver = ConnectionResolver(connections, revisions)
+    resolver = ConnectionResolver(connections, revisions, labels=label_resolver(connections))
     await _github(connections, branch="main")
     before = await resolver.resolve(tenant_id="tenant-1", source_key="handbook")
     first_worker, second_worker = _pool(revisions), _pool(revisions)
@@ -140,13 +157,14 @@ async def test_a_change_reaches_the_next_run_on_every_worker_without_a_restart(
 
 @pytest.mark.asyncio
 async def test_activities_of_one_run_share_a_connector_and_each_run_gets_its_own(
-    stores: Any,
+    stores: _Stores,
 ) -> None:
+    """The activities of one run share a connector, and the next run builds its own."""
     connections, revisions = stores
     await _github(connections)
-    resolved = await ConnectionResolver(connections, revisions).resolve(
-        tenant_id="tenant-1", source_key="handbook"
-    )
+    resolved = await ConnectionResolver(
+        connections, revisions, labels=label_resolver(connections)
+    ).resolve(tenant_id="tenant-1", source_key="handbook")
     pool = _pool(revisions)
     fingerprint = resolved.fingerprint
 
@@ -166,14 +184,49 @@ async def test_activities_of_one_run_share_a_connector_and_each_run_gets_its_own
 
 
 @pytest.mark.asyncio
-async def test_the_pool_closes_connectors_it_evicts_and_on_shutdown(
-    stores: Any, monkeypatch: pytest.MonkeyPatch
+async def test_whichever_activity_builds_the_connector_first_pins_its_capture_narrowing(
+    stores: _Stores,
 ) -> None:
+    """The first activity to build a run's connector fixes its capture narrowing.
+
+    Every activity of one run shares the pool's cached connector, so whichever builds
+    it first (discovery, a direct fetch or a retry) must already pass the run's pinned
+    ``run_settings``. A later call in the same run that omits them does not widen the
+    narrowing back, since the cached connector is reused unchanged.
+    """
     connections, revisions = stores
     await _github(connections)
-    resolved = await ConnectionResolver(connections, revisions).resolve(
-        tenant_id="tenant-1", source_key="handbook"
+    resolved = await ConnectionResolver(
+        connections, revisions, labels=label_resolver(connections)
+    ).resolve(tenant_id="tenant-1", source_key="handbook")
+    pool = _pool(revisions)
+
+    discovery = await pool.connector(
+        tenant_id="tenant-1",
+        task_id="run-1",
+        configuration_fingerprint=resolved.fingerprint,
+        run_settings=RunSettings("rev_1", max_document_mb=1),
     )
+    fetch = await pool.connector(
+        tenant_id="tenant-1",
+        task_id="run-1",
+        configuration_fingerprint=resolved.fingerprint,
+    )
+
+    assert discovery is fetch
+    assert fetch.provider.config.max_file_size_bytes == 1024 * 1024
+
+
+@pytest.mark.asyncio
+async def test_the_pool_closes_connectors_it_evicts_and_on_shutdown(
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pool closes the connector it evicts past capacity, and the rest on shutdown."""
+    connections, revisions = stores
+    await _github(connections)
+    resolved = await ConnectionResolver(
+        connections, revisions, labels=label_resolver(connections)
+    ).resolve(tenant_id="tenant-1", source_key="handbook")
     built: list[_Closing] = []
 
     def _fake_build(*_args: object, **_kwargs: object) -> _Closing:
@@ -194,17 +247,24 @@ async def test_the_pool_closes_connectors_it_evicts_and_on_shutdown(
 
 
 @pytest.mark.asyncio
-async def test_the_pool_refuses_unknown_snapshots_and_unreadable_secrets(stores: Any) -> None:
+async def test_the_pool_refuses_unknown_snapshots_and_unreadable_secrets(stores: _Stores) -> None:
+    """The pool refuses a fingerprint with no snapshot and a secret it cannot read.
+
+    The first refusal says what to do, because a retry of a run from before its connection
+    was deleted ends there.
+    """
     connections, revisions = stores
     await _github(connections)
-    resolved = await ConnectionResolver(connections, revisions).resolve(
-        tenant_id="tenant-1", source_key="handbook"
-    )
+    resolved = await ConnectionResolver(
+        connections, revisions, labels=label_resolver(connections)
+    ).resolve(tenant_id="tenant-1", source_key="handbook")
     without_env = ConnectorPool(
-        revisions=revisions, secrets=default_secret_resolver(FakeSecrets(), environ={})
+        revisions=revisions,
+        secrets=default_secret_resolver(FakeSecrets(), environ={}),
+        destination_policy=DestinationPolicy(),
     )
 
-    with pytest.raises(ConnectorConfigurationError, match="unknown"):
+    with pytest.raises(ConnectorConfigurationError, match="unknown.*start a new ingestion"):
         await _pool(revisions).connector(
             tenant_id="tenant-1", task_id="run", configuration_fingerprint="connection-missing"
         )
@@ -215,6 +275,7 @@ async def test_the_pool_refuses_unknown_snapshots_and_unreadable_secrets(stores:
 
 
 def test_build_connector_rejects_extensions_no_parser_can_read(tmp_path: Path) -> None:
+    """A connection that allows extensions no parser reads is refused, naming them."""
     source = tmp_path / "docs"
     source.mkdir()
     from runtime_ingestion.connection_support import resolved_connection
@@ -231,10 +292,89 @@ def test_build_connector_rejects_extensions_no_parser_can_read(tmp_path: Path) -
     assert ".rtf" in message and ".xyz" in message and ".md" not in message
 
 
+def test_capture_max_document_mb_narrows_but_never_raises_the_connection_ceiling(
+    tmp_path: Path,
+) -> None:
+    """A run's size limit lowers the connection's file size ceiling and never raises it."""
+    from runtime_ingestion.connection_support import resolved_connection
+
+    resolved = resolved_connection(
+        "local_file", config={"source_path": str(tmp_path), "max_file_size_bytes": 10_000_000}
+    )
+
+    narrower = build_connector(
+        resolved.snapshot, {}, run_settings=RunSettings("rev_1", max_document_mb=5)
+    )
+    assert narrower.provider.config.max_file_size_bytes == 5 * 1024 * 1024
+
+    wider = build_connector(
+        resolved.snapshot, {}, run_settings=RunSettings("rev_1", max_document_mb=50)
+    )
+    assert wider.provider.config.max_file_size_bytes == 10_000_000
+
+    unchanged = build_connector(resolved.snapshot, {})
+    assert unchanged.provider.config.max_file_size_bytes == 10_000_000
+
+
+def test_capture_file_types_narrows_allowed_extensions_to_the_intersection(
+    tmp_path: Path,
+) -> None:
+    """A run's file types keep only the extensions the connection also allows."""
+    from runtime_ingestion.connection_support import resolved_connection
+
+    resolved = resolved_connection(
+        "local_file",
+        config={"source_path": str(tmp_path), "allowed_extensions": [".md", ".pdf", ".docx"]},
+    )
+
+    connector = build_connector(
+        resolved.snapshot, {}, run_settings=RunSettings("rev_1", file_types=(".pdf", ".xyz"))
+    )
+
+    assert connector.provider.config.allowed_extensions == {".pdf"}
+
+
+def test_capture_file_types_with_no_shared_extension_fails_instead_of_keeping_every_file(
+    tmp_path: Path,
+) -> None:
+    """Run file types that share no extension with the connection fail the run."""
+    from runtime_ingestion.connection_support import resolved_connection
+
+    resolved = resolved_connection(
+        "local_file",
+        config={"source_path": str(tmp_path), "allowed_extensions": [".md", ".pdf"]},
+    )
+
+    with pytest.raises(ConnectorConfigurationError, match=r"capture\.file_types"):
+        build_connector(
+            resolved.snapshot, {}, run_settings=RunSettings("rev_1", file_types=(".png",))
+        )
+
+
+def test_narrow_capture_limits_uses_the_attachment_field_name_when_present() -> None:
+    """The size limit also narrows a connector's attachment size field."""
+    config = SimpleNamespace(max_attachment_size_bytes=10_000_000)
+
+    _narrow_capture_limits(config, RunSettings("rev_1", max_document_mb=5))
+
+    assert config.max_attachment_size_bytes == 5 * 1024 * 1024
+
+
+def test_narrow_capture_limits_is_a_noop_without_run_settings() -> None:
+    """Without run settings the connector's limits stay as configured."""
+    config = SimpleNamespace(max_file_size_bytes=10_000_000, allowed_extensions={".pdf"})
+
+    _narrow_capture_limits(config, None)
+
+    assert config.max_file_size_bytes == 10_000_000
+    assert config.allowed_extensions == {".pdf"}
+
+
 @pytest.mark.asyncio
 async def test_health_flags_rejected_credentials_and_clears_after_a_good_run(
-    stores: Any,
+    stores: _Stores,
 ) -> None:
+    """Rejected credentials mark a connection ``needs_reauth`` until a run authenticates."""
     connections, _ = stores
     await _github(connections)
     health = ConnectionHealth(connections)
@@ -264,3 +404,93 @@ async def _status(connections: FakeConnectionRepository) -> str:
     row = await connections.get_by_source_key(tenant_id="tenant-1", source_key="handbook")
     assert row is not None
     return row.status
+
+
+@pytest.fixture
+def local_server() -> Iterator[str]:
+    """URL of an HTTP server on the loopback address, stopped after the test."""
+    server = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://localhost:{server.server_port}/"
+    server.shutdown()
+
+
+async def _github_connector(
+    stores: _Stores, pool_policy: DestinationPolicy, task_id: str
+) -> HarborConnector:
+    connections, revisions = stores
+    await _github(connections)
+    resolved = await ConnectionResolver(
+        connections, revisions, labels=label_resolver(connections)
+    ).resolve(tenant_id="tenant-1", source_key="handbook")
+    pool = _pool(revisions, destination_policy=pool_policy)
+    return await pool.connector(
+        tenant_id="tenant-1", task_id=task_id, configuration_fingerprint=resolved.fingerprint
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_pool_gives_every_connector_its_destination_policy(
+    stores: _Stores, local_server: str
+) -> None:
+    """Every connector the pool builds reaches the hosts the pool's policy allows."""
+    allowing = DestinationPolicy(hosts=frozenset({"localhost"}))
+
+    connector = await _github_connector(stores, allowing, "run-1")
+
+    assert connector.provider.client.session.get(local_server, timeout=5).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_the_pool_does_not_read_the_environment_for_each_connector(
+    stores: _Stores, local_server: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pool keeps the policy it was built with when the environment changes later."""
+    connections, revisions = stores
+    await _github(connections)
+    resolved = await ConnectionResolver(
+        connections, revisions, labels=label_resolver(connections)
+    ).resolve(tenant_id="tenant-1", source_key="handbook")
+    monkeypatch.setenv(ALLOWED_HOSTS_VARIABLE, "localhost,127.0.0.0/8")
+    pool = _pool(revisions, destination_policy=DestinationPolicy.from_environ())
+    monkeypatch.setenv(ALLOWED_HOSTS_VARIABLE, "")
+
+    for task_id in ("run-1", "run-2"):
+        connector = await pool.connector(
+            tenant_id="tenant-1", task_id=task_id, configuration_fingerprint=resolved.fingerprint
+        )
+        assert connector.provider.client.session.get(local_server, timeout=5).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_pool_policy_without_allowed_hosts_refuses_loopback_whatever_the_environment_says(
+    stores: _Stores, local_server: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pool policy with no allowed hosts refuses the loopback address, whatever the env."""
+    monkeypatch.setenv(ALLOWED_HOSTS_VARIABLE, "localhost,127.0.0.0/8")
+
+    connector = await _github_connector(stores, DestinationPolicy(), "run-1")
+
+    with pytest.raises(BlockedDestinationError):
+        connector.provider.client.session.get(local_server, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_a_connector_built_without_a_policy_reaches_public_addresses_only(
+    stores: _Stores, local_server: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connector built without a policy reaches public addresses only."""
+    connections, revisions = stores
+    await _github(connections)
+    resolved = await ConnectionResolver(
+        connections, revisions, labels=label_resolver(connections)
+    ).resolve(tenant_id="tenant-1", source_key="handbook")
+    secrets = await default_secret_resolver(
+        FakeSecrets(), environ={"TEST_GITHUB_TOKEN": "ghp_x"}
+    ).resolve_credentials(resolved.snapshot.credentials, tenant_id="tenant-1")
+    monkeypatch.setenv(ALLOWED_HOSTS_VARIABLE, "localhost,127.0.0.0/8")
+
+    connector = build_connector(resolved.snapshot, secrets)
+
+    with pytest.raises(BlockedDestinationError):
+        connector.provider.client.session.get(local_server, timeout=5)

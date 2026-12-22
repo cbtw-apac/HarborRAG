@@ -6,46 +6,33 @@ import asyncio
 import os
 import socket
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
+from typing import Annotated
 
-import jwt
 import pytest
-from app_test_connections import connection_world
+from app_test_access import KEY_ENVIRONMENT, AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi import APIRouter, Depends
 from fastapi.testclient import TestClient
 
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
-from harborrag_app.api.auth.access import api_routes, require_role
+from harborrag_app.api.auth.access import AuthorizedRequest, api_routes, authorize_request
 from harborrag_app.api.deadline import enforce_deadline
 from harborrag_app.api.rate_limit import LocalRateLimiter, RedisRateLimiter
 from harborrag_app.api.settings import ApiSettings
-from harborrag_app.workflow_control.control_plane.projects import ProjectService
+from harborrag_app.operations.contract import OPERATIONS, OperationSpec, RouteAccess, RouteClass
+from harborrag_core.base import utc_now
 from harborrag_core.domain.project import Project
+from harborrag_core.schemas.ids import ApiKeyId, TenantId
+from harborrag_core.security.access_admin import AuditActor, KeyIssue
+from harborrag_core.security.access_rules import Action
+from harborrag_core.security.api_keys import generate_key
+from harborrag_core.security.grants import Caller, CallerKind
+from harborrag_runtime.application.control_plane.projects import ProjectService
+from harborrag_runtime.testing.connection_fakes import connection_world
 
-_SECRET = "test-secret-at-least-32-bytes-long-for-hs256"
-
-
-def _token(role: str, subject: str = "u_huy") -> str:
-    now = datetime.now(UTC)
-    return jwt.encode(
-        {
-            "sub": subject,
-            "role": role,
-            "tenants": ["DEFAULT"],
-            "iat": now - timedelta(seconds=1),
-            "exp": now + timedelta(minutes=5),
-            "iss": "harborrag",
-            "aud": "harborrag-api",
-        },
-        _SECRET,
-        algorithm="HS256",
-    )
-
-
-def _bearer(role: str, subject: str = "u_huy") -> dict[str, str]:
-    return {"Authorization": f"Bearer {_token(role, subject)}"}
+pytestmark = pytest.mark.unit
 
 
 class _Clock:
@@ -60,7 +47,7 @@ class _App(MockAppService):
     def __init__(self) -> None:
         super().__init__()
         world = connection_world(
-            [Project(id="cpm", name="CPM", collection="cpm", tenant_id="DEFAULT")]
+            [Project(id="demo", name="DEMO", collection="demo", tenant_id="DEFAULT")]
         )
         self.connection_service = world.service
         self.project_service = ProjectService(
@@ -72,20 +59,21 @@ class _App(MockAppService):
 
 @pytest.fixture
 def clock() -> _Clock:
+    """A clock the test moves by hand."""
     return _Clock()
 
 
 @pytest.fixture
 def service() -> _App:
+    """A mock app service with a demo project of the default tenant."""
     return _App()
 
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, service: _App, clock: _Clock) -> Iterator[TestClient]:
+    """A test client with a rate limit of 10 calls, 2 for chat, on the test clock."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
-    settings = ApiSettings(
-        auth_mode="hmac", auth_secret=_SECRET, http_rate_default=10, http_rate_chat=2
-    )
+    settings = ApiSettings(http_rate_default=10, http_rate_chat=2)
     app = create_fastapi_app(settings)
     with TestClient(app) as test_client:
         app.state.rate_limiter = LocalRateLimiter(clock=clock)
@@ -93,9 +81,11 @@ def client(monkeypatch: pytest.MonkeyPatch, service: _App, clock: _Clock) -> Ite
 
 
 def test_calls_over_the_default_limit_are_refused_until_the_window_moves(
-    client: TestClient, clock: _Clock
+    client: TestClient, clock: _Clock, access: AccessFixture
 ) -> None:
-    responses = [client.get("/v1/admin/connections", headers=_bearer("editor")) for _ in range(11)]
+    """The eleventh call in a window answers 429 with Retry-After, and works once it moves."""
+    editor = access.headers("DEFAULT.ingestor")
+    responses = [client.get("/v1/admin/connections", headers=editor) for _ in range(11)]
 
     assert [response.status_code for response in responses[:10]] == [200] * 10
     refused = responses[10]
@@ -105,50 +95,93 @@ def test_calls_over_the_default_limit_are_refused_until_the_window_moves(
     assert retry_after >= 1
 
     clock.now += retry_after
-    assert client.get("/v1/admin/connections", headers=_bearer("editor")).status_code == 200
+    assert client.get("/v1/admin/connections", headers=editor).status_code == 200
 
 
-def test_the_chat_bucket_is_separate_and_per_principal(client: TestClient) -> None:
+def test_the_chat_bucket_is_separate_and_per_principal(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """Kills a rate key that drops the principal: the second caller's chat would be 429."""
+    reader = access.headers("DEFAULT.reader")
     chat = [
-        client.post("/v1/chat/completions", headers=_bearer("reader"), json={"prompt": "hi"})
+        client.post("/v1/chat/completions", headers=reader, json={"message": "hi"})
         for _ in range(3)
     ]
+    other = client.post(
+        "/v1/chat/completions", headers=access.headers("DEFAULT.admin"), json={"message": "hi"}
+    )
 
     assert [response.status_code for response in chat] == [200, 200, 429]
-    assert client.get("/v1/me", headers=_bearer("reader")).status_code == 200
-    assert client.get("/v1/me", headers=_bearer("admin", subject="u_admin")).status_code == 200
+    assert client.get("/v1/me", headers=reader).status_code == 200
+    assert other.status_code == 200
+
+
+def test_two_keys_of_one_caller_share_one_window(client: TestClient, access: AccessFixture) -> None:
+    """Kills a rate key built from the key ID: each key would get its own 10 calls."""
+    new_key = generate_key(KEY_ENVIRONMENT)
+    owner = Caller(CallerKind.USER, access.store.user_id("DEFAULT.reader"), TenantId("DEFAULT"))
+    issue = KeyIssue(
+        ApiKeyId(new_key.key_id),
+        owner,
+        "second-key",
+        KEY_ENVIRONMENT,
+        utc_now() + timedelta(days=1),
+        new_key.secret_hash,
+    )
+    asyncio.run(access.store.apply(issue, actor=AuditActor.system("test"), at=utc_now()))
+    first = access.headers("DEFAULT.reader")
+    second = {"Authorization": f"Bearer {new_key.raw_key}"}
+
+    statuses = [
+        client.get("/v1/me", headers=first if call % 2 == 0 else second).status_code
+        for call in range(11)
+    ]
+
+    assert statuses == [200] * 10 + [429]
 
 
 def test_probes_are_never_limited(client: TestClient) -> None:
+    """The healthz probe is never rate limited."""
     assert {client.get("/healthz").status_code for _ in range(100)} == {200}
 
 
-def test_a_refused_credential_is_not_charged(client: TestClient) -> None:
+def test_a_refused_credential_is_not_charged(client: TestClient, access: AccessFixture) -> None:
+    """Calls refused with 403 do not use up the credential's rate limit."""
+    reader = access.headers("DEFAULT.reader")
     for _ in range(20):
-        assert client.get("/v1/admin/connections", headers=_bearer("reader")).status_code == 403
+        assert client.get("/v1/admin/connections", headers=reader).status_code == 403
 
-    assert client.get("/v1/admin/connections", headers=_bearer("editor")).status_code == 200
+    assert client.get("/v1/me", headers=reader).status_code == 200
 
 
-def test_a_call_is_charged_once_whatever_guards_it_passes(client: TestClient) -> None:
-    guarded = APIRouter(
-        dependencies=[Depends(require_role("reader")), Depends(require_role("editor"))]
+def test_a_call_is_charged_once_whatever_guards_it_passes(
+    client: TestClient, access: AccessFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call that passes two authorization guards is charged to the rate limit once."""
+    monkeypatch.setitem(
+        OPERATIONS,  # type: ignore[arg-type]  # the registry is a dict behind a Mapping type
+        "two_guards",
+        OperationSpec(RouteAccess(RouteClass.ADMIN, Action.RUN_INGESTION)),
     )
+    guarded = APIRouter(dependencies=[Depends(authorize_request)])
 
     @guarded.get("/v1/test/two-guards")
-    async def two_guards() -> dict[str, bool]:
+    async def two_guards(
+        again: Annotated[AuthorizedRequest, Depends(authorize_request, use_cache=False)],
+    ) -> dict[str, bool]:
         return {"ok": True}
 
     client.app.include_router(guarded)  # type: ignore[attr-defined]
+    editor = access.headers("DEFAULT.ingestor")
 
-    statuses = [
-        client.get("/v1/test/two-guards", headers=_bearer("editor")).status_code for _ in range(10)
-    ]
+    statuses = [client.get("/v1/test/two-guards", headers=editor).status_code for _ in range(10)]
 
     assert statuses == [200] * 10
 
 
-def test_a_limiter_outage_lets_calls_through(client: TestClient) -> None:
+def test_a_limiter_outage_lets_calls_through(client: TestClient, access: AccessFixture) -> None:
+    """When the rate limiter itself fails, calls are let through rather than refused."""
+
     class _Down:
         async def acquire(self, key: str, limit: int) -> float | None:
             raise ConnectionError("redis is down")
@@ -158,12 +191,15 @@ def test_a_limiter_outage_lets_calls_through(client: TestClient) -> None:
 
     client.app.state.rate_limiter = _Down()  # type: ignore[attr-defined]
 
-    assert client.get("/v1/admin/connections", headers=_bearer("editor")).status_code == 200
+    editor = access.headers("DEFAULT.ingestor")
+    assert client.get("/v1/admin/connections", headers=editor).status_code == 200
 
 
 def test_a_handler_past_its_deadline_is_504(
-    client: TestClient, service: _App, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, service: _App, monkeypatch: pytest.MonkeyPatch, access: AccessFixture
 ) -> None:
+    """A handler that outlives the request deadline answers 504 deadline_exceeded."""
+
     async def slow(**_: object) -> tuple[list[object], None]:
         await asyncio.sleep(1)
         return [], None
@@ -171,13 +207,15 @@ def test_a_handler_past_its_deadline_is_504(
     monkeypatch.setattr(service.project_service, "list_page", slow)
     client.app.state.settings.api_request_timeout_seconds = 0.05  # type: ignore[attr-defined]
 
-    response = client.get("/v1/admin/projects", headers=_bearer("admin"))
+    response = client.get("/v1/admin/projects", headers=access.headers("DEFAULT.admin"))
 
     assert response.status_code == 504
     assert response.json()["error"]["code"] == "deadline_exceeded"
 
 
 def test_every_v1_route_runs_under_the_deadline(client: TestClient) -> None:
+    """Every v1 route has the deadline dependency in its dependency tree."""
+
     def calls(dependant: object) -> set[object]:
         found = {dependant.call}  # type: ignore[attr-defined]
         for child in dependant.dependencies:  # type: ignore[attr-defined]
@@ -195,6 +233,7 @@ def test_every_v1_route_runs_under_the_deadline(client: TestClient) -> None:
 
 
 def test_the_local_window_slides() -> None:
+    """The local limiter's window slides, so a call is admitted again as old calls age out."""
     clock = _Clock()
     limiter = LocalRateLimiter(clock=clock)
 
@@ -215,7 +254,13 @@ def test_the_local_window_slides() -> None:
 
 
 def _redis_url() -> str | None:
-    url = os.environ.get("HARBORRAG_TEST_REDIS_URL", "redis://127.0.0.1:6380/15")
+    """Return the Redis ``HARBORRAG_TEST_REDIS_URL`` names, or ``None`` without a reachable one.
+
+    There is no default address, because the test writes to the Redis it is given.
+    """
+    url = os.environ.get("HARBORRAG_TEST_REDIS_URL", "").strip()
+    if not url:
+        return None
     host, port = url.removeprefix("redis://").split("/")[0].split(":")
     try:
         socket.create_connection((host, int(port)), timeout=0.5).close()
@@ -224,10 +269,26 @@ def _redis_url() -> str | None:
     return url
 
 
+def test_no_redis_is_contacted_when_none_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kills the mutant where an unset variable falls back to a Redis on this machine."""
+    contacted: list[object] = []
+
+    def refused(address: object, timeout: float) -> None:
+        contacted.append(address)
+        raise OSError
+
+    monkeypatch.delenv("HARBORRAG_TEST_REDIS_URL", raising=False)
+    monkeypatch.setattr(socket, "create_connection", refused)
+
+    assert _redis_url() is None
+    assert contacted == []
+
+
 def test_the_redis_window_matches_the_local_one() -> None:
+    """The Redis limiter admits and refuses the same calls as the local one."""
     url = _redis_url()
     if url is None:
-        pytest.skip("no Redis to test the shared window against")
+        pytest.skip("HARBORRAG_TEST_REDIS_URL names no reachable Redis")
     from redis.asyncio import Redis
 
     async def scenario() -> list[float | None]:

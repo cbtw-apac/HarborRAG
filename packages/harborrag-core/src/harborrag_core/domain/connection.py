@@ -1,13 +1,7 @@
 """Connection aggregate: one configured data source inside a project.
 
-Handles:
-- the connection identity (tenant, project, ``connection_id``) and its ``ref``
-- the immutable ``source_key`` ingestion keys documents and scopes by
-- the optimistic-concurrency ``version`` behind the HTTP ``ETag``
-- ``ConnectionBuilder``, the one place defaults and actor stamps are applied
-
-Does NOT validate credentials or config against a source type's schema; the
-runtime source-type registry owns that.
+Credentials and config are validated against a source type's schema by the runtime
+source-type registry, not here.
 """
 
 from __future__ import annotations
@@ -22,7 +16,7 @@ from harborrag_core.base import utc_now
 
 from .validation import require_id, require_tenant_id, validate_secret_free_config
 
-ConnectionStatus = Literal["active", "needs_reauth", "error", "deleting"]
+ConnectionStatus = Literal["active", "needs_reauth", "error", "deleting", "deleted"]
 ConnectionPutOutcome = Literal["created", "overwritten"]
 
 ATTENTION_STATUSES: frozenset[str] = frozenset({"needs_reauth", "error"})
@@ -98,7 +92,9 @@ class Connection:
     ``credentials`` holds where and how to connect, ``config`` what to sync and
     ``tuning`` per-connection overrides of connector defaults. Secret fields in
     ``credentials`` are stored as secret references only; ``secret_refs`` lists
-    every reference the row owns.
+    every reference the row owns. A connection deleted without purge keeps its row
+    with status ``deleted``, hidden from reads until the same ``connection_id`` is
+    created again.
     """
 
     id: str
@@ -122,6 +118,12 @@ class Connection:
     updated_at: datetime = field(default_factory=utc_now)
 
     def __post_init__(self) -> None:
+        """Refuse a connection with a malformed identity, version or setting.
+
+        Raises:
+            ValueError: An ID breaks its pattern, the version is below 1, or a setting
+                holds a secret value.
+        """
         require_id(self.id, label="Connection")
         require_tenant_id(self.tenant_id)
         require_id(self.project_id, label="Project")
@@ -204,6 +206,12 @@ class ConnectionBuilder:
 
     def source_key(self, value: str) -> Self:
         """Pin the ``source_key`` of a new connection, e.g. an imported YAML key.
+
+        Args:
+            value: Key that ingestion stores on the connection's documents and scopes.
+
+        Returns:
+            This builder.
 
         Raises:
             ValueError: The builder overwrites an existing connection.

@@ -8,7 +8,7 @@ from .github_api import GitHubRequestError, github_request
 
 CRITICAL_WORKFLOWS = {
     "API Contract",
-    "Documentation Website (Auto)",
+    "Container Images",
     "Quality Gates",
     "Test and Coverage",
 }
@@ -31,6 +31,7 @@ def _actions_runs(
 ) -> list[dict[str, object]] | None:
     params: dict[str, str | int] = {
         "branch": "main",
+        "event": "push",
         "head_sha": head_sha,
         "per_page": 100,
     }

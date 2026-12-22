@@ -7,14 +7,17 @@ from unittest.mock import AsyncMock
 import pytest
 from temporalio.converter import DataConverter
 
+from harborrag_core.ingestion.run_contracts import (
+    IngestionRetryRequest,
+    PreparedSourceSubmission,
+    RunKind,
+)
+from harborrag_core.ingestion.source_query import ProcessingProfileInput, SourceQuery
 from harborrag_runtime.ingestion_contracts import (
     IngestionExecutionReference,
     IngestionExecutionResult,
     IngestionExecutionStatus,
-    IngestionRetryRequest,
-    PreparedSourceSubmission,
 )
-from harborrag_runtime.source_query import ProcessingProfileInput, SourceQuery
 from harborrag_runtime.temporal.gateway import TemporalIngestionGateway, to_temporal_source
 from harborrag_runtime.temporal.identity import RuntimeWorkflowRef
 from harborrag_runtime.temporal.schemas import (
@@ -78,7 +81,7 @@ async def test_gateway_translates_submissions_and_retries_without_exposing_workf
 
 @pytest.mark.asyncio
 async def test_gateway_translates_status_and_result_while_preserving_response_fields():
-    status = SourceIngestionStatus("task-1", "RUNNING", False, False)
+    status = SourceIngestionStatus("task-1", "PAUSED", True, False, native_pause_pending=True)
     result = SourceIngestionResult("task-1", "scan-1", 5, 3, 1, 1, ("removed",), 2, "PARTIAL")
     client = SimpleNamespace(
         get_status=AsyncMock(return_value=status), result=AsyncMock(return_value=result)
@@ -113,15 +116,23 @@ async def test_gateway_delegates_control_progress_and_health():
     assert await gateway.execution_status("task-1") == "running"
     assert await gateway.health() is True
 
-    for operation in (
-        client.pause,
-        client.resume,
-        client.cancel,
-        client.get_progress,
-        client.execution_status,
-    ):
+    for operation in (client.pause, client.resume, client.get_progress):
         operation.assert_awaited_once_with("task-1")
+    for operation in (client.cancel, client.execution_status):
+        operation.assert_awaited_once_with("task-1", RunKind.SOURCE)
     client.health.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_gateway_passes_a_retry_run_kind_through():
+    client = SimpleNamespace(cancel=AsyncMock(), execution_status=AsyncMock(return_value="running"))
+    gateway = TemporalIngestionGateway(client)
+
+    await gateway.cancel("retry-1", RunKind.RETRY)
+    await gateway.execution_status("retry-1", RunKind.RETRY)
+
+    client.cancel.assert_awaited_once_with("retry-1", RunKind.RETRY)
+    client.execution_status.assert_awaited_once_with("retry-1", RunKind.RETRY)
 
 
 @pytest.mark.asyncio

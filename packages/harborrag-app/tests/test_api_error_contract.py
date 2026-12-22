@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Iterator
 
 import asyncpg
 import pytest
-from app_test_connections import connection_world
+from app_test_access import AccessFixture
 from app_test_fixtures import MockAppService
 from fastapi import APIRouter
 from fastapi.testclient import TestClient
@@ -17,12 +17,15 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from harborrag_app.api import app as api_app
 from harborrag_app.api.app import create_fastapi_app
 from harborrag_app.api.settings import ApiSettings
-from harborrag_app.workflow_control.control_plane.projects import ProjectService
 from harborrag_core.contracts.errors import (
     HarborConflictError,
     HarborValidationError,
 )
 from harborrag_core.domain.project import Project
+from harborrag_runtime.application.control_plane.projects import ProjectService
+from harborrag_runtime.testing.connection_fakes import connection_world
+
+pytestmark = pytest.mark.unit
 
 _TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
 _LIMIT = 1_048_576
@@ -34,7 +37,7 @@ class _ProjectApp(MockAppService):
     def __init__(self) -> None:
         super().__init__()
         self.world = connection_world(
-            [Project(id="cpm", name="CPM", collection="cpm", tenant_id="DEFAULT")]
+            [Project(id="demo", name="DEMO", collection="demo", tenant_id="DEFAULT")]
         )
         self.connection_service = self.world.service
         self.project_service = ProjectService(
@@ -46,11 +49,15 @@ class _ProjectApp(MockAppService):
 
 @pytest.fixture
 def service() -> _ProjectApp:
+    """The app service double the lifespan composes."""
     return _ProjectApp()
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, service: _ProjectApp) -> Iterator[TestClient]:
+def client(
+    monkeypatch: pytest.MonkeyPatch, service: _ProjectApp, access: AccessFixture
+) -> Iterator[TestClient]:
+    """A tenant admin's client of an app with three routes that fail on purpose."""
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     app = create_fastapi_app(ApiSettings())
     failing = APIRouter()
@@ -70,7 +77,9 @@ def client(monkeypatch: pytest.MonkeyPatch, service: _ProjectApp) -> Iterator[Te
         )
 
     app.include_router(failing)
-    with TestClient(app, raise_server_exceptions=False) as test_client:
+    with TestClient(
+        app, raise_server_exceptions=False, headers=access.headers("DEFAULT.admin")
+    ) as test_client:
         yield test_client
 
 
@@ -85,6 +94,7 @@ def _error(response: object) -> dict[str, object]:
 
 
 def test_an_unknown_route_is_not_found_with_a_trace_id(client: TestClient) -> None:
+    """An unknown path answers the envelope with ``not_found`` and a trace ID."""
     response = client.get("/v1/does-not-exist")
 
     assert response.status_code == 404
@@ -94,17 +104,24 @@ def test_an_unknown_route_is_not_found_with_a_trace_id(client: TestClient) -> No
 
 
 def test_every_failing_field_is_listed(client: TestClient) -> None:
+    """Each failing field is listed as ``{field, issue}``; an unknown key only as ``body``.
+
+    Kills a handler that names an unknown key, which repeats what the caller sent.
+    """
     response = client.put("/v1/admin/projects/p2", json={"project_name": 123, "extra": True})
 
     assert response.status_code == 422
     error = _error(response)
     assert error["code"] == "validation_error"
-    assert {item["field"] for item in error["details"]} >= {"project_name", "extra"}
+    assert {item["field"] for item in error["details"]} >= {"project_name", "body"}
+    assert {"field": "body", "issue": "unknown field"} in error["details"]
     assert all(set(item) == {"field", "issue"} for item in error["details"])
+    assert "extra" not in response.text
     assert "detail" not in response.json()
 
 
 def test_malformed_json_is_a_validation_error_on_the_body(client: TestClient) -> None:
+    """A body that is not valid JSON fails on the field ``body``."""
     response = client.put(
         "/v1/admin/projects/p2",
         content=b'{"name":',
@@ -120,6 +137,7 @@ def test_malformed_json_is_a_validation_error_on_the_body(client: TestClient) ->
 def test_a_body_over_one_mebibyte_is_refused_before_any_write(
     client: TestClient, service: _ProjectApp
 ) -> None:
+    """A body one byte over the limit gets 413 and writes nothing; one at the limit passes."""
     padding = '{"name": "p2", "description": "' + "x" * _LIMIT + '"}'
     over = padding.encode()[: _LIMIT + 1]
     exact = padding.encode()[:_LIMIT]
@@ -168,6 +186,8 @@ def test_a_stopped_postgres_is_a_named_unavailable_dependency(
     monkeypatch: pytest.MonkeyPatch,
     failure: Callable[[], Awaitable[None]],
 ) -> None:
+    """A refused PostgreSQL connection is ``503`` naming ``postgres`` as the dependency."""
+
     async def refused(_self: object, **_: object) -> list[Project]:
         await failure()
         return []
@@ -185,6 +205,8 @@ def test_a_stopped_postgres_is_a_named_unavailable_dependency(
 def test_a_sqlite_failure_is_not_reported_as_postgres(
     client: TestClient, service: _ProjectApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A SQLite error is an internal error, never a PostgreSQL outage."""
+
     async def broken(_self: object, **_: object) -> list[Project]:
         await _sqlite_locked()
         return []
@@ -198,6 +220,7 @@ def test_a_sqlite_failure_is_not_reported_as_postgres(
 
 
 def test_an_unhandled_error_is_internal_and_leaks_nothing(client: TestClient) -> None:
+    """An unexpected exception is a generic 500 that never shows its own text."""
     response = client.get("/v1/test/unhandled")
 
     assert response.status_code == 500
@@ -208,6 +231,7 @@ def test_an_unhandled_error_is_internal_and_leaks_nothing(client: TestClient) ->
 
 
 def test_a_conflict_without_its_own_code_is_an_invalid_state(client: TestClient) -> None:
+    """A conflict with no catalog code of its own is ``409 invalid_state``."""
     response = client.get("/v1/test/conflict")
 
     assert response.status_code == 409
@@ -215,6 +239,7 @@ def test_a_conflict_without_its_own_code_is_an_invalid_state(client: TestClient)
 
 
 def test_a_domain_validation_error_lists_its_fields(client: TestClient) -> None:
+    """A service's validation error keeps the ``{field, issue}`` list it built."""
     response = client.get("/v1/test/fields")
 
     assert response.status_code == 422
@@ -222,6 +247,7 @@ def test_a_domain_validation_error_lists_its_fields(client: TestClient) -> None:
 
 
 def test_a_wrong_method_keeps_405_and_allow(client: TestClient) -> None:
+    """A wrong method keeps 405 and its ``Allow`` header, with the code ``not_found``."""
     response = client.post("/v1/admin/source-types")
 
     assert response.status_code == 405
@@ -230,15 +256,17 @@ def test_a_wrong_method_keeps_405_and_allow(client: TestClient) -> None:
 
 
 def test_a_chat_validation_error_uses_the_catalog(client: TestClient) -> None:
+    """A chat request missing its message fails with the catalog's ``validation_error``."""
     response = client.post("/v1/chat/completions", json={})
 
     assert response.status_code == 422
     error = _error(response)
     assert error["code"] == "validation_error"
-    assert {"field": "prompt", "issue": "Field required"} in error["details"]
+    assert {"field": "message", "issue": "Field required"} in error["details"]
 
 
 def test_a_valid_client_trace_id_is_kept(client: TestClient) -> None:
+    """A well-formed ``X-Trace-Id`` from the client is kept in the header and the body."""
     trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
 
     response = client.get("/v1/does-not-exist", headers={"X-Trace-Id": trace_id})
@@ -248,6 +276,7 @@ def test_a_valid_client_trace_id_is_kept(client: TestClient) -> None:
 
 
 def test_a_traceparent_supplies_the_trace_id(client: TestClient) -> None:
+    """A W3C ``traceparent`` supplies the trace ID when no ``X-Trace-Id`` is sent."""
     traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 
     response = client.get("/healthz", headers={"traceparent": traceparent})
@@ -259,6 +288,7 @@ def test_a_traceparent_supplies_the_trace_id(client: TestClient) -> None:
     "supplied", ["trace-123", "4BF92F3577B34DA6A3CE929D0E0E4736", "0" * 32, "x" * 64]
 )
 def test_an_invalid_client_trace_id_is_replaced(client: TestClient, supplied: str) -> None:
+    """A malformed client trace ID is replaced by a minted one."""
     response = client.get("/healthz", headers={"X-Trace-Id": supplied})
 
     assert response.headers["x-trace-id"] != supplied

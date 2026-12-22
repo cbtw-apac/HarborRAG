@@ -30,16 +30,27 @@ class SqlPendingEffectRepository:
                 )
             )
 
-    async def list_pending(self, *, limit: int = 100) -> list[PendingControlPlaneEffect]:
-        """Oldest-first pending effects, for the recovery drain."""
+    async def list_pending(
+        self, *, limit: int = 100, after: PendingControlPlaneEffect | None = None
+    ) -> list[PendingControlPlaneEffect]:
+        """Oldest-first pending effects after ``after``, for the recovery drain."""
+        statement = sa.select(PendingControlPlaneEffectRow)
+        if after is not None:
+            statement = statement.where(
+                sa.or_(
+                    PendingControlPlaneEffectRow.created_at > after.created_at,
+                    sa.and_(
+                        PendingControlPlaneEffectRow.created_at == after.created_at,
+                        PendingControlPlaneEffectRow.id > after.id,
+                    ),
+                )
+            )
         async with self.sessions() as session:
             rows = await session.scalars(
-                sa.select(PendingControlPlaneEffectRow)
-                .order_by(
+                statement.order_by(
                     PendingControlPlaneEffectRow.created_at,
                     PendingControlPlaneEffectRow.id,
-                )
-                .limit(limit)
+                ).limit(limit)
             )
             return [
                 PendingControlPlaneEffect(

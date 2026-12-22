@@ -11,9 +11,12 @@ import pytest
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.domain.project import Project
 from harborrag_core.ports.usage import ModelUsageRecord
+from harborrag_core.schemas.ids import ProjectId, TenantId
 from harborrag_runtime.composition import CompositionRoot
 from harborrag_runtime.composition.control_plane import secrets_encryption_key
 from harborrag_runtime.config.settings import DEFAULT_CONTROL_DB_URL, RuntimeSettings
+
+pytestmark = pytest.mark.unit
 
 
 def _production(tmp_path: Path) -> CompositionRoot:
@@ -22,10 +25,16 @@ def _production(tmp_path: Path) -> CompositionRoot:
     return CompositionRoot.production(RuntimeSettings(control_db_url=dsn))
 
 
+def _events(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
+    """Return the captured records of one structured event."""
+    return [record for record in caplog.records if record.__dict__.get("event") == event]
+
+
 @pytest.mark.whitebox
-def test_production_composition_migrates_and_reports_ready(tmp_path: Path, caplog) -> None:
-    """production() runs migrations, probes the DB, and reports ready
-    diagnostics with the stamped migration version."""
+def test_production_composition_migrates_and_reports_ready(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """production() migrates, probes the DB and reports the stamped revision as ready."""
     with caplog.at_level(logging.INFO, logger="harborrag.runtime.composition"):
         composition = _production(tmp_path)
     assert composition.mode == "production"
@@ -36,10 +45,36 @@ def test_production_composition_migrates_and_reports_ready(tmp_path: Path, caplo
     assert runtime["ready"] is True
     control_db = runtime["control_db"]
     assert control_db["ping"] == "ok"
-    assert control_db["migrations"] == "0045"
+    assert control_db["migrations"] == "0058"
     assert control_db["scheme"] == "sqlite+aiosqlite"
-    assert "Control-plane composition completed" in caplog.text
-    assert "database_scheme=sqlite+aiosqlite ready=True migration=0045" in caplog.text
+    (completed,) = _events(caplog, "control_plane.composition_completed")
+    assert completed.levelno == logging.INFO
+    assert completed.__dict__["database_kind"] == "sqlite+aiosqlite"
+    assert completed.__dict__["probe_status"] == "ok"
+    assert completed.__dict__["schema_revision_id"] == "0058"
+    assert "dropped_fields" not in completed.__dict__
+
+
+@pytest.mark.acl
+@pytest.mark.asyncio
+@pytest.mark.whitebox
+async def test_production_wires_the_grants_lookup_over_the_migrated_database(
+    tmp_path: Path,
+) -> None:
+    """production() hands the delete guards an access store that reads the migrated tables.
+
+    Kills the mutant that leaves ``access_admin`` unset, which would skip the guards in the
+    API and the CLI.
+    """
+    composition = _production(tmp_path)
+    try:
+        assert composition.control_plane is not None
+        access_admin = composition.control_plane.access_admin
+        assert access_admin is not None
+        named = await access_admin.grants_naming(TenantId("DEFAULT"), project_id=ProjectId("p1"))
+        assert named == ()
+    finally:
+        await composition.aclose()
 
 
 @pytest.mark.asyncio
@@ -83,7 +118,6 @@ async def test_production_repositories_hit_the_real_database(
 @pytest.mark.whitebox
 def test_production_migration_failure_aborts_startup(tmp_path: Path) -> None:
     """An unreachable control DB must not leave a degraded process serving traffic."""
-
     settings = RuntimeSettings(control_db_url=f"sqlite+aiosqlite:///{tmp_path}/nodir/x.db")
     with pytest.raises(HarborConfigurationError, match="migrations failed"):
         CompositionRoot.production(settings)
@@ -94,6 +128,7 @@ def test_production_probe_failure_aborts_startup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A control DB that migrates but fails its probe must not start the process."""
     monkeypatch.setattr(
         "harborrag_runtime.composition.control_plane._probe_control_db",
         lambda _dsn: {"ping": "failed", "error": "probe failed", "scheme": "sqlite"},
@@ -106,10 +141,12 @@ def test_production_probe_failure_aborts_startup(
 @pytest.mark.whitebox
 @pytest.mark.parametrize("env", ["staging", "prod"])
 def test_prod_env_refuses_default_control_db_url(env: Literal["staging", "prod"]) -> None:
-    """Fail closed: env=prod with the default sqlite control_db_url must not
-    boot, mirroring the auth_mode=none-in-prod guard. control_db_url is
-    passed explicitly so the test exercises the intended default regardless
-    of an ambient HARBORRAG_CONTROL_DB_URL in the environment."""
+    """env=prod with the default SQLite control_db_url must not boot.
+
+    This mirrors the auth_mode=none-in-prod guard. control_db_url is passed
+    explicitly so the test exercises the intended default regardless of an
+    ambient HARBORRAG_CONTROL_DB_URL in the environment.
+    """
     with pytest.raises(ValueError, match="SQLite is development-only"):
         RuntimeSettings(env=env, control_db_url=DEFAULT_CONTROL_DB_URL)
 
@@ -131,18 +168,22 @@ async def test_prod_env_rejects_every_explicit_sqlite_url(
 async def test_blank_encryption_key_falls_back_to_the_dev_default(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A whitespace-only key is legal at the settings layer for a SQLite
-    control DB (RuntimeSettings only requires a key for non-SQLite/prod), but
-    composition must not derive a Fernet key from that blank value -- it
-    should fail closed to the known dev-default key instead, exactly as if
-    the key had been left unset."""
+    """A whitespace-only key on a SQLite control DB falls back to the dev-default key.
+
+    RuntimeSettings only requires a key for non-SQLite or prod, so the blank
+    value is legal at the settings layer. Composition must not derive a Fernet
+    key from it and behaves exactly as if the key had been left unset.
+    """
     dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
     settings = RuntimeSettings(control_db_url=dsn, secrets_encryption_key="   ")
 
     with caplog.at_level(logging.WARNING, logger="harborrag.runtime.composition"):
         composition = CompositionRoot.production(settings)
     try:
-        assert "dev-only default secrets encryption key" in caplog.text
+        (warning,) = _events(caplog, "control_plane.dev_secrets_key")
+        assert warning.levelno == logging.WARNING
+        assert warning.__dict__["database_kind"] == "sqlite+aiosqlite"
+        assert "dev-only default secrets encryption key" in warning.getMessage()
     finally:
         await composition.aclose()
 
@@ -152,9 +193,11 @@ async def test_blank_encryption_key_falls_back_to_the_dev_default(
 async def test_dev_env_allows_default_control_db_url(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """env=dev keeps booting against the default sqlite control_db_url.
+    """env=dev keeps booting against the default SQLite control_db_url.
+
     control_db_url is passed explicitly so the test deterministically
-    exercises the intended default regardless of the environment."""
+    exercises the intended default regardless of the environment.
+    """
     monkeypatch.chdir(tmp_path)
     composition = CompositionRoot.production(
         RuntimeSettings(env="dev", control_db_url=DEFAULT_CONTROL_DB_URL)
@@ -169,7 +212,7 @@ async def test_dev_env_allows_default_control_db_url(
 @pytest.mark.whitebox
 def test_migration_failure_logs_safe_actionable_diagnostics(
     tmp_path: Path,
-    caplog,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Failed startup logs a safe cause and an actionable migration hint.
 
@@ -178,9 +221,7 @@ def test_migration_failure_logs_safe_actionable_diagnostics(
     way to tell that apart from a connection failure, and the real symptom surfaces much
     later as a missing column in an unrelated query.
     """
-
     dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
-    # Build the schema without stamping it, exactly as an un-migrated database looks.
     import sqlite3
 
     connection = sqlite3.connect(f"{tmp_path}/control.db")
@@ -192,17 +233,18 @@ def test_migration_failure_logs_safe_actionable_diagnostics(
         with pytest.raises(HarborConfigurationError, match="migrations failed"):
             CompositionRoot.production(RuntimeSettings(control_db_url=dsn))
 
-    message = caplog.text
-    assert "Control-plane migrations failed" in message
-    assert "error_type=OperationalError" in message
-    assert "already exists" not in message
-    assert "hint=" in message, "the recoverable case must name its remedy"
+    (failure,) = _events(caplog, "control_plane.migration_failed")
+    assert failure.levelno == logging.ERROR
+    assert failure.__dict__["error_type"] == "OperationalError"
+    assert failure.__dict__["database_kind"] == "sqlite+aiosqlite"
+    assert "already exists" not in caplog.text
+    assert "hint=" in failure.getMessage(), "the recoverable case must name its remedy"
 
 
 @pytest.mark.whitebox
 def test_database_ahead_of_this_build_names_both_revisions_and_the_remedy(
     tmp_path: Path,
-    caplog,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Startup against a control DB migrated by a newer build says so and how to recover.
 
@@ -210,7 +252,6 @@ def test_database_ahead_of_this_build_names_both_revisions_and_the_remedy(
     only "migrations failed; inspect the startup logs"; the unknown revision was buried in
     an Alembic traceback and the API crash-looped without naming the cause.
     """
-
     import sqlite3
 
     from harborrag_adapters.repositories.database.control_plane.migrations import (
@@ -233,7 +274,11 @@ def test_database_ahead_of_this_build_names_both_revisions_and_the_remedy(
     message = str(caught.value)
     assert f"schema revision 9999, newer than this build's head {head}" in message
     assert f"downgrade the database to {head}" in message
-    assert f"database_revision=9999 build_head={head}" in caplog.text
+    (failure,) = _events(caplog, "control_plane.schema_ahead_of_build")
+    assert failure.levelno == logging.ERROR
+    assert failure.__dict__["schema_revision_id"] == "9999"
+    assert failure.__dict__["build_revision_id"] == head
+    assert failure.__dict__["error_chain"].startswith("SchemaAheadOfBuildError>")
 
 
 @pytest.mark.whitebox
@@ -242,9 +287,11 @@ def test_database_ahead_of_this_build_names_both_revisions_and_the_remedy(
 def test_non_sqlite_control_db_refuses_a_blank_encryption_key_before_connecting(
     env: str, key: str | None
 ) -> None:
-    """The dev-default Fernet key must never protect secrets in a persistent
-    database, in any environment. The check runs before migrations, so this
-    unresolvable DSN is never dialled."""
+    """The dev-default Fernet key never protects secrets in a persistent database.
+
+    This holds in every environment. The check runs before migrations, so this
+    unresolvable DSN is never dialled.
+    """
     settings = RuntimeSettings(
         env=env,
         control_db_url="postgresql+asyncpg://user:pass@database.invalid/control",
@@ -259,7 +306,31 @@ def test_non_sqlite_control_db_refuses_a_blank_encryption_key_before_connecting(
 
 
 @pytest.mark.whitebox
+def test_a_control_db_url_without_a_known_scheme_is_logged_as_unknown(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A value pasted where the DSN belongs never reaches the log as the database kind.
+
+    Without a key the composition stops before migrations, so nothing is dialled.
+    """
+    settings = RuntimeSettings(
+        control_db_url="hunter2-pasted-as-the-url",
+        secrets_encryption_key=None,
+        secrets_encryption_key_file=None,
+    )
+
+    with caplog.at_level(logging.INFO, logger="harborrag.runtime.composition"):
+        with pytest.raises(HarborConfigurationError):
+            CompositionRoot.production(settings)
+
+    (started,) = _events(caplog, "control_plane.composition_started")
+    assert started.__dict__["database_kind"] == "unknown"
+    assert "hunter2" not in caplog.text
+
+
+@pytest.mark.whitebox
 def test_the_key_file_supplies_the_encryption_key(tmp_path: Path) -> None:
+    """A key file supplies the encryption key unless the environment sets one."""
     key_file = tmp_path / "encryption.key"
     key_file.write_text("from-a-mounted-secret\n", encoding="utf-8")
     dsn = "postgresql+asyncpg://user:pass@database.invalid/control"
@@ -278,3 +349,19 @@ def test_the_key_file_supplies_the_encryption_key(tmp_path: Path) -> None:
         secrets_encryption_key(
             RuntimeSettings(control_db_url=dsn, secrets_encryption_key_file=tmp_path / "missing")
         )
+
+
+@pytest.mark.whitebox
+def test_production_composition_exposes_config_store(tmp_path: Path) -> None:
+    """With SQLite the provider polls only: it is built without a change feed."""
+    from harborrag_adapters.repositories.database.control_plane.config_store import (
+        SqlSettingsStore,
+    )
+    from harborrag_runtime.config_store import CachedConfigProvider
+
+    control_plane = _production(tmp_path).control_plane
+
+    assert control_plane is not None
+    assert isinstance(control_plane.config_store, SqlSettingsStore)
+    assert isinstance(control_plane.config, CachedConfigProvider)
+    assert control_plane.config.has_feed is False

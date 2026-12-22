@@ -34,11 +34,6 @@ PACKAGES: dict[str, PackageConfig] = {
         "pyproject": "packages/harborrag-adapters/pyproject.toml",
         "create_release": True,
     },
-    "harborrag-memory": {
-        "path": "packages/harborrag-memory",
-        "pyproject": "packages/harborrag-memory/pyproject.toml",
-        "create_release": True,
-    },
     "harborrag-engine": {
         "path": "packages/harborrag-engine",
         "pyproject": "packages/harborrag-engine/pyproject.toml",

@@ -27,6 +27,9 @@ from .row_values import (
 )
 from .schema import TASK_DOCUMENT_RESULTS
 
+# Results are written lowercase; older rows and fixtures carry the uppercase form.
+_FAILED_STATUSES = ("failed", "FAILED")
+
 
 class TaskDocumentResultsMixin:
     """Persist and query bounded per-document task outcomes."""
@@ -74,6 +77,40 @@ class TaskDocumentResultsMixin:
             for row in result.mappings().all():
                 task_counts = counts.setdefault(str(row["task_id"]), {})
                 task_counts[str(row["status"]).lower()] = int(row["result_count"])
+            return counts
+
+    async def failure_stages_for_tasks(
+        self,
+        task_ids: Sequence[str],
+    ) -> dict[str, dict[str, int]]:
+        """Failed-document counts by the internal step they failed at, keyed by task ID.
+
+        A failure that recorded no step counts under ``""``. Tasks without a
+        failed document are absent from the result.
+        """
+
+        unique = tuple(dict.fromkeys(task_ids))
+        if not unique:
+            return {}
+        stage = TASK_DOCUMENT_RESULTS.c.result["failure_stage"].as_string()
+        async with self._client.sessions() as session:
+            result = await session.execute(
+                select(
+                    TASK_DOCUMENT_RESULTS.c.task_id,
+                    stage.label("failure_stage"),
+                    func.count().label("result_count"),
+                )
+                .where(
+                    TASK_DOCUMENT_RESULTS.c.task_id.in_(unique),
+                    TASK_DOCUMENT_RESULTS.c.status.in_(_FAILED_STATUSES),
+                )
+                .group_by(TASK_DOCUMENT_RESULTS.c.task_id, stage)
+            )
+            counts: dict[str, dict[str, int]] = {}
+            for row in result.mappings().all():
+                task_counts = counts.setdefault(str(row["task_id"]), {})
+                key = str(row["failure_stage"] or "")
+                task_counts[key] = task_counts.get(key, 0) + int(row["result_count"])
             return counts
 
     async def record_document_result(self, result: TaskDocumentResult) -> None:

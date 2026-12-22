@@ -4,57 +4,54 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from app_test_chat import ChatServiceFixture
 from app_test_ingestion import IngestionServiceFixture
-from app_test_memory import FakeMemoryIndex, FakeMemoryStore
 from app_test_retrieval_records import retrieval_payload
+from app_test_schedules import FakeScheduleService
 
-from harborrag_app.workflow_control import AppResponse, BaseAppService
-from harborrag_app.workflow_control.ingestion.models import IngestionCreateCommand
-from harborrag_app.workflow_control.memory import (
-    ConversationDirectoryService,
-    MemoryAdminClientMixin,
-    MemoryAdministrationService,
-)
 from harborrag_core.domain.identity import DEFAULT_USER
-from harborrag_core.ports.completion_requests import CompletionClaim
 from harborrag_core.testing.control_plane_fakes import FakePendingEffectRepository
-from harborrag_runtime.memory import (
-    ConversationIdentity,
-    InMemoryConversationMemory,
-    new_session_id,
-)
+from harborrag_engine.ingestion.models import IngestionCreateCommand
+from harborrag_runtime.application import AppResponse, BaseAppService
+from harborrag_runtime.application.chat import ChatClientMixin
+from harborrag_runtime.application.memory import MemoryAdminClientMixin
+from harborrag_runtime.application.search import SearchClientMixin
+from harborrag_runtime.memory.administration import MemoryAdministrationService
+from harborrag_runtime.memory.directory import ConversationDirectoryService
+from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.sdk import RetrievalLane, RetrievalMode
+from harborrag_runtime.testing.chat_fakes import FakeRuntime
+from harborrag_runtime.testing.chat_service_double import ChatServiceFixture
+from harborrag_runtime.testing.memory_fakes import FakeMemoryIndex, FakeMemoryStore
 
 
 class MockAppService(
     ChatServiceFixture,
+    ChatClientMixin,
+    SearchClientMixin,
     IngestionServiceFixture,
     MemoryAdminClientMixin,
     BaseAppService,
 ):
+    """The application service over in-memory doubles, for route and CLI tests.
+
+    ``conversation_sessions`` holds ``(tenant, principal, user, session_id)`` because a
+    conversation belongs to the end user. Long-term memory administration runs against the
+    real service over in-memory doubles, so route tests exercise production visibility.
+    """
+
     def __init__(self) -> None:
         self.submissions: list[IngestionCreateCommand] = []
         self.idempotency: dict[str, str] = {}
-        self.task_list_calls: list[dict[str, object]] = []
         self.direct_runs: list[dict[str, object]] = []
         self.retrieval_calls: list[dict[str, object]] = []
-        self.chat_calls: list[dict[str, object]] = []
-        # Model policy the double enforces, mirroring the runtime's rule: a
-        # tenant listed in ``tenant_models`` is bounded by its own names, every
-        # other tenant by the process-wide ``allowed_models``.
-        self.allowed_models: set[str] = {"primary"}
-        self.tenant_models: dict[str, set[str]] = {}
         self.known_projects: set[str] = {"proj-1"}
-        # (tenant, principal, user, session_id): a conversation belongs to the end user.
+        self.tenant_projects: dict[str, set[str]] = {}
         self.conversation_sessions: set[tuple[str, str, str, str]] = set()
-        # Long-term memory administration runs against the real service over
-        # in-memory doubles, so route tests exercise production visibility.
         self.memory_store = FakeMemoryStore()
         self.memory_index = FakeMemoryIndex()
         self.conversations = InMemoryConversationMemory()
-        self._extraction = None
         self.pending_effects = FakePendingEffectRepository()
+        self.schedule_service = FakeScheduleService()
         self._memory_admin = MemoryAdministrationService(
             conversations=self.conversations,
             memories=self.memory_store,  # type: ignore[arg-type]
@@ -64,99 +61,40 @@ class MockAppService(
         self._conversation_directory = ConversationDirectoryService(
             self.conversations, self._memory_admin
         )
+        self._compose_chat()
+        self._search_runtime = lambda: self.chat_runtime  # type: ignore[assignment, return-value]  # a FakeRuntime stands in for the SDK
 
-    async def create_chat_session(
+    async def create_chat_session(  # noqa: PLR0913 - mirrors the application facade
         self,
         *,
         tenant_id: str,
         principal_id: str,
         user_id: str | None = None,
         title: str | None = None,
+        project_id: str | None = None,
     ) -> AppResponse:
-        return await self._create_session(tenant_id, principal_id, user_id, title)
-
-    async def chat_session_exists(
-        self,
-        session_id: str,
-        *,
-        tenant_id: str,
-        principal_id: str,
-        user_id: str | None = None,
-    ) -> bool:
-        return await self.conversations.exists(
-            ConversationIdentity(tenant_id, principal_id, session_id, user_id or DEFAULT_USER)
-        )
-
-    async def _create_session(
-        self,
-        tenant_id: str,
-        principal_id: str,
-        user_id: str | None,
-        title: str | None = None,
-    ) -> AppResponse:
-        """Write through to the conversation store the directory routes read.
-
-        The fake keeps its own key set for the completion paths, but a created
-        session must also become a listable conversation, or the session and
-        directory surfaces would disagree in a way production cannot.
-        """
-
-        session_id = new_session_id()
-        self.conversation_sessions.add(
-            (tenant_id, principal_id, user_id or DEFAULT_USER, session_id)
-        )
-        await self.conversations.create(
-            ConversationIdentity(tenant_id, principal_id, session_id, user_id or DEFAULT_USER),
+        """Create through the production path and remember the owner key it was created under."""
+        created = await super().create_chat_session(
+            tenant_id=tenant_id,
+            principal_id=principal_id,
+            user_id=user_id,
             title=title,
+            project_id=project_id,
         )
-        return AppResponse(
-            True,
-            {"session_id": session_id, "greeting": "Hello! How can I help you today?"},
+        self.conversation_sessions.add(
+            (tenant_id, principal_id, user_id or DEFAULT_USER, str(created.data["session_id"]))
         )
+        return created
 
-    async def claim_completion(
-        self, *, tenant_id: str, user_id: str, key: str, request_hash: str
-    ) -> CompletionClaim:
-        return await self.conversations.claim_completion(
-            tenant_id=tenant_id,
-            user_id=user_id,
-            key=key,
-            request_hash=request_hash,
-        )
-
-    async def finish_completion(  # noqa: PLR0913 - mirrors CompletionRequestStore
-        self,
-        *,
-        tenant_id: str,
-        user_id: str,
-        key: str,
-        request_hash: str,
-        response_json: str | None,
-        session_id: str | None = None,
-    ) -> None:
-        await self.conversations.finish_completion(
-            tenant_id=tenant_id,
-            user_id=user_id,
-            key=key,
-            request_hash=request_hash,
-            response_json=response_json,
-            session_id=session_id,
-        )
-
-    async def release_completion(
-        self, *, tenant_id: str, user_id: str, key: str, request_hash: str
-    ) -> None:
-        await self.conversations.release_completion(
-            tenant_id=tenant_id,
-            user_id=user_id,
-            key=key,
-            request_hash=request_hash,
-        )
+    def use_runtime(self, runtime: FakeRuntime) -> None:
+        """Answer chat and search through ``runtime``, such as the canary search world's."""
+        self.chat_runtime = runtime
 
     def health(self) -> AppResponse:
+        """Report a ready development runtime."""
         return AppResponse(
-            True,
-            {
+            ok=True,
+            data={
                 "diagnostics": {
                     "mode": "development",
                     "runtime": {"provider": "app_test_double", "ready": True},
@@ -179,6 +117,7 @@ class MockAppService(
         include_metadata: bool = False,
         score_threshold: float = 0.0,
     ) -> AppResponse:
+        """Record the search and answer the scripted passages it asks for."""
         self.retrieval_calls.append(
             {
                 "query": query,
@@ -195,8 +134,8 @@ class MockAppService(
             }
         )
         return AppResponse(
-            True,
-            retrieval_payload(
+            ok=True,
+            data=retrieval_payload(
                 lane=lane,
                 top_k=top_k,
                 include_content=include_content,

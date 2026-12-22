@@ -226,16 +226,14 @@ def test_async_loop_runner_and_sync_awaitable() -> None:
 
 def test_async_loop_runner_stops_from_its_own_loop_without_joining_itself() -> None:
     """A finalizer may stop the runner on the loop thread when garbage collection runs there."""
-    import threading
-
     runner = AsyncLoopRunner(thread_name="test-self-stop")
 
-    async def stop_from_inside() -> None:
+    async def stop_from_inside() -> threading.Thread:
         runner.stop()
+        return threading.current_thread()
 
-    runner.run(stop_from_inside())
+    loop_thread = runner.run(stop_from_inside())
 
-    [loop_thread] = [thread for thread in threading.enumerate() if thread.name == "test-self-stop"]
     loop_thread.join(timeout=5)
     assert not loop_thread.is_alive()
 

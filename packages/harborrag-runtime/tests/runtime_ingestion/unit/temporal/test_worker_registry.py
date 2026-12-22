@@ -12,12 +12,12 @@ from harborrag_runtime.temporal.retry_workflow import (
     DocumentRetryWorkflow,
     RetryFailuresWorkflow,
 )
-from harborrag_runtime.temporal.source_batch_workflow import SourceBatchWorkflow
-from harborrag_runtime.temporal.source_workflow import (
+from harborrag_runtime.temporal.scheduled_source_workflow import (
     ScheduledSourceIngestionWorkflow,
-    SourceIngestionWorkflow,
     _scheduled_task_id,
 )
+from harborrag_runtime.temporal.source_batch_workflow import SourceBatchWorkflow
+from harborrag_runtime.temporal.source_workflow import SourceIngestionWorkflow
 
 WORKFLOWS = (
     SourceIngestionWorkflow,
@@ -93,18 +93,21 @@ def test_worker_registration_inventory_is_complete() -> None:
         "chunk_and_validate",
         "cleanup_reindex_projections",
         "cleanup_source_projections",
+        "close_cancelled_source_execution",
         "discover_source_items",
         "encode_chunks",
         "fetch_and_capture_raw",
         "finalize_retry_failures",
         "finalize_source_ingestion",
         "parse_and_normalize",
+        "pause_batch_execution",
         "pause_source_ingestion",
         "pause_workflow_execution",
         "persist_canonical",
         "prepare_retry_failures",
         "prepare_scheduled_source",
         "publish_version",
+        "read_cancelled_source_result",
         "record_document_failure",
         "record_retry_document_failure",
         "record_retry_failures_task_failure",

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from harborrag_adapters.repositories.backends.sqlalchemy import UTCDateTime
 
-from .schemas import Base, JSONVariant
+from .schemas import Base
 
 
 class ConversationSessionRow(Base):
@@ -28,7 +28,8 @@ class ConversationSessionRow(Base):
     ``user_id`` (migration 0028) is the human who owns the conversation and
     is load-bearing in every predicate; ``principal_id`` is retained purely
     as the credential that created the session. ``updated_at`` tracks the
-    last append so a conversation listing can sort by recency.
+    last append so a conversation listing can sort by recency. ``project_id``
+    (migration 0047) scopes the session for its whole life.
     """
 
     __tablename__ = "conversation_sessions"
@@ -47,6 +48,7 @@ class ConversationSessionRow(Base):
     user_id: Mapped[str] = mapped_column(sa.String(512), nullable=False)
     title: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
     title_source: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
+    project_id: Mapped[str | None] = mapped_column(sa.String(128), nullable=True)
     next_message_seq: Mapped[int] = mapped_column(sa.BigInteger, nullable=False, server_default="1")
     turn_lease_token: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     turn_lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
@@ -60,7 +62,11 @@ class ConversationMessageRow(Base):
     ``seq`` is a per-session sequence assigned by the repository at append
     time; it is the ordering key, with ``created_at``/``message_id`` only as
     tie-breakers. Migration 0026 backfilled pairs from the legacy turn table
-    with ``seq`` derived from the legacy row id.
+    with ``seq`` derived from the legacy row id. ``mode``, ``trace_id`` and
+    ``feedback`` (migration 0047) describe an assistant answer, and
+    ``access_fingerprint`` (migration 0056) the tenant scope it was made under.
+    Reads are scoped by tenant, user and session, which the user-led index serves;
+    the session-led index keeps a lookup or cascade by session cheap.
     """
 
     __tablename__ = "conversation_messages"
@@ -68,9 +74,6 @@ class ConversationMessageRow(Base):
         sa.UniqueConstraint(
             "tenant_id", "user_id", "session_id", "seq", name="uq_conversation_messages_owner_seq"
         ),
-        # Migration 0028 replaced the principal-led identity index with these
-        # two: reads are always scoped by (tenant, user, session), and the
-        # session-led index keeps the cascade/lookup-by-session path cheap.
         sa.Index(
             "ix_conversation_messages_user_seq",
             "tenant_id",
@@ -98,6 +101,10 @@ class ConversationMessageRow(Base):
     token_count: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     citations_json: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
     partial: Mapped[bool] = mapped_column(sa.Boolean, server_default=sa.false(), nullable=False)
+    mode: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    feedback: Mapped[str | None] = mapped_column(sa.String(8), nullable=True)
+    access_fingerprint: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     seq: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
 
@@ -145,7 +152,8 @@ class MemoryRow(Base):
     mirror ``MemoryOwner`` field-for-field so a query's scope
     filter can reference these columns by the same names ``visible_to``
     checks in ``harborrag_core.ports.memory`` -- the two are kept in
-    agreement by construction, not by convention.
+    agreement by construction, not by convention. The columns from ``valid_from``
+    on (migration 0027) hold provenance and bitemporal validity.
     """
 
     __tablename__ = "memories"
@@ -170,12 +178,11 @@ class MemoryRow(Base):
     principal_id: Mapped[str | None] = mapped_column(sa.String(512), nullable=True)
     session_id: Mapped[str | None] = mapped_column(sa.String(128), nullable=True)
     content: Mapped[str] = mapped_column(sa.Text, nullable=False)
-    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONVariant, default=dict, nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(sa.JSON, default=dict, nullable=False)
     importance: Mapped[float] = mapped_column(sa.Float, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
-    # Provenance and bitemporal validity (migration 0027).
     valid_from: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     invalid_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     superseded_by: Mapped[str | None] = mapped_column(sa.String(128), nullable=True)
