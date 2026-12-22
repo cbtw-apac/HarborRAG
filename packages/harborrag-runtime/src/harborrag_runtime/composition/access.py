@@ -131,17 +131,18 @@ def open_access_resources(settings: RuntimeSettings) -> AccessResources:
 
     Raises:
         HarborConfigurationError: ``access_db_url`` is unset outside dev, is not a valid
-            database URL, or names SQLite outside dev or an in-memory SQLite database.
+            database URL, names no installed async driver, or names SQLite outside dev or
+            an in-memory SQLite database.
     """
     dsn, variable = _access_dsn(settings)
-    with _url_errors_name(variable):
+    with url_errors_name(variable):
         url = sa.make_url(dsn)
     _refuse_unusable_store(url, variable, settings.env)
     if settings.access_db_url is None:
         _log_control_login_fallback()
     check = settings.env != "dev" and url.get_backend_name() == "postgresql"
     lookup_timeout = timedelta(seconds=settings.access_lookup_timeout_seconds)
-    with _url_errors_name(variable):
+    with url_errors_name(variable):
         engine = create_access_engine(dsn, lookup_timeout=lookup_timeout)
     reader = SqlPermissionReader(engine, timeout=lookup_timeout)
     service = AccessService(
@@ -270,7 +271,7 @@ def validate_canary_database(settings: RuntimeSettings, *, stack_dsn: str) -> No
 
 def _database_target(dsn: str, variable: str) -> sa.URL:
     """Compare explicit database names independently of their login credentials."""
-    with _url_errors_name(variable):
+    with url_errors_name(variable):
         url = sa.make_url(dsn)
     if not url.database or is_memory_sqlite_url(url):
         raise HarborConfigurationError(f"{variable} must name a persistent database")
@@ -289,14 +290,26 @@ def _access_dsn(settings: RuntimeSettings) -> tuple[str, str]:
 
 
 @contextmanager
-def _url_errors_name(variable: str) -> Iterator[None]:
-    """Turn SQLAlchemy's URL errors into one that names ``variable``.
+def url_errors_name(variable: str) -> Iterator[None]:
+    """Turn the errors of an unusable database URL into one that names ``variable``.
 
     The original error is dropped from the chain, because its text can quote the URL
     and the URL can hold the login's password.
+
+    Args:
+        variable: The environment variable that supplies the URL.
+
+    Raises:
+        HarborConfigurationError: The URL cannot be parsed, or its driver is unknown, not
+            installed or not async.
     """
     try:
         yield
+    except (sa.exc.NoSuchModuleError, sa.exc.InvalidRequestError, ImportError):
+        raise HarborConfigurationError(
+            f"{variable} names no installed async database driver; "
+            "start the URL with postgresql+asyncpg://"
+        ) from None
     except (sa.exc.ArgumentError, ValueError):
         raise HarborConfigurationError(f"{variable} is not a valid database URL") from None
 

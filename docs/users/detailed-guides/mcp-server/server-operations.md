@@ -89,6 +89,14 @@ Start the API of the same release, for example with
 start the server again. The server makes the same check every time it starts,
 not only in the preflight.
 
+The check judges the login that `HARBORRAG_CONTROL_DB_URL` really signs in with, not
+only `harborrag_mcp`. When `HARBORRAG_ENV` is `staging` or `prod`, any login
+that reaches more is refused, such as the database owner, a superuser or a
+role that may read every table. The line then names that login and tells you to
+point `HARBORRAG_CONTROL_DB_URL` at `harborrag_mcp`. In `dev`, a login other
+than `harborrag_mcp` is served, and the server logs the warning
+`reader.control_login_over_privileged`.
+
 The wrapper also prints a `Note:` line in these cases, in stdio mode too. A
 setting that has a default is never reported; left out of `env/.env.mcp`, it
 uses that default.
@@ -402,8 +410,9 @@ caller of the old file a HarborRAG key.
 
 `harborrag-mcp` checks these settings before it serves, on both transports and
 with `--preflight`. A refused setting prints one line that names the variable
-and exits with status `2`. The line never prints a key or a token. It may show
-a value that is not secret, such as a host name or an environment:
+and exits with status `2`. The line never prints a key, a token or any part of
+a database URL. It may show a value that is not secret, such as a host name or
+an environment:
 
 - `HARBORRAG_MCP_KEY_STORE` is set to anything but `postgres`.
 - `HARBORRAG_MCP_READER_TENANT_ID` has a value.
@@ -413,10 +422,25 @@ a value that is not secret, such as a host name or an environment:
 - An HTTP bind, host name list or owner token that the auth mode does not
   allow, as [Checks before the HTTP server starts](#checks-before-the-http-server-starts)
   and [Security boundaries](#security-boundaries) describe.
+- `HARBORRAG_CONTROL_DB_URL` or `HARBORRAG_ACCESS_DB_URL` cannot be used. Start
+  each URL with `postgresql+asyncpg://`, and percent-encode the characters of
+  the password that have a meaning in a URL, such as `@`, `:`, `/` and `%`.
+- The server cannot be built from its other settings or its tool configuration,
+  for example because `HARBORRAG_ENV` is `staging` or `prod` and
+  `HARBORRAG_ACCESS_DB_URL` is missing, or because the configuration disables
+  every tool that `harborrag-mcp-ui` shows.
+
+For the last two, `--preflight` prints the same reason and exits with status
+`1`.
 
 A preflight that loads its settings but cannot reach a backend or read the
 permission store prints its one line and exits with status `1`. `mcp.sh`
 exits with status `2` in both cases.
+
+Some problems show only when the server connects, such as a database that does
+not answer, a database login that reaches too much, or a `HARBORRAG_QDRANT_URL`
+that is not a valid URL. `--preflight` prints its one line for these too, but
+`harborrag-mcp` without it ends with a traceback and status `1`.
 
 ### Shared corpus access
 
@@ -493,7 +517,8 @@ directory, and uses stdio by default.
 
 An MCP client that starts the container must keep stdin open with `-i` and
 provide its HarborRAG key in `HARBORRAG_MCP_API_KEY`, the protected model
-environment, a `HARBORRAG_CONTROL_DB_URL` for a read-only role, a
+environment, a `HARBORRAG_CONTROL_DB_URL` for `harborrag_mcp` or a login that
+reaches no more than it does, a
 `HARBORRAG_ACCESS_DB_URL` for `harborrag_search`, read-only object-store keys,
 and reachable data service addresses; see
 [Read-only database and object-store accounts](#read-only-database-and-object-store-accounts).

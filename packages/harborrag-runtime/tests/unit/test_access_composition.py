@@ -243,13 +243,14 @@ def test_in_memory_sqlite_cannot_hold_the_access_store(
         pytest.param("not a url: search:url-secret@db.internal", id="unparsable"),
         pytest.param("postgresql+asyncpg://search:url-secret@db.internal:port/x", id="bad_port"),
         pytest.param("nosuchdb://search:url-secret@db.internal:5432/harborrag", id="no_dialect"),
+        pytest.param("postgresql://search:url-secret@db.internal:5432/harborrag", id="no_driver"),
     ],
 )
 def test_malformed_access_url_names_the_variable_never_the_url(dsn: str) -> None:
-    """A malformed access URL is refused by the setting's name (PR 3 review T35).
+    """An access URL no engine can be built from is refused by the setting's name.
 
-    Mutant killed: SQLAlchemy's ``ArgumentError`` or the port's ``ValueError`` escaping,
-    which names no setting.
+    Mutant killed: SQLAlchemy's ``ArgumentError``, the port's ``ValueError`` or a missing
+    driver's ``ModuleNotFoundError`` escaping, which names no setting.
     """
     settings = RuntimeSettings(
         env="prod",
@@ -265,6 +266,23 @@ def test_malformed_access_url_names_the_variable_never_the_url(dsn: str) -> None
     assert "HARBORRAG_ACCESS_DB_URL" in str(raised.value)
     assert "url-secret" not in text
     assert "db.internal" not in text
+
+
+def test_an_access_url_with_an_installed_sync_driver_names_the_variable(tmp_path: Path) -> None:
+    """A driver that is installed but not async is refused by the setting's name.
+
+    Mutant killed: only a missing driver handled, so SQLAlchemy's ``InvalidRequestError``
+    escapes where the sync driver of the URL is installed.
+    """
+    dsn = f"sqlite:///{tmp_path}/access.db"
+    settings = RuntimeSettings(env="dev", control_db_url=MEMORY_DSN, access_db_url=dsn)
+
+    with pytest.raises(HarborConfigurationError) as raised:
+        open_access_resources(settings)
+
+    text = "".join(traceback.format_exception(raised.value))
+    assert "HARBORRAG_ACCESS_DB_URL names no installed async database driver" in str(raised.value)
+    assert "InvalidRequestError" not in text
 
 
 def test_postgres_access_url_in_dev_is_not_checked(sqlite_dsn: str) -> None:

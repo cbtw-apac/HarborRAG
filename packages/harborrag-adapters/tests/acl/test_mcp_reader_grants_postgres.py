@@ -1,7 +1,7 @@
 """The MCP login reads its allow-list only, and its start-up check sees every other route.
 
 Roles are server-wide, so each escalation case changes a scratch login that reads
-through ``harborrag_mcp_read``, and points the check at it, never at ``harborrag_mcp``.
+through ``harborrag_mcp_read``, never ``harborrag_mcp`` itself.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from harborrag_adapters.repositories.database.control_plane import reader_grants
 from harborrag_adapters.repositories.database.control_plane.reader_grants import (
     MCP_READER_LOGIN,
     MCP_READER_TABLES,
@@ -197,21 +196,26 @@ async def test_mcp_login_reads_acl_api_keys_only_within_its_allow_list(
 ) -> None:
     """At head the MCP login reads ``acl_api_keys``, no longer ``mcp_api_keys``, and passes.
 
-    Any other login, such as a development owner, is not held to the allow-list. Kills
-    the mutants: ``mcp_api_keys`` left granted, which stops the MCP server from starting,
-    and the login gate dropped, which refuses an owner login.
+    The database owner reaches every table, the database and its schema. Kills the mutants:
+    ``mcp_api_keys`` left granted, which stops the MCP server from starting, and an owner
+    login answered with nothing because it is not named ``harborrag_mcp``.
     """
     url = await acl_login_url(MCP_READER_LOGIN)
 
+    everything = _Route((), (EVERY_TABLE, EVERY_WRITE, "database {database}", "schema public"))
+    names = {"database": str(acl_postgres_url.database)}
+    tables = await _public_tables(acl_postgres_url)
+
     async with _engine(url) as mcp, _engine(acl_postgres_url) as owner:
-        beyond = await tables_beyond_reader_grants(mcp)
-        owner_beyond = await tables_beyond_reader_grants(owner)
+        reach = await tables_beyond_reader_grants(mcp)
+        owner_reach = await tables_beyond_reader_grants(owner)
         async with mcp.connect() as connection:
             await connection.execute(sa.text("SELECT key_id, secret_hash FROM acl_api_keys"))
     refused = await _refusal(url, "SELECT key_id FROM mcp_api_keys")
 
-    assert beyond == ()
-    assert owner_beyond == ()
+    assert (reach.login, reach.beyond) == (MCP_READER_LOGIN, ())
+    assert owner_reach.login == acl_postgres_url.username
+    assert owner_reach.beyond == _expected(everything, names, tables)
     assert "permission denied for table mcp_api_keys" in str(refused)
 
 
@@ -220,7 +224,6 @@ async def test_mcp_check_lists_what_the_login_reaches_beyond_its_allow_list(
     case: str,
     acl_postgres_url: sa.URL,
     acl_login_url: LoginUrl,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A login that can read off the allow-list, write, or create, by any route is refused.
 
@@ -279,7 +282,6 @@ async def test_mcp_check_lists_what_the_login_reaches_beyond_its_allow_list(
     await _owner_execute(
         acl_postgres_url, f"CREATE ROLE {names['login']} NOLOGIN IN ROLE {MCP_READER_ROLE}"
     )
-    monkeypatch.setattr(reader_grants, "MCP_READER_LOGIN", names["login"])
     try:
         tables = await _public_tables(acl_postgres_url)
         async with _engine(await acl_login_url(names["login"])) as probe:
@@ -290,5 +292,5 @@ async def test_mcp_check_lists_what_the_login_reaches_beyond_its_allow_list(
     finally:
         await _drop_scratch_roles(acl_postgres_url, names["login"], names["role"])
 
-    assert before == ()
-    assert after == _expected(route, names, tables)
+    assert (before.login, before.beyond) == (names["login"], ())
+    assert after.beyond == _expected(route, names, tables)
