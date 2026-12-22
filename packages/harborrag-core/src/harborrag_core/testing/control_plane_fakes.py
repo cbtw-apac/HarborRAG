@@ -73,6 +73,10 @@ class FakeProjectRepository:
         """Projects visible to ``tenant_ids`` (None: unrestricted), in insertion order."""
         return [p for p in self.projects.values() if _in_scope(p.tenant_id, tenant_ids)]
 
+    async def has_any(self) -> bool:
+        """Whether any project is stored."""
+        return bool(self.projects)
+
     async def get(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> Project | None:
         """Project by id within ``tenant_ids``, or None."""
         project = self.projects.get(project_id)

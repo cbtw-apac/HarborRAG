@@ -31,6 +31,8 @@ from harborrag_adapters.repositories.database.control_plane.schemas import JobRo
 from harborrag_adapters.repositories.database.control_plane.session import SessionFactory
 from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
+from harborrag_core.domain.settings import WorkspaceSettings
+from harborrag_core.testing.control_plane_fakes import FakeSettingsRepository
 from harborrag_core.testing.fakes import FakeSecrets
 from harborrag_runtime.application.control_plane.connections import ConnectionService
 from harborrag_runtime.application.control_plane.projects import (
@@ -38,6 +40,7 @@ from harborrag_runtime.application.control_plane.projects import (
     ProjectService,
 )
 from harborrag_runtime.composition import ControlPlaneRepositories
+from harborrag_runtime.config.connectors.importing import IMPORT_MARKER_KEY, import_connectors_once
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.testing.connection_fakes import (
     Removal,
@@ -172,3 +175,34 @@ async def test_a_project_id_a_star_row_holds_is_taken(sql_world: _SqlWorld) -> N
         )
 
     assert str(refused.value) == f"project id {LEGACY_PROJECT!r} is already used"
+
+
+async def test_connector_file_is_not_imported_beside_a_star_project(
+    sql_world: _SqlWorld, tmp_path: Path
+) -> None:
+    """An install whose only project is in ``*`` imports nothing and records nothing.
+
+    Mutant killed: the install counted as empty because the listings skip the ``*`` row, so
+    the first start after the upgrade writes the file's connections into a used database.
+    """
+    path = tmp_path / "connectors.yaml"
+    path.write_text(
+        "version: 1\nconnectors:\n  docs:\n    provider: local\n"
+        "    environment:\n      source_path: LOCAL_SOURCE_PATH\n",
+        encoding="utf-8",
+    )
+    control_plane = sql_world.control_plane
+    settings = FakeSettingsRepository(WorkspaceSettings(tenant_id="DEFAULT"))
+
+    plan = await import_connectors_once(
+        path,
+        tenant_id="DEFAULT",
+        projects=control_plane.projects,
+        connections=control_plane.connections,
+        settings=settings,
+        environ={"LOCAL_SOURCE_PATH": str(tmp_path)},
+    )
+
+    assert plan is None
+    assert IMPORT_MARKER_KEY not in (await settings.get()).data
+    assert await control_plane.connections.list(tenant_ids=None) == ([], None)

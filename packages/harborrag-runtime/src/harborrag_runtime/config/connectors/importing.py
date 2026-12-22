@@ -576,9 +576,14 @@ async def import_connectors_once(  # noqa: PLR0913 - the stores and the file it 
 
 
 async def _is_fresh(projects: ProjectRepositoryPort, connections: ConnectionRepositoryPort) -> bool:
-    """Return whether the install holds no project and no connection in any tenant."""
+    """Return whether the install holds no project and no connection in any tenant.
+
+    A project that the listing skips, such as one in tenant ``*``, still counts.
+    """
+    if await projects.has_any():
+        return False
     existing, _ = await connections.list(tenant_ids=None, limit=1)
-    return not existing and not await projects.list(tenant_ids=None)
+    return not existing
 
 
 async def _record(

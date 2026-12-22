@@ -116,3 +116,19 @@ async def test_job_listing_skips_a_row_in_a_refused_tenant(
     assert [job.id for job in jobs] == ["job-good"]
     assert "table=jobs row_id=job-legacy" in caplog.text
     assert LEGACY_NAME not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_project_in_a_refused_tenant_counts_as_stored(sessions: SessionFactory) -> None:
+    """An empty table holds no project; one with only the ``*`` project holds one.
+
+    Mutant killed: the check reading the listing, which skips the ``*`` row, so an install
+    whose only projects are in ``*`` counts as empty.
+    """
+    empty = await SqlProjectRepository(sessions).has_any()
+    repository = await _seed_projects(sessions)
+    await repository.delete("good", tenant_ids=None)
+
+    assert not empty
+    assert await repository.list(tenant_ids=None) == []
+    assert await repository.has_any()

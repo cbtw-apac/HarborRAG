@@ -43,6 +43,11 @@ class SqlProjectRepository:
             rows = await session.scalars(statement)
             return [project for row in rows if (project := _listed(row)) is not None]
 
+    async def has_any(self) -> bool:
+        """Whether the table holds a row in any tenant, one that ``list`` skips included."""
+        async with self.sessions() as session:
+            return await session.scalar(sa.select(ProjectRow.id).limit(1)) is not None
+
     async def get(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> Project | None:
         """One project by id within ``tenant_ids``, or None."""
         async with self.sessions() as session:
