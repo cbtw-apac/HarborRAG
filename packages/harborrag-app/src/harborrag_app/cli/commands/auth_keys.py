@@ -244,6 +244,7 @@ async def _guarded[T](operation: Awaitable[T]) -> T:
         ApiKeyRejected,
         ApiKeySchemaBehind,
         ApiKeySchemaMissing,
+        ApiKeySchemaStopped,
         ApiKeySchemaUnstamped,
     )
 
@@ -251,7 +252,12 @@ async def _guarded[T](operation: Awaitable[T]) -> T:
         return await operation
     except ApiKeyPolicyError as error:
         raise ReportedError(ErrorBody(422, "validation_error", str(error))) from error
-    except (ApiKeySchemaMissing, ApiKeySchemaBehind, ApiKeySchemaUnstamped) as error:
+    except (
+        ApiKeySchemaMissing,
+        ApiKeySchemaBehind,
+        ApiKeySchemaStopped,
+        ApiKeySchemaUnstamped,
+    ) as error:
         raise ReportedError(ErrorBody(503, "not_ready", str(error))) from error
     except ApiKeyRejected as error:
         raise ReportedError(ErrorBody(409, "invalid_state", str(error))) from error

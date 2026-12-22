@@ -161,6 +161,7 @@ server, and give each deployment its own Temporal namespace.
 - Deleting a connection, or a project with `cascade=true`, removes its schedules first. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - `harborrag_ingestion_source_last_run_status` and `harborrag_ingestion_source_last_success_timestamp_seconds` report each connection once. A failed backfill no longer keeps the *Source run failed* alert firing after later runs succeed, and neither does a deleted connection. [#182](https://github.com/cbtw-apac/HarborRAG/pull/182)
 - A malformed tenant ID is refused as invalid input instead of causing a server error or "not found". [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
+- `harborrag auth bootstrap-admin --migrate` says why a migration stopped and what to do, instead of "Internal server error". [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 
 #### harborrag-adapters
 
