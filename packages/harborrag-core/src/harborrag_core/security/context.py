@@ -5,45 +5,38 @@ from __future__ import annotations
 import hashlib
 import json
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import BeforeValidator, Field, model_validator
 
 from harborrag_core.base import StrictModel
+from harborrag_core.domain import validation
 from harborrag_core.schemas.ids import ProjectId, SourceId, TenantId
 
-CorpusMode = Literal["source_acl", "tenant_shared"]
 
-ALL_TENANTS = "*"
-"""A shared tenant ID that shares the corpus of every tenant a caller names.
+def _named_tenant(value: object) -> object:
+    """Return ``value`` when it names one tenant that a tenant record accepts.
 
-No tenant can hold data under this name: every store requires a tenant ID that
-begins with a letter or digit.
-"""
-
-
-def corpus_mode_for_tenant(
-    mode: CorpusMode,
-    shared_tenant_id: str | None,
-    tenant_id: str | None,
-) -> CorpusMode:
-    """Return the corpus mode a request for ``tenant_id`` reads on.
+    It runs before the field's own validation, which strips a string, so a padded tenant ID
+    is refused, not trimmed. The rule is ``require_tenant_id``, looked up when called: the
+    validation module imports this package, so it may still be loading when this module is.
 
     Args:
-        mode: The configured corpus access mode.
-        shared_tenant_id: The tenant whose corpus is shared, or ``ALL_TENANTS``
-            to share the corpus of every tenant.
-        tenant_id: The tenant the request is scoped to.
+        value: The tenant ID as given.
 
     Returns:
-        ``mode`` when ``tenant_id`` is the shared tenant, or any tenant under
-        ``ALL_TENANTS``; ``source_acl`` otherwise, and always when no tenant is named.
+        ``value``, unchanged. One that is no string is left to the field's own validation.
+
+    Raises:
+        ValueError: ``value`` is not a tenant ID that ``require_tenant_id`` accepts.
     """
-    if not tenant_id or not shared_tenant_id:
-        return "source_acl"
-    if shared_tenant_id in {ALL_TENANTS, tenant_id}:
-        return mode
-    return "source_acl"
+    if isinstance(value, str):
+        validation.require_tenant_id(value)
+    return value
+
+
+_NamedTenantId = Annotated[TenantId, BeforeValidator(_named_tenant)]
+"""A tenant ID that ``require_tenant_id`` accepts as given, so never ``*`` or a padded one."""
 
 
 class ScopeCoverage(StrEnum):
@@ -58,9 +51,16 @@ class AccessScope(StrictModel):
     """The part of one tenant a caller may read.
 
     ``PARTIAL`` needs at least one project or source ID; the other coverages take none.
+
+    Attributes:
+        tenant_id: The tenant the scope lies in; ``*`` and IDs no tenant record accepts are
+            refused.
+        coverage: How much of the tenant the scope reaches.
+        project_ids: Projects a partial scope reaches.
+        source_ids: Sources a partial scope reaches.
     """
 
-    tenant_id: TenantId
+    tenant_id: _NamedTenantId
     coverage: ScopeCoverage
     project_ids: frozenset[ProjectId] = frozenset()
     source_ids: frozenset[SourceId] = frozenset()
@@ -107,16 +107,22 @@ rows for it, and ``AccessContext`` refuses it as the tenant of a tenant context.
 class AccessContext(StrictModel):
     """Required principal and tenant boundary for every HarborRAG operation.
 
-    ``boundary`` is ``tenant`` for everything bound to one tenant. ``platform`` is the
-    explicit administrative boundary for operations that are global by nature, such as
-    looking a key up by its ID before its tenant is known, or tenant discovery; it goes
-    with ``PLATFORM_TENANT_ID`` and no scope. ``scope`` is the part of the tenant the
-    principal may read, always of ``tenant_id``; ``None`` means nothing.
+    Only the scope decides what the principal may read. No other field widens it.
+
+    Attributes:
+        principal_id: Who acts, 1 to 255 characters.
+        tenant_id: The one tenant the operation runs in; ``*`` and IDs no tenant record
+            accepts are refused, so an SDK read fails before any store call.
+        boundary: ``tenant`` for everything bound to one tenant. ``platform`` is the
+            explicit administrative boundary for operations that are global by nature, such
+            as looking a key up by its ID before its tenant is known, or tenant discovery;
+            it goes with ``PLATFORM_TENANT_ID`` and no scope.
+        scope: The part of the tenant the principal may read, always of ``tenant_id``;
+            ``None`` means nothing.
     """
 
     principal_id: str = Field(min_length=1, max_length=255)
-    tenant_id: TenantId
-    corpus_mode: CorpusMode = "source_acl"
+    tenant_id: _NamedTenantId
     boundary: Literal["tenant", "platform"] = "tenant"
     scope: AccessScope | None = None
 

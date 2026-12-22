@@ -227,18 +227,19 @@ services:
       # Summarization resolves an ACL snapshot per document and per scope, and blocks
       # the scope with SUMMARY_PERMISSION_SNAPSHOT_MISSING when one is absent. Nothing
       # in ingestion writes those rows, so a corpus of any size is unreachable that
-      # way. These three put the worker on the shared-processing basis instead, which
-      # SummaryRuntimeFactory.initialize grants to the single tenant named here.
-      # RuntimeSettings rejects the combination unless the mode is tenant_shared and
-      # the shared tenant equals HARBORRAG_TENANT_ID, so they move together -- and
-      # with the tenant in config/graph/build.yaml.
+      # way. HARBORRAG_SUMMARY_PROCESSING_ALLOWED puts the worker on the shared-processing
+      # basis instead, which SummaryRuntimeFactory grants only to the tenant named here,
+      # for every source scope with a published document. Keep that tenant equal to the
+      # one in config/graph/build.yaml, and change the revision whenever the approval does.
       HARBORRAG_TENANT_ID: ${HARBORRAG_TENANT_ID:-DEFAULT}
-      # The removed name reaches the container so RuntimeSettings stops the worker as it
-      # stops the API; blank counts as unset.
-      HARBORRAG_INGESTION_TENANT_ID: ${HARBORRAG_INGESTION_TENANT_ID:-}
-      HARBORRAG_CORPUS_ACCESS_MODE: ${HARBORRAG_CORPUS_ACCESS_MODE:-source_acl}
-      HARBORRAG_CORPUS_SHARED_TENANT_ID: ${HARBORRAG_CORPUS_SHARED_TENANT_ID:-}
       HARBORRAG_SUMMARY_PROCESSING_ALLOWED: "${HARBORRAG_SUMMARY_PROCESSING_ALLOWED:-false}"
+      HARBORRAG_SUMMARY_PROCESSING_REVISION: "${HARBORRAG_SUMMARY_PROCESSING_REVISION:-v1}"
+      # The renamed and removed names reach the container, so RuntimeSettings stops the
+      # worker as it stops the API when env/.env.temporal still sets one. Blank counts
+      # as unset.
+      HARBORRAG_INGESTION_TENANT_ID: ${HARBORRAG_INGESTION_TENANT_ID:-}
+      HARBORRAG_CORPUS_ACCESS_MODE: ${HARBORRAG_CORPUS_ACCESS_MODE:-}
+      HARBORRAG_CORPUS_SHARED_TENANT_ID: ${HARBORRAG_CORPUS_SHARED_TENANT_ID:-}
       # Publish each accepted source-entity card as a searchable point carrying its
       # facets. No MCP tool of this release searches those points, and vector_search
       # refuses `facet.*` filters. The worker lends its own vector and embed clients;

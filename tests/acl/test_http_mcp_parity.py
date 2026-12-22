@@ -33,6 +33,7 @@ from harborrag_core.security.canary_corpus import (
     TENANT_B,
     ExpectedAccess,
 )
+from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
 from harborrag_engine.tools.access_arguments import CALLER_ONLY_TOOLS
 
 from .parity_support import (
@@ -96,10 +97,6 @@ FORGED_IDENTITY: Mapping[str, str] = {
     "principal_id": "user:usr_forged",
 }
 """Identity fields a caller might add to a search to pass as someone else."""
-INVISIBLE_TENANT = f"{TENANT_A}​"
-"""CANARY-TENANT-A with a zero-width space, which both transports refuse before the access check."""
-PADDED_TENANT = f" {TENANT_A} "
-"""CANARY-TENANT-A with a space on each side, which MCP strips and HTTP refuses."""
 
 
 @dataclass(frozen=True)
@@ -453,56 +450,38 @@ async def test_forged_identity_arguments_are_refused(
     assert shared_world.retrieval_reads() == 0
 
 
-async def _tenant_outcomes(surfaces: Surfaces, tenant: str) -> tuple[Outcome, McpAnswer, Outcome]:
-    """Search as hr.user naming ``tenant`` on both surfaces, in the query string on HTTP."""
-    authorization = bearer(surfaces.keys[HR_USER])
+@pytest.mark.parametrize(
+    ("tenant", "message"),
+    [
+        pytest.param(f" {TENANT_A} ", TENANT_ID_CHARACTER_MESSAGE, id="padded"),
+        pytest.param(f"{TENANT_A}\u00a0", TENANT_ID_CHARACTER_MESSAGE, id="no-break-space"),
+        pytest.param(f"{TENANT_A}\u200b", TENANT_ID_CHARACTER_MESSAGE, id="zero-width-space"),
+        pytest.param("*", "tenant_id must name one tenant, not *", id="wildcard"),
+        pytest.param("T" * 129, "tenant_id must be at most 128 characters", id="over-long"),
+        pytest.param("__platform__", TENANT_ID_MESSAGE, id="platform"),
+        pytest.param("Z\u00fcrich", TENANT_ID_MESSAGE, id="non-ascii"),
+    ],
+)
+async def test_malformed_tenant_is_refused_alike_on_both_surfaces(
+    shared_surfaces: Surfaces, tenant: str, message: str
+) -> None:
+    """A tenant ID no tenant can have is invalid on both surfaces, with one message.
+
+    HTTP takes it in the query string. Three of the cases print like CANARY-TENANT-A, the
+    caller's own tenant.
+
+    Kills: a transport that strips a padded tenant or ignores the refused character, which
+    searches the caller's own tenant; a transport that looks the tenant up and answers not
+    found; a transport with a tenant text of its own.
+    """
+    authorization = bearer(shared_surfaces.keys[HR_USER])
     body = {"query": "CANARY-RECRUITING", **SEARCH_CONTROLS}
     request = HttpRequest("POST", SEARCH_PATH, body, params={"tenant_id": tenant})
-    async with surfaces.serve() as served, served.session(authorization) as session:
+
+    async with shared_surfaces.serve() as served, served.session(authorization) as session:
         response = await served.http(authorization, request)
         answer = await session.call(ToolCall(SEARCH_TOOL, {**body, "tenant_id": tenant}))
-    return http_outcome(response), answer, mcp_outcome(answer)
 
-
-async def test_tenant_with_an_invisible_character_is_invalid_on_both_surfaces(
-    shared_surfaces: Surfaces,
-) -> None:
-    """A tenant holding a zero-width space is invalid on both surfaces, with one message.
-
-    Kills: a transport that strips or ignores the invisible character, which reads the
-    caller's own tenant, or looks the tenant up and answers not found.
-    """
-    http, answer, mcp = await _tenant_outcomes(shared_surfaces, INVISIBLE_TENANT)
-
-    assert (http, mcp) == (ArgumentsOutcome.INVALID,) * 2
-    assert answer.texts == (TENANT_ID_CHARACTER_MESSAGE,)
-
-
-class _PaddedTenantDiffers(Exception):
-    """HTTP refused a padded tenant as invalid while MCP stripped it and ran the search."""
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=_PaddedTenantDiffers,
-    reason=(
-        "HTTP checks a tenant ID with spaces around it as it is sent and refuses it, while "
-        "MCP strips the spaces before the same check and searches the caller's own tenant"
-    ),
-)
-async def test_padded_tenant_is_answered_alike(shared_surfaces: Surfaces) -> None:
-    """A tenant with a space on each side gets the same outcome on both surfaces.
-
-    Today the two transports answer it differently, so the test raises the one known
-    difference, HTTP invalid against MCP allowed, as its expected failure. Any other
-    answer fails it outright, and the same outcome on both passes it, which the strict
-    mark then reports so the mark is removed.
-
-    Kills: a padded tenant that makes either transport fail some other way, such as a 500
-    or an MCP error, passing as the known difference.
-    """
-    http, _, mcp = await _tenant_outcomes(shared_surfaces, PADDED_TENANT)
-
-    if (http, mcp) == (ArgumentsOutcome.INVALID, AccessOutcome.ALLOWED):
-        raise _PaddedTenantDiffers
-    assert http == mcp
+    assert (http_outcome(response), mcp_outcome(answer)) == (ArgumentsOutcome.INVALID,) * 2
+    assert envelope(response)["message"] == message
+    assert answer.texts == (message,)

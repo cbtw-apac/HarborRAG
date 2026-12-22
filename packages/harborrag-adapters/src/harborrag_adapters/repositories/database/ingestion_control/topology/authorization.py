@@ -1,8 +1,10 @@
-"""SQL authorization predicates run before selection limits and graph expansion."""
+"""SQL authorization predicates run before selection limits and graph expansion.
 
-from typing import Any
+A caller reads a resource only through a current permission snapshot it may read. No
+predicate here opens a whole tenant, so a caller without a readable snapshot reads nothing.
+"""
 
-from sqlalchemy import and_, exists, false, or_, select
+from sqlalchemy import ColumnElement, FromClause, Select, and_, exists, false, or_, select
 
 from harborrag_core.base import utc_now
 from harborrag_core.security.context import AccessContext
@@ -16,7 +18,19 @@ from .policy_schema import (
 )
 
 
-def readable_snapshot(snapshot: Any, access: AccessContext | None) -> Any:
+def readable_snapshot(snapshot: FromClause, access: AccessContext | None) -> ColumnElement[bool]:
+    """Return the condition that ``access`` may read a row of ``snapshot`` now.
+
+    The snapshot must be of the caller's tenant, known and current, and public or granted
+    to the caller, and the caller must not be denied.
+
+    Args:
+        snapshot: The permission snapshot table, or an alias of it.
+        access: The caller, or ``None``, which may read nothing.
+
+    Returns:
+        The condition, ``false()`` without a caller.
+    """
     if access is None:
         return false()
     grant = PERMISSION_GRANTS.alias()
@@ -39,15 +53,24 @@ def readable_snapshot(snapshot: Any, access: AccessContext | None) -> Any:
     )
 
 
-def authorized_documents(tenant_id: str, access: AccessContext | None) -> Any:
+def authorized_documents(
+    tenant_id: str, access: AccessContext | None
+) -> Select[tuple[str, str | None]]:
+    """Select the published documents of the tenant that ``access`` may read.
+
+    A document is readable when both its source scope's and its own snapshot are.
+
+    Args:
+        tenant_id: Tenant whose documents are selected.
+        access: The caller, or ``None``, which may read nothing.
+
+    Returns:
+        A select of each readable document's ID and active version ID; it selects
+        nothing without a caller or for a caller of another tenant.
+    """
     if access is None or str(access.tenant_id) != tenant_id:
         return select(DOCUMENTS.c.document_id, DOCUMENTS.c.active_document_version_id).where(
             false()
-        )
-    if access.corpus_mode == "tenant_shared":
-        return select(DOCUMENTS.c.document_id, DOCUMENTS.c.active_document_version_id).where(
-            DOCUMENTS.c.tenant_id == tenant_id,
-            DOCUMENTS.c.active_document_version_id.is_not(None),
         )
     source = PERMISSION_SNAPSHOTS.alias("source_acl")
     document = PERMISSION_SNAPSHOTS.alias("document_acl")
@@ -79,8 +102,27 @@ def authorized_documents(tenant_id: str, access: AccessContext | None) -> Any:
 
 
 def build_permissions_current(
-    build_id: Any, tenant_id: str, access: AccessContext | None = None, *, serving: bool = False
-) -> Any:
+    build_id: ColumnElement[str],
+    tenant_id: str,
+    access: AccessContext | None = None,
+    *,
+    serving: bool = False,
+) -> ColumnElement[bool]:
+    """Return the condition that a build is current, and readable by ``access`` when serving.
+
+    A build is current while its inputs are the active versions and every permission
+    snapshot it depends on is known, current and allows processing. To serve it, the
+    caller must also read each of those snapshots.
+
+    Args:
+        build_id: The build ID column the condition applies to.
+        tenant_id: Tenant of the build.
+        access: The caller; only read when ``serving``.
+        serving: Whether the build is served to ``access`` rather than processed.
+
+    Returns:
+        The condition.
+    """
     dep = BUILD_PERMISSIONS.alias()
     snapshot = PERMISSION_SNAPSHOTS.alias()
     current = and_(
@@ -114,16 +156,6 @@ def build_permissions_current(
             ),
         )
     )
-    if serving and access is not None and access.corpus_mode == "tenant_shared":
-        if str(access.tenant_id) != tenant_id:
-            return false()
-        # The accepted build remains version-bound to its published inputs.
-        # Shared readers use the tenant publication policy for serving, while
-        # build-time processing authorization remains an ingestion concern.
-        return and_(
-            ~stale_inputs,
-            exists(select(inputs.c.document_id).where(input_predicate)),
-        )
     return and_(
         ~stale_inputs,
         exists(select(inputs.c.document_id).where(input_predicate)),

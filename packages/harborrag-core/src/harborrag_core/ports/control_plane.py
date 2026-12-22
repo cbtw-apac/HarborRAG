@@ -44,6 +44,13 @@ class ProjectRepositoryPort(Protocol):
     async def list(self, *, tenant_ids: frozenset[str] | None) -> list[Project]:
         """Projects visible to ``tenant_ids``, unpaginated."""
 
+    async def has_any(self) -> bool:
+        """Whether any tenant stores a project, including one that ``list`` leaves out.
+
+        ``list`` may skip a stored project that fails validation, so an empty listing does
+        not mean an empty store.
+        """
+
     async def get(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> Project | None:
         """One project by id within ``tenant_ids``, or None."""
 

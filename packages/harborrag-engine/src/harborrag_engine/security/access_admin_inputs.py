@@ -12,7 +12,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from harborrag_core.contracts.errors import HarborValidationError
-from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE, has_invisible_character
+from harborrag_core.domain.validation import require_tenant_id
 from harborrag_core.schemas.ids import TenantId, new_group_id, new_user_id
 from harborrag_core.security.access_admin import (
     MAX_ADMIN_PAGE_LIMIT,
@@ -21,7 +21,6 @@ from harborrag_core.security.access_admin import (
     NewUser,
     normalize_email,
 )
-from harborrag_core.security.context import ALL_TENANTS, PLATFORM_TENANT_ID
 from harborrag_core.security.grants import ResourceRef
 from harborrag_core.storage.namespace import tenant_namespace
 
@@ -36,8 +35,6 @@ TENANT_ID_MESSAGE = (
     "tenant_id must be 1 to 128 ASCII letters, digits, '.', '_' or '-', starting with a "
     "letter or digit"
 )
-MAX_TENANT_ID_LENGTH = 128
-"""The longest tenant ID ``tenant_namespace`` accepts."""
 MAX_REASON_LENGTH = 256
 MAX_DISPLAY_NAME_LENGTH = 256
 MAX_OPERATOR_LENGTH = 143
@@ -74,23 +71,24 @@ def check_storable(value: str, *, field: str) -> None:
 def check_tenant_id(tenant_id: TenantId, *, field: str = "tenant_id") -> None:
     """Refuse a tenant ID that the rest of HarborRAG would not accept as one tenant.
 
-    The ID must follow ``tenant_namespace``, which names the tenant's vector collections,
-    graph and object prefix. It must not be ``*``, which reads as every tenant, or
-    ``PLATFORM_TENANT_ID``, which no tenant context accepts. A padded ID is refused rather
-    than stripped, so it never names a second tenant that looks like the first.
+    The ID must pass core's ``require_tenant_id``, which every domain record follows and
+    whose message the error carries. It must also follow ``tenant_namespace``, which names
+    the tenant's vector collections, graph and object prefix; that refuses
+    ``PLATFORM_TENANT_ID`` too, which no tenant context accepts. A padded ID is refused
+    rather than stripped, so it never names a second tenant that looks like the first.
 
     Args:
         tenant_id: Tenant named by the operator or the caller.
         field: Name of the input that carried it, for the error.
     """
-    if has_invisible_character(tenant_id):
-        raise invalid(field, TENANT_ID_CHARACTER_MESSAGE)
+    try:
+        require_tenant_id(tenant_id)
+    except ValueError as error:
+        raise invalid(field, str(error)) from None
     try:
         tenant_namespace(tenant_id)
     except ValueError:
         raise invalid(field, TENANT_ID_MESSAGE) from None
-    if tenant_id in (ALL_TENANTS, PLATFORM_TENANT_ID):
-        raise invalid(field, TENANT_ID_MESSAGE)
 
 
 def checked_email(raw: str) -> str:

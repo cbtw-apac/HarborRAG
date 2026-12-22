@@ -54,7 +54,7 @@ from harborrag_runtime.application.schemas import AppResponse
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
-_SCOPE = Scope(Principal("u_demo", "owner", frozenset({"*"})), "acme")
+_SCOPE = Scope(Principal("u_demo", "owner", frozenset({"acme"})), "acme")
 _REF = ConnectionRef("engineering", "jira-main")
 _NOW = datetime(2026, 11, 10, tzinfo=UTC)
 _KEYED_SCOPE = Scope(

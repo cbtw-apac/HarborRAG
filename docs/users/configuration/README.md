@@ -33,7 +33,7 @@ Chat prompts are covered in [Chat](../chat/README.md).
 | `config/ingestion/` | `parsers.yaml`, `chunking.yaml` | [Parser Configuration](parser-config.md), [Chunking Configuration](chunking-config.md) |
 | `config/graph/` | `build.yaml`, `ontologies/example.yaml` | [Graph Build Configuration](graph-build-config.md) |
 | `config/models/` | `models.yaml`, `models.production.example.yaml` | [Model Configuration](model-config.md) |
-| `config/mcp/` | `server.yaml` | [Configure MCP tools](../detailed-guides/mcp-server/tool-configuration.md), [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#tenant-bound-reader-keys-and-shared-corpus-access) |
+| `config/mcp/` | `server.yaml` | [Configure MCP tools](../detailed-guides/mcp-server/tool-configuration.md), [Give MCP clients a HarborRAG key](../detailed-guides/mcp-server/server-operations.md#give-mcp-clients-a-harborrag-key) |
 
 - Compose mounts `config/` read-only into the API, worker and MCP server. Each process
   reads its files at start: restart it after an edit (no image rebuild).
@@ -74,7 +74,6 @@ From a checkout, the CLI loads `env/.env.connector`, `env/.env.parser`,
 
 - `env/.env.database`: MinIO credentials, `HARBORRAG_LOCAL_SOURCE_ROOT`, an uncommented
   `HARBORRAG_CONTROL_DB_URL` and its matching `HARBORRAG_SECRETS_ENCRYPTION_KEY`.
-- `env/.env.api`: `HARBORRAG_CORPUS_ACCESS_MODE`, `HARBORRAG_CORPUS_SHARED_TENANT_ID`,
-  `HARBORRAG_TENANT_ID` (the CLI's last default tenant).
+- `env/.env.api`: `HARBORRAG_TENANT_ID` only, the CLI's last default tenant.
 
 [Deployment](../../developers/deployment/README.md) lists the files each service reads.

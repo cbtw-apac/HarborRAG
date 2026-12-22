@@ -1,4 +1,4 @@
-"""Configuration and environment checks: optional clients, catalogs, credentials."""
+"""Doctor's configuration and environment checks, from optional clients to credentials."""
 
 from __future__ import annotations
 
@@ -11,18 +11,15 @@ from typing import Literal
 import yaml
 from pydantic import ValidationError
 
-from harborrag_app.cli.globals import TENANT_ENV
 from harborrag_app.cli.project import active_project
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_runtime.application.errors import public_error_message, validation_error_detail
-from harborrag_runtime.application.retrieval.access import corpus_mode_for
 from harborrag_runtime.config import ConnectorCatalog, describe_model_catalog
 from harborrag_runtime.config.connectors.models.local_file import (
     LOCAL_SOURCE_ROOT_VARIABLE,
     local_source_root,
 )
 from harborrag_runtime.config.models import has_rerank_model, require_set_model_variables
-from harborrag_runtime.config.settings import RuntimeSettings
 
 from .checks import Check
 
@@ -88,7 +85,7 @@ def settings_error_detail(exc: Exception) -> str:
     """Name the offending settings without echoing their values.
 
     ``str(ValidationError)`` appends a truncated ``input_value={...}`` dump of the raw
-    environment, whose tail can be a credential; report locations and messages only.
+    environment, whose tail can be a credential. Only locations and messages are reported.
     """
     if not isinstance(exc, ValidationError):
         return f"{type(exc).__name__}: {exc}"
@@ -107,9 +104,9 @@ def check_error_detail(exc: Exception) -> str:
     ``input_value={...}`` dump can carry the provider key, and a composition failure can
     carry HARBORRAG_CONTROL_DB_URL with its password. Neither may be forwarded.
 
-    ``HarborConfigurationError`` is the exception: all of its messages are authored in
+    ``HarborConfigurationError`` is the exception. All of its messages are authored in
     this repository, name HARBORRAG_* variables rather than their values, and are the
-    operator's whole diagnostic -- the migration-skew message above all. It is forwarded
+    operator's whole diagnostic, the migration-skew message above all. It is forwarded
     here rather than added to ``_PUBLIC_MESSAGE_TYPES`` because that allowlist also feeds
     HTTP responses and would admit every future subclass unreviewed.
 
@@ -224,26 +221,3 @@ def source_root_check() -> Check:
         return Check("source path", "environment", "warn", detail, hint=hint, required=False)
     detail = f"{LOCAL_SOURCE_ROOT_VARIABLE} points to an existing directory"
     return Check("source path", "environment", "ok", detail)
-
-
-def corpus_mode_check(settings: RuntimeSettings, tenant_id: str) -> Check:
-    """Report the corpus access mode of ``tenant_id``, warning on ``source_acl``.
-
-    The check never fails, because ``source_acl`` is a valid mode. Search, chat and the
-    connection picker follow the key's grants in either mode, and ``harborrag chat`` reads
-    the whole tenant, so the mode changes none of them.
-    """
-    mode = corpus_mode_for(settings, tenant_id)
-    detail = f"{mode} for tenant {tenant_id}"
-    if mode == "tenant_shared":
-        return Check("corpus mode", "config", "ok", detail)
-    hint = (
-        "Search, chat and the connection picker follow the key's grants in either mode, and "
-        "harborrag chat reads the whole tenant; see workspace mode "
-        "(docs/users/configuration/workspace-mode.md)."
-    )
-    shared = settings.corpus_shared_tenant_id
-    if settings.corpus_access_mode == "tenant_shared" and shared:
-        detail = f"{detail}; the shared corpus belongs to tenant {shared}"
-        hint = f"Pass --tenant {shared} or set {TENANT_ENV}. {hint}"
-    return Check("corpus mode", "config", "warn", detail, hint=hint, required=False)

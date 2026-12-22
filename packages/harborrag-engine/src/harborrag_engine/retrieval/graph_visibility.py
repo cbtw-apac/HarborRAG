@@ -22,10 +22,12 @@ from .graph_metadata import selector_matches
 
 logger = logging.getLogger("harborrag.engine.retrieval.graph_visibility")
 
-# ``external_source_entity_node_key``'s domain prefix. The key, not the ``external``
-# attribute, marks a stub here: a shared source entity is stored without attributes,
-# so the flag does not survive a read back from the graph store.
 _EXTERNAL_STUB_KEY_PREFIX = "graph-v2-external-source-entity:"
+"""The domain prefix of ``external_source_entity_node_key``.
+
+The key, not the ``external`` attribute, marks a stub here: a shared source entity is
+stored without attributes, so the flag does not survive a read back from the graph store.
+"""
 _ENUMERATION_BUDGET = 10_000
 _NODE_KEY = re.compile(r"(?:graph-v2-[a-z]+(?:-[a-z]+)*|chunk):[0-9a-f]{64}")
 
@@ -39,7 +41,9 @@ class GraphVisibilityAuthorizer(Protocol):
         *,
         access: AccessContext,
         limit: int = 10000,
-    ) -> tuple[str, ...]: ...
+    ) -> tuple[str, ...]:
+        """List the documents ``access`` may read, refusing more than ``limit``."""
+        ...
 
     async def allowed_source_scope_ids(
         self,
@@ -47,7 +51,9 @@ class GraphVisibilityAuthorizer(Protocol):
         *,
         access: AccessContext,
         limit: int = 10000,
-    ) -> tuple[str, ...]: ...
+    ) -> tuple[str, ...]:
+        """List the source scopes ``access`` may read, refusing more than ``limit``."""
+        ...
 
     async def authorized_document_ids(
         self,
@@ -55,7 +61,9 @@ class GraphVisibilityAuthorizer(Protocol):
         document_ids: tuple[str, ...],
         *,
         access: AccessContext,
-    ) -> set[str]: ...
+    ) -> set[str]:
+        """Return the documents of ``document_ids`` that ``access`` may read."""
+        ...
 
     async def authorized_source_scope_ids(
         self,
@@ -63,7 +71,9 @@ class GraphVisibilityAuthorizer(Protocol):
         source_scope_ids: tuple[str, ...],
         *,
         access: AccessContext,
-    ) -> set[str]: ...
+    ) -> set[str]:
+        """Return the source scopes of ``source_scope_ids`` that ``access`` may read."""
+        ...
 
 
 async def graph_access_scope(
@@ -76,13 +86,11 @@ async def graph_access_scope(
     enumeration budget the readable source scopes stand in, as on the vector path: a
     document is readable only inside a readable source scope, so that scope admits
     everything the principal may read, and ``apply_graph_permissions`` removes the
-    documents of those scopes they may not.
+    documents of those scopes they may not. A caller with no readable snapshot gets an
+    empty scope, which reads nothing.
     """
-
     if authorizer is None:
         return None
-    if context.access.corpus_mode == "tenant_shared":
-        return GraphAccessScope(tenant_shared=True)
     tenant_id = str(context.tenant_id)
     document_ids, source_scope_ids = await asyncio.gather(
         authorizer.allowed_document_ids(
@@ -109,14 +117,20 @@ async def graph_access_scope(
     return GraphAccessScope(document_ids=tuple(sorted(set(document_ids))), source_scope_ids=sources)
 
 
-def store_truncated(truncated: bool, access_scope: GraphAccessScope | None) -> bool:
+def store_truncated(access_scope: GraphAccessScope | None, *, truncated: bool) -> bool:
     """Return the store's truncation bit when only readable documents could have set it.
 
     Under the source-scope fallback the store selects from every document of a
     readable source, so its cut can be made by documents the caller may not read.
     Truncation then comes from the visible results alone, as on the vector path.
-    """
 
+    Args:
+        access_scope: The scope the store read under, or ``None`` without an authorizer.
+        truncated: Whether the store cut its result.
+
+    Returns:
+        ``truncated`` when the store listed only readable documents, otherwise ``False``.
+    """
     return truncated and (
         access_scope is None or access_scope.document_access == GraphDocumentAccess.LISTED
     )
@@ -131,10 +145,12 @@ def refuse_inexact_selector(access_scope: GraphAccessScope | None) -> None:
     cap, so whether anything comes back would depend on that document. The vector path
     refuses a ``fields.*`` filter in the same state for the same reason.
 
+    Args:
+        access_scope: The scope the store reads under, or ``None`` without an authorizer.
+
     Raises:
         HarborAuthorizationUnavailableError: ``access_scope`` is the source-scope fallback.
     """
-
     if (
         access_scope is not None
         and access_scope.document_access == GraphDocumentAccess.BY_SOURCE_SCOPE
@@ -152,11 +168,14 @@ def require_node_key_selectors(
     Only the node-key form names one node, so only it keeps resolving under the
     source-scope fallback.
 
+    Args:
+        access_scope: The scope the store reads under, or ``None`` without an authorizer.
+        selectors: The selectors of the read; ``None`` entries name nothing.
+
     Raises:
         HarborAuthorizationUnavailableError: A selector is not a node key under the
             source-scope fallback.
     """
-
     if any(selector is not None and not _NODE_KEY.fullmatch(selector) for selector in selectors):
         refuse_inexact_selector(access_scope)
 
@@ -167,8 +186,22 @@ async def apply_graph_permissions(
     authorizer: GraphVisibilityAuthorizer | None,
     context: StorageOperationContext,
 ) -> dict[str, str]:
-    """Mark inaccessible records without exposing denied counts to diagnostics."""
+    """Mark inaccessible records without exposing denied counts to diagnostics.
 
+    A tenant-scoped record carries no document and no source to check, so whether it is
+    readable is a question about the principal, not about whatever else was retrieved
+    beside it. It is resolved from the principal's own allowlists, and only when the batch
+    holds such a record.
+
+    Args:
+        records: The read records, by key.
+        states: Each record's state, by key; changed in place.
+        authorizer: The permission reads, or ``None`` to leave every state as it is.
+        context: Storage context of the caller and tenant.
+
+    Returns:
+        ``states``, with every record the caller may not read marked ``denied``.
+    """
     if authorizer is None:
         return states
     document_ids = tuple(
@@ -191,11 +224,6 @@ async def apply_graph_permissions(
             str(context.tenant_id), source_ids, access=context.access
         ),
     )
-    # A tenant-scoped record carries no document and no source to check, so
-    # whether it is readable is a question about the *principal*, not about
-    # whatever else happened to be retrieved beside it. Resolve it from the
-    # principal's own allowlists, and only when the batch actually contains
-    # such a record.
     tenant_visible = False
     if any(
         (record.document_id is None and record.source_scope_id is None) or _is_external_stub(record)
@@ -203,7 +231,9 @@ async def apply_graph_permissions(
     ):
         tenant_visible = await _tenant_readable(authorizer, context)
     for key, record in records.items():
-        if not _record_authorized(record, allowed_documents, allowed_sources, tenant_visible):
+        if not _record_authorized(
+            record, allowed_documents, allowed_sources, tenant_visible=tenant_visible
+        ):
             states[key] = "denied"
     return states
 
@@ -217,7 +247,6 @@ def reachable_subgraph(
     max_nodes: int,
 ) -> tuple[tuple[GraphNodeRecord, ...], tuple[GraphEdgeRecord, ...], int]:
     """Keep only the visible neighborhood still reachable without hidden intermediates."""
-
     seed = next((node for node in nodes if selector_matches(node, selector)), None)
     if seed is None:
         return (), (), 0
@@ -271,12 +300,8 @@ async def _tenant_readable(
     scopes are enumerated, under the same budget :func:`graph_access_scope`
     spends on this request: a document is readable only inside a readable
     source scope, so a reader of any document holds one, and a reader of more
-    documents than the budget is not refused here. In ``tenant_shared`` mode the
-    whole tenant is readable by construction and no allowlist is consulted.
+    documents than the budget is not refused here.
     """
-
-    if context.access.corpus_mode == "tenant_shared":
-        return True
     return bool(
         await authorizer.allowed_source_scope_ids(
             str(context.tenant_id), access=context.access, limit=_ENUMERATION_BUDGET
@@ -288,6 +313,7 @@ def _record_authorized(
     record: GraphNodeRecord | GraphEdgeRecord,
     document_ids: set[str],
     source_scope_ids: set[str],
+    *,
     tenant_visible: bool,
 ) -> bool:
     if record.document_id is not None:
@@ -309,7 +335,6 @@ def _is_external_stub(record: GraphNodeRecord | GraphEdgeRecord) -> bool:
     id and nothing else, and the links to it are version-owned supports checked against
     their declaring document, so it is readable by anyone who can read the tenant.
     """
-
     return isinstance(record, GraphNodeRecord) and (
         record.node_key.startswith(_EXTERNAL_STUB_KEY_PREFIX)
         or record.attributes.get("external") is True

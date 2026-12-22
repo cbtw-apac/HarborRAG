@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 
 import sqlalchemy as sa
@@ -20,6 +21,8 @@ from harborrag_core.domain.project import Project
 from .mapping import project_to_domain, utc_now
 from .session import SessionFactory
 
+logger = logging.getLogger("harborrag.adapters.control_plane.projects")
+
 
 @dataclass(slots=True)
 class SqlProjectRepository:
@@ -28,13 +31,22 @@ class SqlProjectRepository:
     sessions: SessionFactory
 
     async def list(self, *, tenant_ids: frozenset[str] | None) -> list[Project]:
-        """Projects visible to ``tenant_ids`` (None: unrestricted), by creation time."""
+        """Projects visible to ``tenant_ids`` (None: unrestricted), by creation time.
+
+        A row that fails project validation, such as one in tenant ``*``, is logged and
+        left out, so one stale row never hides every other tenant's projects.
+        """
         statement = sa.select(ProjectRow).order_by(ProjectRow.created_at)
         if tenant_ids is not None:
             statement = statement.where(ProjectRow.tenant_id.in_(tenant_ids))
         async with self.sessions() as session:
             rows = await session.scalars(statement)
-            return [project_to_domain(row) for row in rows]
+            return [project for row in rows if (project := _listed(row)) is not None]
+
+    async def has_any(self) -> bool:
+        """Whether the table holds a row in any tenant, one that ``list`` skips included."""
+        async with self.sessions() as session:
+            return await session.scalar(sa.select(ProjectRow.id).limit(1)) is not None
 
     async def get(self, project_id: str, *, tenant_ids: frozenset[str] | None) -> Project | None:
         """One project by id within ``tenant_ids``, or None."""
@@ -68,6 +80,13 @@ class SqlProjectRepository:
 
     async def update(self, project: Project, *, expected_version: int | None = None) -> Project:
         """Overwrite the mutable fields of an existing project and advance its version.
+
+        Args:
+            project: The project with its changes.
+            expected_version: Fail unless the stored version equals this value.
+
+        Returns:
+            The stored project with its new version.
 
         Raises:
             HarborConflictError: The project belongs to another tenant.
@@ -111,3 +130,25 @@ class SqlProjectRepository:
             raise HarborInUseError(
                 "a connection or an access grant still references the project"
             ) from error
+
+
+def _listed(row: ProjectRow) -> Project | None:
+    """Map a listed row; log and skip one that fails project validation.
+
+    The warning names the table and the row ID only, never the row's content.
+
+    Args:
+        row: The stored row.
+
+    Returns:
+        The project, or ``None`` when the row fails validation.
+    """
+    try:
+        return project_to_domain(row)
+    except (TypeError, ValueError) as error:
+        logger.warning(
+            "Skipping a project row that fails validation table=projects row_id=%s error_type=%s",
+            row.id,
+            type(error).__name__,
+        )
+        return None

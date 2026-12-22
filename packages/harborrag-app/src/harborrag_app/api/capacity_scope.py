@@ -21,16 +21,24 @@ from typing import Literal
 from harborrag_core.contracts.errors import HarborRateLimitError
 
 CapacityTier = Literal["user", "principal", "tenant"]
-#: Bucket shared by principals whose token is not scoped to exactly one
-#: tenant (wildcard dev principals, multi-tenant service credentials). Adding
-#: a second tenant id to a token must not mint a private aggregate ceiling,
-#: so those callers land in one shared pool instead of escaping the limit.
-SHARED_TENANT_KEY = "*"
+MULTI_TENANT_CAPACITY_KEY = "multi-tenant pool"
+"""Tenant bucket of every principal that does not hold exactly one tenant.
+
+Adding a second tenant to a principal must not mint a private aggregate ceiling, so those
+callers share one pool instead of escaping the limit. The key holds a space, which no
+tenant ID may, so no tenant's own bucket can be this pool.
+"""
 
 
 @dataclass(frozen=True, slots=True)
 class CapacityScope:
-    """The three identities one request is charged against."""
+    """The three identities one request is charged against.
+
+    Attributes:
+        tenant_id: The tenant bucket, or ``MULTI_TENANT_CAPACITY_KEY``.
+        principal_id: The credential's subject.
+        user_id: The end user behind the credential.
+    """
 
     tenant_id: str
     principal_id: str
@@ -39,19 +47,31 @@ class CapacityScope:
 
 @dataclass(frozen=True, slots=True)
 class CapacityTierLimits:
-    """Fixed-window request rate and concurrent-request ceiling for one tier."""
+    """Fixed-window request rate and concurrent-request ceiling for one tier.
+
+    Attributes:
+        requests_per_minute: Requests allowed per one-minute window, at least 1.
+        max_inflight: Requests allowed at once, at least 1.
+    """
 
     requests_per_minute: int
     max_inflight: int
 
     def __post_init__(self) -> None:
+        """Refuse a limit that is not a positive integer."""
         _validate_positive_int(self.requests_per_minute, "requests_per_minute")
         _validate_positive_int(self.max_inflight, "max_inflight")
 
 
 @dataclass(frozen=True, slots=True)
 class CapacityLimits:
-    """One deployment's (or one tenant's) limits for all three tiers."""
+    """One deployment's (or one tenant's) limits for all three tiers.
+
+    Attributes:
+        user: Limits of each end user.
+        principal: Limits of each credential.
+        tenant: Aggregate limits of the tenant.
+    """
 
     user: CapacityTierLimits
     principal: CapacityTierLimits
@@ -71,6 +91,13 @@ class CapacityBucket:
     ``rate_tier``/``inflight_tier`` are what the rejection reports, so an
     operator learns whether the user, the credential, or the tenant ceiling
     bound -- they can differ on a merged bucket (see ``plan_capacity_buckets``).
+
+    Attributes:
+        identity: Hashed key of the counters.
+        requests_per_minute: Requests allowed per one-minute window.
+        rate_tier: The tier the rate limit came from.
+        max_inflight: Requests allowed at once.
+        inflight_tier: The tier the concurrency limit came from.
     """
 
     identity: str

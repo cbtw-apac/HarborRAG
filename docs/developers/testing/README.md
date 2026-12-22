@@ -183,14 +183,17 @@ python packages/harborrag-runtime/tests/graph_eval/smoke/graph_health.py
 
 The access-control tests carry the `acl` marker beside their layer marker. On full runs the
 `acl-gates` matrix handles adapters, runtime and the remaining ACL tests in three isolated
-jobs. Package and website jobs exclude the same marker to avoid repeating these tests. Each runs
-serially with its own throwaway PostgreSQL 15, Qdrant 1.18.3 and FalkorDB 4.20.1 containers.
-PostgreSQL roles are shared within a server, so keep `-n 0` and `HARBORRAG_ACL_STRICT=1`. In
-that mode a skipped `acl` test fails the run, so a missing backend cannot pass unnoticed.
+jobs. Package and website jobs exclude the same marker to avoid repeating these tests. Each has
+its own throwaway PostgreSQL 15, Qdrant 1.18.3 and FalkorDB 4.20.1 containers. A job runs its
+`acl and not integration` tests on four workers, then its `acl and integration` tests serially,
+because those share the containers. A test outside `integration` that needs PostgreSQL carries
+`xdist_group("acl_postgres")`, which keeps the server-wide roles on one worker. Both runs set
+`HARBORRAG_ACL_STRICT=1`. In that mode a skipped `acl` test fails the run, so a missing backend
+cannot pass unnoticed.
 Without it, a test whose backend variable is unset fails when `CI` is set and is skipped
 otherwise.
 
-To run the group as the job does, point the three variables at disposable services the
+To run the whole group in one serial run, point the three variables at disposable services the
 tests may change at will. The PostgreSQL login must be able to create databases and roles:
 
 ```bash
@@ -206,11 +209,12 @@ In strict mode, a run of `-m acl` must also select at least one test of each lay
 `contract`, `integration`, `graybox`, `chaos` and `e2e`. A missing layer stops the run with a
 usage error that names it, and so does any `-n` other than `-n 0`. A narrowed run, such as
 one with `-k`, `--lf` or a subset of the paths, can miss a layer too, so leave
-`HARBORRAG_ACL_STRICT` unset when you run part of the group. A CI shard that runs part of
-the group sets `HARBORRAG_ACL_REQUIRED_LAYERS` to the layers its part holds, such as
-`unit,contract`, and the check then requires only those. Each shard's layers are in the
-`acl-gates` matrix, and together they must cover all six. An empty value or an unknown layer
-name stops a strict run with a usage error.
+`HARBORRAG_ACL_STRICT` unset when you run part of the group. The check applies only to `-m acl`
+exactly, so the `runtime` job of `acl-gates` makes it once for the whole group, by collecting
+the tests without running them. A strict run of one folder, such as `make acl-e2e`, sets
+`HARBORRAG_ACL_REQUIRED_LAYERS` to the layers that folder holds, such as `unit,e2e`, and the
+check then requires only those. An empty value or an unknown layer name stops a strict run
+with a usage error.
 
 A module that skips itself while pytest imports it never reaches the strict check, because
 pytest drops the whole module. `tests/test_acl_strict_skips.py` therefore fails when a module
@@ -370,8 +374,9 @@ chat answers, including the text of the answer and its citations.
 #### Run in process
 
 The unit tests in `test_http_matrix_tables.py` and `test_http_checks.py` need no services.
-The other tests carry the `e2e` and `acl` markers. The `acl-gates` job and `make acl-e2e`
-run them serially. Leave `HARBORRAG_E2E_API_URL` unset. Use disposable PostgreSQL and Qdrant
+The other tests carry the `e2e` and `acl` markers. `make acl-e2e` runs them serially, and the
+`acl-gates` job keeps them on one worker through their `acl_postgres` group. Leave
+`HARBORRAG_E2E_API_URL` unset. Use disposable PostgreSQL and Qdrant
 instances. The tests create databases and change login roles on the PostgreSQL server.
 They use a private Qdrant namespace and simulate outages by cutting local proxies.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -24,7 +25,6 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
 from harborrag_adapters.repositories.database.control_plane.known_tenants import SqlKnownTenants
 from harborrag_adapters.repositories.database.control_plane.mcp_api_keys import (
     SqlApiKeyManager,
-    SqlApiKeyReader,
 )
 from harborrag_adapters.repositories.database.control_plane.migrations import run_migrations
 from harborrag_adapters.repositories.database.control_plane.schemas import ProjectRow, SourceRow
@@ -134,8 +134,9 @@ async def sessions(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncItera
             async with _migration_lock(server):
                 run_migrations(dsn)
         else:
-            dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
-            run_migrations(dsn)
+            template = request.getfixturevalue("acl_sqlite_template")
+            path = shutil.copyfile(template, tmp_path / "control.db")
+            dsn = f"sqlite+aiosqlite:///{path}"
         engine = create_control_plane_engine(dsn)
         stack.push_async_callback(engine.dispose)
         factory = create_session_factory(engine)
@@ -179,7 +180,6 @@ async def _add_key(sessions: SessionFactory, key_id: str, **columns: object) -> 
 async def test_revoke_is_recorded_once_and_keeps_the_first_reason(sessions: SessionFactory) -> None:
     """A second revocation and an unknown key change nothing; the first revocation stays."""
     manager = SqlApiKeyManager(sessions)
-    reader = SqlApiKeyReader(sessions)
     key_id = "0123456789abcdef01234567"
     await _add_key(sessions, key_id)
 
@@ -187,14 +187,14 @@ async def test_revoke_is_recorded_once_and_keeps_the_first_reason(sessions: Sess
     assert not await manager.revoke(key_id, at=NOW, by="op", reason="again", context=PLATFORM)
     assert not await manager.revoke("f" * 24, at=NOW, by="op", reason="unknown", context=PLATFORM)
 
-    stored = await reader.get_by_key_id(key_id, context=PLATFORM)
+    stored = await manager.get_by_key_id(key_id, context=PLATFORM)
     assert stored is not None
     assert (stored.revoked_at, stored.revoked_by, stored.revocation_reason) == (
         NOW,
         "op",
         "laptop lost",
     )
-    assert await reader.get_by_key_id("f" * 24, context=PLATFORM) is None
+    assert await manager.get_by_key_id("f" * 24, context=PLATFORM) is None
 
 
 async def test_revoke_by_owner_returns_only_the_keys_it_changed(sessions: SessionFactory) -> None:
@@ -253,30 +253,34 @@ async def test_a_failed_audit_insert_rolls_back_the_revocation(
             key_id, at=NOW, by="op", reason="lost", context=PLATFORM
         )
 
-    stored = await SqlApiKeyReader(sessions).get_by_key_id(key_id, context=PLATFORM)
+    stored = await SqlApiKeyManager(sessions).get_by_key_id(key_id, context=PLATFORM)
     assert stored is not None and stored.revoked_at is None
     async with sessions() as session:
         assert (await session.scalars(sa.select(AclAuditLogRow))).all() == []
 
 
-async def test_reader_reports_an_unreachable_store_as_unavailable(tmp_path: Path) -> None:
-    """A database without the key table denies, as an outage rather than a bad key."""
+async def test_lookup_reports_an_unreachable_store_as_unavailable(tmp_path: Path) -> None:
+    """A database without the key table is an outage, never an unknown key.
+
+    Kills the mutant: a failed lookup answered ``None``, which ``auth keys revoke`` would
+    report as ``not_found``.
+    """
     engine = create_control_plane_engine(f"sqlite+aiosqlite:///{tmp_path}/empty.db")
-    reader = SqlApiKeyReader(create_session_factory(engine))
+    manager = SqlApiKeyManager(create_session_factory(engine))
     try:
         with pytest.raises(AuthStoreUnavailable):
-            await reader.get_by_key_id("0123456789abcdef01234567", context=PLATFORM)
+            await manager.get_by_key_id("0123456789abcdef01234567", context=PLATFORM)
     finally:
         await engine.dispose()
 
 
 async def test_a_refused_connection_is_reported_as_unavailable() -> None:
-    """A refused connection raises ``OSError``, not ``SQLAlchemyError``, and still denies."""
+    """A refused connection raises ``OSError``, not ``SQLAlchemyError``, and is an outage."""
     engine = create_control_plane_engine("postgresql+asyncpg://u:p@127.0.0.1:1/db")
-    reader = SqlApiKeyReader(create_session_factory(engine))
+    manager = SqlApiKeyManager(create_session_factory(engine))
     try:
         with pytest.raises(AuthStoreUnavailable):
-            await reader.get_by_key_id("0123456789abcdef01234567", context=PLATFORM)
+            await manager.get_by_key_id("0123456789abcdef01234567", context=PLATFORM)
     finally:
         await engine.dispose()
 
@@ -414,13 +418,10 @@ async def test_a_tenant_stays_known_after_its_ingestions_are_purged(
 
 async def test_repositories_refuse_a_context_of_the_wrong_scope(sessions: SessionFactory) -> None:
     manager = SqlApiKeyManager(sessions)
-    reader = SqlApiKeyReader(sessions)
     key_id = "0123456789abcdef01234567"
     await _add_key(sessions, key_id)
 
     # Lookups and revocation by key id are global: a tenant's context is not enough.
-    with pytest.raises(HarborError):
-        await reader.get_by_key_id(key_id, context=ENGINEERING)
     with pytest.raises(HarborError):
         await manager.get_by_key_id(key_id, context=ENGINEERING)
     with pytest.raises(HarborError):
@@ -436,5 +437,5 @@ async def test_repositories_refuse_a_context_of_the_wrong_scope(sessions: Sessio
                 TENANT, f"group:{TEAM}", at=NOW, by="op", reason="r", context=wrong
             )
 
-    stored = await reader.get_by_key_id(key_id, context=PLATFORM)
+    stored = await manager.get_by_key_id(key_id, context=PLATFORM)
     assert stored is not None and stored.revoked_at is None  # nothing slipped through

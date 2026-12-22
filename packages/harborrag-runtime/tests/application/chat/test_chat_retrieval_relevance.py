@@ -18,6 +18,7 @@ from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import ConversationIdentity
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.chat_fakes import (
+    ChatScript,
     FakeChatFacade,
     FakeRetrievalFacade,
     FakeRuntime,
@@ -60,7 +61,9 @@ async def _complete(min_relevance: float) -> tuple[FakeChatFacade, dict]:
     markers = " and ".join(
         citation_marker(index, result) for index, result in enumerate(visible, start=1)
     )
-    chat = FakeChatFacade(answer=f"See {markers}." if markers else "No source supports this.")
+    chat = FakeChatFacade(
+        ChatScript(answer=f"See {markers}." if markers else "No source supports this.")
+    )
     service = ChatApplicationService(
         lambda: FakeRuntime(chat, FakeRetrievalFacade(RESULTS)),  # type: ignore[arg-type]
         RuntimeSettings(chat_retrieval_min_relevance=min_relevance),
