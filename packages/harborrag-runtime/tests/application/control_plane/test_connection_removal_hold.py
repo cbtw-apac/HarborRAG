@@ -347,3 +347,57 @@ async def test_a_failed_removal_keeps_the_revisions_its_next_pass_reads_secrets_
 
     assert len(kept) == 1
     assert (KEY.tenant_id, ref) not in world.secrets.values
+
+
+@pytest.mark.parametrize("queue_works", [True, False])
+async def test_a_removal_keeps_the_revisions_that_alone_name_a_secret_it_could_not_retire(
+    world: ConnectionWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    queue_works: bool,
+) -> None:
+    """A secret that is neither deleted nor queued keeps its revision for the next pass.
+
+    A queued delete holds the reference itself, so the revisions may go then.
+
+    Mutants killed: a pass that drops the revisions after both writes failed, which leaves
+    the secret stored with nothing naming it; a pass that also stops when the delete was
+    queued; the reference written to the job or a log.
+    """
+    connection = await _claimed(world)
+    revisions = world.control_plane.connection_revisions
+    assert revisions is not None
+    ref = await world.secrets.put("old-token", tenant_id=KEY.tenant_id)
+    await revisions.save(
+        ConnectionSnapshot(
+            tenant_id=KEY.tenant_id,
+            source_key=connection.source_key,
+            source_type="jira",
+            credentials={"api_token": {"secret_ref": ref}},
+        )
+    )
+
+    async def refuse(*_: object, **__: object) -> None:
+        raise ConnectionResetError("database went away")
+
+    async def saved() -> int:
+        return len(
+            await revisions.list_for_source(
+                tenant_id=KEY.tenant_id, source_key=connection.source_key
+            )
+        )
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(world.secrets), "delete", refuse)
+        if not queue_works:
+            patched.setattr(type(world.control_plane.pending_effects), "enqueue", refuse)
+        await world.service.finish_deletion(connection, job_id=JOB, purge=False)
+    kept_after_failure = await saved()
+    await world.service.finish_deletion(connection, job_id=JOB, purge=False)
+    await world.service.aclose()
+
+    assert kept_after_failure == (0 if queue_works else 1)
+    assert await saved() == 0
+    assert ((KEY.tenant_id, ref) in world.secrets.values) is queue_works
+    assert ref not in caplog.text

@@ -1,7 +1,9 @@
 """One pass over a connection being removed: schedules, data, secrets, revisions and row.
 
 ``ConnectionService`` claims the connection and starts the pass; ``RemovalHold`` keeps
-the pass alone on the connection while it runs.
+the pass alone on the connection while it runs. Two writers are not checked for: a reindex,
+and the last step of an ingestion that was just cancelled. What either one stores after the
+pass has cleaned the connection's documents is left behind.
 """
 
 from __future__ import annotations

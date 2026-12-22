@@ -510,14 +510,16 @@ class ConnectorPool:
             The connection snapshot.
 
         Raises:
-            ConnectorConfigurationError: No snapshot has this fingerprint.
+            ConnectorConfigurationError: No snapshot has this fingerprint. Deleting a
+                connection deletes its snapshots, so a later retry of an old run ends here.
         """
         snapshot = await self._revisions.get(
             tenant_id=tenant_id, fingerprint=configuration_fingerprint
         )
         if snapshot is None:
             raise ConnectorConfigurationError(
-                f"connection revision {configuration_fingerprint!r} is unknown"
+                f"connection revision {configuration_fingerprint!r} is unknown; if the "
+                "connection was deleted since, start a new ingestion instead of a retry"
             )
         return snapshot
 

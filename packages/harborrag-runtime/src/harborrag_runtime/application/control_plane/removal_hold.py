@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
-from harborrag_core.contracts.errors import HarborInUseError
+from harborrag_core.contracts.errors import HarborInUseError, HarborUnavailableError
 from harborrag_core.domain.connection import Connection, ConnectionStatus
 from harborrag_core.security.secret_refs import stored_refs
 from harborrag_runtime.composition import ControlPlaneRepositories
@@ -129,7 +129,15 @@ class RemovalHold:
             await asyncio.gather(task, return_exceptions=True)
 
     async def retire_secrets(self, connection: Connection) -> None:
-        """Retire the secrets of the connection and of every saved revision of it."""
+        """Retire the secrets of the connection and of every saved revision of it.
+
+        Args:
+            connection: The connection being removed.
+
+        Raises:
+            HarborUnavailableError: A secret could be neither deleted nor queued for it.
+                The revisions may be all that names it, so they have to stay.
+        """
         refs = set(stored_refs(connection.credentials))
         revisions = self.control_plane.connection_revisions
         if revisions is not None:
@@ -137,7 +145,8 @@ class RemovalHold:
                 tenant_id=connection.tenant_id, source_key=connection.source_key
             ):
                 refs.update(ref for ref in snapshot.secret_refs if ref.startswith("secret://"))
-        await retire_refs(self.control_plane, sorted(refs), tenant_id=connection.tenant_id)
+        if await retire_refs(self.control_plane, sorted(refs), tenant_id=connection.tenant_id):
+            raise HarborUnavailableError("a stored secret of the connection could not be retired")
 
     async def retire_row(self, connection: Connection, *, purge: bool) -> None:
         """Delete the row after a purge; otherwise keep it, hidden, with status ``deleted``.
