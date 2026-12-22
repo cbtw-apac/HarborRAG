@@ -20,6 +20,7 @@ from harborrag_adapters.repositories.errors import (
     HarborVectorDimensionError,
     StorageErrorContext,
 )
+from harborrag_adapters.repositories.vector.qdrant.access import access_filter
 from harborrag_adapters.repositories.vector.qdrant.client import QdrantDBClient
 from harborrag_adapters.repositories.vector.qdrant.config import QdrantVectorConfig
 from harborrag_adapters.repositories.vector.qdrant.mapping import QdrantMapper, SdkValue
@@ -188,7 +189,7 @@ class QdrantQueryExecutor:
         The facet counts nothing and is exact. Its answer is used as a filter, and an
         approximate facet could drop a matching value with every point that value names.
         """
-        facet_filter = QdrantMapper.access(
+        facet_filter = access_filter(
             access, filters, index_name=collection, tenant_id=context.tenant_id, models=qm
         )
         await self.require_spec(collection, context)
@@ -240,7 +241,7 @@ class QdrantQueryExecutor:
         keeps that order, so nothing after the first miss can match. Every page carries the
         access filter.
         """
-        query_filter = QdrantMapper.access(
+        query_filter = access_filter(
             access,
             query.filters,
             index_name=query.index_name,
@@ -302,7 +303,7 @@ class QdrantQueryExecutor:
         ``HarborStorageCapabilityError``. The empty slice it would otherwise return would
         read as no more results for a page that was never looked at.
         """
-        query_filter = QdrantMapper.access(
+        query_filter = access_filter(
             access,
             query.filters,
             index_name=query.index_name,
@@ -407,7 +408,7 @@ class QdrantQueryExecutor:
         context: StorageOperationContext,
     ) -> list[VectorSearchResult]:
         """Run a sparse-vector search within ``access``."""
-        query_filter = QdrantMapper.access(
+        query_filter = access_filter(
             access,
             query.filters,
             index_name=query.index_name,

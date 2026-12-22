@@ -121,6 +121,8 @@ and `GraphRetrievalRepositoryPort`, as `FalkorKnowledgeGraphRepository` does, an
 - an async lifecycle and async methods;
 - `StorageOperationContext` on data operations;
 - tenant isolation enforced in keys, collections, queries or rows;
+- for a searchable store, one `access.py` that turns the caller's access scope into the store's
+  own filter and refuses a missing scope;
 - validated typed config and lazy imports of optional SDKs;
 - normalized core records and sanitized health details;
 - tests for conflicts, timeouts, missing records, partial failures, transactions and cleanup;

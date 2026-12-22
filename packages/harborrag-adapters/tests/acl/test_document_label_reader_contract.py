@@ -15,8 +15,11 @@ from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClie
 from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
 )
-from harborrag_adapters.repositories.database.control_plane.schemas import ProjectRow, SourceRow
-from harborrag_adapters.repositories.database.control_plane.schemas_access import TenantRow
+from harborrag_adapters.repositories.database.control_plane.schemas import (
+    ProjectRow,
+    SourceRow,
+    TenantRow,
+)
 from harborrag_adapters.repositories.database.ingestion_control.document_labels import (
     SqlDocumentLabelReader,
 )

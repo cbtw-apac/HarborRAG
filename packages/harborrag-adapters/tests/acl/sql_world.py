@@ -14,18 +14,21 @@ from typing import Any, Self
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from harborrag_adapters.repositories.database.control_plane.engine import create_access_engine
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
     SqlPermissionReader,
-    create_access_engine,
 )
-from harborrag_adapters.repositories.database.control_plane.schemas import ProjectRow, SourceRow
+from harborrag_adapters.repositories.database.control_plane.schemas import (
+    ProjectRow,
+    SourceRow,
+    TenantRow,
+)
 from harborrag_adapters.repositories.database.control_plane.schemas_access import (
     AclApiKeyRow,
     AclGrantRow,
     AclGroupMembershipRow,
     AclGroupRow,
     AclUserRow,
-    TenantRow,
 )
 from harborrag_adapters.repositories.database.ingestion_control.schema import (
     DOCUMENT_VERSIONS,

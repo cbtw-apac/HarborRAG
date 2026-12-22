@@ -42,6 +42,16 @@ class Base(DeclarativeBase):
     metadata = sa.MetaData(naming_convention=NAMING_CONVENTION)
 
 
+class TenantRow(Base):
+    """tenants: one row per concrete tenant that users and groups may belong to."""
+
+    __tablename__ = "tenants"
+    __table_args__ = (sa.CheckConstraint("tenant_id <> '*'", name=conv("ck_tenants_concrete")),)
+
+    tenant_id: Mapped[str] = mapped_column(sa.String(128), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+
+
 class ProjectRow(Base):
     """projects: top-level grouping owning a vector collection (plan §5.1).
 

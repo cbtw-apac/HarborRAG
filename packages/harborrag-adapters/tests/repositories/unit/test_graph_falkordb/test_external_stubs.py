@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from harborrag_adapters.repositories.graph.falkordb import knowledge_admin, knowledge_writes
+from harborrag_adapters.repositories.graph.falkordb.access import access_predicate
 from harborrag_adapters.repositories.graph.falkordb.knowledge_mapping import KnowledgeGraphMapper
-from harborrag_adapters.repositories.graph.falkordb.knowledge_support import access_predicate
 from harborrag_adapters.repositories.graph.falkordb.mapping import FalkorDBMapper
 from harborrag_core.ingestion import (
     GraphEntityType,

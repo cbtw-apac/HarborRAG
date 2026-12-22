@@ -88,8 +88,9 @@ Four contracts keep `harborrag-adapters` in shape:
 - Runtime and app import adapters only from a family package, such as
   `harborrag_adapters.repositories`, never from a module below one.
 - Only the permission store in `repositories/database/control_plane/` imports grants, roles
-  and access rules from `harborrag_core.security`. Every other adapter receives an
-  `AccessScope` that the engine already resolved.
+  and access rules from `harborrag_core.security`. Every other adapter receives an access
+  scope that the engine already resolved. Qdrant and FalkorDB each turn it into their own
+  filter in one module, `access.py`.
 
 Run both checks:
 

@@ -19,10 +19,10 @@ from harborrag_adapters.repositories.graph.falkordb import (
     FalkorKnowledgeGraphRepository,
 )
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
-from harborrag_adapters.repositories.graph.falkordb.knowledge_labels import (
+from harborrag_adapters.repositories.graph.falkordb.knowledge_support import RELATIONSHIP_TYPES
+from harborrag_adapters.repositories.graph.falkordb.labels import (
     GraphTimeLimitRefusedError,
 )
-from harborrag_adapters.repositories.graph.falkordb.knowledge_support import RELATIONSHIP_TYPES
 from harborrag_core.contracts.errors import (
     HarborUnavailableError,
     LabelGap,

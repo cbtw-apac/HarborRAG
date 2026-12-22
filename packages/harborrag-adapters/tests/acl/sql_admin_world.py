@@ -23,7 +23,7 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
     SqlPermissionReader,
 )
-from harborrag_adapters.repositories.database.control_plane.schemas import Base
+from harborrag_adapters.repositories.database.control_plane.schemas import Base, TenantRow
 from harborrag_adapters.repositories.database.control_plane.schemas_access import (
     AclApiKeyRow,
     AclAuditLogRow,
@@ -31,7 +31,6 @@ from harborrag_adapters.repositories.database.control_plane.schemas_access impor
     AclGroupMembershipRow,
     AclGroupRow,
     AclUserRow,
-    TenantRow,
 )
 from harborrag_core.schemas.ids import ApiKeyId, GroupId, TenantId, UserId
 from harborrag_core.security.canary_corpus import CANARY_ISSUED_AT

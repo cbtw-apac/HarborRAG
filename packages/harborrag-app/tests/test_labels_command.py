@@ -15,7 +15,7 @@ from harborrag_adapters.repositories.errors import (
     StorageFailure,
     storage_failure_error,
 )
-from harborrag_adapters.repositories.graph.falkordb.knowledge_labels import (
+from harborrag_adapters.repositories.graph.falkordb.labels import (
     GraphTimeLimitRefusedError,
 )
 from harborrag_app.cli.commands import labels

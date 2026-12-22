@@ -8,7 +8,7 @@ from harborrag_adapters.repositories.graph.falkordb import (
     FalkorDBGraphConfig,
     FalkorKnowledgeGraphRepository,
 )
-from harborrag_adapters.repositories.graph.falkordb.knowledge_support import (
+from harborrag_adapters.repositories.graph.falkordb.access import (
     access_parameters,
     access_predicate,
 )

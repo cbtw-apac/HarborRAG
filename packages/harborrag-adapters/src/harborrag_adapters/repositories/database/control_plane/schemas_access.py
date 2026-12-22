@@ -1,4 +1,4 @@
-"""Access-control tables: tenants, users, groups, memberships, grants, API keys and audit log.
+"""Access-control tables: users, groups, memberships, grants, API keys and audit log.
 
 The database refuses an invalid or cross-tenant row whatever code writes it. Every
 reference to a user, group, project or source carries ``tenant_id`` in a composite
@@ -48,16 +48,6 @@ def include_in_comparison(
     """
     del object_, type_, reflected, compare_to
     return name not in MIGRATION_ONLY_CONSTRAINTS
-
-
-class TenantRow(Base):
-    """tenants: one row per concrete tenant that users and groups may belong to."""
-
-    __tablename__ = "tenants"
-    __table_args__ = (sa.CheckConstraint("tenant_id <> '*'", name=conv("ck_tenants_concrete")),)
-
-    tenant_id: Mapped[str] = mapped_column(sa.String(128), primary_key=True)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
 
 class AclUserRow(Base):

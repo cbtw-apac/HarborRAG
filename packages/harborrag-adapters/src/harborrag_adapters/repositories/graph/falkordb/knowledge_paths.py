@@ -7,15 +7,11 @@ from harborrag_core.retrieval import GraphPathQuery, GraphPathResult
 from harborrag_core.storage import StorageOperationContext
 
 from ..traversal import GraphTraversalSyntax
+from .access import access_parameters, access_predicate
 from .client import FalkorDBClient
 from .knowledge_mapping import KnowledgeGraphMapper
 from .knowledge_node_resolution import resolve_knowledge_node
-from .knowledge_support import (
-    RELATION_IDENTIFIERS,
-    access_parameters,
-    access_predicate,
-    read_retrieval_rows,
-)
+from .knowledge_support import RELATION_IDENTIFIERS, read_retrieval_rows
 
 
 class AnchoredPathSearch:
