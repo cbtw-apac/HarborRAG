@@ -16,8 +16,8 @@ from harborrag_core.security.grants import CallerKind, GrantRole, ResourceRef
 TEST_TENANT_PREFIX = "CANARY-"
 CANARY_ISSUED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 CANARY_DOCUMENT_NAME = "canary.md"
-STALE_CPM_TOKEN = "CANARY-CPM-SUPERSEDED"
-"""Found only in the superseded version of the CPM source's canary document."""
+STALE_EMPLOYEES_TOKEN = "CANARY-EMPLOYEES-SUPERSEDED"
+"""Found only in the superseded version of the EMPLOYEES source's canary document."""
 NOTE_DOCUMENT_NAMES = ("note-1.md", "note-2.md")
 
 
@@ -250,7 +250,7 @@ def canary_superseded_text(document: CanaryDocument, number: int) -> str:
     """
     return (
         f"Superseded version {number} of {document.name} of source {document.source_key}: "
-        f"{STALE_CPM_TOKEN}."
+        f"{STALE_EMPLOYEES_TOKEN}."
     )
 
 
@@ -266,15 +266,15 @@ def grant_target(corpus: CanaryCorpus, grant: CanaryGrant) -> ResourceRef:
     )
 
 
-CBTW = "CANARY-CBTW"
+TENANT_A = "CANARY-TENANT-A"
 TENANT_B = "CANARY-TENANT-B"
 PROJECT_A = "canary-project-a"
 PROJECT_INTERNAL = "canary-internal-eng"
 PROJECT_B = "canary-project-b"
 
 _SOURCES = (
-    CanarySource("cpm", PROJECT_A, "CANARY-CPM"),
-    CanarySource("rhr", PROJECT_A, "CANARY-RHR"),
+    CanarySource("employees", PROJECT_A, "CANARY-EMPLOYEES"),
+    CanarySource("recruiting", PROJECT_A, "CANARY-RECRUITING"),
     CanarySource("tech", PROJECT_A, "CANARY-TECH"),
     CanarySource("finance", PROJECT_A, "CANARY-NOGRANT"),
     CanarySource("arch", PROJECT_INTERNAL, "CANARY-ARCH"),
@@ -287,14 +287,14 @@ _ALL_CANARIES = frozenset(source.canary for source in _SOURCES)
 def canary_documents(source: CanarySource) -> tuple[CanaryDocument, ...]:
     """Return the canary document and the ordinary notes of ``source``.
 
-    Only the CPM canary document has a superseded version.
+    Only the EMPLOYEES canary document has a superseded version.
     """
     canary = CanaryDocument(
         source.key,
         CANARY_DOCUMENT_NAME,
         f"Canary document of source {source.key}: {source.canary}.",
         is_canary=True,
-        superseded_versions=1 if source.key == "cpm" else 0,
+        superseded_versions=1 if source.key == "employees" else 0,
     )
     notes = tuple(
         CanaryDocument(source.key, name, f"Ordinary note {name} of source {source.key}.")
@@ -309,50 +309,52 @@ def _expect(key_name: str, *canaries: str) -> ExpectedAccess:
 
 
 CANARY_CORPUS = CanaryCorpus(
-    tenants=(CanaryTenant(CBTW), CanaryTenant(TENANT_B)),
+    tenants=(CanaryTenant(TENANT_A), CanaryTenant(TENANT_B)),
     projects=(
-        CanaryProject(PROJECT_A, "AUTA", CBTW),
-        CanaryProject(PROJECT_INTERNAL, "Internal engineering", CBTW),
+        CanaryProject(PROJECT_A, "Project A", TENANT_A),
+        CanaryProject(PROJECT_INTERNAL, "Internal engineering", TENANT_A),
         CanaryProject(PROJECT_B, "Project B", TENANT_B),
     ),
     sources=_SOURCES,
     groups=(
-        CanaryGroup("HR", CBTW),
-        CanaryGroup("Recruitment", CBTW),
-        CanaryGroup("Engineering", CBTW),
+        CanaryGroup("HR", TENANT_A),
+        CanaryGroup("Recruitment", TENANT_A),
+        CanaryGroup("Engineering", TENANT_A),
         CanaryGroup("B-Staff", TENANT_B),
-        CanaryGroup("ACL-Admins", CBTW),
-        CanaryGroup("Workflow-Service", CBTW),
+        CanaryGroup("ACL-Admins", TENANT_A),
+        CanaryGroup("Workflow-Service", TENANT_A),
     ),
     grants=(
-        CanaryGrant("HR", GrantRole.READER, CBTW, source_key="cpm"),
-        CanaryGrant("HR", GrantRole.READER, CBTW, source_key="rhr"),
-        CanaryGrant("Recruitment", GrantRole.READER, CBTW, source_key="rhr"),
-        CanaryGrant("Engineering", GrantRole.READER, CBTW, source_key="tech"),
-        CanaryGrant("Engineering", GrantRole.READER, CBTW, project_key=PROJECT_INTERNAL),
+        CanaryGrant("HR", GrantRole.READER, TENANT_A, source_key="employees"),
+        CanaryGrant("HR", GrantRole.READER, TENANT_A, source_key="recruiting"),
+        CanaryGrant("Recruitment", GrantRole.READER, TENANT_A, source_key="recruiting"),
+        CanaryGrant("Engineering", GrantRole.READER, TENANT_A, source_key="tech"),
+        CanaryGrant("Engineering", GrantRole.READER, TENANT_A, project_key=PROJECT_INTERNAL),
         CanaryGrant("B-Staff", GrantRole.READER, TENANT_B),
-        CanaryGrant("ACL-Admins", GrantRole.ADMIN, CBTW),
-        CanaryGrant("Workflow-Service", GrantRole.READER, CBTW, source_key="tech"),
+        CanaryGrant("ACL-Admins", GrantRole.ADMIN, TENANT_A),
+        CanaryGrant("Workflow-Service", GrantRole.READER, TENANT_A, source_key="tech"),
     ),
     keys=(
-        CanaryKey("hr.user", CallerKind.USER, CBTW, ("HR", "Recruitment"), "hr.user@example.com"),
-        CanaryKey("eng.user", CallerKind.USER, CBTW, ("Engineering",), "eng.user@example.com"),
+        CanaryKey(
+            "hr.user", CallerKind.USER, TENANT_A, ("HR", "Recruitment"), "hr.user@example.com"
+        ),
+        CanaryKey("eng.user", CallerKind.USER, TENANT_A, ("Engineering",), "eng.user@example.com"),
         CanaryKey(
             "tenantb.user", CallerKind.USER, TENANT_B, ("B-Staff",), "tenantb.user@example.com"
         ),
-        CanaryKey("acl.admin", CallerKind.USER, CBTW, ("ACL-Admins",), "acl.admin@example.com"),
-        CanaryKey("nogroup.user", CallerKind.USER, CBTW, (), "nogroup.user@example.com"),
-        CanaryKey("workflow.service", CallerKind.SERVICE, CBTW, ("Workflow-Service",)),
+        CanaryKey("acl.admin", CallerKind.USER, TENANT_A, ("ACL-Admins",), "acl.admin@example.com"),
+        CanaryKey("nogroup.user", CallerKind.USER, TENANT_A, (), "nogroup.user@example.com"),
+        CanaryKey("workflow.service", CallerKind.SERVICE, TENANT_A, ("Workflow-Service",)),
     ),
     documents=tuple(document for source in _SOURCES for document in canary_documents(source)),
     expected=(
-        _expect("hr.user", "CANARY-CPM", "CANARY-RHR"),
+        _expect("hr.user", "CANARY-EMPLOYEES", "CANARY-RECRUITING"),
         _expect("eng.user", "CANARY-TECH", "CANARY-ARCH"),
         _expect("tenantb.user", "CANARY-TENANTB"),
         _expect(
             "acl.admin",
-            "CANARY-CPM",
-            "CANARY-RHR",
+            "CANARY-EMPLOYEES",
+            "CANARY-RECRUITING",
             "CANARY-TECH",
             "CANARY-NOGRANT",
             "CANARY-ARCH",
@@ -361,7 +363,7 @@ CANARY_CORPUS = CanaryCorpus(
         _expect("workflow.service", "CANARY-TECH"),
     ),
     admins=(
-        CanaryAdmin(CBTW, "acl.admin", "acl.admin@example.com", "ACL-Admins"),
+        CanaryAdmin(TENANT_A, "acl.admin", "acl.admin@example.com", "ACL-Admins"),
         CanaryAdmin(TENANT_B, "tenantb.admin", "tenantb.admin@example.com", "B-Admins"),
     ),
     extra_sources=(CanarySource("extra", PROJECT_INTERNAL, "CANARY-EXTRA"),),

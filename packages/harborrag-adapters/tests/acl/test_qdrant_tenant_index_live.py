@@ -25,7 +25,7 @@ from harborrag_engine.ingestion import (
 
 pytestmark = [pytest.mark.integration, pytest.mark.acl]
 
-TENANT = "CANARY-CBTW"
+TENANT = "CANARY-TENANT-A"
 LABELS = SourceLabels(TENANT, "prj_live", "src_live")
 
 

@@ -32,10 +32,10 @@ from harborrag_core.security.access_rules import Action, Narrowing, scope_for
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     CanaryDocument,
     canary_document_id,
     canary_source_id,
@@ -44,7 +44,7 @@ from harborrag_core.security.canary_corpus import (
 from harborrag_core.security.grants import CallerAccess
 from harborrag_engine.security.access_service import AccessRequest
 from harborrag_runtime.testing.acl_world import (
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
     CanarySearchWorld,
     canary_chunk_id,
     canary_search_world,
@@ -76,21 +76,21 @@ QUESTION = "Which notes does each source hold?"
 """A question that names no canary, because the listing shows it whatever the grants."""
 CITE_EVERY_PASSAGE = " ".join(f"[{n}]" for n in range(1, 7))
 """An answer of the fake chat model that cites each of the six passages hr.user reads."""
-CPM_CANARY = "CANARY-CPM"
-RHR_CANARY = "CANARY-RHR"
-CPM_DOCUMENT_ID = str(
+EMPLOYEES_CANARY = "CANARY-EMPLOYEES"
+RECRUITING_CANARY = "CANARY-RECRUITING"
+EMPLOYEES_DOCUMENT_ID = str(
     canary_document_id(
         next(
             document
             for document in CANARY_CORPUS.documents
-            if document.source_key == "cpm" and document.name == CANARY_DOCUMENT_NAME
+            if document.source_key == "employees" and document.name == CANARY_DOCUMENT_NAME
         )
     )
 )
 PAST_THE_ACCESS_CACHE = 61.0
 """Seconds that outlast the access service's 60-second cache of a caller's grants."""
-QUOTING_ANSWER = f"The first answer quotes {CPM_CANARY} {CITE_EVERY_PASSAGE}."
-"""An answer of the fake chat model whose text, not only its citations, holds the CPM canary."""
+QUOTING_ANSWER = f"The first answer quotes {EMPLOYEES_CANARY} {CITE_EVERY_PASSAGE}."
+"""An answer of the fake chat model whose text, not only its citations, holds the EMPLOYEES canary."""
 FOLLOW_UP = "And which of them are notes?"
 """A later question that names no canary."""
 SECOND_QUESTION = "Which note is the newest?"
@@ -102,8 +102,10 @@ SEARCH_PATH = "/v1/search"
 RANDOM_EVIDENCE_ID = "chk_random"
 """An evidence ID that no tenant has."""
 CANARY_KEYS = tuple(key.name for key in CANARY_CORPUS.keys)
-LEAK_TOKENS = frozenset({*(source.canary for source in CANARY_CORPUS.sources), STALE_CPM_TOKEN})
-"""Every canary token and the superseded CPM version's token."""
+LEAK_TOKENS = frozenset(
+    {*(source.canary for source in CANARY_CORPUS.sources), STALE_EMPLOYEES_TOKEN}
+)
+"""Every canary token and the superseded EMPLOYEES version's token."""
 SIGNED_URI = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
 """A presigned object-store link, as an ingested locator could hold one."""
 S3_URI = "s3://canary-artifacts/chunks/tech.jsonl"
@@ -113,11 +115,11 @@ OBJECT_STORE_MARKERS = ("X-Amz-Signature", "X-Amz-Credential", "s3://", "file://
 LINKED_CORPUS = replace(
     CANARY_CORPUS,
     sources=tuple(
-        replace(source, citation_uri={"cpm": SIGNED_URI, "tech": S3_URI}.get(source.key))
+        replace(source, citation_uri={"employees": SIGNED_URI, "tech": S3_URI}.get(source.key))
         for source in CANARY_CORPUS.sources
     ),
 )
-"""The canary corpus whose CPM chunks cite ``SIGNED_URI`` and whose TECH chunks cite ``S3_URI``."""
+"""The canary corpus whose EMPLOYEES chunks cite ``SIGNED_URI`` and whose TECH chunks cite ``S3_URI``."""
 SHARED_IDEMPOTENCY_KEY = "canary-shared-request-1"
 
 
@@ -246,15 +248,20 @@ async def test_picker_lists_only_covered_connections(
 ) -> None:
     """Each key sees the connections of the canary project whose source its grants cover.
 
-    hr.user holds the CPM and RHR sources, eng.user the technical one, and acl.admin the
+    hr.user holds the EMPLOYEES and RECRUITING sources, eng.user the technical one, and acl.admin the
     whole tenant.
 
     Mutants killed: the old permission-snapshot check, which lists nothing for a ``user:``
     principal; no filter at all, which lists all four connections to every key.
     """
-    assert await _listed(client, world, "hr.user") == {"cpm", "rhr"}
+    assert await _listed(client, world, "hr.user") == {"employees", "recruiting"}
     assert await _listed(client, world, "eng.user") == {"tech"}
-    assert await _listed(client, world, "acl.admin") == {"cpm", "rhr", "tech", "finance"}
+    assert await _listed(client, world, "acl.admin") == {
+        "employees",
+        "recruiting",
+        "tech",
+        "finance",
+    }
 
 
 @pytest.mark.asyncio
@@ -282,7 +289,9 @@ async def test_bypass_picker_on_an_ungranted_or_unknown_project_is_identical_404
     assert {name for name in NAMES_ERRORS_MUST_NOT_HOLD if name in response.text} == set()
     assert service.access_requests == [
         AccessRequest(
-            Action.SEARCH, TenantId(CBTW), Narrowing(project_ids=frozenset({ProjectId(project_id)}))
+            Action.SEARCH,
+            TenantId(TENANT_A),
+            Narrowing(project_ids=frozenset({ProjectId(project_id)})),
         )
     ]
     assert world.raw_calls == []
@@ -349,14 +358,14 @@ def _cited_documents(message: dict[str, Any]) -> set[str]:
 def _stored(
     message_id: str, role: str, content: str, *, access_fingerprint: str | None = None
 ) -> ConversationMessage:
-    """Return a stored message; an answer cites the CPM canary, its snippet holding the token."""
+    """Return a stored message; an answer cites the EMPLOYEES canary, its snippet holding the token."""
     citations = [
         {
             "n": 1,
-            "chunk_id": "chk_cpm",
-            "document_id": CPM_DOCUMENT_ID,
-            "title": "CPM canary",
-            "snippet": CPM_CANARY,
+            "chunk_id": "chk_employees",
+            "document_id": EMPLOYEES_DOCUMENT_ID,
+            "title": "EMPLOYEES canary",
+            "snippet": EMPLOYEES_CANARY,
         }
     ]
     return ConversationMessage(
@@ -373,7 +382,7 @@ def _stored(
 async def test_messages_show_answers_produced_under_the_current_scope(
     client: AsyncClient, world: CanarySearchWorld, service: _PickerApp
 ) -> None:
-    """hr.user reads its own answer back whole: its text, its CPM citation and ``redacted`` false.
+    """hr.user reads its own answer back whole: its text, its EMPLOYEES citation and ``redacted`` false.
 
     Mutant killed: the turn's fingerprint not stored with the answer, so it reads back as
     an answer written before access control and is redacted.
@@ -392,8 +401,8 @@ async def test_messages_show_answers_produced_under_the_current_scope(
         False,
     )
     assert answer["citations"] == completion["citations"]
-    assert CPM_DOCUMENT_ID in _cited_documents(answer)
-    assert CPM_CANARY in response.text
+    assert EMPLOYEES_DOCUMENT_ID in _cited_documents(answer)
+    assert EMPLOYEES_CANARY in response.text
     assert (question["role"], question["content"], question["redacted"]) == (
         "user",
         QUESTION,
@@ -405,7 +414,7 @@ async def test_messages_show_answers_produced_under_the_current_scope(
 async def test_messages_redact_answers_after_a_grant_change(
     client: AsyncClient, world: CanarySearchWorld, service: _PickerApp, clock: FakeMonotonic
 ) -> None:
-    """After HR loses CPM and the access cache expires, hr.user's earlier answer reads back empty.
+    """After HR loses EMPLOYEES and the access cache expires, hr.user's earlier answer reads back empty.
 
     The question stays, and the answer keeps its place with no text, no citations and
     ``redacted`` true. The same question asked after the change is answered and shown whole.
@@ -418,12 +427,12 @@ async def test_messages_redact_answers_after_a_grant_change(
     before = await _ask(client, world, "hr.user", session_id)
     granted = await _messages(client, world, "hr.user", session_id)
 
-    world.store.revoke_grant("HR", "cpm")
+    world.store.revoke_grant("HR", "employees")
     clock.advance(PAST_THE_ACCESS_CACHE)
     after = await _ask(client, world, "hr.user", session_id)
     response = await _messages(client, world, "hr.user", session_id)
 
-    assert CPM_CANARY in granted.text
+    assert EMPLOYEES_CANARY in granted.text
     assert response.status_code == 200, response.text
     newest, second_question, earlier, first_question = response.json()["items"]
     assert (newest["message_id"], newest["content"], newest["redacted"]) == (
@@ -439,9 +448,9 @@ async def test_messages_redact_answers_after_a_grant_change(
     )
     assert earlier["redacted"] is True
     assert [first_question["content"], second_question["content"]] == [QUESTION, QUESTION]
-    assert CPM_CANARY not in response.text
-    assert CPM_DOCUMENT_ID not in response.text
-    assert RHR_CANARY in response.text
+    assert EMPLOYEES_CANARY not in response.text
+    assert EMPLOYEES_DOCUMENT_ID not in response.text
+    assert RECRUITING_CANARY in response.text
 
 
 @pytest.mark.asyncio
@@ -458,15 +467,15 @@ async def test_messages_written_before_acl_are_redacted(
     """
     session_id = await _session(client, world, "hr.user")
     caller = await world.caller("hr.user")
-    current = scope_for(caller.grants, TenantId(CBTW)).fingerprint()
+    current = scope_for(caller.grants, TenantId(TENANT_A)).fingerprint()
     owner = ConversationIdentity(
-        CBTW, caller.caller.principal_id, session_id, str(world.store.user_id("hr.user"))
+        TENANT_A, caller.caller.principal_id, session_id, str(world.store.user_id("hr.user"))
     )
     await service.conversations.append_messages(
         owner,
         (
             _stored("msg_q1", "user", QUESTION),
-            _stored("msg_a1", "assistant", f"Stored before access control: {CPM_CANARY}."),
+            _stored("msg_a1", "assistant", f"Stored before access control: {EMPLOYEES_CANARY}."),
             _stored("msg_q2", "user", QUESTION),
             _stored(
                 "msg_a2", "assistant", "Stored under the current scope.", access_fingerprint=current
@@ -484,9 +493,9 @@ async def test_messages_written_before_acl_are_redacted(
         ("msg_a1", "", True),
         ("msg_q1", QUESTION, False),
     ]
-    assert _cited_documents(items[0]) == {CPM_DOCUMENT_ID}
+    assert _cited_documents(items[0]) == {EMPLOYEES_DOCUMENT_ID}
     assert items[2]["citations"] == []
-    assert response.text.count(CPM_CANARY) == 1
+    assert response.text.count(EMPLOYEES_CANARY) == 1
 
 
 @pytest.mark.asyncio
@@ -517,7 +526,7 @@ async def test_another_callers_session_messages_are_not_found(
         assert envelope(response) == NOT_FOUND
     assert session_id not in foreign.text
     assert QUESTION not in foreign.text
-    assert CPM_CANARY not in foreign.text
+    assert EMPLOYEES_CANARY not in foreign.text
 
 
 async def _follow_up(client: AsyncClient, world: CanarySearchWorld, session_id: str) -> None:
@@ -543,31 +552,31 @@ def _last_prompts(service: _PickerApp) -> tuple[str, str]:
 async def test_new_turn_prompt_leaves_out_answers_made_before_a_grant_change(
     client: AsyncClient, world: CanarySearchWorld, service: _PickerApp, clock: FakeMonotonic
 ) -> None:
-    """After HR loses CPM, a new turn in the session sends the model none of the earlier answer.
+    """After HR loses EMPLOYEES, a new turn in the session sends the model none of the earlier answer.
 
-    hr.user's first answer quotes the CPM canary. HR then loses its CPM grant, the access
+    hr.user's first answer quotes the EMPLOYEES canary. HR then loses its EMPLOYEES grant, the access
     cache expires, and hr.user asks again in classic mode. Neither the scope check nor the
     answer prompt holds the earlier answer or the canary. The answer prompt leaves the
     earlier question out too, because a question alone breaks the order of turns.
 
     Mutants killed: the history read without the fingerprint check, which replays the
-    earlier answer, CPM text included, to the model; and the question sent without it.
+    earlier answer, EMPLOYEES text included, to the model; and the question sent without it.
     """
     service.chat.answer = QUOTING_ANSWER
     session_id = await _session(client, world, "hr.user")
     first = await _ask(client, world, "hr.user", session_id)
 
-    world.store.revoke_grant("HR", "cpm")
+    world.store.revoke_grant("HR", "employees")
     clock.advance(PAST_THE_ACCESS_CACHE)
     await _follow_up(client, world, session_id)
 
     gate_prompt, answer_prompt = _last_prompts(service)
     for prompt in (gate_prompt, answer_prompt):
-        assert CPM_CANARY not in prompt
+        assert EMPLOYEES_CANARY not in prompt
         assert first["answer"] not in prompt
         assert FOLLOW_UP in prompt
     assert QUESTION not in answer_prompt
-    assert RHR_CANARY in answer_prompt
+    assert RECRUITING_CANARY in answer_prompt
 
 
 @pytest.mark.asyncio
@@ -607,9 +616,9 @@ async def test_new_turn_prompt_leaves_out_answers_written_before_acl(
     """
     session_id = await _session(client, world, "hr.user")
     caller = await world.caller("hr.user")
-    current = scope_for(caller.grants, TenantId(CBTW)).fingerprint()
+    current = scope_for(caller.grants, TenantId(TENANT_A)).fingerprint()
     owner = ConversationIdentity(
-        CBTW, caller.caller.principal_id, session_id, str(world.store.user_id("hr.user"))
+        TENANT_A, caller.caller.principal_id, session_id, str(world.store.user_id("hr.user"))
     )
     await service.conversations.append_messages(
         owner,
@@ -646,15 +655,15 @@ def _store_calls(world: CanarySearchWorld) -> Counter[str]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "evidence_id",
-    [_canary_chunk("cpm"), _canary_chunk("tenantb"), _canary_chunk("cpm", version=1)],
-    ids=["cpm_chunk", "tenantb_chunk", "superseded_cpm_chunk"],
+    [_canary_chunk("employees"), _canary_chunk("tenantb"), _canary_chunk("employees", version=1)],
+    ids=["employees_chunk", "tenantb_chunk", "superseded_employees_chunk"],
 )
 async def test_bypass_evidence_by_id_outside_grants_matches_unknown(
     client: AsyncClient, world: CanarySearchWorld, evidence_id: str
 ) -> None:
     """eng.user reading a chunk outside its grants gets the 404 a random ID gets.
 
-    The CPM canary chunk, a TENANT-B chunk and the superseded CPM version each answer the
+    The EMPLOYEES canary chunk, a TENANT-B chunk and the superseded EMPLOYEES version each answer the
     envelope of an unknown ID, hold no canary text and cost the permission store the same
     one lookup. The first read warms the key check's cache, so the two compared reads
     differ only in their ID.
@@ -681,13 +690,13 @@ async def test_bypass_evidence_by_id_outside_grants_matches_unknown(
 async def test_evidence_by_id_inside_grants_returns_text_and_a_safe_locator(
     linked_client: AsyncClient, linked_world: CanarySearchWorld
 ) -> None:
-    """hr.user reads the CPM canary chunk whole, and its presigned link is left out.
+    """hr.user reads the EMPLOYEES canary chunk whole, and its presigned link is left out.
 
     Mutants killed: both sanitizing layers removed, the engine reader's and the response
     schema's, which returns the signature; the final check dropping a chunk the key may read.
     """
-    document = _canary_document("cpm")
-    evidence_id = _canary_chunk("cpm")
+    document = _canary_document("employees")
+    evidence_id = _canary_chunk("employees")
 
     response = await _evidence(linked_client, linked_world, "hr.user", evidence_id)
 
@@ -695,14 +704,14 @@ async def test_evidence_by_id_inside_grants_returns_text_and_a_safe_locator(
     assert response.headers["cache-control"] == "no-store"
     assert response.json() == {
         "evidence_id": evidence_id,
-        "document_id": CPM_DOCUMENT_ID,
+        "document_id": EMPLOYEES_DOCUMENT_ID,
         "document_version_id": str(canary_version_id(document, 2)),
         "text": document.text,
         "document_title": CANARY_DOCUMENT_NAME,
         "section_path": [CANARY_DOCUMENT_NAME],
         "citation_locator": {"source_element_ids": []},
     }
-    assert CPM_CANARY in response.json()["text"]
+    assert EMPLOYEES_CANARY in response.json()["text"]
 
 
 @pytest.mark.asyncio
@@ -717,11 +726,11 @@ async def test_bypass_evidence_permission_store_down_is_503_no_text(
     Mutant killed: an outage answered as the not-found 404, which tells a caller nothing
     is there.
     """
-    warm = await _evidence(client, world, "hr.user", _canary_chunk("cpm"))
+    warm = await _evidence(client, world, "hr.user", _canary_chunk("employees"))
     assert warm.status_code == 200
     world.store.fail = True
 
-    response = await _evidence(client, world, "hr.user", _canary_chunk("cpm"))
+    response = await _evidence(client, world, "hr.user", _canary_chunk("employees"))
 
     assert response.status_code == 503, response.text
     assert response.json()["error"]["code"] == "dependency_unavailable"
@@ -750,8 +759,8 @@ async def test_blank_evidence_id_is_refused_before_any_read(
     assert world.raw_calls == []
 
 
-URL_QUESTION = "CANARY-CPM CANARY-TECH"
-"""A query and question that reach the CPM and TECH canaries for every key that may read them."""
+URL_QUESTION = "CANARY-EMPLOYEES CANARY-TECH"
+"""A query and question that reach the EMPLOYEES and TECH canaries for every key that may read them."""
 TECH_CANARY = "CANARY-TECH"
 
 
@@ -778,9 +787,9 @@ async def _search_reads(
 async def _evidence_reads(
     client: AsyncClient, world: CanarySearchWorld, key_name: str
 ) -> list[Response]:
-    """Read the CPM and the TECH canary chunks by ID."""
+    """Read the EMPLOYEES and the TECH canary chunks by ID."""
     return [
-        await _evidence(client, world, key_name, _canary_chunk("cpm")),
+        await _evidence(client, world, key_name, _canary_chunk("employees")),
         await _evidence(client, world, key_name, _canary_chunk("tech")),
     ]
 
@@ -855,7 +864,7 @@ async def test_bypass_no_object_storage_url_in_any_response(
 ) -> None:
     """No reading route shows an object-store address or a presigned link to any key.
 
-    The CPM chunks cite a presigned link and the TECH chunks an ``s3://`` address. Search,
+    The EMPLOYEES chunks cite a presigned link and the TECH chunks an ``s3://`` address. Search,
     evidence by ID, chat and a session's history show each link as an http or https page
     without query or fragment, or not at all, and never the object-store host.
 
@@ -869,11 +878,11 @@ async def test_bypass_no_object_storage_url_in_any_response(
     responses = await URL_READS[route](linked_client, linked_world, key_name)
     text = "\n".join(response.text for response in responses)
     links = [link for response in responses for link in _links(response.json())]
-    expected = _readable(key_name) & {CPM_CANARY, TECH_CANARY}
+    expected = _readable(key_name) & {EMPLOYEES_CANARY, TECH_CANARY}
 
     if route == "evidence":
         assert [response.status_code for response in responses] == [
-            200 if token in expected else 404 for token in (CPM_CANARY, TECH_CANARY)
+            200 if token in expected else 404 for token in (EMPLOYEES_CANARY, TECH_CANARY)
         ]
     else:
         assert {response.status_code for response in responses} == {200}
@@ -891,9 +900,9 @@ async def test_bypass_other_callers_cached_answer_never_returned(
 ) -> None:
     """eng.user sending hr.user's ``Idempotency-Key`` and body gets an answer of its own.
 
-    hr.user's answer cites the CPM canary, and hr.user repeating the request replays it.
+    hr.user's answer cites the EMPLOYEES canary, and hr.user repeating the request replays it.
     eng.user's request, with the same key and body, is answered afresh from eng.user's
-    grants and holds no CPM text.
+    grants and holds no EMPLOYEES text.
 
     Mutants killed: the stored answer keyed by tenant and key only, without the caller,
     which refuses eng.user or replays hr.user's answer to it.
@@ -914,7 +923,7 @@ async def test_bypass_other_callers_cached_answer_never_returned(
         "false",
         "true",
     ]
-    assert CPM_CANARY in first.text
+    assert EMPLOYEES_CANARY in first.text
     assert again.content == first.content
     assert other.json()["completion_id"] != first.json()["completion_id"]
     assert {token for token in LEAK_TOKENS - _readable("eng.user") if token in other.text} == set()

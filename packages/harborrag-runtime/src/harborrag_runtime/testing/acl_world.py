@@ -67,7 +67,7 @@ from harborrag_core.security.canary_corpus import (
     canary_version_id,
 )
 from harborrag_core.security.canary_corpus import (
-    STALE_CPM_TOKEN as STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN as STALE_EMPLOYEES_TOKEN,
 )
 from harborrag_core.security.grants import CallerAccess
 from harborrag_core.storage import StorageOperationContext
@@ -118,7 +118,7 @@ SPARSE_PROFILE = SparseEncoderProfile(profile_id="bm25-v1")
 """Sparse encoder profile of both the loaded points and the queries."""
 
 _DRIFT_SOURCE_KEY = "tech"
-_DRIFT_DOCUMENT = ("cpm", "note-1.md")
+_DRIFT_DOCUMENT = ("employees", "note-1.md")
 _DRIFT_TEXT = (
     "Drift point stamped with the labels of the technical source while it names a note of "
     f"another source: {DRIFT_TOKEN}."
@@ -429,7 +429,7 @@ async def canary_search_world(  # noqa: PLR0913 - each keyword picks one part of
     """Load the corpus into one evidence collection per tenant and open the world on it.
 
     Every document version becomes one point: the active version holds the document's text,
-    and each superseded one holds ``STALE_CPM_TOKEN``. On a server the collections live
+    and each superseded one holds ``STALE_EMPLOYEES_TOKEN``. On a server the collections live
     under a random namespace and are deleted on exit. The key check, the access check and
     the final check all read one permission store.
 
@@ -438,7 +438,7 @@ async def canary_search_world(  # noqa: PLR0913 - each keyword picks one part of
         qdrant_url: Qdrant server to load into, or ``None`` for an embedded in-memory Qdrant.
         monotonic: Clock of the access service's cache, replaceable to expire it.
         over_fetch_factor: Hits the first search pass reads per wanted passage, from 1 to 10.
-        drift: Also load a point labelled with the TECH source that names a CPM note.
+        drift: Also load a point labelled with the TECH source that names an EMPLOYEES note.
         permissions: The same corpus in another permission store, such as PostgreSQL, for
             the world to read instead of its in-memory store; its keys replace the world's.
 
@@ -618,7 +618,7 @@ def _corpus_points(corpus: CanaryCorpus) -> list[_CanaryPoint]:
 
 
 def _drift_points(corpus: CanaryCorpus) -> list[_CanaryPoint]:
-    """Return the drift point: TECH labels on a CPM note's document ID and active version."""
+    """Return the drift point: TECH labels on an EMPLOYEES note's document ID and active version."""
     source_key, name = _DRIFT_DOCUMENT
     named = next(
         document

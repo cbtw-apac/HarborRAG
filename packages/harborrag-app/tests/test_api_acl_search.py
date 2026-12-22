@@ -29,10 +29,10 @@ from harborrag_core.security.access_rules import Action
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     CanaryDocument,
     ExpectedAccess,
@@ -42,7 +42,7 @@ from harborrag_core.security.canary_corpus import (
 )
 from harborrag_engine.security import DropReason
 from harborrag_runtime.testing.acl_world import (
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
     CanarySearchWorld,
     canary_search_world,
 )
@@ -56,14 +56,14 @@ pytestmark = [
 SEARCH_PATH = "/v1/search"
 CHAT_PATH = "/v1/chat/completions"
 SESSIONS_PATH = "/v1/chat/sessions"
-CHAT_QUESTION = "CANARY-CPM CANARY-TECH CANARY-ARCH"
+CHAT_QUESTION = "CANARY-EMPLOYEES CANARY-TECH CANARY-ARCH"
 """Names a canary every key may not read next to the ones ``eng.user`` may."""
 CITE_THREE = "[1] [2] [3]"
 """An answer of the fake chat model that cites the first three passages it was given."""
 ALL_CANARIES = frozenset(source.canary for source in CANARY_CORPUS.sources)
 RANDOM_PROJECT = "prj_random"
 """A project ID that no tenant has."""
-CONNECTION_REF = "canary-project-a/cpm-tickets"
+CONNECTION_REF = "canary-project-a/employees-tickets"
 """A connection ref of the shape ``project_id/connection_id`` that chat filters accept."""
 ERROR_REF = {"$ref": "#/components/schemas/Error"}
 NAMES_ERRORS_MUST_NOT_HOLD = frozenset(
@@ -153,7 +153,7 @@ def _assert_no_leak(response: Response, key_name: str) -> None:
     """Assert that no canary the key must never find, and no stale version, is in ``response``."""
     leaked = {token for token in _expected(key_name).never_find if token in response.text}
     assert leaked == set()
-    assert STALE_CPM_TOKEN not in response.text
+    assert STALE_EMPLOYEES_TOKEN not in response.text
 
 
 @pytest.mark.asyncio
@@ -163,7 +163,7 @@ async def test_search_eng_user_finds_only_technical_docs(
     """eng.user finds the technical source and the internal engineering project only.
 
     Mutant killed: the search run on the whole tenant instead of the checked scope, which
-    returns the CPM, RHR and NOGRANT canaries.
+    returns the EMPLOYEES, RECRUITING and NOGRANT canaries.
     """
     response = await _search(client, world, "eng.user", {"query": "CANARY-TECH"})
 
@@ -174,24 +174,26 @@ async def test_search_eng_user_finds_only_technical_docs(
 
 
 @pytest.mark.asyncio
-async def test_search_hr_user_finds_only_cpm_and_rhr(
+async def test_search_hr_user_finds_only_employees_and_recruiting(
     client: AsyncClient, world: CanarySearchWorld
 ) -> None:
-    """hr.user finds the CPM and RHR sources only, each hit cited by its document.
+    """hr.user finds the EMPLOYEES and RECRUITING sources only, each hit cited by its document.
 
     Mutant killed: the search run on the whole tenant instead of the checked scope.
     """
-    response = await _search(client, world, "hr.user", {"query": "CANARY-CPM", "top_k": 20})
+    response = await _search(client, world, "hr.user", {"query": "CANARY-EMPLOYEES", "top_k": 20})
 
     items = _items(response)
-    assert {item["document_id"] for item in items} == _documents_of("cpm", "rhr")
+    assert {item["document_id"] for item in items} == _documents_of("employees", "recruiting")
     assert _found_canaries(response) == _expected("hr.user").must_find
-    cpm_canary = next(item for item in items if "CANARY-CPM" in item["text"])
-    assert cpm_canary["citation"] == {
+    employees_canary = next(item for item in items if "CANARY-EMPLOYEES" in item["text"])
+    assert employees_canary["citation"] == {
         "title": CANARY_DOCUMENT_NAME,
-        "locator": {"uri": f"https://docs.example.test/cpm/{CANARY_DOCUMENT_NAME}"},
+        "locator": {"uri": f"https://docs.example.test/employees/{CANARY_DOCUMENT_NAME}"},
     }
-    assert cpm_canary["document_version_id"] == str(canary_version_id(_canary_document("cpm"), 2))
+    assert employees_canary["document_version_id"] == str(
+        canary_version_id(_canary_document("employees"), 2)
+    )
     _assert_no_leak(response, "hr.user")
 
 
@@ -239,18 +241,18 @@ async def test_bypass_search_permission_store_down_is_503_no_results(
 
     Mutant killed: an unavailable store answered as an empty 200.
     """
-    warm = await _search(client, world, "hr.user", {"query": "CANARY-RHR"})
+    warm = await _search(client, world, "hr.user", {"query": "CANARY-RECRUITING"})
     assert warm.status_code == 200
     world.store.fail = True
     searched_before = len(world.raw_calls)
 
-    final_check_down = await _search(client, world, "hr.user", {"query": "CANARY-RHR"})
+    final_check_down = await _search(client, world, "hr.user", {"query": "CANARY-RECRUITING"})
     searched_after_final_check = len(world.raw_calls)
     locate_down = await _search(
         client,
         world,
         "hr.user",
-        {"query": "CANARY-RHR", "source_ids": [str(canary_source_id("rhr"))]},
+        {"query": "CANARY-RECRUITING", "source_ids": [str(canary_source_id("recruiting"))]},
     )
 
     for response in (final_check_down, locate_down):
@@ -310,7 +312,7 @@ async def test_a_search_holds_a_capacity_slot_and_stops_at_the_deadline(
     )
     monkeypatch.setattr(SearchOps, "search", stalled)
 
-    response = await _search(client, world, "hr.user", {"query": "CANARY-RHR"})
+    response = await _search(client, world, "hr.user", {"query": "CANARY-RECRUITING"})
 
     assert response.status_code == 504, response.text
     assert response.json()["error"]["code"] == "deadline_exceeded"
@@ -318,10 +320,10 @@ async def test_a_search_holds_a_capacity_slot_and_stops_at_the_deadline(
 
 
 @pytest.mark.asyncio
-async def test_search_eng_user_narrowed_to_cpm_is_404(
+async def test_search_eng_user_narrowed_to_employees_is_404(
     client: AsyncClient, world: CanarySearchWorld
 ) -> None:
-    """eng.user naming the CPM source gets the one 404, before any embedding or Qdrant call.
+    """eng.user naming the EMPLOYEES source gets the one 404, before any embedding or Qdrant call.
 
     Mutants killed: the source narrowing ignored, which answers 200 with eng.user's own
     scope; the query embedded before ``check_request``.
@@ -330,12 +332,12 @@ async def test_search_eng_user_narrowed_to_cpm_is_404(
         client,
         world,
         "eng.user",
-        {"query": "CANARY-CPM", "source_ids": [str(canary_source_id("cpm"))]},
+        {"query": "CANARY-EMPLOYEES", "source_ids": [str(canary_source_id("employees"))]},
     )
 
     assert response.status_code == 404
     assert envelope(response) == NOT_FOUND
-    assert str(canary_source_id("cpm")) not in response.text
+    assert str(canary_source_id("employees")) not in response.text
     assert world.raw_calls == []
     assert world.embed_requests == []
     _assert_no_leak(response, "eng.user")
@@ -404,24 +406,26 @@ async def test_bypass_search_empty_narrowing_list_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_search_eng_user_filtered_to_cpm_source_is_empty_200(
+async def test_search_eng_user_filtered_to_employees_source_is_empty_200(
     client: AsyncClient, world: CanarySearchWorld
 ) -> None:
-    """A filter on the CPM source scope only narrows eng.user's search, to nothing.
+    """A filter on the EMPLOYEES source scope only narrows eng.user's search, to nothing.
 
     The same filter on the TECH source scope finds the TECH documents, so the filter reaches
     the search rather than every filtered search coming back empty.
 
     Mutants killed: the request's filters dropped, which returns eng.user's whole scope; the
-    request's filters combined with the access scope by OR, which reads the CPM source.
+    request's filters combined with the access scope by OR, which reads the EMPLOYEES source.
     """
-    cpm = await _search(
+    employees = await _search(
         client,
         world,
         "eng.user",
         {
-            "query": "CANARY-CPM",
-            "filters": {"and": [{"field": "source_scope_id", "op": "eq", "value": "canary-cpm"}]},
+            "query": "CANARY-EMPLOYEES",
+            "filters": {
+                "and": [{"field": "source_scope_id", "op": "eq", "value": "canary-employees"}]
+            },
         },
     )
     tech = await _search(
@@ -434,10 +438,10 @@ async def test_search_eng_user_filtered_to_cpm_source_is_empty_200(
         },
     )
 
-    assert _items(cpm) == []
+    assert _items(employees) == []
     assert {item["document_id"] for item in _items(tech)} == _documents_of("tech")
     assert world.raw_calls != []
-    _assert_no_leak(cpm, "eng.user")
+    _assert_no_leak(employees, "eng.user")
     _assert_no_leak(tech, "eng.user")
 
 
@@ -462,21 +466,21 @@ async def test_search_nogroup_user_is_empty_without_a_vector_call(
 async def test_search_final_check_drop_is_silent_and_counted(
     client: AsyncClient, world: CanarySearchWorld
 ) -> None:
-    """The superseded CPM version is left out without a trace in the body, and counted once.
+    """The superseded EMPLOYEES version is left out without a trace in the body, and counted once.
 
     Mutants killed: the final check without its version comparison, or keeping every hit,
     either of which returns the superseded version's stale text. Removing only one of the
     two final checks is caught by the engine tests, not here.
     """
-    cpm_canary = _canary_document("cpm")
+    employees_canary = _canary_document("employees")
 
-    response = await _search(client, world, "hr.user", {"query": STALE_CPM_TOKEN})
+    response = await _search(client, world, "hr.user", {"query": STALE_EMPLOYEES_TOKEN})
 
     items = _items(response)
     versions = {item["document_version_id"] for item in items}
-    assert str(canary_version_id(cpm_canary, 1)) not in versions
-    assert str(canary_version_id(cpm_canary, 2)) in versions
-    assert all(STALE_CPM_TOKEN not in item["text"] for item in items)
+    assert str(canary_version_id(employees_canary, 1)) not in versions
+    assert str(canary_version_id(employees_canary, 2)) in versions
+    assert all(STALE_EMPLOYEES_TOKEN not in item["text"] for item in items)
     assert set(response.json()) == {"items"}
     assert world.drops == [{DropReason.NOT_ACTIVE: 1}]
     _assert_no_leak(response, "hr.user")
@@ -496,7 +500,7 @@ async def test_bypass_identity_in_search_body_is_refused(
     """
     value = IDENTITY_FIELDS[field](world)
 
-    response = await _search(client, world, "eng.user", {"query": "CANARY-CPM", field: value})
+    response = await _search(client, world, "eng.user", {"query": "CANARY-EMPLOYEES", field: value})
 
     assert response.status_code == 422
     assert envelope(response) == {
@@ -575,11 +579,11 @@ async def test_search_errors_name_no_tenant_project_or_source(
         ("hr.user", {"project_ids": [PROJECT_INTERNAL]}),
         ("hr.user", {"project_ids": [PROJECT_B]}),
         ("hr.user", {"project_ids": [RANDOM_PROJECT]}),
-        ("eng.user", {"source_ids": [str(canary_source_id("cpm"))]}),
+        ("eng.user", {"source_ids": [str(canary_source_id("employees"))]}),
         ("eng.user", {"source_ids": [str(canary_source_id("tenantb"))]}),
     ]
     not_found = [
-        await _search(client, world, key_name, {"query": "CANARY-CPM", **narrowing})
+        await _search(client, world, key_name, {"query": "CANARY-EMPLOYEES", **narrowing})
         for key_name, narrowing in narrowings
     ]
     warm = await _search(client, world, "eng.user", {"query": "CANARY-TECH"})
@@ -684,7 +688,7 @@ async def test_chat_eng_user_cites_only_technical_docs(
 ) -> None:
     """eng.user's answer cites, and its prompt holds, only TECH and ARCH passages.
 
-    Mutant killed: chat retrieving with a whole-tenant scope, which puts the CPM, RHR and
+    Mutant killed: chat retrieving with a whole-tenant scope, which puts the EMPLOYEES, RECRUITING and
     NOGRANT canaries in the prompt and the citations.
     """
     service.chat.answer = CITE_THREE
@@ -697,7 +701,7 @@ async def test_chat_eng_user_cites_only_technical_docs(
     evidence = _prompt_evidence(service)
     assert {token for token in _expected("eng.user").never_find if token in evidence} == set()
     assert {token for token in _expected("eng.user").must_find if token not in evidence} == set()
-    assert STALE_CPM_TOKEN not in evidence
+    assert STALE_EMPLOYEES_TOKEN not in evidence
     _assert_no_leak(response, "eng.user")
 
 
@@ -756,7 +760,7 @@ async def test_chat_session_project_outside_grants_is_404(
     [
         ("hr.user", {"project_ids": [PROJECT_INTERNAL]}),
         ("hr.user", {"project_ids": [RANDOM_PROJECT]}),
-        ("eng.user", {"connections": [f"{PROJECT_A}/cpm"]}),
+        ("eng.user", {"connections": [f"{PROJECT_A}/employees"]}),
     ],
     ids=["project", "random_project", "connection"],
 )
@@ -819,7 +823,7 @@ async def test_bypass_chat_graph_search_is_403_graph_search_closed(
             "details": None,
         }
     page = await service.conversations.list_conversations(
-        tenant_id=CBTW, user_id=str(world.store.user_id("eng.user"))
+        tenant_id=TENANT_A, user_id=str(world.store.user_id("eng.user"))
     )
     assert [row.message_count for row in page.conversations] == [0]
     assert world.raw_calls == []

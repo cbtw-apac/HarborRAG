@@ -31,7 +31,7 @@ from harborrag_core.testing.label_fakes import InMemoryGraphLabels
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-TENANT = "CANARY-CBTW"
+TENANT = "CANARY-TENANT-A"
 CANARY_TENANT_B = "CANARY-TENANT-B"
 UNWRITTEN_TENANT = "CANARY-UNWRITTEN"
 """A known tenant whose graph nothing has written yet."""

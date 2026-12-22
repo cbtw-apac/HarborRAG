@@ -77,7 +77,7 @@ def test_the_invisible_character_refusal_has_one_text() -> None:
     assert str(raised.value) == TENANT_ID_CHARACTER_MESSAGE
 
 
-@pytest.mark.parametrize("tenant_id", ["acme", "CANARY-CBTW", "tenant_b.1", "Zürich", "東京"])
+@pytest.mark.parametrize("tenant_id", ["acme", "CANARY-TENANT-A", "tenant_b.1", "Zürich", "東京"])
 def test_require_tenant_id_accepts_printable_tenants(tenant_id: str) -> None:
     """Kills a rule that refuses any non-ASCII letter, which prints as itself."""
     require_tenant_id(tenant_id)

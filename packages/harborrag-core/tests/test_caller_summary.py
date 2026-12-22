@@ -10,8 +10,8 @@ import pytest
 from harborrag_core.contracts.access import CallerSummary, GrantSummary
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
+    TENANT_A,
     canary_source_id,
 )
 from harborrag_core.security.grants import CallerAccess, CallerKind, GrantRole
@@ -66,18 +66,18 @@ async def test_caller_summary_hr_user_lists_both_groups_and_three_grants(
     assert summary.principal_id == f"user:{user_id}"
     assert summary.caller_kind is CallerKind.USER
     assert summary.key_id == store.key_id("hr.user")
-    assert summary.tenant_id == CBTW == "CANARY-CBTW"
+    assert summary.tenant_id == TENANT_A == "CANARY-TENANT-A"
     assert summary.group_ids == tuple(sorted([store.group_id("HR"), store.group_id("Recruitment")]))
     assert {(g.group_id, g.source_id) for g in summary.grants} == {
-        (store.group_id("HR"), canary_source_id("cpm")),
-        (store.group_id("HR"), canary_source_id("rhr")),
-        (store.group_id("Recruitment"), canary_source_id("rhr")),
+        (store.group_id("HR"), canary_source_id("employees")),
+        (store.group_id("HR"), canary_source_id("recruiting")),
+        (store.group_id("Recruitment"), canary_source_id("recruiting")),
     }
     assert len(summary.grants) == 3
     assert all(
         g.role is GrantRole.READER
         and g.project_id == PROJECT_A
-        and g.tenant_id == CBTW
+        and g.tenant_id == TENANT_A
         and not g.all_tenants
         for g in summary.grants
     )
