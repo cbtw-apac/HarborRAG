@@ -114,8 +114,8 @@ async def test_vector_fake_fail_flag_raises_instead_of_counting_zero() -> None:
 async def test_graph_fake_stamps_only_selected_rule_gl_records_once() -> None:
     """Kills the mutants that stamp placeholders or TENANT records, or stamp twice.
 
-    The placeholder and the TENANT record still lack the tenant label, which only the
-    tenant-record stamp gives, so the audit counts both.
+    The placeholder and the TENANT record still lack the tenant label, which only their own
+    count reports. The audit counts the record of the document outside the selection.
     """
     graph = InMemoryGraphLabels()
     own = GraphOwnershipScope.DOCUMENT_VERSION
@@ -155,7 +155,8 @@ async def test_graph_fake_stamps_only_selected_rule_gl_records_once() -> None:
     assert graph.properties(TENANT, "n3") == {}
     assert graph.properties(TENANT, "n5") == {}
     assert graph.properties(TENANT, "t1") == LABELS.payload()
-    assert await graph.count_unlabelled(known_source_ids={"source-1"}, context=CONTEXT) == 3
+    assert await graph.count_tenant_records_mislabelled(context=CONTEXT) == 2
+    assert await graph.count_unlabelled(known_source_ids={"source-1"}, context=CONTEXT) == 1
 
 
 @pytest.mark.asyncio

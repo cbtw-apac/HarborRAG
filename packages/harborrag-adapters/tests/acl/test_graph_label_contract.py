@@ -690,24 +690,55 @@ async def test_stamp_gives_tenant_records_the_tenant_label_only(
         assert await graph_labels.properties(record_id) == expected, record_id
 
 
-async def test_count_unlabelled_counts_tenant_records_without_the_tenant_label(
+async def test_tenant_records_without_the_tenant_label_are_counted_by_their_own_count_only(
     graph_labels: GraphLabelWorld,
 ) -> None:
-    """A TENANT-owned record or placeholder that lacks the tenant label is unlabelled.
+    """A TENANT-owned record or placeholder without the tenant label is counted once.
 
-    Kills the mutant that leaves them out of ``count_unlabelled``, so verify would pass a
-    graph whose shared records the backfill never reached.
+    Kills the mutant that also counts them in ``count_unlabelled``, so verify reports each
+    of them twice; and the mutant that counts them in neither, so verify would pass a graph
+    whose shared records the backfill never reached.
     """
     await graph_labels.seed(_seeded(*(_before_pr7(record) for record in TENANT_RECORDS)))
     port, context = graph_labels.port, graph_labels.context
     known = {LABELS.source_id}
     await port.stamp(LABELS, SELECTION, context=context)
 
-    missing = await port.count_unlabelled(known_source_ids=known, context=context)
-    await port.stamp_tenant_records(context=context)
-    after = await port.count_unlabelled(known_source_ids=known, context=context)
+    lacking = await port.count_tenant_records_mislabelled(context=context)
+    unlabelled = await port.count_unlabelled(known_source_ids=known, context=context)
 
-    assert (missing, after) == (len(TENANT_RECORDS), 0)
+    assert (lacking, unlabelled) == (len(TENANT_RECORDS), 0)
+
+
+async def test_count_unlabelled_counts_every_unlabelled_record_outside_the_reported_ones(
+    graph_labels: GraphLabelWorld,
+) -> None:
+    """The selection's count and the tenant-wide one share out the unlabelled records.
+
+    Beside the selection's own records there are one of another document in the selected
+    scope, one with neither document nor scope, one of another build, and an edge of the
+    selected build into that other build.
+
+    Kills the mutants that leave out every record of a reported scope, a record without
+    a document, scope or build, or, in FalkorDB, an edge whose target is of another build,
+    which the selection does not reach: each would be counted nowhere.
+    """
+    ownerless = replace(SCOPE_NODE, record_id="node-ownerless", source_scope_id=None)
+    other_entity = replace(ENTITY, record_id="topology-other", build_id="build-other")
+    crossing = replace(
+        MENTION, record_id="edge-crossing", endpoints=(ENTITY.record_id, other_entity.record_id)
+    )
+    unselected = (OTHER_DOCUMENT_NODE, ownerless, other_entity, crossing)
+    await graph_labels.seed(_seeded(*unselected))
+    port, context = graph_labels.port, graph_labels.context
+    known = {LABELS.source_id}
+
+    every = await port.count_unlabelled(known_source_ids=known, context=context)
+    selected = await port.count_mislabelled(LABELS, SELECTION, context=context)
+    rest = await port.count_unlabelled(known_source_ids=known, reported=SELECTION, context=context)
+
+    assert every == len(SELECTED) + len(unselected)
+    assert selected + rest == every
 
 
 async def test_count_unlabelled_counts_an_orphan_record_of_an_unknown_source(
@@ -795,7 +826,7 @@ async def test_records_of_another_tenant_are_never_counted_or_changed(
     )
     after = await port.count_unlabelled(known_source_ids=known, context=context)
 
-    assert counted == (len(SELECTED), len(TENANT_RECORDS), len(SELECTED) + len(TENANT_RECORDS))
+    assert counted == (len(SELECTED), len(TENANT_RECORDS), len(SELECTED))
     assert stamped == (len(SELECTED), len(TENANT_RECORDS))
     assert after == 0
     for record_id, stored in before.items():

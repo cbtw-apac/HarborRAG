@@ -19,6 +19,7 @@ from harborrag_core.ingestion.label_rules import require_tenant_labels
 from harborrag_core.ingestion.labels import LABEL_SOURCE_KEY, LABEL_TENANT_KEY, SourceLabels
 from harborrag_core.ingestion.states import GraphOwnershipScope
 from harborrag_core.ports.labels import (
+    NO_GRAPH_RECORDS,
     GraphLabelSelection,
     LabelPage,
     LabelSummary,
@@ -417,15 +418,9 @@ class _GraphRecord:
         """Whether any wanted label is missing from the record or holds another value."""
         return any(self.properties.get(key) != value for key, value in wanted.items())
 
-    def is_unlabelled(self, known_source_ids: Collection[str], tenant_id: str) -> bool:
-        """Whether the audit counts the record: no known source, or no tenant label.
-
-        A record that needs all three labels needs a known source label. A TENANT-owned or
-        placeholder record needs the tenant label alone. Any other record is not counted.
-        """
-        if self.needs_labels:
-            return self.properties.get(LABEL_SOURCE_KEY) not in known_source_ids
-        return self.needs_tenant_label_only and self.lacks({LABEL_TENANT_KEY: tenant_id})
+    def lacks_known_source(self, known_source_ids: Collection[str]) -> bool:
+        """Whether the record needs all three labels and carries no known source label."""
+        return self.needs_labels and self.properties.get(LABEL_SOURCE_KEY) not in known_source_ids
 
 
 @dataclass(slots=True)
@@ -574,13 +569,16 @@ class InMemoryGraphLabels:
         return len(changed)
 
     async def count_unlabelled(
-        self, *, known_source_ids: Collection[str], context: StorageOperationContext
+        self,
+        *,
+        known_source_ids: Collection[str],
+        reported: GraphLabelSelection = NO_GRAPH_RECORDS,
+        context: StorageOperationContext,
     ) -> int:
-        """Count the records with no known source label, or without the tenant label."""
+        """Count the records with no known source label that ``reported`` does not select."""
         self._read("count_unlabelled", context)
-        tenant_id = str(context.tenant_id)
         return sum(
             1
             for record in self._of_tenant(context)
-            if record.is_unlabelled(known_source_ids, tenant_id)
+            if record.lacks_known_source(known_source_ids) and not self._selected(record, reported)
         )

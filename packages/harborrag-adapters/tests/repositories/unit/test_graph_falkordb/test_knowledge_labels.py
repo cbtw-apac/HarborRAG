@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
 import pytest
 from redis.exceptions import ResponseError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from harborrag_adapters.repositories.errors import (
     HarborStorageConfigurationError,
@@ -18,6 +20,7 @@ from harborrag_adapters.repositories.graph.falkordb import (
     FalkorDBGraphConfig,
     FalkorKnowledgeGraphRepository,
 )
+from harborrag_adapters.repositories.graph.falkordb import client as client_module
 from harborrag_adapters.repositories.graph.falkordb.client import FalkorDBClient
 from harborrag_adapters.repositories.graph.falkordb.knowledge_labels import (
     GraphTimeLimitRefusedError,
@@ -37,7 +40,13 @@ from harborrag_core.ingestion.labels import (
 from harborrag_core.ports.labels import GraphLabelSelection
 from harborrag_core.storage import StorageOperationContext
 
-from .fakes import FakeFalkorDBClient, FakeQueryResult, HeaderItem
+from .fakes import (
+    FakeFalkorDBClient,
+    FakeQueryResult,
+    FalkorDBWithGraph,
+    HeaderItem,
+    client_kwargs,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
@@ -70,6 +79,8 @@ KNOWLEDGE_MATCH = re.compile(r"MATCH \((node):KnowledgeNode\)|MATCH \(\)-\[(rela
 TOPOLOGY_MATCH = re.compile(
     r"MATCH \((record):TopologyRecord\)|MATCH \(\)-\[(link)\]->\(\w*:TopologyRecord\)"
 )
+BY_OWNER = "RETURN collect([version_id, source_scope_id, build_id, records]) AS owners"
+"""How the audit returns its counts: one row, whatever the number of owners."""
 
 Statement = tuple[str, dict[str, Any]]
 
@@ -79,6 +90,7 @@ class _CountingClient(FakeFalkorDBClient):
 
     Args:
         answer: The count every read and write answers.
+        owner: Version, source scope and build of the records an audit read counts.
 
     Attributes:
         operation_timeout_ms: The configured operation timeout the client reports.
@@ -86,14 +98,17 @@ class _CountingClient(FakeFalkorDBClient):
 
     operation_timeout_ms: int = OPERATION_TIMEOUT_MS
 
-    def __init__(self, answer: int = 1) -> None:
+    def __init__(self, answer: int = 1, owner: Sequence[str | None] = (None, None, None)) -> None:
         super().__init__()
         self.answer = answer
+        self.owner = owner
         self.read_timeouts: list[int | None] = []
         self.write_timeouts: list[int | None] = []
 
-    def _counted(self) -> FakeQueryResult:
-        """Return a count row holding ``answer``."""
+    def _counted(self, statement: str) -> FakeQueryResult:
+        """Return ``answer`` as the statement returns it: a count, or a count by owner."""
+        if statement.endswith(BY_OWNER):
+            return FakeQueryResult([HeaderItem("owners")], [[[[*self.owner, self.answer]]]])
         return FakeQueryResult([HeaderItem("records")], [[self.answer]])
 
     async def write(  # type: ignore[override]  # the base fake answers writes with nothing
@@ -102,7 +117,7 @@ class _CountingClient(FakeFalkorDBClient):
         """Record the write and its time limit, then answer that it changed ``answer`` records."""
         await super().write(statement, parameters)
         self.write_timeouts.append(timeout_ms)
-        return self._counted()
+        return self._counted(statement)
 
     async def read(  # type: ignore[override]  # the base fake takes no limit and pops answers
         self, statement: str, parameters: dict[str, Any], *, timeout_ms: int | None = None
@@ -110,7 +125,7 @@ class _CountingClient(FakeFalkorDBClient):
         """Record the read and its time limit, then answer ``answer`` records."""
         self.read_calls.append((statement, dict(parameters)))
         self.read_timeouts.append(timeout_ms)
-        return self._counted()
+        return self._counted(statement)
 
 
 class _FailingReadsClient(_CountingClient):
@@ -175,8 +190,8 @@ class _Sent:
         return [*self.selecting, *self.tenant, *self.unlabelled.read_calls]
 
 
-def _repository(client: FakeFalkorDBClient) -> FalkorKnowledgeGraphRepository:
-    """Return a knowledge-graph repository over the fake client."""
+def _repository(client: FakeFalkorDBClient | FalkorDBClient) -> FalkorKnowledgeGraphRepository:
+    """Return a knowledge-graph repository over the client."""
     return FalkorKnowledgeGraphRepository(
         FalkorDBGraphConfig(), client=cast(FalkorDBClient, client)
     )
@@ -293,7 +308,7 @@ async def test_every_statement_filters_on_the_context_tenant() -> None:
     sent = await _sent()
 
     assert len(sent.everything) == (
-        3 * LABEL_FAMILIES + 3 * TENANT_FAMILIES + 2 * len(RELATIONSHIP_TYPES)
+        3 * LABEL_FAMILIES + 2 * TENANT_FAMILIES + 2 * len(RELATIONSHIP_TYPES)
     )
     for statement, parameters in sent.everything:
         assert f"{_record_variable(statement)}.tenant_id = $tenant_id" in statement, statement
@@ -321,20 +336,17 @@ async def test_selection_excludes_tenant_owned_and_placeholder_records() -> None
 async def test_tenant_records_are_read_and_stamped_only_by_the_tenant_methods() -> None:
     """Only the two tenant-record methods select TENANT-owned and placeholder records.
 
-    ``count_unlabelled`` also counts them whenever they lack the tenant label.
-
     Kills the mutant that attributes tenant records to a source, by selecting them in
-    the source stamp or count; and the mutant that leaves them out of
-    ``count_unlabelled``, so verify never sees the gap.
+    the source stamp or count; and the mutant that also reads them in
+    ``count_unlabelled``, so verify reports each of them twice.
     """
     sent = await _sent()
 
-    assert not [statement for statement, _ in sent.selecting if _is_tenant_family(statement)]
+    others = [*sent.selecting, *sent.unlabelled.read_calls]
+    assert not [statement for statement, _ in others if _is_tenant_family(statement)]
     tenant = [statement for statement, _ in sent.tenant]
     assert len(tenant) == 2 * TENANT_FAMILIES + len(RELATIONSHIP_TYPES)
-    audit = [statement for statement, _ in sent.unlabelled.read_calls]
-    assert len([item for item in audit if _is_tenant_family(item)]) == TENANT_FAMILIES
-    for statement in [*tenant, *(item for item in audit if _is_tenant_family(item))]:
+    for statement in tenant:
         variable = _record_variable(statement)
         owned = (
             f"({variable}.ownership_scope = 'TENANT'"
@@ -395,9 +407,7 @@ async def test_count_unlabelled_counts_sources_outside_the_known_set() -> None:
     """
     sent = await _sent()
 
-    audit = [
-        statement for statement, _ in sent.unlabelled.read_calls if not _is_tenant_family(statement)
-    ]
+    audit = [statement for statement, _ in sent.unlabelled.read_calls]
     assert len(audit) == LABEL_FAMILIES
     assert {_record_variable(statement) for statement in audit} == {
         "node",
@@ -415,17 +425,64 @@ async def test_count_unlabelled_counts_sources_outside_the_known_set() -> None:
 
 
 @pytest.mark.asyncio
+async def test_count_unlabelled_returns_every_owner_in_one_row() -> None:
+    """Each audit statement collects its counts by owner into one row.
+
+    Kills the mutant that returns one row per owner: FalkorDB silently drops the rows above
+    its ``RESULTSET_SIZE``, 10,000 in its Docker image, so verify would undercount.
+    """
+    sent = await _sent()
+
+    statements = [statement for statement, _ in sent.unlabelled.read_calls]
+    assert [item for item in statements if not item.endswith(BY_OWNER)] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("owner", "counted"),
+    [
+        (("version-marker-1", None, None), 0),
+        ((None, "scope-marker-1", None), 0),
+        ((None, None, "build-marker-1"), 0),
+        (("version-gone", None, None), LABEL_FAMILIES),
+        ((None, "scope-gone", None), LABEL_FAMILIES),
+        ((None, None, "build-gone"), LABEL_FAMILIES),
+        ((None, None, None), LABEL_FAMILIES),
+        (("scope-marker-1", "build-marker-1", "version-marker-1"), LABEL_FAMILIES),
+    ],
+)
+async def test_count_unlabelled_leaves_out_only_the_owners_already_reported(
+    owner: tuple[str | None, str | None, str | None], counted: int
+) -> None:
+    """An owner is left out only by its own field of the reported selection.
+
+    Kills the mutants that leave out a record without a version, scope or build, or that
+    compare an ID with another kind's: such a record would be reported nowhere.
+    """
+    client = _CountingClient(owner=owner)
+
+    unlabelled = await _repository(client).count_unlabelled(
+        known_source_ids={KNOWN_SOURCE}, reported=SELECTION, context=CONTEXT
+    )
+
+    assert unlabelled == counted
+
+
+@pytest.mark.asyncio
 async def test_topology_selection_is_by_build_id_on_the_edge_and_its_target() -> None:
     """TopologyRecord nodes and edges are selected by build, never by document version.
 
     A selected edge is also matched through its target's build, so the read starts from
-    the build's TopologyRecord nodes. The tenant-wide audit names no build.
+    the build's TopologyRecord nodes. The tenant-wide audit names no build, and takes an
+    edge's build as its owner only when its target is of that build too.
 
     Kills the mutant that selects topology records by ``document_version_id``: unified
     entities and their edges carry no version, so verify would fail forever. Kills the
     mutant that drops the target's build filter, which makes every page walk every edge
     into a TopologyRecord: 0.6 s at 400,000 edges, a cost only this test can see. Kills
-    the mutant that adds the build filter to the audit, which has no build to name.
+    the mutant that adds the build filter to the audit, which has no build to name. Kills
+    the mutant that takes an edge's own build as its owner whatever its target: the audit
+    would leave out an edge that no selection reaches.
     """
     sent = await _sent()
 
@@ -443,6 +500,11 @@ async def test_topology_selection_is_by_build_id_on_the_edge_and_its_target() ->
     audit = _label_family(sent.unlabelled.read_calls, TOPOLOGY_MATCH)
     assert {variable for _, variable in audit} == {"record", "link"}
     assert not [statement for statement, _ in audit if "$build_ids" in statement]
+    assert [
+        "CASE WHEN target.build_id = link.build_id THEN link.build_id END AS build_id" in statement
+        for statement, variable in audit
+        if variable == "link"
+    ] == [True]
 
 
 @pytest.mark.asyncio
@@ -459,7 +521,7 @@ async def test_label_reads_run_one_family_each_under_the_client_operation_timeou
     assert not [statement for statement, _ in sent.everything if "UNION" in statement]
     assert len(sent.mislabelled.read_calls) == LABEL_FAMILIES
     assert len(sent.tenant_count.read_calls) == TENANT_FAMILIES
-    assert len(sent.unlabelled.read_calls) == LABEL_FAMILIES + TENANT_FAMILIES
+    assert len(sent.unlabelled.read_calls) == LABEL_FAMILIES
     assert len(sent.stamp.read_calls) == len(RELATIONSHIP_TYPES)
     assert len(sent.tenant_stamp.read_calls) == len(RELATIONSHIP_TYPES)
     limits = {limit for client in sent.clients for limit in client.read_timeouts}
@@ -518,11 +580,10 @@ async def test_label_values_travel_as_parameters() -> None:
             assert value not in statement, value
     for _, parameters in sent.selecting:
         assert {key: parameters[key] for key in LABEL_PAYLOAD_KEYS} == LABELS.payload()
-    for _, parameters in [*sent.tenant, *sent.unlabelled.read_calls]:
-        assert parameters["tenant_id"] == TENANT
-        assert parameters[LABEL_TENANT_KEY] == TENANT
+    for _, parameters in sent.tenant:
+        assert parameters == {"tenant_id": TENANT, LABEL_TENANT_KEY: TENANT}
     for _, parameters in sent.unlabelled.read_calls:
-        assert parameters["known_source_ids"] == [KNOWN_SOURCE]
+        assert parameters == {"tenant_id": TENANT, "known_source_ids": [KNOWN_SOURCE]}
 
 
 @pytest.mark.asyncio
@@ -550,6 +611,52 @@ async def test_a_server_query_timeout_is_a_storage_timeout_naming_the_family(
     assert timed_out.value.context.retryable
     assert isinstance(timed_out.value.__cause__, ResponseError)
     assert len(client.read_calls) == 1
+    for value in (TENANT, *LABELS.payload().values(), *SELECTION.version_ids, KNOWN_SOURCE):
+        assert value not in message
+
+
+class _SilentGraph:
+    """Vendor graph whose answers never arrive within the socket's time limit."""
+
+    async def ro_query(self, statement: str, params: dict[str, Any], *, timeout: int) -> object:
+        """Fail as redis does when a socket read outlives ``socket_timeout``."""
+        raise RedisTimeoutError("Timeout reading from localhost:6379")
+
+    query = ro_query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "operation"),
+    [
+        ("count_mislabelled", "count of knowledge nodes"),
+        ("count_unlabelled", "count of knowledge nodes"),
+        ("count_tenant_records_mislabelled", "count of tenant-label nodes"),
+        ("stamp", "stamp of knowledge nodes"),
+    ],
+)
+async def test_a_socket_timeout_is_a_storage_timeout_naming_the_family(
+    monkeypatch: pytest.MonkeyPatch, method: str, operation: str
+) -> None:
+    """A socket timeout inside a family's statement names the family, as a server one does.
+
+    The socket and the query have the same time limit, so either can end a slow read. The
+    real client runs here, because it translates the socket's timeout first.
+
+    Kills the mutant that translates only FalkorDB's own "Query timed out": the operator
+    then reads "falkordb read failed", which does not say what was slow.
+    """
+    monkeypatch.setattr(client_module, "FalkorDB", FalkorDBWithGraph)
+    client = FalkorDBClient(**client_kwargs())
+    await client.connect()
+    monkeypatch.setattr(client, "_graph", _SilentGraph())
+
+    with pytest.raises(HarborStorageTimeoutError) as timed_out:
+        await _first_count(_repository(client), method)
+
+    message = str(timed_out.value)
+    assert message == f"falkordb graph label {operation} failed: timed out"
+    assert timed_out.value.context.retryable
     for value in (TENANT, *LABELS.payload().values(), *SELECTION.version_ids, KNOWN_SOURCE):
         assert value not in message
 
@@ -611,8 +718,10 @@ async def test_a_graph_never_written_is_a_storage_not_found(method: str) -> None
 
 
 async def _first_count(repository: FalkorKnowledgeGraphRepository, method: str) -> int:
-    """Call one counting method of the port with the test's arguments."""
+    """Call one method of the port with the test's arguments."""
     match method:
+        case "stamp":
+            return await repository.stamp(LABELS, SELECTION, context=CONTEXT)
         case "count_mislabelled":
             return await repository.count_mislabelled(LABELS, SELECTION, context=CONTEXT)
         case "count_unlabelled":

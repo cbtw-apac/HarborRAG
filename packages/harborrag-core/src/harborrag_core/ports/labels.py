@@ -219,6 +219,10 @@ class GraphLabelSelection:
     source_scope_ids: tuple[str, ...] = ()
 
 
+NO_GRAPH_RECORDS = GraphLabelSelection()
+"""The selection that names no graph record."""
+
+
 @runtime_checkable
 class GraphLabelPort(Protocol):
     """Label maintenance of the graph store.
@@ -287,21 +291,32 @@ class GraphLabelPort(Protocol):
         ...
 
     async def count_unlabelled(
-        self, *, known_source_ids: Collection[str], context: StorageOperationContext
+        self,
+        *,
+        known_source_ids: Collection[str],
+        reported: GraphLabelSelection = NO_GRAPH_RECORDS,
+        context: StorageOperationContext,
     ) -> int:
-        """Count the records that must be labelled but are not.
+        """Count the records without a known source label that no other count reported.
 
         Counts records rule GL requires to be labelled whose ``harbor_source_id`` is missing
         or not in ``known_source_ids``. Every TopologyRecord node and topology edge counts.
-        Placeholders and TENANT-owned knowledge records need no source label; they count
-        when their tenant label is missing or names another tenant.
+        Placeholders and TENANT-owned knowledge records need no source label and are never
+        counted; ``count_tenant_records_mislabelled`` reports theirs.
+
+        A record ``reported`` selects is left out. A record whose document version, build
+        or source scope is missing or not selected is counted, so an unsure case is
+        reported twice and never lost.
 
         Args:
             known_source_ids: Source IDs that exist in PostgreSQL.
+            reported: The selections whose ``count_mislabelled`` was above zero in the same
+                run, merged. Never pass one that counted zero or was not counted: its
+                records would then be reported nowhere.
             context: Storage context that scopes the call to its tenant.
 
         Returns:
-            The number of unlabelled records.
+            The number of unlabelled records outside ``reported``.
 
         Raises:
             StorageNotFoundError: The tenant's graph was never written.
