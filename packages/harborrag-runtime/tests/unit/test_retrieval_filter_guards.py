@@ -266,10 +266,10 @@ def test_declared_facets_become_typed_source_field_indexes():
         {
             "tenants": [
                 {
-                    "tenant_id": "AUTA-5",
+                    "tenant_id": "ALPHA-5",
                     "sources": [
                         {
-                            "source_scope_id": "AUTA-5",
+                            "source_scope_id": "ALPHA-5",
                             "facets": [
                                 {"name": "skill_set", "field": "Skill Set"},
                                 {
@@ -291,8 +291,8 @@ def test_declared_facets_become_typed_source_field_indexes():
 
     declared = declared_field_indexes(config)
 
-    assert set(declared) == {"AUTA-5"}
-    assert [(item.path, item.numeric) for item in declared["AUTA-5"]] == [
+    assert set(declared) == {"ALPHA-5"}
+    assert [(item.path, item.numeric) for item in declared["ALPHA-5"]] == [
         ("fields.skill_set", False),
         ("fields.years_of_experience", True),
     ]

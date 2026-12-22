@@ -33,11 +33,11 @@ def _stub() -> GraphNodeRecord:
         node_key="graph-v2-external-source-entity:stub",
         node_kind=KnowledgeNodeKind.SOURCE_ENTITY,
         entity_type=GraphEntityType.JIRA_ISSUE,
-        logical_id="RHR-2687",
+        logical_id="BRAVO-2687",
         ownership_scope=GraphOwnershipScope.SOURCE_SCOPE,
         owner_id="tenant-1",
         source_scope_id="scope-a",
-        title="RHR-2687",
+        title="BRAVO-2687",
         attributes={"placeholder": True, "external": True},
     )
 
@@ -183,4 +183,4 @@ def test_a_stub_read_back_from_the_graph_maps_to_a_node_record() -> None:
     node = KnowledgeGraphMapper.node(row)
 
     assert node.node_key == _stub().node_key
-    assert node.logical_id == "RHR-2687"
+    assert node.logical_id == "BRAVO-2687"

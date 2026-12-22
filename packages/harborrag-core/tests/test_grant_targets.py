@@ -7,9 +7,9 @@ import pytest
 from harborrag_core.schemas.ids import GroupId, ProjectId, SourceId, TenantId, UserId
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
     PROJECT_A,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     CanaryGrant,
     canary_project_id,
@@ -121,10 +121,10 @@ def test_caller_principal_id_names_its_kind(
 
 def test_is_test_tenant_needs_the_prefix_and_a_corpus_tenant() -> None:
     """Only the corpus's own ``CANARY-`` tenants are test tenants."""
-    assert is_test_tenant(CBTW)
+    assert is_test_tenant(TENANT_A)
     assert is_test_tenant(TENANT_B)
     assert not is_test_tenant("CANARY-UNKNOWN")
-    assert not is_test_tenant(CBTW.removeprefix("CANARY-"))
+    assert not is_test_tenant(TENANT_A.removeprefix("CANARY-"))
 
 
 @pytest.mark.parametrize(
@@ -136,13 +136,15 @@ def test_is_test_tenant_needs_the_prefix_and_a_corpus_tenant() -> None:
             id="tenant",
         ),
         pytest.param(
-            CanaryGrant("Engineering", GrantRole.READER, CBTW, project_key=PROJECT_INTERNAL),
-            ResourceRef(TenantId(CBTW), canary_project_id(PROJECT_INTERNAL)),
+            CanaryGrant("Engineering", GrantRole.READER, TENANT_A, project_key=PROJECT_INTERNAL),
+            ResourceRef(TenantId(TENANT_A), canary_project_id(PROJECT_INTERNAL)),
             id="project",
         ),
         pytest.param(
-            CanaryGrant("HR", GrantRole.READER, CBTW, source_key="cpm"),
-            ResourceRef(TenantId(CBTW), canary_project_id(PROJECT_A), canary_source_id("cpm")),
+            CanaryGrant("HR", GrantRole.READER, TENANT_A, source_key="employees"),
+            ResourceRef(
+                TenantId(TENANT_A), canary_project_id(PROJECT_A), canary_source_id("employees")
+            ),
             id="source-under-its-project",
         ),
     ],

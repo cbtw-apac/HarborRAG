@@ -29,21 +29,21 @@ from harborrag_core.security.access_rules import Action
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
-    CBTW,
+    TENANT_A,
     CanaryDocument,
     canary_document_id,
 )
 from harborrag_core.storage import StorageOperationContext
 from harborrag_engine.security import AccessRequest
 from harborrag_runtime.testing.acl_world import (
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
     CanarySearchWorld,
     canary_chunk_id,
 )
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-CPM_CANARY = "CANARY-CPM"
+EMPLOYEES_CANARY = "CANARY-EMPLOYEES"
 ECHOED = "<echoed>"
 """Stands for the ID a response echoes, so a hidden and a missing answer compare equal."""
 ARTIFACT_READS = ("get_artifacts", "get_chunk", "get_reference", "get_all")
@@ -59,16 +59,16 @@ def _canary_document(source_key: str) -> CanaryDocument:
     )
 
 
-CPM = _canary_document("cpm")
-CPM_ACTIVE_VERSION = CPM.superseded_versions + 1
+EMPLOYEES = _canary_document("employees")
+EMPLOYEES_ACTIVE_VERSION = EMPLOYEES.superseded_versions + 1
 
 
 @dataclass(frozen=True)
 class _Surface:
-    """One read by ID: the ID of the active CPM canary, the read, and its missing answer.
+    """One read by ID: the ID of the active EMPLOYEES canary, the read, and its missing answer.
 
     Attributes:
-        known_id: ID the read takes for the CPM canary document's active version.
+        known_id: ID the read takes for the EMPLOYEES canary document's active version.
         read: Reads one ID as a caller and returns the answer with its echoed IDs replaced.
         missing: The answer to an ID that does not exist.
     """
@@ -106,16 +106,18 @@ async def _read_document_metadata(
 
 SURFACES = {
     "evidence": _Surface(
-        canary_chunk_id(CPM, CPM_ACTIVE_VERSION),
+        canary_chunk_id(EMPLOYEES, EMPLOYEES_ACTIVE_VERSION),
         _read_evidence,
         EvidenceReadItem(ECHOED, "unavailable"),
     ),
     "document_context": _Surface(
-        str(canary_document_id(CPM)),
+        str(canary_document_id(EMPLOYEES)),
         _read_document_context,
         DocumentContextResponse(ECHOED, "unavailable", ECHOED),
     ),
-    "document_metadata": _Surface(str(canary_document_id(CPM)), _read_document_metadata, None),
+    "document_metadata": _Surface(
+        str(canary_document_id(EMPLOYEES)), _read_document_metadata, None
+    ),
 }
 
 
@@ -137,12 +139,12 @@ def _artifact_reads(world: CanarySearchWorld) -> int:
 
 @pytest.mark.parametrize("surface", list(SURFACES))
 async def test_by_id_out_of_grant_equals_missing(world: CanarySearchWorld, surface: str) -> None:
-    """``eng.user`` reading the CPM canary gets exactly the answer to an ID that does not exist.
+    """``eng.user`` reading the EMPLOYEES canary gets exactly the answer to an ID that does not exist.
 
     The final check runs before any chunk content is read, and ``hr.user``, who holds the
-    CPM grant, reads the same ID.
+    EMPLOYEES grant, reads the same ID.
 
-    Mutants killed: the final check skipped, which returns the CPM text or metadata; a
+    Mutants killed: the final check skipped, which returns the EMPLOYEES text or metadata; a
     distinct ``"denied"`` availability or outcome; the check moved after the chunk read.
     """
     read = SURFACES[surface]
@@ -152,7 +154,7 @@ async def test_by_id_out_of_grant_equals_missing(world: CanarySearchWorld, surfa
     missing = await read.read(world, eng, _random_id())
 
     assert hidden == missing == read.missing
-    assert CPM_CANARY not in repr(hidden)
+    assert EMPLOYEES_CANARY not in repr(hidden)
     assert world.store.calls["document_facts"] >= 1
     assert _artifact_reads(world) == 0
     granted = await read.read(world, await _reader_access(world, "hr.user"), read.known_id)
@@ -160,7 +162,7 @@ async def test_by_id_out_of_grant_equals_missing(world: CanarySearchWorld, surfa
 
 
 async def test_superseded_version_by_id_is_unavailable(world: CanarySearchWorld) -> None:
-    """``hr.user`` reading version 1 of the CPM canary gets it as unavailable, read from nothing.
+    """``hr.user`` reading version 1 of the EMPLOYEES canary gets it as unavailable, read from nothing.
 
     The final check drops the superseded point before its document's snapshot or artifacts
     are read; the active version 2 of the same document reads as available.
@@ -169,18 +171,18 @@ async def test_superseded_version_by_id_is_unavailable(world: CanarySearchWorld)
     which reads the superseded point's document artifacts before anything checks the version.
     """
     hr = await _reader_access(world, "hr.user")
-    superseded = canary_chunk_id(CPM, 1)
+    superseded = canary_chunk_id(EMPLOYEES, 1)
 
     item = await _read_evidence(world, hr, superseded)
 
     assert item == EvidenceReadItem(ECHOED, "unavailable")
-    assert STALE_CPM_TOKEN not in repr(item)
+    assert STALE_EMPLOYEES_TOKEN not in repr(item)
     assert world.store.calls["document_facts"] >= 1
     assert sum(world.artifacts.calls.values()) == 0
-    active = await _read_evidence(world, hr, canary_chunk_id(CPM, CPM_ACTIVE_VERSION))
+    active = await _read_evidence(world, hr, canary_chunk_id(EMPLOYEES, EMPLOYEES_ACTIVE_VERSION))
     assert isinstance(active, EvidenceReadItem)
     assert active.availability == "available"
-    assert CPM_CANARY in str(active.text)
+    assert EMPLOYEES_CANARY in str(active.text)
 
 
 @pytest.mark.parametrize("surface", list(SURFACES))
@@ -194,11 +196,11 @@ async def test_by_id_read_without_scope_is_unavailable_without_any_store_read(
 
     Mutants killed: the scope check removed or moved after the first store read, which reads
     Qdrant, the snapshots or the permission store for a caller who may read nothing; a
-    missing scope treated as the whole tenant, which reads the CPM canary.
+    missing scope treated as the whole tenant, which reads the EMPLOYEES canary.
     """
     read = SURFACES[surface]
     access = (
-        AccessContext(principal_id="user:usr_canary_noscope", tenant_id=TenantId(CBTW))
+        AccessContext(principal_id="user:usr_canary_noscope", tenant_id=TenantId(TENANT_A))
         if scope_kind == "missing"
         else await _reader_access(world, "nogroup.user")
     )
@@ -214,7 +216,7 @@ async def test_by_id_read_without_scope_is_unavailable_without_any_store_read(
 def _read_target(read: _Surface, kind: str) -> tuple[str, str]:
     """Return the key that reads and the ID it reads, for a granted, hidden or missing ID.
 
-    ``granted`` and ``hidden`` read the active CPM canary, as ``hr.user`` and ``eng.user``.
+    ``granted`` and ``hidden`` read the active EMPLOYEES canary, as ``hr.user`` and ``eng.user``.
     ``missing`` reads an ID that does not exist, as ``eng.user``.
     """
     match kind:
@@ -284,7 +286,7 @@ async def test_document_context_version_changed_is_only_reported_after_the_check
     Mutant killed: the version comparison placed before the check, which tells a caller that
     an ungranted document exists and names its active version.
     """
-    document_id = str(canary_document_id(CPM))
+    document_id = str(canary_document_id(EMPLOYEES))
     request = DocumentContextRequest(
         await _reader_access(world, "eng.user"),
         document_id,

@@ -32,7 +32,7 @@ pytestmark = [
 ]
 
 CANDIDATES = 1000
-HR_SOURCES = frozenset({"cpm", "rhr"})
+HR_SOURCES = frozenset({"employees", "recruiting"})
 SEARCH_TOOL = "vector_search"
 
 
@@ -169,17 +169,17 @@ async def test_revoked_grant_invisible_after_ttl_over_sql(
     clock = FakeClock()
     service = _service(permission_world, clock)
     raw = permission_world.raw_keys["hr.user"]
-    cpm = str(canary_source_id("cpm"))
+    employees = str(canary_source_id("employees"))
     await service.context_for_key(raw)
-    await permission_world.revoke_grant("HR", "cpm")
+    await permission_world.revoke_grant("HR", "employees")
     before = permission_world.round_trips()
 
     clock.advance(59)
-    assert cpm in _granted_source_ids(await service.context_for_key(raw))
+    assert employees in _granted_source_ids(await service.context_for_key(raw))
     assert permission_world.round_trips() == before
 
     clock.advance(2)
-    assert cpm not in _granted_source_ids(await service.context_for_key(raw))
+    assert employees not in _granted_source_ids(await service.context_for_key(raw))
     assert permission_world.round_trips() == before + 1
 
 

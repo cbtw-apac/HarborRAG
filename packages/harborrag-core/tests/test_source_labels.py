@@ -11,12 +11,14 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 def test_source_labels_payload_uses_harbor_keys() -> None:
     """The label payload uses the harbor-prefixed keys, in the declared key order."""
-    labels = SourceLabels(tenant_id="CANARY-CBTW", project_id="prj_a", source_id="src_cpm")
+    labels = SourceLabels(
+        tenant_id="CANARY-TENANT-A", project_id="prj_a", source_id="src_employees"
+    )
 
     assert labels.payload() == {
-        "harbor_tenant_id": "CANARY-CBTW",
+        "harbor_tenant_id": "CANARY-TENANT-A",
         "harbor_project_id": "prj_a",
-        "harbor_source_id": "src_cpm",
+        "harbor_source_id": "src_employees",
     }
     assert tuple(labels.payload()) == LABEL_PAYLOAD_KEYS
 

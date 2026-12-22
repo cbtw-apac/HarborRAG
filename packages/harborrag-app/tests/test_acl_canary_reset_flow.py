@@ -24,7 +24,7 @@ from harborrag_app.cli.acl_canary_sink import CANARY_FOLDER
 from harborrag_core.contracts.errors import HarborError, HarborPreconditionFailedError
 from harborrag_core.ports.canary import CanarySourceSink
 from harborrag_core.security.access_admin import MAX_ADMIN_PAGE_LIMIT
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CBTW, TENANT_B
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, TENANT_B
 from harborrag_core.security.grants import CallerAccess, CallerKind
 from harborrag_engine.security import (
     CanaryResetTools,
@@ -207,7 +207,7 @@ def test_foreign_source_in_a_canary_tenant_refuses_the_reset_before_any_write(
     Mutants killed: the sink's listing narrowed to local-file connections, or to one
     project, which hides the source from the guard.
     """
-    world.stack.add_connection(CBTW, project, "rogue", source_type=source_type)
+    world.stack.add_connection(TENANT_A, project, "rogue", source_type=source_type)
 
     code, err = world.run(capsys)
 
@@ -299,15 +299,15 @@ def test_unwritable_folder_of_a_later_tenant_refuses_before_any_key_is_revoked(
     assert _still_valid(world, first.values())
 
 
-@pytest.mark.parametrize("key", ["cpm", "extra"])
+@pytest.mark.parametrize("key", ["employees", "extra"])
 def test_same_key_in_a_foreign_project_blocks_reset(
     world: _World, capsys: pytest.CaptureFixture[str], key: str
 ) -> None:
     """Connection names are unique only inside a project, including removable extras."""
-    world.stack.add_connection(CBTW, "unrelated", key)
+    world.stack.add_connection(TENANT_A, "unrelated", key)
     code, err = world.run(capsys)
     assert code == 2 and "foreign_source" in err
-    assert (CBTW, "unrelated", key) in world.stack.held
+    assert (TENANT_A, "unrelated", key) in world.stack.held
     assert set(world.stack.operation_ids()) <= {"get_connection", "list_connections"}
     assert not world.keys_file.exists()
 
@@ -317,8 +317,8 @@ def test_later_blocker_prevents_earlier_repair(
     world: _World, capsys: pytest.CaptureFixture[str], blocker: str
 ) -> None:
     """All tenants pass the read checks before the first ETag repair."""
-    world.stack.projects.add((CBTW, "canary-project-a"))
-    drifted = world.stack.add_connection(CBTW, "canary-project-a", "cpm")
+    world.stack.projects.add((TENANT_A, "canary-project-a"))
+    drifted = world.stack.add_connection(TENANT_A, "canary-project-a", "employees")
     before = drifted.etag
     if blocker == "foreign":
         world.stack.add_connection(TENANT_B, "another", "rogue")
@@ -334,7 +334,7 @@ def test_non_local_extra_cannot_be_purged(
     world: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Even a removable name must point to a local canary connection."""
-    ref = (CBTW, "canary-internal-eng", "extra")
+    ref = (TENANT_A, "canary-internal-eng", "extra")
     world.stack.add_connection(*ref, source_type="confluence")
     code, err = world.run(capsys)
     assert code == 4 and "confluence" in err
@@ -347,7 +347,7 @@ def test_local_extra_is_removed_without_repair(
     world: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A local extra in its own project is eligible for removal even with stale settings."""
-    ref = (CBTW, "canary-internal-eng", "extra")
+    ref = (TENANT_A, "canary-internal-eng", "extra")
     extra = world.stack.add_connection(*ref)
     before = extra.etag
     code, err = world.run(capsys)

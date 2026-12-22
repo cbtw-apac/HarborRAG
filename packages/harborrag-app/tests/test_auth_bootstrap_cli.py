@@ -40,7 +40,7 @@ from harborrag_runtime.security import access_operations, api_key_operations
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
-TENANT = "CANARY-CBTW"
+TENANT = "CANARY-TENANT-A"
 CLI_BOUNDARY_LOGGER = "harborrag.app.cli.invoke"
 ACL_TABLES = (
     "tenants",
@@ -117,7 +117,7 @@ def _audit_actions(database: Path) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize(
     "tenant",
-    ["", " CANARY-CBTW", "CANARY-CBTW ", "*", PLATFORM_TENANT_ID, "T" * 129],
+    ["", " CANARY-TENANT-A", "CANARY-TENANT-A ", "*", PLATFORM_TENANT_ID, "T" * 129],
     ids=["blank", "leading-space", "trailing-space", "all-tenants", "platform", "129-chars"],
 )
 def test_malformed_tenant_is_refused_before_any_file_or_row(
@@ -126,7 +126,7 @@ def test_malformed_tenant_is_refused_before_any_file_or_row(
     """The padded tenant the review probed no longer bootstraps a second admin.
 
     The real tenant is bootstrapped first, so a padded one would be a second admin that MCP
-    reads as ``CANARY-CBTW``. Mutants killed: the command's early tenant check removed, so
+    reads as ``CANARY-TENANT-A``. Mutants killed: the command's early tenant check removed, so
     the secret file's directory is created for a refused request; and that check removed
     together with the engine's, so the padded run exits 0 (``*`` then fails only on the
     database check, as an unattributed reference error).

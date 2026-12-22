@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import pytest
 
-from harborrag_core.security.canary_corpus import CANARY_CORPUS, CBTW, canary_document_id
+from harborrag_core.security.canary_corpus import CANARY_CORPUS, TENANT_A, canary_document_id
 from harborrag_runtime.application.chat import ChatClientMixin, ChatExecutionOptions
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 from harborrag_runtime.testing.acl_world import (
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
     CanarySearchWorld,
     canary_connection_catalog,
 )
@@ -64,15 +64,15 @@ async def test_chat_prompt_and_citations_hold_only_checked_passages(
     expected = next(item for item in CANARY_CORPUS.expected if item.key_name == "eng.user")
 
     response = await app.chat_completion(
-        "CANARY-CPM CANARY-TECH CANARY-ARCH",
-        tenant_id=CBTW,
+        "CANARY-EMPLOYEES CANARY-TECH CANARY-ARCH",
+        tenant_id=TENANT_A,
         principal_id=caller.caller.principal_id,
         options=ChatExecutionOptions(access=caller, mode="instant"),
     )
 
     evidence = str(chat.requests[-1].messages[-1].content).rsplit("\n\nQuestion: ", 1)[0]
     assert {token for token in expected.never_find if token in evidence} == set()
-    assert STALE_CPM_TOKEN not in evidence
+    assert STALE_EMPLOYEES_TOKEN not in evidence
     assert "CANARY-TECH" in evidence
     assert "CANARY-ARCH" in evidence
     citations = response.data["citations"]

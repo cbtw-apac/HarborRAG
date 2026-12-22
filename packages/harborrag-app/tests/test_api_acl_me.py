@@ -21,7 +21,7 @@ from harborrag_app.api.settings import ApiSettings
 from harborrag_core.contracts.access import CallerSummary
 from harborrag_core.ports.conversation import ConversationIdentity
 from harborrag_core.schemas.ids import TenantId, new_grant_id
-from harborrag_core.security.canary_corpus import CBTW, PROJECT_A, TENANT_B, canary_source_id
+from harborrag_core.security.canary_corpus import PROJECT_A, TENANT_A, TENANT_B, canary_source_id
 from harborrag_core.security.grants import Grant, GrantRole, ResourceRef
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
@@ -68,18 +68,18 @@ def test_me_hr_user_shows_user_groups_and_grants(client: TestClient, access: Acc
     assert body["principal_id"] == f"user:{user_id}"
     assert body["caller_kind"] == "user"
     assert body["key_id"] == store.key_id("hr.user")
-    assert body["tenant_id"] == CBTW == "CANARY-CBTW"
+    assert body["tenant_id"] == TENANT_A == "CANARY-TENANT-A"
     assert body["group_ids"] == sorted([hr, recruitment])
     grants = body["grants"]
     assert isinstance(grants, list)
     assert {(grant["group_id"], grant["source_id"]) for grant in grants} == {
-        (hr, canary_source_id("cpm")),
-        (hr, canary_source_id("rhr")),
-        (recruitment, canary_source_id("rhr")),
+        (hr, canary_source_id("employees")),
+        (hr, canary_source_id("recruiting")),
+        (recruitment, canary_source_id("recruiting")),
     }
     assert all(
         grant["project_id"] == PROJECT_A
-        and grant["tenant_id"] == CBTW
+        and grant["tenant_id"] == TENANT_A
         and grant["all_tenants"] is False
         and grant["role"] == "reader"
         for grant in grants
@@ -201,7 +201,9 @@ def test_moved_key_acts_as_its_old_owner_on_me_and_in_chat(
     store.set_legacy_owner("tenantb.user", "user-alex")
     service = MockAppService()
     asyncio.run(
-        service.conversations.create(ConversationIdentity(CBTW, "mcp", "ses_moved", "user-alex"))
+        service.conversations.create(
+            ConversationIdentity(TENANT_A, "mcp", "ses_moved", "user-alex")
+        )
     )
     monkeypatch.setattr(api_app, "select_app_service", lambda: (service, "test"))
     body = {"session_id": "ses_moved", "message": "What changed?", "mode": "instant"}

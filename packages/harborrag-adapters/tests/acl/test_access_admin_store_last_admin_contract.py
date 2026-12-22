@@ -40,8 +40,8 @@ from harborrag_core.security.access_admin import (
 )
 from harborrag_core.security.canary_corpus import (
     CANARY_ISSUED_AT,
-    CBTW,
     PROJECT_INTERNAL,
+    TENANT_A,
     TENANT_B,
     canary_project_id,
 )
@@ -51,7 +51,7 @@ from .conftest import POSTGRES_WORLD, AdminWorld
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-CBTW_ID = TenantId(CBTW)
+TENANT_A_ID = TenantId(TENANT_A)
 TENANT_B_ID = TenantId(TENANT_B)
 AT = CANARY_ISSUED_AT + timedelta(days=1)
 OPERATOR = AuditActor.system("test-operator")
@@ -67,15 +67,15 @@ async def _apply(world: AdminWorld, change: AccessChange) -> bool:
 
 async def _tenant_admin_grant(world: AdminWorld, group_name: str = ADMIN_GROUP) -> GrantId:
     """Return the ID of the one grant the group holds, its tenant-wide admin grant."""
-    caller = Caller(CallerKind.SERVICE, world.group_id(group_name), CBTW_ID)
+    caller = Caller(CallerKind.SERVICE, world.group_id(group_name), TENANT_A_ID)
     _, grants = await world.reader.caller_grants(caller)
     (grant,) = grants
-    assert (grant.role, grant.target) == (GrantRole.ADMIN, ResourceRef(CBTW_ID))
+    assert (grant.role, grant.target) == (GrantRole.ADMIN, ResourceRef(TENANT_A_ID))
     return grant.grant_id
 
 
 async def _new_user(world: AdminWorld, email: str) -> UserId:
-    user = NewUser(CBTW_ID, new_user_id(), email, "Synthetic Person")
+    user = NewUser(TENANT_A_ID, new_user_id(), email, "Synthetic Person")
     await _apply(world, user)
     return user.user_id
 
@@ -144,7 +144,7 @@ async def test_removing_the_last_admin_member_is_in_use_and_writes_nothing(
     tenant is left with no admin and ``bootstrap-admin --reissue`` answers 404.
     """
     admin = admin_world.user_id("acl.admin")
-    change = MembershipRemoval(CBTW_ID, admin_world.group_id(ADMIN_GROUP), admin)
+    change = MembershipRemoval(TENANT_A_ID, admin_world.group_id(ADMIN_GROUP), admin)
 
     await _assert_refused(admin_world, change, _admins(admin_world, admin))
 
@@ -160,10 +160,10 @@ async def test_revoking_the_last_tenant_admin_grant_is_in_use_and_writes_nothing
 
     await _assert_refused(
         admin_world,
-        GrantRevocation(CBTW_ID, grant_id),
+        GrantRevocation(TENANT_A_ID, grant_id),
         _admins(admin_world, admin_world.user_id("acl.admin")),
     )
-    assert await admin_world.store.find_grant(CBTW_ID, grant_id) is not None
+    assert await admin_world.store.find_grant(TENANT_A_ID, grant_id) is not None
 
 
 @pytest.mark.parametrize("decoy", ["memberless_admin_group", "project_admin", "tenant_reader"])
@@ -180,20 +180,20 @@ async def test_a_user_who_is_no_tenant_admin_keeps_nothing_administrable(
     other = await _new_user(admin_world, "decoy.user@example.com")
     match decoy:
         case "memberless_admin_group":
-            await _new_group(admin_world, "Empty-Admins", target=ResourceRef(CBTW_ID))
+            await _new_group(admin_world, "Empty-Admins", target=ResourceRef(TENANT_A_ID))
         case "project_admin":
-            project = ResourceRef(CBTW_ID, canary_project_id(PROJECT_INTERNAL))
+            project = ResourceRef(TENANT_A_ID, canary_project_id(PROJECT_INTERNAL))
             await _new_group(admin_world, "Project-Admins", target=project, members=(other,))
         case "tenant_reader":
             await _new_group(
                 admin_world,
                 "Tenant-Readers",
-                target=ResourceRef(CBTW_ID),
+                target=ResourceRef(TENANT_A_ID),
                 role=GrantRole.READER,
                 members=(other,),
             )
     admin = admin_world.user_id("acl.admin")
-    change = MembershipRemoval(CBTW_ID, admin_world.group_id(ADMIN_GROUP), admin)
+    change = MembershipRemoval(TENANT_A_ID, admin_world.group_id(ADMIN_GROUP), admin)
 
     await _assert_refused(admin_world, change, _admins(admin_world, admin))
 
@@ -222,26 +222,26 @@ async def test_removal_succeeds_while_another_tenant_admin_remains(
     match companion:
         case "same_group":
             other = await _new_user(admin_world, "second.admin@example.com")
-            await _apply(admin_world, NewMembership(CBTW_ID, admin_group, other))
+            await _apply(admin_world, NewMembership(TENANT_A_ID, admin_group, other))
         case "other_group":
             other = await _new_user(admin_world, "second.admin@example.com")
             await _new_group(
-                admin_world, "Second-Admins", target=ResourceRef(CBTW_ID), members=(other,)
+                admin_world, "Second-Admins", target=ResourceRef(TENANT_A_ID), members=(other,)
             )
         case "same_user_in_other_group":
             await _new_group(
-                admin_world, "Second-Admins", target=ResourceRef(CBTW_ID), members=(admin,)
+                admin_world, "Second-Admins", target=ResourceRef(TENANT_A_ID), members=(admin,)
             )
     removal: AccessChange = (
-        MembershipRemoval(CBTW_ID, admin_group, admin)
+        MembershipRemoval(TENANT_A_ID, admin_group, admin)
         if change == "member"
-        else GrantRevocation(CBTW_ID, await _tenant_admin_grant(admin_world))
+        else GrantRevocation(TENANT_A_ID, await _tenant_admin_grant(admin_world))
     )
-    audit_before = len(await admin_world.audit_rows(CBTW_ID))
+    audit_before = len(await admin_world.audit_rows(TENANT_A_ID))
 
     assert await _apply(admin_world, removal) is True
 
-    assert len(await admin_world.audit_rows(CBTW_ID)) == audit_before + 1
+    assert len(await admin_world.audit_rows(TENANT_A_ID)) == audit_before + 1
 
 
 @pytest.mark.parametrize("change", ["member", "grant"])
@@ -300,23 +300,23 @@ async def test_an_all_tenants_admin_grant_counts_as_a_tenant_admin(
     not be ALL, which refuses ``acl.admin`` leaving and then lets the last ALL admin go.
     """
     other = await _new_user(admin_world, "all.admin@example.com")
-    group = NewGroup(CBTW_ID, new_group_id(), "All-Admins")
+    group = NewGroup(TENANT_A_ID, new_group_id(), "All-Admins")
     all_grant = Grant(
-        new_grant_id(), group.group_id, ResourceRef(CBTW_ID, all_tenants=True), GrantRole.ADMIN
+        new_grant_id(), group.group_id, ResourceRef(TENANT_A_ID, all_tenants=True), GrantRole.ADMIN
     )
     await _apply(admin_world, group)
     await admin_world.seed_grant(all_grant)
-    await _apply(admin_world, NewMembership(CBTW_ID, group.group_id, other))
+    await _apply(admin_world, NewMembership(TENANT_A_ID, group.group_id, other))
     admin = admin_world.user_id("acl.admin")
 
     left = await _apply(
-        admin_world, MembershipRemoval(CBTW_ID, admin_world.group_id(ADMIN_GROUP), admin)
+        admin_world, MembershipRemoval(TENANT_A_ID, admin_world.group_id(ADMIN_GROUP), admin)
     )
 
     assert left is True
     await _assert_refused(
         admin_world,
-        GrantRevocation(CBTW_ID, all_grant.grant_id),
+        GrantRevocation(TENANT_A_ID, all_grant.grant_id),
         {"admin_group_ids": [group.group_id], "admin_user_ids": [other]},
     )
 
@@ -336,11 +336,14 @@ async def test_concurrent_removals_of_the_last_two_admins_leave_one(
     survivor = admin_world.user_id("acl.admin")
     for round_number in range(CONCURRENT_ROUNDS):
         newcomer = await _new_user(admin_world, f"admin.{round_number}@example.com")
-        await _apply(admin_world, NewMembership(CBTW_ID, admin_group, newcomer))
+        await _apply(admin_world, NewMembership(TENANT_A_ID, admin_group, newcomer))
         pair = (survivor, newcomer)
 
         outcomes = await asyncio.gather(
-            *(_apply(admin_world, MembershipRemoval(CBTW_ID, admin_group, user)) for user in pair),
+            *(
+                _apply(admin_world, MembershipRemoval(TENANT_A_ID, admin_group, user))
+                for user in pair
+            ),
             return_exceptions=True,
         )
 
@@ -349,7 +352,7 @@ async def test_concurrent_removals_of_the_last_two_admins_leave_one(
         assert len(refused) == 1, outcomes
         survivor = pair[outcomes.index(refused[0])]
         assert refused[0].details == _admins(admin_world, survivor)
-    members = await admin_world.store.list_members(CBTW_ID, admin_group, limit=10, after=None)
+    members = await admin_world.store.list_members(TENANT_A_ID, admin_group, limit=10, after=None)
     assert [member.user_id for member in members.items] == [survivor]
 
 
@@ -390,14 +393,16 @@ async def test_concurrent_member_removal_and_grant_revocation_leave_one_admin(
         group_id, grant_id = await _new_group(
             admin_world,
             f"Round-{round_number}-Admins",
-            target=ResourceRef(CBTW_ID),
+            target=ResourceRef(TENANT_A_ID),
             members=(user_id,),
         )
         newcomer = _AdminPath(group_id, grant_id, user_id)
 
         outcomes = await asyncio.gather(
-            _apply(admin_world, MembershipRemoval(CBTW_ID, survivor.group_id, survivor.user_id)),
-            _apply(admin_world, GrantRevocation(CBTW_ID, newcomer.grant_id)),
+            _apply(
+                admin_world, MembershipRemoval(TENANT_A_ID, survivor.group_id, survivor.user_id)
+            ),
+            _apply(admin_world, GrantRevocation(TENANT_A_ID, newcomer.grant_id)),
             return_exceptions=True,
         )
 

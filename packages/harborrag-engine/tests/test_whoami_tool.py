@@ -21,7 +21,7 @@ from harborrag_engine.tools.whoami import WHOAMI_OUTPUT_SCHEMA, WHOAMI_TOOL, Who
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 KEY_NAMES = tuple(key.name for key in CANARY_CORPUS.keys)
-CBTW = TenantId("CANARY-CBTW")
+TENANT_A = TenantId("CANARY-TENANT-A")
 STRANGER = "user:usr_x"
 
 
@@ -46,7 +46,7 @@ async def test_whoami_returns_the_caller_summary(
     """Kills: a summary built from ``AccessContext`` alone, without groups or grants."""
     hr = await _caller(world, "hr.user")
     context = ToolInvocationContext(
-        access=AccessContext(principal_id=hr.caller.principal_id, tenant_id=CBTW), caller=hr
+        access=AccessContext(principal_id=hr.caller.principal_id, tenant_id=TENANT_A), caller=hr
     )
 
     result = await WhoAmITool().call({}, principal_id=hr.caller.principal_id, context=context)
@@ -60,7 +60,7 @@ async def test_whoami_returns_the_caller_summary(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "context",
-    [None, ToolInvocationContext(access=AccessContext(principal_id=STRANGER, tenant_id=CBTW))],
+    [None, ToolInvocationContext(access=AccessContext(principal_id=STRANGER, tenant_id=TENANT_A))],
     ids=["no_context", "no_caller"],
 )
 async def test_whoami_without_a_caller_is_unauthenticated(

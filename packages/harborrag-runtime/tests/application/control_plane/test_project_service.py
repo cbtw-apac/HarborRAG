@@ -19,7 +19,7 @@ from harborrag_core.domain.job import Job
 from harborrag_core.domain.project import Project
 from harborrag_core.ingestion import IngestionTaskState
 from harborrag_core.schemas.ids import new_grant_id
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 from harborrag_core.testing.control_plane_fakes import (
     FakeConnectionRepository,
     FakeJobRepository,
@@ -266,14 +266,16 @@ async def test_a_cascade_that_hits_a_failure_finishes_on_resume(services: Servic
     assert await control_plane.projects.get("demo", tenant_ids=None) is None
 
 
-DELETED_KEY = ConnectionKey(CBTW, "demo", "demo-wiki")
-LIVE_KEY = ConnectionKey(CBTW, "demo", "demo-tickets")
+DELETED_KEY = ConnectionKey(TENANT_A, "demo", "demo-wiki")
+LIVE_KEY = ConnectionKey(TENANT_A, "demo", "demo-tickets")
 
 
 async def _project_with_deleted_connection(services: Services, *, live: bool) -> None:
     """Create project ``demo`` with a connection deleted without purge, and a live one if asked."""
     projects, connections, *_ = services
-    await projects.put(tenant_id=CBTW, project_id="demo", name="DEMO", description=None, actor="u")
+    await projects.put(
+        tenant_id=TENANT_A, project_id="demo", name="DEMO", description=None, actor="u"
+    )
     await connections.put(DELETED_KEY, JIRA_WRITE, actor="u")
     await connections.delete(DELETED_KEY, actor="u")
     if live:
@@ -303,7 +305,7 @@ async def test_project_removal_purges_its_deleted_connections(
     await _project_with_deleted_connection(services, live=path == "cascade")
 
     job_id = await projects.delete(
-        tenant_id=CBTW, project_id="demo", actor="u", cascade=path == "cascade"
+        tenant_id=TENANT_A, project_id="demo", actor="u", cascade=path == "cascade"
     )
     await connections.aclose()
 
@@ -325,10 +327,10 @@ async def test_a_project_whose_deleted_connection_fails_to_purge_is_kept(
     removal.fail = True
 
     with pytest.raises(HarborUnavailableError):
-        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+        await projects.delete(tenant_id=TENANT_A, project_id="demo", actor="u")
     kept = await control_plane.projects.get("demo", tenant_ids=None)
     deleted_after_failure = await _deleted_rows(control_plane)
-    retried = await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    retried = await projects.delete(tenant_id=TENANT_A, project_id="demo", actor="u")
 
     assert kept is not None
     assert len(deleted_after_failure) == 1
@@ -366,7 +368,7 @@ async def test_a_connection_revived_after_the_listing_keeps_its_data_and_the_pro
     removals_before = list(removal.calls)
 
     with pytest.raises(HarborUnavailableError):
-        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+        await projects.delete(tenant_id=TENANT_A, project_id="demo", actor="u")
     await connections.aclose()
 
     revived = await connections.stored(DELETED_KEY)
@@ -376,7 +378,7 @@ async def test_a_connection_revived_after_the_listing_keeps_its_data_and_the_pro
     assert revived.status == "active"
     assert removal.calls == removals_before
     assert revived.secret_refs
-    assert all((CBTW, ref) in secrets.values for ref in revived.secret_refs)
+    assert all((TENANT_A, ref) in secrets.values for ref in revived.secret_refs)
     assert await control_plane.projects.get("demo", tenant_ids=None) is not None
 
 
@@ -398,7 +400,7 @@ async def test_a_purge_held_by_another_pass_is_left_deleting_not_restored(
     source_key = deleted[0].source_key
     recovery = RemovalHold(
         control_plane=control_plane,
-        tenant_id=CBTW,
+        tenant_id=TENANT_A,
         source_key=source_key,
         job_id="",
         holder="recovery-process",
@@ -407,10 +409,12 @@ async def test_a_purge_held_by_another_pass_is_left_deleting_not_restored(
     removals_before = list(removal.calls)
 
     with pytest.raises(HarborUnavailableError):
-        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+        await projects.delete(tenant_id=TENANT_A, project_id="demo", actor="u")
     await connections.aclose()
 
-    row = await control_plane.connections.get_by_source_key(tenant_id=CBTW, source_key=source_key)
+    row = await control_plane.connections.get_by_source_key(
+        tenant_id=TENANT_A, source_key=source_key
+    )
     assert row is not None and row.status == "deleting"
     assert removal.calls == removals_before
     assert await control_plane.projects.get("demo", tenant_ids=None) is not None
@@ -432,7 +436,7 @@ async def test_a_cascade_waits_for_a_deleted_connection_that_fails_to_purge(
     await _project_with_deleted_connection(services, live=True)
     removal.fail = True
 
-    job_id = await projects.delete(tenant_id=CBTW, project_id="demo", actor="u", cascade=True)
+    job_id = await projects.delete(tenant_id=TENANT_A, project_id="demo", actor="u", cascade=True)
     await connections.aclose()
     assert job_id is not None
     interrupted = await control_plane.jobs.get(job_id, tenant_ids=None)
@@ -468,7 +472,7 @@ async def test_deleting_a_granted_project_is_refused_up_front(
     removals_before = len(removal.calls)
 
     with pytest.raises(HarborInUseError) as refused:
-        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u", cascade=cascade)
+        await projects.delete(tenant_id=TENANT_A, project_id="demo", actor="u", cascade=cascade)
     await connections.aclose()
 
     assert refused.value.details == {"grant_ids": grants}
@@ -493,7 +497,7 @@ async def test_deleting_a_project_no_grant_names_still_removes_it(
     projects, connections, control_plane, _ = services
     await _project_with_deleted_connection(services, live=False)
 
-    job_id = await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+    job_id = await projects.delete(tenant_id=TENANT_A, project_id="demo", actor="u")
     await connections.aclose()
 
     assert job_id is None
@@ -516,7 +520,7 @@ async def test_a_cascade_claims_deleted_connections_so_none_is_revived_meanwhile
     projects, connections, control_plane, _ = services
     await _project_with_deleted_connection(services, live=True)
 
-    await projects.delete(tenant_id=CBTW, project_id="demo", actor="u", cascade=True)
+    await projects.delete(tenant_id=TENANT_A, project_id="demo", actor="u", cascade=True)
     with pytest.raises(ConnectionUnavailableError):
         await connections.put(DELETED_KEY, JIRA_WRITE, actor="u_ops")
     await connections.aclose()
@@ -541,7 +545,7 @@ async def test_deleting_a_project_when_the_grants_cannot_be_read_keeps_everythin
     removals_before = len(removal.calls)
 
     with pytest.raises(HarborAuthorizationUnavailableError):
-        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u")
+        await projects.delete(tenant_id=TENANT_A, project_id="demo", actor="u")
     await connections.aclose()
 
     assert len(removal.calls) == removals_before
@@ -560,7 +564,9 @@ async def test_a_cascade_leaves_a_connection_ingesting_since_it_began_for_a_late
     """
     runs = Runs()
     projects, connections, control_plane, removal = _services(runs)
-    await projects.put(tenant_id=CBTW, project_id="demo", name="DEMO", description=None, actor="u")
+    await projects.put(
+        tenant_id=TENANT_A, project_id="demo", name="DEMO", description=None, actor="u"
+    )
     await connections.put(LIVE_KEY, JIRA_WRITE, actor="u")
     runs.active = running_task("ing_running", IngestionTaskState.RUNNING)
     project = await control_plane.projects.get("demo", tenant_ids=None)
@@ -570,7 +576,7 @@ async def test_a_cascade_leaves_a_connection_ingesting_since_it_began_for_a_late
             source_id="demo",
             project_id="demo",
             job_type="delete_project",
-            tenant_id=CBTW,
+            tenant_id=TENANT_A,
             status="running",
             payload={"project": "demo", "actor": "u"},
         )
@@ -590,7 +596,7 @@ async def test_a_cascade_leaves_a_connection_ingesting_since_it_began_for_a_late
 async def _running_cascade(control_plane: ControlPlaneRepositories, project_id: str) -> Job:
     """Store an empty project and the running job of its cascade, as a crash leaves them."""
     await control_plane.projects.create(
-        Project(id=project_id, name=project_id, collection=project_id, tenant_id=CBTW)
+        Project(id=project_id, name=project_id, collection=project_id, tenant_id=TENANT_A)
     )
     return await control_plane.jobs.save(
         Job(
@@ -598,7 +604,7 @@ async def _running_cascade(control_plane: ControlPlaneRepositories, project_id: 
             source_id=project_id,
             project_id=project_id,
             job_type="delete_project",
-            tenant_id=CBTW,
+            tenant_id=TENANT_A,
             status="running",
             payload={"project": project_id, "actor": "u"},
         )
@@ -665,7 +671,7 @@ async def test_a_grant_added_to_a_project_while_it_is_removed_keeps_its_connecti
             source_id="demo",
             project_id="demo",
             job_type="delete_project",
-            tenant_id=CBTW,
+            tenant_id=TENANT_A,
             status="running",
             payload={"project": "demo", "actor": "u"},
         )
@@ -710,7 +716,7 @@ async def test_a_grant_added_while_a_cascade_is_accepted_refuses_it_and_claims_n
     removals_before = len(removal.calls)
 
     with pytest.raises(HarborInUseError):
-        await projects.delete(tenant_id=CBTW, project_id="demo", actor="u", cascade=True)
+        await projects.delete(tenant_id=TENANT_A, project_id="demo", actor="u", cascade=True)
     await connections.aclose()
 
     jobs = [
