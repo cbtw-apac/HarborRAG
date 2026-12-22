@@ -9,6 +9,7 @@ Entry point: ProjectionCleanupService.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,7 +27,7 @@ logger = logging.getLogger("harborrag.engine.ingestion.maintenance.cleanup")
 class ProjectionCleanupBatch:
     """Counts of one cleanup pass.
 
-    Args:
+    Attributes:
         claimed: Jobs this pass claimed.
         completed: Claimed jobs whose projections were deleted.
         cancelled: Claimed jobs skipped because the version is active.
@@ -173,7 +174,11 @@ class ProjectionCleanupService:
         *,
         context: StorageOperationContext,
     ) -> str:
-        """Clean one claimed job and return ``completed``, ``cancelled`` or ``failed``."""
+        """Clean one claimed job and return ``completed``, ``cancelled`` or ``failed``.
+
+        A job whose clean-up is cancelled goes back as failed before the cancellation
+        leaves, so the next pass can claim it without waiting for its lease.
+        """
         cleanup_id = str(job.cleanup_job_id)
         version_id = str(job.document_version_id)
         try:
@@ -216,6 +221,9 @@ class ProjectionCleanupService:
                 version_id,
             )
             return "completed"
+        except asyncio.CancelledError:
+            await self._give_back(cleanup_id)
+            raise
         except Exception as error:
             logger.error(
                 "Projection cleanup failed cleanup_id=%s document_id=%s "
@@ -230,3 +238,22 @@ class ProjectionCleanupService:
                 safe_error_code=(f"projection_cleanup_{type(error).__name__.lower()}"),
             )
             return "failed"
+
+    async def _give_back(self, cleanup_job_id: str) -> None:
+        """Mark a cancelled job failed; a second cancellation does not stop the write.
+
+        An error is only logged, because the cancellation must still reach the caller. The
+        job is then claimable once its lease ends.
+        """
+        try:
+            await asyncio.shield(
+                self._control.reliability.fail_cleanup(
+                    cleanup_job_id, safe_error_code="projection_cleanup_interrupted"
+                )
+            )
+        except Exception as error:
+            logger.error(
+                "Projection cleanup could not be given back cleanup_id=%s error_type=%s",
+                cleanup_job_id,
+                type(error).__name__,
+            )

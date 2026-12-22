@@ -1,8 +1,15 @@
+"""Document failures and projection cleanup jobs of the ingestion control plane.
+
+A cleanup job belongs to the worker that claimed it until it finishes, fails or outlives
+its lease, so no two live workers delete one version's projections.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import ColumnElement, and_, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from harborrag_adapters.repositories.backends.sqlalchemy import SQLAlchemyDBClient
@@ -28,14 +35,26 @@ from .schema import (
     SOURCE_ITEMS,
 )
 
+CLEANUP_LEASE_SECONDS = 3600.0
+"""How long a claimed cleanup job stays with its worker before another may claim it.
+
+A worker claims a job right before it cleans one version, which takes a few store calls that
+each time out on their own. So only a worker that died leaves a job claimed this long.
+"""
+
 
 class IngestionReliabilityRepository:
-    """Persist safe failures and version-addressed cleanup work."""
+    """Persist safe failures and version-addressed cleanup work.
+
+    Args:
+        client: Client of the control database.
+    """
 
     def __init__(self, client: SQLAlchemyDBClient) -> None:
         self._client = client
 
     async def record_failure(self, failure: DocumentFailure) -> None:
+        """Store a failure, or count one more attempt of the same failure."""
         failure_id = encoded_identifier(
             "document-failure",
             {
@@ -94,6 +113,18 @@ class IngestionReliabilityRepository:
         document_id: str,
         document_version_id: str,
     ) -> ProjectionCleanupJob:
+        """Queue the cleanup of a version's projections; safe to call again.
+
+        A finished or cancelled job is opened again, unless retention has started to purge
+        the version. An unfinished job stays as it is.
+
+        Args:
+            document_id: Document the version belongs to.
+            document_version_id: Version whose points and graph records go.
+
+        Returns:
+            The version's one cleanup job.
+        """
         cleanup_id = encoded_identifier(
             "projection-cleanup",
             {
@@ -159,6 +190,21 @@ class IngestionReliabilityRepository:
         document_ids: Sequence[str] | None = None,
         source_scope_id: str | None = None,
     ) -> tuple[ProjectionCleanupJob, ...]:
+        """List the jobs a worker may claim now, oldest first.
+
+        The caller runs every returned job under its own tenant's storage context. A job of
+        another tenant would delete nothing there and still be marked completed, so none is
+        returned.
+
+        Args:
+            tenant_id: Tenant whose documents the jobs clean.
+            limit: Maximum jobs to return, from 1 to 1000.
+            document_ids: Keep only the jobs of these documents.
+            source_scope_id: Keep only the jobs of this scope; not with ``document_ids``.
+
+        Returns:
+            Pending and failed jobs, and running ones whose worker outlived its lease.
+        """
         if not tenant_id.strip():
             raise ValueError("cleanup tenant_id must be non-empty")
         if not 1 <= limit <= 1_000:
@@ -169,20 +215,12 @@ class IngestionReliabilityRepository:
             raise ValueError("cleanup source_scope_id must be non-empty")
         if document_ids is not None and not document_ids:
             return ()
-        # The caller runs every returned job under its own tenant's storage
-        # context, so a job owned by another tenant would delete nothing and
-        # still be marked COMPLETED.
         statement = (
             select(PROJECTION_CLEANUP_JOBS)
             .join(DOCUMENTS, DOCUMENTS.c.document_id == PROJECTION_CLEANUP_JOBS.c.document_id)
             .where(
                 DOCUMENTS.c.tenant_id == tenant_id,
-                PROJECTION_CLEANUP_JOBS.c.status.in_(
-                    (
-                        CleanupJobState.PENDING.value,
-                        CleanupJobState.FAILED.value,
-                    )
-                ),
+                _claimable(utc_now()),
             )
         )
         if document_ids is not None:
@@ -204,6 +242,7 @@ class IngestionReliabilityRepository:
         self,
         document_version_id: str,
     ) -> ProjectionCleanupJob | None:
+        """Return the version's cleanup job, or None when none was queued."""
         async with self._client.sessions() as session:
             result = await session.execute(
                 select(PROJECTION_CLEANUP_JOBS).where(
@@ -214,16 +253,29 @@ class IngestionReliabilityRepository:
             return cleanup_job_from_row(row) if row is not None else None
 
     async def start_cleanup(self, cleanup_job_id: str) -> None:
+        """Claim a job that no other worker can hold."""
         if not await self.claim_cleanup(cleanup_job_id):
             raise RuntimeError("projection cleanup job is not claimable")
 
     async def claim_cleanup(self, cleanup_job_id: str) -> bool:
-        """Atomically claim pending work so only one worker deletes a version."""
+        """Atomically claim a job so only one worker deletes a version.
 
+        A pending or failed job is claimable, and so is a running one whose worker has held
+        it longer than ``CLEANUP_LEASE_SECONDS``.
+
+        Args:
+            cleanup_job_id: Job to claim.
+
+        Returns:
+            Whether this call claimed the job.
+
+        Raises:
+            HarborNotFoundError: No such job exists.
+        """
         now = utc_now()
         async with self._client.sessions.begin() as session:
             result = await session.execute(
-                select(PROJECTION_CLEANUP_JOBS)
+                select(PROJECTION_CLEANUP_JOBS, _claimable(now).label("claimable"))
                 .where(PROJECTION_CLEANUP_JOBS.c.cleanup_job_id == cleanup_job_id)
                 .with_for_update()
             )
@@ -232,10 +284,7 @@ class IngestionReliabilityRepository:
                 raise HarborNotFoundError(
                     f"projection cleanup job does not exist: {cleanup_job_id}"
                 )
-            if row["status"] not in {
-                CleanupJobState.PENDING.value,
-                CleanupJobState.FAILED.value,
-            }:
+            if not row["claimable"]:
                 return False
             await session.execute(
                 update(PROJECTION_CLEANUP_JOBS)
@@ -250,6 +299,7 @@ class IngestionReliabilityRepository:
             return True
 
     async def complete_cleanup(self, cleanup_job_id: str) -> None:
+        """Mark a job completed once its version's projections are deleted."""
         await self._set_cleanup_state(
             cleanup_job_id,
             status=CleanupJobState.COMPLETED,
@@ -262,6 +312,7 @@ class IngestionReliabilityRepository:
         *,
         safe_reason_code: str,
     ) -> None:
+        """Mark a job cancelled, so no pass runs it until it is queued again."""
         if not safe_reason_code.strip():
             raise ValueError("cleanup safe_reason_code must be non-empty")
         await self._set_cleanup_state(
@@ -277,6 +328,7 @@ class IngestionReliabilityRepository:
         *,
         safe_error_code: str,
     ) -> None:
+        """Mark a job failed, so the next pass can claim it."""
         if not safe_error_code.strip():
             raise ValueError("cleanup safe_error_code must be non-empty")
         await self._set_cleanup_state(
@@ -289,6 +341,7 @@ class IngestionReliabilityRepository:
         self,
         document_version_id: str,
     ) -> ProjectionManifest | None:
+        """Return the record of what the version stored, or None before it was indexed."""
         async with self._client.sessions() as session:
             result = await session.execute(
                 select(PROJECTION_MANIFESTS.c.manifest).where(
@@ -335,13 +388,24 @@ class IngestionReliabilityRepository:
             )
 
 
+def _claimable(now: datetime) -> ColumnElement[bool]:
+    """Match the jobs a worker may claim at ``now``: unowned ones and those past their lease."""
+    jobs = PROJECTION_CLEANUP_JOBS
+    return or_(
+        jobs.c.status.in_((CleanupJobState.PENDING.value, CleanupJobState.FAILED.value)),
+        and_(
+            jobs.c.status == CleanupJobState.RUNNING.value,
+            jobs.c.updated_at < now - timedelta(seconds=CLEANUP_LEASE_SECONDS),
+        ),
+    )
+
+
 async def _held_by_retention(session: AsyncSession, document_version_id: str) -> bool:
     """Whether the retention purge owns the version, so its completed cleanup stays.
 
     The purge selects only versions whose cleanup COMPLETED. Re-opening that job for
     a PURGING version would hide an interrupted purge from every later run.
     """
-
     status = await session.scalar(
         select(DOCUMENT_VERSIONS.c.status).where(
             DOCUMENT_VERSIONS.c.document_version_id == document_version_id
