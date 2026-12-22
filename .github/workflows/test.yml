@@ -421,6 +421,7 @@ jobs:
       # run on one worker per CPU; those that need PostgreSQL carry the acl_postgres
       # xdist group, which keeps its server-wide roles on one worker. Strict mode fails
       # any skipped acl test in both runs, and the second run starts even if the first fails.
+      # The tests' SQLite files stay in memory: on disk, parallel workers wait for each other.
       - name: Run the ACL group with coverage
         env:
           HARBORRAG_ACL_STRICT: "1"
@@ -437,7 +438,8 @@ jobs:
             remaining) paths=(packages tests --ignore=packages/harborrag-adapters --ignore=packages/harborrag-runtime) ;;
             *) exit 1 ;;
           esac
-          options=(-p no:cacheprovider -q --durations=50 --cov --cov-report= --cov-fail-under=0)
+          options=(--basetemp=/dev/shm/pytest-acl -p no:cacheprovider -q --durations=50
+                   --cov --cov-report= --cov-fail-under=0)
           failed=0
           uv run --no-sync python -m pytest "${paths[@]}" -m "acl and not integration" -n 4 "${options[@]}" --junitxml=junit/acl.xml || failed=1
           uv run --no-sync python -m pytest "${paths[@]}" -m "acl and integration" -n 0 "${options[@]}" --cov-append --junitxml=junit/acl-integration.xml || failed=1
