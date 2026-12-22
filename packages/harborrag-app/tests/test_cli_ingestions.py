@@ -70,6 +70,7 @@ def _ingestion(status: str = "queued", *, processed: int = 0, failed: int = 0) -
             "error_category": None,
             "triggered_by": {"principal_type": "user", "principal_id": "cli:alex"},
             "settings_revision": "",
+            "connection_revision": None,
             "workflow_id": "harborrag-source:ing_1",
             "run_id": "ing_1",
             "trace_id": "",

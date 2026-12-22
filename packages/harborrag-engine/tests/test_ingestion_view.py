@@ -172,3 +172,19 @@ def test_settings_revision_prefers_settings_revision() -> None:
     assert _view(both)["settings_revision"] == "rev_7"
     assert _view(_task({"configuration_fingerprint": "abc"}))["settings_revision"] == "abc"
     assert _view(_task())["settings_revision"] == ""
+
+
+def test_connection_revision_is_the_stored_fingerprint_or_none() -> None:
+    """A run shows the connection fingerprint it stored, and ``None`` when it stored none.
+
+    A retry run stores none, because each document it retries keeps the connection version
+    of the original run.
+
+    Mutant killed: an empty string or the settings revision shown for a run without one.
+    """
+    pinned = _task({"settings_revision": "rev_7", "configuration_fingerprint": "connection-abc"})
+    retry = _task({"retry_of": "run-0", "document_ids": ["a"], "settings_revision": "rev_7"})
+
+    assert _view(pinned)["connection_revision"] == "connection-abc"
+    assert _view(retry)["connection_revision"] is None
+    assert _view(_task({"configuration_fingerprint": ""}))["connection_revision"] is None

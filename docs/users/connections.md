@@ -454,8 +454,9 @@ From a terminal, `harborrag ingestions list` takes the same filters, such as
 
 One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `status`,
 `counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (see below),
-`error_category`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
-`trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
+`error_category`, `triggered_by`, `settings_revision`, `connection_revision`,
+`workflow_id`, `run_id`, `trace_id`, `links` (`temporal`, `grafana`, `langfuse`),
+`created_at`, `finished_at`.
 
 `counters.processed` counts the documents the run published. `counters.skipped` counts
 three kinds:
