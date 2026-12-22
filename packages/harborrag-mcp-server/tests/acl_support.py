@@ -264,7 +264,7 @@ def served_app(  # noqa: PLR0913 - each keyword replaces one part of the served 
         mcp_path=MCP_PATH,
         registry=registry,
         configuration=store,
-        access=RouteAccess(verifier, limiter=CredentialLimiter(_NO_LIMITS)),
+        access=RouteAccess(accepted, limiter=CredentialLimiter(_NO_LIMITS)),
     )
     app = server.http_app(
         path=MCP_PATH, middleware=[Middleware(McpAuthRefusalCounter, path=MCP_PATH)]

@@ -208,6 +208,19 @@ different tenants is recorded with its key and no tenant. These requests write n
 - An MCP call refused before any tool runs, because its key's rate window is full or its
   bearer token is rejected. `harborrag_mcp_auth_failures_total` counts the rejected tokens.
 
+The `reason` label of `harborrag_mcp_auth_failures_total` tells its refusals apart:
+
+| `reason` | Counts |
+| --- | --- |
+| `missing_token` | A request without a bearer token |
+| `rejected_token` | A key that is malformed, unknown, wrong, revoked or expired, or that was not checked because too many unknown keys were waiting |
+| `verifier_error` | A key check that failed unexpectedly. The fault is the server's: look for `MCP key verification failed` and the error type in its log |
+| `role_denied` | A key whose role is too low for the request |
+| `tenant_denied` | A tenant, project or source outside the key's grants |
+
+A feature closed to every role, such as a `facet.*` filter, is not counted here. That call
+counts as `refused` in `harborrag_mcp_tool_calls_total`.
+
 A record's Loki line has these fields:
 
 | Field | Holds |

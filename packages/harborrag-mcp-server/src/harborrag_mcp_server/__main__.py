@@ -379,7 +379,8 @@ class _ComposedServer:
         transport: FastMCP server whose lifespan starts and stops the runtime.
         registry: Audited tool registry behind the transport.
         configuration: Tool configuration the registry enforces.
-        auth: Token verifier for the HTTP transport, or ``None`` on stdio.
+        auth: Token verifier for the HTTP side routes, or ``None`` on stdio. It counts no
+            refusal: the transport's own verifier has counted it by then.
         settings: Runtime settings the server was composed from.
         access: The one access service the verifier, the stdio key, the registry and
             retrieval share.
@@ -418,13 +419,7 @@ def _compose_server(
     runtime = open_reader_application(settings)
     access = runtime.access
     http = arguments.transport == "http"
-    auth = (
-        create_counting_verifier(
-            _http_auth(parser, arguments, settings, access), shared_mcp_telemetry()
-        )
-        if http
-        else None
-    )
+    auth = _http_auth(parser, arguments, settings, access) if http else None
     callers = None if http else _stdio_caller(parser, access, settings.env)
     registry = McpServer(
         invoker=runtime.invoker,
@@ -441,7 +436,7 @@ def _compose_server(
         factory(
             registry=registry,
             runtime=runtime,
-            auth=auth,
+            auth=None if auth is None else create_counting_verifier(auth, shared_mcp_telemetry()),
             callers=callers,
             allow_unauthenticated_local=not http,
             manage_runtime_lifecycle=True,
