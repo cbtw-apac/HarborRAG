@@ -22,7 +22,13 @@ import httpx
 import pytest
 from app_test_access import envelope
 from e2e_checks import assert_sources, document_markers
-from e2e_expected import CONTENT_ROUTES, EXPECTED_STATUS, expected_code, expected_status
+from e2e_expected import (
+    CONTENT_ROUTES,
+    EXPECTED_STATUS,
+    expected_code,
+    expected_sources,
+    expected_status,
+)
 from e2e_in_process import METRICS_SCRAPE_TOKEN, OPS_PORT, closed_port, in_process_stores
 from e2e_target import (
     COLUMNS,
@@ -35,6 +41,7 @@ from e2e_target import (
     MatrixRequest,
     content_tokens,
     list_items,
+    text_sources,
     wait_for,
 )
 from fastapi import FastAPI
@@ -67,6 +74,12 @@ CLOSED_CELLS = [
     pytest.param(operation, column, id=f"{operation}-{column}")
     for operation, variant in EXPECTED_STATUS
     if variant == "graph"
+    for column in COLUMNS
+]
+CHAT_ROUTE = "create_chat_completion"
+CHAT_CELLS = [
+    pytest.param(variant, column, id=f"{variant}-{column}")
+    for variant in MATRIX_REQUESTS[CHAT_ROUTE]
     for column in COLUMNS
 ]
 V1_CELLS = [
@@ -236,6 +249,42 @@ async def test_streamed_chat_respects_project_scope(target: E2eTarget, column: C
     assert not document_markers(json.dumps(started))
     assert delta == {"content": completed["answer"]}
     assert_sources(cell, column, completed)
+
+
+@pytest.mark.parametrize(("variant", "column"), CHAT_CELLS)
+async def test_chat_model_is_sent_only_text_the_caller_may_read(
+    target: E2eTarget, variant: str, column: Column
+) -> None:
+    """The messages of a chat turn's model calls hold passages of the requested scope only.
+
+    The model double answers the same text whatever it is sent, so no response shows what
+    the prompt held. Each cell is sent as JSON and as a stream. An answered turn calls the
+    model for its scope check and for its answer, with a passage of every source in scope,
+    and a refused one never calls it. In process only: on a stack the model is a real one.
+
+    Mutant killed: a passage outside the caller's access, or outside the project the
+    request names, added to the prompt.
+    """
+    chat = in_process_stores(target).chat
+    cell = (CHAT_ROUTE, variant)
+    request = MATRIX_REQUESTS[CHAT_ROUTE][variant]
+    assert isinstance(request.body, Mapping)
+    answered = expected_status(*cell, column, target.mode) == httpx.codes.OK
+    rule = expected_sources(*cell, column)
+    in_scope = rule.allowed if answered and rule is not None else frozenset()
+
+    for stream in (False, True):
+        where = f"{CHAT_ROUTE} ({variant}, stream={stream}) as {column}"
+        answers, checks = len(chat.requests), len(chat.gate_requests)
+        await target.send(column, replace(request, body={**request.body, "stream": stream}))
+        calls = [chat.requests[answers:], chat.gate_requests[checks:]]
+
+        assert [bool(sent) for sent in calls] == [answered, answered], where
+        messages = [message for sent in calls for call in sent for message in call.messages]
+        text = "\n".join(str(message.content) for message in messages)
+        leaked = document_markers(text, column=column)
+        assert not leaked, f"{where} sent the model {sorted(leaked)}"
+        assert text_sources(text) == in_scope, where
 
 
 @pytest.mark.parametrize(("operation", "column"), CLOSED_CELLS)
