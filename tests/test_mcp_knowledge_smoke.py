@@ -7,7 +7,7 @@ from scripts import mcp_knowledge_smoke
 
 pytestmark = pytest.mark.unit
 
-TENANT = "CANARY-CBTW"
+TENANT = "CANARY-TENANT-A"
 KEY_ID = "key_0123456789abcdef0123456789abcdef"
 USER_ID = "usr_0123456789abcdef0123456789abcdef"
 

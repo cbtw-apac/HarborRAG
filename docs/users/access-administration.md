@@ -8,7 +8,7 @@ You need:
 - A tenant, here `DEMO`. Replace it with yours.
 - A key that holds an admin grant on the whole tenant, in `$TOKEN`. The first one comes from the command in step 1.
 
-The examples use `https://harborrag.example.com` for the API. Replace it with your own address. Every call sends the header `Authorization: Bearer $TOKEN` and, with a body, `Content-Type: application/json`. A call answers `429 rate_limited` when it goes over the API's rate limit. Retry after the seconds in `Retry-After`.
+The examples use `https://harborrag.example.com` for the API. Replace it with your own address. Every call acts in the tenant of the key; a call that names another tenant in `X-Tenant-Id` or `?tenant_id` answers `422 validation_error`, even for an admin of every tenant. Every call sends the header `Authorization: Bearer $TOKEN` and, with a body, `Content-Type: application/json`. A call answers `429 rate_limited` when it goes over the API's rate limit. Retry after the seconds in `Retry-After`.
 
 ## 1. Create the tenant's first admin
 

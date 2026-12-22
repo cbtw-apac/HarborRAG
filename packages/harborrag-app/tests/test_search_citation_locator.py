@@ -12,11 +12,10 @@ from harborrag_core.domain.retrieval import RetrievalResult
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 SIGNED_URI = "https://minio.example.test/artifacts/k?X-Amz-Signature=abc&X-Amz-Credential=c"
-BARE_PAGE = "https://minio.example.test/artifacts/k"
 
 
 def test_search_hit_locator_drops_a_signed_link_and_keeps_its_range() -> None:
-    """A passage whose locator holds a presigned URL gives a hit with the bare page only.
+    """A passage whose locator holds a presigned URL gives a hit without any link.
 
     Mutant killed: the search hit mapping the raw locator, such as
     ``locator=metadata.get("citation_locator", {})``.
@@ -34,11 +33,11 @@ def test_search_hit_locator_drops_a_signed_link_and_keeps_its_range() -> None:
 
     hit = SearchHit.from_result(result)
 
-    assert hit.citation.locator == {"uri": BARE_PAGE, "page_start": 2, "page_end": 2}
+    assert hit.citation.locator == {"page_start": 2, "page_end": 2}
 
 
 def test_evidence_locator_drops_a_signed_link_and_keeps_its_range() -> None:
-    """An evidence item whose locator holds a presigned URL reads back with the bare page only.
+    """An evidence item whose locator holds a presigned URL reads back without any link.
 
     The engine's reader already sanitizes the locator, so this test alone covers the
     response schema's own layer.
@@ -57,4 +56,4 @@ def test_evidence_locator_drops_a_signed_link_and_keeps_its_range() -> None:
 
     evidence = EvidenceOut.from_item(item)
 
-    assert evidence.citation_locator == {"uri": BARE_PAGE, "page_start": 2, "page_end": 2}
+    assert evidence.citation_locator == {"page_start": 2, "page_end": 2}

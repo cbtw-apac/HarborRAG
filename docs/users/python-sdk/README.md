@@ -193,11 +193,10 @@ Lanes are `DENSE`, `SPARSE` and `HYBRID` (the default). Results resolve against 
 authoritative active document version, so a superseded version is never returned, even
 while a reindex is in flight.
 
-`AccessContext.corpus_mode` decides which documents the search may return. The default,
-`source_acl`, returns only documents the principal has current permission snapshots
-for, so a fresh corpus without imported permissions returns nothing. Pass
-`corpus_mode="tenant_shared"` only when your application has decided that the caller may
-read every published document of the tenant. See
+`AccessContext.scope` decides which documents the search may return, whatever the
+`corpus_mode`: those of the projects and sources the scope covers. Without a scope the
+search returns nothing. The search does not read per-document permission snapshots, so
+give a caller a scope only when it may read every document the scope covers. See
 [Tenant and workspace status](../configuration/workspace-mode.md).
 
 `rerank=True` reorders the passages with the `rerank` model of

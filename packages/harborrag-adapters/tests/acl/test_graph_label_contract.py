@@ -31,7 +31,7 @@ from harborrag_core.testing.label_fakes import InMemoryGraphLabels
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
-TENANT = "CANARY-CBTW"
+TENANT = "CANARY-TENANT-A"
 CANARY_TENANT_B = "CANARY-TENANT-B"
 UNWRITTEN_TENANT = "CANARY-UNWRITTEN"
 """A known tenant whose graph nothing has written yet."""
@@ -44,7 +44,7 @@ OTHER_LABELS = SourceLabels(TENANT, "prj_graph", "src_other")
 GONE_LABELS = SourceLabels(TENANT, "prj_graph", "src_gone")
 FOREIGN_LABELS = SourceLabels(CANARY_TENANT_B, "prj_graph", "src_own")
 SELECTION = GraphLabelSelection(
-    document_ids=(DOCUMENT,), build_ids=(BUILD,), source_scope_ids=(SCOPE,)
+    version_ids=(f"version-of-{DOCUMENT}",), build_ids=(BUILD,), source_scope_ids=(SCOPE,)
 )
 BROKEN_PORT = 1
 """A local port nobody listens on: every connection to it is refused."""
@@ -92,6 +92,11 @@ class SeedRecord:
     relation_type: str = ""
     properties: Mapping[str, str] = field(default_factory=dict)
     tenant_id: str = TENANT
+
+    @property
+    def document_version_id(self) -> str | None:
+        """The one version of the record's document; None for a document-less record."""
+        return None if self.document_id is None else f"version-of-{self.document_id}"
 
 
 TENANT_NODE = SeedRecord(
@@ -314,6 +319,7 @@ class InMemoryGraphWorld:
                 ownership_scope=record.ownership_scope,
                 placeholder=record.placeholder,
                 document_id=record.document_id,
+                document_version_id=record.document_version_id,
                 source_scope_id=record.source_scope_id,
                 properties=record.properties,
             )
@@ -356,6 +362,7 @@ def _stored_properties(record: SeedRecord) -> dict[str, object]:
             if record.ownership_scope is None
             else record.ownership_scope.value,
             "document_id": record.document_id,
+            "document_version_id": record.document_version_id,
             "source_scope_id": record.source_scope_id,
             "placeholder": record.placeholder,
         }

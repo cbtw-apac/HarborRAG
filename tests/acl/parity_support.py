@@ -424,7 +424,7 @@ class Surfaces(Protocol):
 
     @property
     def admin_key(self) -> str:
-        """The raw key of CANARY-CBTW's tenant admin."""
+        """The raw key of CANARY-TENANT-A's tenant admin."""
         ...
 
     @property
@@ -475,7 +475,7 @@ class IssuedServiceKey:
 
 
 class TenantAdmin:
-    """CANARY-CBTW's tenant admin, acting through the HTTP admin API of one served world.
+    """CANARY-TENANT-A's tenant admin, acting through the HTTP admin API of one served world.
 
     Every call checks its status, so a refused admin step fails the test where it happens.
 
@@ -560,23 +560,23 @@ class TenantAdmin:
             query = {**query, "cursor": cursor}
 
 
-def cpm_target(ids: CorpusIds) -> Mapping[str, str]:
-    """Return the CPM source as a grant target: its project's ID and its own."""
-    return {"project_id": ids.project_ids[PROJECT_A], "source_id": ids.source_ids["cpm"]}
+def employees_target(ids: CorpusIds) -> Mapping[str, str]:
+    """Return the EMPLOYEES source as a grant target: its project's ID and its own."""
+    return {"project_id": ids.project_ids[PROJECT_A], "source_id": ids.source_ids["employees"]}
 
 
-async def revoke_hr_cpm(admin: TenantAdmin, ids: CorpusIds) -> None:
-    """Revoke the HR group's reader grant on the CPM source."""
+async def revoke_hr_employees(admin: TenantAdmin, ids: CorpusIds) -> None:
+    """Revoke the HR group's reader grant on the EMPLOYEES source."""
     hr = await admin.group_id(HR_GROUP)
-    source_id = ids.source_ids["cpm"]
+    source_id = ids.source_ids["employees"]
     grants = await admin.grants(hr)
     (grant_id,) = [str(grant["grant_id"]) for grant in grants if grant["source_id"] == source_id]
     await admin.revoke_grant(grant_id)
 
 
-async def restore_hr_cpm(admin: TenantAdmin, ids: CorpusIds) -> None:
-    """Give the HR group its reader grant on the CPM source back."""
-    await admin.grant(await admin.group_id(HR_GROUP), cpm_target(ids))
+async def restore_hr_employees(admin: TenantAdmin, ids: CorpusIds) -> None:
+    """Give the HR group its reader grant on the EMPLOYEES source back."""
+    await admin.grant(await admin.group_id(HR_GROUP), employees_target(ids))
 
 
 @asynccontextmanager
@@ -585,7 +585,7 @@ async def migrated_key(admin: TenantAdmin) -> AsyncIterator[str]:
 
     Moving keys off ``"*"`` gave each one a service group ``mcp-<owner>`` with a reader
     grant on its own tenant only. This key is that shape: a service key of the group
-    ``mcp-legacy-all`` that reads CANARY-CBTW whole and holds no grant over every tenant.
+    ``mcp-legacy-all`` that reads CANARY-TENANT-A whole and holds no grant over every tenant.
     A group that a key, even a revoked one, still names cannot be deleted, so every run
     reuses that one group and leaves it with no grant and no live key. A grant an
     interrupted run left is revoked first.

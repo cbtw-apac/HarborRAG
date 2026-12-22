@@ -53,7 +53,7 @@ from harborrag_runtime.observability.access_telemetry import RuntimeAccessTeleme
 from harborrag_runtime.observability.export import TracebackFreeFilter
 from harborrag_runtime.observability.mcp_telemetry import McpTelemetry, shared_mcp_telemetry
 from harborrag_runtime.retrieval.facades import KnowledgeFacade
-from harborrag_runtime.testing.acl_world import KEY_ENVIRONMENT, STALE_CPM_TOKEN
+from harborrag_runtime.testing.acl_world import KEY_ENVIRONMENT, STALE_EMPLOYEES_TOKEN
 from harborrag_runtime.testing.chat_fakes import FakeChatFacade, FakeRuntime
 
 from .parity_worlds import InProcessWorld
@@ -334,26 +334,28 @@ async def _decisions_with_the_store_up(
     surfaces: _Surfaces,
 ) -> dict[tuple[Transport, AccessDecision], list[DecisionRecord]]:
     """Make the HTTP and MCP calls that end allowed, not found and forbidden."""
-    cpm = [str(canary_source_id("cpm"))]
+    employees = [str(canary_source_id("employees"))]
     return {
         (Transport.HTTP, AccessDecision.ALLOWED): await surfaces.decided(
-            surfaces.search("hr.user", {"query": "CANARY-CPM"})
+            surfaces.search("hr.user", {"query": "CANARY-EMPLOYEES"})
         ),
         (Transport.HTTP, AccessDecision.NOT_FOUND): await surfaces.decided(
-            surfaces.search("eng.user", {"query": "CANARY-CPM", "source_ids": cpm})
+            surfaces.search("eng.user", {"query": "CANARY-EMPLOYEES", "source_ids": employees})
         ),
         (Transport.HTTP, AccessDecision.FORBIDDEN): await surfaces.decided(
-            surfaces.search("hr.user", {"query": "CANARY-RHR", "filters": HTTP_FACET_FILTER})
+            surfaces.search("hr.user", {"query": "CANARY-RECRUITING", "filters": HTTP_FACET_FILTER})
         ),
         (Transport.MCP, AccessDecision.ALLOWED): await surfaces.decided(
-            surfaces.tool("hr.user", SEARCH_TOOL, {"query": "CANARY-CPM"})
+            surfaces.tool("hr.user", SEARCH_TOOL, {"query": "CANARY-EMPLOYEES"})
         ),
         (Transport.MCP, AccessDecision.NOT_FOUND): await surfaces.decided(
-            surfaces.tool("hr.user", SEARCH_TOOL, {"query": "CANARY-CPM", "tenant_id": TENANT_B})
+            surfaces.tool(
+                "hr.user", SEARCH_TOOL, {"query": "CANARY-EMPLOYEES", "tenant_id": TENANT_B}
+            )
         ),
         (Transport.MCP, AccessDecision.FORBIDDEN): await surfaces.decided(
             surfaces.tool(
-                "hr.user", SEARCH_TOOL, {"query": "CANARY-RHR", "filters": MCP_FACET_FILTER}
+                "hr.user", SEARCH_TOOL, {"query": "CANARY-RECRUITING", "filters": MCP_FACET_FILTER}
             )
         ),
     }
@@ -381,10 +383,14 @@ async def _decisions_with_the_store_down(
     call and the playground call refuse a key whose caller cannot be resolved.
     """
     with _store_down(reader):
-        http = await surfaces.decided(surfaces.search("hr.user", {"query": "CANARY-RHR"}))
+        http = await surfaces.decided(surfaces.search("hr.user", {"query": "CANARY-RECRUITING"}))
         clock.advance(MAX_CACHE_TTL.total_seconds() + 1)
-        mcp = await surfaces.decided(surfaces.tool("hr.user", SEARCH_TOOL, {"query": "CANARY-RHR"}))
-        await surfaces.playground(surfaces.keys["hr.user"], SEARCH_TOOL, {"query": "CANARY-RHR"})
+        mcp = await surfaces.decided(
+            surfaces.tool("hr.user", SEARCH_TOOL, {"query": "CANARY-RECRUITING"})
+        )
+        await surfaces.playground(
+            surfaces.keys["hr.user"], SEARCH_TOOL, {"query": "CANARY-RECRUITING"}
+        )
     return {
         (Transport.HTTP, AccessDecision.UNAVAILABLE): http,
         (Transport.MCP, AccessDecision.UNAVAILABLE): mcp,
@@ -395,7 +401,7 @@ def _needles(keys: Mapping[str, str]) -> dict[str, str]:
     """Return every value telemetry must never hold, by a label that is safe to print."""
     needles = {
         f"canary {token}": token
-        for token in (*CANARY_TOKENS, STALE_CPM_TOKEN, TYPED_TOOL, OUTAGE_DETAIL)
+        for token in (*CANARY_TOKENS, STALE_EMPLOYEES_TOKEN, TYPED_TOOL, OUTAGE_DETAIL)
     }
     for name, raw_key in keys.items():
         needles[f"raw key of {name}"] = raw_key
@@ -461,7 +467,7 @@ async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
     """No log record, span or metric point holds a canary token, a key or an e-mail.
 
     The four HTTP and four MCP decision calls each leave one record with their decision,
-    and hr.user's search for the superseded CPM text keeps its one drop on both surfaces.
+    and hr.user's search for the superseded EMPLOYEES text keeps its one drop on both surfaces.
     The captures are checked to be non-empty first, so an empty capture cannot pass.
 
     Kills: a log line or span attribute that carries the query, a refusal's own text or
@@ -476,11 +482,11 @@ async def test_no_canary_key_or_email_in_logs_spans_or_metrics(
     async with _surfaces(world, capture) as surfaces:
         decided = await _decisions_with_the_store_up(surfaces)
         await _every_key_searches_every_canary(surfaces)
-        stale = await surfaces.decided(surfaces.search("hr.user", {"query": STALE_CPM_TOKEN}))
+        stale = await surfaces.decided(surfaces.search("hr.user", {"query": STALE_EMPLOYEES_TOKEN}))
         stale += await surfaces.decided(
-            surfaces.tool("hr.user", SEARCH_TOOL, {"query": STALE_CPM_TOKEN})
+            surfaces.tool("hr.user", SEARCH_TOOL, {"query": STALE_EMPLOYEES_TOKEN})
         )
-        await surfaces.playground(OWNER_TOKEN, TYPED_TOOL, {"query": "CANARY-CPM"})
+        await surfaces.playground(OWNER_TOKEN, TYPED_TOOL, {"query": "CANARY-EMPLOYEES"})
         decided |= await _decisions_with_the_store_down(surfaces, world.reader, world.clock)
 
     logs = _log_texts(harborrag_logs)

@@ -10,8 +10,15 @@ from __future__ import annotations
 
 import pytest
 
-from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.contracts.errors import HarborUnavailableError, HarborValidationError
 from harborrag_core.indexing import VectorFilter, VectorFilterCondition, VectorSearchResult
+from harborrag_core.models.errors import (
+    HarborEmbedAuthenticationError,
+    HarborEmbedConnectionError,
+    HarborEmbedRateLimitError,
+)
+from harborrag_core.schemas.ids import SourceId, TenantId
+from harborrag_core.security import AccessContext, AccessScope, ScopeCoverage
 from harborrag_engine.retrieval.service.contracts import RetrievalOptions
 from harborrag_engine.retrieval.service.service import RuntimeRetrievalService
 from harborrag_engine.testing.retrieval_fakes import (
@@ -131,6 +138,72 @@ async def test_an_unindexed_source_field_fails_before_any_scan():
     assert vectors.queries == []
 
 
+@pytest.mark.acl
+@pytest.mark.asyncio
+async def test_a_caller_of_one_source_is_not_told_which_fields_are_indexed():
+    """The refusal names only the caller's own field when its scope is part of the tenant.
+
+    Mutant killed: the tenant's indexed fields listed to every caller, which shows the
+    custom field names of projects the caller may not read.
+    """
+    vectors = IndexedVectors(frozenset({"source_item_id", "fields.salary_band"}))
+    tenant = TenantId("tenant-1")
+    scope = AccessScope(
+        tenant_id=tenant, coverage=ScopeCoverage.PARTIAL, source_ids=frozenset({SourceId("src_1")})
+    )
+
+    with pytest.raises(HarborValidationError, match="no payload index") as caught:
+        await _service(vectors).retrieve(
+            "node developer",
+            tenant_id="tenant-1",
+            top_k=5,
+            options=_skill_set(),
+            access=AccessContext(principal_id="user:usr_one", tenant_id=tenant, scope=scope),
+        )
+
+    assert caught.value.details == {"unindexed": ["fields.skill_set"]}
+    assert "salary_band" not in str(caught.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [
+        (HarborEmbedConnectionError("refused by host-1"), HarborUnavailableError),
+        (HarborEmbedRateLimitError("limit of host-1"), HarborUnavailableError),
+        (HarborEmbedAuthenticationError("bad key"), HarborEmbedAuthenticationError),
+    ],
+    ids=["down", "rate-limited", "bad-key"],
+)
+async def test_an_embedding_outage_is_an_unavailable_dependency(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, raised: type[Exception]
+):
+    """Only a failure a later try may not meet is reported as an unavailable dependency.
+
+    Mutants killed: the model's own error passed on, which HTTP answers as an internal error
+    that clients do not retry; and a rejected key reported as an outage to wait for.
+    """
+    service = RuntimeRetrievalService(
+        resources=_resources(
+            embed=(embed := FakeEmbedClient()),
+            vectors=FakeVectorRepository(),
+            chunks=FakeChunkReader(),
+        ),
+        policy=_policy(),
+    )
+
+    async def fail(*, request: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(embed, "aembed", fail)
+
+    with pytest.raises(raised) as caught:
+        await service.retrieve("anything", tenant_id="tenant-1", top_k=5, access=reader_access())
+
+    if raised is HarborUnavailableError:
+        assert str(caught.value) == "the embedding model is unavailable"
+
+
 @pytest.mark.asyncio
 async def test_an_index_added_since_the_cache_was_filled_is_honoured():
     """An index added after the cache was filled is found on the refresh and used."""
@@ -193,10 +266,10 @@ def test_declared_facets_become_typed_source_field_indexes():
         {
             "tenants": [
                 {
-                    "tenant_id": "AUTA-5",
+                    "tenant_id": "ALPHA-5",
                     "sources": [
                         {
-                            "source_scope_id": "AUTA-5",
+                            "source_scope_id": "ALPHA-5",
                             "facets": [
                                 {"name": "skill_set", "field": "Skill Set"},
                                 {
@@ -218,8 +291,8 @@ def test_declared_facets_become_typed_source_field_indexes():
 
     declared = declared_field_indexes(config)
 
-    assert set(declared) == {"AUTA-5"}
-    assert [(item.path, item.numeric) for item in declared["AUTA-5"]] == [
+    assert set(declared) == {"ALPHA-5"}
+    assert [(item.path, item.numeric) for item in declared["ALPHA-5"]] == [
         ("fields.skill_set", False),
         ("fields.years_of_experience", True),
     ]

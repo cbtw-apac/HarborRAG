@@ -53,7 +53,7 @@ from harborrag_core.ports.access import PermissionReader
 from harborrag_core.schemas.ids import GroupId, TenantId, new_grant_id
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
-    CBTW,
+    TENANT_A,
     canary_project_id,
     canary_source_id,
 )
@@ -74,7 +74,7 @@ from harborrag_runtime.testing.canary_retrieval import evidence_points
 from .parity_support import McpEndpoint, Served, Surfaces, WorldKind
 
 ADMIN_KEY = "acl.admin"
-"""The corpus key of CANARY-CBTW's tenant admin."""
+"""The corpus key of CANARY-TENANT-A's tenant admin."""
 STACK_REQUEST_SECONDS = 30.0
 STACK_PACING_SECONDS = 0.15
 """The pause before each stack request, which keeps one key under the rate limits."""
@@ -140,11 +140,11 @@ class InProcessWorld(Protocol):
         ...
 
     async def grant_every_tenant(self, group_id: GroupId) -> None:
-        """Give a group of CANARY-CBTW a reader grant over every tenant, past the admin checks."""
+        """Give a group of CANARY-TENANT-A a reader grant over every tenant, past the admin checks."""
         ...
 
     async def expired_key(self) -> str:
-        """Return the raw key of a CANARY-CBTW service key that has expired."""
+        """Return the raw key of a CANARY-TENANT-A service key that has expired."""
         ...
 
     async def point_count(self, tenant_id: str) -> int:
@@ -217,7 +217,7 @@ class EmbeddedWorld:
 
     async def grant_every_tenant(self, group_id: GroupId) -> None:
         """Seed the reader grant over every tenant into the in-memory store."""
-        target = ResourceRef(TenantId(CBTW), all_tenants=True)
+        target = ResourceRef(TenantId(TENANT_A), all_tenants=True)
         self.search_world.store.seed_grant(
             Grant(new_grant_id(), group_id, target, GrantRole.READER)
         )
@@ -312,7 +312,7 @@ class LiveWorld:
                     sa.insert(AclGrantRow).values(
                         grant_id=new_grant_id(),
                         group_id=group_id,
-                        tenant_id=CBTW,
+                        tenant_id=TENANT_A,
                         project_id=None,
                         source_id=None,
                         all_tenants=True,
@@ -328,7 +328,7 @@ class LiveWorld:
         """Issue the workflow service a key of the shortest lifetime, then outrun it."""
         actor = await self.live_world.caller(ADMIN_KEY)
         service = await self.live_world.caller("workflow.service")
-        owner = Caller(CallerKind.SERVICE, service.caller.id, TenantId(CBTW))
+        owner = Caller(CallerKind.SERVICE, service.caller.id, TenantId(TENANT_A))
         issued = await self.admin.issue_key(
             actor,
             owner=owner,
@@ -369,7 +369,7 @@ class InProcessSurfaces:
 
     @property
     def admin_key(self) -> str:
-        """The raw key of acl.admin, CANARY-CBTW's tenant admin."""
+        """The raw key of acl.admin, CANARY-TENANT-A's tenant admin."""
         return self.world.keys[ADMIN_KEY]
 
     @property
@@ -480,8 +480,8 @@ class StackSurfaces:
 
     @property
     def admin_key(self) -> str:
-        """The raw key of CANARY-CBTW's acting admin."""
-        return self._config.admin_keys[CBTW]
+        """The raw key of CANARY-TENANT-A's acting admin."""
+        return self._config.admin_keys[TENANT_A]
 
     @property
     def project_ids(self) -> Mapping[str, str]:

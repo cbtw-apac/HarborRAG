@@ -120,7 +120,9 @@ after it starts. Only search counts: a read by ID outside the caller's grants is
 not found and never fires it.
 
 1. Open Online overview. *Final-check drops by reason*, in the *Access* row at the bottom,
-   shows when the `out_of_scope` drops started and whether they go on. The alert can also
+   shows when the `out_of_scope` drops started and whether they go on. The API serves this
+   counter on its own `/metrics`, so its drops alert without a collector; an MCP server's
+   drops arrive only while it exports telemetry. The alert can also
    fire for drops recorded before a gap in monitoring, such as a collector restart or a failed
    scrape, starting 5 minutes after the gap. If the panel shows no drop, graph
    `harborrag_access_final_check_dropped_total{reason="out_of_scope"}` in Prometheus: a
@@ -156,11 +158,13 @@ step 2.
 **Severity:** warning, online. In the last 5 minutes the final access check dropped search
 candidates for a reason other than drift. The alert's `reason` label says which:
 
-- `not_active`: the point belongs to a version that is not its document's active one: a
-  version not yet published, or one a newer version replaced.
 - `unknown_document`: PostgreSQL has no document for the point, or the document's project or
   source is still empty.
 - `malformed`: the point has no usable document or version ID.
+
+The third reason, `not_active`, never fires the alert: the point belongs to a version that is
+not its document's active one, which is expected around every run that changes documents. Watch
+it on the dashboard.
 
 The caller never saw these candidates. As with drift, a single drop fires the alert, a gap in
 monitoring can fire it again for older drops, and reads by ID never count.
@@ -172,7 +176,7 @@ monitoring can fire it again for older drops, and reads by ID never count.
    [Access drift out of grant](#access-drift-out-of-grant), with the alert's reason in place
    of `out_of_scope`.
 3. Act on the reason:
-   - `not_active`: HarborRAG writes a version's points before it publishes the version, and
+   - `not_active`, seen on the dashboard: HarborRAG writes a version's points before it publishes the version, and
      removes the old version's points later, as
      [Verify and publish](../architecture/data-lifecycle.md#4-verify-and-publish) describes.
      A run that changes documents therefore causes drops while it runs and until the old
@@ -197,16 +201,16 @@ for the API and the MCP server.
 
 Each protected HTTP request that reaches its key check writes one decision record, and so
 does each call of a served MCP tool. A record holds IDs, counts and durations only. A request
-that runs several searches still writes one record, whose counts add up all of them. An MCP
-Explorer call that names no tenant and is refused while its tenant is found writes one record
-too, named after the Explorer tool, with the key when the caller was resolved, and counts as
-a call of the `unknown` tool. These requests write none:
+that runs several searches still writes one record, whose counts add up all of them. A
+request with a valid key whose `X-Tenant-Id` header and `tenant_id` query parameter name
+different tenants is recorded with its key and no tenant. An MCP Explorer call that names no
+tenant and is refused while its tenant is found writes one record too, named after the
+Explorer tool, with the key when the caller was resolved, and counts as a call of the
+`unknown` tool. These requests write none:
 
-- An HTTP request that fails validation before its key is checked, such as one whose
-  `X-Tenant-Id` header and `tenant_id` query parameter name different tenants.
-- A call refused before its key could be resolved on the Tool Playground.
 - An MCP call refused before any tool runs, because its key's rate window is full or its
   bearer token is rejected. `harborrag_mcp_auth_failures_total` counts the rejected tokens.
+- An MCP Explorer call whose `tenant_id` is malformed. The audit trail keeps the refusal.
 
 A record's Loki line has these fields:
 
@@ -217,12 +221,17 @@ A record's Loki line has these fields:
 | `tenant_id` | The tenant the access check let the request reach, else absent |
 | `project_id` | The one project the request named, if any |
 | `transport_kind`, `operation` | `http` or `mcp`, and the route or tool name |
-| `decision_code` | `allowed`, `unauthenticated`, `not_found`, `forbidden`, `tenant_required` or `unavailable` |
+| `decision_code` | `allowed`, `unauthenticated`, `not_found`, `forbidden`, `tenant_required`, `unavailable` or `invalid_request` |
 | `grants_count` | The number of grants the caller holds |
 | `candidates_before_count` | The checked candidates: those the final check kept plus those it dropped |
 | `candidates_after_count` | The candidates the final check kept |
 | `dropped_count`, `dropped_reason` | The candidates it dropped, and sorted `reason:count` pairs |
 | `duration_ms` | How long the request ran, from its start to its record |
+
+`invalid_request` is a request refused for its arguments, or for a tool that is turned off.
+`not_found` means the access check refused a tenant, project or source. Something else the
+request did not find, such as a chat session or a passage read by ID, stays `allowed`, because
+the access check had let the request through.
 
 The line is logged at WARNING when the permission store could not answer, and at INFO
 otherwise.
@@ -302,13 +311,23 @@ so this is a warning, not a failed document.
 
 ## Sync missed or stale
 
-**Severity:** warning, offline. A schedule that is not paused has completed no run in 26
-hours.
+**Severity:** warning, offline. A schedule that is not paused has completed no run for longer
+than it should take. The alert names the window it used, which follows the longest gap between
+the schedule's own runs:
+
+| Longest gap between runs | Window |
+|---|---|
+| Up to a day | 26 hours |
+| Up to 3 days, such as weekday nights | 74 hours |
+| Up to a week | 8 days |
+
+A schedule that is new or was just resumed gets a whole window to complete its first run. A
+schedule that runs less than weekly never raises this alert, so check a monthly one yourself.
 
 1. Open Ingestion and schedules. *Source runs* shows whether runs failed, kept running or
    never started.
-2. A run that never started points at the worker: check that it runs with
-   `docker ps --filter name=temporal-worker`, then check *Temporal pickup delay per task queue*.
+2. A run that never started points at a busy worker: check *Temporal pickup delay per task
+   queue*. A stopped worker raises [Ingestion worker down](#ingestion-worker-down) instead.
 3. Runs that fail point at the connector: check *Connector errors and 429s*.
 
 **Verify:** the schedule completes a run and the alert resolves.
@@ -317,7 +336,8 @@ hours.
 
 **Severity:** warning, offline. A source's latest run failed, and no newer run has replaced it
 for 10 minutes. The alert names the tenant, source scope and connector type. It covers every
-run, scheduled or started by hand, and stays until the source's next run.
+run, scheduled, started by hand or a backfill, and stays until the next run of the same
+connection or until the connection is deleted.
 
 1. Open Ingestion and schedules. *Last sync per source and tenant* shows how long the source
    has gone without a completed run, and *Source runs* shows whether its earlier runs failed
@@ -343,12 +363,30 @@ submitted, but no worker picked it up.
 
 **Verify:** *Source runs* shows the source running, and the alert resolves.
 
+## Ingestion worker down
+
+**Severity:** warning, offline. Prometheus has not reached the ingestion worker's metrics for 5
+minutes, and it did in the last 7 days. No ingestion runs while the worker is down. The worker
+reports the data behind the sync, schedule and backlog alerts, so they stay silent meanwhile.
+
+1. Check the container: `docker ps --all --filter name=temporal-worker`.
+2. If it stopped or keeps restarting, read why with `docker logs` and the container's name. The
+   worker does not start when it cannot reach Temporal or its stores.
+3. If it runs, the metrics port is the problem: Prometheus scrapes `temporal-worker:9464` and
+   shows the error under *Status > Target health*.
+
+Temporal keeps the runs that were waiting, and the worker takes them up when it is back. A
+schedule whose runs fell due while Temporal itself was down catches up only within its
+`catchup_window_seconds`.
+
+**Verify:** the target is up again and *Source runs* shows runs starting.
+
 ## Temporal backlog
 
 **Severity:** warning, offline. On one task queue, the p95 time activities waited for a free
 worker slot stayed above `harborrag:threshold:temporal_pickup_p95_seconds` (120 seconds) for 30
-minutes. The worker records this wait, so a stopped worker never triggers the alert; Sync missed
-or stale catches that case later.
+minutes. The worker records this wait, so a stopped worker never triggers the alert; [Ingestion
+worker down](#ingestion-worker-down) catches that case.
 
 1. Open Ingestion and schedules. *Temporal pickup delay per task queue* names the queue.
 2. *Activity slots in use per task queue* shows whether its slots stay at the dashed line,

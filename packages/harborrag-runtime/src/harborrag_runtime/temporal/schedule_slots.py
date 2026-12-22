@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy, SearchAttributeKey
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, is_cancelled_exception
 from temporalio.worker import Worker
 
 from harborrag_core.domain.schedule import QUEUE_WAIT_LIMIT
@@ -43,6 +43,14 @@ POLLS_PER_RUN: Final = 200
 _ACTIVITY_TIMEOUT: Final = timedelta(seconds=60)
 _START_ONCE: Final = RetryPolicy(maximum_attempts=1)
 _RETRY_BRIEFLY: Final = RetryPolicy(maximum_attempts=3)
+SETTLE_ATTEMPTS: Final = 30
+_RETRY_THROUGH_AN_OUTAGE: Final = RetryPolicy(
+    initial_interval=timedelta(seconds=5),
+    maximum_interval=timedelta(minutes=5),
+    maximum_attempts=SETTLE_ATTEMPTS,
+)
+"""Keeps trying for about two hours, because the outage that failed a start may last."""
+_SETTLE_FAILED_SLOT_PATCH: Final = "harborrag-settle-failed-slot"
 _SCHEDULED_START: Final = SearchAttributeKey.for_datetime("TemporalScheduledStartTime")
 
 
@@ -212,20 +220,42 @@ async def _follow(request: ScheduleSlotInput, ingestion_id: str) -> None:
 async def _run_slot(
     request: ScheduleSlotInput, due_at: datetime, attempt: SlotAttempt
 ) -> SlotRunResult:
-    """Start the slot's run once: a retried start would find its own run and record a skip."""
-    result: SlotRunResult = await workflow.execute_activity(
-        "harborrag.run_schedule_slot",
-        SlotRunInput(
-            tenant_id=request.tenant_id,
-            schedule_id=request.schedule_id,
-            due_at=due_at,
-            attempt=attempt.value,
-            fired_at=workflow.now(),
-        ),
-        result_type=SlotRunResult,
-        start_to_close_timeout=_ACTIVITY_TIMEOUT,
-        retry_policy=_START_ONCE,
+    """Start the slot's run once, then settle the slot when the start failed.
+
+    A retried start would find its own run and record a skip. A workflow that had already
+    failed here when settling shipped keeps replaying the failure its history recorded.
+    """
+    run = SlotRunInput(
+        tenant_id=request.tenant_id,
+        schedule_id=request.schedule_id,
+        due_at=due_at,
+        attempt=attempt.value,
+        fired_at=workflow.now(),
     )
+    result: SlotRunResult
+    try:
+        result = await workflow.execute_activity(
+            "harborrag.run_schedule_slot",
+            run,
+            result_type=SlotRunResult,
+            start_to_close_timeout=_ACTIVITY_TIMEOUT,
+            retry_policy=_START_ONCE,
+        )
+    except ActivityError as error:
+        if is_cancelled_exception(error) or not workflow.patched(_SETTLE_FAILED_SLOT_PATCH):
+            raise
+        workflow.logger.warning(
+            "Schedule slot could not start a run schedule_id=%s error_type=%s",
+            request.schedule_id,
+            durable_failure(error)[0],
+        )
+        result = await workflow.execute_activity(
+            "harborrag.settle_failed_slot",
+            run,
+            result_type=SlotRunResult,
+            start_to_close_timeout=_ACTIVITY_TIMEOUT,
+            retry_policy=_RETRY_THROUGH_AN_OUTAGE,
+        )
     return result
 
 
@@ -301,6 +331,16 @@ class ScheduleSlotActivities:
         )
         return SlotRunResult(outcome=start.outcome, ingestion_id=start.ingestion_id)
 
+    @activity.defn(name="harborrag.settle_failed_slot")
+    async def settle_failed_slot(self, request: SlotRunInput) -> SlotRunResult:
+        """Record the slot whose start failed, or the run it registered before it did."""
+        start = await self._schedules.settle_failed_slot(
+            ScheduleKey(request.tenant_id, request.schedule_id),
+            due_at=request.due_at,
+            attempt=SlotAttempt(request.attempt),
+        )
+        return SlotRunResult(outcome=start.outcome, ingestion_id=start.ingestion_id)
+
     @activity.defn(name="harborrag.refresh_schedule_next_run")
     async def refresh_schedule_next_run(self, request: ScheduleSlotInput) -> None:
         """Store when the schedule's next slot fires."""
@@ -331,6 +371,7 @@ class ScheduleSlotActivities:
         """Every activity, for the worker."""
         return [
             self.run_schedule_slot,
+            self.settle_failed_slot,
             self.refresh_schedule_next_run,
             self.schedule_run_ended,
             self.finish_schedule_run,

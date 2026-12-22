@@ -17,12 +17,13 @@ from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.pool import QueuePool
 
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    ACCESS_POOL_RECYCLE_SECONDS,
     SqlPermissionReader,
     create_access_engine,
 )
 from harborrag_core.schemas.ids import ApiKeyId, DocumentId, ProjectId, SourceId, TenantId
 from harborrag_core.security.access_rules import Narrowing
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
@@ -47,6 +48,25 @@ async def test_access_engine_runs_every_lookup_in_autocommit(dsn: str) -> None:
         await engine.dispose()
 
     assert options.get("isolation_level") == "AUTOCOMMIT"
+
+
+@pytest.mark.unit
+async def test_access_engine_replaces_an_old_pooled_connection() -> None:
+    """A pooled PostgreSQL connection is replaced once it is older than the recycle age.
+
+    Kills the mutant that drops ``pool_recycle``: connections would stay pooled without
+    limit, and after a failover each stale one fails a lookup.
+    """
+    engine = create_access_engine(
+        "postgresql+asyncpg://acl:unused@127.0.0.1:1/acl", lookup_timeout=LOOKUP_TIMEOUT
+    )
+    try:
+        pool = engine.sync_engine.pool
+    finally:
+        await engine.dispose()
+
+    assert isinstance(pool, QueuePool)
+    assert pool._recycle == ACCESS_POOL_RECYCLE_SECONDS == 1800
 
 
 @pytest.mark.integration
@@ -75,7 +95,7 @@ async def test_access_engine_never_pings_a_pooled_connection(
     reader = SqlPermissionReader(engine, timeout=LOOKUP_TIMEOUT)
     try:
         for _ in range(3):
-            assert (await reader.locate(TenantId(CBTW), Narrowing())).tenant_exists is False
+            assert (await reader.locate(TenantId(TENANT_A), Narrowing())).tenant_exists is False
         pool = engine.sync_engine.pool
         assert isinstance(pool, QueuePool)
         pooled = pool.checkedin()
@@ -154,7 +174,7 @@ async def test_lookups_prepare_each_statement_once_at_any_list_size(
         warm_up = len(prepared)
         for size in (1, 7, 8, 999, 1000):
             await reader.document_facts(_document_ids(size))
-            await reader.locate(TenantId(CBTW), _narrowing(size))
+            await reader.locate(TenantId(TENANT_A), _narrowing(size))
         pool = engine.sync_engine.pool
         assert isinstance(pool, QueuePool)
         pooled = pool.checkedin()

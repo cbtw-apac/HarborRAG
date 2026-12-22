@@ -12,6 +12,7 @@ import secrets
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 import pytest
@@ -35,12 +36,15 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from harborrag_core.contracts.errors import GraphSearchClosedError
+from harborrag_core.contracts.errors import (
+    GraphSearchClosedError,
+    HarborAuthorizationUnavailableError,
+)
 from harborrag_core.schemas.ids import ApiKeyId
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
-    CBTW,
+    TENANT_A,
     TENANT_B,
 )
 from harborrag_engine.security import AccessDecision, DecisionRecord, DropReason, Transport
@@ -48,6 +52,7 @@ from harborrag_engine.tools.catalog import CLOSED_UNDER_ACL
 from harborrag_engine.tools.vector_search import VectorSearchTool
 from harborrag_engine.tools.whoami import WhoAmITool
 from harborrag_mcp_server.audit import McpAuditLog
+from harborrag_mcp_server.configuration import McpConfiguration, McpConfigurationStore
 from harborrag_mcp_server.server.server import McpServer
 from harborrag_runtime.observability.access_telemetry import (
     KEY_ID_ATTRIBUTE,
@@ -59,7 +64,7 @@ from harborrag_runtime.observability.mcp_telemetry import (
     McpTelemetry,
 )
 from harborrag_runtime.testing.acl_world import (
-    STALE_CPM_TOKEN,
+    STALE_EMPLOYEES_TOKEN,
     CanarySearchWorld,
     canary_chunk_id,
 )
@@ -79,13 +84,13 @@ TYPED_TOOL = "CANARY-TYPED-TOOL"
 """A tool name a caller types into the playground, shaped like a canary token."""
 CLOSED_TOOL = min(CLOSED_UNDER_ACL)
 """A tool in the reader catalog that is closed under ACL, so it is never served."""
-CPM_DOCUMENT = next(
+EMPLOYEES_DOCUMENT = next(
     document
     for document in CANARY_CORPUS.documents
-    if document.source_key == "cpm" and document.name == CANARY_DOCUMENT_NAME
+    if document.source_key == "employees" and document.name == CANARY_DOCUMENT_NAME
 )
-CPM_CHUNK_ID = canary_chunk_id(CPM_DOCUMENT, CPM_DOCUMENT.superseded_versions + 1)
-"""The chunk of the CPM canary document's active version, which only hr.user may read."""
+EMPLOYEES_CHUNK_ID = canary_chunk_id(EMPLOYEES_DOCUMENT, EMPLOYEES_DOCUMENT.superseded_versions + 1)
+"""The chunk of the EMPLOYEES canary document's active version, which only hr.user may read."""
 
 
 @dataclass(frozen=True)
@@ -210,7 +215,9 @@ class _Call:
 
 
 CALLS = {
-    "allowed": _Call("hr.user", SEARCH, AccessDecision.ALLOWED, identified=True, tenant_id=CBTW),
+    "allowed": _Call(
+        "hr.user", SEARCH, AccessDecision.ALLOWED, identified=True, tenant_id=TENANT_A
+    ),
     "not_found": _Call(
         "hr.user",
         {**SEARCH, "tenant_id": TENANT_B},
@@ -223,7 +230,7 @@ CALLS = {
         SEARCH,
         AccessDecision.FORBIDDEN,
         identified=True,
-        tenant_id=CBTW,
+        tenant_id=TENANT_A,
         failure=GraphSearchClosedError("graph search is closed"),
     ),
     "unavailable": _Call(
@@ -376,7 +383,7 @@ async def test_the_tool_span_carries_the_tenant_its_call_reached() -> None:
         (span.name, (span.attributes or {}).get(TENANT_ATTRIBUTE))
         for span in served.spans.get_finished_spans()
     ] == [
-        (f"mcp.tool.{SEARCH_TOOL}", CBTW),
+        (f"mcp.tool.{SEARCH_TOOL}", TENANT_A),
         (f"mcp.tool.{WHOAMI_TOOL}", None),
         (f"mcp.tool.{SEARCH_TOOL}", None),
     ]
@@ -495,6 +502,51 @@ async def test_an_unknown_tool_whose_audit_cannot_be_written_is_still_counted() 
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {**SEARCH, "project_ids": []},
+        {**SEARCH, "no_such_argument": 1},
+        {**SEARCH, "lane": "sparse", "score_threshold": 0.5},
+    ],
+    ids=["narrowing", "schema", "refused_by_the_tool"],
+)
+async def test_refused_arguments_are_not_recorded_as_allowed(
+    arguments: dict[str, object],
+) -> None:
+    """Kills: a call refused for its arguments recorded as ``allowed``, wherever it is refused."""
+    served = _served()
+
+    async with served.app.router.lifespan_context(served.app):  # type: ignore[attr-defined]
+        await _playground(served.app, served.access.keys["hr.user"], SEARCH_TOOL, arguments)
+
+    [record] = served.records.records
+    assert record.decision is AccessDecision.INVALID_REQUEST
+    assert record.key_id == served.access.store.key_id("hr.user")
+
+
+@pytest.mark.unit
+async def test_a_disabled_tool_is_not_recorded_as_allowed(tmp_path: Path) -> None:
+    """Kills: a call of a tool the operator turned off recorded as ``allowed``."""
+    access = canary_access()
+    records = RecordingAccessTelemetry()
+    _, registry = served_app(access, access_telemetry=records)
+    registry.configuration = McpConfigurationStore(
+        path=tmp_path / "mcp.yaml",
+        configuration=McpConfiguration.model_validate({"tools": {SEARCH_TOOL: {"enabled": False}}}),
+        specs=[tool.spec for tool in registry.tools or ()],
+        audit=McpAuditLog(),
+        environment={},
+    )
+    caller = await access.service.context_for_key(access.keys["hr.user"])
+
+    with pytest.raises(PermissionError, match="disabled"):
+        await registry.call_tool(SEARCH_TOOL, dict(SEARCH), caller=caller)
+
+    assert [record.decision for record in records.records] == [AccessDecision.INVALID_REQUEST]
+
+
+@pytest.mark.unit
 async def test_whoami_is_one_allowed_record() -> None:
     """A ``whoami`` call checks no tenant's data and still leaves one allowed record of its key.
 
@@ -527,7 +579,13 @@ async def test_playground_call_leaves_one_record() -> None:
     assert response.status_code == 200, response.text
     [record] = served.records.records
     key_id = served.access.store.key_id("hr.user")
-    assert _decided(record) == (Transport.MCP, SEARCH_TOOL, AccessDecision.ALLOWED, key_id, CBTW)
+    assert _decided(record) == (
+        Transport.MCP,
+        SEARCH_TOOL,
+        AccessDecision.ALLOWED,
+        key_id,
+        TENANT_A,
+    )
 
 
 @pytest.mark.unit
@@ -564,6 +622,27 @@ async def test_unknown_and_closed_tools_leave_no_record() -> None:
 
 
 @pytest.mark.unit
+async def test_a_caller_refused_outside_a_scope_leaves_one_record() -> None:
+    """The playground route opens no scope, and its refusal is recorded all the same.
+
+    Kills: the refusal noted on no scope, so a permission outage there leaves no record.
+    """
+    records = RecordingAccessTelemetry()
+    registry = McpServer(
+        tools=[VectorSearchTool(reader=RecordingRetrieval())],
+        audit=McpAuditLog(),
+        access_telemetry=records,
+    )
+
+    await registry.refuse_unresolved_caller(
+        SEARCH_TOOL, SEARCH, HarborAuthorizationUnavailableError("down")
+    )
+
+    [record] = records.records
+    assert (record.operation, record.decision) == (SEARCH_TOOL, AccessDecision.UNAVAILABLE)
+
+
+@pytest.mark.unit
 async def test_trusted_in_process_context_leaves_no_record() -> None:
     """A call under a trusted in-process context runs, and leaves no record.
 
@@ -576,7 +655,7 @@ async def test_trusted_in_process_context_leaves_no_record() -> None:
         access_telemetry=records,
     )
 
-    result = await registry.call_tool(SEARCH_TOOL, SEARCH, context=reader_context(CBTW))
+    result = await registry.call_tool(SEARCH_TOOL, SEARCH, context=reader_context(TENANT_A))
 
     assert result["results"] == []
     assert records.records == []
@@ -605,8 +684,8 @@ async def test_a_call_is_labelled_with_the_tenant_its_access_check_reached() -> 
             await client.call_tool(WHOAMI_TOOL, {})
 
     assert _tool_calls(served.metrics, "tool", "status", "tenant") == {
-        (SEARCH_TOOL, "ok", CBTW): 1,
-        (SEARCH_TOOL, "refused", CBTW): 1,
+        (SEARCH_TOOL, "ok", TENANT_A): 1,
+        (SEARCH_TOOL, "refused", TENANT_A): 1,
         (WHOAMI_TOOL, "ok", "none"): 1,
     }
 
@@ -708,12 +787,12 @@ async def _world_record(
 
 
 async def test_search_drops_reach_the_mcp_record(world: CanarySearchWorld) -> None:
-    """hr.user's search for the superseded CPM text leaves its one drop on the call's record.
+    """hr.user's search for the superseded EMPLOYEES text leaves its one drop on the call's record.
 
     Kills: the tool run outside the call's scope, so the search's final check notes its
     drops on no record.
     """
-    record = await _world_record(world, "hr.user", SEARCH_TOOL, {"query": STALE_CPM_TOKEN})
+    record = await _world_record(world, "hr.user", SEARCH_TOOL, {"query": STALE_EMPLOYEES_TOKEN})
 
     assert record.decision is AccessDecision.ALLOWED
     assert record.dropped == {DropReason.NOT_ACTIVE: 1}
@@ -722,7 +801,7 @@ async def test_search_drops_reach_the_mcp_record(world: CanarySearchWorld) -> No
 async def test_a_read_by_id_outside_the_grants_is_allowed_and_drops_nothing(
     world: CanarySearchWorld,
 ) -> None:
-    """eng.user reading the CPM chunk by ID leaves an allowed record with no drop counted.
+    """eng.user reading the EMPLOYEES chunk by ID leaves an allowed record with no drop counted.
 
     The chunk answers as unavailable, exactly as a missing one, so the record cannot tell
     the two apart either. Only a search's drops feed the drift counts.
@@ -731,7 +810,7 @@ async def test_a_read_by_id_outside_the_grants_is_allowed_and_drops_nothing(
     any caller raise the drift alert by asking for a foreign chunk ID.
     """
     record = await _world_record(
-        world, "eng.user", EVIDENCE_TOOL, {"items": [{"chunk_id": CPM_CHUNK_ID}]}
+        world, "eng.user", EVIDENCE_TOOL, {"items": [{"chunk_id": EMPLOYEES_CHUNK_ID}]}
     )
 
     assert record.decision is AccessDecision.ALLOWED

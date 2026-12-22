@@ -1,33 +1,35 @@
 """The Qdrant repository fails with a HarborRAG storage error when Qdrant is down.
 
-A refused or silent Qdrant, or one that refuses the API key, fails ``connect``, where the
-client checks the server. A Qdrant cut after a search has run fails the next search. Each
-case asserts the exact storage error, never an empty result. The ``chaos`` tests need no service; the cut needs a Qdrant
-server behind a proxy, so it is ``integration``.
+The chaos tests exercise startup through the real SDK on loopback. The integration
+test interrupts a live Qdrant search and verifies recovery on the same repository.
 """
 
 from __future__ import annotations
 
 import asyncio
 import secrets
-import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 from urllib.parse import urlsplit
 
 import pytest
+from qdrant_client import AsyncQdrantClient
 
 from harborrag_adapters.repositories.errors import (
     HarborStorageAuthorizationError,
     HarborStorageConnectionError,
+    HarborStorageError,
+    HarborStorageRateLimitError,
     HarborStorageTimeoutError,
 )
 from harborrag_adapters.repositories.vector.qdrant import (
     QdrantVectorConfig,
     QdrantVectorRepository,
 )
-from harborrag_core.indexing import VectorSearchQuery
+from harborrag_core.indexing import SparseVector, VectorIndexRecord, VectorSearchQuery
+from harborrag_core.ingestion.labels import SourceLabels
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessScope
 from harborrag_core.storage import StorageOperationContext
@@ -38,12 +40,12 @@ from harborrag_engine.testing.retrieval_fakes import reader_access
 pytestmark = [
     pytest.mark.acl,
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings("ignore:Failed to obtain server version:UserWarning"),
 ]
 
-TENANT = TenantId("CANARY-CBTW")
+TENANT = TenantId("CANARY-TENANT-A")
 CONTEXT = StorageOperationContext.for_access(reader_access(TENANT))
 DENSE = [1.0, 0.0, 0.0]
+POINT_ID = "0c110381-800c-4f97-a8ba-467de0156db3"
 REFUSED_URL = "http://127.0.0.1:1"
 OPERATION_TIMEOUT_SECONDS = 1.0
 """The client timeout; the client rounds it up to whole seconds."""
@@ -66,13 +68,14 @@ def _repository(url: str, *, namespace_prefix: str = "harborrag") -> QdrantVecto
     )
 
 
-async def _search(repository: QdrantVectorRepository) -> object:
-    """Run a dense search of the tenant's evidence index under its whole scope."""
-    return await repository.search(
+async def _search(repository: QdrantVectorRepository) -> list[str]:
+    """Return the IDs a dense search finds under the tenant's whole scope."""
+    hits = await repository.search(
         VectorSearchQuery(index_name=EVIDENCE_INDEX, vector=DENSE),
         access=AccessScope.whole_tenant(TENANT),
         context=CONTEXT,
     )
+    return [hit.id for hit in hits]
 
 
 @pytest.mark.chaos
@@ -110,52 +113,56 @@ async def test_connect_to_a_silent_qdrant_times_out_within_its_timeout() -> None
     assert SILENT_FLOOR_SECONDS <= elapsed < SILENT_BOUND_SECONDS
 
 
-UNAUTHORIZED_REPLY = (
-    b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\n"
-    b"content-length: 2\r\nconnection: close\r\n\r\n{}"
-)
-"""What a Qdrant that refuses the API key answers to every request."""
-VERSION_CHECK = "_check_compatibility"
-"""The target name in the thread the Qdrant client starts to check the server's version."""
-VERSION_CHECK_WAIT_SECONDS = 5.0
-
-
-async def _refuse_the_key(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    """Answer one request with 401 and close the connection."""
-    await reader.read(65536)
-    writer.write(UNAUTHORIZED_REPLY)
-    await writer.drain()
-    writer.close()
-
-
-async def _wait_for_version_checks() -> None:
-    """Wait for the Qdrant client's version-check threads, so their warning stays in the test."""
-    checks = [thread for thread in threading.enumerate() if VERSION_CHECK in thread.name]
-    for thread in checks:
-        await asyncio.to_thread(thread.join, VERSION_CHECK_WAIT_SECONDS)
+@pytest.fixture(autouse=True)
+def _disable_version_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the SDK's background version probe out of simulated outages and proxy cuts."""
+    monkeypatch.setattr(
+        "harborrag_adapters.repositories.vector.qdrant.client.AsyncQdrantClient",
+        partial(AsyncQdrantClient, check_compatibility=False),
+    )
 
 
 @pytest.mark.chaos
-async def test_connect_with_a_refused_api_key_raises_an_authorization_error() -> None:
-    """A Qdrant that answers 401 fails ``connect`` with a storage authorization error.
+@pytest.mark.parametrize(
+    ("status", "headers", "expected"),
+    [
+        (401, b"", HarborStorageAuthorizationError),
+        (403, b"", HarborStorageAuthorizationError),
+        (429, b"", HarborStorageRateLimitError),
+        (429, b"Retry-After: 10\r\n", HarborStorageRateLimitError),
+    ],
+    ids=["unauthorized", "forbidden", "rate-limit", "retry-after"],
+)
+async def test_connect_translates_http_refusals(
+    status: int, headers: bytes, expected: type[HarborStorageError]
+) -> None:
+    """Use the real SDK, which raises a separate error for a rate limit with Retry-After."""
 
-    A wrong API key is a permanent failure, so it must not read as an outage either.
+    async def refuse(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        body = b'{"status":{"error":"private response"}}'
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(
+                f"HTTP/1.1 {status} Refused\r\nContent-Length: {len(body)}\r\n".encode("ascii")
+                + headers
+                + b"Content-Type: application/json\r\nConnection: close\r\n\r\n"
+                + body
+            )
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
-    Mutant killed: 401 and 403 left out of the Qdrant translation, which lets the client's
-    own exception out of the adapter at start-up.
-    """
-    server = await asyncio.start_server(_refuse_the_key, "127.0.0.1", 0)
-    try:
+    async with await asyncio.start_server(refuse, "127.0.0.1", 0) as server:
         repository = _repository(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
-        with pytest.raises(HarborStorageAuthorizationError) as raised:
+        with pytest.raises(expected) as raised:
             await repository.connect()
-        await _wait_for_version_checks()
-    finally:
-        server.close()
-        await server.wait_closed()
 
     assert raised.value.context.operation == "connect"
-    assert raised.value.context.retryable is False
+    assert raised.value.context.retryable is (expected is HarborStorageRateLimitError)
+    assert "private response" not in str(raised.value)
+    if headers:
+        assert raised.value.context.metadata["retry_after_seconds"] == 10
 
 
 @asynccontextmanager
@@ -172,6 +179,14 @@ async def _evidence_index(url: str, namespace_prefix: str) -> AsyncIterator[None
     try:
         spec = VectorProjectionPolicy(dimension=len(DENSE)).index(EVIDENCE_INDEX, tenant_id=TENANT)
         await setup.ensure_index(spec, context=CONTEXT)
+        point = VectorIndexRecord(
+            id=POINT_ID,
+            tenant_id=TENANT,
+            vector=DENSE,
+            sparse_vector=SparseVector(indices=[1], values=[1.0]),
+            payload=SourceLabels(TENANT, "prj_live", "src_live").payload(),
+        )
+        await setup.upsert_records(EVIDENCE_INDEX, [point], context=CONTEXT)
         yield
     finally:
         try:
@@ -181,14 +196,8 @@ async def _evidence_index(url: str, namespace_prefix: str) -> AsyncIterator[None
 
 
 @pytest.mark.integration
-async def test_search_after_a_qdrant_cut_raises(acl_qdrant_url: str) -> None:
-    """A search after Qdrant is cut fails with a storage connection error, not no hits.
-
-    One search through the proxy runs first, so the cut lands on a working client. The
-    index is created and deleted on a second, unproxied repository.
-
-    Mutant killed: a search that answers an empty list when Qdrant cannot be reached.
-    """
+async def test_qdrant_search_recovers_after_a_cut(acl_qdrant_url: str) -> None:
+    """A cut interrupts a real response and refuses new searches until the proxy returns."""
     upstream = urlsplit(acl_qdrant_url)
     assert upstream.hostname is not None
     namespace_prefix = f"acl_{secrets.token_hex(6)}"
@@ -199,16 +208,26 @@ async def test_search_after_a_qdrant_cut_raises(acl_qdrant_url: str) -> None:
         repository = _repository(proxy.url_for(acl_qdrant_url), namespace_prefix=namespace_prefix)
         await repository.connect()
         try:
-            before = await _search(repository)
-            await proxy.cut()
+            assert await _search(repository) == [POINT_ID]
+            held = proxy.hold_replies()
+            pending = asyncio.create_task(_search(repository))
+            try:
+                await asyncio.wait_for(held.wait(), timeout=OPERATION_TIMEOUT_SECONDS)
+                await proxy.cut()
+                with pytest.raises(HarborStorageConnectionError) as interrupted:
+                    await pending
+                assert interrupted.value.context.operation == "search"
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
             started = time.monotonic()
             with pytest.raises(HarborStorageConnectionError) as raised:
                 await _search(repository)
             elapsed = time.monotonic() - started
             await proxy.restore()
+            assert await _search(repository) == [POINT_ID]
         finally:
             await repository.close()
 
-    assert before == []
     assert raised.value.context.operation == "search"
     assert elapsed < CUT_BOUND_SECONDS

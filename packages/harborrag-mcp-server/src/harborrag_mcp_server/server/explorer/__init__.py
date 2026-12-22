@@ -20,14 +20,16 @@ schema from the handler's evaluated signature, and the handlers annotate with na
 that only exist inside ``build_explorer``.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from harborrag_core.contracts.access import access_outcome
-from harborrag_core.contracts.errors import TenantRequiredError
+from harborrag_core.contracts.errors import HarborValidationError, TenantRequiredError
 from harborrag_engine.security import Transport, access_decision, name_operation, note_caller
 from harborrag_engine.security.access_admin_reach import any_all_grant
+from harborrag_engine.tools.access_arguments import named_tenant
 from harborrag_mcp_server.server.access_refusals import refusal_text
 from harborrag_mcp_server.server.explorer import views
 from harborrag_mcp_server.server.explorer.ui import ExplorerLayout, explorer_view, opening_tab
@@ -420,9 +422,10 @@ async def _call_tenant(
 ) -> str:
     """Return the tenant of one Explorer call, or refuse the call as ``/mcp`` would.
 
-    A typed tenant is returned as it is, and the reader tool's access check decides
-    whether the caller reaches it. With none, the caller is resolved and its own tenant
-    returned, unless its grants reach every tenant, as on ``/mcp``. A refusal is counted,
+    A well-formed typed tenant is returned, and the reader tool's access check decides
+    whether the caller reaches it. A malformed one is audited under the caller and refused,
+    and leaves no record. With none, the caller is resolved and its own tenant returned,
+    unless its grants reach every tenant, as on ``/mcp``. An access refusal is counted,
     audited and left as the call's access decision record, under the caller when one was
     resolved. A call that goes on leaves no record here, because its reader tool leaves
     one, and an error that is no refusal propagates with no record.
@@ -439,11 +442,20 @@ async def _call_tenant(
     Raises:
         ToolError: The caller could not be resolved, its permissions could not be read,
             or it reaches every tenant and the call names none. The text is the refusal's
-            outcome and fixed message.
+            outcome and fixed message. Or the typed tenant is malformed, and the text says
+            how, with no caller value.
     """
-    typed = tenant_id.strip()
-    if typed:
-        return typed
+    from fastmcp.exceptions import ToolError
+
+    malformed: HarborValidationError | None = None
+    if tenant_id:
+        try:
+            typed = named_tenant({"tenant_id": tenant_id})
+        except HarborValidationError as exc:
+            malformed = exc
+        else:
+            if typed is not None:
+                return typed
     async with access_decision(registry.access_telemetry, transport=Transport.MCP):
         try:
             access = await callers()
@@ -451,6 +463,15 @@ async def _call_tenant(
             if access_outcome(exc) is None:
                 raise
             await _refuse(registry, tool, exc, UNAUTHENTICATED_PRINCIPAL)
+        if malformed is not None:
+            await asyncio.to_thread(
+                registry.audit_refusal,
+                tool,
+                {},
+                malformed,
+                principal_id=access.caller.principal_id,
+            )
+            raise ToolError(str(malformed)) from malformed
         if any_all_grant(access.grants):
             note_caller(access)
             refusal = TenantRequiredError("tenant_id is required")

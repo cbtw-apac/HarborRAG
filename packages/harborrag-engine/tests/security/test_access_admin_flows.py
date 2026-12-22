@@ -26,10 +26,10 @@ from harborrag_core.security.access_rules import (
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     CANARY_DOCUMENT_NAME,
-    CBTW,
     PROJECT_A,
     PROJECT_B,
     PROJECT_INTERNAL,
+    TENANT_A,
     canary_project_id,
     canary_source_id,
 )
@@ -58,10 +58,10 @@ USER_ID_RE = re.compile(r"usr_[0-9a-f]{32}")
 GROUP_ID_RE = re.compile(r"grp_[0-9a-f]{32}")
 GRANT_ID_RE = re.compile(r"gnt_[0-9a-f]{32}")
 KEY_ID_RE = re.compile(r"[0-9a-f]{24}")
-CPM = canary_source_id("cpm")
+EMPLOYEES = canary_source_id("employees")
 TECH = canary_source_id("tech")
-CPM_TARGET = ResourceRef(TENANT, canary_project_id(PROJECT_A), CPM)
-CPM_LABELS = (CBTW, PROJECT_A, "src_canary_cpm")
+EMPLOYEES_TARGET = ResourceRef(TENANT, canary_project_id(PROJECT_A), EMPLOYEES)
+EMPLOYEES_LABELS = (TENANT_A, PROJECT_A, "src_canary_employees")
 
 
 async def _search_source_ids(world: AdminWorld, key_name: str) -> frozenset[str]:
@@ -73,18 +73,18 @@ async def _search_source_ids(world: AdminWorld, key_name: str) -> frozenset[str]
     return frozenset(str(source_id) for source_id in context.scope.source_ids)
 
 
-def _cpm_canary(store: InMemoryAccessStore) -> CandidateRef:
-    facts = store.document("cpm", CANARY_DOCUMENT_NAME)
+def _employees_canary(store: InMemoryAccessStore) -> CandidateRef:
+    facts = store.document("employees", CANARY_DOCUMENT_NAME)
     assert facts.active_version_id is not None
     return CandidateRef(facts.document_id, facts.active_version_id)
 
 
 @pytest.mark.asyncio
-async def test_admin_flow_by_id_then_hr_user_finds_canary_cpm() -> None:
-    """A bootstrapped admin wires a person to CPM by ID, and the key finds it.
+async def test_admin_flow_by_id_then_hr_user_finds_canary_employees() -> None:
+    """A bootstrapped admin wires a person to EMPLOYEES by ID, and the key finds it.
 
     Mutants killed: ``add_member`` applying nothing, and ``issue_key`` issuing the key to
-    the actor instead of the owner named; either way the new key's scope lacks CPM.
+    the actor instead of the owner named; either way the new key's scope lacks EMPLOYEES.
     """
     world = build_world(InMemoryAccessStore.resources_only(CANARY_CORPUS))
     first = await bootstrap(world)
@@ -94,7 +94,7 @@ async def test_admin_flow_by_id_then_hr_user_finds_canary_cpm() -> None:
     group_id = await world.admin.create_group(actor, name="HR")
     await world.admin.add_member(actor, group_id=group_id, user_id=user_id)
     grant_id = await world.admin.grant(
-        actor, group_id=group_id, target=CPM_TARGET, role=GrantRole.READER
+        actor, group_id=group_id, target=EMPLOYEES_TARGET, role=GrantRole.READER
     )
     key = await world.admin.issue_key(
         actor,
@@ -110,26 +110,26 @@ async def test_admin_flow_by_id_then_hr_user_finds_canary_cpm() -> None:
     hr_access = await world.access.context_for_key(key.raw_key)
     context = await world.access.check_request(hr_access, AccessRequest(Action.SEARCH))
     assert context.scope is not None
-    assert CPM in context.scope.source_ids
-    candidate = _cpm_canary(world.store)
+    assert EMPLOYEES in context.scope.source_ids
+    candidate = _employees_canary(world.store)
     checked = await world.access.final_check(context.scope, [candidate], ref=lambda ref: ref)
     assert checked.kept == (candidate,)
 
 
 @pytest.mark.asyncio
 async def test_revoked_grant_gone_after_ttl_with_one_audit_row() -> None:
-    """Engine half of a grant revocation: one audit row, and the cached scope loses CPM within 60 s.
+    """Engine half of a grant revocation: one audit row, and the cached scope loses EMPLOYEES within 60 s.
 
     The vector half, points and vectors unchanged after the revocation, is
-    ``test_revoked_hr_cpm_grant_drops_cpm_without_touching_vectors`` in the runtime ACL tests.
+    ``test_revoked_hr_employees_grant_drops_employees_without_touching_vectors`` in the runtime ACL tests.
 
-    Mutants killed: ``revoke_grant`` applying nothing, so no audit row and CPM stays; and
-    an access cache TTL above 60 s, so the cached scope keeps CPM after 61 s.
+    Mutants killed: ``revoke_grant`` applying nothing, so no audit row and EMPLOYEES stays; and
+    an access cache TTL above 60 s, so the cached scope keeps EMPLOYEES after 61 s.
     """
     world = corpus_world()
     actor = await world.actor("acl.admin")
-    assert str(CPM) in await _search_source_ids(world, "hr.user")
-    grant_id = await grant_of(world.store, "HR", CPM)
+    assert str(EMPLOYEES) in await _search_source_ids(world, "hr.user")
+    grant_id = await grant_of(world.store, "HR", EMPLOYEES)
     audit_before = len(world.store.audit)
 
     await world.admin.revoke_grant(actor, grant_id=grant_id)
@@ -138,9 +138,9 @@ async def test_revoked_grant_gone_after_ttl_with_one_audit_row() -> None:
     assert [entry.target_id for entry in revoked] == [grant_id]
     assert len(world.store.audit) == audit_before + 1
     world.clock.advance(59)
-    assert str(CPM) in await _search_source_ids(world, "hr.user")
+    assert str(EMPLOYEES) in await _search_source_ids(world, "hr.user")
     world.clock.advance(2)
-    assert str(CPM) not in await _search_source_ids(world, "hr.user")
+    assert str(EMPLOYEES) not in await _search_source_ids(world, "hr.user")
 
 
 @pytest.mark.asyncio
@@ -164,7 +164,7 @@ async def test_misspelt_group_or_foreign_source_refused_nothing_written(
     hr = world.store.group_id("HR")
     tenantb = canary_source_id("tenantb")
     group_id, target = {
-        "misspelt_group": (GroupId(hr[:-1] + ("0" if hr[-1] != "0" else "1")), CPM_TARGET),
+        "misspelt_group": (GroupId(hr[:-1] + ("0" if hr[-1] != "0" else "1")), EMPLOYEES_TARGET),
         "foreign_project": (hr, ResourceRef(TENANT, canary_project_id(PROJECT_B), tenantb)),
         "source_outside_project": (hr, ResourceRef(TENANT, canary_project_id(PROJECT_A), tenantb)),
     }[case]
@@ -224,8 +224,8 @@ async def test_project_admin_granting_whole_tenant_is_forbidden() -> None:
 
 
 @pytest.mark.asyncio
-async def test_explain_eng_user_on_canary_cpm_not_allowed_no_grant() -> None:
-    """No Engineering grant covers CPM.
+async def test_explain_eng_user_on_canary_employees_not_allowed_no_grant() -> None:
+    """No Engineering grant covers EMPLOYEES.
 
     Mutant killed: ``explain`` deciding with the actor's grants instead of the user's, so
     the tenant admin's grant allows it.
@@ -236,19 +236,19 @@ async def test_explain_eng_user_on_canary_cpm_not_allowed_no_grant() -> None:
     explanation = await world.admin.explain(
         actor,
         user_id=world.store.user_id("eng.user"),
-        document_id=_cpm_canary(world.store).document_id,
+        document_id=_employees_canary(world.store).document_id,
     )
 
     assert explanation.allowed is False
     assert explanation.grant_id is None
     assert explanation.reason is DenyReason.NO_COVERING_GRANT
     labels = explanation.labels
-    assert (labels.tenant_id, labels.project_id, labels.source_id) == CPM_LABELS
+    assert (labels.tenant_id, labels.project_id, labels.source_id) == EMPLOYEES_LABELS
 
 
 @pytest.mark.asyncio
-async def test_explain_hr_user_names_hr_cpm_grant_and_labels() -> None:
-    """The HR grant on CPM is the one that allows ``hr.user``.
+async def test_explain_hr_user_names_hr_employees_grant_and_labels() -> None:
+    """The HR grant on EMPLOYEES is the one that allows ``hr.user``.
 
     Mutant killed: ``explain`` deciding with the actor's grants instead of the user's, so
     the tenant admin's grant is named.
@@ -259,14 +259,14 @@ async def test_explain_hr_user_names_hr_cpm_grant_and_labels() -> None:
     explanation = await world.admin.explain(
         actor,
         user_id=world.store.user_id("hr.user"),
-        document_id=_cpm_canary(world.store).document_id,
+        document_id=_employees_canary(world.store).document_id,
     )
 
     assert explanation.allowed is True
-    assert explanation.grant_id == await grant_of(world.store, "HR", CPM)
+    assert explanation.grant_id == await grant_of(world.store, "HR", EMPLOYEES)
     assert explanation.reason is None
     labels = explanation.labels
-    assert (labels.tenant_id, labels.project_id, labels.source_id) == CPM_LABELS
+    assert (labels.tenant_id, labels.project_id, labels.source_id) == EMPLOYEES_LABELS
 
 
 @pytest.mark.asyncio
@@ -349,7 +349,7 @@ def _authorization_target(method: str, inputs: AdminInputs) -> ResourceRef:
     if method == "grant":
         return ResourceRef(TENANT, canary_project_id(PROJECT_A), TECH)
     if method == "revoke_grant":
-        return inputs.hr_cpm_target
+        return inputs.hr_employees_target
     return ResourceRef(TENANT)
 
 

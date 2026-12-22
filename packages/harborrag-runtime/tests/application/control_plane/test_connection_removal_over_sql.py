@@ -35,7 +35,7 @@ from harborrag_adapters.repositories.database.ingestion_control.schema import (
 from harborrag_core.domain.connection import Connection
 from harborrag_core.domain.project import Project
 from harborrag_core.ports.control_plane import JobRepositoryPort
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 from harborrag_core.testing.fakes import FakeSecrets
 from harborrag_runtime.application.control_plane.connection_models import ConnectionKey
 from harborrag_runtime.application.control_plane.connections import ConnectionService
@@ -49,7 +49,7 @@ from harborrag_runtime.testing.connection_fakes import (
 
 pytestmark = [pytest.mark.contract, pytest.mark.acl, pytest.mark.asyncio]
 
-KEY = ConnectionKey(tenant_id=CBTW, project_id="demo", connection_id="demo-tickets")
+KEY = ConnectionKey(tenant_id=TENANT_A, project_id="demo", connection_id="demo-tickets")
 DOCUMENT_ID = "doc_canary_0001"
 SCOPE_ID = "scope_canary_0001"
 SEEDED_AT = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
@@ -91,7 +91,7 @@ class _SqlWorld:
 
 @pytest_asyncio.fixture
 async def sql_world(tmp_path: Path) -> AsyncIterator[_SqlWorld]:
-    """Yield the service over a migrated SQLite file holding project ``demo`` of CBTW."""
+    """Yield the service over a migrated SQLite file holding project ``demo`` of TENANT_A."""
     dsn = f"sqlite+aiosqlite:///{tmp_path / 'control.db'}"
     run_migrations(dsn)
     engine = create_control_plane_engine(dsn)
@@ -113,7 +113,7 @@ async def sql_world(tmp_path: Path) -> AsyncIterator[_SqlWorld]:
         jobs=jobs,
     )
     await control_plane.projects.create(
-        Project(id=KEY.project_id, tenant_id=CBTW, name="DEMO", collection=KEY.project_id)
+        Project(id=KEY.project_id, tenant_id=TENANT_A, name="DEMO", collection=KEY.project_id)
     )
     runs = Runs()
     removal = _PurgingRemoval(ConnectionRecordRepository(records))
@@ -143,7 +143,7 @@ async def _seed_labelled_document(engine: AsyncEngine, connection: Connection) -
         await transaction.execute(
             SOURCE_SCOPES.insert().values(
                 source_scope_id=SCOPE_ID,
-                tenant_id=CBTW,
+                tenant_id=TENANT_A,
                 connector_type=connection.source_type,
                 connection_id=connection.source_key,
                 configuration_fingerprint="fingerprint",
@@ -154,7 +154,7 @@ async def _seed_labelled_document(engine: AsyncEngine, connection: Connection) -
         await transaction.execute(
             DOCUMENTS.insert().values(
                 document_id=DOCUMENT_ID,
-                tenant_id=CBTW,
+                tenant_id=TENANT_A,
                 source_scope_id=SCOPE_ID,
                 connector_type=connection.source_type,
                 connection_id=connection.source_key,
@@ -202,12 +202,14 @@ async def test_removal_keeps_labelled_documents_without_purge_and_drops_them_wit
     kept_job = await sql_world.jobs.get(job_id, tenant_ids=None)
     kept_labels = await _document_labels(sql_world.engine)
     kept_status = await _source_status(sql_world.engine, stored.id)
+    claimed = await service.claim_removal(stored, job_id=job_id, purge=True)
     await service.finish_deletion(stored, job_id=job_id, purge=True)
     purged_job = await sql_world.jobs.get(job_id, tenant_ids=None)
 
     assert kept_job is not None and kept_job.status == "succeeded"
     assert kept_labels == [(DOCUMENT_ID, stored.project_id, stored.id)]
     assert kept_status == "deleted"
+    assert claimed
     assert purged_job is not None and purged_job.status == "succeeded"
     assert await _document_labels(sql_world.engine) == []
     assert await _source_status(sql_world.engine, stored.id) is None

@@ -22,6 +22,8 @@ from harborrag_engine.retrieval.evidence_filters import (
 CONNECTION_FIELD = "connection"
 SOURCE_SCOPE_FIELD = "source_scope_id"
 _RANGE_OPS = frozenset({"gt", "gte", "lt", "lte"})
+_LARGEST_NUMBER = 2**63 - 1
+"""The largest integer a stored number field holds, and so the largest bound of a filter."""
 _CONNECTION_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*/[a-z0-9][a-z0-9_-]{0,62}$")
 
 
@@ -96,8 +98,9 @@ def _add(evidence: dict[str, object], condition: FilterCondition) -> None:
             or condition.op in bounds
             or isinstance(number, bool)
             or not isinstance(number, int | float)
+            or not -_LARGEST_NUMBER <= number <= _LARGEST_NUMBER
         ):
-            raise _refused(f"{condition.op} on {condition.field} needs one number")
+            raise _refused(f"{condition.op} on {condition.field} needs one number of 64 bits")
         bounds[condition.op] = number
         return
     if condition.field in evidence:
@@ -106,7 +109,11 @@ def _add(evidence: dict[str, object], condition: FilterCondition) -> None:
         isinstance(condition.value, str) or _strings(condition.value)
     ):
         raise _refused(f"{SOURCE_SCOPE_FIELD} takes source scope ids")
-    if condition.op == "eq" and isinstance(condition.value, str | int | float | bool):
+    if condition.op == "eq" and isinstance(condition.value, float):
+        raise _refused(f"eq on {condition.field} takes no decimal number; use gte and lte")
+    if condition.op == "eq" and isinstance(condition.value, str | int | bool):
+        if isinstance(condition.value, int) and abs(condition.value) > _LARGEST_NUMBER:
+            raise _refused(f"eq on {condition.field} needs a number of 64 bits")
         evidence[condition.field] = condition.value
     elif condition.op == "in" and _strings(condition.value):
         evidence[condition.field] = list(condition.value)

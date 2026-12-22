@@ -6,7 +6,7 @@ import pytest
 
 from harborrag_core.contracts.errors import HarborImmutableFieldError, HarborNotFoundError
 from harborrag_core.domain.project import Project
-from harborrag_core.security.canary_corpus import CBTW
+from harborrag_core.security.canary_corpus import TENANT_A
 from harborrag_runtime.application.control_plane.connection_models import (
     ConnectionKey,
     ConnectionWrite,
@@ -19,7 +19,7 @@ from harborrag_runtime.testing.connection_fakes import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl, pytest.mark.asyncio]
 
-KEY = ConnectionKey(tenant_id=CBTW, project_id="demo", connection_id="demo-tickets")
+KEY = ConnectionKey(tenant_id=TENANT_A, project_id="demo", connection_id="demo-tickets")
 CONFLUENCE_WRITE = ConnectionWrite(
     "confluence", JIRA_WRITE.credentials, {"space_key": "ENG"}, name="DEMO wiki"
 )
@@ -27,8 +27,10 @@ CONFLUENCE_WRITE = ConnectionWrite(
 
 @pytest.fixture
 def world() -> ConnectionWorld:
-    """Return a connection world with project ``demo`` of the canary tenant CBTW."""
-    return connection_world([Project(id="demo", name="DEMO", collection="demo", tenant_id=CBTW)])
+    """Return a connection world with project ``demo`` of the canary tenant TENANT_A."""
+    return connection_world(
+        [Project(id="demo", name="DEMO", collection="demo", tenant_id=TENANT_A)]
+    )
 
 
 async def test_delete_without_purge_keeps_source_row_as_deleted(world: ConnectionWorld) -> None:
@@ -47,7 +49,7 @@ async def test_delete_without_purge_keeps_source_row_as_deleted(world: Connectio
     kept, _ = await world.control_plane.connections.list(tenant_ids=None, status="deleted")
     assert job is not None and job.status == "succeeded"
     assert world.removal.calls == [
-        {"tenant_id": CBTW, "source_key": stored.source_key, "purge": False}
+        {"tenant_id": TENANT_A, "source_key": stored.source_key, "purge": False}
     ]
     assert [(row.id, row.status, row.status_detail) for row in kept] == [
         (stored.id, "deleted", {"job_id": job_id})
@@ -140,15 +142,17 @@ async def test_a_deleted_connection_does_not_block_the_same_id_in_another_projec
     """
     world = connection_world(
         [
-            Project(id="demo", name="DEMO", collection="demo", tenant_id=CBTW),
-            Project(id="other", name="OTHER", collection="other", tenant_id=CBTW),
+            Project(id="demo", name="DEMO", collection="demo", tenant_id=TENANT_A),
+            Project(id="other", name="OTHER", collection="other", tenant_id=TENANT_A),
         ]
     )
     await world.service.put(KEY, JIRA_WRITE, actor="u")
     deleted = await world.service.stored(KEY)
     await world.service.delete(KEY, actor="u")
     await world.service.aclose()
-    other_key = ConnectionKey(tenant_id=CBTW, project_id="other", connection_id=KEY.connection_id)
+    other_key = ConnectionKey(
+        tenant_id=TENANT_A, project_id="other", connection_id=KEY.connection_id
+    )
 
     result = await world.service.put(other_key, CONFLUENCE_WRITE, actor="u_ops")
 
@@ -161,22 +165,30 @@ async def test_a_deleted_connection_does_not_block_the_same_id_in_another_projec
     ]
 
 
-async def test_a_late_finisher_leaves_a_revived_connection_visible(
+async def test_a_late_finisher_leaves_a_revived_connection_alone(
     world: ConnectionWorld,
 ) -> None:
-    """A removal that finishes after the connection was revived does not hide it again.
+    """A removal pass that starts after the connection was revived changes nothing.
 
-    A second finisher, such as one resumed after a restart, retires the row only while
-    it is still ``deleting``. Kills the mutant that drops ``only_from={"deleting"}``
-    from ``_retire_row``, which marks the revived row ``deleted`` again.
+    A second finisher, such as one resumed on another process, re-reads the row and
+    runs only while it is still ``deleting``. Kills the mutant that drops that re-read:
+    the late pass would remove the revived connection's schedules and data, retire its
+    secrets and, with purge, drop its row.
     """
     await world.service.put(KEY, JIRA_WRITE, actor="u")
     before_delete = await world.service.stored(KEY)
     job_id = await world.service.delete(KEY, actor="u")
     await world.service.aclose()
     await world.service.put(KEY, JIRA_WRITE, actor="u_ops")
+    schedules_after_revival = list(world.schedule_removals)
+    removals_after_revival = list(world.removal.calls)
+    secrets_after_revival = dict(world.secrets.values)
 
-    await world.service.finish_deletion(before_delete, job_id=job_id, purge=False)
+    await world.service.finish_deletion(before_delete, job_id=job_id, purge=True)
 
     revived = await world.service.stored(KEY)
     assert (revived.id, revived.status) == (before_delete.id, "active")
+    assert schedules_after_revival == [KEY]
+    assert world.schedule_removals == schedules_after_revival
+    assert world.removal.calls == removals_after_revival
+    assert world.secrets.values == secrets_after_revival

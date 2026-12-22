@@ -96,6 +96,7 @@ async def test_list_sources_reads_one_row_past_the_page() -> None:
         source_scope_ids=("scope-0", "scope-1", "scope-2"),
         connector_types=("local",),
         after_source_scope_id="scope",
+        after_labels=("prj_1", "src_1"),
         limit=2,
     )
 
@@ -110,6 +111,7 @@ async def test_list_sources_reads_one_row_past_the_page() -> None:
             source_scope_ids=request.source_scope_ids,
             connector_types=request.connector_types,
             after_source_scope_id="scope",
+            after_labels=("prj_1", "src_1"),
             limit=3,
         )
     ]

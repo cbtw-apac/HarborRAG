@@ -21,6 +21,14 @@ from .models import McpConfiguration, ToolConfiguration
 
 logger = logging.getLogger("harborrag.mcp.configuration")
 
+RETIRED_DEFAULTS: Mapping[str, Mapping[str, tuple[object, ...]]] = {
+    "vector_search": {"observe_graph": (), "mode": ("flat",)}
+}
+"""By tool and field, the default values this release still takes of a field it closed.
+
+Graph search is closed, so ``vector_search`` has no ``observe_graph`` and one ``mode``.
+"""
+
 
 def validate_tools(
     configuration: McpConfiguration,
@@ -151,17 +159,19 @@ def _validate_property(
         raise ValueError(f"Invalid default for MCP tool {tool_name}.{field_name}") from exc
 
 
-def clamp_to_safety_maxima(
+def fit_to_release(
     configuration: McpConfiguration,
     specs: Mapping[str, ToolSpec],
 ) -> McpConfiguration:
-    """Lower configured numeric defaults and limits above a tool's safety maximum.
+    """Fit a file written for an earlier release to this one's tools.
 
-    Applied to a file read from disk only. A tool's built-in ``maximum`` can
+    Applied to a file read from disk only. Settings this release closed, as
+    ``RETIRED_DEFAULTS`` lists them, are dropped, and numeric defaults and limits above a
+    tool's safety maximum are lowered. A tool's built-in ``maximum`` can
     tighten between releases (alpha2 capped graph ``max_depth`` at 4 and
     ``max_paths`` at 5), and a file written for the older ceiling must not stop
-    the server starting. Each lowered value is logged as a WARNING so the
-    operator can update the file; the configuration editor still rejects them.
+    the server starting. Each change is logged as a WARNING so the operator can
+    update the file; the configuration editor still rejects them.
     """
     raw = configuration.model_dump(mode="python")
     scopes = [("", raw["tools"])] + [
@@ -173,10 +183,27 @@ def clamp_to_safety_maxima(
             spec = specs.get(tool_name)
             properties = spec.input_schema.get("properties") if spec is not None else None
             if isinstance(properties, dict):
+                changed |= _drop_retired(f"{scope}{tool_name}", tool_name, override["defaults"])
                 for section in ("defaults", "limits"):
                     label = f"{scope}{tool_name}"
                     changed |= _clamp_section(label, section, override[section], properties)
     return McpConfiguration.model_validate(raw) if changed else configuration
+
+
+def _drop_retired(label: str, tool_name: str, defaults: dict[str, Any]) -> bool:
+    """Drop the defaults of ``tool_name`` that this release no longer takes."""
+    changed = False
+    for field_name, still_valid in RETIRED_DEFAULTS.get(tool_name, {}).items():
+        if field_name in defaults and defaults[field_name] not in still_valid:
+            del defaults[field_name]
+            changed = True
+            logger.warning(
+                "MCP configuration %s.%s default is no longer supported and is ignored. "
+                "Remove it from the configuration file.",
+                label,
+                field_name,
+            )
+    return changed
 
 
 def _clamp_section(

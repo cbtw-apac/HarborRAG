@@ -2,13 +2,15 @@
 
 The reset's raw keys go only to a keys file of mode 0600, replaced atomically, and the
 command prints the tenants, the counts, the file's path and the snapshot digest. A reset
-that fails writes no keys file and leaves the old one as it was. The guard, the source
+that fails before replacement preserves the old keys file. A directory sync failure
+after replacement leaves the new file visible. The guard, the source
 folders and the destination, including that this user can write them, are all checked
 before the stack's stores are opened.
 """
 
 from __future__ import annotations
 
+import asyncio
 import getpass
 import json
 import os
@@ -24,7 +26,8 @@ import typer
 from pydantic import SecretStr
 
 from harborrag_app.cli import invoke
-from harborrag_app.cli.acl_canary_sink import OperationsSourceSink, check_canary_folder
+from harborrag_app.cli.acl_canary_files import check_canary_folder
+from harborrag_app.cli.acl_canary_sink import OperationsSourceSink
 from harborrag_app.cli.commands.auth_keys import (
     _make_private_directories,
     _sync_directory,
@@ -103,7 +106,9 @@ def canary_reset(
     """Reset the ACL test tenants of the dev stack and write their new keys to a file.
 
     --yes is required: the reset revokes every key of the test tenants. HARBORRAG_ENV
-    must name dev, exported or in env/.env.api. Users and groups a test added stay. Prints
+    must name dev, exported or in env/.env.api. HARBORRAG_MANAGEMENT_DATABASE_DSN_FILE
+    must point to a private file naming the same database as HARBORRAG_CONTROL_DB_URL.
+    Users and groups a test added stay. Prints
     the tenants, the counts, the keys file and the snapshot digest. The raw keys go only
     to the keys file. Ctrl-C exits 130 and writes no keys file.
     """
@@ -120,13 +125,19 @@ def canary_reset(
     refuse_checkout_write()
 
     async def call() -> object:
+        from harborrag_runtime.composition.access import (
+            CONTROL_DB_VARIABLE,
+            validate_canary_database,
+        )
+
         settings = runtime_settings()
         _require_named_environment(settings)
         tenants = [tenant.tenant_id for tenant in CANARY_CORPUS.tenants]
         check_reset_allowed(CANARY_CORPUS, tenants, environment=settings.env)
-        check_canary_folder(host_root)
+        validate_canary_database(settings, stack_dsn=os.environ.get(CONTROL_DB_VARIABLE, ""))
+        await asyncio.to_thread(check_canary_folder, host_root)
         started = utc_now()
-        async with invoke.local_operations() as operations:
+        async with invoke.local_operations(settings=settings) as operations:
             sink = OperationsSourceSink(operations, host_root=host_root, worker_root=worker_root)
             await sink.check_held_sources()
             outcome = await _reset(settings, sink, destination)
@@ -134,7 +145,7 @@ def canary_reset(
             _report_unclosed_stores(outcome.unclosed, destination)
         return _summary(outcome.result, destination)
 
-    run_standalone(call, globals=resolved)
+    run_standalone(call, globals=resolved, tenant_scoped=False)
 
 
 def check_keys_destination(path: Path) -> None:
@@ -181,17 +192,25 @@ def check_keys_destination(path: Path) -> None:
         ) from None
 
 
+class KeysDurabilityError(OSError):
+    """The replacement is visible but the directory could not be synced."""
+
+
 def write_keys_file(path: Path, payload: Mapping[str, object]) -> None:
     """Replace ``path`` with ``payload`` as owner-only JSON, in one atomic step.
 
     The JSON goes to a new owner-only file beside ``path``, which is synced and then
     renamed over ``path``, and the directory is synced after. ``SecretStr`` values are
-    revealed here and nowhere else. A failure at any step removes the new file and leaves
-    an existing ``path`` as it was. A missing parent directory is created owner-only.
+    revealed here and nowhere else. A failure before the rename leaves the previous file
+    intact. A missing parent directory is created owner-only.
 
     Args:
         path: The keys file to replace or create.
         payload: What the file holds. Each ``SecretStr`` value is written as its secret.
+
+    Raises:
+        KeysDurabilityError: The new file is visible but the directory sync failed.
+        OSError: The file could not be created or replaced.
     """
     parent = path.parent
     _make_private_directories(parent)
@@ -203,10 +222,13 @@ def write_keys_file(path: Path, payload: Mapping[str, object]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
-        _sync_directory(parent)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+    try:
+        _sync_directory(parent)
+    except OSError as error:
+        raise KeysDurabilityError from error
 
 
 async def _reset(
@@ -322,9 +344,18 @@ def _report_unclosed_stores(unclosed: Sequence[str], destination: Path) -> None:
 
 
 def _write_new_keys(destination: Path, payload: Mapping[str, object]) -> None:
-    """Write the keys file, reporting a failure as keys lost until the next reset."""
+    """Report whether a write failure occurred before or after the new keys became visible."""
     try:
         write_keys_file(destination, payload)
+    except KeysDurabilityError as error:
+        raise ReportedError(
+            ErrorBody(
+                500,
+                "internal_error",
+                f"the new keys in {destination} are live, but the directory sync failed. "
+                "File durability after a crash is uncertain. Verify the file before using it.",
+            )
+        ) from error
     except OSError as error:
         raise ReportedError(
             ErrorBody(

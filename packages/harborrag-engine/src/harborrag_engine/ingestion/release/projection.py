@@ -355,10 +355,10 @@ class DocumentProjectionStages:
         )
         if stored != labels:
             raise SourceLabelsInvalidError(LabelGap.DOCUMENT_MISMATCH)
-        unlabelled = await self._dependencies.vector_store.unlabelled_point_count(
+        unlabelled = await self._dependencies.vector_store.has_unlabelled_points(
             prepared.document_version_id,
             labels,
             context=self._material.context(request),
         )
-        if unlabelled > 0:
+        if unlabelled:
             raise SourceLabelsInvalidError(LabelGap.CHUNK_UNLABELLED)

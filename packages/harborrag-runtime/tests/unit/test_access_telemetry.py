@@ -147,7 +147,7 @@ def _record(
         key_id=ApiKeyId("key_synthetic_0001"),
         caller_kind=CallerKind.USER,
         caller_id="usr_synthetic_0001",
-        tenant_id=TenantId("CANARY-CBTW"),
+        tenant_id=TenantId("CANARY-TENANT-A"),
         project_id=ProjectId("canary-project-a"),
         grants_count=3,
         candidates_before_count=10,
@@ -186,7 +186,7 @@ def test_a_decision_is_one_counter_point_and_one_log_event_with_every_field(
         "key_id": "key_synthetic_0001",
         "caller_kind": "user",
         "caller_id": "usr_synthetic_0001",
-        "tenant_id": "CANARY-CBTW",
+        "tenant_id": "CANARY-TENANT-A",
         "project_id": "canary-project-a",
         "transport_kind": "mcp",
         "operation": "vector_search",
@@ -262,7 +262,7 @@ async def test_drift_on_a_superseded_version_counts_only_as_out_of_scope(
 ) -> None:
     """A candidate both outside the scope and superseded counts only as out of scope.
 
-    HR's grant on ``cpm`` is revoked after the search, so hr.user's superseded ``cpm``
+    HR's grant on ``employees`` is revoked after the search, so hr.user's superseded ``employees``
     canary is drift: the vector labels still said hr.user may read it.
 
     Mutant killed: ``_drop_reason``'s checks swapped, so the version is compared first and
@@ -270,10 +270,10 @@ async def test_drift_on_a_superseded_version_counts_only_as_out_of_scope(
     """
     store, raw_keys = InMemoryAccessStore.from_corpus(CANARY_CORPUS)
     service = AccessService(store, AccessServiceOptions(environment="dev"))
-    store.revoke_grant("HR", "cpm")
-    canary = CanaryDocument("cpm", CANARY_DOCUMENT_NAME, "")
+    store.revoke_grant("HR", "employees")
+    canary = CanaryDocument("employees", CANARY_DOCUMENT_NAME, "")
     superseded = CandidateRef(
-        store.document("cpm", CANARY_DOCUMENT_NAME).document_id, canary_version_id(canary, 1)
+        store.document("employees", CANARY_DOCUMENT_NAME).document_id, canary_version_id(canary, 1)
     )
     ingestion = IngestionTelemetry(registry=CollectorRegistry(), access=telemetry)
 

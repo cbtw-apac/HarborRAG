@@ -84,7 +84,7 @@ from .fake_clock import FakeClock
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
 NOT_FOUND = "not found"
-CPM = canary_source_id("cpm")
+EMPLOYEES = canary_source_id("employees")
 
 
 async def _bootstrapped(group_name: str = DEFAULT_ADMIN_GROUP) -> tuple[AdminWorld, CallerAccess]:
@@ -301,13 +301,13 @@ async def test_bootstrap_operator_must_be_1_to_143_characters(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("environment", "refused_days", "cap_days"),
-    [("dev", 8, 7), ("staging", 31, 30), ("prod", 91, 90)],
-    ids=["dev-8d", "staging-31d", "prod-91d"],
+    [("dev", 8, 7), ("staging", 91, 90), ("prod", 91, 90)],
+    ids=["dev-8d", "staging-91d", "prod-91d"],
 )
 async def test_key_lifetime_capped_per_environment(
     environment: str, refused_days: int, cap_days: int
 ) -> None:
-    """Keys live at most 7, 30 or 90 days, by environment.
+    """Keys live at most 7 days in dev, and 90 elsewhere.
 
     Mutant killed: ``issue_key`` without its lifetime check.
     """
@@ -453,8 +453,12 @@ class _GatedReader(DelegatingReader):
 
 
 @pytest.mark.asyncio
-async def test_forget_key_during_inflight_load_is_bounded_by_ttl() -> None:
-    """A load in flight while the key is revoked caches the old context for one TTL at most."""
+async def test_revoke_during_an_inflight_load_keeps_the_old_context_out_of_the_cache() -> None:
+    """A load in flight while an admin revokes the key is answered, and the next call refused.
+
+    Mutant killed: the old context cached by the load that was in flight, which keeps the
+    revoked key working for one TTL.
+    """
     store, raw_keys = InMemoryAccessStore.from_corpus(CANARY_CORPUS, issued_at=CANARY_ISSUED_AT)
     clock = FakeClock()
     gated = _GatedReader(store)
@@ -474,14 +478,12 @@ async def test_forget_key_during_inflight_load_is_bounded_by_ttl() -> None:
 
     assert await admin.revoke_key(actor, key_id=store.key_id("hr.user"), reason="laptop lost")
     gated.gate.set()
-    stale = await load
+    await load
     loads = store.calls["load_key"]
 
-    assert await access.context_for_key(raw_keys["hr.user"]) == stale
-    assert store.calls["load_key"] == loads
-    clock.advance(61)
     with pytest.raises(HarborAuthError):
         await access.context_for_key(raw_keys["hr.user"])
+    assert store.calls["load_key"] == loads + 1
 
 
 def test_admin_options_reject_unknown_environment() -> None:
@@ -808,7 +810,7 @@ async def test_explain_unknown_or_foreign_user_or_document_is_identical_not_foun
     world = corpus_world()
     actor = await world.actor("acl.admin")
     user_id = world.store.user_id("hr.user")
-    document_id = world.store.document("cpm", CANARY_DOCUMENT_NAME).document_id
+    document_id = world.store.document("employees", CANARY_DOCUMENT_NAME).document_id
     if case == "unknown_user":
         user_id = new_user_id()
     elif case == "foreign_user":
@@ -851,13 +853,13 @@ async def test_explain_document_without_active_version_is_not_active() -> None:
     explanation = await admin.explain(
         actor,
         user_id=store.user_id("hr.user"),
-        document_id=store.document("cpm", CANARY_DOCUMENT_NAME).document_id,
+        document_id=store.document("employees", CANARY_DOCUMENT_NAME).document_id,
     )
 
     assert explanation.allowed is False
     assert explanation.grant_id is None
     assert explanation.reason is DenyReason.NOT_ACTIVE
-    assert explanation.labels.source_id == str(CPM)
+    assert explanation.labels.source_id == str(EMPLOYEES)
 
 
 @pytest.mark.asyncio

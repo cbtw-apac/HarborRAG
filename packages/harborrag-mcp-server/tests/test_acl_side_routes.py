@@ -44,7 +44,7 @@ from harborrag_core.contracts.errors import TenantRequiredError
 from harborrag_core.contracts.tools import BaseTool
 from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import TenantId, new_grant_id
-from harborrag_core.security.canary_corpus import CBTW, TENANT_B
+from harborrag_core.security.canary_corpus import TENANT_A, TENANT_B
 from harborrag_core.security.grants import CallerKind, Grant, GrantRole, ResourceRef
 from harborrag_engine.tools.vector_search import VectorSearchTool
 from harborrag_mcp_server.audit import McpAuditLog
@@ -127,7 +127,7 @@ def _seed_all_tenants_grant(access: CanaryAccess, group_name: str) -> None:
         Grant(
             new_grant_id(),
             access.store.group_id(group_name),
-            ResourceRef(TenantId(CBTW), all_tenants=True),
+            ResourceRef(TenantId(TENANT_A), all_tenants=True),
             GrantRole.READER,
         )
     )
@@ -231,8 +231,8 @@ async def test_owner_token_reads_no_data() -> None:
     async with app.router.lifespan_context(app):
         async with mcp_client(app, f"Bearer {OWNER_TOKEN}") as client:
             with pytest.raises(ToolError) as raised:
-                await client.call_tool(RECORDING_PROBE, {"tenant_id": CBTW})
-        playground = await _playground(app, OWNER_TOKEN, RECORDING_PROBE, {"tenant_id": CBTW})
+                await client.call_tool(RECORDING_PROBE, {"tenant_id": TENANT_A})
+        playground = await _playground(app, OWNER_TOKEN, RECORDING_PROBE, {"tenant_id": TENANT_A})
         async with _http(app) as http:
             configuration = await http.get("/api/config", headers=_bearer(OWNER_TOKEN))
 
@@ -255,7 +255,7 @@ async def test_tool_catalog_route_offers_a_key_caller_only_its_tenant(
     """
     access = canary_access()
     app, registry = served_app(access, tools=[RecordingTool()])
-    directory = CountingTenantDirectory([CBTW, TENANT_B])
+    directory = CountingTenantDirectory([TENANT_A, TENANT_B])
     registry.tenant_directory = directory
     key = access.keys["hr.user"]
 
@@ -268,8 +268,8 @@ async def test_tool_catalog_route_offers_a_key_caller_only_its_tenant(
 
     catalog = own.json()
     assert own.status_code == 200
-    assert catalog["tenant_id"] == CBTW
-    assert catalog["tenants"] == [CBTW]
+    assert catalog["tenant_id"] == TENANT_A
+    assert catalog["tenants"] == [TENANT_A]
     assert catalog["any_tenant"] is False
     assert catalog["role"] == "reader"
     assert [tool["name"] for tool in catalog["tools"]] == [RECORDING_PROBE]
@@ -288,7 +288,7 @@ async def test_tool_catalog_offers_every_tenant_to_the_owner_and_an_all_tenants_
     access = canary_access()
     _seed_all_tenants_grant(access, "Engineering")
     app, registry = served_app(access, tools=[RecordingTool()], owner_token=OWNER_TOKEN)
-    registry.tenant_directory = CountingTenantDirectory([CBTW, TENANT_B])
+    registry.tenant_directory = CountingTenantDirectory([TENANT_A, TENANT_B])
     key = access.keys["eng.user"]
 
     async with app.router.lifespan_context(app), _http(app) as http:
@@ -296,7 +296,7 @@ async def test_tool_catalog_offers_every_tenant_to_the_owner_and_an_all_tenants_
         every = await http.get(CATALOG_ROUTE, headers=_bearer(key))
         named = await http.get(CATALOG_ROUTE, params={"tenant_id": TENANT_B}, headers=_bearer(key))
 
-    expected = {"tenant_id": None, "any_tenant": True, "tenants": [CBTW, TENANT_B]}
+    expected = {"tenant_id": None, "any_tenant": True, "tenants": [TENANT_A, TENANT_B]}
     assert {name: owner.json()[name] for name in expected} == expected
     assert owner.json()["role"] == "owner"
     assert {name: every.json()[name] for name in expected} == expected
@@ -327,7 +327,7 @@ async def test_tool_catalog_refuses_a_token_that_is_neither_a_key_nor_the_owner(
                 "client_id": "mcp-key:file",
                 "sub": "user-file",
                 "role": "reader",
-                "tenants": [CBTW],
+                "tenants": [TENANT_A],
                 "scopes": [READ_SCOPE],
             }
         },
@@ -445,7 +445,7 @@ async def test_playground_refusals_before_the_registry_are_audited() -> None:
     access = canary_access()
     recording = RecordingTool()
     app, registry = served_app(access, tools=[recording], owner_token=OWNER_TOKEN)
-    arguments = {"tenant_id": CBTW, "query": CANARY_QUERY}
+    arguments = {"tenant_id": TENANT_A, "query": CANARY_QUERY}
 
     async with app.router.lifespan_context(app):
         owner = await _playground(app, OWNER_TOKEN, RECORDING_PROBE, arguments)
@@ -486,9 +486,9 @@ async def test_explorer_binds_the_callers_tenant() -> None:
                 await client.call_tool(EXPLORER_SEARCH, {"query": "harbor", "tenant_id": TENANT_B})
 
     assert own.structured_content is not None
-    assert own.structured_content["tenant_id"] == CBTW
+    assert own.structured_content["tenant_id"] == TENANT_A
     (request,) = retrieval.requests
-    assert request.access.tenant_id == CBTW
+    assert request.access.tenant_id == TENANT_A
     assert str(raised.value) == NOT_FOUND_TEXT
     assert watched.decided() == [
         (SEARCH_TOOL, AccessOutcome.ALLOWED),
@@ -591,6 +591,39 @@ async def test_explorer_opened_on_a_typed_tenant_without_a_query_reads_nothing()
     assert watched.decided() == [(SEARCH_TOOL, AccessOutcome.NOT_FOUND)]
 
 
+@pytest.mark.parametrize(
+    ("tool", "tenant"),
+    [
+        ("explorer_search", f"{TENANT_A}\n"),
+        ("explorer_search", f"\t{TENANT_A}"),
+        ("explorer_search", "\x1f"),
+        ("open_explorer", f"{TENANT_A}\u2028"),
+        ("open_explorer", f"{TENANT_A}\u200b"),
+    ],
+)
+async def test_explorer_rejects_invisible_characters_before_binding(tool: str, tenant: str) -> None:
+    """A malformed tenant cannot turn into a valid search or an implicit home tenant."""
+    pytest.importorskip("prefab_ui")
+    access = canary_access()
+    retrieval = RecordingRetrieval()
+    app, registry = _explorer_app(access, VectorSearchTool(reader=retrieval))
+    arguments = {"tenant_id": tenant}
+    if tool == "explorer_search":
+        arguments["query"] = CANARY_QUERY
+
+    async with app.router.lifespan_context(app):
+        async with mcp_client(app, f"Bearer {access.keys['hr.user']}") as client:
+            with pytest.raises(ToolError) as raised:
+                await client.call_tool(tool, arguments)
+
+    assert str(raised.value) == TENANT_ID_CHARACTER_MESSAGE
+    assert retrieval.requests == []
+    assert access.store.calls["locate"] == 0
+    [(principal, _), (actor, error)] = _explorer_refusals(registry)
+    assert principal == actor != "unauthenticated"
+    assert error == "HarborValidationError"
+
+
 def _explorer_refusals(registry: McpServer) -> list[tuple[object, object]]:
     """Return the principal and error type of each audit record, in order."""
     return [(entry["principal_id"], entry.get("error_type")) for entry in registry.audit.entries]
@@ -631,7 +664,7 @@ async def test_explorer_answers_a_tenantless_call_during_an_outage_as_unavailabl
     assert watched.counted() == {(UNKNOWN_TOOL, ToolCallStatus.ERROR.value): 1}
 
 
-@pytest.mark.parametrize("arguments", [{}, {"tenant_id": CBTW}], ids=["tenantless", "typed"])
+@pytest.mark.parametrize("arguments", [{}, {"tenant_id": TENANT_A}], ids=["tenantless", "typed"])
 async def test_explorer_refuses_the_owner_token(arguments: Mapping[str, object]) -> None:
     """The owner token opens the Explorer's session and every search it makes is refused.
 
