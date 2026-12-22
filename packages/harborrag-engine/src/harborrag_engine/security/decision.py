@@ -404,6 +404,19 @@ def note_check_refusal(error: BaseException) -> None:
         _refuse(notes, access_outcome(error))
 
 
+def note_check_cancelled() -> None:
+    """Note that the request's access check was cancelled before it decided.
+
+    Its caller is known by then, so such a request is recorded, as unavailable and never as
+    allowed. One cancelled during its key lookup leaves no record. A later check, such as an
+    open stream's, leaves the decision of a request that an earlier one let through. Does
+    nothing outside a scope.
+    """
+    notes = _current_notes()
+    if notes is not None and notes.tenant_id is None:
+        _refuse(notes, AccessOutcome.UNAVAILABLE)
+
+
 def note_invalid_request() -> None:
     """Note that the request was refused for its arguments, or for a tool that is turned off.
 

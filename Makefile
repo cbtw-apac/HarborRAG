@@ -17,7 +17,7 @@ help:
 	@echo "Quality:"
 	@echo "  make test             Run all root and package-local tests"
 	@echo "  make test-package PACKAGE=harborrag-core"
-	@echo "  make acl-e2e         Run HTTP ACL tests on disposable services or a test stack"
+	@echo "  make acl-e2e         Run HTTP ACL tests on disposable services, or HTTP and MCP ACL tests on a test stack"
 	@echo "  make coverage         Run tests with 90% coverage gate"
 	@echo "  make openapi          Export the OpenAPI contract to openapi.json"
 	@echo "  make cli-reference    Generate docs/users/cli-reference/commands.md from the CLI and OpenAPI"
@@ -55,6 +55,9 @@ acl-e2e: export HARBORRAG_ACL_STRICT = 1
 endif
 acl-e2e:
 	$(PYTEST) packages/harborrag-app/tests/acl_e2e -m acl -n 0 -p no:cacheprovider -rs
+ifneq ($(and $(HARBORRAG_E2E_API_URL),$(HARBORRAG_E2E_MCP_URL)),)
+	$(PYTEST) tests/acl -m e2e -n 0 -p no:cacheprovider -rs
+endif
 
 test-package:
 	@if [[ -z "$(PACKAGE)" ]]; then \

@@ -254,7 +254,13 @@ def test_the_local_window_slides() -> None:
 
 
 def _redis_url() -> str | None:
-    url = os.environ.get("HARBORRAG_TEST_REDIS_URL", "redis://127.0.0.1:6380/15")
+    """Return the Redis ``HARBORRAG_TEST_REDIS_URL`` names, or ``None`` without a reachable one.
+
+    There is no default address, because the test writes to the Redis it is given.
+    """
+    url = os.environ.get("HARBORRAG_TEST_REDIS_URL", "").strip()
+    if not url:
+        return None
     host, port = url.removeprefix("redis://").split("/")[0].split(":")
     try:
         socket.create_connection((host, int(port)), timeout=0.5).close()
@@ -263,11 +269,26 @@ def _redis_url() -> str | None:
     return url
 
 
+def test_no_redis_is_contacted_when_none_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kills the mutant where an unset variable falls back to a Redis on this machine."""
+    contacted: list[object] = []
+
+    def refused(address: object, timeout: float) -> None:
+        contacted.append(address)
+        raise OSError
+
+    monkeypatch.delenv("HARBORRAG_TEST_REDIS_URL", raising=False)
+    monkeypatch.setattr(socket, "create_connection", refused)
+
+    assert _redis_url() is None
+    assert contacted == []
+
+
 def test_the_redis_window_matches_the_local_one() -> None:
     """The Redis limiter admits and refuses the same calls as the local one."""
     url = _redis_url()
     if url is None:
-        pytest.skip("no Redis to test the shared window against")
+        pytest.skip("HARBORRAG_TEST_REDIS_URL names no reachable Redis")
     from redis.asyncio import Redis
 
     async def scenario() -> list[float | None]:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from acl_support import READER_KEY, CanaryAccess, tenant_reader
+from acl_support import READER_KEY, CanaryAccess, same_key_other_secret, tenant_reader
 from fastmcp.server.auth import TokenVerifier
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 
@@ -327,6 +327,41 @@ async def test_mcp_and_api_tools_share_one_budget_and_mcp_gets_the_rate_limit_er
         "error": {"code": -32000, "message": "request limit exceeded; retry after 1 s"},
     }
     assert refused_playground.status_code == 429
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_an_invented_secret_cannot_spend_a_keys_budget_during_an_outage(
+    tmp_path: Path,
+) -> None:
+    """A key's public ID with another secret has its own budget while no secret can be checked.
+
+    The real key keeps one budget through the outage and after it.
+
+    Kills: the budget keyed on the key ID, which lets anyone who knows it get the real key
+    refused with 429; and a second budget handed to a key once the store answers again.
+    """
+    limiter = CredentialLimiter(
+        RequestLimits(requests_per_second=2, max_in_flight=0), clock=_FrozenClock()
+    )
+    reader = tenant_reader("demo")
+    key = reader.keys[READER_KEY]
+    reader.store.fail = True
+
+    async def statuses(client: httpx.AsyncClient, token: str, count: int) -> list[int]:
+        return [
+            (await client.get("/api/tools", headers=_bearer(token))).status_code
+            for _ in range(count)
+        ]
+
+    async with _client(tmp_path, limiter, keys=reader) as client:
+        invented = await statuses(client, same_key_other_secret(key), 3)
+        real = await statuses(client, key, 1)
+        reader.store.fail = False
+        real += await statuses(client, key, 2)
+
+    assert invented == [503, 503, 429]
+    assert real == [503, 200, 429]
 
 
 @pytest.mark.unit

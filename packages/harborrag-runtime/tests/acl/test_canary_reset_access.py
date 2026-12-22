@@ -23,8 +23,9 @@ from harborrag_core.contracts.reader import (
     SourceListRequest,
 )
 from harborrag_core.domain.raw_document import RawDocument
+from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext
-from harborrag_core.security.access_rules import Action
+from harborrag_core.security.access_rules import Action, LocatedResources, Narrowing
 from harborrag_core.security.canary_corpus import (
     CANARY_CORPUS,
     STALE_EMPLOYEES_TOKEN,
@@ -206,6 +207,32 @@ async def test_runtime_searches_the_world_within_the_callers_scope(
     assert "CANARY-EMPLOYEES" in found
     assert found <= {"CANARY-EMPLOYEES", "CANARY-RECRUITING"}
     assert runtime.knowledge is reset_world.knowledge
+
+
+async def test_reader_is_the_permission_store_the_access_check_reads(
+    reset_world: LiveCanaryWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search that names a source makes its one ``locate`` lookup through ``reader``.
+
+    Mutant killed: ``reader`` returning a reader of its own instead of the one the access
+    service reads, so a test that counts or breaks reads through it changes nothing.
+    """
+    located: list[Narrowing] = []
+    locate = reset_world.reader.locate
+
+    async def counted(tenant_id: TenantId, narrowing: Narrowing) -> LocatedResources:
+        located.append(narrowing)
+        return await locate(tenant_id, narrowing)
+
+    monkeypatch.setattr(reset_world.reader, "locate", counted)
+    tech = reset_world.last_reset.source_ids["tech"]
+
+    report = await reset_world.search(
+        "eng.user", "CANARY-TECH", narrowing=Narrowing(source_ids=frozenset({tech}))
+    )
+
+    assert len(located) == 1
+    assert "CANARY-TECH" in _tokens(repr(report.results))
 
 
 def _recorded(reset_world: LiveCanaryWorld) -> dict[str, int]:

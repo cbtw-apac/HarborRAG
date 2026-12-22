@@ -31,7 +31,7 @@ pytestmark = [
 ]
 
 LoginUrl = Callable[[str], Awaitable[sa.URL]]
-PREVIOUS_REVISION = "0056"
+PREVIOUS_REVISION = "0057"
 _CAN_LOG_IN = "SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = :role"
 _STAMPED = "SELECT version_num FROM alembic_version"
 

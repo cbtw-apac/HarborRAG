@@ -49,8 +49,9 @@ _RETRY_THROUGH_AN_OUTAGE: Final = RetryPolicy(
     maximum_interval=timedelta(minutes=5),
     maximum_attempts=SETTLE_ATTEMPTS,
 )
-"""Keeps trying for about two hours, because the outage that failed a start may last."""
+"""Keeps trying for about two hours, because an outage may last."""
 _SETTLE_FAILED_SLOT_PATCH: Final = "harborrag-settle-failed-slot"
+_NO_LATE_START_PATCH: Final = "harborrag-no-start-after-longest-wait"
 _SCHEDULED_START: Final = SearchAttributeKey.for_datetime("TemporalScheduledStartTime")
 
 
@@ -64,12 +65,14 @@ class ScheduleSlotInput:
         ingestion_id: A run to follow instead of starting one; set for a triggered
             run and when a followed run continues as new.
         follow_until: When following the run stops; carried across continue-as-new.
+        due_at: When the slot came due; set only to give its waiting place back.
     """
 
     tenant_id: str
     schedule_id: str
     ingestion_id: str | None = None
     follow_until: datetime | None = None
+    due_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,14 +165,14 @@ async def _wait_for_turn(
         await _refresh_next_run(request)
         start = await _wait_then_start(request, due_at, blocking)
     except (ActivityError, asyncio.CancelledError):
-        await _release_waiting_slot(request)
+        await _release_waiting_slot(request, due_at)
         raise
     if start is None:
         workflow.logger.warning(
             "Schedule slot gave up waiting for the connection schedule_id=%s",
             request.schedule_id,
         )
-        await _release_waiting_slot(request)
+        await _release_waiting_slot(request, due_at)
         return None
     return start.ingestion_id if start.outcome == "started" else None
 
@@ -177,7 +180,11 @@ async def _wait_for_turn(
 async def _wait_then_start(
     request: ScheduleSlotInput, due_at: datetime, blocking: str | None
 ) -> SlotRunResult | None:
-    """Poll until the blocking run ends and the slot gets past ``queued``; ``None`` on timeout."""
+    """Poll until the blocking run ends and the slot gets past ``queued``; ``None`` on timeout.
+
+    A check can ride out an outage for hours, so the time is read again before the start. A
+    workflow that had already started late when this shipped replays that start.
+    """
     deadline = workflow.now() + LONGEST_WAIT
     delay = FIRST_POLL
     while workflow.now() < deadline:
@@ -185,6 +192,8 @@ async def _wait_then_start(
         delay = min(delay * 2, LONGEST_POLL)
         if blocking is not None and not await _run_ended(request, blocking):
             continue
+        if workflow.now() >= deadline and workflow.patched(_NO_LATE_START_PATCH):
+            return None
         start = await _run_slot(request, due_at, SlotAttempt.AFTER_WAIT)
         if start.outcome != "queued":
             return start
@@ -211,7 +220,7 @@ async def _follow(request: ScheduleSlotInput, ingestion_id: str) -> None:
                 "harborrag.finish_schedule_run",
                 _run_input(request, ingestion_id),
                 start_to_close_timeout=_ACTIVITY_TIMEOUT,
-                retry_policy=_RETRY_BRIEFLY,
+                retry_policy=_RETRY_THROUGH_AN_OUTAGE,
             )
             return
     workflow.continue_as_new(replace(request, ingestion_id=ingestion_id, follow_until=follow_until))
@@ -265,13 +274,16 @@ async def _run_ended(request: ScheduleSlotInput, ingestion_id: str) -> bool:
         _run_input(request, ingestion_id),
         result_type=bool,
         start_to_close_timeout=_ACTIVITY_TIMEOUT,
-        retry_policy=_RETRY_BRIEFLY,
+        retry_policy=_RETRY_THROUGH_AN_OUTAGE,
     )
     return ended
 
 
 async def _refresh_next_run(request: ScheduleSlotInput) -> None:
-    """Store the schedule's next slot time; a failure only leaves the stored time stale."""
+    """Store the schedule's next slot time; a failure only leaves the stored time stale.
+
+    It is retried only briefly, because the slot waits or follows its run after it.
+    """
     try:
         await workflow.execute_activity(
             "harborrag.refresh_schedule_next_run",
@@ -287,14 +299,14 @@ async def _refresh_next_run(request: ScheduleSlotInput) -> None:
         )
 
 
-async def _release_waiting_slot(request: ScheduleSlotInput) -> None:
-    """Give the schedule's waiting place back; a failure is logged, not raised."""
+async def _release_waiting_slot(request: ScheduleSlotInput, due_at: datetime) -> None:
+    """Give the slot's waiting place back; a failure is logged, not raised."""
     try:
         await workflow.execute_activity(
             "harborrag.release_waiting_slot",
-            request,
+            replace(request, due_at=due_at),
             start_to_close_timeout=_ACTIVITY_TIMEOUT,
-            retry_policy=_RETRY_BRIEFLY,
+            retry_policy=_RETRY_THROUGH_AN_OUTAGE,
         )
     except ActivityError as error:
         workflow.logger.error(
@@ -335,9 +347,7 @@ class ScheduleSlotActivities:
     async def settle_failed_slot(self, request: SlotRunInput) -> SlotRunResult:
         """Record the slot whose start failed, or the run it registered before it did."""
         start = await self._schedules.settle_failed_slot(
-            ScheduleKey(request.tenant_id, request.schedule_id),
-            due_at=request.due_at,
-            attempt=SlotAttempt(request.attempt),
+            ScheduleKey(request.tenant_id, request.schedule_id), due_at=request.due_at
         )
         return SlotRunResult(outcome=start.outcome, ingestion_id=start.ingestion_id)
 
@@ -362,9 +372,13 @@ class ScheduleSlotActivities:
 
     @activity.defn(name="harborrag.release_waiting_slot")
     async def release_waiting_slot(self, request: ScheduleSlotInput) -> None:
-        """Let a later slot of the schedule wait."""
+        """Let a later slot of the schedule wait.
+
+        A request without ``due_at`` was scheduled by a release before 2.1.0, whose waiting
+        places name no slot; it gives back only such a place.
+        """
         await self._schedules.release_waiting_slot(
-            ScheduleKey(request.tenant_id, request.schedule_id)
+            ScheduleKey(request.tenant_id, request.schedule_id), request.due_at
         )
 
     def all(self) -> list[Callable[..., Any]]:

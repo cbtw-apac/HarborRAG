@@ -29,6 +29,8 @@ pytestmark = pytest.mark.acl
 
 WriteDsn = Callable[[str], None]
 UNAVAILABLE_EXIT = 6
+TWO_REVISIONS_BACK = "0056"
+LAST_BEFORE_THE_STOP = "0057"
 
 
 @pytest.fixture
@@ -107,38 +109,46 @@ def test_migrate_failing_on_another_database_error_prints_no_statement(
     assert not any(text in result.stderr for text in ("acl_api_keys", "canary-hash", "denied"))
 
 
-def _execute(url: sa.URL, statement: str) -> None:
-    """Run one statement in its own transaction."""
+def _on_connection[T](url: sa.URL, work: Callable[[sa.Connection], T]) -> T:
+    """Return what ``work`` returns, run in its own transaction."""
 
-    async def run() -> None:
+    async def run() -> T:
         engine = create_async_engine(url, poolclass=NullPool)
         try:
             async with engine.begin() as connection:
-                await connection.execute(sa.text(statement))
+                return await connection.run_sync(work)
         finally:
             await engine.dispose()
 
-    asyncio.run(run())
+    return asyncio.run(run())
+
+
+def _set_reader_login(url: sa.URL, attribute: str) -> None:
+    """Give the reader role ``LOGIN`` or ``NOLOGIN``."""
+    statement = sa.text(f"ALTER ROLE {ACCESS_READER_ROLE} {attribute}")
+    _on_connection(url, lambda connection: connection.execute(statement).close())
 
 
 @pytest.mark.integration
 @pytest.mark.xdist_group("acl_postgres")
-def test_migrate_on_postgres_names_the_command_that_lets_the_upgrade_pass(
+def test_migrate_on_postgres_stops_with_the_command_and_goes_on_after_it(
     acl_postgres_url: sa.URL, write_dsn: WriteDsn, tmp_path: Path
 ) -> None:
-    """The stop of a real migration is readable, and running its command is enough.
+    """The stop of a real migration is readable, and the upgrade goes on once it is obeyed.
 
-    Kills the mutants: the raised message or its hint read from where the driver does not
-    keep it, and the statement printed with them.
+    The migration before the stop stays applied, so the second run starts from there. Kills
+    the mutants: the raised message or its hint read from where the driver does not keep it,
+    the statement printed with them, and a stop that undoes the migrations before it.
     """
     dsn = acl_postgres_url.render_as_string(hide_password=False)
     write_dsn(dsn)
-    command.downgrade(migrations._build_config(dsn), "0056")
-    _execute(acl_postgres_url, f"ALTER ROLE {ACCESS_READER_ROLE} LOGIN")
+    command.downgrade(migrations._build_config(dsn), TWO_REVISIONS_BACK)
+    _set_reader_login(acl_postgres_url, "LOGIN")
     try:
         stopped = _bootstrap_and_migrate(tmp_path / "stopped.key")
     finally:
-        _execute(acl_postgres_url, f"ALTER ROLE {ACCESS_READER_ROLE} NOLOGIN")
+        _set_reader_login(acl_postgres_url, "NOLOGIN")
+    stopped_at = _on_connection(acl_postgres_url, migrations.current_revision)
     passed = _bootstrap_and_migrate(tmp_path / "passed.key")
 
     assert stopped.exit_code == UNAVAILABLE_EXIT, stopped.stderr
@@ -148,4 +158,8 @@ def test_migrate_on_postgres_names_the_command_that_lets_the_upgrade_pass(
     assert f"ALTER ROLE {ACCESS_READER_ROLE} NOLOGIN" in message
     assert "RAISE" not in stopped.stderr
     assert "pg_roles" not in stopped.stderr
+    assert stopped_at == LAST_BEFORE_THE_STOP
     assert passed.exit_code == 0, passed.stderr
+    assert _on_connection(acl_postgres_url, migrations.current_revision) == (
+        migrations.head_revision(dsn)
+    )

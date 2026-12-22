@@ -11,30 +11,42 @@ its own: every backend delegates to the same audited handler the reader tools
 are registered with, so a search from the UI runs for the caller of the presented
 key and is access-checked, policy-checked, schema-validated and audited like a
 ``vector_search`` call from a model. A call that names no tenant runs in the
-caller's own tenant. A host that lets the model call a backend directly reaches
-that same boundary, nothing wider.
+caller's own tenant, and a caller over every tenant must name one, as on ``/mcp``.
+A host that lets the model call a backend directly reaches that same boundary,
+nothing wider. A call the Explorer refuses before a reader tool runs is counted, audited
+and recorded as ``/mcp`` does it, and no value the caller sent reaches a span or a log.
 
 The module has no ``from __future__ import annotations``: FastMCP builds each tool
 schema from the handler's evaluated signature, and the handlers annotate with names
 that only exist inside ``build_explorer``.
 """
 
-import asyncio
+import inspect
+import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
+
+from pydantic import TypeAdapter, ValidationError
 
 from harborrag_core.contracts.access import access_outcome
-from harborrag_core.contracts.errors import HarborValidationError
+from harborrag_core.contracts.errors import HarborValidationError, TenantRequiredError
+from harborrag_engine.security import Transport, access_decision, name_operation, note_caller
+from harborrag_engine.security.access_admin_reach import any_all_grant
 from harborrag_engine.tools.access_arguments import named_tenant
 from harborrag_mcp_server.server.access_refusals import refusal_text
 from harborrag_mcp_server.server.explorer import views
 from harborrag_mcp_server.server.explorer.ui import ExplorerLayout, explorer_view, opening_tab
+from harborrag_mcp_server.server.failures import masked_failure
 from harborrag_mcp_server.server.server import UNAUTHENTICATED_PRINCIPAL
 
 if TYPE_CHECKING:
     from fastmcp import FastMCPApp
+    from fastmcp.server.transforms import Transform
 
     from harborrag_core.contracts.tools import ToolSpec
+    from harborrag_core.security.grants import CallerAccess
     from harborrag_mcp_server.server.callers import CallerSource
     from harborrag_mcp_server.server.server import McpServer
 
@@ -47,6 +59,11 @@ type BrowseKind = Literal["sources"]
 type GraphAction = Literal["resolve", "expand"]
 type SelectorKind = Literal["exact_title", "provider_id", "node_key"]
 
+_sent_arguments: ContextVar[Mapping[str, object]] = ContextVar("harborrag_explorer_arguments")
+"""The arguments of the Explorer call being served, as the client sent them.
+
+A refusal audits their hash, wherever in the call it is made.
+"""
 EXPLORER_APP_NAME = "HarborRAG Explorer"
 EXPLORER_ENTRY_TOOL = "open_explorer"
 EXPLORER_INSTRUCTIONS = (
@@ -131,8 +148,8 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
             passed in rather than imported so this package stays independent of the
             transport factory that owns it.
         callers: Resolves the caller of the current call. A call that names no tenant
-            runs in the caller's own tenant, and one whose caller cannot be resolved
-            is audited and refused.
+            runs in the caller's own tenant. One whose caller cannot be resolved, or
+            whose caller reaches every tenant, is counted, audited, recorded and refused.
 
     Returns:
         The Explorer app, or ``None`` when no backend has an enabled mode.
@@ -157,22 +174,12 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
     def reader_for(backend: str, mode: str) -> str:
         reader = modes[backend].get(mode)
         if reader is None:
-            raise ToolError(f"{mode} is not enabled on this server.")
+            raise _RefusedRequest(f"{mode} is not enabled on this server.")
         return reader
 
     async def tenant_for(tenant_id: str, tool: str) -> str:
-        """Return the call's tenant; a caller that cannot be resolved is audited and refused."""
-        try:
-            return await _bound_tenant(tenant_id, callers, registry, tool)
-        except HarborValidationError as exc:
-            raise ToolError(str(exc)) from exc
-        except Exception as exc:
-            if access_outcome(exc) is None:
-                raise
-            await asyncio.to_thread(
-                registry.audit_refusal, tool, {}, exc, principal_id=UNAUTHENTICATED_PRINCIPAL
-            )
-            raise ToolError(refusal_text(exc)) from exc
+        """Return the call's tenant, or refuse the call as ``/mcp`` refuses it."""
+        return await _call_tenant(registry, callers, tenant_id, tool)
 
     async def explorer_search(
         query: str,
@@ -184,20 +191,23 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
         """Search the tenant corpus for the explorer UI."""
         text = query.strip()
         if not text:
-            raise ToolError("Enter a question or keywords to search.")
+            raise _RefusedRequest("Enter a question or keywords to search.")
         reader = reader_for("explorer_search", mode)
         tenant = await tenant_for(tenant_id, "explorer_search")
         size = max(1, min(int(top_k), _tenant_maximum(registry, tenant, reader)))
         if reader == "find_entities":
             result = await handler(reader)(query=text, tenant_id=tenant, limit=size)
             rows = views.entity_rows(result)
-            return _search_result(
-                "entities", mode, text, tenant, [], rows, views.entity_chat_message(text, rows)
-            )
+            message = views.entity_chat_message(text, rows)
+            return _SearchState(
+                "entities", mode, text, tenant, entities=rows, chat_message=message
+            ).as_dict()
         result = await handler(reader)(query=text, tenant_id=tenant, top_k=size, lane=lane)
         hits = views.search_hits(result)
         message = views.search_chat_message(text, hits, "search")
-        return _search_result("evidence", mode, text, tenant, hits, [], message)
+        return _SearchState(
+            "evidence", mode, text, tenant, hits=hits, chat_message=message
+        ).as_dict()
 
     async def explorer_read(
         tenant_id: str = "",
@@ -227,7 +237,7 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
                 )
             return views.evidence_reader(item, await evidence_window(tenant, item))
         if not document:
-            raise ToolError("Choose a search hit, an entity or a document to read.")
+            raise _RefusedRequest("Choose a search hit, an entity or a document to read.")
         reader = reader_for("explorer_read", "document")
         arguments: dict[str, Any] = {
             "tenant_id": tenant,
@@ -284,7 +294,7 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
         """Resolve a graph node, or expand the neighborhood around one."""
         text = value.strip()
         if not text:
-            raise ToolError("Enter a title, a provider ID or a node key.")
+            raise _RefusedRequest("Enter a title, a provider ID or a node key.")
         reader = reader_for("explorer_graph", action)
         tenant = await tenant_for(tenant_id, "explorer_graph")
         if action == "resolve":
@@ -347,12 +357,12 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
     ) -> PrefabApp:
         tenant = await tenant_for(tenant_id, EXPLORER_ENTRY_TOOL)
         start_mode = mode if mode in search_modes else (search_modes[0] if search_modes else "")
-        initial = _search_result(start_mode, start_mode, "", tenant, [], [], "")
+        initial = _SearchState(start_mode, start_mode, "", tenant).as_dict()
         error = ""
         if query.strip() and search is not None:
             try:
                 initial = await search(query, tenant_id=tenant, mode=start_mode)
-            except (ToolError, PermissionError) as exc:
+            except ToolError as exc:
                 error = str(exc)
         empty_page = {"rows": [], "next_cursor": "", "summary": "Not loaded yet."}
         return PrefabApp(
@@ -377,67 +387,240 @@ def build_explorer(  # noqa: C901 - one closure per backend shares the registry 
             },
         )
 
-    del open_explorer
+    app.add_transform(
+        _checked_calls(registry, callers, {**backends, EXPLORER_ENTRY_TOOL: open_explorer})
+    )
     return app
 
 
-def _search_result(  # noqa: PLR0913 - the fields of one search result
-    kind: str,
-    mode: str,
-    query: str,
-    tenant: str,
-    hits: list[dict[str, Any]],
-    entities: list[dict[str, Any]],
-    chat_message: str,
-) -> dict[str, Any]:
-    count = len(entities) if kind == "entities" else len(hits)
-    label = views.SEARCH_LABELS.get(mode, mode)
-    return {
-        "kind": kind,
-        "mode": mode,
-        "query": query,
-        "tenant_id": tenant,
-        "hits": hits,
-        "entities": entities,
-        "count": count,
-        "summary": f"{count} {label} result(s) for tenant {tenant}" if query else "",
-        "chat_message": chat_message,
-    }
+class _RefusedRequest(Exception):
+    """An Explorer call the caller has to correct; the message holds no value it sent."""
 
 
-async def _bound_tenant(
-    tenant_id: str, callers: "CallerSource", registry: "McpServer", tool: str
-) -> str:
-    """Validate the original argument before falling back to the caller's home tenant.
+def _checked_calls(
+    registry: "McpServer", callers: "CallerSource", functions: Mapping[str, Callable[..., Any]]
+) -> "Transform":
+    """Return the transform that checks each Explorer call's arguments before FastMCP does.
+
+    FastMCP refuses an argument that breaks a tool's signature before the tool runs, and
+    writes the value the caller sent to the call's span. The transform hands each tool its
+    arguments unchecked, checks them against the same signature, and refuses a bad one as
+    ``_refuse_request`` does. The schema each tool lists is unchanged.
 
     Args:
-        tenant_id: The tenant the call names, or an empty string.
+        registry: The registry that counts and audits the refusals.
         callers: Resolves the caller of the current call.
-        registry: Records invalid requests before a reader tool is called.
-        tool: Explorer tool the caller invoked.
+        functions: The Explorer's functions by the tool name each is registered under.
 
     Returns:
-        The tenant the call runs in. The reader tool's access check still decides
-        whether the caller reaches it.
+        The transform to add to the Explorer app.
+    """
+    from fastmcp.server.transforms import GetToolNext, Transform
+    from fastmcp.tools import FunctionTool, Tool
+    from fastmcp.utilities.versions import VersionSpec
+
+    checked = {
+        name: _checked(registry, callers, name, function) for name, function in functions.items()
+    }
+
+    class CheckedCalls(Transform):
+        async def get_tool(
+            self, name: str, call_next: GetToolNext, *, version: VersionSpec | None = None
+        ) -> Tool | None:
+            tool = await call_next(name, version=version)
+            if not isinstance(tool, FunctionTool):
+                return tool
+            return tool.model_copy(update={"fn": checked[tool.name]})
+
+    return CheckedCalls()
+
+
+def _checked(
+    registry: "McpServer", callers: "CallerSource", tool: str, function: Callable[..., Any]
+) -> Callable[..., Awaitable[Any]]:
+    """Wrap an Explorer function so a refused request leaves a trail and a failure is masked."""
+    from fastmcp.exceptions import ToolError
+
+    signature: TypeAdapter[Any] = TypeAdapter(function)
+    declared = list(inspect.signature(function).parameters)
+
+    async def run(arguments: dict[str, object]) -> Any:
+        try:
+            try:
+                call = signature.validate_python(arguments)
+            except ValidationError as exc:
+                raise _RefusedRequest(_argument_fault(exc, declared)) from None
+            return await call
+        except _RefusedRequest as refusal:
+            await _refuse_request(registry, callers, tool, HarborValidationError(str(refusal)))
+
+    async def invoke(**arguments: object) -> Any:
+        sent = _sent_arguments.set(arguments)
+        try:
+            return await run(arguments)
+        except ToolError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - masked; logged without the message
+            raise masked_failure(tool, exc) from None
+        finally:
+            _sent_arguments.reset(sent)
+
+    return invoke
+
+
+def _argument_fault(error: ValidationError, declared: Sequence[str]) -> str:
+    """Name the first argument that failed and what it must be, never what the caller sent.
+
+    A name that is not declared is the caller's own text, so the declared ones are listed
+    in its place.
+    """
+    [first, *_] = error.errors(include_url=False, include_context=False, include_input=False)
+    argument = first["loc"][0] if first["loc"] else None
+    if argument not in declared:
+        return f"arguments: allows only {json.dumps(list(declared), separators=(',', ':'))}"
+    return f"arguments.{argument}: {first['msg']}"
+
+
+@dataclass(frozen=True)
+class _SearchState:
+    """One search as the UI state shows it.
+
+    Attributes:
+        kind: Which result list the search fills, ``evidence`` or ``entities``.
+        mode: The search mode the client chose.
+        query: The query, or an empty string before the first search.
+        tenant: The tenant the search ran in.
+        hits: The evidence hits.
+        entities: The entity rows.
+        chat_message: The message that cites the results in the chat.
+    """
+
+    kind: str
+    mode: str
+    query: str
+    tenant: str
+    hits: list[dict[str, Any]] = field(default_factory=list)
+    entities: list[dict[str, Any]] = field(default_factory=list)
+    chat_message: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the state the UI binds, with its count and summary."""
+        count = len(self.entities) if self.kind == "entities" else len(self.hits)
+        label = views.SEARCH_LABELS.get(self.mode, self.mode)
+        return {
+            "kind": self.kind,
+            "mode": self.mode,
+            "query": self.query,
+            "tenant_id": self.tenant,
+            "hits": self.hits,
+            "entities": self.entities,
+            "count": count,
+            "summary": f"{count} {label} result(s) for tenant {self.tenant}" if self.query else "",
+            "chat_message": self.chat_message,
+        }
+
+
+async def _call_tenant(
+    registry: "McpServer", callers: "CallerSource", tenant_id: str, tool: str
+) -> str:
+    """Return the tenant of one Explorer call, or refuse the call as ``/mcp`` would.
+
+    A well-formed typed tenant is returned, and the reader tool's access check decides
+    whether the caller reaches it. With none, the caller is resolved and its own tenant
+    returned, unless its grants reach every tenant, as on ``/mcp``. An access refusal is
+    counted, audited and left as the call's access decision record, under the caller when
+    one was resolved. A call that goes on leaves no record here, because its reader tool
+    leaves one, and an error that is no refusal propagates with no record.
+
+    Args:
+        registry: The registry that counts and audits the refusal.
+        callers: Resolves the caller of the current call.
+        tenant_id: The tenant the call names, or an empty string.
+        tool: The Explorer tool called, which names the refusal.
+
+    Returns:
+        The tenant the call runs in.
 
     Raises:
-        HarborAuthError: No key stands behind the call.
-        HarborAuthorizationUnavailableError: The key's permissions could not be read.
-        HarborValidationError: The supplied tenant is malformed.
+        _RefusedRequest: The typed tenant is malformed. The text says how.
+        ToolError: The caller could not be resolved, its permissions could not be read,
+            or it reaches every tenant and the call names none. The text is the refusal's
+            outcome and fixed message.
     """
     if tenant_id:
         try:
-            tenant = named_tenant({"tenant_id": tenant_id})
+            typed = named_tenant({"tenant_id": tenant_id})
         except HarborValidationError as exc:
-            caller = await callers()
-            await asyncio.to_thread(
-                registry.audit_refusal, tool, {}, exc, principal_id=caller.caller.principal_id
-            )
+            raise _RefusedRequest(str(exc)) from None
+        if typed is not None:
+            return typed
+    async with access_decision(registry.access_telemetry, transport=Transport.MCP):
+        access = await _caller_or_refused(registry, callers, tool)
+        if any_all_grant(access.grants):
+            note_caller(access)
+            refusal = TenantRequiredError("tenant_id is required")
+            await _refuse(registry, tool, refusal, access.caller.principal_id)
+        return str(access.caller.tenant_id)
+
+
+async def _refuse_request(
+    registry: "McpServer", callers: "CallerSource", tool: str, refusal: HarborValidationError
+) -> NoReturn:
+    """Refuse a call whose arguments the caller has to correct, as ``/mcp`` would.
+
+    The caller is resolved first, so a key that cannot be is refused for that instead, and
+    the refusal is counted, audited and recorded as an invalid request under the caller.
+
+    Args:
+        registry: The registry that counts and audits the refusal.
+        callers: Resolves the caller of the current call.
+        tool: The Explorer tool called.
+        refusal: What the caller has to correct.
+
+    Raises:
+        ToolError: Always, with the text of the refusal the call ended in.
+    """
+    async with access_decision(registry.access_telemetry, transport=Transport.MCP):
+        access = await _caller_or_refused(registry, callers, tool)
+        note_caller(access)
+        await _refuse(registry, tool, refusal, access.caller.principal_id)
+
+
+async def _caller_or_refused(
+    registry: "McpServer", callers: "CallerSource", tool: str
+) -> "CallerAccess":
+    """Return the current call's caller, or refuse the call as one nobody stands behind."""
+    try:
+        return await callers()
+    except Exception as exc:
+        if access_outcome(exc) is None:
             raise
-        if tenant is not None:
-            return tenant
-    access = await callers()
-    return str(access.caller.tenant_id)
+        await _refuse(registry, tool, exc, UNAUTHENTICATED_PRINCIPAL)
+
+
+async def _refuse(
+    registry: "McpServer", tool: str, error: Exception, principal_id: str
+) -> NoReturn:
+    """Name the decision record after ``tool``, count and audit ``error``, and raise it.
+
+    The audit keeps a hash of what the client sent, as for a call of a reader tool.
+
+    Args:
+        registry: The registry that counts and audits the refusal.
+        tool: The Explorer tool called.
+        error: The access refusal, or the request the caller has to correct.
+        principal_id: Who called, or the unauthenticated principal.
+
+    Raises:
+        ToolError: Always, with the access refusal's outcome and fixed message, or with
+            what the caller has to correct.
+    """
+    from fastmcp.exceptions import ToolError
+
+    name_operation(tool)
+    await registry.refuse_before_tool(tool, _sent_arguments.get(), error, principal_id=principal_id)
+    text = str(error) if access_outcome(error) is None else refusal_text(error)
+    raise ToolError(text) from None
 
 
 def _first_sentence(description: str) -> str:

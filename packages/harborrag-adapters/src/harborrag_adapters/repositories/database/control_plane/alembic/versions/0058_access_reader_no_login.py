@@ -12,8 +12,8 @@ role stays missing. SQLite has no roles, so nothing runs there.
 
 Any role that may run migrations can run this one, because every role reads pg_roles.
 
-Revision ID: 0057
-Revises: 0056
+Revision ID: 0058
+Revises: 0057
 
 Phase: contract
 Reversible: yes; the upgrade changes nothing, so the downgrade has nothing to undo
@@ -27,8 +27,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0057"
-down_revision = "0056"
+revision = "0058"
+down_revision = "0057"
 branch_labels = None
 depends_on = None
 

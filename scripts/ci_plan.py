@@ -18,6 +18,12 @@ SENSITIVE = re.compile(
 ACCESS_ENTRY_POINTS = {
     "packages/harborrag-app/src/harborrag_app/api/router.py",
     "packages/harborrag-app/src/harborrag_app/api/dependencies.py",
+    "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/api_keys.py",
+    "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/callers.py",
+    "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/explorer/__init__.py",
+    "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/failures.py",
+    "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/http.py",
+    "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/key_checks.py",
     "packages/harborrag-mcp-server/src/harborrag_mcp_server/server/server.py",
 }
 STATUS_KEYS = {
