@@ -7,7 +7,7 @@ engine, the final check and the response schemas.
 from __future__ import annotations
 
 import pytest
-from app_test_access import bearer, canary_client
+from app_test_access import bearer, canary_admin, canary_client
 
 from harborrag_core.security.canary_corpus import CANARY_CORPUS
 from harborrag_runtime.testing.acl_world import canary_search_world
@@ -34,7 +34,10 @@ async def test_evidence_describes_a_passage_as_its_search_hit_does() -> None:
     Mutants killed: the evidence read naming its title and locator outside ``citation``; a
     search hit without ``section_path``; a field added to one of the two responses only.
     """
-    async with canary_search_world() as world, canary_client(world) as client:
+    async with (
+        canary_search_world() as world,
+        canary_client(world, admin=canary_admin(world)) as client,
+    ):
         headers = bearer(world.keys["hr.user"])
         search = await client.post("/v1/search", json={"query": QUERY}, headers=headers)
         assert search.status_code == 200, search.text
