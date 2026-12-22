@@ -81,7 +81,9 @@ jobs:
       - name: Export OpenAPI (base)
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
-          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          # A pull request is compared with the first parent of its merge commit, which the
+          # depth 2 checkout always holds. The base.sha of the event can be older.
+          BASE_SHA: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha }}
         run: |
           test -n "$BASE_SHA"
           git worktree add --detach /tmp/base "$BASE_SHA"

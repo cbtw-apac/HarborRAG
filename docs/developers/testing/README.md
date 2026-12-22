@@ -335,6 +335,7 @@ chat answers, including the text of the answer and its citations.
 | PostgreSQL outage | Search login proxy | Optional container restart |
 | Qdrant outage, cache isolation, interrupted writes and captured logs and traces | Yes | No |
 | MCP search during a PostgreSQL outage | No | Optional |
+| Same answers over HTTP and MCP | No; `acl-gates` runs them in process | With `HARBORRAG_E2E_MCP_URL` set |
 
 #### Run in process
 
@@ -373,6 +374,26 @@ the `employees` source only if it is missing. If the admin API stays unreachable
 test tenants before rerunning. The stack retains audit history, the reusable user
 `demo.hr@example.com` and an answered chat session for `hr.user`.
 
+**Same answers over HTTP and MCP.** Export the URL of the stack's MCP endpoint as well, and
+`make acl-e2e` runs the parity suite in `tests/acl/` after the HTTP suites pass:
+
+```bash
+export HARBORRAG_E2E_MCP_URL=http://127.0.0.1:8010/mcp
+make acl-e2e PYTEST=.venv/bin/pytest
+```
+
+It sends each canary key's requests to both transports and compares the answers. It reads
+both URLs and `HARBORRAG_E2E_KEYS_FILE` from the exported environment only, never from an
+env file. Without `HARBORRAG_E2E_MCP_URL` the target runs the HTTP suites alone. To run
+the parity suite by itself, export both URLs and run
+`.venv/bin/pytest tests/acl -m e2e -n 0`.
+
+The API allows one user 60 searches a minute by default, so both suites send one user's
+searches at least 1.2 seconds apart. The parity suite revokes HR's grant on the `employees`
+source and restores it, and leaves the reusable group `mcp-legacy-all` with no grant and no
+live key of its own. If a run is interrupted, the next one restores HR's grant and revokes the
+leftover keys and grants before it uses either.
+
 **Optional PostgreSQL outage.** This stops the entire database container, including any
 Temporal databases it hosts. Use only a dedicated test container whose data survives a
 restart. The test requires the local default Docker context, a fixed loopback port for
@@ -386,7 +407,7 @@ HARBORRAG_E2E_POSTGRES_START_COMMAND='docker start acl-test-postgres' \
   make acl-e2e PYTEST=.venv/bin/pytest
 ```
 
-Set `HARBORRAG_E2E_MCP_URL` to include MCP search in the outage test. Each key must
+`HARBORRAG_E2E_MCP_URL` also adds MCP search to the outage test. Each key must
 return its expected search results before the stop and after recovery, and a tool error
 without document content while PostgreSQL is down. The suite checks the API caller
 against the control database and verifies the container's published port. It restarts
@@ -435,8 +456,9 @@ PostgreSQL and tests PostgreSQL key storage only when adapters are selected.
 **Tooling** changes in a reduced run can omit package tests for docs, the website,
 TypeScript and selected root Markdown files. The website and release tools retain their
 own coverage floors. A missing diff, shared input, migration or security change selects
-every package. This includes the API router, dependency wiring and MCP server entry
-point. Drafts still defer service containers.
+every package. This includes the API router and dependency wiring, and the MCP server's
+entry point, HTTP routes, key checks, caller lookup, masked tool failures and Explorer.
+Drafts still defer service containers.
 
 A stacked target starts with `feat/`, `feature/`, `fix/`, `bugfix/`, `chore/`, `docs/`
 or `HARBORRAG-`. The target branch determines scope, regardless of the source branch.

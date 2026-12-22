@@ -2,8 +2,10 @@
 
 A call over the MCP transport is recorded around the resolution of its caller, so a key
 refused there is recorded too. A playground or in-process call that names a key caller is
-recorded by the registry. A name no served tool has, and a call under a trusted in-process
-context, leave no record. Every key is synthetic and lives in memory; a test never prints one.
+recorded by the registry. A name no served tool has leaves no record once its caller is
+resolved, and one named ``unknown`` when the caller cannot be. A call under a trusted
+in-process context leaves none. Every key is synthetic and lives in memory; a test never
+prints one.
 """
 
 from __future__ import annotations
@@ -18,19 +20,23 @@ import httpx
 import pytest
 from acl_support import (
     BASE_URL,
+    RECORDING_PROBE,
     CanaryAccess,
-    ManualClock,
     RecordingAccessTelemetry,
     RecordingRetrieval,
+    RecordingTool,
     canary_access,
+    fastmcp_spans_on,
     mcp_client,
     reader_context,
     served_app,
     served_world,
+    span_texts,
 )
 from fastmcp.client.client import CallToolResult
 from fastmcp.exceptions import ToolError
 from mcp.types import TextContent
+from opentelemetry.metrics import NoOpMeter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
@@ -81,6 +87,8 @@ SEARCH = {"query": "q"}
 OWNER_TOKEN = secrets.token_urlsafe(32)
 """The static owner token served beside the keys; it has no caller."""
 MADE_UP_TOOL = "no_such_tool"
+SERVER_DETAIL = "CANARY-SERVER-DETAIL"
+"""Text a server-side error carries, which no client, log or span may repeat."""
 TYPED_TOOL = "CANARY-TYPED-TOOL"
 """A tool name a caller types into the playground, shaped like a canary token."""
 CLOSED_TOOL = min(CLOSED_UNDER_ACL)
@@ -441,18 +449,8 @@ async def test_an_audit_that_cannot_be_written_still_counts_the_outage(route: st
 class _UnclosableAudit(McpAuditLog):
     """An audit trail that records each attempt but fails to record how it ended."""
 
-    def finish(  # noqa: PLR0913 - mirrors McpAuditLog.finish
-        self,
-        invocation_id: str,
-        tool: str,
-        *,
-        principal_id: str,
-        outcome: str,
-        error_type: str | None = None,
-        tenant_id: str | None = None,
-    ) -> None:
-        """Fail to record how the attempt ended."""
-        del invocation_id, tool, principal_id, outcome, error_type, tenant_id
+    def finish(self, *_: object, **__: object) -> None:
+        """Fail to record how the attempt ended, whatever ``McpAuditLog.finish`` is given."""
         raise _AuditDownError
 
 
@@ -601,13 +599,14 @@ async def test_playground_call_leaves_one_record() -> None:
 
 @pytest.mark.unit
 async def test_unknown_and_closed_tools_leave_no_record() -> None:
-    """A made-up name and a tool closed under ACL leave no record, and still count as refused.
+    """A made-up name and a tool closed under ACL leave no record, and still leave a trail.
 
-    The names are sent to the registry and to the playground with a valid key. The MCP
-    transport never registers either name, so its handler never sees them.
+    The names are sent to the registry, the playground and ``/mcp`` with a valid key. Each
+    call is counted as refused under the caller's own tenant and audited under the caller.
 
     Kills: the scope opened before the name is checked, which lets a client inflate the
-    decision counts with made-up names.
+    decision counts with made-up names; a name FastMCP refuses before the registry sees it,
+    which hides a caller probing ``/mcp``; and the call labelled with the tenant it names.
     """
     access = canary_access()
     records = RecordingAccessTelemetry()
@@ -619,6 +618,7 @@ async def test_unknown_and_closed_tools_leave_no_record() -> None:
     )
     caller = await access.service.context_for_key(access.keys["hr.user"])
     statuses = []
+    texts = []
 
     async with app.router.lifespan_context(app):  # type: ignore[attr-defined]
         for name in (MADE_UP_TOOL, CLOSED_TOOL):
@@ -626,10 +626,165 @@ async def test_unknown_and_closed_tools_leave_no_record() -> None:
                 await registry.call_tool(name, SEARCH, caller=caller)
             response = await _playground(app, access.keys["hr.user"], name, SEARCH)
             statuses.append(response.status_code)
+            async with mcp_client(app, _bearer(access.keys["hr.user"])) as client:
+                refused = await client.call_tool(
+                    name, {**SEARCH, "tenant_id": TENANT_B}, raise_on_error=False
+                )
+            texts.append(_text(refused))
 
     assert statuses == [422, 422]
+    assert texts == [f"Unknown tool: {name!r}" for name in (MADE_UP_TOOL, CLOSED_TOOL)]
     assert records.records == []
-    assert _tool_calls(metrics) == {(UNKNOWN_TOOL, "refused"): 4}
+    assert _tool_calls(metrics, "tool", "status", "tenant") == {
+        (UNKNOWN_TOOL, "refused", TENANT_A): 6
+    }
+    assert [
+        (entry["tool"], entry["principal_id"], entry.get("error_type"))
+        for entry in registry.audit.entries
+    ] == [
+        (name, caller.caller.principal_id, error)
+        for name in (MADE_UP_TOOL, CLOSED_TOOL)
+        for error in (None, "ValueError") * 3
+    ]
+
+
+@pytest.mark.unit
+async def test_a_tool_name_typed_during_an_outage_is_recorded_as_unknown() -> None:
+    """A made-up name on ``/mcp`` whose caller cannot be resolved is an ``unknown`` outage.
+
+    Kills: the typed name used as the record's operation, which lets a caller add series;
+    and an unresolved caller told which names are served.
+    """
+    served = _served()
+    served.access.store.fail = True
+
+    async with served.app.router.lifespan_context(served.app):  # type: ignore[attr-defined]
+        async with mcp_client(served.app, _bearer(served.access.keys["hr.user"])) as client:
+            refused = await client.call_tool(TYPED_TOOL, SEARCH, raise_on_error=False)
+
+    assert _text(refused) == "unavailable: permissions could not be read; retry later"
+    [record] = served.records.records
+    assert _decided(record) == (
+        Transport.MCP,
+        UNKNOWN_TOOL,
+        AccessDecision.UNAVAILABLE,
+        None,
+        None,
+    )
+    assert _tool_calls(served.metrics) == {(UNKNOWN_TOOL, "error"): 1}
+
+
+class _FailingTool(RecordingTool):
+    """The recording probe, whose every call raises ``failure``.
+
+    Args:
+        failure: The error to raise.
+    """
+
+    def __init__(self, failure: Exception) -> None:
+        super().__init__()
+        self._failure = failure
+
+    async def call(self, *_: object, **__: object) -> dict[str, object]:
+        """Raise the failure, whatever the probe is given."""
+        raise self._failure
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("failure", "text"),
+    [
+        (RuntimeError(SERVER_DETAIL), f"Error calling tool '{RECORDING_PROBE}'"),
+        (
+            HarborAuthorizationUnavailableError(SERVER_DETAIL),
+            "unavailable: permissions could not be read; retry later",
+        ),
+    ],
+    ids=["failure", "refusal"],
+)
+async def test_an_errors_own_text_reaches_no_client_log_or_span(
+    failure: Exception, text: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A tool's error reaches the client as a fixed text, and its message goes nowhere.
+
+    The log still names the error's type and where it was raised.
+
+    Kills: the error left as the cause of the one FastMCP sees, whose message FastMCP writes
+    to its log and its span, where the collector does not filter it.
+    """
+    access = canary_access()
+    app, _ = served_app(access, tools=[_FailingTool(failure)])
+    spans = InMemorySpanExporter()
+    tracing = TracerProvider()
+    tracing.add_span_processor(SimpleSpanProcessor(spans))
+
+    async with app.router.lifespan_context(app):
+        with fastmcp_spans_on(tracing.get_tracer("test")):
+            async with mcp_client(app, _bearer(access.keys["hr.user"])) as client:
+                failed = await client.call_tool(RECORDING_PROBE, {}, raise_on_error=False)
+
+    written = span_texts(spans.get_finished_spans())
+    assert _text(failed) == text
+    assert any(f"tools/call {RECORDING_PROBE}" in span for span in written)
+    assert SERVER_DETAIL not in "".join((*written, caplog.text))
+    if isinstance(failure, RuntimeError):
+        assert "failed with RuntimeError" in caplog.text
+        assert Path(__file__).name in caplog.text
+
+
+class _BrokenInstrument:
+    """A metric instrument that cannot be written."""
+
+    def add(self, *_: object) -> None:
+        """Fail to count."""
+        raise _SinkDownError
+
+    record = add
+
+
+class _BrokenMeter(NoOpMeter):
+    """A meter whose every counter and histogram is broken."""
+
+    def create_counter(self, *_: object, **__: object) -> _BrokenInstrument:  # type: ignore[override]
+        """Return a counter that cannot count."""
+        return _BrokenInstrument()
+
+    create_histogram = create_counter  # type: ignore[assignment]
+
+
+@pytest.mark.unit
+async def test_failing_tool_call_metrics_leave_answers_and_the_audit_trail_unchanged() -> None:
+    """A served call, a refusal and an outage end as they would with working metrics.
+
+    Kills: an instrument's failure raised out of the call, which replaces the refusal's text
+    and skips its audit line.
+    """
+    served = _served()
+    served.registry.telemetry = McpTelemetry(meter=_BrokenMeter("broken"))
+
+    async with served.app.router.lifespan_context(served.app):  # type: ignore[attr-defined]
+        async with mcp_client(served.app, _bearer(served.access.keys["hr.user"])) as client:
+            found = await client.call_tool(SEARCH_TOOL, SEARCH)
+            refused = await client.call_tool(
+                SEARCH_TOOL, {**SEARCH, "tenant_id": TENANT_B}, raise_on_error=False
+            )
+        served.access.store.fail = True
+        async with mcp_client(served.app, _bearer(served.access.keys["eng.user"])) as client:
+            unavailable = await client.call_tool(SEARCH_TOOL, SEARCH, raise_on_error=False)
+
+    assert not found.is_error
+    assert _text(refused) == "not_found: not found"
+    assert _text(unavailable) == "unavailable: permissions could not be read; retry later"
+    assert [
+        entry.get("error_type", entry.get("outcome")) for entry in served.registry.audit.entries
+    ] == [
+        None,
+        "success",
+        None,
+        "HarborNotFoundError",
+        None,
+        "HarborAuthorizationUnavailableError",
+    ]
 
 
 @pytest.mark.unit
@@ -650,7 +805,11 @@ async def test_a_caller_refused_outside_a_scope_leaves_one_record() -> None:
     )
 
     [record] = records.records
-    assert (record.operation, record.decision) == (SEARCH_TOOL, AccessDecision.UNAVAILABLE)
+    assert (record.transport, record.operation, record.decision) == (
+        Transport.MCP,
+        SEARCH_TOOL,
+        AccessDecision.UNAVAILABLE,
+    )
 
 
 @pytest.mark.unit
@@ -783,14 +942,13 @@ async def test_key_id_lands_on_the_tool_span() -> None:
 
 async def _world_record(
     world: CanarySearchWorld,
-    clock: ManualClock,
     key_name: str,
     tool: str,
     arguments: Mapping[str, object],
 ) -> DecisionRecord:
     """Call ``tool`` once as ``key_name`` over the canary world and return its one record."""
     records = RecordingAccessTelemetry()
-    app, _ = served_world(world, clock, access_telemetry=records)
+    app, _ = served_world(world, access_telemetry=records)
     async with app.router.lifespan_context(app):  # type: ignore[attr-defined]
         async with mcp_client(app, _bearer(world.keys[key_name])) as client:
             await client.call_tool(tool, dict(arguments))
@@ -798,24 +956,20 @@ async def _world_record(
     return record
 
 
-async def test_search_drops_reach_the_mcp_record(
-    world: CanarySearchWorld, clock: ManualClock
-) -> None:
+async def test_search_drops_reach_the_mcp_record(world: CanarySearchWorld) -> None:
     """hr.user's search for the superseded EMPLOYEES text leaves its one drop on the call's record.
 
     Kills: the tool run outside the call's scope, so the search's final check notes its
     drops on no record.
     """
-    record = await _world_record(
-        world, clock, "hr.user", SEARCH_TOOL, {"query": STALE_EMPLOYEES_TOKEN}
-    )
+    record = await _world_record(world, "hr.user", SEARCH_TOOL, {"query": STALE_EMPLOYEES_TOKEN})
 
     assert record.decision is AccessDecision.ALLOWED
     assert record.dropped == {DropReason.NOT_ACTIVE: 1}
 
 
 async def test_a_read_by_id_outside_the_grants_is_allowed_and_drops_nothing(
-    world: CanarySearchWorld, clock: ManualClock
+    world: CanarySearchWorld,
 ) -> None:
     """eng.user reading the EMPLOYEES chunk by ID leaves an allowed record with no drop counted.
 
@@ -826,7 +980,7 @@ async def test_a_read_by_id_outside_the_grants_is_allowed_and_drops_nothing(
     any caller raise the drift alert by asking for a foreign chunk ID.
     """
     record = await _world_record(
-        world, clock, "eng.user", EVIDENCE_TOOL, {"items": [{"chunk_id": EMPLOYEES_CHUNK_ID}]}
+        world, "eng.user", EVIDENCE_TOOL, {"items": [{"chunk_id": EMPLOYEES_CHUNK_ID}]}
     )
 
     assert record.decision is AccessDecision.ALLOWED

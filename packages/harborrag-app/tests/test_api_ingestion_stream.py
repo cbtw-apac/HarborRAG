@@ -62,11 +62,12 @@ def _sse_frames_with_id(body: str) -> list[tuple[str, dict[str, object], str | N
     return frames
 
 
-async def _key_still_valid() -> None:
-    """A key check that always passes, for streams whose key is never revoked."""
+async def _key_still_valid() -> float:
+    """A key check that always passes for ten minutes, for streams whose key stays valid."""
+    return 600.0
 
 
-_PASSING_RECHECK = StreamRecheck(_key_still_valid, interval_seconds=600.0, checked_at=0.0)
+_PASSING_RECHECK = StreamRecheck(_key_still_valid, due_at=0.0)
 """The re-check a directly called route gets: it runs once at once, then every ten minutes."""
 
 

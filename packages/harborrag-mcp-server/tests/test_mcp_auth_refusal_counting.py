@@ -74,3 +74,30 @@ async def test_a_tool_call_refused_for_its_role_or_tenant_is_counted(
         await registry.call_tool(RECORDING_PROBE, {}, caller=hr)
 
     assert refusals == [AuthFailureReason.TENANT_DENIED, AuthFailureReason.ROLE_DENIED]
+
+
+class _UnwritableAudit(McpAuditLog):
+    """An audit trail that cannot be written."""
+
+    def start(self, *_: object, **__: object) -> str:
+        """Fail to record the attempt."""
+        raise OSError
+
+
+@pytest.mark.asyncio
+async def test_a_refused_tenant_is_counted_when_its_audit_cannot_be_written(
+    refusals: list[AuthFailureReason],
+) -> None:
+    """A tenant outside the grants is counted even though the audit failure propagates.
+
+    Kills: the refusal audited before it is counted, so a full disk hides a caller probing
+    other tenants.
+    """
+    access = canary_access()
+    registry = McpServer(tools=[RecordingTool()], audit=_UnwritableAudit(), access=access.service)
+    hr = await access.service.context_for_key(access.keys["hr.user"])
+
+    with pytest.raises(OSError):
+        await registry.call_tool(RECORDING_PROBE, {"tenant_id": TENANT_B}, caller=hr)
+
+    assert refusals == [AuthFailureReason.TENANT_DENIED]

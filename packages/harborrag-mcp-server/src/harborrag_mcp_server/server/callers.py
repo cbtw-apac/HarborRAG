@@ -36,9 +36,9 @@ class KeyAccessToken(AccessToken):
     """The FastMCP token of a verified HarborRAG key, carrying the key's caller.
 
     The caller is a private attribute, so it never appears in a dump or ``repr``.
-    ``client_id`` names the key, which keys the request limiter. ``subject`` is the
-    session binding of the presented key, and ``claims["sub"]`` names the principal. A
-    token made while the permission store could not be read carries no caller.
+    ``client_id`` names the key. ``subject`` is the session binding of the presented key,
+    which also keys the request limiter, and ``claims["sub"]`` names the principal. A token
+    made while the permission store could not be read carries no caller.
 
     MCP binds each session to the token's ``client_id``, issuer and ``subject``. The
     binding is a keyed digest of the whole presented key, so it is the same whether or

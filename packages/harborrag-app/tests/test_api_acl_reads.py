@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from app_test_access import NOT_FOUND, FakeMonotonic, bearer, canary_client, envelope
+from app_test_access import NOT_FOUND, FakeMonotonic, bearer, canary_admin, canary_client, envelope
 from app_test_fixtures import MockAppService
 from httpx import AsyncClient, Response
 
@@ -206,7 +206,7 @@ async def service() -> _PickerApp:
 @pytest_asyncio.fixture
 async def client(world: CanarySearchWorld, service: _PickerApp) -> AsyncIterator[AsyncClient]:
     """Yield a client of the app over ``world`` and ``service``."""
-    async with canary_client(world, service) as opened:
+    async with canary_client(world, service, admin=canary_admin(world)) as opened:
         yield opened
 
 
@@ -222,7 +222,7 @@ async def linked_client(
     linked_world: CanarySearchWorld, service: _PickerApp
 ) -> AsyncIterator[AsyncClient]:
     """Yield a client of the app over ``linked_world`` and ``service``."""
-    async with canary_client(linked_world, service) as opened:
+    async with canary_client(linked_world, service, admin=canary_admin(linked_world)) as opened:
         yield opened
 
 

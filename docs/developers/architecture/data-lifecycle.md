@@ -130,9 +130,9 @@ changes the authority model above.
 - Query rewriting is an engine port, `QueryRewriter`, that no runtime path wires yet.
 - Connectors do not synchronize permission snapshots, and 2.0.0 has no command, route or
   tool that imports them (the runtime function `import_permissions` in
-  `harborrag_runtime/topology/security_operations.py` has no operator entry point); a tenant
-  whose corpus is deliberately shared uses `tenant_shared` instead. See
-  [Shared corpus access](../../users/detailed-guides/mcp-server/server-operations.md#shared-corpus-access).
+  `harborrag_runtime/topology/security_operations.py` has no operator entry point). Searches
+  do not read those snapshots: the caller's grants decide what they return. See
+  [Read access inside a tenant](../../users/configuration/workspace-mode.md#read-access-inside-a-tenant).
 - Cleanup and relationship repair can be eventually consistent after a safe publication.
 - Production identity, TLS, network isolation, secret delivery, backups, observability and
   capacity policy remain deployment responsibilities; see
