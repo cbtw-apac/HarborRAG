@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
 from harborrag_core.chunking import ConnectorType, DocumentKind, RelationType
 from harborrag_core.ingestion import (
@@ -16,6 +15,7 @@ from harborrag_core.ingestion import (
     KnowledgeNodeKind,
 )
 from harborrag_core.schemas.ids import DocumentId, DocumentVersionId, TenantId
+from harborrag_core.security.citation_links import safe_citation_uri
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +214,12 @@ class GraphProjectionState:
         )
 
     def document_version_node(self, *, title: str | None) -> GraphNodeRecord:
+        """Add the document version's node, with its source link when a citation may show it."""
+        source_uri = (
+            None
+            if self.context.connector_type is ConnectorType.LOCAL
+            else safe_citation_uri(self.context.source_uri)
+        )
         if title and self.context.connector_type.value == "local":
             title = title.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
         return self.node(
@@ -227,11 +233,7 @@ class GraphProjectionState:
                     "source_item_id": self.context.source_item_id,
                     "connector_type": self.context.connector_type.value,
                     "document_kind": self.context.document_kind.value,
-                    **(
-                        {"source_uri": _safe_source_uri(self.context.source_uri)}
-                        if self.context.source_uri and self.context.connector_type.value != "local"
-                        else {}
-                    ),
+                    **({"source_uri": source_uri} if source_uri is not None else {}),
                 },
                 node_key=self._identity.document_version_node_key(
                     document_id=str(self.context.document_id),
@@ -358,14 +360,3 @@ class GraphProjectionState:
             # document, even when both endpoint identities have a longer lifetime.
             return GraphOwnershipScope.DOCUMENT_VERSION
         return GraphOwnershipScope.TENANT
-
-
-def _safe_source_uri(value: str) -> str:
-    """Retain a citation identity while dropping credentials and runtime query values."""
-
-    parsed = urlsplit(value)
-    if not parsed.scheme:
-        return value
-    host = parsed.hostname or ""
-    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
-    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))

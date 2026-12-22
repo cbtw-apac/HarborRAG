@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import pytest
+
 from harborrag_adapters.repositories.graph.falkordb.knowledge_mapping import (
     KnowledgeGraphMapper,
     build_knowledge_traversal,
 )
+from harborrag_adapters.repositories.graph.falkordb.mapping import FalkorDBMapper
 from harborrag_core.chunking import RelationType
 from harborrag_core.ingestion import (
     GraphEdgeRecord,
@@ -59,6 +62,33 @@ def test_properties_strips_storage_only_node_properties() -> None:
     node = KnowledgeGraphMapper.node(_node("n1"))
 
     assert node.node_key == "n1"
+
+
+@pytest.mark.parametrize(
+    ("stored", "read"),
+    [
+        ("javascript:alert(1)", None),
+        ("s3://bucket/key", None),
+        ("file:///etc/hosts", None),
+        ("/srv/data/canary.pdf", None),
+        ("https://wiki.example/pages/1", "https://wiki.example/pages/1"),
+    ],
+)
+def test_node_read_drops_a_stored_link_a_citation_may_not_show(
+    stored: str, read: str | None
+) -> None:
+    """A node written before the projection followed the citation rule is read by it.
+
+    Kills: relying on the writer alone, which leaves every link already in the graph.
+    """
+    attributes = {"connector_type": "confluence", "source_uri": stored}
+
+    node = KnowledgeGraphMapper.node(
+        {**_node("n1"), "attributes": FalkorDBMapper.encode_property(attributes)}
+    )
+
+    kept = {} if read is None else {"source_uri": read}
+    assert node.attributes == {"connector_type": "confluence", **kept}
 
 
 def test_build_knowledge_traversal_keeps_accumulating_past_the_row_limit() -> None:

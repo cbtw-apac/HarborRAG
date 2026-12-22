@@ -307,3 +307,45 @@ def test_graph_projection_models_comments_replies_and_section_targets() -> None:
         relation for relation in projection.relations if relation.relation_type.value == "reply_to"
     )
     assert "evidence_chunk_ids" not in reply.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("url", "stored"),
+    [
+        ("javascript:alert(1)", None),
+        ("s3://bucket/key", None),
+        ("file:///etc/hosts", None),
+        ("/srv/data/canary.pdf", None),
+        ("https://store.example/canary.pdf?X-Amz-Signature=abc", None),
+        ("https://reader:secret@wiki.example/pages/1", None),
+        ("https://wiki.example/pages/1?token=abc#top", "https://wiki.example/pages/1"),
+        (
+            "https://wiki.example/pages/viewpage.action?pageId=7",
+            "https://wiki.example/pages/viewpage.action?pageId=7",
+        ),
+    ],
+)
+def test_document_node_stores_only_a_link_a_citation_may_show(url: str, stored: str | None) -> None:
+    """The graph keeps the source link the citation rule allows, and no key without one.
+
+    Kills: a second, weaker rule in the projection that keeps any scheme, a scheme-less
+    path, the bare page of a presigned link, or drops the parameter that names the page.
+    """
+    document = make_document(
+        [DocumentElement("p1", "paragraph", "First")], source="confluence", record_id="7"
+    )
+    document.provenance.url = url
+    chunks = make_service(make_profile()).chunk(make_request(document)).chunks
+
+    projection = GraphProjectionBuilder().build_structural(
+        document=document, chunks=chunks, graph_projection_version="graph-v1"
+    )
+
+    (version,) = (
+        node
+        for node in projection.nodes
+        if node.entity_type is GraphEntityType.DOCUMENT_VERSION
+        and node.ownership_scope is GraphOwnershipScope.DOCUMENT_VERSION
+    )
+    assert version.attributes.get("source_uri") == stored
+    assert ("source_uri" in version.attributes) is (stored is not None)
