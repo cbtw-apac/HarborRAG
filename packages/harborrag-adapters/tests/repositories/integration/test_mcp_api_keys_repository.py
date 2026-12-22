@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -134,8 +135,9 @@ async def sessions(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncItera
             async with _migration_lock(server):
                 run_migrations(dsn)
         else:
-            dsn = f"sqlite+aiosqlite:///{tmp_path}/control.db"
-            run_migrations(dsn)
+            template = request.getfixturevalue("acl_sqlite_template")
+            path = shutil.copyfile(template, tmp_path / "control.db")
+            dsn = f"sqlite+aiosqlite:///{path}"
         engine = create_control_plane_engine(dsn)
         stack.push_async_callback(engine.dispose)
         factory = create_session_factory(engine)
