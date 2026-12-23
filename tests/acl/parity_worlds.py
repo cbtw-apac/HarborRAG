@@ -29,12 +29,14 @@ import httpx
 import sqlalchemy as sa
 from acl_support import (
     INITIALIZE_REQUEST,
+    KEY_ENVIRONMENT,
     MCP_REQUEST_HEADERS,
     CanaryWorld,
     ManualClock,
     mcp_client,
     raw_initialize,
-    served_world,
+    served_app,
+    world_reader_services,
 )
 from app_test_access import canary_admin, canary_client
 from e2e_stack import PacedTransport, Pacer, key_users, read_keys_file
@@ -59,7 +61,13 @@ from harborrag_core.security.canary_corpus import (
 from harborrag_core.security.grants import Caller, CallerKind, Grant, GrantRole, ResourceRef
 from harborrag_core.testing.net_faults import CuttableTcpProxy
 from harborrag_engine.security import AccessAdminService
-from harborrag_engine.security.access_service import MAX_CACHE_TTL
+from harborrag_engine.security.access_service import (
+    MAX_CACHE_TTL,
+    AccessService,
+    AccessServiceOptions,
+)
+from harborrag_engine.tools.catalog import build_reader_tool_catalog
+from harborrag_engine.tools.references import KnowledgeReferenceStore
 from harborrag_runtime.testing.acl_live_world import (
     CanaryEndpoints,
     LiveCanaryWorld,
@@ -383,8 +391,24 @@ class InProcessSurfaces:
 
     @asynccontextmanager
     async def serve(self) -> AsyncIterator[Served]:
-        """Start the app and the reader MCP server over the world, in the caller's loop."""
-        app, _ = served_world(self.world.world)
+        """Start the app and the reader MCP server over the world, in the caller's loop.
+
+        The MCP server checks keys through an access service of its own, over the same
+        permission store and clock. On a stack it is another process, so a key the API
+        revokes stays in its cache until the cached context expires.
+        """
+        access = AccessService(
+            self.world.reader,
+            AccessServiceOptions(
+                environment=KEY_ENVIRONMENT, cache_ttl=self.world.world.access.cache_ttl
+            ),
+            clock=self.world.clock.wall,
+            monotonic=self.world.clock.monotonic,
+        )
+        tools = build_reader_tool_catalog(
+            world_reader_services(self.world.world), KnowledgeReferenceStore()
+        )
+        app, _ = served_app(access, tools=tools)
         async with (
             canary_client(self.world.world, admin=self.world.admin) as http,
             app.router.lifespan_context(app),
