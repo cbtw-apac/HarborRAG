@@ -205,6 +205,22 @@ HARBORRAG_ACL_TEST_FALKORDB_URL=redis://127.0.0.1:6379 \
   uv run python -m pytest packages tests -m acl -n 0 -p no:cacheprovider
 ```
 
+Run only one pytest session at a time on a PostgreSQL server. Each session copies a template
+database of its own, but login roles belong to the whole server. Each test that lets a role log
+in sets a new password for it, which locks out another session that uses the role.
+
+The server must be a disposable one, because its own log can hold a login password the tests
+generated. With `log_statement = all` it logs bound parameters, and a role change that fails is
+logged with its `ALTER ROLE` statement.
+
+A session that is killed leaves its template database, `harborrag_acl_template_<worker>_<random>`,
+and the copies its running tests made, `harborrag_acl_<random>`. Recreate the server, or drop each
+one while no session runs:
+
+```sql
+DROP DATABASE "harborrag_acl_template_main_0123456789abcdef" WITH (FORCE);
+```
+
 In strict mode, a run of `-m acl` must also select at least one test of each layer: `unit`,
 `contract`, `integration`, `graybox`, `chaos` and `e2e`. A missing layer stops the run with a
 usage error that names it, and so does any `-n` other than `-n 0`. A narrowed run, such as
