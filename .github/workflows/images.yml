@@ -47,7 +47,7 @@ jobs:
           python3 - <<'PY'
           import json, os
           images = json.loads(os.environ["IMAGES"])
-          if not isinstance(images, list) or set(images) - {"api", "cli", "mcp", "temporal-worker"}:
+          if not isinstance(images, list) or set(images) - {"api", "cli", "mcp", "page-reader", "temporal-worker"}:
               raise SystemExit("Invalid image selection")
           PY
       # Reuse a builder and local layers for the selected images.
@@ -65,6 +65,10 @@ jobs:
         if: contains(fromJSON(steps.plan.outputs.images), 'mcp')
         with:
           image: mcp
+      - uses: ./.github/actions/check-image
+        if: contains(fromJSON(steps.plan.outputs.images), 'page-reader')
+        with:
+          image: page-reader
       - uses: ./.github/actions/check-image
         if: contains(fromJSON(steps.plan.outputs.images), 'temporal-worker')
         with:

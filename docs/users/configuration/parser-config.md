@@ -4,7 +4,8 @@
 `HARBORRAG_PARSER_CONFIG_PATH`) chooses the engine that turns PDFs and images into text.
 Other formats use built-in parsers with no configuration. The shipped file uses LiteParse
 for both, with optional OCR (reading text from scanned pages and pictures) through an
-external OCR server.
+external OCR server. The alternative is a [page reader](#page-reader), which keeps headings
+and tables.
 
 > **Warning:** the file's bytes are part of every document's processing identity. Any
 > edit to `config/ingestion/parsers.yaml` reprocesses every connection's documents on
@@ -59,8 +60,9 @@ suffixes otherwise reach the plain-text parser (Graphviz, gettext).
 
 ## PDFs
 
-The shipped definition, excerpted (the file sets a few more options). `engines` holds
-exactly one engine; `liteparse` is the only one there is.
+`engines` holds exactly one engine: `liteparse`, or `ocr-server` for a
+[page reader](#page-reader). The shipped definition, excerpted (the file sets a few more
+options):
 
 ```yaml
 parsers:
@@ -109,6 +111,59 @@ files do not start an OCR server.
 - Parser on the host: `HARBORRAG_OCR_SERVER_URL=http://localhost:8888/ocr`
 
 A PDF that needs a password is refused.
+
+## Page reader
+
+The `ocr-server` engine sends the whole PDF or image to a page reader, a web service that
+answers in Markdown. Headings, lists and tables stay apart, so search results name the right
+section. The repository has one, built on [Myna-OCR](https://huggingface.co/greasebird/myna-ocr):
+it runs on the CPU and reads text and scans. To use it, replace the one entry of `engines`, in
+the `pdf` definition, the `image` definition or both:
+
+```yaml
+engines:
+  - backend: ocr-server
+    settings:
+      url: ${HARBORRAG_PAGE_READER_URL:-http://page-reader:8080/read}
+      reader: myna-ocr-1.0.0
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `url` | Where files are sent. Use `https://` for a reader on another host. Empty means no reader is set up, and each PDF or image fails with `parser_unavailable`. |
+| `reader` | The name and version the service must report. Another one is refused, because two versions read the same file differently. Change it when you upgrade the reader; the edit reads every document again. |
+
+Files go to `url` and nowhere else: a redirect and the proxy variables of the environment are
+ignored. No other engine takes over when the reader is down. The run waits and tries again
+under the [document retry policy](../../../deploy/temporal/README.md), and a document that
+runs out of attempts fails with `page_reader_down`; the next sync reads it again. An issue or
+page whose attachment meets a reader that is down is fetched again as a whole.
+
+### Run the page reader
+
+From the repository root, without Docker:
+
+```bash
+uv run --no-project --with-requirements deploy/page-reader/requirements.txt \
+  deploy/page-reader/myna_reader.py --port 8090
+```
+
+The first start downloads about 70 MB of models. Send it a file to try it:
+
+```bash
+curl --data-binary @report.pdf http://127.0.0.1:8090/read
+```
+
+`--processes` sets how many files it reads at once, 2 by default, each with about 0.6 GB of
+memory. One process read a 29-page paper in 7 seconds, and a poor scan of it in 37. The service
+has no login, so keep it on a private network.
+
+### Use another reader
+
+Any service works that takes the file as the body of a `POST` and answers with
+`{"reader": "<name-version>", "pages": [{"page": 1, "markdown": "..."}]}`. It answers 413, 415
+or 422 for a file it refuses, and 429 or 5xx when HarborRAG should try again later. Tables may
+be Markdown or HTML.
 
 ## Images
 

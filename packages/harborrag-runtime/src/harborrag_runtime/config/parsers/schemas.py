@@ -322,7 +322,19 @@ def _ocr_overrides(
             overrides.engine["ocr_enabled"] = ocr_enabled
         if ocr_languages:
             overrides.engine["ocr_language"] = ocr_languages[0]
-    return overrides
+    accepted = _engine_setting_names(definition)
+    return _Overrides(
+        parser=overrides.parser,
+        engine={name: value for name, value in overrides.engine.items() if name in accepted},
+    )
+
+
+def _engine_setting_names(definition: ParserDefinition) -> set[str]:
+    """Return the settings a definition's engine has. A page reader has no OCR switches."""
+    if definition.engine is None:
+        return set()
+    spec = page_engine_spec(definition.parser, definition.engine.backend)
+    return spec.setting_names() if spec else set()
 
 
 def _overrides_change(settings: Mapping[str, object], overrides: Mapping[str, object]) -> bool:

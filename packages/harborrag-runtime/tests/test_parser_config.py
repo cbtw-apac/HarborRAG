@@ -14,6 +14,8 @@ from harborrag_adapters.parsers import (
     HarborSingleEngineFamilyParser,
     LiteParseImageEngine,
     LiteParsePDFEngine,
+    OcrServerConfig,
+    OcrServerEngine,
 )
 from harborrag_runtime.config import (
     ParserConfigurationError,
@@ -144,6 +146,33 @@ def test_builds_the_configured_engine_with_its_options(tmp_path: Path) -> None:
     assert parser.engine.options.dpi == 300
 
 
+def test_a_page_reader_reads_both_families_and_ignores_ocr_overrides(tmp_path: Path) -> None:
+    engines = """
+            engines:
+              - backend: ocr-server
+                settings:
+                  url: https://reader.example.com/read
+                  reader: myna-ocr-1.0.0
+    """
+    catalog = load_parser_catalog(
+        _write_config(
+            tmp_path,
+            "        version: 1\n        parsers:\n"
+            f"          pdf:\n            parser: pdf{engines}\n"
+            f"          image:\n            parser: image{engines}\n",
+        )
+    )
+
+    registry = catalog.build_registry(ocr_enabled=False, ocr_languages=("de",))
+
+    options = OcrServerConfig(url="https://reader.example.com/read", reader="myna-ocr-1.0.0")
+    families = [registry.create("pdf"), registry.create("image")]
+    assert [type(family.engine) for family in families] == [OcrServerEngine] * 2
+    assert [family.engine.options for family in families] == [options] * 2
+    assert families[1].config.enabled is False
+    assert not catalog.ocr_overrides_change_parsing(ocr_enabled=None, ocr_languages=("de",))
+
+
 def test_build_allows_explicit_code_overrides() -> None:
     parser = load_parser_catalog(SHIPPED_CATALOG).build("pdf", overrides={"min_content_chars": 100})
 
@@ -194,7 +223,7 @@ def test_build_allows_explicit_code_overrides() -> None:
               broken:
                 parser: pdf
             """,
-            "engines must be a list of exactly one engine; expected one of: liteparse",
+            "engines must be a list of exactly one engine; expected one of: liteparse, ocr-server",
         ),
         (
             """
@@ -217,7 +246,7 @@ def test_build_allows_explicit_code_overrides() -> None:
                 engines:
                   - backend: docling
             """,
-            "unsupported pdf backend 'docling'; expected one of: liteparse",
+            "unsupported pdf backend 'docling'; expected one of: liteparse, ocr-server",
         ),
         (
             """
@@ -228,7 +257,7 @@ def test_build_allows_explicit_code_overrides() -> None:
                 engines:
                   - backend: ""
             """,
-            "parser 'broken' engine must define a non-empty backend; expected one of: liteparse",
+            "parser 'broken' engine must define a non-empty backend; expected one of: liteparse, ocr-server",
         ),
         (
             """

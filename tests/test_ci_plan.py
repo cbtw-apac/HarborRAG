@@ -107,10 +107,14 @@ def test_dockerfile_only_changes_build_just_the_affected_images() -> None:
     assert ci_plan.build_images(
         ["deploy/docker/Dockerfile.api", "deploy/docker/Dockerfile.mcp-ui"]
     ) == ["api", "mcp"]
+    assert ci_plan.build_images(
+        ["deploy/docker/Dockerfile.page-reader", "deploy/page-reader/myna_reader.py"]
+    ) == ["page-reader"]
     assert ci_plan.build_images(["packages/harborrag-core/src/a.py"]) == [
         "api",
         "cli",
         "mcp",
+        "page-reader",
         "temporal-worker",
     ]
 

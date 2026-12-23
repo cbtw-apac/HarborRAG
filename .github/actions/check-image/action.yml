@@ -27,6 +27,7 @@ runs:
           api) args=(python -c "from harborrag_app.api.app import create_fastapi_app") ;;
           cli) args=(--help) ;;
           mcp) args=(--check) ;;
+          page-reader) args=(--prepare) ;;
           temporal-worker) args=(python -c "import harborrag_runtime.temporal.worker") ;;
           *) exit 1 ;;
         esac

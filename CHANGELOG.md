@@ -44,6 +44,7 @@ server, and give each deployment its own Temporal namespace.
 - Permission lookups read users, groups, grants and keys from the control database through a read-only login. They fail closed when the database is slow or down, and refuse a login that could change the access tables or shadow them, a SQLite database outside `dev`, and a malformed URL. Nothing calls them yet. [#178](https://github.com/cbtw-apac/HarborRAG/pull/178)
 - The upgrade labels each existing document with the project and source of its connection, in small committed batches, without re-ingesting anything. A run that stops part way resumes where it stopped. Documents whose source no longer exists stay unlabelled and are counted in the upgrade log. Every document then names both its project and its source, or neither, and its labels must name a source of its own tenant. [#179](https://github.com/cbtw-apac/HarborRAG/pull/179)
 - Chat model telemetry records the ID of the HarborRAG key behind each call. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- The `ocr-server` engine reads PDFs and images with a page reader, a web service that answers in Markdown, so headings, lists and tables reach search. A page reader built on Myna-OCR is in `deploy/page-reader`. When the reader is down, the run waits and tries again.
 
 #### harborrag-runtime
 
@@ -130,6 +131,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** The MCP server refuses to start when its database login can write to any table, or create objects in the database, temporary tables included, or in a schema. Before, it checked reads only. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - The upgrade stops and says what to run when the read-only access role can log in, because only the search login may. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - Startup warns that model budget windows are counted per process when budgets run beside Redis-backed services.
+- Markdown files keep numbered lists, quoted notes, footnotes and one-column tables, and names such as `__init__` are no longer read as bold text.
 
 #### harborrag-runtime
 
