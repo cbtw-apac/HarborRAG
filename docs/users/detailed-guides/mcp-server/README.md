@@ -214,9 +214,10 @@ Every call passes these checks:
 - **Execution**: retrieval runs as the caller's principal, so source and
   document permissions apply.
 - **Result budgets**: ceilings on the result count and the serialized output.
-- **Audit**: an owner-only JSONL record of the principal, a *digest* of the
-  arguments, and the outcome. Raw query text and bearer tokens are never
-  written.
+- **Audit**: an owner-only JSONL record of the principal, the tenant, a
+  *digest* of the arguments, and the outcome. A call refused because the token
+  does not hold its tenant is recorded too, from an MCP client or from the Tool
+  Playground. Raw query text and bearer tokens are never written.
 
 Network transports must use an authentication provider. The only exception is
 local stdio, which opens no network listener and which the caller selects
