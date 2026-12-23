@@ -290,6 +290,7 @@ give each deployment its own Temporal namespace.
 #### harborrag-adapters
 
 - A model provider's error message no longer reaches Langfuse or other telemetry unless outputs are logged, because it can quote the prompt. [#202](https://github.com/cbtw-apac/HarborRAG/pull/202)
+- The `pypdf` version HarborRAG locks for reading PDFs no longer lets a crafted file use excessive memory. [#241](https://github.com/cbtw-apac/HarborRAG/pull/241)
 
 #### harborrag-mcp-server
 
