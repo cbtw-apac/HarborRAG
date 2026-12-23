@@ -392,8 +392,9 @@ and `--scheduled` or `--no-scheduled`.
 ## Start and control ingestions
 
 These routes need the `editor` role. A run reads the connection as it was when the run
-started; a change applies from the next run. A connection imported from
-`connectors.yaml` sits in project `default`, with its YAML key as `connection_id`.
+started; a change applies from the next run. A connection imported from `connectors.yaml`
+sits in project `default`, unless its entry sets `project_id`, with its YAML key as
+`connection_id`.
 
 ### `POST /v1/admin/ingestions`
 
@@ -442,6 +443,11 @@ One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `st
 `counters` (`discovered`, `processed`, `skipped`, `failed`), `stages` (see below),
 `error_category`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
 `trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
+
+When a run is still active, this read checks its workflow. If it was terminated in
+Temporal, the run is recorded as `cancelled` with `finished_at` set. If Temporal cannot
+be reached, the stored status is returned and the next read can retry. Listing runs does
+not perform this check.
 
 `counters.processed` counts the documents the run published. `counters.skipped` counts
 three kinds:
@@ -500,14 +506,15 @@ resume and 30 s for cancel. If the wait ends first, the answer is the run as it 
   started or was lost, records it as `cancelled` at once, with `error_category`
   `workflow_not_found`. If a start of that workflow races the cancel, the run's first
   activity refuses the cancelled run, so it stays `cancelled`.
-- A run paused by HarborRAG still shows as Running in the Temporal UI. The Current
-  Details of its `harborrag-source:<ingestion_id>` workflow read
-  `Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`
-  while it is paused, and `Cancelling at HarborRAG's request since <time>` while a
-  cancel is pending, with `<time>` in UTC, such as `2026-12-01T09:00:00Z`. They are
-  empty while the run runs; its batch and document workflows have none. Pause and
-  resume a run here or with `harborrag ingestions`, not in the Temporal UI, whose
-  native pause can hang the run on Temporal 1.31.
+- With `workflow.native_pause` on, as in the shipped `config/temporal.yaml`, a run paused
+  by HarborRAG shows as Paused in the Temporal UI. With it off, the run shows as Running,
+  and the Current Details of its `harborrag-source:<ingestion_id>` workflow read
+  `Paused by HarborRAG at <time>; resume with POST /v1/admin/ingestions/<ingestion_id>/resume`.
+  While a cancel is pending they read `Cancelling at HarborRAG's request since <time>`,
+  with `<time>` in UTC, such as `2026-12-01T09:00:00Z`. They are empty while the run
+  runs; its batch and document workflows have none. Pause and resume a run here or with
+  `harborrag ingestions`, not in the Temporal UI, whose native pause can hang the run on
+  Temporal 1.31.
 
 With native pause enabled, you can also choose **Unpause** on the paused
 `harborrag-source:<ingestion_id>` workflow in Temporal. The source resumes its active
@@ -517,7 +524,8 @@ before this fix, use `harborrag ingestions resume INGESTION_ID` or the resume en
 ### `POST /v1/admin/ingestions/{ingestion_id}/retry-failures`
 
 Starts a new run for the documents that failed in a `succeeded`, `failed` or `cancelled`
-run with `counters.failed` above 0 (otherwise `409 invalid_state`). Answers `202` with
+run and can be retried. It answers `409 invalid_state` when the run is still active or no
+failure can be retried, even with `counters.failed` above 0. Answers `202` with
 the new run and its `Location`.
 
 ### `GET /v1/admin/ingestions/{ingestion_id}/events`
@@ -600,6 +608,18 @@ A secret field accepts a value or a reference:
 | The field left out, or its status sent back | The stored value or reference is kept. Re-saving a form without the key keeps it. |
 | `"api_token": null` | Refused with `422` and `required`; the stored value is kept. Every secret is required by its auth method, so switch `method` to drop it. |
 
+If a sync fails with `env_secret_unavailable`, check the worker log for
+`connections.env_secret_unavailable`. The reason is `unset` when the variable is
+absent and `empty` when it is blank or contains only whitespace. The worker logs
+only approved connector variable names. For a custom name, `env_var=hidden`
+means you need to check the reference in the connection configuration.
+Set the variable in the worker environment, recreate the worker and start a new sync.
+
+A missing stored secret or an unconfigured resolver stops ingestion with
+`secret_unavailable`. Neither failure triggers an automatic retry. An API connection
+test can also report `secret_unavailable` when only the worker has the variable.
+The API cannot determine whether the worker has it.
+
 A stored secret is kept only for the same auth method and the same endpoint. Switching
 `method` drops the old method's secrets, and they are deleted like a replaced secret.
 Changing `base_url`, `api_url`, `web_url` or `graph_api_url` without sending the secret
@@ -646,7 +666,8 @@ and `env/.env.api` (tests):
 HARBORRAG_CONNECTOR_ALLOWED_HOSTS=jira.acme.internal,10.20.0.0/16
 ```
 
-Each process reads these variables once, when it starts, so a change needs a restart.
+Each process reads these variables once, when it starts, so recreate the containers after a
+change.
 
 Connectors ignore `HTTP_PROXY` and `HTTPS_PROXY` and connect directly, so a proxy
 variable never switches these checks off. To send connector traffic through a proxy,
@@ -714,8 +735,9 @@ media type when the name has none, so `allowed_extensions: [pdf]` keeps a PDF ca
            "allowed_extensions": ["pdf", "docx"], "excluded_extensions": ["exe"]}
 ```
 
-Changing a filter keeps the connection's source scope. The next full sync removes
-documents for files the filter now drops; an incremental sync leaves them in place.
+Changing a filter keeps the connection's source scope. Documents for files the filter now
+drops are removed after two completed runs in a row, `incremental` or `force`. A run
+narrowed with `updated_after` never removes documents.
 
 ## Document limits
 

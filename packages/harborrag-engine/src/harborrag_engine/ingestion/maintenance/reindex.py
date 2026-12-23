@@ -86,6 +86,7 @@ class DocumentReindexService:
         *,
         pipeline: DocumentStagePipeline | None = None,
     ) -> None:
+        """Bind the artifact stores and release pipeline for this service."""
         self._dependencies = dependencies
         self._fingerprints = ChangeFingerprintBuilder()
         self._identities = DocumentIdentityBuilder()
@@ -195,9 +196,7 @@ class DocumentReindexService:
                 )
                 return False
             raise ValueError("canonical source identity does not match document")
-        current_processing = processing_profile_from_canonical(
-            canonical.provenance.extra.get("processing_profile")
-        )
+        current_processing = processing_profile_from_canonical(canonical)
         reindex_plan = ReindexPlan.between(current_processing, request.processing)
         fingerprints = active.fingerprints.model_copy(
             update={"processing_fingerprint": target_processing_fingerprint}

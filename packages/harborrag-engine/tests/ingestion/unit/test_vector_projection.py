@@ -1,3 +1,5 @@
+"""Verify evidence payloads built from canonical chunks and representations."""
+
 from __future__ import annotations
 
 import pytest
@@ -26,6 +28,7 @@ pytestmark = pytest.mark.unit
 
 
 def chunk_set(chunks: tuple[ChunkRecord, ...]) -> ChunkSetArtifacts:
+    """Build artifact references for the supplied chunks."""
     entries = tuple(
         ChunkIndexEntry(
             chunk_id=str(chunk.chunk_id),
@@ -54,6 +57,7 @@ def chunk_set(chunks: tuple[ChunkRecord, ...]) -> ChunkSetArtifacts:
 
 
 def representation_set(chunks: tuple[ChunkRecord, ...]) -> RepresentationSet:
+    """Pair deterministic dense vectors with sparse encodings for every chunk."""
     sparse_encoder = BM25SparseEncoder(SparseEncoderProfile(profile_id="bm25-v1"))
     return RepresentationSet(
         document_id=chunks[0].document_id,
@@ -73,6 +77,7 @@ def representation_set(chunks: tuple[ChunkRecord, ...]) -> RepresentationSet:
 
 
 def test_vector_projection_writes_only_evidence_content() -> None:
+    """Exclude routing records from evidence payloads."""
     result = make_service(
         make_profile(name="jira", strategy="jira", target=100, maximum=120),
         configuration_version="3",
@@ -126,6 +131,7 @@ def test_vector_projection_writes_only_evidence_content() -> None:
 
 
 def test_vector_projection_lists_table_kind_for_text_holding_a_markdown_table() -> None:
+    """Preserve both text and table classifications for Markdown tables."""
     content = "Expected results:\n\n| Step | Result |\n| --- | --- |\n| 1 | Saved |"
     result = make_service(make_profile(target=100, maximum=120)).chunk(
         make_request(make_document([DocumentElement("p1", "paragraph", content)]))
@@ -146,6 +152,7 @@ def test_vector_projection_lists_table_kind_for_text_holding_a_markdown_table() 
 
 
 def test_vector_projection_requires_every_dense_vector() -> None:
+    """Reject incomplete dense representations."""
     result = make_service(
         make_profile(target=100, maximum=120),
         configuration_version="3",
@@ -242,6 +249,7 @@ def test_vector_projection_carries_source_descriptors() -> None:
 
 
 def test_vector_projection_falls_back_to_document_timestamps() -> None:
+    """Use document dates when the chunk has no timestamps."""
     result = make_service(
         make_profile(name="jira", strategy="jira", target=100, maximum=120),
         configuration_version="3",
@@ -338,6 +346,7 @@ def test_every_evidence_point_of_an_issue_carries_its_typed_fields() -> None:
 
 
 def test_a_document_without_typed_fields_stores_no_fields_key() -> None:
+    """Omit absent typed fields from serialized points."""
     result = make_service(
         make_profile(name="jira", strategy="jira", target=100, maximum=120),
         configuration_version="3",
@@ -376,6 +385,7 @@ def test_a_document_without_typed_fields_stores_no_fields_key() -> None:
     ),
 )
 def test_payload_field_values_must_be_non_empty_and_finite(fields: dict[str, object]) -> None:
+    """Reject blank text and nonfinite numeric field values."""
     with pytest.raises(ValidationError):
         VectorPayload.model_validate({**_minimal_payload(), "fields": fields})
 
@@ -488,6 +498,7 @@ def test_each_point_carries_its_graph_node_keys_from_the_same_version() -> None:
 
 
 def test_points_built_without_a_graph_carry_no_graph_keys() -> None:
+    """Leave graph references unset when projecting vectors alone."""
     result = make_service(
         make_profile(name="jira", strategy="jira", target=100, maximum=120),
         configuration_version="3",
@@ -514,3 +525,105 @@ def test_points_built_without_a_graph_carry_no_graph_keys() -> None:
     payload = projection.evidence_records[0].payload
     assert payload.graph_chunk_node_key is None
     assert payload.graph_source_node_key is None
+
+
+@pytest.mark.parametrize(
+    ("element", "kind"),
+    [
+        (DocumentElement("p1", "paragraph", "Restart the worker."), ChunkKind.TEXT),
+        (DocumentElement("t1", "table", "Mode\tTimeout\nprod\t30\n"), ChunkKind.TABLE),
+    ],
+)
+def test_vector_projection_carries_confluence_page_people(
+    element: DocumentElement, kind: ChunkKind
+) -> None:
+    """Carry page ownership and publishers through text and table projection."""
+    result = make_service(
+        make_profile(name="confluence", strategy="confluence", target=100, maximum=120),
+    ).chunk(
+        make_request(
+            make_document(
+                [element],
+                source="confluence",
+                record_id="page-42",
+                extra={
+                    "page_id": "page-42",
+                    "page_owner": "Ada Lovelace",
+                    "page_contributors": ["Ada Lovelace", "Grace Hopper"],
+                },
+            )
+        )
+    )
+
+    payload = (
+        VectorProjectionBuilder()
+        .build(
+            VectorProjectionInput(
+                chunks=result.chunks,
+                representations=representation_set(result.chunks),
+                chunk_artifacts=chunk_set(result.chunks),
+            )
+        )
+        .evidence_records[0]
+        .payload
+    )
+
+    assert payload.chunk_kind == (kind,)
+    assert payload.page_owner == "Ada Lovelace"
+    assert payload.page_contributors == ("Ada Lovelace", "Grace Hopper")
+
+
+def test_comment_points_carry_no_page_contributors() -> None:
+    """Only the page's text points list its contributors; a comment's point omits them."""
+    result = make_service(
+        make_profile(name="confluence", strategy="confluence", target=100, maximum=120),
+    ).chunk(
+        make_request(
+            make_document(
+                [
+                    DocumentElement("p1", "paragraph", "Restart the worker."),
+                    DocumentElement(
+                        "confluence-comment:9",
+                        "paragraph",
+                        "Looks good to me.",
+                        {"role": "confluence.comment", "comment_id": "9"},
+                    ),
+                ],
+                source="confluence",
+                record_id="page-42",
+                extra={
+                    "page_id": "page-42",
+                    "page_owner": "Ada Lovelace",
+                    "page_contributors": ["Ada Lovelace", "Grace Hopper"],
+                },
+            )
+        )
+    )
+
+    payloads = {
+        record.payload.chunk_kind: record.payload
+        for record in VectorProjectionBuilder()
+        .build(
+            VectorProjectionInput(
+                chunks=result.chunks,
+                representations=representation_set(result.chunks),
+                chunk_artifacts=chunk_set(result.chunks),
+            )
+        )
+        .evidence_records
+    }
+
+    text = payloads[(ChunkKind.TEXT,)]
+    comment = payloads[(ChunkKind.COMMENT,)]
+    assert text.page_contributors == ("Ada Lovelace", "Grace Hopper")
+    assert comment.page_contributors is None
+    assert "page_contributors" not in comment.model_fields_set
+    serialized = comment.model_dump(mode="json", exclude_none=True)
+    assert "page_owner" not in serialized
+    assert "page_contributors" not in serialized
+
+
+def test_vector_payload_rejects_blank_contributors() -> None:
+    """Enforce nonblank names even when a caller bypasses projection."""
+    with pytest.raises(ValidationError, match="sequence entries"):
+        VectorPayload.model_validate({**_minimal_payload(), "page_contributors": ["Ada", " "]})

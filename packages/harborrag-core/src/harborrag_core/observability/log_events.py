@@ -2,7 +2,8 @@
 
 Fields carry IDs, counts, codes, reasons and durations, never document text, titles,
 document file names, URLs or exception messages. ``config_path`` names a deployment
-config file, and ``server_address`` and ``server_port`` a deployment endpoint. A field
+config file, ``server_address`` and ``server_port`` a deployment endpoint, and
+``env_var`` the name, never the value, of an environment variable. A field
 whose name is not on the safe list is dropped and named in ``dropped_fields``, so
 content cannot reach a log by accident. The fields are written into the message, where
 the console shows them, and onto the record, where the OpenTelemetry log exporter sends
@@ -67,6 +68,7 @@ SAFE_FIELD_NAMES = frozenset(
         "attempt",
         "retryable",
         "config_path",
+        "env_var",
         "server_address",
         "server_port",
         ERROR_CHAIN_FIELD,

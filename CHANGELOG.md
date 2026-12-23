@@ -25,8 +25,12 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-runtime
 
-- The API runs the schedule worker on the `harborrag-schedules` task queue, and each schedule fires through a Temporal Schedule. Turn scheduling on and set its limits with the `schedules.*` runtime settings. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
-- The Temporal UI's Current Details say when HarborRAG paused a source run, or is cancelling it, and how to resume a paused run. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- The API runs the schedule worker on the `harborrag-schedules` task queue, and each schedule fires through a Temporal Schedule. Scheduling is on by default; pause it or set its limits with the `schedules.*` runtime settings. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146) [#148](https://github.com/cbtw-apac/HarborRAG/pull/148)
+- The Temporal UI's Current Details say when HarborRAG is cancelling a source run and, with `workflow.native_pause` off, when it paused one and how to resume it. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+
+#### harborrag-mcp-server
+
+- Cite and group chunks using the [document reference](docs/users/detailed-guides/mcp-server/README.md#document-references) returned by `vector_search`, `fetch_evidence` and `get_document_context`. Clients with strict result schemas should accept the nullable `document` field. [#211](https://github.com/cbtw-apac/HarborRAG/pull/211)
 
 ### Changed
 
@@ -36,17 +40,20 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-app
 
+- **Breaking.** Configure PDF parsing, page limits and OCR in the shared parser catalog. See the [upgrade steps](docs/users/upgrading/2.0.1.md#parser-settings) for existing settings and runs. [#208](https://github.com/cbtw-apac/HarborRAG/pull/208)
 - Ingestions started by a schedule report `triggered_by.principal_type` `schedule`. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** A `GET /v1/admin/ingestions` cursor issued before the upgrade is refused once with `422 validation_error`. Request the first page again. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 - **Breaking.** `POST /v1/chat/completions` with `stream: true` sends `run.started`, `message.delta`, `retrieval.results`, `citation`, `usage` and `run.completed`, replacing the 2.0.0 `response.started`, `response.output_text.delta` and `response.completed` names that release documented as provisional. A turn that fails, or outlives the server's stream deadline, once frames are already on the wire ends with one in-band `error` event instead of a truncated body. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
+- A marker in a chat answer that looks like a citation but names no retrieved passage, such as an invented `[9]`, is removed and counted in `usage.citations_dropped`. 2.0.0 left it in the text. [#157](https://github.com/cbtw-apac/HarborRAG/pull/157)
 
 #### harborrag-core
 
+- Custom `TopologySearchPort` implementations must add `readable_document_ids` for attachment parent visibility. Content reads still require an active version. [#211](https://github.com/cbtw-apac/HarborRAG/pull/211)
 - **Breaking.** `ConnectionRepositoryPort.list` takes `scheduled`, and `LeaseRepositoryPort` gains `release`. Custom implementations must add them. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
 
 #### clients/typescript
 
-- `ChatStreamEvent` adds every event the server now sends: `run.started`, `retrieval.results`, `message.delta`, `citation`, `usage` and `run.completed`; `retrieval.results` and `citation` carry `ChatCitation`, `usage` carries `ChatUsage`. Previously only `run.started`, `message.delta` and `run.completed` reached the caller, the rest silently skipped. For this release only, `streamChat` also still emits each renamed event's 2.0.0 name (`response.started`, `response.output_text.delta`, `response.completed`) right after it, with the same data, so existing code keeps working; each deprecated name logs one console warning per process. A future release removes the deprecated names, documented there as **Breaking.**. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
+- `ChatStreamEvent` adds every event the server now sends: `run.started`, `retrieval.results`, `message.delta`, `citation`, `usage` and `run.completed`; `retrieval.results` and `citation` carry `ChatCitation`, `usage` carries `ChatUsage`. Previously only `response.started`, `response.output_text.delta` and `response.completed` reached the caller, the rest silently skipped. For this release only, `streamChat` also still emits each renamed event's 2.0.0 name (`response.started`, `response.output_text.delta`, `response.completed`) right after it, with the same data, so existing code keeps working; the first deprecated event logs one console warning per process. A future release removes the deprecated names, documented there as **Breaking.**. [#197](https://github.com/cbtw-apac/HarborRAG/pull/197)
 
 ### Fixed
 
@@ -67,8 +74,18 @@ server, and give each deployment its own Temporal namespace.
 
 - The development Compose API refreshes [environment-backed connector settings](docs/users/connections.md#refresh-imported-connections) at startup. It preserves existing filters when a mapped list is empty and skips entries assigned to a different project. [#218](https://github.com/cbtw-apac/HarborRAG/pull/218)
 - A graceful cancel during discovery stops it within about a minute instead of waiting for discovery to end. [#146](https://github.com/cbtw-apac/HarborRAG/pull/146)
+- Ingestion stops without retrying when a worker finds an unset or blank environment secret (`env_secret_unavailable`), a missing stored secret or an unconfigured secret resolver (`secret_unavailable`). The worker logs [`connections.env_secret_unavailable`](docs/users/connections.md#secrets) with the reason and an approved connector variable name or `hidden` for custom names. API connection tests do not emit this warning. Update alert rules that match on `envsecretunavailableerror` or `secretunavailableerror`.
 
 ### Security
+
+#### harborrag-app
+
+- The API answers `422 validation_error` to an `X-Tenant-Id` that no store accepts as a tenant ID, such as `*` or one with a slash or a space. Before, a credential that holds every tenant could send one.
+
+#### harborrag-mcp-server
+
+- `--local-stack-root` and `--env-file` no longer put the Postgres owner and MinIO root credentials or `HARBORRAG_SECRETS_ENCRYPTION_KEY` in the server's environment. The server never used them. A value exported in the shell that starts it is kept.
+- The audit log records a Tool Playground call refused because the token does not hold its tenant, as it already did for MCP clients. Both records now name the tenant the call asked for.
 
 #### harborrag-adapters
 
@@ -109,7 +126,7 @@ connection in `force` mode. Check the renamed CLI commands before restarting aut
 
 #### harborrag-engine
 
-- Filter SharePoint search results by author, timestamps, source URL, and site, drive, or item IDs after re-ingestion. [#121](https://github.com/cbtw-apac/HarborRAG/pull/121)
+- Filter SharePoint search results by creation and update time after re-ingestion. [#121](https://github.com/cbtw-apac/HarborRAG/pull/121)
 - Rerank passages before chat answers a question. Configure a rerank model and enable `retrieval.rerank` for the tenant or project. [#115](https://github.com/cbtw-apac/HarborRAG/pull/115)
 
 #### harborrag-mcp-server

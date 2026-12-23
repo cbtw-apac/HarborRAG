@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from harborrag_core.domain.document import Document
 from harborrag_core.ingestion import ProcessingProfile
 
 
@@ -64,18 +65,23 @@ class ReindexPlan:
         )
 
 
-def processing_profile_from_canonical(value: object) -> ProcessingProfile:
+def processing_profile_from_canonical(document: Document) -> ProcessingProfile:
     """Validate the durable profile persisted beside canonical content.
 
     Args:
-        value: Profile payload read from the canonical artifact.
+        document: Stored canonical document selected for reindexing.
 
     Returns:
         The validated processing profile.
 
     Raises:
-        ValueError: The payload is not a mapping, so there is no reusable profile.
+        ValueError: The page needs a fresh fetch or its profile is missing or invalid.
     """
+    extra = document.provenance.extra
+    # Current pages always record publishers, even when the API returns none.
+    if document.content_type == "confluence_page" and "page_contributors" not in extra:
+        raise ValueError("legacy page metadata requires a fresh Confluence fetch")
+    value = extra.get("processing_profile")
     if not isinstance(value, dict):
         raise ValueError("canonical artifact has no reusable processing profile")
     return ProcessingProfile.model_validate(value)

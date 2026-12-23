@@ -85,18 +85,24 @@ command or route of its own. Every request follows the same direct path:
 3. The retrieval engine queries Qdrant in the dense, sparse or hybrid lane.
 4. Each candidate's `document_version_id` is checked against the active-version state in
    PostgreSQL.
-5. Just before returning, runtime checks the loaded candidates against the active pointer
-   and the permissions again, so a publication that advances in the meantime cannot expose a
-   superseded version. Inactive, superseded, unauthorized or malformed candidates are
-   removed.
-6. Each result's text and citation fields come from the vector payload. Chat can rerank the
-   results at this point.
-7. Optional graph observation adds bounded structural context from FalkorDB, as diagnostics
-   rather than extra evidence.
-8. Results return normalized provenance and evidence, never raw provider responses.
+5. The engine reads text and citations from the vector payload. It batches missing source
+   identities and attachment parent keys into one tenant-scoped lookup, then checks the
+   caller's access to parent IDs separately.
+6. After enrichment the engine checks active versions and permissions again. It removes
+   inactive, superseded, unauthorized or malformed candidates before optional reranking.
+   Topology passage budgets include the document reference.
+7. Results return normalized provenance and evidence, never raw provider responses.
 
-To read a chunk's full canonical text, the MCP `fetch_evidence` tool and document-context
-reads load it from the immutable artifacts and authorize it again.
+The MCP `fetch_evidence` and `get_document_context` tools read both text and document
+references from the immutable chunk artifacts. They recheck publication and permissions
+after resolving the references.
+
+Custom `TopologySearchPort` adapters must implement `readable_document_ids` for parent
+IDs. Apply the same tenant and access checks as `authorized_document_ids`, including
+retired documents for ID visibility only. Content release still requires an active version.
+An optional `DocumentIdentityLookup` on the snapshot reader resolves parents within the
+same tenant, connector and connection. If a lookup fails, the reader withholds unresolved
+IDs and keeps the available citation fields.
 
 The central visibility check is:
 
@@ -109,8 +115,10 @@ It protects readers during reindex, republish, delayed cleanup and partial provi
 ## Graph scope
 
 The structural graph is deterministic. It holds document structure, containment, chunk
-relationships, and relationships a source declares explicitly. Graph tools walk those edges,
-and vector retrieval can observe graph context as a bounded diagnostic step.
+relationships, and relationships a source declares explicitly. Graph tools walk those edges.
+`vector_search` accepts `observe_graph`, but it adds nothing in this release; see
+[`observe_graph` returns an empty
+observation](../../users/detailed-guides/mcp-server/README.md#observe_graph-returns-an-empty-observation).
 
 Semantic topology enrichment is opt-in per tenant and per source scope. It asks an LLM to
 extract entities and typed facts within a closed ontology, keeps the exact evidence for every
@@ -124,9 +132,9 @@ changes the authority model above.
 ## Current boundaries
 
 - MCP is a governed, read-only retrieval surface; it exposes neither ingestion nor chat.
-- Only chat reranks, and only when the `retrieval.rerank` runtime setting is on; the MCP
-  `vector_search` tool does not. See
-  [Rerank chat retrieval](../../users/configuration/runtime-settings.md#rerank-chat-retrieval).
+- Chat reranks when the `retrieval.rerank` runtime setting is on, and an SDK search when its
+  request sets `rerank=True`; the MCP `vector_search` tool does not. See [Rerank chat
+  retrieval](../../users/configuration/runtime-settings.md#rerank-chat-retrieval).
 - Query rewriting is an engine port, `QueryRewriter`, that no runtime path wires yet.
 - Connectors do not synchronize permission snapshots, and 2.0.0 has no command, route or
   tool that imports them (the runtime function `import_permissions` in

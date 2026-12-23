@@ -1,6 +1,7 @@
 from harborrag_core.chunking import ChunkRecord
 
 from .document import Document, DocumentBlock, DocumentBlockKind, DocumentRelation
+from .document_ref import DOCUMENT_REF_KEYS, DocumentRef
 from .element import DocumentElement
 from .parser import ParsedDocument, ParseInput, ParserFormat
 from .provenance import DocumentProvenance
@@ -18,6 +19,8 @@ from .table import (
 )
 
 __all__ = [
+    "DOCUMENT_REF_KEYS",
+    "DocumentRef",
     "ChunkRecord",
     "Document",
     "DocumentBlock",

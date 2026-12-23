@@ -32,7 +32,9 @@ _JIRA_CREDENTIALS = {
 
 def _settings(tmp_path: Path) -> RuntimeSettings:
     parsers = tmp_path / "parsers.yaml"
-    parsers.write_text("version: 1\n", encoding="utf-8")
+    parsers.write_text(
+        "version: 1\nparsers: {pdf: {parser: pdf, settings: {profile: fast}}}\n", encoding="utf-8"
+    )
     return RuntimeSettings(parser_config_path=parsers)
 
 
@@ -65,7 +67,7 @@ def test_submission_builds_deterministic_secret_free_source_identity(
     assert first.connection_id == "docs"
     assert first.source_scope_id.startswith("scope-")
     assert first.configuration_fingerprint.startswith("connection-")
-    assert first.processing.vector_projection_schema == "vector-v2"
+    assert first.processing.vector_projection_schema == "vector-v3"
     assert first.processing.graph_projection_version == "graph-v5-unique-visible-edges"
     assert first.discovery_page_size == 50
     assert first.discovery_concurrency == 4

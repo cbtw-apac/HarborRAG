@@ -270,7 +270,7 @@ def test_valid_graph_requests_keep_their_bounds() -> None:
 
 def test_transport_field_lists_follow_the_dataclass_order() -> None:
     assert EVIDENCE_ITEM_FIELDS[:3] == ("chunk_id", "availability", "text")
-    assert EVIDENCE_ITEM_FIELDS[-1] == "citation_locator"
+    assert EVIDENCE_ITEM_FIELDS[-1] == "document"
     assert DOCUMENT_CONTEXT_CHUNK_FIELDS == (
         "chunk_id",
         "ordinal",
@@ -279,4 +279,5 @@ def test_transport_field_lists_follow_the_dataclass_order() -> None:
         "chunk_kind",
         "section_path",
         "citation_locator",
+        "document",
     )

@@ -150,6 +150,7 @@ The server side of the stream is in
   - any other code the server's in-band `error` event carries (for example
     `dependency_unavailable`, `deadline_exceeded`) once frames are already on the wire,
     with that event's `message`.
+- **A dropped connection** throws the runtime's own error, such as `TypeError`.
 - **Breaking out of the loop** cancels that response body.
 
 Requests are independent. Each call owns its parser, body reader and request headers, so

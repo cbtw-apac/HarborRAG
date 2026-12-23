@@ -278,8 +278,11 @@ yourself after the migrations:
 scripts/deployment/dev.sh mcp-access
 ```
 
-For normal use, point your MCP client at `scripts/deployment/mcp.sh`; for a browser
-playground, run `scripts/deployment/mcp.sh --http` and open <http://127.0.0.1:8010/>. See
+For normal use, point your MCP client at `scripts/deployment/mcp.sh`. A client that runs on
+Windows itself starts it through `wsl.exe` instead;
+[Connect an MCP client](../users/detailed-guides/mcp-server/clients.md) has the settings for
+each client. For a browser playground, run `scripts/deployment/mcp.sh --http` and open
+<http://127.0.0.1:8010/>. See
 [MCP Tools](../users/detailed-guides/mcp-server/README.md) and
 [Read-only database and object-store accounts](../users/detailed-guides/mcp-server/server-operations.md#read-only-database-and-object-store-accounts).
 

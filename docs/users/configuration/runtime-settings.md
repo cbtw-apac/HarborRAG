@@ -21,10 +21,6 @@ harborrag settings schema                                 # list the accepted ke
 | `retrieval.rerank` | boolean | tenant, project | `live` | `false` |
 | `capture.max_document_mb` | integer 1-100 | tenant, project, connection | `next_ingestion` | `20` |
 | `capture.file_types` | list of file types from the shared list | tenant, project, connection | `next_ingestion` | the shared list |
-| `capture.max_pdf_pages` | integer 1-2000 | tenant, project, connection | `next_ingestion` | `200` |
-| `parsing.pdf_parser` | `liteparse` or `docling` | tenant, project, connection | `next_ingestion` | `liteparse` |
-| `parsing.ocr.enabled` | boolean | tenant, project, connection | `next_ingestion` | `true` |
-| `parsing.ocr.languages` | list of language codes | tenant, project, connection | `next_ingestion` | `["en"]` |
 | `chunking.max_tokens` | integer 64-4096 | tenant, project, connection | `next_ingestion` | `1200` |
 | `chunking.overlap_tokens` | integer 0-512, below `chunking.max_tokens` | tenant, project, connection | `next_ingestion` | `null` |
 | `embedding.batch_size` | integer 1-256 | tenant, project | `next_ingestion` | `32` |
@@ -54,14 +50,8 @@ single value matches what runs use today; see
   only on Jira and Confluence) and never adds a type: `md`, `markdown`, `txt`, `pdf`,
   `docx`, `doc`, `epub`, `odt`, `pptx`, `csv`, `xlsx`, `png`, `jpg`, `jpeg`, `html` (dot
   and case optional). A list sharing no type with the connection's fails the run. As
-  with [File type filters](../connections.md#file-type-filters), a full sync removes
-  documents of dropped types; an incremental sync leaves them.
-- `capture.max_pdf_pages` replaces `max_pages` of the `parser: pdf` definition in
-  `config/ingestion/parsers.yaml`; a longer PDF is reported as failed.
-- `parsing.pdf_parser` picks the PDF engine; `docling` needs [setup](#what-reprocesses-on-the-next-sync).
-- `parsing.ocr.enabled` and `parsing.ocr.languages` control OCR in the image parser and
-  the `liteparse` and `docling` PDF engines (others keep their own); `liteparse` uses
-  the first language code, `docling` all of them, the image parser joins them with `+`.
+  with [File type filters](../connections.md#file-type-filters), documents of
+  dropped types are removed after two completed runs in a row.
 - `chunking.max_tokens` caps `maximum_tokens` of every profile in
   `config/ingestion/chunking.yaml`; route chunks keep their 512-token cap.
 - `chunking.overlap_tokens` sets every profile's overlap, kept below its
@@ -108,9 +98,6 @@ profile or step or is out of range (such as the shipped 12 document attempts).
 | `retrieval.top_k` | `tools.vector_search.defaults.top_k` in `config/mcp/server.yaml` (MCP); `HARBORRAG_CHAT_RETRIEVAL_TOP_K` (chat) |
 | `capture.max_document_mb` | each connection's `max_file_size_bytes` or `max_attachment_size_bytes`, 20 MiB when unset |
 | `capture.file_types` | each connection's `allowed_extensions` |
-| `capture.max_pdf_pages` | `max_pages` of the enabled `parser: pdf` definition in `config/ingestion/parsers.yaml` |
-| `parsing.pdf_parser` | the enabled `parser: pdf` definition of `config/ingestion/parsers.yaml` |
-| `parsing.ocr.enabled`, `parsing.ocr.languages` | the OCR settings of the PDF engines and the image definition in `config/ingestion/parsers.yaml` |
 | `chunking.max_tokens` | `maximum_tokens` of each profile in `config/ingestion/chunking.yaml` |
 | `chunking.overlap_tokens` | `overlap_tokens` of each profile in `config/ingestion/chunking.yaml` |
 | `ingestion.concurrency` | `ingestion.document_concurrency` in `config/temporal.yaml` or `HARBORRAG_TEMPORAL_INGESTION_DOCUMENT_CONCURRENCY` |
@@ -141,8 +128,8 @@ set; see
   `score_threshold` compare against. A rerank provider error fails the retrieval.
 - `PATCH` and `harborrag settings import` refuse `true` with `422 validation_error`
   (`field = "retrieval.rerank"`) unless the catalog names a rerank model.
-- The API reads the rerank model at startup: restart it after you set or remove
-  `HARBORRAG_RERANKER_MODEL`. If the model is gone while the override is on, chat
+- The API reads the rerank model at startup: recreate its container after you set or
+  remove `HARBORRAG_RERANKER_MODEL`. If the model is gone while the override is on, chat
   serves retrieval order and logs a warning per turn.
 
 ## What reprocesses on the next sync
@@ -153,28 +140,22 @@ chunked, including the parsing and chunking settings.
 > **Warning:** these changes make the next sync of each affected connection reprocess
 > **all** of its documents:
 >
-> - the first `parsing.*` or `chunking.*` override that changes how its documents are
->   parsed or chunked, and removing that override again;
-> - any edit to `config/ingestion/parsers.yaml`, for every connection, with or without
->   a `parsing.*` override. HarborRAG never edits the shipped `parsers.yaml` and
->   `chunking.yaml`, because their bytes are part of the identity.
+> - Changing effective chunking rules in `config/ingestion/chunking.yaml` or adding,
+>   changing or removing a `chunking.*` override that affects the result. The chunking
+>   fingerprint uses normalized settings and component versions. Comments, formatting
+>   and mapping order alone leave it unchanged.
+> - Changing any byte of `config/ingestion/parsers.yaml`, including comments. The new
+>   catalog takes effect on restart and applies to every connection.
 
 An override that matches what already applies changes nothing (for example
-`parsing.ocr.enabled: true` while OCR already runs, or `chunking.max_tokens` at or above
-every profile's `maximum_tokens`). `capture.*`, `embedding.*`, `ingestion.*`,
-`retrieval.*` and `schedules.*` keys never change the identity.
+`chunking.max_tokens` at or above every profile's `maximum_tokens`). `capture.*`,
+`embedding.*`, `ingestion.*`, `retrieval.*` and `schedules.*` keys never change the
+identity.
 
-`parsing.pdf_parser: docling` also needs a single-`docling`-engine `parser: pdf`
-definition in `config/ingestion/parsers.yaml` (added by the operator with
-`enabled: false`) and the docling extra in the worker image. Put the same file in the
-API and the worker before you set the override (dev Compose mounts one `config/` into
-both; restart them), or API-started and scheduled runs carry different identities and
-reprocess on alternate syncs. Without the definition, documents fail with
-`document_release_parser_unavailable` (retryable): add it, then call
-`POST /v1/admin/ingestions/{ingestion_id}/retry-failures`, which replays the run's
-pinned parser. Documents published by a retry keep that run's identity, so the first
-sync after the edit reprocesses them once more; see
-[Use docling for PDFs](../upgrading/2.0.0-reference.md#use-docling-for-pdfs).
+The [parser catalog](parser-config.md) sets the PDF engine, page limit and OCR
+options for every connection. Deploy the same file to the API and worker and restart
+both together. Different catalogs can cause API and scheduled runs to alternate
+between processing identities and reprocess the same documents repeatedly.
 
 ## Read and change settings over HTTP
 
@@ -235,25 +216,29 @@ projects:
 connections:
   "demo/docs-folder":
     chunking.max_tokens: 512
-    parsing.ocr.languages: [en, vi]
+    chunking.overlap_tokens: 64
 ```
 
 ## Import and export from the CLI
 
 `harborrag settings import settings.yaml` is a dry run; `--apply` writes the file as
 one revision, and `--prune` also removes stored overrides the file lacks, at any level.
-An invalid file exits `2`, names the file and key, and applies nothing; boot-only keys
-are reported and skipped. `harborrag settings export --level tenant --file settings.yaml`
-writes registry keys only (stdout without `--file`; every level without
-`--level`), skipping overrides of deleted projects or connections with a note on
-stderr. Both take global options such as `-o json` and `--tenant` (default:
-`HARBORRAG_TENANT_ID`, else the profile's tenant, else the tenant in `env/.env.api`,
-else `DEFAULT`). Imports are logged under the operator's `user@host`.
-`import --apply` into a tenant with no data asks before creating it; without a
-terminal it exits 2 unless you pass `--yes`. From a repository checkout,
-`settings import --apply` and `settings export --file` refuse the local SQLite control
-database until `HARBORRAG_CONTROL_DB_URL` points at the stack's Postgres; see
-[Run from a repository checkout](../cli-reference/README.md#run-from-a-repository-checkout).
+An invalid file exits `2`, names the file and key, and applies nothing. Imports report
+and skip boot-only keys and the four [retired parser settings](../upgrading/2.0.1.md#parser-settings).
+Retired rows stay in storage but are excluded from active settings, drift checks and
+exports. Pruning leaves these rows and their revision history intact.
+
+`harborrag settings export --level tenant --file settings.yaml` writes registry keys
+only (stdout without `--file`; every level without `--level`), skipping overrides of
+deleted projects or connections with a note on stderr. Both take global options such as
+`-o json` and `--tenant` (default: `HARBORRAG_TENANT_ID`, else the profile's tenant,
+else the tenant in `env/.env.api`, else `DEFAULT`). Imports are logged under the
+operator's `user@host`. `import --apply` into a tenant with no data asks before creating
+it; without a terminal it exits 2 unless you pass `--yes`. From a repository checkout,
+`settings import --apply` refuses the local SQLite control database until
+`HARBORRAG_CONTROL_DB_URL` points at the stack's Postgres; `settings export` only reads,
+so it runs there too. See [Run from a repository
+checkout](../cli-reference/README.md#run-from-a-repository-checkout).
 
 ## Propagation and outages
 
