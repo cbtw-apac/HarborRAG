@@ -243,6 +243,12 @@ class IngestionRuntimeBuilder:
                 control=control,
                 documents=documents,
                 relations=relations,
+                expected_processing=lambda run_settings: build_processing_profile(
+                    settings,
+                    chunking_config=self._chunking_config,
+                    chunking_strategies=self._chunking_strategies,
+                    run_settings=run_settings,
+                ),
             ),
             relations=relations,
             cleanup=ProjectionCleanupService(
