@@ -282,7 +282,7 @@ async def test_pause_on_a_running_run_answers_with_the_paused_run(
         view = await _operations(service_resources, clock).act(
             tenant_id=_TENANT, ingestion_id=task_id, action="pause", actor="u_alex"
         )
-        lookup.assert_not_awaited()
+        assert lookup.await_count == 1
 
     assert view["status"] == "paused"
     assert view["ingestion_id"] == task_id
@@ -303,8 +303,7 @@ async def test_an_action_that_never_lands_answers_with_the_current_run_after_its
         view = await _operations(service_resources, clock).act(
             tenant_id=_TENANT, ingestion_id=task_id, action=action, actor="u_alex"
         )
-        # Cancel checks for external termination before sending the cancellation.
-        assert lookup.await_count == (1 if action == "cancel" else 0)
+        assert lookup.await_count == (2 if action == "cancel" else 1)
 
     assert view["status"] == "running"
     assert sum(clock.waits) == ACTION_WAIT_SECONDS[action]
@@ -328,7 +327,7 @@ async def test_resume_on_a_paused_run_answers_with_the_running_run(
         view = await _operations(service_resources, clock).act(
             tenant_id=_TENANT, ingestion_id=task_id, action="resume", actor="u_alex"
         )
-        lookup.assert_not_awaited()
+        assert lookup.await_count == 1
 
     assert view["status"] == "running"
     assert temporal.resumed == [task_id]
