@@ -481,10 +481,14 @@ clause to run as a superuser.
 - **Read-only accounts.** The server reads Postgres as `harborrag_mcp` and
   MinIO as `harborrag-mcp`; see
   [Read-only database and object-store accounts](#read-only-database-and-object-store-accounts).
-- **No secrets key.** The `mcp.sh` container is not given
+- **No secrets key or owner credentials.** The server does not get
   `HARBORRAG_SECRETS_ENCRYPTION_KEY`, so it cannot decrypt stored connector
-  credentials. A server started with `--local-stack-root` is different: it loads
-  `env/.env.database` into its environment, including that key.
+  credentials, nor the Postgres owner and MinIO root credentials. The `mcp.sh`
+  container is never given them, and `--local-stack-root` and `--env-file`
+  leave them out when a file holds them. Two things still pass them on: a value
+  already exported in the shell that starts the server, and a
+  `HARBORRAG_CONTROL_DB_URL` line that contains or references the owner's
+  password. Avoid both.
 - **Loopback only, with one exception.** The server refuses to bind anything
   but `127.0.0.1`, `localhost` or `::1`, because beyond loopback its tokens
   travel over plain HTTP. The exception is a development container: with

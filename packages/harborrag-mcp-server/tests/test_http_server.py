@@ -559,8 +559,17 @@ async def test_a_tenant_bound_owner_token_still_administers_and_binds_its_tenant
     assert [tool["name"] for tool in catalog.json()["tools"]] == EXPECTED_READER_TOOLS
     assert call_response.status_code == 200
     # The call was bound to the token's tenant instead of falling through to the
-    # "local" tenant, where source ACLs would have returned an empty corpus.
-    assert [entry["tenant_id"] for entry in audit.entries][-1] == "demo"
+    # "local" tenant, where source ACLs would have returned an empty corpus. The
+    # refused call is on the trail too, under the tenant it asked for.
+    assert [(entry["tenant_id"], entry.get("outcome")) for entry in audit.entries] == [
+        ("demo", None),
+        ("demo", "error"),
+        ("other", None),
+        ("other", "error"),
+    ]
+    assert audit.entries[-1]["tool"] == "vector_search"
+    assert audit.entries[-1]["principal_id"] == "harborrag-local"
+    assert audit.entries[-1]["error_type"] == "PermissionError"
     assert cross_tenant.status_code == 403
     assert cross_tenant.json()["error"] == "token is not authorized for the requested tenant"
 
