@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from harborrag_core.invariants import HarborInvariantError
 from harborrag_runtime.composition.connection_removal import ConnectionRemoval
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.ingestion_contracts import IngestionGateway
@@ -19,6 +20,7 @@ from .tenant_models import tenant_model_sources
 
 if TYPE_CHECKING:
     from harborrag_core.ports.events import EventBusPort
+    from harborrag_engine.security import AccessService
 
     from ..control_plane.schedule_models import ScheduleTimers
     from ..ingestion.ports import PublicTaskStore
@@ -51,6 +53,7 @@ class AppResources:
         self._client: IngestionGateway | None = None
         self._schedule_backend: ScheduleBackend | None = None
         self._schedule_timers: ScheduleTimers | None = None
+        self._access: AccessService | None = None
         self._retrieval_runtime: HarborRAG | None = None
         self._task_registry: TaskRegistry | None = None
         self._event_bus: EventBusPort | None = None
@@ -92,15 +95,27 @@ class AppResources:
                 self._schedule_timers = await self._factories.schedule_timers(self._settings)
         return self._schedule_timers
 
+    def lend_access(self, access: AccessService) -> None:
+        """Make the SDK's retrieval check access through ``access``, which its lender closes.
+
+        Raises:
+            HarborInvariantError: The SDK is already built, and may have opened its own pool.
+        """
+        if self._retrieval_runtime is not None:
+            raise HarborInvariantError("lend the access service before the SDK is built")
+        self._access = access
+
     def runtime_sdk(self) -> HarborRAG:
         """Build the SDK once, telling chat about tenant catalogs if any are wired.
 
-        The factory takes settings only -- the catalog and the secret store are
-        ports, not configuration -- so they are handed to the SDK right after
-        it is constructed and before any turn can reach it.
+        The factory takes the settings and the lent access service -- the catalog and the
+        secret store are neither -- so those two are handed to the SDK right after it is
+        constructed and before any turn can reach it.
         """
         if self._retrieval_runtime is None:
-            self._retrieval_runtime = self._factories.retrieval_runtime(self._settings)
+            self._retrieval_runtime = self._factories.retrieval_runtime(
+                self._settings, self._access
+            )
             if self._tenant_models is not None:
                 self._retrieval_runtime.configure_tenant_models(self._tenant_models)
         return self._retrieval_runtime

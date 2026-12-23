@@ -46,7 +46,8 @@ from .session import SessionFactory
 logger = logging.getLogger("harborrag.adapters.control_plane.connections")
 
 _ATTENTION_RANK = sa.case((SourceRow.status.in_(sorted(ATTENTION_STATUSES)), 0), else_=1)
-_LIVE = SourceRow.status != "deleted"
+LIVE_CONNECTION = SourceRow.status != "deleted"
+"""Leaves out a connection deleted without a purge, whose row stays."""
 _REVIVABLE: frozenset[ConnectionStatus] = frozenset({"deleted"})
 _OVERWRITABLE: frozenset[ConnectionStatus] = frozenset({"active", "needs_reauth", "error"})
 _ACTIVE_SCHEDULE = sa.exists().where(
@@ -213,7 +214,7 @@ class SqlConnectionRepository:
     async def _one(self, *conditions: sa.ColumnElement[bool]) -> Connection | None:
         """Return the single row matching ``conditions`` as a domain object, unless deleted."""
         async with self.sessions() as session:
-            row = await session.scalar(sa.select(SourceRow).where(_LIVE, *conditions))
+            row = await session.scalar(sa.select(SourceRow).where(LIVE_CONNECTION, *conditions))
             return connection_to_domain(row) if row is not None else None
 
 
@@ -297,7 +298,7 @@ def _matching(
 ) -> list[sa.ColumnElement[bool]]:
     """Return one condition per set list filter; without a status, deleted rows are left out."""
     conditions: list[sa.ColumnElement[bool]] = [
-        _LIVE if status is None else SourceRow.status == status
+        LIVE_CONNECTION if status is None else SourceRow.status == status
     ]
     if tenant_ids is not None:
         conditions.append(SourceRow.tenant_id.in_(tenant_ids))

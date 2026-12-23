@@ -14,12 +14,15 @@ from harborrag_adapters.repositories.database.ingestion_control.source_scans imp
 )
 from harborrag_core.contracts.reader import SourceListRequest
 from harborrag_core.ingestion.source_catalog import ReadableSource, SourceCatalogQuery
+from harborrag_core.invariants import HarborInvariantError
 from harborrag_core.schemas.ids import TenantId
 from harborrag_core.security import AccessContext, AccessScope
 from harborrag_core.testing.access_fakes import InMemoryAccessStore
 from harborrag_core.topology.derived import ContextualIndexProfile
 from harborrag_core.topology.retrieval_policy import TopologyRetrievalPolicy
 from harborrag_engine.security import AccessService, AccessServiceOptions
+from harborrag_runtime.application.composition.factories import AppServiceFactories
+from harborrag_runtime.application.composition.resources import AppResources
 from harborrag_runtime.composition import access as access_composition
 from harborrag_runtime.composition.readers import open_reader_application
 from harborrag_runtime.composition.resources import build_ingestion_control
@@ -355,6 +358,63 @@ async def test_retrieval_composition_checks_with_a_lent_access_service_it_does_n
     close_resources = built.call_args.kwargs["close_resources"]
     assert access.aclose not in close_resources
     assert len(close_resources) == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.acl
+async def test_app_resources_search_with_the_access_service_they_are_lent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The API's search and chat check access through the service the key check uses.
+
+    Mutant killed: the lent service dropped on the way to retrieval, so the API opens a
+    second access pool and closes it itself.
+    """
+    access = _providers(monkeypatch).access
+    settings = _with_summarization(tmp_path, enabled=False)
+    resources = AppResources(settings, factories=AppServiceFactories())
+    lent = _lent_access_service()
+
+    resources.lend_access(lent)
+    service = await resources.runtime_sdk()._retrieval_service()
+    await resources.aclose()
+
+    _access_opener().assert_not_called()
+    access.aclose.assert_not_awaited()
+    assert service.access_service is lent
+
+
+@pytest.mark.asyncio
+@pytest.mark.acl
+async def test_app_resources_open_their_own_access_pool_when_lent_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CLI process, which has no key check to share with, opens one pool and closes it.
+
+    Mutant killed: retrieval left without an access service unless one is lent.
+    """
+    access = _providers(monkeypatch).access
+    settings = _with_summarization(tmp_path, enabled=False)
+    resources = AppResources(settings, factories=AppServiceFactories())
+
+    await resources.runtime_sdk()._retrieval_service()
+    await resources.aclose()
+
+    _access_opener().assert_called_once()
+    access.start.assert_awaited_once()
+    access.aclose.assert_awaited_once()
+
+
+@pytest.mark.acl
+def test_app_resources_refuse_an_access_service_lent_too_late(tmp_path: Path) -> None:
+    """Lending after the SDK is built raises, as the SDK would open a second pool in silence."""
+    resources = AppResources(
+        _with_summarization(tmp_path, enabled=False), factories=AppServiceFactories()
+    )
+    resources.runtime_sdk()
+
+    with pytest.raises(HarborInvariantError):
+        resources.lend_access(_lent_access_service())
 
 
 @pytest.mark.asyncio

@@ -110,8 +110,7 @@ class InProcessStores:
         chat: The chat model double every chat turn calls.
         postgres: The proxy in front of the search login.
         qdrant: The proxy in front of Qdrant.
-        environment: Each variable a test of the target sets, or ``None`` to unset it;
-            ``/readyz`` reads them on its first use.
+        environment: Each variable a test of the target sets, or ``None`` to unset it.
     """
 
     app: FastAPI
@@ -190,7 +189,7 @@ def _environment(
     """Return the variables that point every endpoint at the world's services or a closed port.
 
     ``None`` unsets a variable a developer's shell may export. The control database is the
-    world's own, so ``/readyz`` probes it whatever a developer's shell names.
+    world's own, so the app is composed over it whatever a developer's shell names.
     """
     closed_url = f"http://127.0.0.1:{closed}"
     values: dict[str, str | None] = dict.fromkeys(REMOVED_VARIABLES)
@@ -269,7 +268,7 @@ async def _app_service(owner_url: str, world: LiveCanaryWorld, chat: FakeChatFac
     return AppService(
         composition,
         settings,
-        factories=AppServiceFactories(retrieval_runtime=lambda _settings: runtime),
+        factories=AppServiceFactories(retrieval_runtime=lambda _settings, _access: runtime),
     )
 
 

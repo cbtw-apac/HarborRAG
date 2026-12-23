@@ -211,7 +211,7 @@ async def test_chat_searches_flat_and_cites_original_passages_only() -> None:
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type]
         ),
     )
     response = await service.chat_completion(
@@ -246,7 +246,7 @@ async def test_a_long_question_still_gets_evidence_instead_of_a_503() -> None:
     service = AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type]
         ),
     )
 
