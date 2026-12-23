@@ -26,16 +26,19 @@ docker compose \
 
 Host-side commands load `config/temporal.yaml` relative to the current working directory.
 Settings resolve in this order: explicit `HARBORRAG_TEMPORAL_*` environment values, then
-`config/temporal.yaml`, then built-in defaults. That lets the same file use `localhost:7233`
-on the host while Compose sets `temporal:7233`. Keep `HARBORRAG_TEMPORAL_API_KEY` and other
-secrets in the ignored `env/.env.temporal` file or a secret manager, never in the YAML file.
+`config/temporal.yaml`, then built-in defaults. For new runs, a stored `ingestion.*` [runtime
+setting](../../docs/users/configuration/runtime-settings.md) overrides all three. That lets
+the same file use `localhost:7233` on the host while Compose sets `temporal:7233`. Keep
+`HARBORRAG_TEMPORAL_API_KEY` and other secrets in the ignored `env/.env.temporal` file or a
+secret manager, never in the YAML file.
 
 ## Settings reference
 
 - `connection.target` is the gRPC frontend as a plain `host:port`. Host commands use
   `localhost:7233`; Compose overrides it with `temporal:7233`.
 - `connection.identity` and `worker.identity` are the client and worker identities shown in
-  the event history. `null` lets the SDK choose one.
+  the event history. `connection.identity: null` lets the SDK choose one; `worker.identity`
+  must be a non-empty string.
 - `connection.allow_insecure_remote` is a development-only acknowledgement: without it a
   plaintext connection to a remote host is rejected. Production and Temporal Cloud use `tls`,
   where `tls.domain` overrides the TLS server name and `null` uses the target host.
@@ -64,10 +67,10 @@ secrets in the ignored `env/.env.temporal` file or a secret manager, never in th
   Postgres or OCR outage; at 5 attempts any outage over about 30 s failed the document for
   good. A longer outage trips the batch circuit breaker instead.
 - `ingestion.batch_size` is the number of documents per `SourceBatchWorkflow` child, and
-  `ingestion.document_concurrency` the number of concurrent `DocumentIngestionWorkflow`
-  children per wave. Per-document latency is roughly `document_concurrency` divided by
-  throughput. An SDK `IngestionRequest` can override `document_concurrency` for one run; the
-  CLI and the HTTP API cannot.
+  `ingestion.document_concurrency` the number of documents, each a `DocumentIngestionWorkflow`
+  child, in flight at once per batch. Per-document latency is roughly `document_concurrency`
+  divided by throughput. An SDK `IngestionRequest` can override `document_concurrency` for one
+  run; the CLI and the HTTP API cannot.
 - `workflow.execution_timeout_seconds` is 2592000, 30 days.
 
 ## Tune settings for ingestion tests
@@ -117,9 +120,10 @@ on Temporal:
   Older deployments and runs created with the setting off use cooperative pause, so
   their execution stays `Running` and **Memo** shows `HarborRAGIngestionStatus: paused`
   after the worker applies the pause.
-- Graceful cancellation drains active work, records the ingestion summary, and then
-  closes the root execution as `Canceled`. Older executions that closed as
-  `Completed` retain their history and show `status: CANCELLED` in their result.
+- Graceful cancellation starts no further document and cancels the documents in flight, except
+  one that is publishing. It records the ingestion summary, and then closes the root execution
+  as `Canceled`. Older executions that closed as `Completed` retain their history and show
+  `status: CANCELLED` in their result.
 - Vector and graph projection writes are separate idempotent activities, followed by
   verification. A test that requires a single atomic `index_upsert` activity describes a
   different implementation contract.

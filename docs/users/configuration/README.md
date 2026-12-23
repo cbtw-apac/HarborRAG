@@ -48,13 +48,13 @@ Chat prompts are covered in [Chat](../chat/README.md).
 
 | To change | Edit | Then |
 | --- | --- | --- |
-| Model endpoint URL, key or model names | `env/.env.models` | Recreate API and worker containers ¹ |
-| Models per family, or their provider | `config/models/models.yaml` | Restart API and worker |
+| Model endpoint URL, key or model names | `env/.env.models` | Recreate the API, worker and MCP server containers ¹ |
+| Models per family, or their provider | `config/models/models.yaml` | Restart the API, worker and MCP server |
 | Connector token or password | `env/.env.connector` | Recreate the worker container; its next run reads the new value |
 | Which sources are ingested; a source's URL or folder | First start: `config/sources/connectors.yaml` + `env/.env.connector`. Later: `harborrag connections create`/`update`, or the API | See [Connections](../connections.md) ² |
-| PDF and image parsing; OCR server | `config/ingestion/parsers.yaml`; `HARBORRAG_OCR_SERVER_URL` in `env/.env.parser` | Restart API and worker ³ |
+| PDF and image parsing; OCR server | `config/ingestion/parsers.yaml`; `HARBORRAG_OCR_SERVER_URL` in `env/.env.parser` | Restart API and worker for the YAML ³; recreate the worker container for the variable |
 | Chunk sizes and profiles | `config/ingestion/chunking.yaml` | Restart API and worker ³ |
-| Per tenant, project or connection: retrieval size, reranking, capture limits, PDF engine, OCR, chunk size/overlap, embedding batch size, ingestion concurrency/timeouts/attempts/batch size | A runtime setting: HTTP, `harborrag settings set` or `harborrag settings import` | Nothing ([Runtime Settings](runtime-settings.md)) |
+| Per tenant, project or connection: retrieval size, reranking, capture limits, chunk size/overlap, embedding batch size, ingestion concurrency/timeouts/attempts/batch size | A runtime setting: HTTP, `harborrag settings set` or `harborrag settings import` | Nothing ([Runtime Settings](runtime-settings.md)) |
 
 1. A new embedding model needs a re-index
    ([Model Configuration](model-config.md#the-shipped-catalog)).
