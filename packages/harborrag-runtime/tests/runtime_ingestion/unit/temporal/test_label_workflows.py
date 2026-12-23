@@ -289,10 +289,10 @@ async def test_labels_reach_publish_through_source_batch_and_document_workflows(
 ) -> None:
     """Each planned document is published once, from its own plan entry, with the run's labels.
 
-    Mutants killed, each only by the source to batch to document chain: a batch that
-    passes ``document_index=index + 1``, which publishes the wrong entry and fails the
-    last; a source workflow that starts every batch at index 0, which publishes the first
-    document twice; and a plan entry written without labels.
+    Mutants killed: a batch that passes ``document_index=index + 1``, which publishes the
+    wrong entry and fails the last; and a source workflow that starts every batch at index
+    0, which publishes the first document twice. The batch and source workflow tests catch
+    both by the indexes they pass on; this one shows what gets published.
     """
     mapping = await stored_mapping()
     control = build_control_plane(tmp_path)
