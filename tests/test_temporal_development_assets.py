@@ -139,10 +139,7 @@ def test_server_only_temporal_does_not_interpolate_worker_encryption_secret() ->
     temporal_function = script.split("start_temporal() {", 1)[1].split("start_worker() {", 1)[0]
     worker_function = script.split("start_worker() {", 1)[1].split("start_api() {", 1)[0]
     api_function = script.split("start_api() {", 1)[1].split("stop_stack() {", 1)[0]
-    # The `up)` arm closes with a `;;` indented exactly one case level. Anchor
-    # to the line start: a nested case arm (--device) ends with a deeper-
-    # indented `;;` that still contains eight spaces, and an unanchored split
-    # would truncate the arm before its body.
+    # The `up)` arm closes with a `;;` indented exactly one case level.
     up_body = script.split("    up)", 1)[1]
     up_function = re.split(r"^ {8};;$", up_body, maxsplit=1, flags=re.MULTILINE)[0]
 
@@ -182,6 +179,5 @@ def test_worker_keeps_sharepoint_sign_in_in_a_volume_it_owns() -> None:
     assert "name: harborrag-sharepoint-tokens" in compose
     # A named volume copies ownership from the image path on first use; without the
     # directory it would be created root-owned and the non-root worker could not write.
-    for dockerfile in ("Dockerfile.temporal-worker", "Dockerfile.temporal-worker.gpu"):
-        text = (ROOT / "deploy/docker" / dockerfile).read_text(encoding="utf-8")
-        assert token_dir in text.split("chown -R harborrag:harborrag", 1)[0]
+    dockerfile = (ROOT / "deploy/docker/Dockerfile.temporal-worker").read_text(encoding="utf-8")
+    assert token_dir in dockerfile.split("chown -R harborrag:harborrag", 1)[0]

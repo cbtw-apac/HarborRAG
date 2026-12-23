@@ -149,10 +149,8 @@ and the [page reader](../../users/configuration/parser-config.md#page-reader) it
 images to, and `api` starts the API with `--no-deps`. `dev.sh up --no-worker` omits the worker, and
 `dev.sh down` stops the topology in reverse order.
 
-`up` and `worker` take `--device cpu|gpu` to choose the CPU or the GPU worker image, and
 `down --volumes` passes `--volumes` to Compose, which removes the stack's named volumes.
-`dev.sh sharepoint-login [--logout] [--device cpu|gpu]` signs the worker in for a SharePoint
-connection with `auth_mode: device_code` and keeps the token in the
+`dev.sh sharepoint-login [--logout]` signs the worker in for a SharePoint connection with `auth_mode: device_code` and keeps the token in the
 `harborrag-sharepoint-tokens` volume; see
 [Delegated sign-in](../../users/configuration/connector-config.md#delegated-sign-in).
 

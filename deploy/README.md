@@ -7,10 +7,10 @@ which environment file, and what a production deployment still needs are in
 
 ## Folders
 
-- `compose/` - the Docker Compose stacks: data services, Temporal and the worker (with a GPU
-  variant), the API, the MCP server, the Explorer MCP UI and monitoring.
+- `compose/` - the Docker Compose stacks: data services, Temporal and the worker, the
+  API, the MCP server, the Explorer MCP UI and monitoring.
 - `docker/` - the Dockerfiles for the API, CLI, MCP server, Explorer MCP UI, the page
-  reader and the ingestion worker (with a GPU variant).
+  reader and the ingestion worker.
 - `page-reader/` - the web service that reads PDFs and images with Myna-OCR, and the exact
   versions it was tested with. See
   [Page reader](../docs/users/configuration/parser-config.md#page-reader).
@@ -56,14 +56,14 @@ replicas already run independently, instead of the API.
 
 ## Keep the images on the shared glibc base
 
-The API, CLI, MCP, page reader and worker images, and the GPU worker image, start from
+The API, CLI, MCP, page reader and worker images start from
 `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`; the Explorer MCP UI image builds on the MCP
-image. The base must stay a glibc (Debian) image: the locked `temporalio`, PyTorch,
-TorchVision and ONNX Runtime releases publish manylinux wheels only, so the musl (Alpine)
-variants cannot be used. uv ships in the base image, so nothing installs it with pip.
+image. The base must stay a glibc (Debian) image: ONNX Runtime, which the page reader needs,
+publishes no wheels for the musl (Alpine) variants. uv ships in the base image, so nothing
+installs it with pip.
 
 `tests/test_release_images_use_lock.py` checks that the API, CLI, MCP and worker images share
 this base and install their dependencies from the frozen lock. The tag floats, so uv and
 Python patch versions can change between builds, while application dependencies stay
-reproducible through `uv export --frozen` against `uv.lock`. CI builds the MCP image and runs
-its handshake (`.github/workflows/images.yml`); it does not build the other images.
+reproducible through `uv export --frozen` against `uv.lock`. CI builds every image a change
+affects and checks that it starts (`.github/workflows/images.yml`).

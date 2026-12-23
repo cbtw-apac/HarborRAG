@@ -159,9 +159,7 @@ To bring things up one at a time, use these commands:
 | `dev.sh sharepoint-login` | signs the worker in to SharePoint for `auth_mode: device_code` |
 
 Add `--build` to `up`, `worker` or `api` after changing source or dependencies. `config/` is
-mounted into the containers, so a configuration change needs only a restart. Add
-`--device gpu` to `up` or `worker` to build the CUDA worker image, which needs the NVIDIA
-Container Toolkit on the host.
+mounted into the containers, so a configuration change needs only a restart.
 
 The first worker build installs the parser and model dependencies, and builds the
 [page reader](../users/configuration/parser-config.md#page-reader) that reads PDFs and images.

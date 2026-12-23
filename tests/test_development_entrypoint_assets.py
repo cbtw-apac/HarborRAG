@@ -157,10 +157,7 @@ def test_api_and_worker_reuse_local_images_unless_rebuild_is_requested() -> None
         "image: ${HARBORRAG_TEMPORAL_WORKER_IMAGE:-harborrag-temporal-temporal-worker}" in temporal
     )
     assert 'docker image inspect "${API_IMAGE}"' in script
-    # start_worker derives a device-specific tag from TEMPORAL_WORKER_IMAGE
-    # (the -gpu suffix under --device gpu) and gates the rebuild on that tag.
-    assert 'local worker_image="${TEMPORAL_WORKER_IMAGE}"' in script
-    assert 'docker image inspect "${worker_image}"' in script
+    assert 'docker image inspect "${TEMPORAL_WORKER_IMAGE}"' in script
     assert "local -a build_args=(--no-build)" in script
     assert "build_args=(--build)" in script
     assert "api [--build]" in script

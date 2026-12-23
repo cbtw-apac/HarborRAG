@@ -203,6 +203,10 @@ server, and give each deployment its own Temporal namespace.
 
 - **Breaking.** The old API key verifier is gone; keys are checked only through the access service. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
+#### Deployment
+
+- **Breaking.** The GPU worker image is gone, with its Compose file and the `--device` option of `dev.sh`. No parser runs a model inside the worker any more.
+
 ### Fixed
 
 #### harborrag-app

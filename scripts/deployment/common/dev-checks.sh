@@ -20,10 +20,6 @@ require_positive_integer() {
     [[ "${value}" =~ ^[1-9][0-9]*$ ]] || fail "${name} must be a positive integer."
 }
 
-validate_device() {
-    [[ "$1" == "cpu" || "$1" == "gpu" ]] || fail "--device must be cpu or gpu, got: $1"
-}
-
 require_data_network() {
     docker network inspect harborrag-data-network >/dev/null 2>&1 ||
         fail "harborrag-data-network is not running. Start it with 'scripts/deployment/dev.sh data'."
