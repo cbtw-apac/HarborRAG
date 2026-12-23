@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-From 2.0.0, follow two upgrade guides in order: [2.0.0 to 2.0.1](docs/users/upgrading/2.0.1.md),
-then [2.0.1 to 2.1.0](docs/users/upgrading/2.1.0.md). Start the API before the MCP server, and
-give each deployment its own Temporal namespace.
+From 2.0.0, prepare with two upgrade guides, then upgrade the services once; see
+[From 2.0.0 straight to 2.1.0](docs/users/upgrading/README.md#from-200-straight-to-210). Start
+the API before the MCP server, and give each deployment its own Temporal namespace.
 
 ### Added
 

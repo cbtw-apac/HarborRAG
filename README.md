@@ -40,9 +40,9 @@ document titles below it so you can check where the instructions came from.
 - **An assistant that cites your docs.** Give an IDE or assistant read-only search tools through
   the Model Context Protocol (MCP). It can find a passage, fetch the original text, and read the
   surrounding section before citing it. [MCP tools](docs/users/detailed-guides/mcp-server/README.md)
-- **An application that respects access.** From 2.1.0, search from Python or over HTTP and get
-  only the passages the caller may read. Knowledge graph queries are closed in that release,
-  because they do not check the caller's access yet. [Python SDK](docs/users/python-sdk/README.md) · [Access administration](docs/users/access-administration.md)
+- **An application that respects access.** From 2.1.0, a search over HTTP returns only the
+  passages the caller's key may read. A search from Python reads the scope your application
+  passes, so check the caller first. Knowledge graph queries are closed in that release. [Python SDK](docs/users/python-sdk/README.md) · [Access administration](docs/users/access-administration.md)
 
 ## Find your next guide
 
