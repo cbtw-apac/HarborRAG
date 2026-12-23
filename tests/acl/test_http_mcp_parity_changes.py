@@ -117,6 +117,7 @@ def _documents(response: httpx.Response, answer: McpAnswer) -> tuple[set[str], s
     )
 
 
+@pytest.mark.timeout(240)
 async def test_revocation_applies_to_both_surfaces_within_60_seconds(surfaces: Surfaces) -> None:
     """Revoking HR's EMPLOYEES grant drops EMPLOYEES from hr.user's search on both surfaces in time.
 
@@ -125,7 +126,8 @@ async def test_revocation_applies_to_both_surfaces_within_60_seconds(surfaces: S
     find RECRUITING and neither finds EMPLOYEES. The world's points are untouched, because a
     revocation re-embeds nothing. The stack's points are not counted here, since this
     suite reads none of its stores; the HTTP demo's revocation test counts them. The
-    grant is given back, and found again on both surfaces, before the test ends.
+    grant is given back, and found again on both surfaces, before the test ends. On a stack
+    the test may wait out the cache time three times, so its timeout is above the default.
 
     Kills: a revocation that never reaches the cached context; an MCP surface that keeps
     a caller of its own, so MCP still finds EMPLOYEES after HTTP stops; an MCP surface that
@@ -141,11 +143,12 @@ async def test_revocation_applies_to_both_surfaces_within_60_seconds(surfaces: S
         async with hr_employees_kept(admin, surfaces, partial(employees_found, expected=True)):
             before = await _both(served, authorization, _search(HR_QUERY))
             await revoke_hr_employees(admin, surfaces)
-            settled = await surfaces.past_ttl(partial(employees_found, expected=False))
+            await surfaces.past_ttl(
+                partial(employees_found, expected=False), what="HR losing EMPLOYEES"
+            )
             after = await _both(served, authorization, _search(HR_QUERY))
 
     assert _canaries(*before) == (HR_CANARIES, HR_CANARIES)
-    assert settled
     assert _outcomes(*after) == (AccessOutcome.ALLOWED,) * 2
     http_documents, mcp_documents = _documents(*after)
     assert http_documents == mcp_documents

@@ -391,10 +391,11 @@ class InProcessSurfaces:
         ):
             yield Served(http, McpEndpoint(partial(mcp_client, app), partial(raw_initialize, app)))
 
-    async def past_ttl(self, settled: Callable[[], Awaitable[bool]]) -> bool:
+    async def past_ttl(self, settled: Callable[[], Awaitable[bool]], *, what: str) -> None:
         """Advance the cache clock past the access cache time, then check ``settled`` once."""
-        self.world.clock.advance(self.world.world.access.cache_ttl.total_seconds() + 1)
-        return await settled()
+        cache_ttl = self.world.world.access.cache_ttl
+        self.world.clock.advance(cache_ttl.total_seconds() + 1)
+        assert await settled(), f"{what} did not happen after the {cache_ttl} a key is cached"
 
     async def point_count(self, tenant_id: str) -> int:
         """Return how many points the tenant's evidence collection holds."""
@@ -507,14 +508,19 @@ class StackSurfaces:
         ) as http:
             yield Served(http, endpoint, mcp_pacing=STACK_MCP_PACING_SECONDS)
 
-    async def past_ttl(self, settled: Callable[[], Awaitable[bool]]) -> bool:
-        """Poll ``settled`` until it holds or the stack's cache time and a margin have passed."""
+    async def past_ttl(self, settled: Callable[[], Awaitable[bool]], *, what: str) -> None:
+        """Poll ``settled`` until it holds or the longest cache time and a margin have passed.
+
+        The stack's own cache time cannot be read from here, so the wait allows
+        ``MAX_CACHE_TTL``, which no stack can pass, as the HTTP suites do.
+        """
         deadline = time.monotonic() + (MAX_CACHE_TTL + STACK_TTL_MARGIN).total_seconds()
         while not await settled():
-            if time.monotonic() > deadline:
-                return False
+            assert time.monotonic() <= deadline, (
+                f"{what} did not happen within the {MAX_CACHE_TTL} a stack may cache a key "
+                f"and {STACK_TTL_MARGIN} more"
+            )
             await asyncio.sleep(STACK_POLL_SECONDS)
-        return True
 
     async def point_count(self, tenant_id: str) -> int | None:
         """Return ``None``: this suite reads no store of the stack, only its two transports.
