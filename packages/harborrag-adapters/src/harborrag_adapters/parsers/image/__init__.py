@@ -1,6 +1,6 @@
-"""Image-family parser and OCR engine contract."""
+"""Image family and its settings."""
 
-from harborrag_adapters.parsers.image.base import HarborImageEngine
+from harborrag_adapters.parsers.image.config import ImageParserConfig
 from harborrag_adapters.parsers.image.parser import HarborImageParser
 
-__all__ = ["HarborImageEngine", "HarborImageParser"]
+__all__ = ["HarborImageParser", "ImageParserConfig"]

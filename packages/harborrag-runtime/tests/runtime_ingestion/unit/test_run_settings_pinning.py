@@ -131,7 +131,7 @@ async def test_resolver_attaches_run_settings() -> None:
 
     resolved = await _resolve(provider)
 
-    assert resolved.run_settings == RunSettings("rev_4", None, 256, None)
+    assert resolved.run_settings == RunSettings("rev_4", 256)
     assert (await _resolve()).run_settings is None
 
 
@@ -221,7 +221,7 @@ def _registry() -> tuple[IngestionTaskRegistry, AsyncMock]:
 async def test_task_request_records_settings_revision() -> None:
     """The task row records the pinned settings, their revision and the actor."""
     registry, register = _registry()
-    pinned = RunSettings("rev_4", None, 256, None)
+    pinned = RunSettings("rev_4", 256)
 
     await registry.register(_source(pinned), actor="alex@example.com")
 
@@ -305,7 +305,7 @@ async def test_task_request_without_run_settings_carries_neither() -> None:
 async def test_retry_run_copies_settings_revision() -> None:
     """A retry run copies the original run's pinned settings and revision."""
     registry, register = _registry()
-    pinned = RunSettings("rev_4", "docling", 256, 2)
+    pinned = RunSettings("rev_4", 256, 2)
     await registry.register(_source(pinned))
     original = IngestionTask(
         task_id="task-1",
@@ -361,7 +361,7 @@ async def test_scheduled_preparation_pins_settings(
     )
 
     assert preparation.source is not None
-    assert preparation.source.run_settings == RunSettings("rev_4", None, 256, None)
+    assert preparation.source.run_settings == RunSettings("rev_4", 256)
 
 
 @pytest.mark.asyncio
@@ -411,7 +411,7 @@ async def test_scheduled_preparation_applies_the_pinned_activity_timeout_and_att
 def test_source_input_without_run_settings_still_loads() -> None:
     """A workflow payload written before run settings decodes with none."""
     converter = DataConverter.default.payload_converter
-    (payload,) = converter.to_payloads([_source(RunSettings("rev_4", None, 256, None))])
+    (payload,) = converter.to_payloads([_source(RunSettings("rev_4", 256))])
     stored = json.loads(payload.data)
     del stored["run_settings"]
 
@@ -419,10 +419,10 @@ def test_source_input_without_run_settings_still_loads() -> None:
 
     assert decoded.run_settings is None
     (round_trip,) = converter.from_payloads(
-        converter.to_payloads([_source(RunSettings("rev_4", None, 256, None))]),
+        converter.to_payloads([_source(RunSettings("rev_4", 256))]),
         [SourceIngestionInput],
     )
-    assert round_trip.run_settings == RunSettings("rev_4", None, 256, None)
+    assert round_trip.run_settings == RunSettings("rev_4", 256)
 
 
 @pytest.mark.asyncio
@@ -447,8 +447,8 @@ async def test_patch_after_start_keeps_the_running_run(shipped_settings: Runtime
     provider.snapshot_value = _snapshot(4, {"chunking.max_tokens": 256})
     next_run = await prepare()
 
-    assert first.run_settings == RunSettings("rev_3", None, 512, None)
-    assert next_run.run_settings == RunSettings("rev_4", None, 256, None)
+    assert first.run_settings == RunSettings("rev_3", 512)
+    assert next_run.run_settings == RunSettings("rev_4", 256)
     assert first.processing != next_run.processing
 
 
@@ -456,7 +456,7 @@ async def test_patch_after_start_keeps_the_running_run(shipped_settings: Runtime
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [
-        ({"chunking.max_tokens": 256}, RunSettings("rev_4", None, 256, None)),
+        ({"chunking.max_tokens": 256}, RunSettings("rev_4", 256)),
         ({}, RunSettings("rev_4")),
     ],
 )

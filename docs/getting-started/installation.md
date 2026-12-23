@@ -55,8 +55,8 @@ uv run pytest
 ```
 
 CI syncs with `uv sync --all-packages --all-extras`, which pulls every heavy and
-provider-specific extra. Use it only when you need every PDF engine, repository SDK and
-telemetry integration.
+provider-specific extra. Use it only when you need every repository SDK and telemetry
+integration.
 
 ### Option B: editable pip install
 
@@ -216,29 +216,21 @@ selector back (`uv run --package harborrag-app harborrag --help`) or re-sync wit
 
 ## Add parser and PDF extras
 
-`harborrag-adapters` keeps document parsing optional. Install only the families your content
-needs:
+`harborrag-adapters` keeps document parsing optional. The `parsers` extra installs what
+every format needs:
 
 ```bash
-pip install "harborrag-adapters[parsers]"        # text, Office and image formats, PyMuPDF, LiteParse
-pip install "harborrag-adapters[pdf-docling]"    # Docling with RapidOCR
-pip install "harborrag-adapters[pdf]"            # every supported PDF backend
-pip install "harborrag-adapters[parsers-all]"    # parsers plus every PDF backend
+pip install "harborrag-adapters[parsers]"
 ```
 
-Narrower extras exist for single backends: `pdf-pymupdf`, `pdf-liteparse`, `pdf-mineru`,
-`pdf-ocr`, `document`, `spreadsheet`, `presentation`, `markup`, `image`, `image-tesseract`
-and `image-rapidocr`.
+To install less, name only the families your content needs: `pdf`, `image`, `document`,
+`spreadsheet`, `presentation` or `markup`.
 
 In a checkout with Option B, use the editable form:
 
 ```bash
 python -m pip install -e "packages/harborrag-adapters[parsers]"
 ```
-
-Some PDF backends download models or need platform-specific runtimes. The `pdf` extra
-includes RapidOCR and the CPU `onnxruntime` package; Docling can independently use CUDA, MPS
-or XPU through an accelerator-enabled PyTorch installation.
 
 ## Verify the install
 

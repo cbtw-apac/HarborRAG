@@ -115,7 +115,7 @@ class IngestionRuntimeBuilder:
             metrics_bind_address=settings.metrics_bind_address,
         )
         parser_catalog = load_parser_catalog(settings.parser_config_path)
-        parser = parser_catalog.build_harbor_parser()
+        parser = parser_catalog.build_registry()
         chunking = chunking_settings_from(settings)
         boot_chunking = replace(chunking, config=self._chunking_config or chunking.config)
         boot_chunker = build_default_chunker(

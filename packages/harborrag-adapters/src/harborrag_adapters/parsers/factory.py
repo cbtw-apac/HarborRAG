@@ -1,37 +1,21 @@
-"""Dependency construction for the configured parser-family registry."""
+"""Builds the parser registry from the default families or from given ones."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 
 from harborrag_adapters.parsers.common.base import HarborParser
-from harborrag_adapters.parsers.common.config import ParserConfig
 from harborrag_adapters.parsers.document.engines.docx.engine import DocxDocumentEngine
 from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
 from harborrag_adapters.parsers.document.engines.msword.engine import MsWordBinaryDocumentEngine
 from harborrag_adapters.parsers.document.engines.odt.engine import OdtDocumentEngine
 from harborrag_adapters.parsers.document.parser import HarborDocumentParser
-from harborrag_adapters.parsers.errors import UnknownPDFEngineError
-from harborrag_adapters.parsers.image.engines.ocr.engine import OcrImageEngine
+from harborrag_adapters.parsers.image.engines.liteparse.engine import LiteParseImageEngine
 from harborrag_adapters.parsers.image.parser import HarborImageParser
 from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
 from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownMarkupEngine
 from harborrag_adapters.parsers.markup.parser import HarborMarkupParser
-from harborrag_adapters.parsers.pdf.base import HarborPDFEngine
-from harborrag_adapters.parsers.pdf.config import (
-    PDFParserConfig,
-    PDFParserProfile,
-    PDFRouterConfig,
-)
-from harborrag_adapters.parsers.pdf.engines.docling.config import DoclingPDFConfig
-from harborrag_adapters.parsers.pdf.engines.docling.engine import DoclingPDFEngine
-from harborrag_adapters.parsers.pdf.engines.liteparse.config import LiteParsePDFConfig
 from harborrag_adapters.parsers.pdf.engines.liteparse.engine import LiteParsePDFEngine
-from harborrag_adapters.parsers.pdf.engines.mineru.config import MinerUPDFConfig
-from harborrag_adapters.parsers.pdf.engines.mineru.engine import MinerUPDFEngine
-from harborrag_adapters.parsers.pdf.engines.paddleocr.config import PaddleOCRPDFConfig
-from harborrag_adapters.parsers.pdf.engines.paddleocr.engine import PaddleOCRPDFEngine
-from harborrag_adapters.parsers.pdf.engines.pymupdf.engine import PyMuPDFEngine
 from harborrag_adapters.parsers.pdf.parser import HarborPDFParser
 from harborrag_adapters.parsers.presentation.engines.msppt.engine import (
     MsPowerPointBinaryPresentationEngine,
@@ -53,154 +37,42 @@ from harborrag_adapters.parsers.text.parser import HarborTextParser
 
 
 class HarborParserFactory:
-    """Build parser families and register their externally supported formats."""
+    """Build parser families and register the formats they read."""
 
     def create_registry(
-        self,
-        config: ParserConfig | None = None,
-        *,
-        families: Iterable[HarborParser] | None = None,
+        self, *, families: Iterable[HarborParser] | None = None
     ) -> HarborParserRegistry:
-        resolved_config = config or ParserConfig()
+        """Build a registry.
+
+        Args:
+            families: Families to register; the default ones when None.
+
+        Returns:
+            A new registry.
+        """
         registry = HarborParserRegistry()
-        configured_families = (
-            tuple(families) if families is not None else self._default_families(resolved_config)
-        )
-        for parser in configured_families:
+        for parser in self._default_families() if families is None else families:
             registry.register_family(parser)
         return registry
 
-    def create_pdf_parser(
-        self,
-        config: PDFParserConfig | None = None,
-        *,
-        profile: PDFParserProfile | str | None = None,
-    ) -> HarborPDFParser:
-        """Construct the PDF workflow and its independent provider engines."""
-        resolved_config = config or PDFParserConfig()
-        profile_name = str(profile or resolved_config.router.default_profile)
-        router_config = resolved_config.router
-        if profile is not None and profile_name != router_config.default_profile:
-            router_config = PDFRouterConfig(
-                default_profile=profile_name,
-                profiles=router_config.profiles,
-            )
-        engines = self._configured_pdf_engines(
-            profile_name, router_config, ocr_server_url=resolved_config.ocr_server_url
-        )
-        return HarborPDFParser(
-            engines=engines,
-            min_content_chars=resolved_config.min_content_chars,
-            max_pages=resolved_config.max_pages,
-            profile=profile_name,
-            router_config=router_config,
-        )
-
-    def _default_families(self, config: ParserConfig) -> tuple[HarborParser, ...]:
-        pdf_config = config.pdf if isinstance(config.pdf, PDFParserConfig) else PDFParserConfig()
-        families: list[HarborParser] = []
-        if config.presentation.enabled:
-            families.append(
-                HarborPresentationParser(
-                    (
-                        PythonPptxPresentationEngine(),
-                        MsPowerPointBinaryPresentationEngine(),
-                    )
-                )
-            )
-        if config.document.enabled:
-            families.append(
-                HarborDocumentParser(
-                    (
-                        DocxDocumentEngine(),
-                        MsWordBinaryDocumentEngine(),
-                        OdtDocumentEngine(),
-                        EpubDocumentEngine(),
-                    )
-                )
-            )
-        if config.spreadsheet.enabled:
-            families.append(
-                HarborSpreadsheetParser(
-                    (
-                        ExcelSpreadsheetEngine(),
-                        CsvSpreadsheetEngine(),
-                    )
-                )
-            )
-        families.append(self.create_pdf_parser(pdf_config))
-        if config.image.enabled:
-            families.append(HarborImageParser((OcrImageEngine(**config.image.options),)))
-        if config.markup.enabled:
-            families.append(HarborMarkupParser((HtmlMarkupEngine(), MarkdownMarkupEngine())))
-        if config.structured.enabled:
-            families.append(HarborStructuredParser((JsonStructuredEngine(),)))
-        if config.text.enabled:
-            families.append(HarborTextParser((PlainTextEngine(),)))
-        return tuple(families)
-
-    def _configured_pdf_engines(
-        self,
-        profile_name: str,
-        router_config: PDFRouterConfig,
-        *,
-        ocr_server_url: str | None,
-    ) -> tuple[HarborPDFEngine, ...]:
-        try:
-            profile = PDFParserProfile.normalize(profile_name)
-        except ValueError:
-            profile = PDFParserProfile.LITEPARSE
-        pool = self._pdf_engine_pool(profile, ocr_server_url=ocr_server_url)
-        configured: list[HarborPDFEngine] = []
-        for engine_name in router_config.profiles[profile_name].engine_order:
-            try:
-                configured.append(pool[engine_name])
-            except KeyError as error:
-                raise UnknownPDFEngineError(engine_name) from error
-        return tuple(configured)
-
     @staticmethod
-    def _pdf_engine_pool(
-        profile: PDFParserProfile, *, ocr_server_url: str | None
-    ) -> dict[str, HarborPDFEngine]:
-        docling_config = DoclingPDFConfig(do_ocr=True, do_table_structure=True)
-        mineru_config = MinerUPDFConfig(backend="pipeline")
-        paddleocr_config = PaddleOCRPDFConfig(use_table_recognition=True)
-
-        if profile in {PDFParserProfile.OCR, PDFParserProfile.OCR_FIRST}:
-            docling_config = DoclingPDFConfig(
-                force_full_page_ocr=True,
-                do_table_structure=True,
-            )
-            paddleocr_config = PaddleOCRPDFConfig(
-                use_doc_orientation_classify=True,
-                use_doc_unwarping=True,
-                use_textline_orientation=True,
-                use_table_recognition=True,
-            )
-        elif profile in {PDFParserProfile.QUALITY, PDFParserProfile.SCIENTIFIC}:
-            docling_config = DoclingPDFConfig(
-                do_ocr=True,
-                do_table_structure=True,
-                table_do_cell_matching=True,
-                accelerator_device="auto",
-            )
-            mineru_config = MinerUPDFConfig(backend="hybrid", effort="medium")
-            paddleocr_config = PaddleOCRPDFConfig(
-                use_doc_orientation_classify=True,
-                use_doc_unwarping=True,
-                use_textline_orientation=True,
-                use_table_recognition=True,
-                use_formula_recognition=True,
-                use_chart_recognition=True,
-                use_region_detection=True,
-            )
-
-        engines: tuple[HarborPDFEngine, ...] = (
-            PyMuPDFEngine(),
-            DoclingPDFEngine(docling_config),
-            LiteParsePDFEngine(LiteParsePDFConfig(ocr_server_url=ocr_server_url)),
-            MinerUPDFEngine(mineru_config),
-            PaddleOCRPDFEngine(paddleocr_config),
+    def _default_families() -> tuple[HarborParser, ...]:
+        return (
+            HarborPresentationParser(
+                (PythonPptxPresentationEngine(), MsPowerPointBinaryPresentationEngine())
+            ),
+            HarborDocumentParser(
+                (
+                    DocxDocumentEngine(),
+                    MsWordBinaryDocumentEngine(),
+                    OdtDocumentEngine(),
+                    EpubDocumentEngine(),
+                )
+            ),
+            HarborSpreadsheetParser((ExcelSpreadsheetEngine(), CsvSpreadsheetEngine())),
+            HarborPDFParser(LiteParsePDFEngine()),
+            HarborImageParser(LiteParseImageEngine()),
+            HarborMarkupParser((HtmlMarkupEngine(), MarkdownMarkupEngine())),
+            HarborStructuredParser((JsonStructuredEngine(),)),
+            HarborTextParser((PlainTextEngine(),)),
         )
-        return {engine.name: engine for engine in engines}

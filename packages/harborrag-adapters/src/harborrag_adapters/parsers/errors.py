@@ -1,13 +1,21 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from pathlib import PurePath
 
+from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.ingestion import ParserRejectedDocumentError, UnsupportedDocumentError
 
 
 class ParseError(ParserRejectedDocumentError, RuntimeError):
     """Raised when a parser cannot extract text from an input it owns."""
+
+
+class ParserUnavailableError(HarborConfigurationError):
+    """The parser a file needs is not set up on this worker.
+
+    The file itself is fine: reading it again works once the parser is installed
+    and configured.
+    """
 
 
 class PasswordProtectedError(ParseError):
@@ -42,102 +50,40 @@ class UnsupportedParserEngineError(ParseError):
         self.engine = engine
 
 
-class DuplicatePDFEngineError(ParseError):
-    """Raised when a PDF engine name is registered more than once."""
-
-    def __init__(self, engine: str) -> None:
-        super().__init__(f"PDF engine {engine!r} is already registered.")
-        self.engine = engine
-
-
-class UnknownPDFEngineError(UnsupportedParserEngineError):
-    """Raised when PDF routing references an unregistered engine."""
-
-    def __init__(self, engine: str) -> None:
-        super().__init__(family="pdf", engine=engine)
-
-
-class PDFParsingFailedError(ParseError):
-    """Raised after every configured PDF engine attempt is rejected."""
-
-    def __init__(self, *, attempts: Sequence[object]) -> None:
-        # Engine names alone ("Tried: pymupdf, liteparse.") hide *why* each
-        # one failed. A rejection like a configured max_file_size (docling) or
-        # max_pages (pymupdf) limit being exceeded produces a clear per-engine
-        # `message` (e.g. "exceeding the pymupdf backend's max_pages=1 cap"),
-        # but that detail lived only on `self.attempts` -- invisible in a log
-        # line or an API error string. Fold it into the message itself.
-        details = "; ".join(
-            f"{getattr(attempt, 'engine', '<unknown>')} "
-            f"({getattr(attempt, 'message', None) or 'no reason recorded'})"
-            for attempt in attempts
-        )
-        super().__init__(f"No PDF engine produced acceptable content. Tried: {details}.")
-        self.attempts = list(attempts)
-
-
 class MaxPagesExceededError(ParseError):
-    """Raised when a document's page count exceeds a configured engine limit.
+    """A PDF has more pages than the configured limit.
 
-    Distinct from :class:`PDFParsingFailedError` so a caller can quarantine
-    or retry differently for a structural page-count rejection than for a
-    genuine parse failure -- the two used to be indistinguishable once
-    folded into the router's generic aggregate message.
+    Args:
+        page_count: Pages the PDF has.
+        max_pages: Most pages allowed.
+
+    Attributes:
+        page_count: Pages the PDF has.
+        max_pages: Most pages allowed.
     """
 
-    def __init__(self, *, page_count: int, max_pages: int, engine: str) -> None:
+    def __init__(self, *, page_count: int, max_pages: int) -> None:
         super().__init__(
-            f"Document has {page_count} pages, exceeds configured max_num_pages "
-            f"{max_pages} ({engine} backend)."
+            f"Document has {page_count} pages, exceeds configured max_pages {max_pages}."
         )
         self.page_count = page_count
         self.max_pages = max_pages
-        self.engine = engine
-
-
-class MaxFileSizeExceededError(ParseError):
-    """Raised when a document's size exceeds a configured engine limit.
-
-    See :class:`MaxPagesExceededError` for why this stays a distinct type
-    instead of a generic :class:`ParseError` string.
-    """
-
-    def __init__(self, *, size_bytes: int, max_bytes: int, engine: str) -> None:
-        super().__init__(
-            f"File size {size_bytes} bytes exceeds configured max_file_size "
-            f"{max_bytes} bytes ({engine} backend)."
-        )
-        self.size_bytes = size_bytes
-        self.max_bytes = max_bytes
-        self.engine = engine
-
-
-class NoExtractableTextError(ParseError):
-    """Raised when a document has pages but no page yielded a text layer.
-
-    Distinguishes an image-only/scanned document (which may need OCR) from a
-    genuinely empty or corrupt file, so callers can route or quarantine it
-    accordingly instead of receiving the same generic failure as any other
-    rejection.
-    """
-
-    def __init__(self, *, page_count: int) -> None:
-        super().__init__(
-            f"Document has {page_count} page(s) but no extractable text layer "
-            "was found; this may be a scanned/image-only document that requires OCR."
-        )
-        self.page_count = page_count
 
 
 class MaxPixelsExceededError(ParseError):
-    """Raised when a decoded image's pixel count exceeds a configured engine limit.
+    """An image has more pixels than the configured limit.
 
-    See :class:`MaxPagesExceededError` for why this stays a distinct type
-    instead of a generic :class:`ParseError` string.
+    Args:
+        max_pixels: Most pixels allowed.
+        width: Width in pixels, when the image reported it.
+        height: Height in pixels, when the image reported it.
+        more_than: Pixels the image certainly exceeds, when it was refused before
+            reporting its size.
 
-    ``more_than`` replaces the dimensions when the decoder rejected the image
-    before reporting them, so only a lower bound on its pixel count is known.
-    The file name stays on ``filename`` and out of the message.
+    Attributes:
+        max_pixels: Most pixels allowed.
+        pixel_count: Pixels the image has, or None when it was refused before
+            reporting its size.
     """
 
     def __init__(
@@ -147,7 +93,6 @@ class MaxPixelsExceededError(ParseError):
         width: int | None = None,
         height: int | None = None,
         more_than: int | None = None,
-        filename: str | None = None,
     ) -> None:
         if width is not None and height is not None:
             pixel_count: int | None = width * height
@@ -156,41 +101,30 @@ class MaxPixelsExceededError(ParseError):
             pixel_count = None
             subject = f"Image of more than {more_than} pixels" if more_than else "Image"
         super().__init__(f"{subject} exceeds max_pixels {max_pixels}.")
-        self.width = width
-        self.height = height
         self.pixel_count = pixel_count
         self.max_pixels = max_pixels
-        self.filename = filename
 
 
 class UnreadableImageError(ParseError):
-    """Raised when Pillow cannot identify or decode bytes as any supported
-    image format (corrupt, truncated, empty-after-header, or not actually an
-    image despite its extension/content type).
+    """A file that no supported image format can open.
 
-    Distinct from a genuine OCR-engine failure on a valid, decoded image --
-    that case already raises through the generic exception path below with
-    the underlying engine's own message. Pillow's ``UnidentifiedImageError``
-    carries a `<_io.BytesIO object at 0x...>` repr instead of any detail
-    about the file, so it must be replaced rather than just re-wrapped. The file
-    name stays on ``filename`` and out of the message.
+    Args:
+        size_bytes: Size of the file.
+
+    Attributes:
+        size_bytes: Size of the file.
     """
 
-    def __init__(self, *, filename: str | None, size_bytes: int) -> None:
+    def __init__(self, *, size_bytes: int) -> None:
         super().__init__(
             f"Cannot decode image ({size_bytes} bytes) as a supported image format; "
             "the file may be corrupt, truncated, or not actually an image."
         )
-        self.filename = filename
         self.size_bytes = size_bytes
 
 
 class EncryptedPdfError(ParseError):
-    """Raised when a PDF is password-protected and cannot be decoded.
-
-    This terminates a PDF backend fallback chain: no downstream engine can
-    extract text from an encrypted document, so retrying wastes OCR budget.
-    """
+    """A PDF that opens only with a password."""
 
 
 class TextDecodingError(ParseError):

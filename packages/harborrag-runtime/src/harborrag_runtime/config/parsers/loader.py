@@ -78,9 +78,7 @@ def _expand(raw: object, source_path: Path) -> object:
 
     Deployment-specific endpoints (the OCR server URL above all) differ between
     the containerized worker and a host run, so they belong in the environment
-    file rather than in an edited copy of the catalog. Credentials keep using
-    the ``secrets`` block: settings named after a secret field are rejected
-    whatever their value.
+    file rather than in an edited copy of the catalog.
     """
     try:
         return expand_environment(raw)

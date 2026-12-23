@@ -51,7 +51,7 @@ def build_processing_profile(
 
     Raises:
         ParserConfigurationError: The parser catalog file is missing or
-            unreadable, or is invalid when a run overrides the PDF parser or OCR.
+            unreadable, or is invalid when a run overrides OCR.
     """
     chunking = chunking_settings_from(settings)
     chunk_config = chunking_config or chunking.config
@@ -78,26 +78,15 @@ def build_processing_profile(
 
 
 def _run_parser_profile(base: str, settings: RuntimeSettings, run_settings: RunSettings) -> str:
-    """Append the run's PDF engine and OCR choice to ``base`` when they change parsing."""
-    has_ocr_override = (
-        run_settings.ocr_enabled is not None or run_settings.ocr_languages is not None
-    )
-    if run_settings.pdf_parser is None and not has_ocr_override:
+    """Append the run's OCR choice to ``base`` when it changes parsing."""
+    if run_settings.ocr_enabled is None and run_settings.ocr_languages is None:
         return base
     catalog = load_parser_catalog(settings.parser_config_path)
-    profile = base
-    pdf_definition: str | None = None
-    pdf_parser = run_settings.pdf_parser
-    if pdf_parser is not None and pdf_parser != catalog.enabled_pdf_backend():
-        profile = f"{profile}+pdf-{pdf_parser}"
-        pdf_definition = catalog.pdf_definition_for(pdf_parser)
-    if has_ocr_override and catalog.ocr_overrides_change_parsing(
-        ocr_enabled=run_settings.ocr_enabled,
-        ocr_languages=run_settings.ocr_languages,
-        pdf_definition=pdf_definition,
+    if catalog.ocr_overrides_change_parsing(
+        ocr_enabled=run_settings.ocr_enabled, ocr_languages=run_settings.ocr_languages
     ):
-        profile = f"{profile}+ocr-{_ocr_label(run_settings)}"
-    return profile
+        return f"{base}+ocr-{_ocr_label(run_settings)}"
+    return base
 
 
 def _ocr_label(run_settings: RunSettings) -> str:

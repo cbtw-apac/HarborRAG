@@ -81,7 +81,6 @@ class RunSettings:
 
     Attributes:
         settings_revision: Revision label the values were resolved at.
-        pdf_parser: PDF backend override.
         chunk_max_tokens: Cap on every chunking profile's hard maximum.
         document_concurrency: Concurrent documents override.
         activity_timeout_seconds: Document activity start-to-close timeout override.
@@ -97,7 +96,6 @@ class RunSettings:
     """
 
     settings_revision: str
-    pdf_parser: str | None = None
     chunk_max_tokens: int | None = None
     document_concurrency: int | None = None
     activity_timeout_seconds: int | None = None
@@ -115,7 +113,6 @@ class RunSettings:
         """Return the JSON-safe form stored in task requests and plans."""
         return {
             "settings_revision": self.settings_revision,
-            "pdf_parser": self.pdf_parser,
             "chunk_max_tokens": self.chunk_max_tokens,
             "document_concurrency": self.document_concurrency,
             "activity_timeout_seconds": self.activity_timeout_seconds,
@@ -140,7 +137,6 @@ class RunSettings:
         if not isinstance(value, dict):
             return None
         revision = value.get("settings_revision")
-        pdf_parser = value.get("pdf_parser")
         max_tokens = value.get("chunk_max_tokens")
         concurrency = value.get("document_concurrency")
         activity_timeout_seconds = value.get("activity_timeout_seconds")
@@ -155,7 +151,6 @@ class RunSettings:
         embedding_batch_size = value.get("embedding_batch_size")
         if (
             not isinstance(revision, str)
-            or not (pdf_parser is None or isinstance(pdf_parser, str))
             or not _is_optional_count(max_tokens)
             or not _is_optional_count(concurrency)
             or not _is_optional_count(activity_timeout_seconds)
@@ -172,7 +167,6 @@ class RunSettings:
             return None
         return cls(
             revision,
-            pdf_parser,
             max_tokens,
             concurrency,
             activity_timeout_seconds,

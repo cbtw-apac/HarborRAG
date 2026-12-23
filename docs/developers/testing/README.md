@@ -143,7 +143,7 @@ python packages/harborrag-adapters/tests/models/smoke/rerank.py
 Parser check, on a PDF of your own:
 
 ```bash
-python packages/harborrag-adapters/tests/parsers/smoke/parse_file.py path/to/report.pdf --pdf-profile fast
+python packages/harborrag-adapters/tests/parsers/smoke/parse_file.py path/to/report.pdf
 ```
 
 Repository checks, against the local data services:

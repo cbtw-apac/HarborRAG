@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from harborrag_adapters.parsers.pdf.config import PDFParserConfig, PDFRouterConfig
+from harborrag_adapters.parsers.pdf.config import PDFParserConfig
 
 pytestmark = pytest.mark.unit
 
@@ -38,9 +38,3 @@ def test_pdf_parser_config_value_outside_permitted_range_is_rejected(
 )
 def test_pdf_parser_config_permitted_value_is_kept(option: str, value: object) -> None:
     assert getattr(PDFParserConfig(**{option: value}), option) == value
-
-
-@pytest.mark.parametrize("profile", ["nonsense", 5, ["fast"]])
-def test_pdf_router_config_unknown_default_profile_is_rejected(profile: object) -> None:
-    with pytest.raises(ValueError, match="Unknown default PDF profile .*: .*fast"):
-        PDFRouterConfig(default_profile=profile)  # type: ignore[arg-type]  # invalid on purpose

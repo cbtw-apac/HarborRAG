@@ -4,26 +4,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from harborrag_adapters._shared.text.normalization import compact_text
-from harborrag_adapters.parsers.common.metadata import parse_metadata
-from harborrag_adapters.parsers.common.models import (
-    ParserAttempt,
-    ParseResult,
-    document_attempts,
-)
-from harborrag_adapters.parsers.pdf.models import PDFParseResult
 from harborrag_core.domain.element import DocumentElement
-from harborrag_core.domain.parser import ParsedDocument, ParseInput
-
-
-def page_element(engine: str, page: int, content: str) -> DocumentElement:
-    """Build a standard page-level element for PDF backends."""
-
-    return DocumentElement(
-        id=f"pdf:{engine}:page:{page}",
-        type="paragraph",
-        content=compact_text(content),
-        metadata={"page": page, "engine": engine},
-    )
 
 
 def content_element(engine: str, content: str) -> list[DocumentElement]:
@@ -164,57 +145,3 @@ def _walk_text(  # noqa: C901
     if isinstance(value, (list, tuple, set)):
         for child in value:
             yield from _walk_text(child, depth + 1, seen)
-
-
-class PDFNormalizer:
-    """Normalize accepted PDF engine output and preserve attempt provenance."""
-
-    def normalize(
-        self,
-        *,
-        result: PDFParseResult,
-        attempts: list[ParserAttempt],
-        metadata: dict[str, Any],
-        warnings: list[str],
-    ) -> ParseResult:
-        document = ParsedDocument(
-            content=result.content,
-            elements=result.elements,
-            parser_name="pdf",
-            metadata={
-                **metadata,
-                "pdf_engine": result.engine,
-                **result.metadata,
-            },
-            warnings=warnings or None,
-            raw=result.raw,
-        )
-        return ParseResult.from_parsed_document(
-            document,
-            engine_name=result.engine,
-            attempts=attempts,
-        )
-
-    def normalize_document(
-        self,
-        *,
-        parse_input: ParseInput,
-        result: PDFParseResult,
-        profile: str,
-        attempts: list[ParserAttempt],
-        warnings: list[str],
-    ) -> ParsedDocument:
-        return ParsedDocument(
-            content=result.content,
-            elements=result.elements,
-            parser_name="pdf",
-            metadata={
-                **parse_metadata(parse_input),
-                "pdf_engine": result.engine,
-                "pdf_profile": profile,
-                "parser_attempts": document_attempts(attempts),
-                **result.metadata,
-            },
-            warnings=warnings or None,
-            raw=result.raw,
-        )

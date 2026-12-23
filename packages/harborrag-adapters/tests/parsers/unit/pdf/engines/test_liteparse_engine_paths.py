@@ -9,14 +9,13 @@ from typing import Any
 
 import pytest
 
-from harborrag_adapters.parsers.errors import ParseError
+from harborrag_adapters.parsers.errors import ParseError, ParserUnavailableError
 from harborrag_adapters.parsers.pdf.engines.liteparse.config import LiteParsePDFConfig
 from harborrag_adapters.parsers.pdf.engines.liteparse.engine import LiteParsePDFEngine
-from harborrag_core.domain.parser import ParseInput
 
 pytestmark = pytest.mark.unit
 
-_PDF = ParseInput(content=b"%PDF-1.4", filename="doc.pdf")
+_PDF = b"%PDF-1.4"
 
 
 class _RecordingParser:
@@ -55,12 +54,6 @@ def fake_liteparse_module(monkeypatch: pytest.MonkeyPatch) -> type[_RecordingPar
     return _RecordingParser
 
 
-def test_capabilities_follow_ocr_option() -> None:
-    assert LiteParsePDFEngine(ocr_enabled=True).supports_ocr is True
-    assert LiteParsePDFEngine(ocr_enabled=False).supports_ocr is False
-    assert LiteParsePDFEngine().supports_layout is True
-
-
 def test_blank_ocr_server_url_is_treated_as_unset() -> None:
     engine = LiteParsePDFEngine(ocr_server_url="   ", tessdata_path=Path("/opt/tessdata"))
 
@@ -75,8 +68,8 @@ def test_parser_is_built_once_from_liteparse_and_reused(
 ) -> None:
     engine = LiteParsePDFEngine(ocr_enabled=False, max_pages=3)
 
-    first = engine.parse_input(_PDF)
-    second = engine.parse_input(_PDF)
+    first = engine.read(_PDF)
+    second = engine.read(_PDF)
 
     assert first.content == second.content == "Parsed text"
     assert len(fake_liteparse_module.instances) == 1
@@ -91,8 +84,8 @@ def test_missing_liteparse_package_explains_how_to_install(
 ) -> None:
     monkeypatch.setitem(sys.modules, "liteparse", None)
 
-    with pytest.raises(ImportError, match=r"harborrag-adapters\[pdf-liteparse\]"):
-        LiteParsePDFEngine().parse_input(_PDF)
+    with pytest.raises(ParserUnavailableError, match=r"harborrag-adapters\[pdf\]"):
+        LiteParsePDFEngine().read(_PDF)
 
 
 def test_parser_errors_are_wrapped_as_parse_errors() -> None:
@@ -101,20 +94,20 @@ def test_parser_errors_are_wrapped_as_parse_errors() -> None:
             raise RuntimeError("corrupt xref table")
 
     with pytest.raises(ParseError, match="LiteParse could not parse PDF: RuntimeError") as raised:
-        _engine(_Broken()).parse_input(_PDF)
+        _engine(_Broken()).read(_PDF)
 
     assert "corrupt xref table" not in str(raised.value)
 
 
 def test_parser_without_parse_method_is_reported() -> None:
     with pytest.raises(ParseError, match="LiteParse could not parse PDF: ImportError"):
-        _engine(object()).parse_input(_PDF)
+        _engine(object()).read(_PDF)
 
 
 def test_bytes_input_mode_passes_raw_bytes() -> None:
     parser = _RecordingParser()
 
-    _engine(parser, input_mode=" Bytes ").parse_input(_PDF)
+    _engine(parser, input_mode=" Bytes ").read(_PDF)
 
     assert parser.inputs == [b"%PDF-1.4"]
 
@@ -125,7 +118,7 @@ def test_unknown_input_mode_is_rejected() -> None:
 
 
 def test_result_without_text_falls_back_to_whole_result() -> None:
-    result = _engine(_ResultParser("plain string result")).parse_input(_PDF)
+    result = _engine(_ResultParser("plain string result")).read(_PDF)
 
     assert result.content == "plain string result"
     assert result.metadata["page_count"] is None
@@ -134,9 +127,7 @@ def test_result_without_text_falls_back_to_whole_result() -> None:
 
 def test_unsized_pages_report_no_page_count() -> None:
     pages = iter([{"page_number": "2", "text": "Second page"}])
-    result = _engine(_ResultParser(SimpleNamespace(text="Second page", pages=pages))).parse_input(
-        _PDF
-    )
+    result = _engine(_ResultParser(SimpleNamespace(text="Second page", pages=pages))).read(_PDF)
 
     assert result.metadata["page_count"] is None
 
@@ -148,7 +139,7 @@ def test_object_pages_use_attributes_and_fallback_numbering() -> None:
         SimpleNamespace(text=None, text_items=[SimpleNamespace(text=""), {"text": "Dict item"}]),
         {"page": 9, "textItems": [{"text": ""}]},
     ]
-    result = _engine(_ResultParser(SimpleNamespace(text="All", pages=pages))).parse_input(_PDF)
+    result = _engine(_ResultParser(SimpleNamespace(text="All", pages=pages))).read(_PDF)
 
     assert [(element.metadata["page"], element.content) for element in result.elements] == [
         (7, "Seventh"),
@@ -160,40 +151,6 @@ def test_object_pages_use_attributes_and_fallback_numbering() -> None:
 
 def test_pages_with_only_fences_are_dropped_in_favour_of_content() -> None:
     pages = [{"page_num": 1, "text": "```\n```"}]
-    result = _engine(_ResultParser(SimpleNamespace(text="Body", pages=pages))).parse_input(_PDF)
+    result = _engine(_ResultParser(SimpleNamespace(text="Body", pages=pages))).read(_PDF)
 
     assert [element.content for element in result.elements] == ["Body"]
-
-
-def test_raw_is_omitted_unless_requested() -> None:
-    result = _engine(_ResultParser(SimpleNamespace(text="Body", pages=[]))).parse_input(_PDF)
-
-    assert result.raw is None
-
-
-def test_raw_prefers_model_dump() -> None:
-    class _Pydantic:
-        text = "Body"
-        pages: list[object] = []
-
-        def model_dump(self) -> dict[str, str]:
-            return {"text": "Body"}
-
-    result = _engine(_ResultParser(_Pydantic()), include_raw=True).parse_input(_PDF)
-
-    assert result.raw == {"liteparse_result": {"text": "Body"}}
-
-
-def test_raw_falls_back_to_dict_then_content() -> None:
-    class _Legacy:
-        text = "Body"
-        pages: list[object] = []
-
-        def dict(self) -> dict[str, str]:
-            return {"legacy": "yes"}
-
-    legacy = _engine(_ResultParser(_Legacy()), include_raw=True).parse_input(_PDF)
-    plain = _engine(_ResultParser("just text"), include_raw=True).parse_input(_PDF)
-
-    assert legacy.raw == {"liteparse_result": {"legacy": "yes"}}
-    assert plain.raw == {"liteparse_result": "just text"}

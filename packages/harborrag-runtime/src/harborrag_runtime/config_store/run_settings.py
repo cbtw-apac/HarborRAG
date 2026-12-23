@@ -34,7 +34,6 @@ class RunSettingsResolver:
         activity_timeout = _text(effective.override("ingestion.activity_timeout"))
         return RunSettings(
             settings_revision=revision_label(effective.revision),
-            pdf_parser=_text(effective.override("parsing.pdf_parser")),
             chunk_max_tokens=_integer(effective.override("chunking.max_tokens")),
             document_concurrency=_integer(effective.override("ingestion.concurrency")),
             activity_timeout_seconds=(

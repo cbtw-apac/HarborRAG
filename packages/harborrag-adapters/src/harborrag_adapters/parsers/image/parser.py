@@ -1,40 +1,57 @@
-"""Complete image-family OCR workflow."""
+"""The image family: refuses unreadable or huge images, then reads with its one engine."""
 
 from __future__ import annotations
 
-from harborrag_adapters.parsers.common.family import (
-    FamilyResultNormalizer,
-    HarborSingleEngineFamilyParser,
+from typing import ClassVar
+
+from harborrag_adapters.parsers.common.pages import (
+    HarborPageEngine,
+    HarborPageFamilyParser,
+    PageReading,
 )
-from harborrag_adapters.parsers.image.base import HarborImageEngine
-from harborrag_adapters.parsers.image.router import ImageEngineRouter
+from harborrag_adapters.parsers.image.config import ImageParserConfig
+from harborrag_adapters.parsers.image.pixel_limit import check_image
 
 
-class HarborImageParser(HarborSingleEngineFamilyParser):
-    """Route images to an OCR provider and normalize extracted text."""
+class HarborImageParser(HarborPageFamilyParser):
+    """Read text from images with one engine, after checking their size.
 
-    parser_name = "image"
+    An image without text gives an empty document.
 
-    def __init__(
-        self,
-        engines: tuple[HarborImageEngine, ...],
-    ) -> None:
-        super().__init__(
-            ImageEngineRouter(engines),
-            FamilyResultNormalizer("image"),
-        )
+    Args:
+        engine: Engine that reads every image.
+        config: Pixel limit and on/off switch; the defaults when None.
 
-    @property
-    def ocr_engine(self) -> str:
-        engine = self.engines[0]
-        return str(
-            getattr(
-                engine,
-                "ocr_engine",
-                getattr(engine, "parser_engine", engine.name),
-            )
-        )
+    Attributes:
+        parser_name: Parser family name.
+        extensions: File suffixes the family reads.
+        mime_types: Media types the family reads.
+        config: Pixel limit and on/off switch.
+    """
 
-    @property
-    def parser_engine(self) -> str:
-        return self.ocr_engine
+    parser_name: ClassVar[str] = "image"
+    extensions: frozenset[str] = frozenset(
+        {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
+    )
+    mime_types: frozenset[str] = frozenset(
+        {
+            "image/png",
+            "image/jpeg",
+            "image/jpg",
+            "image/tiff",
+            "image/bmp",
+            "image/gif",
+            "image/webp",
+        }
+    )
+
+    def __init__(self, engine: HarborPageEngine, config: ImageParserConfig | None = None) -> None:
+        super().__init__(engine)
+        self.config = config or ImageParserConfig()
+
+    def _read(self, data: bytes) -> PageReading:
+        """Read an image within the pixel limit, or nothing when images are switched off."""
+        if not self.config.enabled:
+            return PageReading()
+        check_image(data, max_pixels=self.config.max_pixels)
+        return self.engine.read(data)

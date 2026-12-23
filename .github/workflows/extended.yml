@@ -56,7 +56,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-uv
         with:
-          sync: standard
+          sync: workspace
       - name: Bounded load and performance tests
         if: github.event.schedule == '15 20 * * 5' || inputs.suite == 'performance'
         run: |
@@ -88,7 +88,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-uv
         with:
-          sync: standard
+          sync: workspace
       - name: Run configured provider checks without logging provider responses
         env:
           SMOKE_SETTINGS: ${{ secrets.PROVIDER_SMOKE_ENV }}

@@ -30,7 +30,7 @@ temporal = [
     "temporalio>=1.37,<2",
 ]
 production = [
-    "harborrag-adapters[chunking,chunking-code,control-plane,falkordb,langfuse,llm,opentelemetry,parsers,pdf-liteparse,postgres,qdrant,redis,s3,tables]==2.0.0",
+    "harborrag-adapters[chunking,chunking-code,control-plane,falkordb,langfuse,llm,opentelemetry,parsers,postgres,qdrant,redis,s3,tables]==2.0.0",
 ]
 dev = [
     "types-PyYAML>=6.0,<7",

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from temporalio.exceptions import ApplicationError
 
+from harborrag_adapters.parsers import ParserUnavailableError
 from harborrag_core.chunking.tokenization import ApproximateTokenCounter
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.domain.document import Document
@@ -28,7 +29,7 @@ from harborrag_engine.ingestion.chunking import ChunkingRequest
 from harborrag_engine.ingestion.release.materialization import DocumentMaterializationStages
 from harborrag_runtime.config.chunking import default_chunking_settings
 from harborrag_runtime.config.parsers import load_parser_catalog
-from harborrag_runtime.ingestion.document.run_tools import ParserUnavailableError, RunTools
+from harborrag_runtime.ingestion.document.run_tools import RunTools
 from harborrag_runtime.ingestion.runtime_builder import build_default_chunker
 from harborrag_runtime.temporal import ingestion_activities as activity_module
 from harborrag_runtime.temporal.ingestion_activities import IngestionActivities
@@ -94,13 +95,10 @@ def test_default_run_uses_base_parser_and_chunker(run: RunSettings | None) -> No
     assert tools.chunker_for(run) is tools._chunker
 
 
-def test_enabled_backend_and_uncapped_limits_keep_base_objects() -> None:
+def test_a_cap_above_every_profile_keeps_the_base_chunker() -> None:
     tools = _run_tools()
-    enabled = tools._parsers.enabled_pdf_backend()
-    run = RunSettings("rev_1", pdf_parser=enabled, chunk_max_tokens=4096)
 
-    assert tools.parser_for(run) is tools._parser
-    assert tools.chunker_for(run) is tools._chunker
+    assert tools.chunker_for(RunSettings("rev_1", chunk_max_tokens=4096)) is tools._chunker
 
 
 def test_cap_builds_one_cached_chunker() -> None:
@@ -129,119 +127,30 @@ def test_cap_builds_one_cached_chunker() -> None:
     assert all(counter.count(chunk.content) <= CAP for chunk in evidence)
 
 
-def test_docling_without_definition_is_unavailable() -> None:
-    tools = _run_tools()
-
-    with pytest.raises(ParserUnavailableError, match="parsing.pdf_parser.*docling"):
-        tools.parser_for(RunSettings("rev_1", pdf_parser="docling"))
-
-
-def test_backend_import_error_is_unavailable() -> None:
-    catalog = SimpleNamespace(
-        enabled_pdf_backend=lambda: "liteparse",
-        pdf_definition_for=lambda backend: "pdf-docling",
-        build_registry=Mock(side_effect=ImportError("docling missing")),
-    )
+def test_each_combination_of_parser_overrides_builds_one_registry() -> None:
+    catalog = SimpleNamespace(build_registry=Mock(side_effect=lambda **_overrides: object()))
     tools = _run_tools(parsers=catalog)
 
-    with pytest.raises(ParserUnavailableError, match="docling"):
-        tools.parser_for(RunSettings("rev_1", pdf_parser="docling"))
+    capped = tools.parser_for(RunSettings("rev_1", max_pdf_pages=5))
+    capped_again = tools.parser_for(RunSettings("rev_2", max_pdf_pages=5))
+    without_ocr = tools.parser_for(RunSettings("rev_3", max_pdf_pages=5, ocr_enabled=False))
+
+    assert capped is capped_again
+    assert capped is not without_ocr
+    assert [call.kwargs for call in catalog.build_registry.call_args_list] == [
+        {"max_pages": 5, "ocr_enabled": None, "ocr_languages": None},
+        {"max_pages": 5, "ocr_enabled": False, "ocr_languages": None},
+    ]
 
 
-def test_selected_backend_registry_is_built_once() -> None:
-    registry = object()
-    catalog = SimpleNamespace(
-        enabled_pdf_backend=lambda: "liteparse",
-        pdf_definition_for=lambda backend: "pdf-docling",
-        build_registry=Mock(return_value=registry),
-    )
-    tools = _run_tools(parsers=catalog)
-    run = RunSettings("rev_1", pdf_parser="docling")
+def test_parser_overrides_reach_the_pdf_and_image_families() -> None:
+    run = RunSettings("rev_1", max_pdf_pages=5, ocr_enabled=False)
 
-    assert tools.parser_for(run) is registry
-    assert tools.parser_for(run) is registry
-    catalog.build_registry.assert_called_once_with(
-        pdf_definition="pdf-docling", max_pages=None, ocr_enabled=None, ocr_languages=None
-    )
+    registry = _run_tools().parser_for(run)
 
-
-def test_max_pdf_pages_alone_builds_a_capped_registry_on_the_enabled_backend() -> None:
-    registry = object()
-    catalog = SimpleNamespace(
-        enabled_pdf_backend=lambda: "liteparse",
-        pdf_definition_for=lambda backend: "pdf-liteparse",
-        build_registry=Mock(return_value=registry),
-    )
-    tools = _run_tools(parsers=catalog)
-    run = RunSettings("rev_1", max_pdf_pages=5)
-
-    assert tools.parser_for(run) is registry
-    assert tools.parser_for(run) is registry
-    catalog.build_registry.assert_called_once_with(
-        pdf_definition="pdf-liteparse", max_pages=5, ocr_enabled=None, ocr_languages=None
-    )
-
-
-def test_max_pdf_pages_caps_a_multi_engine_definition_in_place() -> None:
-    registry = object()
-    catalog = SimpleNamespace(
-        enabled_pdf_backend=lambda: None,
-        pdf_definition_for=lambda backend: None,
-        build_registry=Mock(return_value=registry),
-    )
-    tools = _run_tools(parsers=catalog)
-
-    assert tools.parser_for(RunSettings("rev_1", max_pdf_pages=5)) is registry
-    catalog.build_registry.assert_called_once_with(
-        pdf_definition=None, max_pages=5, ocr_enabled=None, ocr_languages=None
-    )
-
-
-def test_ocr_override_reaches_the_default_image_family_without_an_image_definition(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "parsers.yaml"
-    path.write_text(
-        "version: 1\nparsers:\n  pdf-liteparse:\n    parser: pdf\n"
-        "    engines:\n      - backend: liteparse\n",
-        encoding="utf-8",
-    )
-    catalog = load_parser_catalog(path)
-
-    overridden = catalog.build_registry(ocr_enabled=False, ocr_languages=("vi",))
-    plain = catalog.build_registry()
-
-    image = overridden.resolve("scan.png", None)
-    assert (image.engines[0].enabled, image.engines[0].lang) == (False, "vi")
-    assert plain.resolve("scan.png", None).engines[0].enabled is True
-    assert catalog.ocr_overrides_change_parsing(ocr_enabled=False, ocr_languages=None)
-    assert not catalog.ocr_overrides_change_parsing(ocr_enabled=True, ocr_languages=None)
-
-
-def test_ocr_override_builds_a_registry_with_both_the_image_engine_and_pdf_backend_capped() -> None:
-    tools = _run_tools()
-    run = RunSettings("rev_1", ocr_enabled=False, ocr_languages=("vi", "en"))
-
-    registry = tools.parser_for(run)
-
-    assert registry is not tools._parser
-    image = registry.resolve("scan.png", None)
-    assert image.engines[0].enabled is False
-    assert image.engines[0].lang == "vi+en"
-    pdf = registry.resolve("report.pdf", None)
-    assert pdf.backends[0].options.ocr_enabled is False
-    assert pdf.backends[0].options.ocr_language == "vi"
-
-
-def test_ocr_override_is_cached_and_independent_of_pdf_parser_override() -> None:
-    tools = _run_tools()
-
-    first = tools.parser_for(RunSettings("rev_1", ocr_enabled=False))
-    second = tools.parser_for(RunSettings("rev_2", ocr_enabled=False))
-    plain = tools.parser_for(RunSettings("rev_3"))
-
-    assert first is second
-    assert plain is tools._parser
+    assert registry.create("pdf").config.max_pages == 5
+    assert registry.create("pdf").engine.options.ocr_enabled is False
+    assert registry.create("image").config.enabled is False
 
 
 def test_overlap_override_builds_one_cached_chunker_distinct_from_a_cap_override() -> None:
@@ -340,7 +249,7 @@ async def test_parse_activity_maps_parser_unavailable_to_non_retryable(
 ) -> None:
     preparation = SimpleNamespace(
         parse_and_normalize=AsyncMock(
-            side_effect=ParserUnavailableError("parsing.pdf_parser 'docling' has no definition")
+            side_effect=ParserUnavailableError("the PDF reader is not installed")
         )
     )
     runtime = SimpleNamespace(
@@ -369,7 +278,7 @@ def _passthrough_boundary(name: str) -> AbstractContextManager[None]:
 
 
 @pytest.mark.asyncio
-async def test_missing_pdf_parser_failure_is_recorded_retryable() -> None:
+async def test_an_unavailable_parser_is_recorded_retryable() -> None:
     from harborrag_runtime.ingestion.source.documents import SourceDocumentService
     from harborrag_runtime.temporal.failure_handling import durable_failure
     from runtime_ingestion.unit.source.test_plan import _planned
@@ -395,7 +304,7 @@ async def test_direct_mode_records_an_unavailable_parser_like_temporal_mode() ->
     from harborrag_runtime.ingestion.source.documents import SourceDocumentService
     from runtime_ingestion.unit.source.test_plan import _planned
 
-    error = ParserUnavailableError("parsing.pdf_parser 'docling' has no definition")
+    error = ParserUnavailableError("the PDF reader is not installed")
     error.harborrag_stage = "ParseAndNormalize"  # type: ignore[attr-defined]
     recorded = AsyncMock()
     control = SimpleNamespace(tasks=SimpleNamespace(record_document_result=recorded))

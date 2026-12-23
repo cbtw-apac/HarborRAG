@@ -179,9 +179,11 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** `python -m harborrag_adapters.models` is gone; check a model catalog with `harborrag doctor`.
 - **Breaking.** The `chunking-tokens` extra is gone, with the Markdown chunker and the token counter it served.
 - **Breaking.** Adapter code that no HarborRAG service used is gone: the generic graph and object-store clients, the cloud secret resolvers and the old parser aliases. The upgrade guide lists what replaces each name.
+- **Breaking.** Docling, MinerU, PaddleOCR, PyMuPDF, RapidOCR and pytesseract are gone, with the PDF profiles and engine lists: one engine reads PDFs and one reads images. Installing the parsers no longer downloads PyTorch.
 
 #### harborrag-runtime
 
+- **Breaking.** The `parsing.pdf_parser` setting is gone. A settings file that still names it is refused.
 - **Breaking.** The helpers that stored a question and its answer in separate writes are gone; nothing called them.
 - **Breaking.** The shared-tenant corpus settings are gone: every service refuses to start while one is still set, and a group that should read a whole tenant needs a tenant-wide reader grant. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 

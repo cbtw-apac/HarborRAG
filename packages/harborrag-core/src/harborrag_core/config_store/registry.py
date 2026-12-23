@@ -154,11 +154,6 @@ class OcrSettings(StrictModel):
 class ParsingGroup(StrictModel):
     """Parsing settings."""
 
-    pdf_parser: Literal["liteparse", "docling"] = Field(
-        "liteparse",
-        description="Engine that parses PDF documents",
-        json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
-    )
     ocr: OcrSettings = Field(default_factory=lambda: OcrSettings(enabled=True, languages=["en"]))
 
 

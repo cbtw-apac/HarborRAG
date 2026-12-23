@@ -16,7 +16,7 @@ from harborrag_runtime.ingestion.profiles import build_processing_profile
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-GOLDEN_PARSER_PROFILE = "parser-f325dde1d1ed01ca"
+GOLDEN_PARSER_PROFILE = "parser-47b123d3ff8c6924"
 GOLDEN_CHUNK_STRATEGY = (
     "chunking-v3-c8b988021028d46534f990f2445e1f3925b7fe79992f592567aa2af0eaddbb31"
 )
@@ -60,18 +60,6 @@ def test_cap_above_profiles_keeps_identity(shipped_settings: RuntimeSettings) ->
     assert profile.chunk_strategy == GOLDEN_CHUNK_STRATEGY
 
 
-def test_non_default_pdf_parser_suffixes_parser_profile(shipped_settings: RuntimeSettings) -> None:
-    docling = build_processing_profile(
-        shipped_settings, run_settings=RunSettings("rev_1", pdf_parser="docling")
-    )
-    liteparse = build_processing_profile(
-        shipped_settings, run_settings=RunSettings("rev_1", pdf_parser="liteparse")
-    )
-
-    assert docling.parser_profile == f"{GOLDEN_PARSER_PROFILE}+pdf-docling"
-    assert liteparse.parser_profile == GOLDEN_PARSER_PROFILE
-
-
 def test_overlap_override_changes_chunk_strategy(shipped_settings: RuntimeSettings) -> None:
     pinned = build_processing_profile(
         shipped_settings, run_settings=RunSettings("rev_1", chunk_overlap_tokens=10)
@@ -101,7 +89,7 @@ def test_ocr_override_suffixes_parser_profile_only_when_it_changes_a_parser(
     assert profile.chunk_strategy == GOLDEN_CHUNK_STRATEGY
 
 
-def test_ocr_comparison_reads_a_yaml_language_list_and_a_missing_switch_as_on(
+def test_ocr_comparison_reads_a_missing_switch_as_on(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "parsers.yaml"
@@ -110,16 +98,18 @@ def test_ocr_comparison_reads_a_yaml_language_list_and_a_missing_switch_as_on(
             """
             version: 1
             parsers:
-              pdf-docling:
+              pdf:
                 parser: pdf
                 engines:
-                  - backend: docling
+                  - backend: liteparse
                     settings:
-                      ocr_lang: [en, vi]
-              image-ocr:
+                      ocr_language: en
+              image:
                 parser: image
-                settings:
-                  lang: en+vi
+                engines:
+                  - backend: liteparse
+                    settings:
+                      ocr_language: en+vi
             """
         ),
         encoding="utf-8",
@@ -133,11 +123,17 @@ def test_ocr_comparison_reads_a_yaml_language_list_and_a_missing_switch_as_on(
 
 
 def test_run_settings_json_round_trip() -> None:
-    settings = RunSettings("rev_3", "docling", 256, 4)
+    settings = RunSettings("rev_3", 256, 4)
 
     assert RunSettings.from_json(settings.to_json()) == settings
     assert RunSettings.from_json(RunSettings("rev_0").to_json()) == RunSettings("rev_0")
     assert RunSettings.from_json(None) is None
+
+
+def test_run_settings_stored_by_an_earlier_release_still_load() -> None:
+    stored = {**RunSettings("rev_3", 256).to_json(), "pdf_parser": "docling"}
+
+    assert RunSettings.from_json(stored) == RunSettings("rev_3", 256)
 
 
 @pytest.mark.parametrize(
@@ -182,39 +178,6 @@ def test_run_settings_json_round_trip_with_overlap_and_embedding_batch_size() ->
     assert rebuilt == settings
 
 
-def test_catalog_pdf_selection(tmp_path: Path) -> None:
-    path = tmp_path / "parsers.yaml"
-    path.write_text(
-        dedent(
-            """
-            version: 1
-            parsers:
-              pdf-liteparse:
-                parser: pdf
-                engines:
-                  - backend: liteparse
-              pdf-docling:
-                parser: pdf
-                enabled: false
-                engines:
-                  - backend: docling
-            """
-        ),
-        encoding="utf-8",
-    )
-
-    catalog = load_parser_catalog(path)
-
-    assert catalog.enabled_pdf_backend() == "liteparse"
-    assert catalog.pdf_definition_for("docling") == "pdf-docling"
-    assert (
-        load_parser_catalog(REPO_ROOT / "config/ingestion/parsers.yaml").pdf_definition_for(
-            "docling"
-        )
-        is None
-    )
-
-
 class _FixedProvider:
     def __init__(self, snapshot: SettingsSnapshot) -> None:
         self._snapshot = snapshot
@@ -230,14 +193,18 @@ class _FixedProvider:
 
 
 @pytest.mark.asyncio
-async def test_resolver_reports_overrides_only() -> None:
-    snapshot = SettingsSnapshot("tenant-a", 3, {"connection:p1/c1": {"chunking.max_tokens": 256}})
+async def test_resolver_reports_overrides_of_known_settings_only() -> None:
+    snapshot = SettingsSnapshot(
+        "tenant-a",
+        3,
+        {"connection:p1/c1": {"chunking.max_tokens": 256, "parsing.pdf_parser": "docling"}},
+    )
 
     run_settings = await RunSettingsResolver(_FixedProvider(snapshot)).for_connection(
         tenant_id="tenant-a", project_id="p1", connection_id="c1"
     )
 
-    assert run_settings == RunSettings("rev_3", None, 256, None)
+    assert run_settings == RunSettings("rev_3", 256)
 
 
 @pytest.mark.asyncio
@@ -303,33 +270,3 @@ async def test_resolver_reports_overlap_and_embedding_batch_size_overrides() -> 
 
     assert run_settings.chunk_overlap_tokens == 10
     assert run_settings.embedding_batch_size == 8
-
-
-def test_build_registry_swaps_in_the_selected_pdf_definition(tmp_path: Path) -> None:
-    path = tmp_path / "parsers.yaml"
-    path.write_text(
-        dedent(
-            """
-            version: 1
-            parsers:
-              pdf-liteparse:
-                parser: pdf
-                engines:
-                  - backend: liteparse
-              pdf-pymupdf:
-                parser: pdf
-                enabled: false
-                engines:
-                  - backend: pymupdf
-            """
-        ),
-        encoding="utf-8",
-    )
-    catalog = load_parser_catalog(path)
-
-    def pdf_backends(registry) -> list[str]:  # noqa: ANN001
-        (pdf,) = [family for family in registry.families() if family.parser_name == "pdf"]
-        return [backend.name for backend in pdf.backends]
-
-    assert pdf_backends(catalog.build_registry()) == ["liteparse"]
-    assert pdf_backends(catalog.build_registry(pdf_definition="pdf-pymupdf")) == ["pymupdf"]

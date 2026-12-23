@@ -25,17 +25,15 @@ parsers:
       - backend: ""
 """
 
-_OTHER_BACKEND_SETTINGS_CATALOG = """\
+_UNKNOWN_SETTING_CATALOG = """\
 version: 1
 parsers:
   custom-pdf:
     parser: pdf
     engines:
-      - backend: docling
+      - backend: liteparse
         settings:
           do_ocr: true
-          num_workers: 3
-          output_format: markdown
 """
 
 
@@ -97,7 +95,7 @@ def test_select_app_service_empty_parser_backend_is_rejected(
 ) -> None:
     _use_parser_catalog(monkeypatch, tmp_path, _EMPTY_BACKEND_CATALOG)
 
-    with pytest.raises(ParserConfigurationError, match="parser 'custom-pdf' engine 0"):
+    with pytest.raises(ParserConfigurationError, match="parser 'custom-pdf' engine must"):
         select_app_service()
 
     assert not (tmp_path / "control.db").exists(), "rejected before the control plane is touched"
@@ -132,13 +130,13 @@ def test_select_app_service_missing_parser_catalog_is_logged(
     [
         pytest.param(
             _EMPTY_BACKEND_CATALOG,
-            ("'custom-pdf'", "non-empty backend", "docling", "liteparse"),
+            ("'custom-pdf'", "non-empty backend", "liteparse"),
             id="empty-backend",
         ),
         pytest.param(
-            _OTHER_BACKEND_SETTINGS_CATALOG,
-            ("'custom-pdf'", "docling", "num_workers", "output_format"),
-            id="settings-of-another-backend",
+            _UNKNOWN_SETTING_CATALOG,
+            ("'custom-pdf'", "liteparse", "do_ocr"),
+            id="unknown-engine-setting",
         ),
     ],
 )

@@ -143,7 +143,7 @@ def _api_submission(*, labels: SourceLabels | None = LABELS) -> PreparedSourceSu
             updated_after="2026-11-01T08:30:00+00:00",
             filters_json='{"projects":["OPS"]}',
         ),
-        run_settings=RunSettings("rev_3", None, 1200, None),
+        run_settings=RunSettings("rev_3", 1200),
         labels=labels,
     )
 

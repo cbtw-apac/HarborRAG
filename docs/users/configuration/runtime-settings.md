@@ -22,7 +22,6 @@ harborrag settings schema                                 # list the accepted ke
 | `capture.max_document_mb` | integer 1-100 | tenant, project, connection | `next_ingestion` | `20` |
 | `capture.file_types` | list of file types from the shared list | tenant, project, connection | `next_ingestion` | the shared list |
 | `capture.max_pdf_pages` | integer 1-2000 | tenant, project, connection | `next_ingestion` | `200` |
-| `parsing.pdf_parser` | `liteparse` or `docling` | tenant, project, connection | `next_ingestion` | `liteparse` |
 | `parsing.ocr.enabled` | boolean | tenant, project, connection | `next_ingestion` | `true` |
 | `parsing.ocr.languages` | list of language codes | tenant, project, connection | `next_ingestion` | `["en"]` |
 | `chunking.max_tokens` | integer 64-4096 | tenant, project, connection | `next_ingestion` | `1200` |
@@ -58,10 +57,8 @@ single value matches what runs use today; see
   documents of dropped types; an incremental sync leaves them.
 - `capture.max_pdf_pages` replaces `max_pages` of the `parser: pdf` definition in
   `config/ingestion/parsers.yaml`; a longer PDF is reported as failed.
-- `parsing.pdf_parser` picks the PDF engine; `docling` needs [setup](#what-reprocesses-on-the-next-sync).
-- `parsing.ocr.enabled` and `parsing.ocr.languages` control OCR in the image parser and
-  the `liteparse` and `docling` PDF engines (others keep their own); `liteparse` uses
-  the first language code, `docling` all of them, the image parser joins them with `+`.
+- `parsing.ocr.enabled` and `parsing.ocr.languages` control OCR of images and of scanned
+  PDF pages. PDFs use the first language code; images join them all with `+`.
 - `chunking.max_tokens` caps `maximum_tokens` of every profile in
   `config/ingestion/chunking.yaml`; route chunks keep their 512-token cap.
 - `chunking.overlap_tokens` sets every profile's overlap, kept below its
@@ -117,8 +114,7 @@ profile or step or is out of range (such as the shipped 12 document attempts).
 | `capture.max_document_mb` | each connection's `max_file_size_bytes` or `max_attachment_size_bytes`, 20 MiB when unset |
 | `capture.file_types` | each connection's `allowed_extensions` |
 | `capture.max_pdf_pages` | `max_pages` of the enabled `parser: pdf` definition in `config/ingestion/parsers.yaml` |
-| `parsing.pdf_parser` | the enabled `parser: pdf` definition of `config/ingestion/parsers.yaml` |
-| `parsing.ocr.enabled`, `parsing.ocr.languages` | the OCR settings of the PDF engines and the image definition in `config/ingestion/parsers.yaml` |
+| `parsing.ocr.enabled`, `parsing.ocr.languages` | the OCR settings of the `pdf` and `image` definitions in `config/ingestion/parsers.yaml` |
 | `chunking.max_tokens` | `maximum_tokens` of each profile in `config/ingestion/chunking.yaml` |
 | `chunking.overlap_tokens` | `overlap_tokens` of each profile in `config/ingestion/chunking.yaml` |
 | `ingestion.concurrency` | `ingestion.document_concurrency` in `config/temporal.yaml` or `HARBORRAG_TEMPORAL_INGESTION_DOCUMENT_CONCURRENCY` |
@@ -171,18 +167,6 @@ An override that matches what already applies changes nothing (for example
 `parsing.ocr.enabled: true` while OCR already runs, or `chunking.max_tokens` at or above
 every profile's `maximum_tokens`). `capture.*`, `embedding.*`, `ingestion.*`,
 `retrieval.*` and `schedules.*` keys never change the identity.
-
-`parsing.pdf_parser: docling` also needs a single-`docling`-engine `parser: pdf`
-definition in `config/ingestion/parsers.yaml` (added by the operator with
-`enabled: false`) and the docling extra in the worker image. Put the same file in the
-API and the worker before you set the override (dev Compose mounts one `config/` into
-both; restart them), or API-started and scheduled runs carry different identities and
-reprocess on alternate syncs. Without the definition, documents fail with
-`document_release_parser_unavailable` (retryable): add it, then call
-`POST /v1/admin/ingestions/{ingestion_id}/retry-failures`, which replays the run's
-pinned parser. Documents published by a retry keep that run's identity, so the first
-sync after the edit reprocesses them once more; see
-[Use docling for PDFs](../upgrading/2.0.0-reference.md#use-docling-for-pdfs).
 
 ## Read and change settings over HTTP
 

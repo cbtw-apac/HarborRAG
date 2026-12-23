@@ -2,7 +2,7 @@ name: Set up locked Python tooling
 description: Use the same uv version, cache and lockfile validation across jobs.
 inputs:
   sync:
-    description: Select tooling only, standard workspace, or full workspace with Docling
+    description: Select tooling only, or the workspace with every extra
     default: tooling
 runs:
   using: composite
@@ -19,13 +19,4 @@ runs:
     - name: Install workspace dependencies
       if: inputs.sync != 'tooling'
       shell: bash
-      env:
-        SYNC: ${{ inputs.sync }}
-      run: |
-        # Docling pulls in torch and CUDA wheels. Keep them in the full jobs only.
-        case "$SYNC" in
-          standard) flags=(--no-extra pdf --no-extra pdf-docling --no-extra parsers-all --no-extra all) ;;
-          full) flags=() ;;
-          *) exit 1 ;;
-        esac
-        uv sync --locked --all-packages --all-extras "${flags[@]}"
+      run: uv sync --locked --all-packages --all-extras

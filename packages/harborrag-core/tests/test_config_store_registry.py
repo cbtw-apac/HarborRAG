@@ -44,7 +44,6 @@ NINETEEN_KEYS = (
     "models.embedding",
     "parsing.ocr.enabled",
     "parsing.ocr.languages",
-    "parsing.pdf_parser",
     "retrieval.rerank",
     "retrieval.top_k",
     "schedules.enabled",
@@ -76,7 +75,6 @@ def test_defaults_match_todays_knobs() -> None:
         None,
         True,
         ["en"],
-        "liteparse",
         False,
         5,
         True,
@@ -169,8 +167,6 @@ def test_json_schema_groups_hold_every_key_once() -> None:
         "applies": "next_ingestion",
         "description": entries["embedding.batch_size"]["description"],
     }
-    assert entries["parsing.pdf_parser"]["type"] == "enum"
-    assert entries["parsing.pdf_parser"]["enum"] == ["liteparse", "docling"]
     assert entries["parsing.ocr.enabled"] == {
         "key": "parsing.ocr.enabled",
         "type": "boolean",
@@ -184,7 +180,6 @@ def test_json_schema_groups_hold_every_key_once() -> None:
     assert entries["retrieval.rerank"]["type"] == "boolean"
     assert "min" not in entries["retrieval.rerank"]
     assert "max" not in entries["retrieval.rerank"]
-    assert "min" not in entries["parsing.pdf_parser"]
     assert entries["models.embedding"]["type"] == "model_ref"
     assert all(entry["description"] for entry in entries.values())
 
@@ -225,7 +220,6 @@ def test_unknown_key_is_refused() -> None:
         ("chunking.max_tokens", True),
         ("chunking.max_tokens", 63),
         ("retrieval.top_k", "5"),
-        ("parsing.pdf_parser", "tesseract"),
         ("models.embedding", "no-colon"),
         ("ingestion.activity_timeout", "PT1S"),
         ("ingestion.activity_timeout", "PT2H"),

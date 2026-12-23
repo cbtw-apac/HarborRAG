@@ -54,7 +54,7 @@ Chat prompts are covered in [Chat](../chat/README.md).
 | Which sources are ingested; a source's URL or folder | First start: `config/sources/connectors.yaml` + `env/.env.connector`. Later: `harborrag connections create`/`update`, or the API | See [Connections](../connections.md) ² |
 | PDF and image parsing; OCR server | `config/ingestion/parsers.yaml`; `HARBORRAG_OCR_SERVER_URL` in `env/.env.parser` | Restart API and worker ³ |
 | Chunk sizes and profiles | `config/ingestion/chunking.yaml` | Restart API and worker ³ |
-| Per tenant, project or connection: retrieval size, reranking, capture limits, PDF engine, OCR, chunk size/overlap, embedding batch size, ingestion concurrency/timeouts/attempts/batch size | A runtime setting: HTTP, `harborrag settings set` or `harborrag settings import` | Nothing ([Runtime Settings](runtime-settings.md)) |
+| Per tenant, project or connection: retrieval size, reranking, capture limits, OCR, chunk size/overlap, embedding batch size, ingestion concurrency/timeouts/attempts/batch size | A runtime setting: HTTP, `harborrag settings set` or `harborrag settings import` | Nothing ([Runtime Settings](runtime-settings.md)) |
 
 1. A new embedding model needs a re-index
    ([Model Configuration](model-config.md#the-shipped-catalog)).

@@ -64,7 +64,7 @@ Add an opt-in smoke script only when a check against the real system adds value.
 A parser family turns one group of formats, such as PDF or spreadsheets, into a
 `ParsedDocument`. Add a complete `HarborParser` family under `parsers/<family>/`. Add an
 individual provider below that family's `engines/<provider>/` folder and implement the
-family's engine contract, such as `HarborPDFEngine`.
+engine contract: `HarborPageEngine` for PDFs and images, `HarborParserEngine` for the rest.
 
 Parsers:
 

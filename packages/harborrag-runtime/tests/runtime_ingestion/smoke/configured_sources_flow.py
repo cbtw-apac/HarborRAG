@@ -156,7 +156,7 @@ async def run_configured_smoke() -> dict[str, object]:
 
 def _select_sources() -> tuple[SourceSelection, ...]:
     configuration = load_smoke_configuration()
-    parser = load_parser_catalog(configuration.settings.parser_config_path).build_harbor_parser()
+    parser = load_parser_catalog(configuration.settings.parser_config_path).build_registry()
     catalog = load_connector_catalog(configuration.settings.connector_config_path)
     selections = []
     for provider in ("confluence", "jira"):
