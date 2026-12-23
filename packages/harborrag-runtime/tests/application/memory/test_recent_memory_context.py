@@ -5,17 +5,17 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Collection
-from dataclasses import replace
 
 import pytest
 
+from harborrag_core.base import utc_now
 from harborrag_core.contracts.errors import HarborAuthorizationUnavailableError
 from harborrag_core.domain.identity import MemoryIdentity
-from harborrag_core.ports.conversation import ConversationMessage
+from harborrag_core.ports.conversation import ConversationMessage, new_message_id
 from harborrag_core.schemas.ids import DocumentId, TenantId
 from harborrag_core.security.context import AccessScope
 from harborrag_runtime.application.memory.context import recent_memory_context
-from harborrag_runtime.memory.messages import AnswerReader, answer_message, question_message
+from harborrag_runtime.memory.messages import AnswerReader
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = pytest.mark.unit
@@ -39,6 +39,13 @@ async def _readable(
 READER = AnswerReader(SCOPE, _readable)
 
 
+def _question(content: str) -> ConversationMessage:
+    """Return a user's question."""
+    return ConversationMessage(
+        message_id=new_message_id(), role="user", content=content, created_at=utc_now()
+    )
+
+
 def _answer(
     content: str,
     *,
@@ -48,8 +55,12 @@ def _answer(
 ) -> ConversationMessage:
     """Return an assistant answer stored under ``fingerprint`` that cites ``cited``."""
     citations = [] if cited is None else [{"n": 1, "document_id": cited}]
-    return replace(
-        answer_message(content, partial=partial),
+    return ConversationMessage(
+        message_id=new_message_id(),
+        role="assistant",
+        content=content,
+        created_at=utc_now(),
+        partial=partial,
         access_fingerprint=fingerprint,
         citations_json=json.dumps(citations),
     )
@@ -63,7 +74,7 @@ async def test_only_latest_three_complete_exchanges_enter_context() -> None:
     for index in range(5):
         await memory.append_messages(
             IDENTITY.conversation(),
-            (question_message(f"question-{index}"), _answer(f"answer-{index}")),
+            (_question(f"question-{index}"), _answer(f"answer-{index}")),
         )
 
     context = await recent_memory_context(memory, IDENTITY, "and next?", reader=READER)
@@ -85,14 +96,14 @@ async def test_partial_and_unmatched_messages_do_not_displace_completed_exchange
     """Partial answers and an unanswered question leave the completed exchange in the window."""
     memory = InMemoryConversationMemory(max_messages=100)
     await memory.create(IDENTITY.conversation())
-    complete = (question_message("complete question"), _answer("complete answer"))
+    complete = (_question("complete question"), _answer("complete answer"))
     await memory.append_messages(IDENTITY.conversation(), complete)
     for index in range(20):
         await memory.append_messages(
             IDENTITY.conversation(),
-            (question_message(f"interrupted-{index}"), _answer("partial", partial=True)),
+            (_question(f"interrupted-{index}"), _answer("partial", partial=True)),
         )
-    await memory.append_messages(IDENTITY.conversation(), (question_message("unanswered"),))
+    await memory.append_messages(IDENTITY.conversation(), (_question("unanswered"),))
 
     context = await recent_memory_context(memory, IDENTITY, "now", reader=READER)
 
@@ -114,17 +125,17 @@ async def test_exchanges_whose_answer_is_withheld_are_left_out_whole() -> None:
     memory = InMemoryConversationMemory()
     await memory.create(IDENTITY.conversation())
     exchanges = (
-        (question_message("before access control"), _answer("legacy answer", fingerprint=None)),
+        (_question("before access control"), _answer("legacy answer", fingerprint=None)),
         (
-            question_message("before the change"),
+            _question("before the change"),
             _answer("old answer", fingerprint=OTHER_FINGERPRINT),
         ),
         (
-            question_message("before the removal"),
+            _question("before the removal"),
             _answer("answer about a removed document", cited=REMOVED),
         ),
         (
-            question_message("after the change"),
+            _question("after the change"),
             _answer("current answer", cited=DocumentId("document-1")),
         ),
     )
@@ -189,7 +200,7 @@ async def test_permission_store_outage_returns_empty_context() -> None:
     await memory.create(IDENTITY.conversation())
     await memory.append_messages(
         IDENTITY.conversation(),
-        (question_message("question"), _answer("answer", cited=DocumentId("document-1"))),
+        (_question("question"), _answer("answer", cited=DocumentId("document-1"))),
     )
 
     context = await recent_memory_context(

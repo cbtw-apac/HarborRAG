@@ -319,26 +319,6 @@ def tenant_reader(tenant_id: str, *, user_id: str = "usr_reader") -> CallerAcces
     )
 
 
-def graph_diagnostics(*node_keys: str) -> dict[str, object]:
-    """Build the ``graph_documents`` provenance a graph-observing search returns."""
-    return {
-        "graph_documents": [
-            {
-                "document_id": "document-1",
-                "title": "Atlas Migration",
-                "sections": ["Overview"],
-                "related_results": [
-                    {
-                        "result_id": "chunk-1",
-                        "nodes": [{"node_key": key, "node_kind": "Structure"} for key in node_keys],
-                        "relations": [],
-                    }
-                ],
-            }
-        ]
-    }
-
-
 class FakeKnowledgeFacade:
     """A knowledge facade that finds no chunk and records each evidence read.
 

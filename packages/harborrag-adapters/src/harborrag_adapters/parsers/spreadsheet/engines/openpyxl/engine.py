@@ -355,6 +355,3 @@ class ExcelSpreadsheetEngine(HarborSpreadsheetEngine):
                 workbook.release_resources()
 
         return "\n\n".join(sections).strip(), elements, sheet_names
-
-
-ExcelParser = ExcelSpreadsheetEngine

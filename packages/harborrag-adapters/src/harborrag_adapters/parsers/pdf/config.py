@@ -179,6 +179,3 @@ class PDFParserConfig:
             {"min_content_chars": self.min_content_chars, "max_pages": self.max_pages},
             _PARSER_OPTION_RULES,
         )
-
-
-PdfParserProfile = PDFParserProfile

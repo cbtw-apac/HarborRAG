@@ -25,9 +25,11 @@ def _xls_bytes() -> bytes:
 
 
 def test_excel_parser_reads_legacy_xls() -> None:
-    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelParser
+    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
+        ExcelSpreadsheetEngine,
+    )
 
-    doc = ExcelParser().parse(ParseInput(content=_xls_bytes(), filename="legacy.xls"))
+    doc = ExcelSpreadsheetEngine().parse(ParseInput(content=_xls_bytes(), filename="legacy.xls"))
     assert "Data" in doc.content
     assert "Ada" in doc.content and "42" in doc.content
     assert doc.metadata["sheets"] == ["Data"]
@@ -37,7 +39,9 @@ def test_excel_parser_missing_dependency_raises_parse_error(monkeypatch) -> None
     import builtins
 
     from harborrag_adapters.parsers.errors import ParseError
-    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelParser
+    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
+        ExcelSpreadsheetEngine,
+    )
 
     real_import = builtins.__import__
 
@@ -48,7 +52,7 @@ def test_excel_parser_missing_dependency_raises_parse_error(monkeypatch) -> None
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
     with pytest.raises(ParseError, match="openpyxl"):
-        ExcelParser().parse(ParseInput(content=b"PK\x03\x04", filename="x.xlsx"))
+        ExcelSpreadsheetEngine().parse(ParseInput(content=b"PK\x03\x04", filename="x.xlsx"))
 
 
 def test_excel_parser_wraps_xlsx_sheet_iteration_failure_as_parse_error(monkeypatch) -> None:
@@ -57,16 +61,18 @@ def test_excel_parser_wraps_xlsx_sheet_iteration_failure_as_parse_error(monkeypa
     `wrap_parse_errors`, so a corrupt-but-not-zip-bomb sheet leaked a raw
     library exception instead of the typed `ParseError` other engines raise."""
     from harborrag_adapters.parsers.errors import ParseError
-    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelParser
+    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
+        ExcelSpreadsheetEngine,
+    )
 
     def _boom(*_args, **_kwargs):
         raise ValueError("corrupt sheet XML")
 
-    monkeypatch.setattr(ExcelParser, "_cell_to_text", staticmethod(_boom))
+    monkeypatch.setattr(ExcelSpreadsheetEngine, "_cell_to_text", staticmethod(_boom))
 
     xlsx = _openxml_bytes()
     with pytest.raises(ParseError, match="openpyxl failed to parse input"):
-        ExcelParser().parse(ParseInput(content=xlsx, filename="book.xlsx"))
+        ExcelSpreadsheetEngine().parse(ParseInput(content=xlsx, filename="book.xlsx"))
 
 
 def test_excel_parser_wraps_xls_sheet_iteration_failure_as_parse_error(monkeypatch) -> None:
@@ -74,15 +80,17 @@ def test_excel_parser_wraps_xls_sheet_iteration_failure_as_parse_error(monkeypat
     `sheet_by_index()`, called during iteration below the `with`, not during
     `open_workbook()` itself -- so a corrupt sheet must still be caught."""
     from harborrag_adapters.parsers.errors import ParseError
-    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelParser
+    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
+        ExcelSpreadsheetEngine,
+    )
 
     def _boom(*_args, **_kwargs):
         raise ValueError("corrupt legacy sheet")
 
-    monkeypatch.setattr(ExcelParser, "_xls_cell_to_text", staticmethod(_boom))
+    monkeypatch.setattr(ExcelSpreadsheetEngine, "_xls_cell_to_text", staticmethod(_boom))
 
     with pytest.raises(ParseError, match="xlrd failed to parse input"):
-        ExcelParser().parse(ParseInput(content=_xls_bytes(), filename="legacy.xls"))
+        ExcelSpreadsheetEngine().parse(ParseInput(content=_xls_bytes(), filename="legacy.xls"))
 
 
 def _openxml_bytes() -> bytes:
@@ -123,7 +131,7 @@ def test_excel_parser_keeps_a_cell_with_separators_in_one_cell(filename: str) ->
     import xlwt
     from openpyxl import Workbook
 
-    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelParser
+    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelSpreadsheetEngine
 
     rows = [["id", "note"], ["1", "first\nsecond\tthird"]]
     buffer = io.BytesIO()
@@ -140,7 +148,7 @@ def test_excel_parser_keeps_a_cell_with_separators_in_one_cell(filename: str) ->
                 sheet.write(row_index, column_index, value)
         legacy.save(buffer)
 
-    document = ExcelParser().parse(ParseInput(content=buffer.getvalue(), filename=filename))
+    document = ExcelSpreadsheetEngine().parse(ParseInput(content=buffer.getvalue(), filename=filename))
 
     assert document.elements[0].content.splitlines() == ["id\tnote", "1\tfirst second third"]
 
@@ -148,10 +156,10 @@ def test_excel_parser_keeps_a_cell_with_separators_in_one_cell(filename: str) ->
 def test_legacy_workbook_named_csv_fails_instead_of_losing_its_rows() -> None:
     """Decoding a binary workbook as CSV drops almost every row with only a warning."""
     from harborrag_adapters.parsers.errors import ParseError
-    from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvParser
+    from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvSpreadsheetEngine
 
     with pytest.raises(ParseError):
-        CsvParser().parse(ParseInput(content=_xls_bytes(), filename="legacy.csv"))
+        CsvSpreadsheetEngine().parse(ParseInput(content=_xls_bytes(), filename="legacy.csv"))
 
 
 def test_excel_parser_converts_xlrd_errors_on_corrupt_xls() -> None:
@@ -160,10 +168,14 @@ def test_excel_parser_converts_xlrd_errors_on_corrupt_xls() -> None:
     import xlrd
 
     from harborrag_adapters.parsers.errors import ParseError, PasswordProtectedError
-    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelParser
+    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
+        ExcelSpreadsheetEngine,
+    )
 
     with pytest.raises(ParseError, match="xlrd failed to parse input") as caught:
-        ExcelParser().parse(ParseInput(content=b"not a workbook at all", filename="bad.xls"))
+        ExcelSpreadsheetEngine().parse(
+            ParseInput(content=b"not a workbook at all", filename="bad.xls")
+        )
     assert isinstance(caught.value.__cause__, xlrd.XLRDError)
     assert not isinstance(caught.value, PasswordProtectedError)
 
@@ -175,7 +187,9 @@ def test_excel_parser_reports_encrypted_xls_as_password_protected() -> None:
     from cfb_writer import build_compound_file
 
     from harborrag_adapters.parsers.errors import PasswordProtectedError
-    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelParser
+    from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import (
+        ExcelSpreadsheetEngine,
+    )
 
     with olefile.OleFileIO(io.BytesIO(_xls_bytes())) as ole:
         workbook = ole.openstream("Workbook").read()
@@ -186,4 +200,4 @@ def test_excel_parser_reports_encrypted_xls_as_password_protected() -> None:
     encrypted = build_compound_file({"Workbook": workbook[:cut] + filepass + workbook[cut:]})
 
     with pytest.raises(PasswordProtectedError):
-        ExcelParser().parse(ParseInput(content=encrypted, filename="secret.xls"))
+        ExcelSpreadsheetEngine().parse(ParseInput(content=encrypted, filename="secret.xls"))

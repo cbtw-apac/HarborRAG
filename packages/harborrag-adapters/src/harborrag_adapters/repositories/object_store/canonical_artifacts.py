@@ -90,29 +90,6 @@ class ProjectionArtifactRepository:
         self._writer = writer
         self._reader = reader
 
-    async def put_relations(
-        self,
-        *,
-        document_id: str,
-        document_version_id: str,
-        relations: Sequence[GraphEdgeRecord],
-        context: StorageOperationContext,
-    ) -> ArtifactReference:
-        """Store a version's canonical relations as JSONL, sorted by relation ID."""
-        payload = self._jsonl(
-            relation.model_dump(mode="json")
-            for relation in sorted(relations, key=lambda item: item.relation_id)
-        )
-        return await self._put(
-            key=IngestionArtifactLayout.relations(
-                document_id,
-                document_version_id,
-            ),
-            payload=payload,
-            kind="canonical-relations",
-            context=context,
-        )
-
     async def put_vector_projection(
         self,
         *,

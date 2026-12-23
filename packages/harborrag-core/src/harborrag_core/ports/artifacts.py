@@ -41,15 +41,6 @@ class CanonicalDocumentArtifactPort(Protocol):
 
 
 class ProjectionArtifactPort(Protocol):
-    async def put_relations(
-        self,
-        *,
-        document_id: str,
-        document_version_id: str,
-        relations: Sequence[GraphEdgeRecord],
-        context: StorageOperationContext,
-    ) -> ArtifactReference: ...
-
     async def put_vector_projection(
         self,
         *,

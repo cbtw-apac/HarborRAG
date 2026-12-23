@@ -157,6 +157,3 @@ def _require_passthrough_only(extra_options: object, own_options: set[str]) -> N
             "LiteParse extra_options must not repeat option(s) that have their own "
             f"setting: {', '.join(repeated)}"
         )
-
-
-LiteParseBackendOptions = LiteParsePDFConfig

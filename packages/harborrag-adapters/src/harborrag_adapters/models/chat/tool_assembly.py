@@ -67,9 +67,3 @@ class StreamingToolCallAssembler:
         """Return all complete calls ordered by their provider-assigned index."""
 
         return tuple(self._buffers[index].build() for index in sorted(self._buffers))
-
-    @property
-    def pending_count(self) -> int:
-        """Return the number of tool calls currently being assembled."""
-
-        return len(self._buffers)

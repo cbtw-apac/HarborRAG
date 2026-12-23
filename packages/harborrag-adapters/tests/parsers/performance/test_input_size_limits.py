@@ -55,11 +55,11 @@ def test_guard_input_size_mechanism_without_large_allocation() -> None:
 @pytest.mark.parametrize(
     ("module", "parser_cls", "filename", "body"),
     [
-        (csv_parser_module, csv_parser_module.CsvParser, "big.csv", "a,b\n1,2\n"),
-        (html_parser_module, html_parser_module.HtmlParser, "big.html", "<p>hi</p>"),
+        (csv_parser_module, csv_parser_module.CsvSpreadsheetEngine, "big.csv", "a,b\n1,2\n"),
+        (html_parser_module, html_parser_module.HtmlMarkupEngine, "big.html", "<p>hi</p>"),
         (
             markdown_parser_module,
-            markdown_parser_module.MarkdownParser,
+            markdown_parser_module.MarkdownMarkupEngine,
             "big.md",
             "# hi",
         ),

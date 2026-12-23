@@ -188,9 +188,6 @@ class PythonPptxPresentationEngine(HarborPresentationEngine):
                 yield from cls._shape_text(child_shapes, depth + 1)
 
 
-PptxParser = PythonPptxPresentationEngine
-
-
 def _markdown_table(table: Table) -> str:
     """Render one slide table as a Markdown table, or ``""`` when it has no text.
 

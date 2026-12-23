@@ -88,12 +88,6 @@ class SQLAlchemyDBClient(AsyncLifecycle):
     def backend(self) -> str:
         return self._backend
 
-    @staticmethod
-    def require_url_prefix(url: str, prefix: str, backend: str) -> None:
-        """Reject URLs that cannot use the provider's asynchronous dialect."""
-        if not url.startswith(prefix):
-            raise ValueError(f"{backend} URL must use {prefix.removesuffix('://')}")
-
     @property
     def raw(self) -> AsyncEngine:
         if self._engine is None:

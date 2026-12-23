@@ -292,14 +292,6 @@ class TelemetryDispatcher:
         raise ExceptionGroup("errors while closing telemetry sinks", errors)
 
 
-def disabled_telemetry(privacy: PrivacyConfig | None = None) -> TelemetryDispatcher:
-    """Build a no-op dispatcher that retains the configured privacy policy."""
-    return TelemetryDispatcher(
-        (),
-        config=ObservabilityConfig(enabled=False, privacy=privacy or PrivacyConfig()),
-    )
-
-
 def litellm_telemetry_metadata(
     *,
     request_id: str | None,

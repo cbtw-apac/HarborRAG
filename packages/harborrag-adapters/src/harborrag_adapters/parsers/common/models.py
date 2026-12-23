@@ -86,34 +86,6 @@ class ParseResult:
             warnings=list(document.warnings or ()),
         )
 
-    def to_parsed_document(self) -> ParsedDocument:
-        return ParsedDocument(
-            content=self.text,
-            parser_name=self.parser_name,
-            elements=[
-                DocumentElement(
-                    id=f"{self.parser_name}:{index}",
-                    type=_element_type(element.element_type),
-                    content=element.content,
-                    metadata={
-                        **element.metadata,
-                        **(
-                            {"page_number": element.page_number}
-                            if element.page_number is not None
-                            else {}
-                        ),
-                    },
-                )
-                for index, element in enumerate(self.elements)
-            ],
-            metadata={
-                **self.metadata,
-                "engine_name": self.engine_name,
-                "parser_attempts": document_attempts(self.attempts),
-            },
-            warnings=self.warnings or None,
-        )
-
 
 def document_attempts(attempts: list[ParserAttempt]) -> list[dict[str, Any]]:
     """Attempt provenance as stored on the parsed document.
@@ -137,7 +109,3 @@ def document_attempts(attempts: list[ParserAttempt]) -> list[dict[str, Any]]:
 def _page_number(element: DocumentElement) -> int | None:
     value = element.metadata.get("page_number", element.metadata.get("page"))
     return value if isinstance(value, int) else None
-
-
-def _element_type(value: str) -> Any:
-    return value
