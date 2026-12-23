@@ -35,6 +35,7 @@ server, and give each deployment its own Temporal namespace.
 - `make acl-e2e` runs the access-control demo and HTTP checks on disposable services or a development stack. PostgreSQL outages require explicit opt-in on a stack. Qdrant outages and log and trace checks run in process. [#212](https://github.com/cbtw-apac/HarborRAG/pull/212)
 - Search hits show the headings above each passage. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 - An ingestion shows which version of its connection it used. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
+- `harborrag doctor` warns when the stack's env files still set a setting that 2.1.0 removed, and when rows are stored in the wildcard tenant `*`. [#240](https://github.com/cbtw-apac/HarborRAG/pull/240)
 
 #### harborrag-adapters
 
@@ -172,6 +173,7 @@ server, and give each deployment its own Temporal namespace.
 
 - **Breaking.** `harborrag auth keys create` is removed; a tenant's first key comes from `harborrag auth bootstrap-admin`, and keys from earlier releases keep working as their old owner. [#181](https://github.com/cbtw-apac/HarborRAG/pull/181)
 - The doctor no longer reports a corpus mode, and the command line no longer reads the removed settings from the API env file. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
+- `harborrag doctor` no longer takes `--tenant`, which it ignored. [#240](https://github.com/cbtw-apac/HarborRAG/pull/240)
 
 #### harborrag-runtime
 
@@ -240,6 +242,7 @@ server, and give each deployment its own Temporal namespace.
 - Creating or reissuing an admin key reports the key when only closing the database fails. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - A worker that refuses its settings no longer starts exporting telemetry first. [#237](https://github.com/cbtw-apac/HarborRAG/pull/237)
 - `acl canary-reset` stops when the connector file you named is missing, instead of using `docs`. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
+- A removed setting stops the start whatever its letter case, and also when it is passed by its full name. [#240](https://github.com/cbtw-apac/HarborRAG/pull/240)
 
 #### harborrag-mcp-server
 
