@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -36,6 +37,16 @@ pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 TENANT = TenantId(TENANT_A)
 LOOKUPS = ("load_key", "caller_grants", "locate", "document_facts")
 EMPLOYEES_CANARY = CanaryDocument("employees", CANARY_DOCUMENT_NAME, "")
+TENANT_B_GROUP = "B-Staff"
+UNGRANTED_TENANT_B = replace(
+    CANARY_CORPUS,
+    grants=tuple(grant for grant in CANARY_CORPUS.grants if grant.group_name != TENANT_B_GROUP),
+)
+"""The corpus without CANARY-TENANT-B's own grant.
+
+A group holds at most one grant per target, and the database counts its own tenant and every
+tenant as one target.
+"""
 
 
 async def _load(world: PermissionWorld, key_name: str) -> LoadedKey:
@@ -302,6 +313,26 @@ async def test_canary_grants_per_key(permission_world: PermissionWorld) -> None:
     }
     internal = ResourceRef(TENANT, canary_project_id(PROJECT_INTERNAL))
     assert not any(covers(grant.target, internal) for grant in hr.grants)
+
+
+@pytest.mark.parametrize("world_corpus", [UNGRANTED_TENANT_B], ids=["ungranted-tenant-b"])
+async def test_grant_over_every_tenant_belongs_to_the_groups_own_tenant(
+    permission_world: PermissionWorld,
+) -> None:
+    """A grant over every tenant for a CANARY-TENANT-B group is stored in CANARY-TENANT-B.
+
+    Mutant killed: a world that stores the grant in CANARY-TENANT-A whatever group it names,
+    so the same test reads another grant from the in-memory store than from the database.
+    """
+    await permission_world.grant_every_tenant(TENANT_B_GROUP)
+
+    loaded = await _load(permission_world, "tenantb.user")
+
+    every_tenant = ResourceRef(TenantId(TENANT_B), all_tenants=True)
+    group_id = permission_world.group_id(TENANT_B_GROUP)
+    assert [(grant.group_id, grant.target, grant.role) for grant in loaded.grants] == [
+        (group_id, every_tenant, GrantRole.READER)
+    ]
 
 
 async def test_readable_versions_hr_active_only_eng_none(
