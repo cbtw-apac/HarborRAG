@@ -8,6 +8,7 @@ doctor warns about both. Every value here is synthetic, and no warning may show 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -135,13 +136,15 @@ def test_doctor_says_when_it_cannot_read_a_stack_env_file(
     assert LEAKED_VALUE not in output
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can look into a folder without permission")
 def test_doctor_says_when_it_may_not_look_into_the_folder_of_a_stack_env_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A file in a folder the operator may not search is named as unread.
 
     Kills: the search for the file placed outside the error handling, so doctor ends with
-    a traceback instead of its report.
+    a traceback instead of its report; ``Path.is_file``, which passes the file over as
+    missing from Python 3.14 on.
     """
     monkeypatch.setenv("API_ENV_FILE", str(tmp_path / "closed/api.env"))
     closed = tmp_path / "closed"

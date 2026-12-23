@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
+import stat
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
@@ -116,6 +117,21 @@ _STACK_ENV_FILES: tuple[tuple[str, str, Callable[[Mapping[str, str]], list[str]]
 """Each stack file the CLI does not load whole: its override, its path, its removed settings."""
 
 
+def _is_regular_file(path: Path) -> bool:
+    """Return whether ``path`` is a regular file, and raise when that cannot be told.
+
+    From Python 3.14, ``Path.is_file`` also answers ``False`` when the folder may not be
+    searched, so a file that may hold a removed setting would pass for a missing one.
+
+    Raises:
+        OSError: The path could not be looked up, such as in a folder without permission.
+    """
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def removed_settings_check() -> Check | None:
     """Warn about settings removed in 2.1.0 that a stack env file still gives a value.
 
@@ -133,7 +149,7 @@ def removed_settings_check() -> Check | None:
         if path is None:
             continue
         try:
-            if not path.is_file():
+            if not _is_regular_file(path):
                 continue
             found = removed_settings(read_compose_env_file(path))
         except (ValueError, OSError):
