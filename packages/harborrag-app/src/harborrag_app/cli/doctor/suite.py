@@ -57,7 +57,10 @@ _TEMPORAL_HINT = (
 
 _GUIDE = "see 'Remove rows in the wildcard tenant' in the 2.1.0 upgrade guide"
 _WILDCARD_HINT = "Run the guide's query to list the tables that hold such rows, then remove them."
-_UNREADABLE_HINT = "Look for 'fails validation' in the warnings doctor logs: each gives a project or connection ID."
+_UNREADABLE_HINT = (
+    "Look for 'fails validation' in the warnings doctor logs, unless HARBORRAG_LOG_LEVEL is "
+    "ERROR or higher: each gives a project or connection ID."
+)
 _HIDDEN_ROWS_HINT = "Check that the control database answers, then run doctor again."
 
 

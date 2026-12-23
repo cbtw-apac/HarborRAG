@@ -574,7 +574,7 @@ It ends with the tenants that hold data. Trimmed, in a terminal:
 Tenants with data: DEFAULT
 ```
 
-A failed check prints the hint that fixes it. `doctor` exits 0 when every required
+A failed check or a warning prints the hint that fixes it. `doctor` exits 0 when every required
 check passes, 6 when only service checks failed, and 1 when a configuration check
 failed. A warning never changes the exit code. `-o json` prints
 `{"checks", "ready", "summary", "tenants", "diagnostics"}`.

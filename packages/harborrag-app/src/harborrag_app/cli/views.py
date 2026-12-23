@@ -60,7 +60,7 @@ def render(operation_id: str | None, data: object) -> None:
 
 
 def render_doctor(data: Mapping[str, object]) -> None:
-    """Print the ``doctor`` report: one row per check, the hints of failed ones, the tenants.
+    """Print the ``doctor`` report: one row per check, their hints, the tenants.
 
     Args:
         data: The report's payload, with ``checks``, ``ready`` and ``tenants``.
@@ -83,7 +83,7 @@ def render_doctor(data: Mapping[str, object]) -> None:
             Text(_scalar(check.get("detail")), style="" if status == "ok" else style),
         )
         hint = str(check.get("hint") or "")
-        if status == "fail" and hint and hint not in hints:
+        if status in {"fail", "warn"} and hint and hint not in hints:
             hints.append(hint)
     ready = bool(data.get("ready"))
     title = Text("✓ Ready" if ready else "✗ Not ready", style="bold green" if ready else "bold red")

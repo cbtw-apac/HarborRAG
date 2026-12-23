@@ -251,6 +251,27 @@ def test_doctor_names_the_table_of_a_row_that_fails_validation(
     assert "wildcard tenant" not in checks
 
 
+def test_doctor_table_prints_the_hint_of_a_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The table tells the operator where to find the row, as the JSON report does.
+
+    Mutant killed: hints printed for failed checks only, which leaves a count and no way to
+    the row.
+    """
+
+    class _InvalidRows(MockAppService):
+        async def hidden_rows(self) -> tuple[HiddenRows, ...]:
+            return (HiddenRows("sources", invalid=1),)
+
+    monkeypatch.setattr(cli_runner, "runtime_app_service", _InvalidRows)
+    monkeypatch.setenv("COLUMNS", "200")
+
+    cli.main(["--no-color", "doctor", "-o", "table"])
+
+    assert "→ Look for 'fails validation'" in capsys.readouterr().out
+
+
 def test_doctor_keeps_the_tenants_it_read_when_the_hidden_row_lookup_fails(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

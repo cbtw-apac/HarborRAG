@@ -44,6 +44,8 @@ from .sql_world import SqlCanaryWorld
 pytestmark = [pytest.mark.acl, pytest.mark.asyncio]
 
 LOOKUPS = ("load_key", "caller_grants", "locate", "document_facts")
+FRONT_DOOR_LOOKUPS = ("load_key", "caller_grants", "locate")
+"""The lookups that decide whether a request may run, before any search."""
 REFUSED_PORT = 1
 TEST_GUARD_SECONDS = 3.0
 """Bounds each call in the test itself, so a reader without its own timeout fails fast."""
@@ -214,7 +216,7 @@ async def test_abandoned_lookup_frees_its_connection_while_the_store_stays_silen
     The first cancel makes SQLAlchemy close the invalidated connection gracefully, which
     waits without a bound for asyncpg's cancel request to a silent peer. The second cancel
     makes it force-close the connection instead. Kills the mutants that drop either cancel:
-    the slot stays held until the proxy closes, so a black-holed store would hold all ten.
+    the slot stays held until the proxy closes, so a black-holed store would hold the whole pool.
     The force-closed connection fails the first lookup after recovery, as any stale pooled
     connection does, and the next lookup reconnects.
     """
@@ -411,13 +413,15 @@ class _SlowStoreEngine:
 
 
 @pytest.mark.chaos
-async def test_searches_on_a_slow_store_leave_connections_for_key_checks() -> None:
-    """A key is still checked while more searches than the pool has connections wait.
+@pytest.mark.parametrize("method", FRONT_DOOR_LOOKUPS)
+async def test_searches_on_a_slow_store_leave_connections_for_access_checks(method: str) -> None:
+    """A key and a request are still checked while more searches than the pool holds wait.
 
     The searches then all get their answer, so each gives its connection back. Mutants
-    killed: searches that may take every pooled connection, which makes each key check,
-    an admin's included, wait out its deadline and fail as unavailable; and a search that
-    keeps its place after its answer, which stops the ones behind it.
+    killed: searches that may take every pooled connection, and an access check that waits
+    for a place among them, both of which make the check wait out its deadline and fail as
+    unavailable; and a search that keeps its place after its answer, which stops the ones
+    behind it.
     """
     engine = _SlowStoreEngine()
     reader = SqlPermissionReader(cast(AsyncEngine, engine), timeout=timedelta(seconds=1))
@@ -429,12 +433,11 @@ async def test_searches_on_a_slow_store_leave_connections_for_key_checks() -> No
     held_by_searches = engine.held
 
     engine.slow = False
-    unknown_key = await reader.load_key(ApiKeyId("0" * 24))
+    await _lookup(reader, method)()
     engine.answering.set()
     answers = await asyncio.gather(*searches)
 
     assert held_by_searches > 1
-    assert unknown_key is None
     assert answers == [{}] * len(searches)
 
 

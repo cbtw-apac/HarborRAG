@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
     ACCESS_MAX_OVERFLOW,
     ACCESS_POOL_SIZE,
-    REQUEST_LOOKUP_CONNECTIONS,
+    DOCUMENT_CHECK_CONNECTIONS,
     SqlPermissionReader,
 )
 from harborrag_core.contracts.errors import HarborConfigurationError, HarborUnavailableError
@@ -303,10 +303,13 @@ def test_unverified_keys_can_hold_only_part_of_the_access_pool() -> None:
 
 
 def test_searches_and_unverified_keys_together_leave_a_connection_for_a_known_key() -> None:
-    """Kills a share for searches that, with the one for unverified keys, takes the whole pool."""
-    assert (
-        REQUEST_LOOKUP_CONNECTIONS + UNVERIFIED_KEY_READS < ACCESS_POOL_SIZE + ACCESS_MAX_OVERFLOW
-    )
+    """Kills a share for searches that, with the one for unverified keys, takes the whole pool.
+
+    The reads for unverified keys count twice, as above.
+    """
+    held = DOCUMENT_CHECK_CONNECTIONS + 2 * UNVERIFIED_KEY_READS
+
+    assert held < ACCESS_POOL_SIZE + ACCESS_MAX_OVERFLOW
 
 
 def test_select_access_resources_reads_the_environment(
