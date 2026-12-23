@@ -121,6 +121,14 @@ def load(models: str) -> None:
         raise RuntimeError("Myna's layout or math model did not load")
 
 
+def kept_blocks(blocks: list[Any], *, first_page: bool) -> list[Any]:
+    """Drop a page's header, footer and page number, except on the first page.
+
+    They repeat on every page, but a resume may name its owner only there.
+    """
+    return [block for block in blocks if first_page or block.label != "page_furniture"]
+
+
 def read_file(data: bytes) -> list[dict[str, object]]:
     """Read one file in this process.
 
@@ -128,7 +136,7 @@ def read_file(data: bytes) -> list[dict[str, object]]:
         data: The PDF or image.
 
     Returns:
-        The number and Markdown of every page, without running headers and footers.
+        The number and Markdown of every page.
 
     Raises:
         ValueError: The file is neither a PDF nor an image Myna can read.
@@ -141,7 +149,7 @@ def read_file(data: bytes) -> list[dict[str, object]]:
         pages: list[dict[str, object]] = []
         try:
             for index, page in _converter.convert(file.name):
-                page.blocks = [item for item in page.blocks if item.label != "page_furniture"]
+                page.blocks = kept_blocks(page.blocks, first_page=index == 0)
                 pages.append({"page": index + 1, "markdown": to_markdown(page_html(page))})
         except Exception as error:
             raise ValueError(type(error).__name__) from None

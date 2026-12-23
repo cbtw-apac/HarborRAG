@@ -8,7 +8,7 @@ from concurrent.futures.process import BrokenProcessPool
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -154,3 +154,15 @@ def test_blocks_of_a_page_become_markdown() -> None:
         ("code", "if a_b:\n  go()"),
         ("paragraph", "Done & dusted"),
     ]
+
+
+def test_only_the_first_page_keeps_its_header_and_footer() -> None:
+    labels = ("page_furniture", "heading", "text", "page_furniture")
+    first, second = (
+        [SimpleNamespace(label=label) for label in labels],
+        [SimpleNamespace(label=label) for label in labels],
+    )
+    kept = _service().kept_blocks
+
+    assert kept(first, first_page=True) == first
+    assert [block.label for block in kept(second, first_page=False)] == ["heading", "text"]

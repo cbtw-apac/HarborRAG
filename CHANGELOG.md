@@ -132,8 +132,8 @@ server, and give each deployment its own Temporal namespace.
 - The upgrade stops and says what to run when the read-only access role can log in, because only the search login may. [#229](https://github.com/cbtw-apac/HarborRAG/pull/229)
 - Startup warns that model budget windows are counted per process when budgets run beside Redis-backed services.
 - Markdown files keep numbered lists, quoted notes, footnotes and one-column tables, and names such as `__init__` are no longer read as bold text.
-- **Breaking.** PDFs and images are read by a page reader, a web service that must run beside the ingestion workers. Headings, lists and tables reach search, and a scan reads as well as a digital page. `dev.sh` starts one built on Myna-OCR; while it is down, documents wait and are tried again. The next sync of every connection reads all of its documents again. [Run a page reader](docs/users/upgrading/2.1.0.md#run-a-page-reader)
-- Word, Excel, PowerPoint and OpenDocument files keep their headings, lists, footnotes and speaker notes apart, so search names the right section. AnyDoc reads all of them. Page headers and footers, and the comments and text boxes of a `.doc` file, are no longer read.
+- **Breaking.** PDFs and images are read by a page reader, a web service that must run beside the ingestion workers. Headings, lists and tables reach search, from scanned pages too. `dev.sh` starts one built on Myna-OCR; while it is down, documents wait and are tried again. The next sync of every connection reads all of its documents again. [Run a page reader](docs/users/upgrading/2.1.0.md#run-a-page-reader)
+- Word, Excel, PowerPoint and OpenDocument files keep their headings, lists, footnotes and speaker notes apart, so search names the right section. AnyDoc reads all of them. The page headers and footers, comments and text boxes of a `.doc` file are no longer read.
 
 #### harborrag-runtime
 

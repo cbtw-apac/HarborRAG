@@ -65,7 +65,8 @@ What to expect:
 
 - The content decides how a file is read, not its name. A `.doc` that is really a `.docx` or
   an RTF file is read; one that is really HTML or a PDF is refused.
-- Page headers and footers and text inside embedded pictures are left out. So are the
+- The page headers and footers of a `.docx` file are read once, before and after its text.
+  Those of the other formats are left out, and so are text inside embedded pictures, the
   comments of a Word file, and the text boxes of a `.doc` or RTF file.
 - A formula cell holds the result the workbook was saved with.
 - Headings of an RTF file, and the title of a `.doc` or `.odt` file, are plain text. Tables of
@@ -85,7 +86,8 @@ that needs more is refused, and the worker carries on. The other limits are in
 The page reader takes a whole PDF or image and answers in Markdown. Headings, lists and tables
 stay apart, so search results name the right section. The repository has one, built on
 [Myna-OCR](https://huggingface.co/greasebird/myna-ocr): it runs on the CPU, reads digital and
-scanned pages, and sends nothing over the network.
+scanned pages, and sends nothing over the network. It reads the page header, footer and number
+of the first page only, because they repeat on the others.
 
 The `pdf` and `image` definitions each name it as their one engine, and both should name the
 same one:
