@@ -11,7 +11,7 @@ from harborrag_core.domain.parser import ParseInput
 
 
 class HarborPDFEngine(ABC):
-    """Provider contract for PDF parsing capabilities and health."""
+    """Provider contract for PDF parsing and its capabilities."""
 
     @property
     @abstractmethod
@@ -36,9 +36,3 @@ class HarborPDFEngine(ABC):
     @abstractmethod
     def parse_input(self, input: ParseInput) -> PDFParseResult:
         raise NotImplementedError
-
-    async def healthcheck(self) -> bool:
-        return True
-
-
-PdfBackend = HarborPDFEngine

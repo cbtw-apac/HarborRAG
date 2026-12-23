@@ -8,6 +8,7 @@ from jira_test_helpers import CLOUD_BASE, FakeJiraClient, cloud_config, dc_confi
 
 from harborrag_adapters.connectors.exceptions import DocumentProcessingError, FetchError
 from harborrag_adapters.connectors.jira import JiraConnector
+from harborrag_adapters.connectors.jira.discovery_policy import issue_keys_from_query
 from harborrag_adapters.connectors.jira.issues import DISCOVERY_FIELDS
 from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 
@@ -144,7 +145,7 @@ def test_discover_stops_once_query_limit_reached_during_search():
 
 def test_issue_keys_from_query_accepts_single_string_value():
     query = ConnectorQuery(filters={"issue_keys": "ENG-1"})
-    assert JiraConnector._issue_keys_from_query(query) == ["ENG-1"]
+    assert issue_keys_from_query(query) == ["ENG-1"]
 
 
 @pytest.mark.parametrize("issue_key", ["ENG-1/comment", "ENG-1?expand=all", "eng-1"])

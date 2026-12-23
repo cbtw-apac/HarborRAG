@@ -34,6 +34,3 @@ class DoclingPDFConfig:
         """Normalize collection values produced by YAML configuration."""
 
         self.ocr_lang = tuple(self.ocr_lang)
-
-
-DoclingBackendOptions = DoclingPDFConfig

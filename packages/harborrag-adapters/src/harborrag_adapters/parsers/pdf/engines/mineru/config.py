@@ -76,6 +76,3 @@ class MinerUPDFConfig:
             <= 0
         ):
             raise ValueError("MinerU output and diagnostic limits must be positive")
-
-
-MinerUBackendOptions = MinerUPDFConfig

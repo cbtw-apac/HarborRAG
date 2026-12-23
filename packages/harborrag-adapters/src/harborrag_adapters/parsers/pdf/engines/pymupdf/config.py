@@ -18,6 +18,3 @@ class PyMuPDFConfig:
     # (only the parser-family-wide byte guard applies), so this stays opt-in
     # to avoid changing behavior for anyone not explicitly configuring it.
     max_file_size: int | None = None
-
-
-PyMuPdfBackendOptions = PyMuPDFConfig

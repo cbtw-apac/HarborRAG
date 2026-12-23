@@ -222,16 +222,6 @@ class LocalFileSystem:
                 f"max_file_size_bytes {self.config.max_file_size_bytes}"
             )
 
-    def read_capped_bytes(self, path: Path) -> bytes:
-        """Read a file while re-enforcing max_file_size_bytes during the read.
-
-        A stat-then-read size check leaves a window where the file can grow
-        between the two calls, so ``load()`` would materialize an unbounded
-        file despite the earlier check. Re-checking the size incrementally
-        while reading closes that race.
-        """
-        return self.read_snapshot(path).content
-
     def read_snapshot(self, path: Path) -> LocalFileSnapshot:
         """Open beneath the bound root and read/hash/fstat one descriptor.
 

@@ -145,14 +145,16 @@ def test_invalid_ndjson_line_raises_parse_error():
 
 
 def test_csv_oversized_field_raises_parse_error():
-    from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvParser
+    from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvSpreadsheetEngine
 
     original_limit = csv.field_size_limit()
     try:
         csv.field_size_limit(16)
         oversized = "x" * 5000
         with pytest.raises(ParseError, match="Invalid CSV"):
-            CsvParser().parse(ParseInput(content=f"col\n{oversized}", filename="big.csv"))
+            CsvSpreadsheetEngine().parse(
+                ParseInput(content=f"col\n{oversized}", filename="big.csv")
+            )
     finally:
         csv.field_size_limit(original_limit)
 

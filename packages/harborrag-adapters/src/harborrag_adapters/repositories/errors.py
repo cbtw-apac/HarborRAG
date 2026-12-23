@@ -134,12 +134,6 @@ class HarborStorageRateLimitError(HarborStorageError):
     pass
 
 
-class HarborStorageConflictError(HarborStorageError):
-    """Raised when a storage operation fails because of conflict."""
-
-    pass
-
-
 class HarborStorageNotFoundError(HarborStorageError, StorageNotFoundError):
     """Raised when a storage operation fails because of not found."""
 
@@ -164,18 +158,6 @@ class HarborStorageCapabilityError(HarborStorageError):
     pass
 
 
-class HarborStorageLeaseError(HarborStorageError):
-    """Raised when a storage operation fails because of lease."""
-
-    pass
-
-
-class HarborStorageCheckpointConflictError(HarborStorageConflictError):
-    """Raised when a storage operation fails because of checkpoint conflict."""
-
-    pass
-
-
 class HarborObjectTooLargeError(HarborStorageValidationError):
     """Raised when HarborRAG detects object too large."""
 
@@ -184,12 +166,6 @@ class HarborObjectTooLargeError(HarborStorageValidationError):
 
 class HarborVectorDimensionError(HarborStorageValidationError):
     """Raised when HarborRAG detects vector dimension."""
-
-    pass
-
-
-class HarborUnsafeQueryError(HarborStorageValidationError):
-    """Raised when HarborRAG detects unsafe query."""
 
     pass
 

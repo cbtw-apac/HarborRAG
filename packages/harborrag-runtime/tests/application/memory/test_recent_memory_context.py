@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 
 import pytest
 
+from harborrag_core.base import utc_now
 from harborrag_core.domain.identity import MemoryIdentity
-from harborrag_core.ports.conversation import ConversationMessage
+from harborrag_core.ports.conversation import ConversationMessage, new_message_id
 from harborrag_runtime.application.memory.context import recent_memory_context
-from harborrag_runtime.memory.messages import answer_message, question_message
 from harborrag_runtime.memory.tiers.in_memory import InMemoryConversationMemory
 
 pytestmark = pytest.mark.unit
@@ -21,11 +20,25 @@ FINGERPRINT = "a1" * 32
 OTHER_FINGERPRINT = "b2" * 32
 
 
+def _question(content: str) -> ConversationMessage:
+    """Return a user's question."""
+    return ConversationMessage(
+        message_id=new_message_id(), role="user", content=content, created_at=utc_now()
+    )
+
+
 def _answer(
     content: str, *, partial: bool = False, fingerprint: str | None = FINGERPRINT
 ) -> ConversationMessage:
     """Return an assistant answer stored under ``fingerprint``."""
-    return replace(answer_message(content, partial=partial), access_fingerprint=fingerprint)
+    return ConversationMessage(
+        message_id=new_message_id(),
+        role="assistant",
+        content=content,
+        created_at=utc_now(),
+        partial=partial,
+        access_fingerprint=fingerprint,
+    )
 
 
 @pytest.mark.asyncio
@@ -36,7 +49,7 @@ async def test_only_latest_three_complete_exchanges_enter_context() -> None:
     for index in range(5):
         await memory.append_messages(
             IDENTITY.conversation(),
-            (question_message(f"question-{index}"), _answer(f"answer-{index}")),
+            (_question(f"question-{index}"), _answer(f"answer-{index}")),
         )
 
     context = await recent_memory_context(
@@ -60,14 +73,14 @@ async def test_partial_and_unmatched_messages_do_not_displace_completed_exchange
     """Partial answers and an unanswered question leave the completed exchange in the window."""
     memory = InMemoryConversationMemory(max_messages=100)
     await memory.create(IDENTITY.conversation())
-    complete = (question_message("complete question"), _answer("complete answer"))
+    complete = (_question("complete question"), _answer("complete answer"))
     await memory.append_messages(IDENTITY.conversation(), complete)
     for index in range(20):
         await memory.append_messages(
             IDENTITY.conversation(),
-            (question_message(f"interrupted-{index}"), _answer("partial", partial=True)),
+            (_question(f"interrupted-{index}"), _answer("partial", partial=True)),
         )
-    await memory.append_messages(IDENTITY.conversation(), (question_message("unanswered"),))
+    await memory.append_messages(IDENTITY.conversation(), (_question("unanswered"),))
 
     context = await recent_memory_context(memory, IDENTITY, "now", reader_fingerprint=FINGERPRINT)
 
@@ -87,12 +100,12 @@ async def test_exchanges_answered_under_other_access_are_left_out_whole() -> Non
     memory = InMemoryConversationMemory()
     await memory.create(IDENTITY.conversation())
     exchanges = (
-        (question_message("before access control"), _answer("legacy answer", fingerprint=None)),
+        (_question("before access control"), _answer("legacy answer", fingerprint=None)),
         (
-            question_message("before the change"),
+            _question("before the change"),
             _answer("old answer", fingerprint=OTHER_FINGERPRINT),
         ),
-        (question_message("after the change"), _answer("current answer")),
+        (_question("after the change"), _answer("current answer")),
     )
     for exchange in exchanges:
         await memory.append_messages(IDENTITY.conversation(), exchange)

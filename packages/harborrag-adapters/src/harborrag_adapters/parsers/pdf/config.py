@@ -186,6 +186,3 @@ class PDFParserConfig:
             {name: getattr(self, name) for name in _PARSER_OPTION_RULES},
             _PARSER_OPTION_RULES,
         )
-
-
-PdfParserProfile = PDFParserProfile

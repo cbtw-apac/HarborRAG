@@ -320,11 +320,3 @@ class JiraConnector(BaseConnector):
         """Load issues for callers that already have issue keys."""
         for issue_key in issue_keys:
             yield self.load(self._policy.record_for_key(issue_key, ConnectorQuery()))
-
-    def _jql_from_query(self, query: ConnectorQuery) -> str:
-        """Translate shared connector filters into safe JIRA JQL."""
-        return self._policy.jql(query)
-
-    @staticmethod
-    def _issue_keys_from_query(query: ConnectorQuery) -> list[str]:
-        return issue_keys_from_query(query)

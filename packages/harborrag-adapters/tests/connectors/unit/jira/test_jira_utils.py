@@ -39,10 +39,10 @@ def test_build_jql_supports_incremental_sync_and_rejects_bad_project_key() -> No
         build_jql(project_keys=['ENG" OR project = "OPS'])
 
 
-def test_jql_from_query_wraps_raw_jql_in_the_project_boundary() -> None:
+def test_policy_jql_wraps_raw_jql_in_the_project_boundary() -> None:
     connector = JiraConnector(cloud_config(), client=FakeJiraClient())
 
-    jql = connector._jql_from_query(
+    jql = connector._policy.jql(
         ConnectorQuery(
             filters={
                 "project_keys": "ENG",
@@ -63,19 +63,19 @@ def test_jql_from_query_wraps_raw_jql_in_the_project_boundary() -> None:
         pytest.param(ConnectorQuery(path="OPS"), id="path"),
     ],
 )
-def test_jql_from_query_with_projects_outside_the_configured_ones_raises(
+def test_policy_jql_with_projects_outside_the_configured_ones_raises(
     query: ConnectorQuery,
 ) -> None:
     connector = JiraConnector(cloud_config(), client=FakeJiraClient())
 
     with pytest.raises(ValueError, match="configured connection projects"):
-        connector._jql_from_query(query)
+        connector._policy.jql(query)
 
 
-def test_jql_from_query_without_configured_projects_accepts_any_project() -> None:
+def test_policy_jql_without_configured_projects_accepts_any_project() -> None:
     connector = JiraConnector(cloud_config(project_keys=[]), client=FakeJiraClient())
 
-    jql = connector._jql_from_query(ConnectorQuery(filters={"project_keys": ["OPS"]}))
+    jql = connector._policy.jql(ConnectorQuery(filters={"project_keys": ["OPS"]}))
 
     assert jql.startswith('project in ("OPS")')
 
@@ -200,10 +200,10 @@ def test_build_jql_escapes_text_search_instead_of_treating_it_as_raw_jql() -> No
     assert 'OR project = "OPS"' not in jql.replace('\\"', "")
 
 
-def test_jql_from_query_treats_pattern_as_safe_text_search_not_raw_jql() -> None:
+def test_policy_jql_treats_pattern_as_safe_text_search_not_raw_jql() -> None:
     connector = JiraConnector(cloud_config(), client=FakeJiraClient())
 
-    jql = connector._jql_from_query(ConnectorQuery(pattern='" OR project = "OPS'))
+    jql = connector._policy.jql(ConnectorQuery(pattern='" OR project = "OPS'))
 
     assert 'project in ("ENG")' in jql
     assert 'text ~ "\\" OR project = \\"OPS"' in jql

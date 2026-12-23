@@ -393,12 +393,6 @@ class IngestionAlreadyPausedError(HarborConflictError):
     error_code = "invalid_state"
 
 
-class IngestionAlreadyRunningError(HarborConflictError):
-    """The ingestion is already running."""
-
-    error_code = "already_running"
-
-
 class IngestionActionStateError(HarborConflictError):
     """The requested action is not allowed in the ingestion's current state."""
 

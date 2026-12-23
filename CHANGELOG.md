@@ -182,12 +182,14 @@ server, and give each deployment its own Temporal namespace.
 
 #### harborrag-runtime
 
+- **Breaking.** The helpers that stored a question and its answer in separate writes are gone; nothing called them.
 - **Breaking.** The shared-tenant corpus settings are gone: every service refuses to start while one is still set, and a group that should read a whole tenant needs a tenant-wide reader grant. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 
 #### harborrag-core
 
 - **Breaking.** The Python SDK's access context no longer takes a corpus mode, and the shared-tenant helpers are gone; give each request a scope instead. [#224](https://github.com/cbtw-apac/HarborRAG/pull/224)
 - **Breaking.** The graph port no longer has the three methods that removed graph records left by earlier releases; nothing called them.
+- **Breaking.** Schemas, ID types and errors that no HarborRAG code used are gone, among them the generic graph node and edge models. The upgrade guide lists them.
 
 #### harborrag-engine
 

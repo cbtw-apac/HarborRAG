@@ -17,10 +17,6 @@ class ConnectorNotFoundError(ConnectorError):
     """Raised when a connector provider is not registered."""
 
 
-class ConnectorNotInitializedError(ConnectorError):
-    """Raised when the connector is not properly initialized."""
-
-
 class AuthenticationError(SourceAuthenticationError, ConnectorError):
     """Raised when source credentials are rejected as invalid for the whole connector."""
 

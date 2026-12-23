@@ -226,6 +226,3 @@ class CsvSpreadsheetEngine(HarborSpreadsheetEngine):
                 parser_engine=self.parser_engine,
             ),
         )
-
-
-CsvParser = CsvSpreadsheetEngine

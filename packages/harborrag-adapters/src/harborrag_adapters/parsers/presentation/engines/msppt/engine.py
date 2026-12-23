@@ -281,6 +281,3 @@ def _join(texts: list[str]) -> str:
     # A placeholder's text normally lives either in the slide list or in the
     # shape, but some writers store it in both; drop exact repeats.
     return compact_text("\n".join(dict.fromkeys(texts)))
-
-
-PptParser = MsPowerPointBinaryPresentationEngine

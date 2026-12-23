@@ -141,11 +141,6 @@ class Connection:
         """``<project_id>/<connection_id>``, the public handle in filters and documents."""
         return f"{self.project_id}/{self.connection_id}"
 
-    @property
-    def needs_attention(self) -> bool:
-        """True when the status asks an operator to act."""
-        return self.status in ATTENTION_STATUSES
-
 
 class ConnectionBuilder:
     """Assemble a ``Connection`` with defaults, identity and actor stamps applied once.

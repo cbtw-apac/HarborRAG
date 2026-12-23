@@ -4,9 +4,6 @@ import json
 import re
 from typing import Any, ClassVar
 
-from harborrag_core.schemas.graph import GraphEdge, GraphNode
-from harborrag_core.schemas.ids import TenantId
-
 
 class FalkorDBMapper:
     """Validates FalkorDB identifiers and maps graph values into core schemas."""
@@ -48,56 +45,6 @@ class FalkorDBMapper:
         if not isinstance(value, str) or not value.startswith(cls.json_prefix):
             return value
         return json.loads(value.removeprefix(cls.json_prefix))
-
-    @classmethod
-    def node(cls, raw: Any, tenant_id: TenantId) -> GraphNode:
-        """Convert a FalkorDB node while separating HarborRAG metadata fields."""
-        properties = {
-            key: cls.decode_property(value)
-            for key, value in dict(getattr(raw, "properties", raw)).items()
-        }
-        payload: dict[str, Any] = {
-            "id": properties.pop("id"),
-            "tenant_id": tenant_id,
-            "labels": set(properties.pop("labels", getattr(raw, "labels", []))),
-            "confidence": properties.pop("confidence", None),
-            "provenance": properties.pop("provenance", {}),
-        }
-        properties.pop("tenant_id", None)
-        valid_from = properties.pop("valid_from", None)
-        valid_to = properties.pop("valid_to", None)
-        payload["properties"] = properties
-        if valid_from:
-            payload["valid_from"] = valid_from
-        if valid_to:
-            payload["valid_to"] = valid_to
-        return GraphNode.model_validate(payload)
-
-    @classmethod
-    def edge(cls, raw: Any, tenant_id: TenantId) -> GraphEdge:
-        """Convert a FalkorDB edge and preserve both endpoint identities."""
-        properties = {
-            key: cls.decode_property(value)
-            for key, value in dict(getattr(raw, "properties", raw)).items()
-        }
-        payload: dict[str, Any] = {
-            "id": properties.pop("id"),
-            "tenant_id": tenant_id,
-            "source_id": properties.pop("source_id"),
-            "target_id": properties.pop("target_id"),
-            "relationship_type": getattr(raw, "relation", properties.pop("type", "RELATED_TO")),
-            "confidence": properties.pop("confidence", None),
-            "provenance": properties.pop("provenance", {}),
-        }
-        properties.pop("tenant_id", None)
-        valid_from = properties.pop("valid_from", None)
-        valid_to = properties.pop("valid_to", None)
-        payload["properties"] = properties
-        if valid_from:
-            payload["valid_from"] = valid_from
-        if valid_to:
-            payload["valid_to"] = valid_to
-        return GraphEdge.model_validate(payload)
 
     @classmethod
     def rows(cls, result: Any) -> list[dict[str, Any]]:

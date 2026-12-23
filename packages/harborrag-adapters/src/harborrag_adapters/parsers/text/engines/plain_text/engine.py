@@ -151,6 +151,3 @@ def _source_text(text: str) -> str:
     """Keep source code as written, minus trailing spaces and surrounding blank lines."""
 
     return "\n".join(line.rstrip() for line in text.splitlines()).strip("\n")
-
-
-TextParser = PlainTextEngine

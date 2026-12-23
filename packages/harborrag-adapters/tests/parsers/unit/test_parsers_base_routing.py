@@ -1,4 +1,4 @@
-"""White-box unit tests for BaseParser routing (can_parse, __init_subclass__)."""
+"""White-box unit tests for HarborParserEngine routing (can_parse, __init_subclass__)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import ClassVar
 
 import pytest
 
-from harborrag_adapters.parsers.common.base import BaseParser
+from harborrag_adapters.parsers.common.base import HarborParserEngine
 from harborrag_adapters.parsers.common.mime import normalize_suffix
 from harborrag_adapters.parsers.document.engines.docx.engine import DocxDocumentEngine
 from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
@@ -75,7 +75,7 @@ def test_can_parse_uses_normalized_content_type_parameters():
 
 
 def test_init_subclass_normalizes_suffix_and_content_type_declarations():
-    class WeirdParser(BaseParser[ParseInput, ParsedDocument]):
+    class WeirdParser(HarborParserEngine[ParseInput, ParsedDocument]):
         parser_name: ClassVar[str] = "weird"
         # Mixed case, missing dots, surrounding whitespace, and an empty entry.
         suffixes: ClassVar[frozenset[str]] = frozenset({"FOO", ".Bar", " baz "})

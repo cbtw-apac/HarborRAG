@@ -10,12 +10,11 @@ import pytest
 from harborrag_adapters.parsers.common.resources import (
     coerce_parse_input,
     parse_input_suffix,
-    parse_input_supports,
     read_parse_input_bytes,
     read_parse_input_text,
 )
 from harborrag_adapters.parsers.errors import ParseError, TextDecodingError
-from harborrag_core.domain.parser import ParsedDocument, ParseInput, ParserFormat
+from harborrag_core.domain.parser import ParsedDocument, ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
 
@@ -145,13 +144,6 @@ def test_suffix_and_repr() -> None:
     assert parse_input_suffix(ParseInput(content="x", path=Path("/tmp/z.MD"))) == ".md"
     assert "content_type" in repr(ParseInput(content="x", filename="a.txt"))
     assert "path=" in repr(ParseInput(content=b"x", path=Path("/tmp/a.txt")))
-
-
-def test_is_supported_matches_suffix_and_content_type() -> None:
-    pi = ParseInput(content="x", filename="a.json", content_type="application/json")
-    assert parse_input_supports(pi, [ParserFormat.JSON])
-    assert parse_input_supports(pi, ["json"])
-    assert not parse_input_supports(pi, [ParserFormat.PDF])
 
 
 def test_read_bytes_from_str_and_missing() -> None:

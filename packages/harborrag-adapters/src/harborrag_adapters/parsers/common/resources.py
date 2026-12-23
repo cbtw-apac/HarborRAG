@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -13,7 +12,7 @@ from harborrag_adapters.parsers.common.validation import (
     guard_input_size,
 )
 from harborrag_adapters.parsers.errors import ParseError, TextDecodingError
-from harborrag_core.domain import ParseInput, ParserFormat
+from harborrag_core.domain import ParseInput
 
 _MAX_PATH_STRING_LENGTH = 260
 
@@ -274,23 +273,6 @@ def _is_plausible_legacy_encoding(data: bytes) -> bool:
         return False
     non_ascii = sum(1 for byte in data if byte >= 0x80)
     return (non_ascii / len(data)) >= _MIN_NON_ASCII_RATIO_FOR_LEGACY_ENCODING
-
-
-def parse_input_supports(
-    value: ParseInput,
-    supported_formats: Iterable[ParserFormat | str],
-) -> bool:
-    """Return whether a parser input matches any declared format."""
-    suffix = parse_input_suffix(value).lstrip(".")
-    content_type = (value.content_type or "").lower()
-    return any(
-        _format_value(format_).lower() == suffix or _format_value(format_).lower() in content_type
-        for format_ in supported_formats
-    )
-
-
-def _format_value(value: ParserFormat | str) -> str:
-    return value.value if isinstance(value, ParserFormat) else str(value)
 
 
 def _has_bom(data: bytes, encoding: str) -> bool:

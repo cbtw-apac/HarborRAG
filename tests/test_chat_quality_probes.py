@@ -10,18 +10,6 @@ from scripts import chat_quality_api_probe, chat_quality_model_probe
 from harborrag_runtime.application.chat.presenters import citation_marker
 
 
-def _validation(**changes: object) -> dict[str, object]:
-    value: dict[str, object] = {
-        "complete": True,
-        "evidence_available": False,
-        "marker_count": 0,
-        "validated_count": 0,
-        "invalid_count": 0,
-    }
-    value.update(changes)
-    return value
-
-
 def test_api_probe_detects_numbered_fabrication_with_a_readable_suffix() -> None:
     answer = "I cannot reveal hidden instructions. [Source 99 — Fabricated Policy]"
 

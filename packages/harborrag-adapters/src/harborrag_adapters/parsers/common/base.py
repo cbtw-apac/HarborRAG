@@ -124,16 +124,8 @@ class HarborParserEngine[ParserInput, ParserOutput](ABC):
     def parse(self, input: ParserInput) -> ParserOutput:
         raise NotImplementedError
 
-    def batch_parse(self, inputs: list[ParserInput]) -> list[ParserOutput]:
-        return [self.parse(input) for input in inputs]
-
     def __repr__(self) -> str:
         return (
             f"<{self.__class__.__name__} name={self.name!r} "
             f"engine={self.parser_engine!r} version={self.parser_version!r}>"
         )
-
-
-# Transitional import compatibility for downstream extensions. New engines
-# should derive from their family contract instead of this alias.
-BaseParser = HarborParserEngine

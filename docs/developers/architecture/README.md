@@ -218,8 +218,7 @@ image. `HarborParserRegistry` maps MIME types and extensions to exactly one fami
 `HarborParserFactory` builds the registry from configuration. Each family owns engine
 selection and fallback among its engines; engines derive from family contracts such as
 `HarborPDFEngine` and never appear in the root registry. PDF parsing uses ordered backends or
-named profiles. `BaseParser` remains only as a transitional alias of the internal engine base
-class.
+named profiles.
 
 Parsers own extraction and warnings. Runtime and engine code own fan-out, backpressure,
 persistence, and retries across documents.
