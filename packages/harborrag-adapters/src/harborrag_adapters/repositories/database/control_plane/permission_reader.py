@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from datetime import timedelta
 from enum import StrEnum
 from types import MappingProxyType
@@ -62,7 +62,14 @@ from .schemas_access import (
 
 UNAVAILABLE_MESSAGE = "permission store unavailable"
 ACCESS_POOL_SIZE = 5
-ACCESS_MAX_OVERFLOW = 5
+ACCESS_MAX_OVERFLOW = 8
+DOCUMENT_CHECK_CONNECTIONS = 6
+"""Most connections ``document_facts`` holds at once.
+
+One pool serves the checks that let a request in and the check of what a search found. The
+connections left over are for the first, so searches that wait on a slow store cannot make
+every other caller's request fail.
+"""
 ACCESS_POOL_RECYCLE_SECONDS = 1800
 """Age in seconds after which a pooled access connection is replaced at its next checkout.
 
@@ -78,6 +85,9 @@ trip, a few milliseconds locally and well under this across regions, TLS include
 reader uses the lookup timeout instead when that is shorter, so a silent peer holds a
 pool slot for at most twice the lookup timeout.
 """
+
+_ANY_CONNECTION = nullcontext()
+"""The place of a lookup that may use every pooled connection."""
 
 _Rows = Sequence[sa.Row[Any]]
 _IdColumn = sa.ColumnElement[str] | QueryableAttribute[str]
@@ -147,6 +157,8 @@ class SqlPermissionReader:
     Each method runs exactly one statement, ``document_facts`` with no IDs none. On
     PostgreSQL that is one round trip once the pooled connection has prepared it; its
     first use on a connection adds one prepare. Grants come back ordered by grant ID.
+    ``document_facts`` lookups share ``DOCUMENT_CHECK_CONNECTIONS`` of the pool and wait
+    for one within their deadline; the other lookups may use every connection.
 
     Args:
         engine: Engine on the read-only login, from ``create_access_engine``.
@@ -158,6 +170,7 @@ class SqlPermissionReader:
         self._timeout = timeout
         self._force_close_grace = min(FORCE_CLOSE_GRACE, timeout).total_seconds()
         self._ids_match: _IdsMatch = _any_of if engine.dialect.name == "postgresql" else _in_list
+        self._document_checks = asyncio.Semaphore(DOCUMENT_CHECK_CONNECTIONS)
         self._abandoned: set[asyncio.Task[_Rows]] = set()
 
     async def load_key(self, key_id: ApiKeyId) -> LoadedKey | None:
@@ -181,7 +194,8 @@ class SqlPermissionReader:
         """Return the labels and ACTIVE version of each known, fully labelled document."""
         if not document_ids:
             return MappingProxyType({})
-        return await self._read(_facts_statement(document_ids, self._ids_match), _facts)
+        statement = _facts_statement(document_ids, self._ids_match)
+        return await self._read(statement, _facts, place=self._document_checks)
 
     async def aclose(self) -> None:
         """Force-close the lookups still abandoned and wait for them to end.
@@ -196,7 +210,13 @@ class SqlPermissionReader:
             fetch.cancel()
         await asyncio.wait(abandoned, timeout=self._force_close_grace)
 
-    async def _read[T](self, statement: sa.Executable, fold: Callable[[_Rows], T]) -> T:
+    async def _read[T](
+        self,
+        statement: sa.Executable,
+        fold: Callable[[_Rows], T],
+        *,
+        place: AbstractAsyncContextManager[None] = _ANY_CONNECTION,
+    ) -> T:
         """Run one statement under the deadline and fold its rows, or fail as unavailable.
 
         The statement runs in its own task, awaited through ``asyncio.shield``. At the
@@ -206,10 +226,11 @@ class SqlPermissionReader:
         fetch still running after a short grace is cancelled again, which makes SQLAlchemy
         force-close the connection and frees its pool slot instead of holding it until the
         peer closes. A force-closed connection fails the next lookup that checks it out,
-        which then reconnects.
+        which then reconnects. The task holds ``place``, one of a share of the pool, for
+        as long as it holds its connection.
         """
         with _unavailable_on_failure():
-            fetch = asyncio.create_task(self._fetch(statement))
+            fetch = asyncio.create_task(self._fetch(statement, place))
             try:
                 async with asyncio.timeout(self._timeout.total_seconds()):
                     rows = await asyncio.shield(fetch)
@@ -218,9 +239,11 @@ class SqlPermissionReader:
                 raise
             return fold(rows)
 
-    async def _fetch(self, statement: sa.Executable) -> _Rows:
-        """Check out a connection, run the statement and return all its rows."""
-        async with self._engine.connect() as connection:
+    async def _fetch(
+        self, statement: sa.Executable, place: AbstractAsyncContextManager[None]
+    ) -> _Rows:
+        """Check out a connection in ``place``, run the statement and return all its rows."""
+        async with place, self._engine.connect() as connection:
             return (await connection.execute(statement)).all()
 
     def _abandon(self, fetch: asyncio.Task[_Rows]) -> None:

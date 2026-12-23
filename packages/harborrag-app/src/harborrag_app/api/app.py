@@ -3,9 +3,9 @@
 `uvicorn harborrag_app.api.app:create_fastapi_app --factory` is the deploy
 entrypoint (Dockerfile.api CMD). The factory wires settings, observability,
 trace and access decision middleware, CORS, the error envelope and versioned
-public routers. The lifespan builds the app service, the access service and the
-access admin service through runtime composition, and runs the background loops,
-which stop at shutdown and never block startup. A start-up refusal from any
+public routers. The lifespan builds the app service, the access service it borrows
+and the access admin service through runtime composition, and runs the background
+loops, which stop at shutdown and never block startup. A start-up refusal from any
 service stops the process.
 """
 
@@ -56,7 +56,10 @@ from harborrag_runtime.observability.export import TelemetryService, configure_t
 
 if TYPE_CHECKING:
     from harborrag_core.ports.source_freshness import SourceFreshnessReader
+    from harborrag_engine.security import AccessService
+    from harborrag_runtime.application import BaseAppService
     from harborrag_runtime.application.composition.service import AppService
+    from harborrag_runtime.composition.access import AccessResources
 
 logger = logging.getLogger("harborrag.app.api.app")
 _SUBMISSION_RECOVERY_INTERVAL_SECONDS = 5.0
@@ -293,28 +296,15 @@ async def _run_schedule_slots(app: FastAPI) -> None:
 
 
 @asynccontextmanager
-async def _access_service(app: FastAPI) -> AsyncIterator[None]:
-    """Open the access service and the access admin service, and close both at shutdown.
-
-    ``start`` refuses an access login that can write to the access tables. That refusal
-    stops the start-up, and the access engine is closed either way. It runs after the app
-    service is composed, because composition migrates the tables the check reads. The
-    admin service drops a revoked key from the access service's cache in this process.
-    """
-    resources = await asyncio.to_thread(select_access_resources)
+async def _access_admin_service(app: FastAPI) -> AsyncIterator[None]:
+    """Open the access admin service, which drops a revoked key from the key check's cache."""
+    access: AccessService = app.state.access_service
+    admin = await asyncio.to_thread(select_access_admin_service, forget_key=access.forget_key)
     try:
-        await resources.start()
-        app.state.access_service = resources.service
-        admin = await asyncio.to_thread(
-            select_access_admin_service, forget_key=resources.service.forget_key
-        )
-        try:
-            app.state.access_admin_service = admin.service
-            yield
-        finally:
-            await admin.aclose()
+        app.state.access_admin_service = admin.service
+        yield
     finally:
-        await resources.aclose()
+        await admin.aclose()
 
 
 def _start_background_loops(app: FastAPI, service: object) -> list[asyncio.Task[None]]:
@@ -335,6 +325,48 @@ def _start_background_loops(app: FastAPI, service: object) -> list[asyncio.Task[
     return tasks
 
 
+async def _compose_app_service(app: FastAPI) -> BaseAppService:
+    """Select the app service and publish it on the app's state (ST8 selection rule).
+
+    Composition runs in a worker thread: production composition executes Alembic
+    migrations and a DB probe, which drive their own event loops. Selection composes an
+    AppService; tests pass a double.
+    """
+    service, mode = await asyncio.to_thread(select_app_service)
+    app.state.app_service = service
+    app.state.operations = LocalOperations(cast("AppService", service))
+    app.state.composition_mode = mode
+    log_event(logger, "api.app_service_composed", mode=mode)
+    return service
+
+
+@asynccontextmanager
+async def _app_service(app: FastAPI) -> AsyncIterator[BaseAppService]:
+    """Compose the app service, lend it the access service, and close both at shutdown.
+
+    The access login is read and checked after composition, because composition migrates
+    the database: it creates the read-only role an operator names there, and the tables the
+    check reads. A missing login, or one that can write to those tables, stops the start-up.
+    Search and chat then look up permissions through the key check's pool, so the app
+    service closes before that pool does.
+    """
+    service = await _compose_app_service(app)
+    access: AccessResources | None = None
+    try:
+        access = await asyncio.to_thread(select_access_resources)
+        await access.start()
+        app.state.access_service = access.service
+        service.lend_access(access.service)
+        yield service
+    finally:
+        log_event(logger, "api.app_service_closing")
+        try:
+            await _close_app_service(service)
+        finally:
+            if access is not None:
+                await access.aclose()
+
+
 async def _close_app_service(service: object) -> None:
     """Close the app service when it has an ``aclose``, sync or async."""
     close = getattr(service, "aclose", None)
@@ -346,21 +378,13 @@ async def _close_app_service(service: object) -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Compose the app service and the access services on startup (ST8 selection rule).
+    """Open the app's services on startup, and close each before what it reads through.
 
-    Composition runs in a worker thread: production composition executes Alembic
-    migrations and a DB probe, which drive their own event loops. Selection composes an
-    AppService; tests pass a double. Shutdown stops the background loops, then closes
-    the access admin service, the access service, the app service and the limiters, in
-    that order.
+    Shutdown stops the background loops, then closes the access admin service, the app
+    service, the access pool and the limiters, in that order.
     """
-    service, mode = await asyncio.to_thread(select_app_service)
-    app.state.app_service = service
-    app.state.operations = LocalOperations(cast("AppService", service))
-    app.state.composition_mode = mode
-    log_event(logger, "api.app_service_composed", mode=mode)
     try:
-        async with _access_service(app):
+        async with _app_service(app) as service, _access_admin_service(app):
             if hasattr(service, "start_config_provider"):
                 await service.start_config_provider()
             await _import_connectors_once(service)
@@ -373,12 +397,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                     task.cancel()
                 await asyncio.gather(*background_tasks, return_exceptions=True)
     finally:
-        log_event(logger, "api.app_service_closing")
-        try:
-            await _close_app_service(service)
-        finally:
-            await app.state.api_capacity_limiter.aclose()
-            await app.state.rate_limiter.aclose()
+        await app.state.api_capacity_limiter.aclose()
+        await app.state.rate_limiter.aclose()
 
 
 def create_fastapi_app(settings: ApiSettings | None = None) -> FastAPI:

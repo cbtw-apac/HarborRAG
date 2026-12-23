@@ -37,6 +37,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - Search hits show the headings above each passage. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 - An ingestion shows which version of its connection it used. [#226](https://github.com/cbtw-apac/HarborRAG/pull/226)
 - `harborrag doctor` warns when the stack's env files still set a setting that 2.1.0 removed, and when rows are stored in the wildcard tenant `*`. [#240](https://github.com/cbtw-apac/HarborRAG/pull/240)
+- `harborrag doctor` says in which tables the wildcard rows are, and warns about projects and connections that no listing can show. [#243](https://github.com/cbtw-apac/HarborRAG/pull/243)
 
 #### harborrag-adapters
 
@@ -210,6 +211,9 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - `acl canary-reset` no longer accepts old text from the index that only contains the new text. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
 - `acl canary-reset` deletes a removed source's files even when the removal takes too long. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
 - Local commands run for a user ID that has no name, as in some containers. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
+- The API opens one connection pool for permission lookups instead of two. [#243](https://github.com/cbtw-apac/HarborRAG/pull/243)
+- Many searches at once on a slow database no longer make key checks fail, over HTTP or MCP. [#243](https://github.com/cbtw-apac/HarborRAG/pull/243)
+- `/readyz` checks the databases the API really uses, even if the environment changed after it started. [#243](https://github.com/cbtw-apac/HarborRAG/pull/243)
 
 #### harborrag-adapters
 

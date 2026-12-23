@@ -491,17 +491,18 @@ async def test_refusals_are_never_rate_limited(target: E2eTarget) -> None:
     }
 
 
-async def test_readyz_reads_fresh_settings_not_the_composition(
+async def test_readyz_checks_the_stores_the_app_was_composed_with(
     target: E2eTarget, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``/readyz`` builds its checks from the environment on first use, not from the app.
+    """``/readyz`` checks the database the app reads, not the one the environment names now.
 
     In process the app's control database is the live PostgreSQL, and the environment then
-    names a closed port: the probe reports PostgreSQL failed while the admin routes keep
-    reading the database. On a stack every check answers ok.
+    names a closed port: the probe still reports PostgreSQL ok, as the admin routes do by
+    reading it. The probe answers 503 there because Temporal is a closed port. On a stack
+    every check answers ok.
 
-    Mutant killed: the readiness checks built from the composition's settings, which
-    would report the composition's PostgreSQL as ok.
+    Mutant killed: the readiness checks built from a fresh read of the environment, which
+    would report the closed port's failure.
     """
     admin = target.client("acl.admin")
     if target.mode is E2eMode.STACK:
@@ -520,7 +521,8 @@ async def test_readyz_reads_fresh_settings_not_the_composition(
             _forget_readiness(app)
 
     assert ready.status_code == httpx.codes.SERVICE_UNAVAILABLE
-    assert ready.json()["checks"]["postgres"] == "fail"
+    assert ready.json()["checks"]["postgres"] == "ok"
+    assert ready.json()["checks"]["temporal"] == "fail"
     assert projects.status_code == httpx.codes.OK
 
 

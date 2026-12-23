@@ -71,7 +71,7 @@ def _service(world: CanarySearchWorld) -> AppService:
     return AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type, return-value]  # a FakeRuntime stands in for the SDK
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type, return-value]  # a FakeRuntime stands in for the SDK
         ),
     )
 

@@ -45,7 +45,7 @@ def _service(runtime: object) -> AppService:
     return AppService(
         FakeComposition({"runtime": {"ready": True}}),
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: runtime,  # type: ignore[arg-type]  # a FakeRuntime stands in for the SDK
+            retrieval_runtime=lambda _settings, _access: runtime,  # type: ignore[arg-type]  # a FakeRuntime stands in for the SDK
         ),
     )
 
@@ -190,7 +190,7 @@ async def test_a_session_is_scoped_only_to_a_project_of_its_tenant() -> None:
     service = AppService(
         composition,
         factories=AppServiceFactories(
-            retrieval_runtime=lambda _settings: FakeRuntime(  # type: ignore[arg-type]  # a FakeRuntime stands in for the SDK
+            retrieval_runtime=lambda _settings, _access: FakeRuntime(  # type: ignore[arg-type]  # a FakeRuntime stands in for the SDK
                 FakeChatFacade(), FakeRetrievalFacade()
             ),
         ),
