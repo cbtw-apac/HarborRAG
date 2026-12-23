@@ -66,15 +66,52 @@ change applies from the next run on every worker, with no restart.
 
 ## Where the first connections come from
 
-`config/sources/connectors.yaml` is read once, when the API first starts on an install
-that holds no project and no connection yet. Its entries become connections in project
-`default` of the tenant that `HARBORRAG_TENANT_ID` names (`DEFAULT` unless set). Each
-YAML key becomes the connection's `connection_id` and its `source_key`, so the entry
-`jira-main` becomes the connection `default/jira-main`. The attempt is recorded, a
-failed one too, and the file is never read again. After that, change connections
-through the API or the `harborrag connections` commands. The file format is in
-[Connector configuration](configuration/connector-config.md); moving from 1.x is in
-[Upgrading](upgrading/README.md).
+The API imports `config/sources/connectors.yaml` on the first start of an empty
+installation. Each YAML key becomes a connection in its declared project or
+`default`, under `HARBORRAG_TENANT_ID`. For example, `jira-main` becomes
+`default/jira-main`. The API records the import attempt, including failures.
+See [Connector configuration](configuration/connector-config.md) for the file format.
+
+### Refresh imported connections
+
+The development Compose API rereads the file at startup to find environment
+mappings. For the shipped mappings, edit `env/.env.connector` and run
+`scripts/deployment/dev.sh up` to reload the API and worker environments.
+Restarting an existing container reuses its old environment. Set
+`HARBORRAG_REFRESH_CONNECTOR_ENVIRONMENT=false` to disable refresh.
+Outside development Compose the default is off.
+
+| Change | What happens at startup |
+| --- | --- |
+| Environment-backed settings | The API validates and saves changed values for enabled, import-managed connections in the same project. |
+| Missing or invalid values, including a list containing only commas or spaces | The API skips the whole connection. Its previous filters still apply. |
+| Worker token value | The worker reads the referenced variable at the start of a run. A successful authentication clears a previous authentication warning. |
+| New YAML entry, project reassignment or static setting | Use the connection management API or CLI to create or update the connection. |
+| Connection edited or deleted through the API or CLI | The operator’s changes take precedence. Deleted connections stay deleted. |
+| Missing or changed credential endpoint | [Supply the endpoint and credential together](#repair-a-credential-endpoint). |
+
+For custom mappings, put each non-secret variable in `env/.env.api` or explicitly
+pass it through the API service’s `environment` block in
+`deploy/compose/docker-compose.yml`. Keep connector tokens in `env/.env.connector`
+for the worker.
+
+### Repair a credential endpoint
+
+If a connection was imported without a URL, or the URL changed, the API logs
+`config.connector_refresh_endpoint_changed` when it detects the new destination.
+Verify the destination before supplying a credential. For example, to repair
+`default/jira-main`, prepare a connection body using the
+[save example](#3-save-the-connection). Include the correct URL, email and
+**all filters and settings you want to keep**. Omit `api_token` from the file.
+
+```bash
+harborrag connections update default/jira-main -f jira-main.yaml --secret-prompt api_token
+harborrag connections test default/jira-main
+```
+
+The prompt accepts the token without echoing it. This update stores the credential
+encrypted in the control database and transfers management of the connection to
+the operator. Use the API or CLI for subsequent edits.
 
 ## Before you start
 
@@ -187,13 +224,15 @@ these fields, `tenant_id` is your Microsoft Entra tenant, not a HarborRAG tenant
 
 The API cannot show the device-code sign-in prompt, so sign in from a terminal. On the
 local stack, put the connection's IDs in `env/.env.connector` as `MICROSOFT_TENANT_ID`
-and `MICROSOFT_CLIENT_ID`, then run:
+and `MICROSOFT_CLIENT_ID`, then run, with the tenant the connection belongs to (the
+`X-Tenant-Id` it was created with):
 
 ```bash
-scripts/deployment/dev.sh sharepoint-login
+scripts/deployment/dev.sh sharepoint-login --tenant <harborrag-tenant-id>
 ```
 
-It signs in inside the worker image and keeps the sign-in in the worker's
+Without `--tenant`, the sign-in is stored for the worker's `HARBORRAG_TENANT_ID`
+(`DEFAULT`), and a connection in any other tenant cannot use it. It signs in inside the worker image and keeps the sign-in in the worker's
 `harborrag-sharepoint-tokens` volume. Elsewhere, run the sign-in on a host whose
 `token_cache_path` the workers can also read:
 
@@ -404,6 +443,11 @@ One run: `ingestion_id`, `tenant_id`, `project_id`, `connection_id`, `mode`, `st
 `error_category`, `triggered_by`, `settings_revision`, `workflow_id`, `run_id`,
 `trace_id`, `links` (`temporal`, `grafana`, `langfuse`), `created_at`, `finished_at`.
 
+When a run is still active, this read checks its workflow. If it was terminated in
+Temporal, the run is recorded as `cancelled` with `finished_at` set. If Temporal cannot
+be reached, the stored status is returned and the next read can retry. Listing runs does
+not perform this check.
+
 `counters.processed` counts the documents the run published. `counters.skipped` counts
 three kinds:
 
@@ -560,6 +604,18 @@ A secret field accepts a value or a reference:
 | `"api_token": {"secret_ref": "env:JIRA_TOKEN"}` | A reference: the worker reads `JIRA_TOKEN` from its own environment when the run starts. Only `config/sources/connectors.yaml` and the `harborrag connections` commands can set one; the API answers `422` and asks for the value. |
 | The field left out, or its status sent back | The stored value or reference is kept. Re-saving a form without the key keeps it. |
 | `"api_token": null` | Refused with `422` and `required`; the stored value is kept. Every secret is required by its auth method, so switch `method` to drop it. |
+
+If a sync fails with `env_secret_unavailable`, check the worker log for
+`connections.env_secret_unavailable`. The reason is `unset` when the variable is
+absent and `empty` when it is blank or contains only whitespace. The worker logs
+only approved connector variable names. For a custom name, `env_var=hidden`
+means you need to check the reference in the connection configuration.
+Set the variable in the worker environment, recreate the worker and start a new sync.
+
+A missing stored secret or an unconfigured resolver stops ingestion with
+`secret_unavailable`. Neither failure triggers an automatic retry. An API connection
+test can also report `secret_unavailable` when only the worker has the variable.
+The API cannot determine whether the worker has it.
 
 A stored secret is kept only for the same auth method and the same endpoint. Switching
 `method` drops the old method's secrets, and they are deleted like a replaced secret.

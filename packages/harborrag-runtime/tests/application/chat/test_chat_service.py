@@ -89,6 +89,10 @@ async def test_chat_completion_attaches_access_metadata_and_projects_response() 
             "snippet": "HarborRAG is a retrieval-augmented generation platform.",
             "url": None,
             "page": None,
+            "document_version_id": None,
+            "document_kind": None,
+            "section_path": [],
+            "source_item_id": None,
         }
     ]
     assert set(response.data) == {

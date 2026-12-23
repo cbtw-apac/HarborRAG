@@ -265,6 +265,7 @@ async def test_document_context_reports_a_non_ok_outcome_and_a_window_only_outli
             "chunk_kind": ["text"],
             "section_path": ["Overview"],
             "citation_locator": {"page": 1},
+            "document": None,
         }
     ]
     assert result["completion"] == {

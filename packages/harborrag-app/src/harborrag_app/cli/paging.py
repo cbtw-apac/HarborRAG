@@ -9,6 +9,7 @@ import typer
 
 from harborrag_app.operations.schemas.connections import ConnectionPage, ProjectPage
 from harborrag_app.operations.schemas.ingestions import FailurePage, IngestionPage
+from harborrag_app.operations.schemas.schedules import SchedulePage
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 100
@@ -24,7 +25,7 @@ AllOption = Annotated[
 ]
 
 
-async def collect_pages[P: (ProjectPage, ConnectionPage, IngestionPage, FailurePage)](
+async def collect_pages[P: (ProjectPage, ConnectionPage, IngestionPage, FailurePage, SchedulePage)](
     fetch: Callable[[str | None], Awaitable[P]], *, cursor: str | None, follow: bool
 ) -> P:
     """Fetch one page, or with ``follow`` every page from ``cursor`` merged into one.

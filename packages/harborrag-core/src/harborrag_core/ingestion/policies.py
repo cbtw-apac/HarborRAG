@@ -32,6 +32,7 @@ from harborrag_core.ingestion.errors import (
     SourceUnavailableError,
     UnsupportedDocumentError,
 )
+from harborrag_core.ingestion.failure_details import DESTINATION_BLOCKED, public_failure_detail
 from harborrag_core.ingestion.states import (
     DocumentVersionState,
     FailureCategory,
@@ -262,11 +263,13 @@ class SafeFailure:
         category: Failure category.
         retryable: Whether the run may retry.
         code: Safe error code, free of document content.
+        detail: Approved destination policy guidance, or ``None`` for all other failures.
     """
 
     category: FailureCategory
     retryable: bool
     code: str
+    detail: str | None = None
 
 
 class IngestionFailureClassifier:
@@ -299,6 +302,9 @@ class IngestionFailureClassifier:
         rejected request, is never retried. The flag never makes a failure retryable.
         A source error it makes permanent, such as a 400 or a refused response, is
         ``INVALID_CONFIGURATION`` rather than ``TRANSIENT`` and keeps its code.
+
+        Only a known blocked destination can supply operator guidance. Other
+        exceptions may have similarly named attributes with unrelated content.
         """
         failure = self._classify(stage, error)
         if failure.retryable and getattr(error, "retryable", None) is False:
@@ -309,7 +315,10 @@ class IngestionFailureClassifier:
         """Classify ``error`` by its type and stage alone."""
         for error_type, category, retryable, code in self._known_failures:
             if isinstance(error, error_type):
-                return SafeFailure(category, retryable, code)
+                detail = (
+                    getattr(error, "safe_detail", None) if code == DESTINATION_BLOCKED else None
+                )
+                return SafeFailure(category, retryable, code, public_failure_detail(code, detail))
         if self._is_transient(error):
             return SafeFailure(
                 FailureCategory.TRANSIENT,

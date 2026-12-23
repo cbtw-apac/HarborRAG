@@ -55,6 +55,35 @@ What the catalog leaves out:
 The server also sends clients that show server-level `instructions` a short
 guide to which tool fits which question.
 
+## Document references
+
+Use the `document` object on each `vector_search` result, available
+`fetch_evidence` item and `get_document_context` chunk to group and cite passages.
+Search includes it even with `include_content: false`. Pass its `document_id`
+and `document_version_id` as `expected_document_id` and
+`expected_document_version_id` when fetching a chunk to pin the citation.
+
+| Fields | Meaning |
+| --- | --- |
+| `document_id`, `document_version_id` | Stable document ID and the indexed version that supplied this passage |
+| `document_kind`, `title`, `updated_at` | Document type, display title and source modification time |
+| `source_type`, `source_key`, `connection_id` | Connector type, native item key and ingestion connection |
+| `project_id` | HarborRAG source scope ID, which can differ from a provider's project ID |
+| `url`, `page`, `section_path` | HTTP(S) source link, first page and ordered headings |
+| `parent_document_id` | Attachment parent ID when the caller may see it. A retired parent's ID can remain visible while its content is unavailable. |
+
+Each reference includes all fields. Missing values are `null`, and absent
+headings are `[]`. Older indexes may lack details such as the title or kind.
+Search fills missing source identities when possible. Fetch and context read
+the reference from the canonical chunk. The source link and the citation
+locator's `uri` omit fragments and retain only page identifiers in the query
+(`pageId`, `sourcedoc` and `file`). A rejected link leaves `url` null and
+removes `uri` from the locator.
+
+Clients with strict output schemas should accept the new nullable `document`
+field. Search requires the key in each result. Unavailable and over-budget
+fetch items return `document: null`.
+
 ## When a tool call fails
 
 A failed call carries an error code that says whose problem it is. Over MCP the

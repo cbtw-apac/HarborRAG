@@ -16,6 +16,7 @@ from harborrag_core.models.chat import HarborChatRequest
 from harborrag_core.ports.config_store import ConfigProvider
 from harborrag_core.ports.conversation import ConversationHistoryRepository
 from harborrag_core.ports.usage import ModelUsageRepository
+from harborrag_engine.chat.scope import SOURCE_SCOPE_FILTER
 from harborrag_runtime.config.settings import RuntimeSettings
 from harborrag_runtime.memory import MemoryContext
 from harborrag_runtime.sdk import HarborRAG
@@ -66,6 +67,15 @@ class PreparedTurn:
     request: HarborChatRequest
     results: tuple[RetrievalResult, ...]
     context: MemoryContext
+    allowed_source_scopes: frozenset[str] | None = None
+
+
+def _allowed_source_scopes(filters: Mapping[str, object]) -> frozenset[str] | None:
+    """Return the resolved source restriction, or None for tenant-wide access."""
+    value = filters.get(SOURCE_SCOPE_FILTER)
+    if isinstance(value, str):
+        return frozenset((value,))
+    return frozenset(value) if isinstance(value, list) else None
 
 
 async def prepare_turn(
@@ -96,6 +106,8 @@ async def prepare_turn(
         if options.graph_search is None
         else options.graph_search
     )
+    effective_filters = filters if filters is not None else options.filters
+    allowed = _allowed_source_scopes(effective_filters)
     response = await search_documents(
         resources.runtime(),
         context,
@@ -104,13 +116,21 @@ async def prepare_turn(
         settings=resources.settings,
         observe_graph=graph_enabled,
         top_k=await chat_top_k(resources.config, identity, resources.settings),
-        filters=filters if filters is not None else options.filters,
+        filters=effective_filters,
         rerank=await chat_rerank(resources.config, identity),
     )
     results = relevant_results(
         response.results,
         minimum=resources.settings.chat_retrieval_min_relevance,
     )
+    if allowed is not None:
+        # Require positive scope membership before numbering or rendering any hit.
+        results = tuple(
+            result
+            for result in results
+            if isinstance(scope_id := result.metadata.get(SOURCE_SCOPE_FILTER), str)
+            and scope_id in allowed
+        )
     evidence = (
         ChatEvidence.prepare(
             replace(response, results=results),
@@ -119,7 +139,7 @@ async def prepare_turn(
             max_bytes=(
                 resources.settings.topology_retrieval_policy.max_context_tokens * _BYTES_PER_TOKEN
             ),
-            overlay=graph_enabled,
+            overlay=graph_enabled and allowed is None,
         )
         if results
         else None
@@ -132,4 +152,6 @@ async def prepare_turn(
         evidence=evidence,
         trace_id=options.trace_id,
     )
-    return PreparedTurn(request, evidence.passages if evidence is not None else results, context)
+    return PreparedTurn(
+        request, evidence.passages if evidence is not None else results, context, allowed
+    )

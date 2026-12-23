@@ -264,6 +264,14 @@ class IngestionOut(BaseModel):
         )
     )
     error_category: str | None
+    error_message: str | None = Field(
+        default=None,
+        description=(
+            "Operator-facing detail the failure declared safe to show, such as a blocked "
+            "destination naming the host and HARBORRAG_CONNECTOR_ALLOWED_HOSTS; unset for "
+            "every other failure, which stays in the worker's restricted logs"
+        ),
+    )
     triggered_by: TriggeredByOut
     settings_revision: str = Field(
         description="Fingerprint of the connection snapshot the run reads; empty before it starts"

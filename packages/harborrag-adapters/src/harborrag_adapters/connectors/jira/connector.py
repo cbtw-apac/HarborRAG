@@ -280,6 +280,7 @@ class JiraConnector(BaseConnector):
         metadata_payload = metadata.to_dict()
         metadata_payload["relations"] = list(record.metadata.get("relations") or ())
         metadata_payload["attachment_names"] = list(record.metadata.get("attachment_names") or ())
+        metadata_payload["url"] = issue_url(self.base_url, issue_key)
         document = RawDocument(
             id=record.id,
             source=issue_url(self.base_url, issue_key),

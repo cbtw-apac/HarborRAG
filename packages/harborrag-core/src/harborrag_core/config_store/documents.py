@@ -11,7 +11,11 @@ from dataclasses import dataclass
 from typing import Literal
 
 from harborrag_core.config_store.levels import SettingsLevel
-from harborrag_core.config_store.registry import SettingsRegistry, is_boot_only
+from harborrag_core.config_store.registry import (
+    RETIRED_PARSER_SETTINGS,
+    SettingsRegistry,
+    is_boot_only,
+)
 from harborrag_core.config_store.resolution import (
     EffectiveSettings,
     SettingChange,
@@ -21,7 +25,7 @@ from harborrag_core.config_store.resolution import (
 )
 from harborrag_core.contracts.errors import HarborValidationError
 
-SkipReason = Literal["boot_only", "reindex_required"]
+SkipReason = Literal["boot_only", "reindex_required", "retired"]
 _ABSENT = object()
 
 
@@ -77,6 +81,9 @@ def _split_skipped(
     kept: dict[str, object] = {}
     skipped: list[SkippedSetting] = []
     for key in sorted(body):
+        if key in RETIRED_PARSER_SETTINGS:
+            skipped.append(SkippedSetting(label, key, "retired"))
+            continue
         if is_boot_only(key):
             skipped.append(SkippedSetting(label, key, "boot_only"))
             continue
@@ -98,7 +105,7 @@ def plan_import(
 ) -> ImportPlan:
     """Plan the changes that make the stored overrides match ``document``.
 
-    Each level goes through ``plan_changes``. Boot-only keys, and reindex keys whose
+    Each level goes through ``plan_changes``. Retired and boot-only keys, and reindex keys whose
     value differs from the effective one, are skipped with a reason.
 
     Args:
@@ -159,13 +166,13 @@ def drift_keys(
 ) -> tuple[str, ...]:
     """Return the sorted keys whose file and stored values differ, in either direction.
 
-    Boot-only and reindex keys are ignored.
+    Retired, boot-only and reindex keys are ignored.
     """
     drifted: set[str] = set()
     for label in set(document.levels) | set(snapshot.overrides):
         declared = _present(document.levels.get(label, {}))
         stored = snapshot.overrides.get(label, {})
-        for key in declared.keys() | stored.keys():
+        for key in (declared.keys() | stored.keys()) - RETIRED_PARSER_SETTINGS:
             definition = registry.definitions.get(key)
             if is_boot_only(key) or (definition is not None and definition.applies == "reindex"):
                 continue

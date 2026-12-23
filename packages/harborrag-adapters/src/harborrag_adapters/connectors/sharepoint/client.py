@@ -35,7 +35,13 @@ from harborrag_adapters.connectors.rate_limiting import (
 )
 
 from .config import SharePointAuthMode, SharePointSiteConfig
-from .delegated import DELEGATED_SCOPE, LOGIN_HINT, DelegatedTokenCache, identity_url
+from .delegated import (
+    DELEGATED_SCOPE,
+    DelegatedTokenCache,
+    default_token_cache_path,
+    identity_url,
+    login_hint,
+)
 from .permissions import reject_broad_delegated_scopes, reject_broad_permissions
 
 logger = logging.getLogger("harborrag.adapters.connectors.sharepoint")
@@ -289,7 +295,8 @@ class _RequestsGraphClient:
         except AuthenticationError as exc:
             if cache is None:
                 raise
-            raise AuthenticationError(f"{exc}; {LOGIN_HINT}", status_code=exc.status_code) from exc
+            hint = login_hint(cache.harborrag_tenant_id)
+            raise AuthenticationError(f"{exc}; {hint}", status_code=exc.status_code) from exc
         try:
             payload = read_capped_json(response)
         except (ValueError, ResponseTooLargeError) as exc:
@@ -330,11 +337,30 @@ class _RequestsGraphClient:
         """Return the refresh token cache for device code auth, else ``None``."""
         if self.config.auth_mode != SharePointAuthMode.DEVICE_CODE:
             return None
+        path = Path(str(self.config.token_cache_path))
         return DelegatedTokenCache(
-            path=Path(str(self.config.token_cache_path)),
+            path=path,
             tenant_id=str(self.config.tenant_id),
             client_id=str(self.config.client_id),
+            harborrag_tenant_id=self._default_cache_tenant(path),
         )
+
+    def _default_cache_tenant(self, path: Path) -> str | None:
+        """Return the HarborRAG tenant when ``path`` is its default token file, else ``None``.
+
+        Sign-in errors then name the tenant to sign in for; a custom
+        ``token_cache_path`` is signed in with ``--token-cache-path`` instead.
+        """
+        tenant = self.config.harborrag_tenant_id
+        if not tenant:
+            return None
+        try:
+            default = default_token_cache_path(
+                tenant, str(self.config.tenant_id), str(self.config.client_id)
+            )
+        except ValueError:
+            return None
+        return tenant if default == path else None
 
     def _request_token(self, form: dict[str, str]) -> requests.Response:
         """POST for an OAuth token, retrying transient failures and 429/5xx.

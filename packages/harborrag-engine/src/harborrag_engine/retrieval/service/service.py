@@ -17,7 +17,9 @@ from harborrag_core.contracts.reader import (
     EntityFindRequest,
     EntityFindResponse,
 )
+from harborrag_core.domain.document_ref import draft_from_payload
 from harborrag_core.indexing import VectorFilter, VectorSearchResult
+from harborrag_core.ports.document_identity import DocumentIdentityLookup
 from harborrag_core.security import AccessContext
 from harborrag_core.storage import StorageOperationContext
 from harborrag_core.topology.search import RetrievalMode
@@ -43,6 +45,7 @@ from harborrag_engine.retrieval.service.contracts import (
     RetrievalTelemetry,
     RuntimeRetrievalReport,
 )
+from harborrag_engine.retrieval.service.document_refs import DocumentRefResolver
 from harborrag_engine.retrieval.service.entity_summary import split_facet_filters
 from harborrag_engine.retrieval.service.errors import no_entity_index, no_indexed_content
 from harborrag_engine.retrieval.service.evidence import (
@@ -114,6 +117,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         close_resources: tuple[CloseOperation, ...] = (),
         telemetry: RetrievalTelemetry | None = None,
     ) -> None:
+        """Wire search and canonical readers to the same publication and permission authorities."""
         self._sparse = resources.sparse_encoder
         self._graph = resources.graph_repository
         self._summaries = resources.summary_repository
@@ -128,6 +132,12 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
         self._permissions = RetrievalPermissions(resources.topology_repository)
         self._candidate_validator = ActiveVersionCandidateValidator(resources.active_versions)
         self._vector_repository = resources.vector_repository
+        self._document_refs = DocumentRefResolver(
+            resources.document_snapshots
+            if isinstance(resources.document_snapshots, DocumentIdentityLookup)
+            else None,
+            self._permissions,
+        )
         self._reader = ReaderRetrieval(
             ReaderResources(
                 vectors=resources.vector_repository,
@@ -139,6 +149,7 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 sources=resources.source_catalog,
                 graph=resources.graph_repository,
                 summaries=resources.summary_repository,
+                document_refs=self._document_refs,
             )
         )
         self._topology = TopologyRetrieval(
@@ -338,6 +349,9 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 else GraphObservation()
             )
         with step(RetrievalStep.ASSEMBLY):
+            # Resolve before the final build, publication and ACL checks. A slow
+            # identity lookup can overlap a revocation or a new publication.
+            loaded = await self._attach_documents(context, loaded)
             loaded, topology_diagnostics = await self._topology.finalize(
                 topology, loaded, context=context
             )
@@ -360,12 +374,13 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
             if reranker is not None:
                 results = await reranker.rerank(query, results)
                 direct = in_result_order(direct, results)
-            if selected.mode != RetrievalMode.FLAT:
+            if selected.mode == RetrievalMode.FLAT:
+                results = results[:top_k]
+            else:
                 results, tokens, excluded = select_evidence(
                     results, direct, top_k=top_k, policy=self._policy.topology
                 )
                 topology_diagnostics = budget_diagnostics(topology_diagnostics, tokens, excluded)
-            results = results[:top_k]
         if final_validation.rejected_count:
             observation = GraphObservation()
         duration_ms = (perf_counter() - started) * 1_000
@@ -409,6 +424,19 @@ class RuntimeRetrievalService(RuntimeGraphRetrievalMixin, RuntimeReaderRetrieval
                 duplicates_collapsed=diagnostics.collapsed_count + late_duplicates,
             ),
         )
+
+    async def _attach_documents(
+        self,
+        context: StorageOperationContext,
+        loaded: Sequence[tuple[VectorSearchResult, RetrievalResult]],
+    ) -> list[tuple[VectorSearchResult, RetrievalResult]]:
+        """Keep each hit paired with its own payload through enrichment and validation."""
+        drafts = [draft_from_payload(candidate.payload) for candidate, _ in loaded]
+        documents = await self._document_refs.resolve(context, drafts)
+        return [
+            (candidate, replace(result, document=document))
+            for (candidate, result), document in zip(loaded, documents, strict=True)
+        ]
 
     def _requested_reranker(
         self, options: RetrievalOptions, request_id: str

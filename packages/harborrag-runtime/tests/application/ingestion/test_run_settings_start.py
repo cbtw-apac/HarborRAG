@@ -61,7 +61,7 @@ _SUBMISSION = SourceSubmission(
 async def test_start_resolves_the_connection_run_settings() -> None:
     resolved = await (await _builder(_Provider())).resolve(_SUBMISSION)
 
-    assert resolved.run_settings == RunSettings("rev_4", None, 256, None)
+    assert resolved.run_settings == RunSettings("rev_4", chunk_max_tokens=256)
 
 
 @pytest.mark.asyncio
@@ -74,7 +74,7 @@ async def test_start_without_a_config_provider_pins_nothing() -> None:
 @pytest.mark.asyncio
 async def test_recovery_restores_pinned_settings() -> None:
     provider = _Provider()
-    pinned = RunSettings("rev_4", "docling", 256, 2)
+    pinned = RunSettings("rev_4", chunk_max_tokens=256, max_attempts=2)
     task = IngestionTask(
         task_id="run-1",
         source_scope_id="scope",
@@ -113,25 +113,25 @@ async def test_recovery_restores_pinned_settings() -> None:
 
 
 def test_recovery_runs_at_the_pinned_document_concurrency() -> None:
-    task = _stored_task(RunSettings("rev_4", None, None, 2))
+    task = _stored_task(RunSettings("rev_4", document_concurrency=2))
 
     assert source_from_task(task).document_concurrency == 2
 
 
 def test_recovery_without_a_pinned_concurrency_keeps_the_default() -> None:
-    task = _stored_task(RunSettings("rev_4", None, 256, None))
+    task = _stored_task(RunSettings("rev_4", chunk_max_tokens=256))
 
     assert source_from_task(task).document_concurrency == 8
 
 
 def test_recovery_runs_at_the_pinned_batch_size() -> None:
-    task = _stored_task(RunSettings("rev_4", None, None, None, None, None, 100))
+    task = _stored_task(RunSettings("rev_4", batch_size=100))
 
     assert source_from_task(task).batch_size == 100
 
 
 def test_recovery_without_a_pinned_batch_size_keeps_the_default() -> None:
-    task = _stored_task(RunSettings("rev_4", None, 256, None))
+    task = _stored_task(RunSettings("rev_4", chunk_max_tokens=256))
 
     assert source_from_task(task).batch_size == 200
 

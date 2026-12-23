@@ -390,6 +390,12 @@ class CanonicalTopology:
         """Return the requested documents that ``allowed_document_ids`` lists."""
         return set(document_ids) & set(await self.allowed_document_ids(tenant_id, access=access))
 
+    async def readable_document_ids(
+        self, tenant_id: str, document_ids: Sequence[str], *, access: object | None
+    ) -> set[str]:
+        """Return the requested documents that ``allowed_document_ids`` lists."""
+        return set(document_ids) & set(await self.allowed_document_ids(tenant_id, access=access))
+
 
 def record(chunk: str, document: str, version: str) -> VectorIndexRecord:
     """Build the indexed evidence point of ``chunk``, for ``chunk-1`` or ``chunk-2``."""

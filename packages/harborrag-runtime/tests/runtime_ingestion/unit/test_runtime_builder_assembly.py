@@ -76,8 +76,10 @@ def wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         model_telemetry_flags=[],
         config_paths=[],
     )
-    catalog = SimpleNamespace(build_harbor_parser=lambda: infra.parser)
-    monkeypatch.setattr(runtime_builder, "load_parser_catalog", lambda _path: catalog)
+    monkeypatch.setattr(
+        "harborrag_runtime.config.parsers.ParserCatalog.build_harbor_parser",
+        lambda self: infra.parser,
+    )
     monkeypatch.setattr(runtime_builder, "build_ingestion_control", lambda _s: infra.control)
     monkeypatch.setattr(runtime_builder, "build_object_store", lambda _s: infra.object_store)
     monkeypatch.setattr(runtime_builder, "build_vector_repository", lambda _s: infra.vectors)

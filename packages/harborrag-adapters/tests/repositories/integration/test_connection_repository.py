@@ -28,7 +28,7 @@ from harborrag_core.contracts.errors import (
     HarborPreconditionFailedError,
     HarborValidationError,
 )
-from harborrag_core.domain.connection import Connection, ConnectionBuilder
+from harborrag_core.domain.connection import Connection, ConnectionBuilder, ConnectionStatus
 from harborrag_core.domain.connection_snapshot import ConnectionSnapshot
 from harborrag_core.domain.project import Project
 from harborrag_core.domain.schedule import Schedule, SchedulePause
@@ -259,16 +259,28 @@ async def test_scoped_reads_hide_other_tenants_and_delete_is_idempotent(
 async def test_set_status_honours_its_from_status_guard(sessions: SessionFactory) -> None:
     await _projects(sessions, ("acme", "demo"))
     repository = SqlConnectionRepository(sessions)
-    await repository.put(_connection("tickets"))
-    key = {"tenant_id": "acme", "source_key": "demo/tickets"}
-
-    assert await repository.set_status(**key, status="error") is True
+    created, _ = await repository.put(_connection("tickets"))
+    assert await repository.set_status(
+        tenant_id=created.tenant_id, source_key=created.source_key, status="error"
+    )
     assert (
-        await repository.set_status(**key, status="active", only_from=frozenset({"needs_reauth"}))
+        await repository.set_status(
+            tenant_id=created.tenant_id,
+            source_key=created.source_key,
+            status="active",
+            only_from=frozenset({"needs_reauth"}),
+        )
         is False
     )
-    assert await repository.set_status(**key, status="active", only_from=frozenset({"error"}))
-    stored = await repository.get_by_source_key(**key)
+    assert await repository.set_status(
+        tenant_id=created.tenant_id,
+        source_key=created.source_key,
+        status="active",
+        only_from=frozenset({"error"}),
+    )
+    stored = await repository.get_by_source_key(
+        tenant_id=created.tenant_id, source_key=created.source_key
+    )
     assert stored is not None and stored.status == "active" and stored.version == 1
 
 
@@ -389,3 +401,64 @@ def test_0041_backfills_unique_connection_ids_and_splits_legacy_config(tmp_path:
     assert '"page_size": 50' in str(restored["s1"]["config_json"])
     assert "connection_id" not in restored["s1"]
     assert "method" not in str(restored["s1"]["config_json"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["deleting", "needs_reauth"])
+async def test_refresh_rejects_a_concurrent_status_change(
+    sessions: SessionFactory, status: ConnectionStatus
+) -> None:
+    await _projects(sessions, ("acme", "demo"))
+    repository = SqlConnectionRepository(sessions)
+    original, _ = await repository.put(_connection("tickets"))
+    detail = {"job_id": "job-1", "purge": True} if status == "deleting" else {"reason": "expired"}
+    await repository.set_status(
+        tenant_id="acme", source_key=original.source_key, status=status, detail=detail
+    )
+    with pytest.raises(HarborPreconditionFailedError):
+        await repository.put(
+            original, expected_version=original.version, expected_status=original.status
+        )
+    saved = await repository.get_by_id(original.id, tenant_ids=None)
+    assert saved is not None
+    assert (saved.status, saved.status_detail, saved.version) == (status, detail, original.version)
+
+
+@pytest.mark.asyncio
+async def test_refresh_keeps_latest_detail_when_status_is_unchanged(
+    sessions: SessionFactory,
+) -> None:
+    await _projects(sessions, ("acme", "demo"))
+    repository = SqlConnectionRepository(sessions)
+    original, _ = await repository.put(
+        ConnectionBuilder.from_existing(_connection("tickets"))
+        .status("needs_reauth", {"reason": "expired"})
+        .build()
+    )
+    await repository.set_status(
+        tenant_id="acme",
+        source_key=original.source_key,
+        status="needs_reauth",
+        detail={"reason": "revoked"},
+    )
+    changed = ConnectionBuilder.from_existing(original).config({"project_keys": ["ENG"]}).build()
+    saved, _ = await repository.put(
+        changed, expected_version=original.version, expected_status=original.status
+    )
+    assert saved.config == changed.config
+    assert saved.status_detail == {"reason": "revoked"}
+
+
+@pytest.mark.asyncio
+async def test_refresh_cannot_overwrite_a_recreated_connection(sessions: SessionFactory) -> None:
+    await _projects(sessions, ("acme", "demo"))
+    repository = SqlConnectionRepository(sessions)
+    original, _ = await repository.put(_connection("tickets"))
+    await repository.delete(tenant_id="acme", project_id="demo", connection_id="tickets")
+    replacement, _ = await repository.put(_connection("tickets"))
+    assert original.id != replacement.id
+    with pytest.raises(HarborPreconditionFailedError):
+        await repository.put(
+            original, expected_version=original.version, expected_status=original.status
+        )
+    assert await repository.get_by_id(replacement.id, tenant_ids=None) == replacement

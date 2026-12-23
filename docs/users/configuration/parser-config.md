@@ -10,8 +10,9 @@ pictures) through an external OCR server; alternatives stay in it as commented b
 > edit to `config/ingestion/parsers.yaml` reprocesses every connection's documents on
 > its next sync; see
 > [What reprocesses on the next sync](runtime-settings.md#what-reprocesses-on-the-next-sync).
-> To change the PDF engine or OCR per tenant, project or connection, use the `parsing.*`
-> [runtime settings](runtime-settings.md#settings-and-their-levels) instead.
+> The PDF engine, page limit and OCR options apply to every tenant, project and
+> connection. Restart the API and worker after changing the mounted catalog.
+> Rebuild and redeploy images that bundle the file.
 
 ## When the file is checked
 
@@ -19,6 +20,10 @@ The API and the ingestion worker load the file at startup and stop with a
 configuration error if it is invalid. If it is missing, the worker does not start; the
 API starts with a warning but cannot start an ingestion until the file exists.
 `harborrag doctor` runs the same check (`parsers catalog`) without starting either.
+Each runtime computes its processing identity from the same bytes it loads on the
+first successful read. Editing the file or replacing a symlink leaves the loaded
+catalog and its identity unchanged until restart.
+
 Loading rejects a field, parser type, backend or setting the format does not have; a
 setting the selected parser or backend does not support; a value a `pdf` or `image`
 parser setting, or a LiteParse or MinerU engine setting, does not accept (Docling and
@@ -126,11 +131,17 @@ pdf-layout:            # under parsers:
 
 Backends: `pymupdf`, `docling`, `liteparse`, `mineru`, `paddleocr`. Backend settings
 are strict, so switching `backend` means replacing its `settings` too. Instead of
-`engines` (not both), a definition can name a built-in `profile`: `liteparse` (the
+`engines` (not both), a definition can name a built-in `settings.profile`: `liteparse` (the
 default when neither is set: LiteParse, then PyMuPDF), `fast`, `balanced`, `ocr`,
-`ocr_first`, `quality` or `scientific`. To use Docling per tenant, project or
-connection, see the `parsing.pdf_parser`
-[runtime setting](runtime-settings.md#what-reprocesses-on-the-next-sync).
+`ocr_first`, `quality` or `scientific`.
+
+### Use Docling for PDFs
+
+Enable the `pdf-docling` definition in the catalog and disable `pdf-liteparse` to use
+Docling alone. Install `harborrag-adapters[pdf-docling]` in the worker image. Restart
+the API and worker with the same catalog and ingest a test PDF. The worker imports
+Docling when it first builds the converter during parsing. A missing dependency can
+therefore cause document failures even after a successful startup.
 
 ## Images
 

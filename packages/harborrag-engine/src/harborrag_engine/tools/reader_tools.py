@@ -152,6 +152,9 @@ class GetDocumentContextTool(ReaderTool):
                             "chunk_kind": list(item.chunk_kind),
                             "section_path": list(item.section_path),
                             "citation_locator": item.citation_locator,
+                            "document": (
+                                item.document.to_dict() if item.document is not None else None
+                            ),
                         }
                         for item in response.chunks
                     ],

@@ -69,6 +69,11 @@ def test_development_entrypoint_orchestrates_explicit_components() -> None:
             " python -m harborrag_adapters.connectors.sharepoint.login",
         ),
         (
+            ("sharepoint-login", "--tenant", "acme"),
+            "Signing in to SharePoint for the worker",
+            "harborrag_adapters.connectors.sharepoint.login --harborrag-tenant acme",
+        ),
+        (
             ("sharepoint-login", "--logout"),
             "Signing in to SharePoint for the worker",
             "harborrag_adapters.connectors.sharepoint.login --logout",

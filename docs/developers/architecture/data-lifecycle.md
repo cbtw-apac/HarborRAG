@@ -85,18 +85,25 @@ command or route of its own. Every request follows the same direct path:
 3. The retrieval engine queries Qdrant in the dense, sparse or hybrid lane.
 4. Each candidate's `document_version_id` is checked against the active-version state in
    PostgreSQL.
-5. Just before returning, runtime checks the loaded candidates against the active pointer
-   and the permissions again, so a publication that advances in the meantime cannot expose a
-   superseded version. Inactive, superseded, unauthorized or malformed candidates are
-   removed.
-6. Each result's text and citation fields come from the vector payload. Chat can rerank the
-   results at this point.
-7. Optional graph observation adds bounded structural context from FalkorDB, as diagnostics
-   rather than extra evidence.
+5. Optional graph observation adds bounded structural diagnostics from FalkorDB.
+6. The engine reads text and citations from the vector payload. It batches missing source
+   identities and attachment parent keys into one tenant-scoped lookup, then checks the
+   caller's access to parent IDs separately.
+7. After enrichment the engine checks active versions and permissions again. It removes
+   inactive, superseded, unauthorized or malformed candidates before optional reranking.
+   Topology passage budgets include the document reference.
 8. Results return normalized provenance and evidence, never raw provider responses.
 
-To read a chunk's full canonical text, the MCP `fetch_evidence` tool and document-context
-reads load it from the immutable artifacts and authorize it again.
+The MCP `fetch_evidence` and `get_document_context` tools read both text and document
+references from the immutable chunk artifacts. They recheck publication and permissions
+after resolving the references.
+
+Custom `TopologySearchPort` adapters must implement `readable_document_ids` for parent
+IDs. Apply the same tenant and access checks as `authorized_document_ids`, including
+retired documents for ID visibility only. Content release still requires an active version.
+An optional `DocumentIdentityLookup` on the snapshot reader resolves parents within the
+same tenant, connector and connection. If a lookup fails, the reader withholds unresolved
+IDs and keeps the available citation fields.
 
 The central visibility check is:
 

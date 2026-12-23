@@ -126,6 +126,7 @@ class SqlConnectionRepository:
         connection: Connection,
         *,
         expected_version: int | None = None,
+        expected_status: ConnectionStatus | None = None,
         create_only: bool = False,
     ) -> tuple[Connection, ConnectionPutOutcome]:
         """Create or overwrite a connection under the port's precondition rules."""
@@ -139,7 +140,7 @@ class SqlConnectionRepository:
                     )
                 )
                 if row is None:
-                    if expected_version is not None:
+                    if expected_version is not None or expected_status is not None:
                         raise HarborPreconditionFailedError("connection does not exist")
                     row = _new_row(connection)
                     session.add(row)
@@ -149,7 +150,7 @@ class SqlConnectionRepository:
                     raise HarborPreconditionFailedError("connection already exists")
                 if expected_version is not None and expected_version != row.version:
                     raise HarborPreconditionFailedError("connection version does not match")
-                updated = await _swap(session, row, connection)
+                updated = await _swap(session, row, connection, expected_status)
                 return updated, "overwritten"
         except IntegrityError as error:
             raise _integrity_conflict(create_only) from error
@@ -314,15 +315,27 @@ def _new_row(connection: Connection) -> SourceRow:
     )
 
 
-async def _swap(session: AsyncSession, row: SourceRow, connection: Connection) -> Connection:
+async def _swap(
+    session: AsyncSession,
+    row: SourceRow,
+    connection: Connection,
+    expected_status: ConnectionStatus | None,
+) -> Connection:
     """Overwrite mutable columns only if ``row.version`` is still current."""
     read_version = row.version
+    statement = sa.update(SourceRow).where(
+        SourceRow.id == row.id, SourceRow.version == read_version
+    )
+    if expected_status is not None:
+        # Worker health and deletion transitions do not advance the version.
+        statement = statement.where(
+            SourceRow.status == expected_status, SourceRow.id == connection.id
+        )
+
     result = cast(
         CursorResult[Any],
         await session.execute(
-            sa.update(SourceRow)
-            .where(SourceRow.id == row.id, SourceRow.version == read_version)
-            .values(
+            statement.values(
                 source_type=connection.source_type,
                 name=connection.name,
                 credentials=dict(connection.credentials),
@@ -331,12 +344,13 @@ async def _swap(session: AsyncSession, row: SourceRow, connection: Connection) -
                 secret_refs=list(connection.secret_refs),
                 schedule=connection.schedule,
                 status=connection.status,
-                status_detail=connection.status_detail,
+                status_detail=SourceRow.status_detail
+                if expected_status == connection.status
+                else connection.status_detail,
                 version=read_version + 1,
                 updated_by=connection.updated_by,
                 updated_at=connection.updated_at,
-            )
-            .execution_options(synchronize_session=False)
+            ).execution_options(synchronize_session=False)
         ),
     )
     if result.rowcount != 1:

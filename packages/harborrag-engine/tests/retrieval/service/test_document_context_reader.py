@@ -159,6 +159,7 @@ def _reader(
         topology=topology if topology is not None else Topology(),
         snapshots=snapshots if snapshots is not None else Snapshots(),
         chunks=chunks if chunks is not None else _default_chunks(),
+        document_refs=None,
     )
     return DocumentContextReader(resources)  # type: ignore[arg-type]
 
@@ -171,7 +172,9 @@ async def _read(reader: DocumentContextReader, **options: object):
 @pytest.mark.asyncio
 async def test_a_reader_without_snapshots_is_not_configured() -> None:
     reader = DocumentContextReader(
-        SimpleNamespace(topology=Topology(), snapshots=None, chunks=_default_chunks())  # type: ignore[arg-type]
+        SimpleNamespace(
+            topology=Topology(), snapshots=None, chunks=_default_chunks(), document_refs=None
+        )  # type: ignore[arg-type]
     )
 
     with pytest.raises(HarborCapabilityError, match="document context reader is not configured"):
@@ -304,7 +307,9 @@ async def test_a_window_fails_closed_when_access_or_publication_does_not_hold(
 @pytest.mark.asyncio
 async def test_a_reader_without_topology_never_releases_a_document() -> None:
     reader = DocumentContextReader(
-        SimpleNamespace(topology=None, snapshots=Snapshots(), chunks=_default_chunks())  # type: ignore[arg-type]
+        SimpleNamespace(
+            topology=None, snapshots=Snapshots(), chunks=_default_chunks(), document_refs=None
+        )  # type: ignore[arg-type]
     )
 
     response = await _read(reader)

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+import json
+from dataclasses import asdict, replace
 
 import pytest
 
@@ -128,3 +129,34 @@ async def test_runtime_budget_is_enforced_after_final_authority_checks():
     assert report.results == ()
     assert report.diagnostics.topology.budget_excluded == 2
     assert "context_budget_excluded_passages" in report.evidence.coverage_gaps
+
+
+@pytest.mark.asyncio
+async def test_the_passage_budget_counts_the_document_reference_of_each_packet():
+    def runtime(limit: int) -> RuntimeRetrievalService:
+        return RuntimeRetrievalService(
+            resources=replace(
+                resources(vectors=TopologyVectors(), active_versions=ActiveVersions()),
+                topology_repository=CanonicalTopology(),
+            ),
+            policy=replace(policy(), topology=TopologyRetrievalPolicy(max_context_tokens=limit)),
+        )
+
+    def size(results) -> int:
+        return sum(
+            len(json.dumps(asdict(item), ensure_ascii=False, default=str).encode())
+            for item in results
+        )
+
+    async def retrieve(limit: int):
+        return await runtime(limit).retrieve("dependencies", tenant_id="tenant-1", options=LOCAL)
+
+    full = await retrieve(100000)
+    assert len(full.results) == 2
+    assert all(item.document is not None for item in full.results)
+    assert full.diagnostics.topology.context_tokens == size(full.results)
+
+    tight = await retrieve(size(full.results) - 1)
+    assert len(tight.results) == 1
+    assert tight.diagnostics.topology.budget_excluded == 1
+    assert tight.diagnostics.topology.context_tokens == size(tight.results)

@@ -5,7 +5,12 @@ from __future__ import annotations
 import pytest
 
 from harborrag_core.ingestion import ProcessingProfile
-from harborrag_engine.ingestion.maintenance.reindex_plan import ReindexPlan
+from harborrag_engine.ingestion.maintenance.reindex_plan import (
+    ReindexPlan,
+    processing_profile_from_canonical,
+)
+
+from .chunking_helpers import make_document
 
 
 def _profile(**updates: str) -> ProcessingProfile:
@@ -49,6 +54,7 @@ def test_reindex_plan_selects_only_stale_lanes(
     updates: dict[str, str],
     expected: tuple[bool, bool, bool, bool, bool],
 ) -> None:
+    """Rebuild only the lanes affected by a processing profile change."""
     plan = ReindexPlan.between(_profile(), _profile(**updates))
 
     assert (
@@ -61,7 +67,42 @@ def test_reindex_plan_selects_only_stale_lanes(
 
 
 def test_connector_free_plan_rejects_parser_and_normalizer_changes() -> None:
+    """Require replay when canonical inputs change."""
     with pytest.raises(ValueError, match="raw-artifact replay"):
         ReindexPlan.between(_profile(), _profile(parser_profile="parser-v2"))
     with pytest.raises(ValueError, match="raw-artifact replay"):
         ReindexPlan.between(_profile(), _profile(normalizer_version="canonical-v2"))
+
+
+def test_reindex_requires_fresh_fetch_for_legacy_confluence_pages() -> None:
+    """Reject a stored page that predates ownership and publisher capture."""
+    legacy = make_document(
+        [],
+        source="confluence",
+        content_type="confluence_page",
+        extra={"page_id": "42", "processing_profile": _profile().model_dump(mode="json")},
+    )
+    with pytest.raises(ValueError, match="fresh Confluence fetch"):
+        processing_profile_from_canonical(legacy)
+
+
+@pytest.mark.parametrize(
+    ("content_type", "metadata"),
+    [
+        ("confluence_page", {"page_owner": None, "page_contributors": []}),
+        ("confluence_page", {"page_owner": "Ada", "page_contributors": ["Grace"]}),
+        ("application/pdf", {}),
+        ("jira_issue", {}),
+    ],
+)
+def test_reindex_accepts_current_pages_and_unrelated_documents(
+    content_type: str, metadata: dict[str, object]
+) -> None:
+    """Allow an explicitly empty publisher list and preserve other document types."""
+    document = make_document(
+        [],
+        content_type=content_type,
+        extra={**metadata, "processing_profile": _profile().model_dump(mode="json")},
+    )
+    current = processing_profile_from_canonical(document)
+    assert ReindexPlan.between(current, _profile(chunk_strategy="chunks-v2")).rebuild_chunks

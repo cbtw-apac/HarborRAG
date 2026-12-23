@@ -96,7 +96,7 @@ def test_load_builds_raw_document_comments_attachments_and_changelog(caplog):
     ]
     assert len(processed_attachments) == 1
     assert "attachments_summary" not in document.metadata
-    assert "url" not in document.metadata
+    assert document.metadata["url"] == f"{CLOUD_BASE}/browse/ENG-1"
     assert document.metadata["changelog"][0]["items"][0]["field"] == "status"
     assert client.get_calls[0][1]["fields"] == "*all"
     assert "names" in client.get_calls[0][1]["expand"]

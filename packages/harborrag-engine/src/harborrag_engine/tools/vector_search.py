@@ -75,7 +75,13 @@ def _meets(result: RetrievalResult, threshold: float) -> bool:
 def _results(
     response: RetrievalResponse, threshold: float = 0.0, *, include_content: bool = True
 ) -> list[dict[str, object]]:
-    results = [asdict(result) for result in response.results if _meets(result, threshold)]
+    results = []
+    for hit in response.results:
+        if not _meets(hit, threshold):
+            continue
+        result = asdict(hit)
+        result["document"] = hit.document.to_dict() if hit.document is not None else None
+        results.append(result)
     for result in results:
         if not include_content:
             result.pop("text", None)

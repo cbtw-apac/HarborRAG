@@ -37,7 +37,7 @@ from harborrag_runtime.config.connectors.models import (
 )
 from harborrag_runtime.config.errors import ConnectorConfigurationError
 from harborrag_runtime.config_store.run_settings import RunSettingsResolver
-from harborrag_runtime.connections import SecretResolver
+from harborrag_runtime.connections.secrets import EnvSecretUnavailableError, SecretResolver
 
 logger = logging.getLogger("harborrag.runtime.ingestion.connections")
 
@@ -116,6 +116,7 @@ class ConnectionResolver:
         *,
         run_settings: RunSettingsResolver | None = None,
     ) -> None:
+        """Use the supplied repositories to capture each run's configuration."""
         self._connections = connections
         self._revisions = revisions
         self._run_settings = run_settings
@@ -354,6 +355,7 @@ class ConnectorPool:
         rate_limiter: ConnectorRateLimiter | None = None,
         capacity: int = DEFAULT_POOL_CAPACITY,
     ) -> None:
+        """Start with an empty cache and the worker's connector dependencies."""
         self._revisions = revisions
         self._secrets = secrets
         self._parser = parser
@@ -438,9 +440,21 @@ class ConnectorPool:
     ) -> HarborConnector:
         """Load the snapshot, resolve its secrets and construct the connector."""
         snapshot = await self.snapshot(tenant_id=tenant_id, configuration_fingerprint=fingerprint)
-        secret_values = await self._secrets.resolve_credentials(
-            snapshot.credentials, tenant_id=tenant_id
-        )
+        try:
+            secret_values = await self._secrets.resolve_credentials(
+                snapshot.credentials, tenant_id=tenant_id
+            )
+        except EnvSecretUnavailableError as error:
+            # The API can legitimately lack a variable that the worker has.
+            log_event(
+                logger,
+                "connections.env_secret_unavailable",
+                level=logging.WARNING,
+                hint="Check the env reference, set the variable and recreate the worker",
+                env_var=error.safe_name,
+                reason=error.reason,
+            )
+            raise
         connector = await asyncio.to_thread(
             build_connector,
             snapshot,
@@ -501,6 +515,7 @@ class ConnectionHealth:
     """
 
     def __init__(self, connections: ConnectionRepositoryPort | None) -> None:
+        """Disable health updates when the worker has no connection repository."""
         self._connections = connections
 
     async def record_failure(

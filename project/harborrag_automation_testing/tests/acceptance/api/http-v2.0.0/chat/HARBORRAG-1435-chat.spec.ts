@@ -465,7 +465,7 @@ test.describe('HARBORRAG-1435 Minimal chat', () => {
 
     const streamedText = frames
       .filter((frame) => frame.event === 'message.delta')
-      .map((frame) => (frame.data as { text?: string }).text ?? '')
+      .map((frame) => (frame.data as { content?: string }).content ?? '')
       .join('');
     expect(streamedText.length).toBeGreaterThan(0);
 

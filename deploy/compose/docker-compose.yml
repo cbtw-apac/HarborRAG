@@ -12,6 +12,7 @@ services:
       - path: ${HARBORRAG_MODEL_ENV_FILE:-../../env/.env.models}
         required: false
     environment:
+      HARBORRAG_REFRESH_CONNECTOR_ENVIRONMENT: "${HARBORRAG_REFRESH_CONNECTOR_ENVIRONMENT:-true}"
       HARBORRAG_ENV: ${HARBORRAG_ENV:-dev}
       HARBORRAG_HOST: 0.0.0.0
       HARBORRAG_PORT: "8000"

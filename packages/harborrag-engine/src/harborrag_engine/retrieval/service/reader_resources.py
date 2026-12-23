@@ -11,6 +11,7 @@ from harborrag_core.topology.search import TopologySearchPort
 from harborrag_engine.retrieval import ActiveVersionCandidateValidator
 
 from .contracts import DocumentSnapshotReader, KnowledgeGraphReader, SourceCatalogReader
+from .document_refs import DocumentRefResolver
 from .permissions import RetrievalPermissions
 
 
@@ -26,6 +27,7 @@ class ReaderResources:
         snapshots: Active document snapshot reader, when configured.
         chunks: Immutable chunk artifact reader.
         sources: Readable source catalog, when configured.
+        document_refs: Completes document references; ``None`` leaves legacy gaps null.
     """
 
     vectors: VectorRepositoryPort
@@ -37,3 +39,4 @@ class ReaderResources:
     sources: SourceCatalogReader | None
     graph: KnowledgeGraphReader | None
     summaries: SummaryReaderPort | None = None
+    document_refs: DocumentRefResolver | None = None

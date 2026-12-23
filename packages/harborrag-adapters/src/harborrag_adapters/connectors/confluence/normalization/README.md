@@ -19,6 +19,17 @@ fails to parse:
 The document's provenance records the representation used (`body_representation`) and
 any recoverable warnings (`parser_warnings`).
 
+## Ownership and upgrades
+
+Cloud pages use the current owner from `history.ownedBy`. If the response omits
+ownership, `page_owner` stays unset on chunks. Publisher display names are trimmed
+and deduplicated in API order. Text and table chunks carry the publisher list.
+
+Fetch existing pages again from Confluence before running connector-free reindexing.
+Older canonical pages lack `page_contributors`, and their saved API responses may
+lack the required expansions. Reindexing rejects those pages. An empty list on a
+freshly normalized page is valid.
+
 ## Page structure
 
 The canonical block tree keeps headings, sections, tabs, expands, panels, macros,
