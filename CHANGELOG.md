@@ -74,6 +74,10 @@ server, and give each deployment its own Temporal namespace.
 
 ### Security
 
+#### harborrag-mcp-server
+
+- `--local-stack-root` and `--env-file` no longer put the Postgres owner and MinIO root credentials or `HARBORRAG_SECRETS_ENCRYPTION_KEY` in the server's environment. The server never used them. A value exported in the shell that starts it is kept.
+
 #### harborrag-adapters
 
 - **Breaking.** SharePoint refuses a connection whose `site_id` and `site_url` (or `hostname` and `site_path`) name different sites. Its connection test fails and its ingestion stops at discovery, with or without `allowed_sites`. Before, such a connection read the `site_id` site and labelled it with the `site_url` host. Set only one of them, or make both name the same site.
