@@ -118,7 +118,8 @@ of the smoke helpers. Run the scripts with the workspace's Python environment.
 The scripts read credentials from the git-ignored `env/` folder, which
 `scripts/deployment/dev.sh bootstrap` creates from the templates in `env-example/`; first-time
 setup is in the [Quick Start](../../getting-started/quick-start.md). Connector checks read
-`env/.env.connector` and `env/.env.parser`. Model and repository checks read the file that
+`env/.env.connector` and `env/.env.parser`, or only the file `HARBOR_SMOKE_ENV_FILE` names
+when it is set. Model and repository checks read the file that
 `HARBOR_SMOKE_ENV_FILE` names, or a repository-root `.env` when it is unset, and never replace
 a variable you already exported. Never commit populated files.
 
@@ -130,13 +131,14 @@ python packages/harborrag-adapters/tests/connectors/smoke/jira.py
 python packages/harborrag-adapters/tests/connectors/smoke/run_all.py
 ```
 
-Model checks:
+Model checks need a provider for each family, which `env/.env.models` does not set. Put the
+values in a file of their own, as the [model smoke
+README](../../../packages/harborrag-adapters/tests/models/smoke/README.md) describes:
 
 ```bash
-export HARBOR_SMOKE_ENV_FILE=env/.env.models
-python packages/harborrag-adapters/tests/models/smoke/chat.py
-python packages/harborrag-adapters/tests/models/smoke/embed.py
-python packages/harborrag-adapters/tests/models/smoke/rerank.py
+HARBOR_SMOKE_ENV_FILE=env/.env.models-smoke python packages/harborrag-adapters/tests/models/smoke/chat.py
+HARBOR_SMOKE_ENV_FILE=env/.env.models-smoke python packages/harborrag-adapters/tests/models/smoke/embed.py
+HARBOR_SMOKE_ENV_FILE=env/.env.models-smoke python packages/harborrag-adapters/tests/models/smoke/rerank.py
 ```
 
 Parser check, on a PDF of your own:

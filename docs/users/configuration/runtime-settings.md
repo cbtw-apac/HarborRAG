@@ -50,8 +50,8 @@ single value matches what runs use today; see
   only on Jira and Confluence) and never adds a type: `md`, `markdown`, `txt`, `pdf`,
   `docx`, `doc`, `epub`, `odt`, `pptx`, `csv`, `xlsx`, `png`, `jpg`, `jpeg`, `html` (dot
   and case optional). A list sharing no type with the connection's fails the run. As
-  with [File type filters](../connections.md#file-type-filters), a full sync removes
-  documents of dropped types; an incremental sync leaves them.
+  with [File type filters](../connections.md#file-type-filters), documents of
+  dropped types are removed after two completed runs in a row.
 - `chunking.max_tokens` caps `maximum_tokens` of every profile in
   `config/ingestion/chunking.yaml`; route chunks keep their 512-token cap.
 - `chunking.overlap_tokens` sets every profile's overlap, kept below its
@@ -128,8 +128,8 @@ set; see
   `score_threshold` compare against. A rerank provider error fails the retrieval.
 - `PATCH` and `harborrag settings import` refuse `true` with `422 validation_error`
   (`field = "retrieval.rerank"`) unless the catalog names a rerank model.
-- The API reads the rerank model at startup: restart it after you set or remove
-  `HARBORRAG_RERANKER_MODEL`. If the model is gone while the override is on, chat
+- The API reads the rerank model at startup: recreate its container after you set or
+  remove `HARBORRAG_RERANKER_MODEL`. If the model is gone while the override is on, chat
   serves retrieval order and logs a warning per turn.
 
 ## What reprocesses on the next sync
@@ -228,17 +228,17 @@ and skip boot-only keys and the four [retired parser settings](../upgrading/2.0.
 Retired rows stay in storage but are excluded from active settings, drift checks and
 exports. Pruning leaves these rows and their revision history intact.
 
-`harborrag settings export --level tenant --file settings.yaml`
-writes registry keys only (stdout without `--file`; every level without
-`--level`), skipping overrides of deleted projects or connections with a note on
-stderr. Both take global options such as `-o json` and `--tenant` (default:
-`HARBORRAG_TENANT_ID`, else the profile's tenant, else the tenant in `env/.env.api`,
-else `DEFAULT`). Imports are logged under the operator's `user@host`.
-`import --apply` into a tenant with no data asks before creating it; without a
-terminal it exits 2 unless you pass `--yes`. From a repository checkout,
-`settings import --apply` and `settings export --file` refuse the local SQLite control
-database until `HARBORRAG_CONTROL_DB_URL` points at the stack's Postgres; see
-[Run from a repository checkout](../cli-reference/README.md#run-from-a-repository-checkout).
+`harborrag settings export --level tenant --file settings.yaml` writes registry keys
+only (stdout without `--file`; every level without `--level`), skipping overrides of
+deleted projects or connections with a note on stderr. Both take global options such as
+`-o json` and `--tenant` (default: `HARBORRAG_TENANT_ID`, else the profile's tenant,
+else the tenant in `env/.env.api`, else `DEFAULT`). Imports are logged under the
+operator's `user@host`. `import --apply` into a tenant with no data asks before creating
+it; without a terminal it exits 2 unless you pass `--yes`. From a repository checkout,
+`settings import --apply` refuses the local SQLite control database until
+`HARBORRAG_CONTROL_DB_URL` points at the stack's Postgres; `settings export` only reads,
+so it runs there too. See [Run from a repository
+checkout](../cli-reference/README.md#run-from-a-repository-checkout).
 
 ## Propagation and outages
 

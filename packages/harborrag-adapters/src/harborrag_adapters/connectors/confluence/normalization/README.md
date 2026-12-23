@@ -9,8 +9,8 @@ caller of the page normalizer, and `discovery.py` uses `schemas.space_identity`.
 
 `ConfluencePageNormalizer.normalize(page)` in `page.py` is a pure transformation from a
 `ConfluencePageInput` (`schemas.py`) to the core `Document` contract. It tries the
-page's body representations in this order, moving on when one is missing or, for ADF,
-fails to parse:
+page's body representations in this order, moving on when one is missing or fails to
+parse:
 
 1. ADF, the Atlassian Document Format (`adf.py`).
 2. Storage format (`markup.py`).

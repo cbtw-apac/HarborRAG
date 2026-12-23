@@ -110,7 +110,8 @@ What a turn may read:
     }
   ],
   "usage": {"mode": "classic", "reasoning": "off", "steps": 1, "prompt_tokens": 3120,
-            "completion_tokens": 284, "reasoning_tokens": 0, "cost_usd": 0.0041}
+            "completion_tokens": 284, "reasoning_tokens": 0, "cost_usd": 0.0041,
+            "citations_dropped": 0}
 }
 ```
 
@@ -123,9 +124,11 @@ What a turn may read:
   numbered from 1 in the order the answer first cites them, and every citation
   is cited. A bracket the model writes is rewritten only when every number in it
   names a retrieved passage: a list or range such as `[1, 3]` or `[2-3]` becomes
-  `[1][3]` or `[2][3]`. Every other bracket stays as written, such as a number
-  that names no passage (`[9]`, or a year such as `[2024]`), a list glued to a
-  word (`m[1, 2]`), and anything inside inline code or a code block.
+  `[1][3]` or `[2][3]`. A bracket that looks like a citation but names no
+  retrieved passage, such as `[9]` when fewer than nine were found, is removed
+  and counted in `usage.citations_dropped`. Every other bracket stays as
+  written: a year such as `[2024]`, a list glued to a word (`m[1, 2]`), and
+  anything inside inline code or a code block.
 - Each citation names its `chunk_id` (the passage), `document_id` and
   `title`, a `snippet` of the passage of up to about 300 characters, and `url`
   or `page` when the source has one.
@@ -295,13 +298,15 @@ A variable exported in your shell outranks the file. `*` shares every tenant, so
 tenant picked with `--tenant` also reads its whole corpus. Name one tenant instead
 of `*` to share only that tenant; any other then stays on `source_acl`, where a
 caller with no source permissions gets no sources. To return every tenant to
-`source_acl`, remove both lines from
-`env/.env.api` and restart the API. An `env/.env.api` created from an older
-template has neither line: add them, then restart the API. `harborrag doctor` shows
-the `corpus mode` the CLI will use for the tenant it acts in.
+`source_acl`, remove both lines from `env/.env.api` and run
+`scripts/deployment/dev.sh api`, which recreates the container; a restart keeps the
+old values. An `env/.env.api` created from an older template has neither line: add
+them, then run the same command. `harborrag doctor` shows the `corpus mode` the CLI
+will use for the tenant it acts in.
 
-`harborrag chat` calls `POST /v1/chat/completions` with
-`stream: false`, so it takes the same fields and answers the same body:
+`harborrag chat` runs the same operation as `POST /v1/chat/completions` with
+`stream: false`, in its own process, so it takes the same fields and answers the
+same body:
 
 ```bash
 uv run harborrag chat "Explain HarborRAG in one paragraph." -o json

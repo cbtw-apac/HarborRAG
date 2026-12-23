@@ -8,7 +8,7 @@ for the full list of changes.
 | --- | --- |
 | `2.0.0` | [Upgrade to 2.0.1](2.0.1.md) |
 | `2.0.0a2` | [Upgrade to 2.0.0](2.0.0.md), then [upgrade to 2.0.1](2.0.1.md) |
-| `2.0.0a1` | [Upgrade to 2.0.0a2](2.0.0a2.md) first, then [upgrade to 2.0.0](2.0.0.md) |
+| `2.0.0a1` | [Upgrade to 2.0.0a2](2.0.0a2.md) first, then [upgrade to 2.0.0](2.0.0.md) and [2.0.1](2.0.1.md) |
 
 Each release has one guide, named after the version it upgrades to. A release with many
 changes also has a reference page for detail that only some deployments need:

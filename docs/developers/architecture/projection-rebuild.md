@@ -72,6 +72,7 @@ covers the API itself. These logical indexes are current:
 | `evidence` | Ingestion: one point per evidence chunk |
 | `memories` | Long-term memory of earlier releases; 2.0.0 writes none |
 | `contextual-v2-<fingerprint>`, `parent-v2-<fingerprint>` | Semantic topology derived vectors, built by the topology runtime |
+| `entity-v2-<fingerprint>` | Searchable source-entity summary cards, written by the ingestion worker when `summarization.enabled` in `config/graph/build.yaml` and `HARBORRAG_SUMMARY_ENTITY_INDEX_ENABLED` are both on |
 
 2.0.0 has no command, route or tool that previews or deletes the derived-vector and graph
 projections of retired topology builds. The runtime functions behind that work live in
@@ -144,8 +145,8 @@ its document therefore runs against every edge, which sets two traversal default
 
 - Path and subgraph queries default to direction `both`. An `outgoing` default could not walk
   from a chunk to its own document, which is the most common question asked of this graph.
-- Graph observation traverses undirected at depth 2, exactly far enough to reach a chunk's
-  `Structure` and then its `DocumentVersion`.
+- Graph observation, which the shipped runtime does not run, traverses undirected at depth 2,
+  exactly far enough to reach a chunk's `Structure` and then its `DocumentVersion`.
 
 Graphs written before 2.0.0a2 linked chunks with `(:Chunk)-[:SUPPORTS]->(:Structure)`. The
 graph tools no longer accept `supports` as a relation filter: use `has_chunk`, which points

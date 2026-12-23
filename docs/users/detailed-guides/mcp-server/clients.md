@@ -16,9 +16,15 @@ and object-store access.
 | Gemini CLI | [Gemini CLI](#gemini-cli) | |
 | Another MCP client | [Stdio setup](#connect-over-stdio) | [HTTP setup](#connect-an-http-client) |
 
+If your client runs on Windows itself, start with
+[A native Windows client](#a-native-windows-client-with-harborrag-in-wsl-2).
+Windows cannot launch `mcp.sh`, so replace that command in the stdio examples
+with the `wsl.exe` launch fields shown there.
+
 ## Connect over stdio
 
 The client starts HarborRAG on demand and exchanges MCP messages over pipes.
+It needs no token or reader key. Those apply only to [HTTP](#connect-an-http-client).
 The launcher needs Bash and access to the Docker daemon running your stack.
 Choose the command based on where the **client process** runs.
 
@@ -44,9 +50,10 @@ path in one JSON string, including any spaces.
 
 Run the HarborRAG quick start inside your WSL 2 distribution and enable that
 distribution under **Docker Desktop → Settings → Resources → WSL Integration**.
-In the WSL checkout, use `pwd -P` to find its Linux path. Then run the following
-in **PowerShell**, substituting the installed distribution name and checkout
-path. The second command should list the HarborRAG tools.
+In the WSL checkout, use `pwd -P` to find its Linux path. A checkout on a
+Windows drive has one too: `C:\HarborRAG` is `/mnt/c/HarborRAG`. Then run the
+following in **PowerShell**, substituting the installed distribution name and
+checkout path. The second command should list the HarborRAG tools.
 [Docker Desktop WSL integration](https://docs.docker.com/desktop/features/wsl/) ·
 [WSL commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands).
 
@@ -58,7 +65,9 @@ wsl.exe --distribution Ubuntu --exec "/home/alex/HarborRAG/scripts/deployment/mc
 In your client's `harborrag` entry, use these launch fields. Keep the other
 fields and enclosing object from the example for your client. For a CLI
 registration, put the same executable and arguments after the CLI's `--`
-separator. The diagnostic flag `--check` belongs only in the terminal test.
+separator. In PowerShell, write it as `'--'`: a CLI installed with npm never
+receives a bare `--`. The diagnostic flag `--check` belongs only in the
+terminal test.
 
 ```json
 {
@@ -67,8 +76,11 @@ separator. The diagnostic flag `--check` belongs only in the terminal test.
 }
 ```
 
-For example, register a native Windows Claude Code client from PowerShell with
-`claude mcp add --transport stdio harborrag -- wsl.exe --distribution Ubuntu --exec "/home/alex/HarborRAG/scripts/deployment/mcp.sh"`.
+For example, register a native Windows Claude Code client from PowerShell:
+
+```powershell
+claude mcp add --transport stdio harborrag '--' wsl.exe --distribution Ubuntu --exec "/home/alex/HarborRAG/scripts/deployment/mcp.sh"
+```
 
 ### Client settings
 
@@ -82,17 +94,36 @@ separate arguments. See [launcher options](server-operations.md#run-the-wrapper-
 
 ### Claude Desktop
 
-Open **Settings → Developer → Edit Config**. On macOS, this opens
-`~/Library/Application Support/Claude/claude_desktop_config.json`. On Windows,
-it opens `%APPDATA%\Claude\claude_desktop_config.json`. Add the entry using
-your platform's launch fields, then fully quit and reopen Claude Desktop.
+Open **Settings → Desktop app → Extensions** and select **Edit config** under
+**Local MCP servers**. Some versions have the button under **Settings →
+Developer** instead. Edit the `claude_desktop_config.json` it opens. On macOS,
+that is `~/Library/Application Support/Claude/claude_desktop_config.json`. On
+Windows, the folder depends on how Claude Desktop was installed. Add the entry
+for your platform, then fully quit and reopen Claude Desktop.
 [Claude Desktop local MCP setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+
+On macOS or Linux, use the absolute path to the launcher:
 
 ```json
 {
   "mcpServers": {
     "harborrag": {
       "command": "/path/to/HarborRAG/scripts/deployment/mcp.sh"
+    }
+  }
+}
+```
+
+On Windows, first run the
+[PowerShell check](#a-native-windows-client-with-harborrag-in-wsl-2), then use
+the distribution name and Linux path that worked there:
+
+```json
+{
+  "mcpServers": {
+    "harborrag": {
+      "command": "wsl.exe",
+      "args": ["--distribution", "Ubuntu", "--exec", "/home/alex/HarborRAG/scripts/deployment/mcp.sh"]
     }
   }
 }
@@ -130,7 +161,7 @@ For a new Copilot session in VS Code, add this entry to
 `~/.copilot/mcp-config.json`. If you set `COPILOT_HOME`, use the `mcp-config.json`
 there. Run **Chat: Open Customizations** and select **MCP Servers** to find the
 server in the Copilot session.
-[VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#configure-mcp-for-copilot).
+[VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#_configure-mcp-for-copilot).
 
 ```json
 {
@@ -150,7 +181,7 @@ server in the Copilot session.
 To maintain an editor-managed server, run **MCP: Open User Configuration** or
 edit the workspace's `.vscode/mcp.json`. Add this entry under `servers` and use
 **MCP: List Servers** to inspect it.
-[Editor-managed configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#editor-managed-configuration-for-local-harness-compatibility).
+[Editor-managed configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#_editor-managed-configuration-for-local-harness-compatibility).
 
 ```json
 {
@@ -279,7 +310,7 @@ switch transports. [Cursor MCP settings](https://cursor.com/docs/mcp).
 
 Add this entry to your Copilot `mcp-config.json` and provide
 `HARBORRAG_MCP_TOKEN` in the environment where the Copilot session runs.
-[VS Code MCP environment variables](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#environment-variable-references).
+[VS Code MCP environment variables](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#_environment-variable-references).
 
 ```json
 {
@@ -322,7 +353,7 @@ codex mcp add harborrag-http --url http://127.0.0.1:8010/mcp --bearer-token-env-
 | --- | --- |
 | Stdio server missing or exits | From the checkout root, run `scripts/deployment/mcp.sh --check`. If it lists tools, check the client log for an incorrect command path or lack of Docker access. Restart the client after changing its configuration. |
 | The macOS app reports `docker: command not found` | Run `command -v docker` in Terminal. Include its directory in the launcher’s `PATH` in the client settings, or use the HTTP setup with the server started from Terminal. |
-| Windows reports a missing command or file | Run the PowerShell `wsl.exe` check above. Match the distribution name and the absolute path from inside that distribution, then restart the client. |
+| Windows reports a missing command or file, or Claude Desktop on Windows shows `Server disconnected` | Check that `command` is `wsl.exe` and not the path to `mcp.sh`. Run the PowerShell `wsl.exe` check above. Match the distribution name and the absolute path from inside that distribution, then restart the client. |
 | HTTP connection refused | Confirm the wrapper started and `http://127.0.0.1:8010/healthz` responds on the client machine. See [startup diagnostics](server-operations.md#checks-before-the-http-server-starts). |
 | HTTP rejects authentication | Check that the client sends `Authorization: Bearer <token>` to `/mcp` and that the credential matches the server's auth mode. |
 | The tool connects but `sources` is empty | Check that the tenant matches your credential and that the source is published and readable under the [corpus access policy](server-operations.md#shared-corpus-access). |

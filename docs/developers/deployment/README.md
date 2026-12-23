@@ -155,10 +155,10 @@ the worker's `HARBORRAG_TENANT_ID`) and keeps the token in the
 
 The API and worker commands reuse Compose's existing local `harborrag-api-api` and
 `harborrag-temporal-temporal-worker` images by default. A missing image is built on the first
-start. Use `api --build`, `worker --build` or `up --build` after changing application source,
-dependency metadata or worker configuration. Docker then reuses the dependency-install layer
-while `uv.lock` and the package metadata are unchanged, so source-only rebuilds do not
-reinstall libraries.
+start. Use `api --build`, `worker --build` or `up --build` after changing application source or
+dependency metadata. A change under `config/` needs only a restart. Docker then reuses the
+dependency-install layer while `uv.lock` and the package metadata are unchanged, so source-only
+rebuilds do not reinstall libraries.
 
 The API binds to `127.0.0.1:8000` by default. Override `HARBORRAG_API_BIND_ADDRESS` or
 `HARBORRAG_API_PORT` when you need another local binding. The local container's internal
@@ -278,9 +278,10 @@ scripts/deployment/mcp.sh --http
 ```
 
 Export uses OTLP over HTTP only. A process run from the checkout sends to
-`http://127.0.0.1:4318` instead. The worker receives the value through its Compose
-environment, so an `OTEL_EXPORTER_OTLP_ENDPOINT` exported in your shell overrides the one in
-`env/.env.temporal`. To stop exporting, remove the line and restart the services.
+`http://127.0.0.1:4318` instead. The worker receives the value through its Compose environment,
+so an `OTEL_EXPORTER_OTLP_ENDPOINT` exported in your shell overrides the one in
+`env/.env.temporal`. To stop exporting, remove the line and start the services again with the
+same commands; `docker compose restart` keeps the old values.
 
 ### Dashboards and alerts
 
@@ -302,8 +303,8 @@ in place and telemetry export turned on for the worker.
 
 [`deploy/prometheus/harborrag_alerts.yml`](../../../deploy/prometheus/harborrag_alerts.yml)
 holds the alert rules and the thresholds they share with the dashboards. Each alert has a
-`severity`, a `side` label and a link to its section in
-[Observability runbooks](observability-runbooks.md). To deliver alerts, set the webhook URLs in
+`severity` and a `side` label, and all but the three on declared schedules link to their section
+in [Observability runbooks](observability-runbooks.md). To deliver alerts, set the webhook URLs in
 `env/.env.monitoring`, then restart the stack:
 
 ```bash

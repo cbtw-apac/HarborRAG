@@ -148,11 +148,12 @@ The example `harborrag-workspace` connection belongs to the `default` project an
 <details markdown="1">
 <summary>If a port is already in use</summary>
 
-The default ports on `127.0.0.1` are 5432 (PostgreSQL), 6333 and 6334 (Qdrant),
-6379 and 3000 (FalkorDB), 6380 (Redis), 9000 and 9001 (MinIO), 7233 and 8080
-(Temporal and its UI), and 8000 and 9465 (the API and metrics).
-Free the port or change its matching `*_PORT` value in `env/` and rerun `up`.
-If you change the API port, use the new value in the next step.
+The default ports on `127.0.0.1` are 5432 (PostgreSQL), 6333 and 6334 (Qdrant), 6379 and 3000
+(FalkorDB), 6380 (Redis), 9000 and 9001 (MinIO), 7233 and 8080 (Temporal and its UI), and 8000
+and 9465 (the API and metrics). Free the port and rerun `up`. You can also change the
+PostgreSQL or API port with its `*_PORT` value in `env/`; use the new API port in the next
+step. Keep 6333, 6334, 6379, 9000 and 7233: the `harborrag` command on your machine expects
+those, so steps 5 and 6 fail when they change.
 
 </details>
 

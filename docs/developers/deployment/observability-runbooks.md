@@ -1,10 +1,12 @@
 # Observability runbooks
 
-Respond to each HarborRAG alert: what it means, where to look, how to fix it and how to
-confirm the fix. Every alert carries a `side` label (`online`, `offline` or `shared`), a
-`dashboard` annotation naming the Grafana dashboard to open, and a link to its section here.
-Critical alerts go to the on-call webhook and warnings to the team webhook. Both are set in
-`env/.env.monitoring`; see [Run the monitoring stack](README.md#run-the-monitoring-stack).
+Respond to each HarborRAG alert: what it means, where to look, how to fix it and how to confirm
+the fix. Every alert carries a `side` label (`online`, `offline` or `shared`), a `dashboard`
+annotation naming the Grafana dashboard to open, and a link to its section here. The three
+alerts on declared schedules carry no link; see [Monitor declared
+runs](../../users/scheduled-ingestion.md#monitor-declared-runs). Critical alerts go to the
+on-call webhook and warnings to the team webhook. Both are set in `env/.env.monitoring`; see
+[Run the monitoring stack](README.md#run-the-monitoring-stack).
 
 Every section assumes the monitoring stack is running and the services export telemetry, as
 [Turn telemetry export on](README.md#turn-telemetry-export-on) describes. Thresholds shared by
@@ -197,16 +199,18 @@ submitted, but no worker picked it up.
 
 **Severity:** warning, offline. On one task queue, the p95 time activities waited for a free
 worker slot stayed above `harborrag:threshold:temporal_pickup_p95_seconds` (120 seconds) for 30
-minutes. The worker records this wait, so a stopped worker never triggers the alert; Sync missed
-or stale catches that case later.
+minutes. The worker records this wait, so a stopped worker never triggers the alert. Sync missed
+or stale also needs metrics from a running worker, so no alert reports that every worker is down.
+[Source run not started](#source-run-not-started) fires once a new run has been pending for 30
+minutes. To check the workers, run `docker ps --filter name=temporal-worker`.
 
 1. Open Ingestion and schedules. *Temporal pickup delay per task queue* names the queue.
 2. *Activity slots in use per task queue* shows whether its slots stay at the dashed line,
    `worker.max_concurrent_activities` in `config/temporal.yaml`.
 3. If the slots are full and Online overview's *Host memory and CPU* shows free CPU, give the
    worker more capacity: raise `HARBORRAG_TEMPORAL_WORKER_REPLICAS` in `env/.env.temporal`, or
-   raise `worker.max_concurrent_activities` and rebuild the worker, which bakes that file in,
-   with `scripts/deployment/dev.sh worker --build`. If the CPU is busy too, the host is the
-   limit: spread the schedules out instead.
+   raise `worker.max_concurrent_activities` and restart the worker as in [Edit the
+   configuration](../../../deploy/temporal/README.md#edit-the-configuration). If the CPU is
+   busy too, the host is the limit: spread the schedules out instead.
 
 **Verify:** the pickup delay falls back to seconds and the alert resolves.

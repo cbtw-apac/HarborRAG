@@ -46,10 +46,11 @@ mapping, and any extra `ChunkStrategy` instances to `IngestionRuntimeBuilder` or
 `build_ingestion_runtime`. A strategy may expose a `record_validator` callable, which the
 chunking registry calls without adding provider branches to shared validation. Connector
 config factories, constructor dependencies, path fields, aliases and default public
-document kinds belong to the connector's `ConnectorProviderDefinition` registration, so a
-new source needs no edits in generic API, configuration or engine modules. Writing the
-strategy itself is covered in the
-[chunking notes](../../../../harborrag-engine/src/harborrag_engine/ingestion/chunking/README.md).
+document kinds belong to the connector's `ConnectorProviderDefinition` registration. A new
+source also needs a source type in `harborrag_runtime/config/connectors/models/`, added to
+`source_types` in `registry.py`, and its name in the API's `SourceTypeName`. Writing the
+strategy itself is covered in the [chunking
+notes](../../../../harborrag-engine/src/harborrag_engine/ingestion/chunking/README.md).
 
 ## Scheduled ingestion
 
@@ -82,6 +83,7 @@ Tests mirror these boundaries under `packages/harborrag-runtime/tests/runtime_in
 - `fixtures/` holds the shared fakes.
 - `unit/document`, `unit/source`, `unit/maintenance`, `unit/temporal`,
   `unit/scheduling` and `unit/composition` hold the fast behaviour tests.
-- `workflows/` holds the deterministic Temporal replay tests.
+- `workflows/` holds the workflow behaviour tests; the Temporal replay tests are in
+  `unit/temporal`.
 - `smoke/` holds the opt-in deployed smoke checks; see its
   [README](../../../tests/runtime_ingestion/smoke/README.md).

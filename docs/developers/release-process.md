@@ -22,8 +22,9 @@ Add the new version's section to [`CHANGELOG.md`](../../CHANGELOG.md) first; pre
 stops when that section is missing. Then run the preparation command. It asks for
 confirmation, then changes the package versions, the internal dependency pins, the
 TypeScript client version in `clients/typescript/package.json` and `package-lock.json`, the
-PyPI classifiers when you pass `--development-status`, and `uv.lock`. It never commits, pushes,
-tags or publishes:
+PyPI classifiers, and `uv.lock`. The classifiers change for a prerelease version or when you
+pass `--development-status`; pass `stable` for the first final release after a prerelease. The
+command never commits, pushes, tags or publishes:
 
 ```bash
 uv run python release.py --dry-run --bump patch --verbose
@@ -63,7 +64,7 @@ Publishing changes no repository files. Before it does anything, it checks that:
 - the required workflows passed on the current commit;
 - every package has the same version;
 - the changelog has a section for that version;
-- no release tag for that version exists yet;
+- no release tag for that version points at a different commit;
 - `GITHUB_TOKEN` or `GH_TOKEN` holds a token authorized for this repository.
 
 After you confirm, it creates and pushes one annotated tag per package, named
