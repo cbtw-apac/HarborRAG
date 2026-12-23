@@ -294,6 +294,24 @@ def template_database_name(environ: Mapping[str, str] = os.environ) -> str:
     return f"{_TEMPLATE_PREFIX}{worker}_{secrets.token_hex(8)}"
 
 
+def make_template_database(admin_url: str, name: str) -> None:
+    """Create the template ``name``, dropping what was made of it when that fails.
+
+    The failure is raised either way. A drop that fails too only adds a note to it, so the
+    report ends with the first cause.
+    """
+    from harborrag_runtime.testing.acl_postgres import create_template_database, drop_database
+
+    try:
+        run_on_own_loop(create_template_database(admin_url, name))
+    except BaseException as failure:
+        try:
+            run_on_own_loop(drop_database(admin_url, name))
+        except Exception as drop_failure:
+            failure.add_note(f"dropping {name} failed too: {type(drop_failure).__name__}")
+        raise
+
+
 @pytest.fixture(scope="session")
 def acl_postgres_template(acl_postgres_admin_url: sa.URL) -> Iterator[str]:
     """Yield the name of a database migrated to head once per session, which tests copy.
@@ -306,12 +324,12 @@ def acl_postgres_template(acl_postgres_admin_url: sa.URL) -> Iterator[str]:
     another session out of the URL it holds. Run one session that uses the logins per server.
     A session that is killed leaves its template behind on the disposable server.
     """
-    from harborrag_runtime.testing.acl_postgres import create_template_database, drop_database
+    from harborrag_runtime.testing.acl_postgres import drop_database
 
     admin_url = acl_postgres_admin_url.render_as_string(hide_password=False)
     name = template_database_name()
+    make_template_database(admin_url, name)
     try:
-        run_on_own_loop(create_template_database(admin_url, name))
         yield name
     finally:
         run_on_own_loop(drop_database(admin_url, name))

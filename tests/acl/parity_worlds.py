@@ -536,14 +536,18 @@ class StackSurfaces:
         """Poll ``settled`` until it holds or the longest cache time and a margin have passed.
 
         The stack's own cache time cannot be read from here, so the wait allows
-        ``MAX_CACHE_TTL``, which no stack can pass, as the HTTP suites do.
+        ``MAX_CACHE_TTL``, which no stack can pass, as the HTTP suites do. An answer that
+        comes after the wait is over fails, whatever it shows.
         """
         deadline = time.monotonic() + (MAX_CACHE_TTL + STACK_TTL_MARGIN).total_seconds()
-        while not await settled():
+        while True:
+            holds = await settled()
             assert time.monotonic() <= deadline, (
                 f"{what} did not happen within the {MAX_CACHE_TTL} a stack may cache a key "
                 f"and {STACK_TTL_MARGIN} more"
             )
+            if holds:
+                return
             await asyncio.sleep(STACK_POLL_SECONDS)
 
     async def point_count(self, tenant_id: str) -> int | None:

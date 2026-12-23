@@ -292,6 +292,30 @@ async def test_a_stack_is_given_the_longest_cache_time_to_settle(
     assert now == waited
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_change_first_seen_after_the_wait_is_over_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow answer that shows the change past the 65 seconds does not count as in time.
+
+    Mutant killed: the time checked only after an answer without the change, which lets a
+    probe sent just before the end pass whenever its answer comes.
+    """
+    now = 0.0
+
+    async def settled() -> bool:
+        """Answer 67 seconds later, with the change."""
+        nonlocal now
+        now += 67
+        return True
+
+    monkeypatch.setattr(parity_worlds, "time", SimpleNamespace(monotonic=lambda: now))
+
+    with pytest.raises(AssertionError, match="the change did not happen within"):
+        await StackSurfaces(Mock(spec=StackConfig)).past_ttl(settled, what="the change")
+
+
 @pytest.mark.asyncio
 async def test_hr_grant_is_given_back_when_its_revocation_loses_the_answer(
     surfaces: Surfaces, world: InProcessWorld

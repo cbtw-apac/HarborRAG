@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from harborrag_runtime.testing import acl_postgres
 from harborrag_runtime.testing.acl_postgres import create_template_database, drop_database
 
 pytestmark = pytest.mark.acl
@@ -106,6 +107,34 @@ def test_template_name_differs_between_processes_of_one_worker() -> None:
 
     assert first != second
     assert max(len(name.encode()) for name in (first, second)) <= LONGEST_NAME
+
+
+@pytest.mark.unit
+def test_failed_template_is_dropped_and_its_own_error_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The error that stopped the template is raised, with a note when the drop fails too.
+
+    Mutants killed: a half-made template left on the server, and the drop's error raised in
+    place of the first one.
+    """
+    dropped: list[str] = []
+
+    async def create(_admin_url: str, _name: str) -> None:
+        raise RuntimeError("migration failed")
+
+    async def drop(_admin_url: str, name: str) -> None:
+        dropped.append(name)
+        raise ConnectionError("server gone")
+
+    monkeypatch.setattr(acl_postgres, "create_template_database", create)
+    monkeypatch.setattr(acl_postgres, "drop_database", drop)
+
+    with pytest.raises(RuntimeError, match="migration failed") as raised:
+        _root_conftest().make_template_database(SET_URL, "half_made")
+
+    assert dropped == ["half_made"]
+    assert "ConnectionError" in raised.value.__notes__[0]
 
 
 async def _databases(admin_url: str) -> set[str]:
