@@ -373,9 +373,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     The access login is checked after the app service is composed, because composition
     migrates the tables the check reads. A login that can write to them stops the
-    start-up. The app service then borrows the access service, so search and chat use the
-    key check's pool and cache. Shutdown stops the background loops, then closes the access
-    admin service, the app service, the access pool and the limiters, in that order.
+    start-up. The app service then borrows the access service, so search and chat look up
+    permissions through the key check's pool. Shutdown stops the background loops, then
+    closes the access admin service, the app service, the access pool and the limiters, in
+    that order.
     """
     try:
         async with _access_resources() as access, _app_service(app) as service:
