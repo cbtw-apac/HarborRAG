@@ -211,6 +211,7 @@ the API before the MCP server, and give each deployment its own Temporal namespa
 - `acl canary-reset` deletes a removed source's files even when the removal takes too long. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
 - Local commands run for a user ID that has no name, as in some containers. [#238](https://github.com/cbtw-apac/HarborRAG/pull/238)
 - The API opens one connection pool for permission lookups instead of two. [#243](https://github.com/cbtw-apac/HarborRAG/pull/243)
+- Many searches at once on a slow database no longer make key checks fail, over HTTP or MCP. [#243](https://github.com/cbtw-apac/HarborRAG/pull/243)
 - `/readyz` checks the databases the API really uses, even if the environment changed after it started. [#243](https://github.com/cbtw-apac/HarborRAG/pull/243)
 
 #### harborrag-adapters

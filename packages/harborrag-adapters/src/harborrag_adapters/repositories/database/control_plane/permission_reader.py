@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from datetime import timedelta
 from enum import StrEnum
 from types import MappingProxyType
@@ -63,6 +63,12 @@ from .schemas_access import (
 UNAVAILABLE_MESSAGE = "permission store unavailable"
 ACCESS_POOL_SIZE = 5
 ACCESS_MAX_OVERFLOW = 5
+REQUEST_LOOKUP_CONNECTIONS = 6
+"""Most connections the lookups other than ``load_key`` hold at once.
+
+One pool serves key checks and searches. The connections left over are for key checks, so
+searches that wait on a slow store cannot make every other caller's key check fail.
+"""
 ACCESS_POOL_RECYCLE_SECONDS = 1800
 """Age in seconds after which a pooled access connection is replaced at its next checkout.
 
@@ -147,6 +153,8 @@ class SqlPermissionReader:
     Each method runs exactly one statement, ``document_facts`` with no IDs none. On
     PostgreSQL that is one round trip once the pooled connection has prepared it; its
     first use on a connection adds one prepare. Grants come back ordered by grant ID.
+    ``load_key`` may use every connection; the other lookups share
+    ``REQUEST_LOOKUP_CONNECTIONS`` of them and wait for one within their deadline.
 
     Args:
         engine: Engine on the read-only login, from ``create_access_engine``.
@@ -158,6 +166,7 @@ class SqlPermissionReader:
         self._timeout = timeout
         self._force_close_grace = min(FORCE_CLOSE_GRACE, timeout).total_seconds()
         self._ids_match: _IdsMatch = _any_of if engine.dialect.name == "postgresql" else _in_list
+        self._request_lookups = asyncio.Semaphore(REQUEST_LOOKUP_CONNECTIONS)
         self._abandoned: set[asyncio.Task[_Rows]] = set()
 
     async def load_key(self, key_id: ApiKeyId) -> LoadedKey | None:
@@ -165,7 +174,7 @@ class SqlPermissionReader:
 
         Returns ``None`` when no key has this ID or a service key's group row is gone.
         """
-        return await self._read(_key_statement(key_id), _loaded_key)
+        return await self._read(_key_statement(key_id), _loaded_key, place=nullcontext())
 
     async def caller_grants(self, caller: Caller) -> tuple[frozenset[GroupId], tuple[Grant, ...]]:
         """Return the caller's groups in its own tenant and their grants."""
@@ -196,7 +205,13 @@ class SqlPermissionReader:
             fetch.cancel()
         await asyncio.wait(abandoned, timeout=self._force_close_grace)
 
-    async def _read[T](self, statement: sa.Executable, fold: Callable[[_Rows], T]) -> T:
+    async def _read[T](
+        self,
+        statement: sa.Executable,
+        fold: Callable[[_Rows], T],
+        *,
+        place: AbstractAsyncContextManager[None] | None = None,
+    ) -> T:
         """Run one statement under the deadline and fold its rows, or fail as unavailable.
 
         The statement runs in its own task, awaited through ``asyncio.shield``. At the
@@ -206,10 +221,11 @@ class SqlPermissionReader:
         fetch still running after a short grace is cancelled again, which makes SQLAlchemy
         force-close the connection and frees its pool slot instead of holding it until the
         peer closes. A force-closed connection fails the next lookup that checks it out,
-        which then reconnects.
+        which then reconnects. The task holds ``place``, by default one of the
+        ``REQUEST_LOOKUP_CONNECTIONS``, for as long as it holds its connection.
         """
         with _unavailable_on_failure():
-            fetch = asyncio.create_task(self._fetch(statement))
+            fetch = asyncio.create_task(self._fetch(statement, place or self._request_lookups))
             try:
                 async with asyncio.timeout(self._timeout.total_seconds()):
                     rows = await asyncio.shield(fetch)
@@ -218,9 +234,11 @@ class SqlPermissionReader:
                 raise
             return fold(rows)
 
-    async def _fetch(self, statement: sa.Executable) -> _Rows:
-        """Check out a connection, run the statement and return all its rows."""
-        async with self._engine.connect() as connection:
+    async def _fetch(
+        self, statement: sa.Executable, place: AbstractAsyncContextManager[None]
+    ) -> _Rows:
+        """Check out a connection in ``place``, run the statement and return all its rows."""
+        async with place, self._engine.connect() as connection:
             return (await connection.execute(statement)).all()
 
     def _abandon(self, fetch: asyncio.Task[_Rows]) -> None:

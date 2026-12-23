@@ -18,6 +18,7 @@ from harborrag_core.domain.hidden_rows import HiddenRows
 from harborrag_core.domain.validation import WILDCARD_TENANT_ID
 from harborrag_core.schemas.storage import StorageOperationContext
 
+from .connections import LIVE_CONNECTION
 from .mapping import connection_to_domain, project_to_domain
 from .schemas import ProjectRow, SourceRow
 from .schemas_settings import SettingRevisionRow
@@ -29,9 +30,9 @@ async def count_hidden_rows(
 ) -> tuple[HiddenRows, ...]:
     """Count the hidden projects, connections, settings revisions and ingestions.
 
-    Projects and connections are mapped as their listings map them, so a row counts as
-    invalid exactly when a listing skips it. The other two tables are only checked for
-    tenant ``*``.
+    Projects and connections are read and mapped as their listings do, so a row counts as
+    invalid exactly when a listing skips it, and a deleted connection never does. The other
+    two tables are only checked for tenant ``*``.
 
     Args:
         sessions: Sessions of the control database.
@@ -55,7 +56,9 @@ async def count_hidden_rows(
                 HiddenRows(
                     SourceRow.__tablename__,
                     wildcard=await _in_wildcard(session, SourceRow.tenant_id),
-                    invalid=await _invalid(session, SourceRow, connection_to_domain),
+                    invalid=await _invalid(
+                        session, SourceRow, connection_to_domain, LIVE_CONNECTION
+                    ),
                 ),
                 HiddenRows(
                     SettingRevisionRow.__tablename__,
@@ -80,11 +83,14 @@ async def _in_wildcard(session: AsyncSession, tenant_id: sa.ColumnExpressionArgu
 
 
 async def _invalid[RowT: (ProjectRow, SourceRow)](
-    session: AsyncSession, row_type: type[RowT], to_domain: Callable[[RowT], object]
+    session: AsyncSession,
+    row_type: type[RowT],
+    to_domain: Callable[[RowT], object],
+    *listed: sa.ColumnElement[bool],
 ) -> int:
-    """Count the rows outside tenant ``*`` that a listing skips."""
+    """Count the rows outside tenant ``*`` that a listing reads, by ``listed``, and skips."""
     rows = await session.scalars(
-        sa.select(row_type).where(row_type.tenant_id != WILDCARD_TENANT_ID)
+        sa.select(row_type).where(row_type.tenant_id != WILDCARD_TENANT_ID, *listed)
     )
     return sum(not _maps(row, to_domain) for row in rows)
 

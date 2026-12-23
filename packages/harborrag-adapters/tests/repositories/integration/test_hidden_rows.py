@@ -23,7 +23,7 @@ from harborrag_adapters.repositories.database.control_plane.schemas_settings imp
 from harborrag_adapters.repositories.database.control_plane.session import SessionFactory
 from harborrag_adapters.repositories.database.ingestion_control.schema import INGESTION_TASKS
 from harborrag_core.contracts.errors import HarborUnavailableError
-from harborrag_core.domain.connection import ConnectionBuilder
+from harborrag_core.domain.connection import ConnectionBuilder, ConnectionStatus
 from harborrag_core.domain.hidden_rows import HiddenRows
 from harborrag_core.domain.project import Project
 from harborrag_core.invariants import HarborInvariantError
@@ -53,7 +53,12 @@ async def _seed_readable(sessions: SessionFactory) -> None:
 
 
 async def _insert_connection(
-    sessions: SessionFactory, connection_id: str, *, tenant_id: str, credentials: dict[str, str]
+    sessions: SessionFactory,
+    connection_id: str,
+    *,
+    tenant_id: str,
+    credentials: dict[str, str],
+    status: ConnectionStatus = "active",
 ) -> None:
     """Write a connection row directly, past the checks a repository write makes."""
     async with sessions.begin() as session:
@@ -70,7 +75,7 @@ async def _insert_connection(
                 config_json={},
                 tuning={},
                 secret_refs=[],
-                status="active",
+                status=status,
                 version=1,
                 created_by="system",
                 updated_by="system",
@@ -107,6 +112,26 @@ async def test_a_row_that_fails_validation_is_counted_in_its_table(
     hidden = await count_hidden_rows(sessions, PLATFORM)
 
     assert hidden == (HiddenRows(table="sources", wildcard=0, invalid=1),)
+
+
+async def test_a_deleted_connection_that_fails_validation_is_not_counted(
+    sessions: SessionFactory,
+) -> None:
+    """A connection deleted without a purge keeps its row, which no listing reads or logs.
+
+    Mutant killed: the row counted anyway, which warns on every run about a connection that
+    is gone and sends the operator to a log line nothing writes.
+    """
+    await _seed_readable(sessions)
+    await _insert_connection(
+        sessions,
+        "gone",
+        tenant_id=TENANT,
+        credentials={"token": "demo-token-000"},
+        status="deleted",
+    )
+
+    assert await count_hidden_rows(sessions, PLATFORM) == ()
 
 
 async def test_wildcard_rows_are_counted_once_in_each_table(sessions: SessionFactory) -> None:

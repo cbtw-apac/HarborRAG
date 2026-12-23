@@ -27,6 +27,8 @@ from harborrag_adapters.repositories.database.control_plane.engine import (
     create_control_plane_engine,
 )
 from harborrag_adapters.repositories.database.control_plane.permission_reader import (
+    ACCESS_MAX_OVERFLOW,
+    ACCESS_POOL_SIZE,
     SqlPermissionReader,
     create_access_engine,
 )
@@ -370,6 +372,70 @@ class _LateFailureEngine:
     async def connect(self) -> AsyncIterator[_LateFailureConnection]:
         """Yield a connection that fails late."""
         yield _LateFailureConnection()
+
+
+class _SlowStoreEngine:
+    """An engine with the access pool's size, whose queries wait while the store is slow.
+
+    Attributes:
+        dialect: The dialect the reader builds its statements for.
+        answering: Set once the store answers again; a query that already waits then ends.
+        slow: Whether a query sent now waits for ``answering``.
+        held: Connections checked out now.
+    """
+
+    dialect = SimpleNamespace(name="sqlite")
+
+    def __init__(self) -> None:
+        self.answering = asyncio.Event()
+        self.slow = True
+        self.held = 0
+        self._pool = asyncio.Semaphore(ACCESS_POOL_SIZE + ACCESS_MAX_OVERFLOW)
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[_SlowStoreEngine]:
+        """Yield this engine as the connection, once the pool has one free."""
+        async with self._pool:
+            self.held += 1
+            try:
+                yield self
+            finally:
+                self.held -= 1
+
+    async def execute(self, statement: object) -> SimpleNamespace:
+        """Answer with no rows, after the wait while the store is slow."""
+        del statement
+        if self.slow:
+            await self.answering.wait()
+        return SimpleNamespace(all=list)
+
+
+@pytest.mark.chaos
+async def test_searches_on_a_slow_store_leave_connections_for_key_checks() -> None:
+    """A key is still checked while more searches than the pool has connections wait.
+
+    The searches then all get their answer, so each gives its connection back. Mutants
+    killed: searches that may take every pooled connection, which makes each key check,
+    an admin's included, wait out its deadline and fail as unavailable; and a search that
+    keeps its place after its answer, which stops the ones behind it.
+    """
+    engine = _SlowStoreEngine()
+    reader = SqlPermissionReader(cast(AsyncEngine, engine), timeout=timedelta(seconds=1))
+    searches = [
+        asyncio.create_task(reader.document_facts([DocumentId(f"doc_{number}")]))
+        for number in range(2 * (ACCESS_POOL_SIZE + ACCESS_MAX_OVERFLOW))
+    ]
+    await asyncio.sleep(POLL_SECONDS)
+    held_by_searches = engine.held
+
+    engine.slow = False
+    unknown_key = await reader.load_key(ApiKeyId("0" * 24))
+    engine.answering.set()
+    answers = await asyncio.gather(*searches)
+
+    assert held_by_searches > 1
+    assert unknown_key is None
+    assert answers == [{}] * len(searches)
 
 
 def _unfinished_tasks() -> set[asyncio.Task[Any]]:
