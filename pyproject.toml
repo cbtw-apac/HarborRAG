@@ -122,7 +122,6 @@ module = [
     "falkordb.asyncio",
     "fastmcp",
     "langfuse",
-    "liteparse",
     "pyarrow",
     "pyarrow.*",
     "pypdfium2.*",

@@ -210,7 +210,6 @@ def _environment(
             "HARBORRAG_FALKORDB_HOST": "127.0.0.1",
             "HARBORRAG_FALKORDB_PORT": str(closed),
             "HARBORRAG_OBJECT_STORE_ENDPOINT_URL": closed_url,
-            "HARBORRAG_OCR_SERVER_URL": "",
         }
     )
     return values

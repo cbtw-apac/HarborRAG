@@ -133,8 +133,8 @@ scripts/deployment/dev.sh up
 ```
 
 `up` starts the data services, the Temporal workflow engine, the HarborRAG API and
-then the ingestion workers. The first run takes several minutes to build the worker and API
-images. Look for this line when the API is up.
+then the ingestion workers with the page reader, which reads PDFs and images for them. The
+first run takes several minutes to build their images. Look for this line when the API is up.
 
 ```text
 HarborRAG API is healthy at http://127.0.0.1:8000/healthz

@@ -30,7 +30,7 @@ CAPTURE_FILE_TYPES = [
     ".html",
 ]
 
-NINETEEN_KEYS = (
+SETTING_KEYS = (
     "capture.file_types",
     "capture.max_document_mb",
     "capture.max_pdf_pages",
@@ -43,7 +43,6 @@ NINETEEN_KEYS = (
     "ingestion.max_attempts",
     "models.embedding",
     "parsing.ocr.enabled",
-    "parsing.ocr.languages",
     "retrieval.rerank",
     "retrieval.top_k",
     "schedules.enabled",
@@ -52,8 +51,8 @@ NINETEEN_KEYS = (
 )
 
 
-def test_registry_holds_exactly_the_nineteen_keys() -> None:
-    assert SettingsRegistry.default().keys() == NINETEEN_KEYS
+def test_registry_holds_exactly_the_listed_keys() -> None:
+    assert SettingsRegistry.default().keys() == SETTING_KEYS
 
 
 def test_defaults_match_todays_knobs() -> None:
@@ -74,7 +73,6 @@ def test_defaults_match_todays_knobs() -> None:
         None,
         None,
         True,
-        ["en"],
         False,
         5,
         True,
@@ -105,7 +103,7 @@ def test_json_schema_groups_hold_every_key_once() -> None:
     ]
     entries = {entry["key"]: entry for group in groups for entry in group["settings"]}
     assert sorted(entry["key"] for group in groups for entry in group["settings"]) == sorted(
-        NINETEEN_KEYS
+        SETTING_KEYS
     )
     assert entries["capture.max_document_mb"] == {
         "key": "capture.max_document_mb",
@@ -175,8 +173,6 @@ def test_json_schema_groups_hold_every_key_once() -> None:
         "applies": "next_ingestion",
         "description": entries["parsing.ocr.enabled"]["description"],
     }
-    assert entries["parsing.ocr.languages"]["type"] == "array"
-    assert entries["parsing.ocr.languages"]["default"] == ["en"]
     assert entries["retrieval.rerank"]["type"] == "boolean"
     assert "min" not in entries["retrieval.rerank"]
     assert "max" not in entries["retrieval.rerank"]

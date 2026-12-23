@@ -23,7 +23,6 @@ harborrag settings schema                                 # list the accepted ke
 | `capture.file_types` | list of file types from the shared list | tenant, project, connection | `next_ingestion` | the shared list |
 | `capture.max_pdf_pages` | integer 1-2000 | tenant, project, connection | `next_ingestion` | `200` |
 | `parsing.ocr.enabled` | boolean | tenant, project, connection | `next_ingestion` | `true` |
-| `parsing.ocr.languages` | list of language codes | tenant, project, connection | `next_ingestion` | `["en"]` |
 | `chunking.max_tokens` | integer 64-4096 | tenant, project, connection | `next_ingestion` | `1200` |
 | `chunking.overlap_tokens` | integer 0-512, below `chunking.max_tokens` | tenant, project, connection | `next_ingestion` | `null` |
 | `embedding.batch_size` | integer 1-256 | tenant, project | `next_ingestion` | `32` |
@@ -57,8 +56,8 @@ single value matches what runs use today; see
   documents of dropped types; an incremental sync leaves them.
 - `capture.max_pdf_pages` replaces `max_pages` of the `parser: pdf` definition in
   `config/ingestion/parsers.yaml`; a longer PDF is reported as failed.
-- `parsing.ocr.enabled` and `parsing.ocr.languages` control OCR of images and of scanned
-  PDF pages. PDFs use the first language code; images join them all with `+`.
+- `parsing.ocr.enabled: false` stops reading the text in images; each image becomes an
+  empty document. PDFs are always read.
 - `chunking.max_tokens` caps `maximum_tokens` of every profile in
   `config/ingestion/chunking.yaml`; route chunks keep their 512-token cap.
 - `chunking.overlap_tokens` sets every profile's overlap, kept below its
@@ -114,7 +113,7 @@ profile or step or is out of range (such as the shipped 12 document attempts).
 | `capture.max_document_mb` | each connection's `max_file_size_bytes` or `max_attachment_size_bytes`, 20 MiB when unset |
 | `capture.file_types` | each connection's `allowed_extensions` |
 | `capture.max_pdf_pages` | `max_pages` of the enabled `parser: pdf` definition in `config/ingestion/parsers.yaml` |
-| `parsing.ocr.enabled`, `parsing.ocr.languages` | the OCR settings of the `pdf` and `image` definitions in `config/ingestion/parsers.yaml` |
+| `parsing.ocr.enabled` | `enabled` in the `settings` of the `image` definition in `config/ingestion/parsers.yaml` |
 | `chunking.max_tokens` | `maximum_tokens` of each profile in `config/ingestion/chunking.yaml` |
 | `chunking.overlap_tokens` | `overlap_tokens` of each profile in `config/ingestion/chunking.yaml` |
 | `ingestion.concurrency` | `ingestion.document_concurrency` in `config/temporal.yaml` or `HARBORRAG_TEMPORAL_INGESTION_DOCUMENT_CONCURRENCY` |
@@ -164,7 +163,7 @@ chunked, including the parsing and chunking settings.
 >   `chunking.yaml`, because their bytes are part of the identity.
 
 An override that matches what already applies changes nothing (for example
-`parsing.ocr.enabled: true` while OCR already runs, or `chunking.max_tokens` at or above
+`parsing.ocr.enabled: true` while images are already read, or `chunking.max_tokens` at or above
 every profile's `maximum_tokens`). `capture.*`, `embedding.*`, `ingestion.*`,
 `retrieval.*` and `schedules.*` keys never change the identity.
 
@@ -225,7 +224,7 @@ projects:
 connections:
   "demo/docs-folder":
     chunking.max_tokens: 512
-    parsing.ocr.languages: [en, vi]
+    parsing.ocr.enabled: false
 ```
 
 ## Import and export from the CLI

@@ -30,7 +30,7 @@ class PageEngineDefinition:
     """The engine that reads the files of a ``pdf`` or ``image`` definition.
 
     Attributes:
-        backend: Engine name, such as ``liteparse``.
+        backend: Engine name, such as ``ocr-server``.
         settings: Engine options from YAML.
     """
 
@@ -41,12 +41,11 @@ class PageEngineDefinition:
         """Copy the settings into a read-only mapping."""
         object.__setattr__(self, "settings", MappingProxyType(dict(self.settings)))
 
-    def build(self, parser: str, overrides: Mapping[str, object]) -> HarborPageEngine:
+    def build(self, parser: str) -> HarborPageEngine:
         """Build the engine.
 
         Args:
             parser: Parser type the engine reads for, ``pdf`` or ``image``.
-            overrides: Options that take precedence over the YAML ones.
 
         Returns:
             A new engine.
@@ -57,7 +56,7 @@ class PageEngineDefinition:
         spec = page_engine_spec(parser, self.backend)
         if spec is None:
             raise ParserConfigurationError(f"Unsupported {parser} backend {self.backend!r}")
-        return spec.build({**self.settings, **overrides})
+        return spec.build(self.settings)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,17 +81,11 @@ class ParserDefinition:
         """Copy parser settings into a read-only mapping."""
         object.__setattr__(self, "settings", MappingProxyType(dict(self.settings)))
 
-    def build(
-        self,
-        *,
-        overrides: Mapping[str, object] | None = None,
-        engine_overrides: Mapping[str, object] | None = None,
-    ) -> HarborParser:
+    def build(self, *, overrides: Mapping[str, object] | None = None) -> HarborParser:
         """Build the parser after merging YAML settings and code overrides.
 
         Args:
             overrides: Parser settings that take precedence over the YAML ones.
-            engine_overrides: Engine settings that take precedence over the YAML ones.
 
         Returns:
             A new parser family of this definition's parser type.
@@ -109,7 +102,7 @@ class ParserDefinition:
         values = {**self.settings, **(overrides or {})}
         try:
             if self.engine is not None:
-                values["engine"] = self.engine.build(self.parser, engine_overrides or {})
+                values["engine"] = self.engine.build(self.parser)
             return factory(**values)
         except (TypeError, ValueError) as exc:
             raise ParserConfigurationError(
@@ -187,7 +180,6 @@ class ParserCatalog:
         *,
         max_pages: int | None = None,
         ocr_enabled: bool | None = None,
-        ocr_languages: tuple[str, ...] | None = None,
     ) -> HarborParserRegistry:
         """Build the default parser registry with the enabled definitions in place.
 
@@ -199,11 +191,7 @@ class ParserCatalog:
 
         Args:
             max_pages: ``capture.max_pdf_pages`` override of the PDF family.
-            ocr_enabled: ``parsing.ocr.enabled`` override of the PDF engine and of
-                the image family.
-            ocr_languages: ``parsing.ocr.languages`` override of both engines. The
-                PDF engine takes the first language, the image engine takes them
-                joined with ``+``.
+            ocr_enabled: ``parsing.ocr.enabled`` override of the image family.
 
         Returns:
             A new registry of default and configured families.
@@ -214,14 +202,8 @@ class ParserCatalog:
         """
         configured: dict[str, tuple[str, HarborParser]] = {}
         for definition in self._registry_definitions():
-            overrides = _ocr_overrides(
-                definition, ocr_enabled=ocr_enabled, ocr_languages=ocr_languages
-            )
-            if definition.parser == "pdf" and max_pages is not None:
-                overrides.parser["max_pages"] = max_pages
             parser = definition.build(
-                overrides=overrides.parser,
-                engine_overrides=overrides.engine,
+                overrides=_run_overrides(definition, max_pages=max_pages, ocr_enabled=ocr_enabled)
             )
             existing = configured.get(parser.parser_name)
             if existing is not None:
@@ -239,33 +221,13 @@ class ParserCatalog:
             )
         return HarborParserFactory().create_registry(families=parser_families)
 
-    def ocr_overrides_change_parsing(
-        self, *, ocr_enabled: bool | None, ocr_languages: tuple[str, ...] | None
-    ) -> bool:
-        """Return whether ``parsing.ocr.*`` overrides change a parser ``build_registry`` builds.
-
-        Compares the overrides with the YAML settings of the same definitions. A
-        missing on/off switch counts as on, the default of every engine here. A
-        missing language counts as different, because the engines default to
-        different codes.
-
-        Args:
-            ocr_enabled: ``parsing.ocr.enabled`` override, or ``None``.
-            ocr_languages: ``parsing.ocr.languages`` override, or ``None``.
-
-        Returns:
-            True when some built parser would run with a different OCR setting.
-        """
-        for definition in self._registry_definitions():
-            overrides = _ocr_overrides(
-                definition, ocr_enabled=ocr_enabled, ocr_languages=ocr_languages
-            )
-            engine_settings = definition.engine.settings if definition.engine else {}
-            if _overrides_change(definition.settings, overrides.parser) or _overrides_change(
-                engine_settings, overrides.engine
-            ):
-                return True
-        return False
+    def reads_images(self) -> bool:
+        """Return whether ``build_registry`` reads the text in images unless a run says otherwise."""
+        return all(
+            definition.settings.get("enabled", True) is True
+            for definition in self._registry_definitions()
+            if definition.parser == "image"
+        )
 
     def _registry_definitions(self) -> list[ParserDefinition]:
         """Return the enabled definitions, and the default ones of ``pdf`` and ``image``.
@@ -279,70 +241,21 @@ class ParserCatalog:
 
 
 _DEFAULT_DEFINITIONS = (
-    ParserDefinition("default-pdf", "pdf", engine=PageEngineDefinition("liteparse")),
-    ParserDefinition("default-image", "image", engine=PageEngineDefinition("liteparse")),
+    ParserDefinition("default-pdf", "pdf", engine=PageEngineDefinition("ocr-server")),
+    ParserDefinition("default-image", "image", engine=PageEngineDefinition("ocr-server")),
 )
 """The families the default registry builds for files a page engine reads."""
 
-_ON_SWITCHES = frozenset({"enabled", "ocr_enabled"})
-"""Settings that count as on when the YAML leaves them out."""
 
-_UNSET = object()
-"""Stands in for a setting the YAML leaves out, so it never equals an override."""
-
-
-@dataclass(frozen=True, slots=True)
-class _Overrides:
-    """Settings of one run that take precedence over a definition's YAML.
-
-    Args:
-        parser: Overrides of the parser family's own settings.
-        engine: Overrides of its engine's settings.
-    """
-
-    parser: dict[str, object] = field(default_factory=dict)
-    engine: dict[str, object] = field(default_factory=dict)
-
-
-def _ocr_overrides(
-    definition: ParserDefinition,
-    *,
-    ocr_enabled: bool | None,
-    ocr_languages: tuple[str, ...] | None,
-) -> _Overrides:
-    """Return the ``parsing.ocr.*`` overrides in the names a definition's settings have."""
-    overrides = _Overrides()
-    if definition.parser == "image":
-        if ocr_enabled is not None:
-            overrides.parser["enabled"] = ocr_enabled
-        if ocr_languages:
-            overrides.engine["ocr_language"] = "+".join(ocr_languages)
-    elif definition.parser == "pdf":
-        if ocr_enabled is not None:
-            overrides.engine["ocr_enabled"] = ocr_enabled
-        if ocr_languages:
-            overrides.engine["ocr_language"] = ocr_languages[0]
-    accepted = _engine_setting_names(definition)
-    return _Overrides(
-        parser=overrides.parser,
-        engine={name: value for name, value in overrides.engine.items() if name in accepted},
-    )
-
-
-def _engine_setting_names(definition: ParserDefinition) -> set[str]:
-    """Return the settings a definition's engine has. A page reader has no OCR switches."""
-    if definition.engine is None:
-        return set()
-    spec = page_engine_spec(definition.parser, definition.engine.backend)
-    return spec.setting_names() if spec else set()
-
-
-def _overrides_change(settings: Mapping[str, object], overrides: Mapping[str, object]) -> bool:
-    """Return whether ``overrides`` set a value ``settings`` does not already hold."""
-    return any(
-        settings.get(key, True if key in _ON_SWITCHES else _UNSET) != value
-        for key, value in overrides.items()
-    )
+def _run_overrides(
+    definition: ParserDefinition, *, max_pages: int | None, ocr_enabled: bool | None
+) -> dict[str, object]:
+    """Return the run's values under the setting names of the definition's parser."""
+    if definition.parser == "pdf" and max_pages is not None:
+        return {"max_pages": max_pages}
+    if definition.parser == "image" and ocr_enabled is not None:
+        return {"enabled": ocr_enabled}
+    return {}
 
 
 def _merge_family(default: HarborParser, configured: HarborParser) -> HarborParser:

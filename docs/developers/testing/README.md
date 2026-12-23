@@ -140,10 +140,12 @@ python packages/harborrag-adapters/tests/models/smoke/embed.py
 python packages/harborrag-adapters/tests/models/smoke/rerank.py
 ```
 
-Parser check, on a PDF of your own:
+Parser check, on a PDF of your own, with the
+[page reader](../../users/configuration/parser-config.md#run-the-page-reader) running:
 
 ```bash
-python packages/harborrag-adapters/tests/parsers/smoke/parse_file.py path/to/report.pdf
+HARBORRAG_PAGE_READER_URL=http://localhost:8090/read \
+  python packages/harborrag-adapters/tests/parsers/smoke/parse_file.py path/to/report.pdf
 ```
 
 Repository checks, against the local data services:

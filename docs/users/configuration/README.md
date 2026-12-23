@@ -14,7 +14,7 @@ or how it parses, chunks and searches documents. Configuration lives in three pl
 | Page | Covers |
 | --- | --- |
 | [Connector Configuration](connector-config.md) | Data sources in `config/sources/connectors.yaml` and each provider's options |
-| [Parser Configuration](parser-config.md) | How PDFs, Office files and images become text; the OCR server |
+| [Parser Configuration](parser-config.md) | How PDFs, Office files and images become text; the page reader |
 | [Chunking Configuration](chunking-config.md) | Chunk sizes, per-source profiles, splitting oversized code and prose |
 | [Graph Build Configuration](graph-build-config.md) | Entity extraction, summaries and per-tenant graph budgets |
 | [Model Configuration](model-config.md) | Chat, embedding and reranking models and the LiteLLM gateway |
@@ -39,8 +39,8 @@ Chat prompts are covered in [Chat](../chat/README.md).
   reads its files at start: restart it after an edit (no image rebuild).
 - `*.example.yaml` files and `env-example/` templates are never loaded: copy them, or
   pass their paths explicitly.
-- `config/ingestion/parsers.yaml` keeps inactive alternatives as commented blocks,
-  because its bytes are part of the processing identity.
+- Every byte of `config/ingestion/parsers.yaml` is part of the processing identity, so any
+  edit reads all documents again.
 - Each file's location is a setting, such as `HARBORRAG_PARSER_CONFIG_PATH`
   ([Engine Configuration](config-file-reference.md)).
 
@@ -52,9 +52,9 @@ Chat prompts are covered in [Chat](../chat/README.md).
 | Models per family, or their provider | `config/models/models.yaml` | Restart API and worker |
 | Connector token or password | `env/.env.connector` | Recreate the worker container; its next run reads the new value |
 | Which sources are ingested; a source's URL or folder | First start: `config/sources/connectors.yaml` + `env/.env.connector`. Later: `harborrag connections create`/`update`, or the API | See [Connections](../connections.md) ² |
-| PDF and image parsing; OCR server | `config/ingestion/parsers.yaml`; `HARBORRAG_OCR_SERVER_URL` in `env/.env.parser` | Restart API and worker ³ |
+| PDF and image parsing; page reader | `config/ingestion/parsers.yaml`; `HARBORRAG_PAGE_READER_URL` in `env/.env.parser` | Restart API and worker ³ |
 | Chunk sizes and profiles | `config/ingestion/chunking.yaml` | Restart API and worker ³ |
-| Per tenant, project or connection: retrieval size, reranking, capture limits, OCR, chunk size/overlap, embedding batch size, ingestion concurrency/timeouts/attempts/batch size | A runtime setting: HTTP, `harborrag settings set` or `harborrag settings import` | Nothing ([Runtime Settings](runtime-settings.md)) |
+| Per tenant, project or connection: retrieval size, reranking, capture limits, reading images, chunk size/overlap, embedding batch size, ingestion concurrency/timeouts/attempts/batch size | A runtime setting: HTTP, `harborrag settings set` or `harborrag settings import` | Nothing ([Runtime Settings](runtime-settings.md)) |
 
 1. A new embedding model needs a re-index
    ([Model Configuration](model-config.md#the-shipped-catalog)).

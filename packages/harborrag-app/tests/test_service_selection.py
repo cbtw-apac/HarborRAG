@@ -31,7 +31,7 @@ parsers:
   custom-pdf:
     parser: pdf
     engines:
-      - backend: liteparse
+      - backend: ocr-server
         settings:
           do_ocr: true
 """
@@ -130,12 +130,12 @@ def test_select_app_service_missing_parser_catalog_is_logged(
     [
         pytest.param(
             _EMPTY_BACKEND_CATALOG,
-            ("'custom-pdf'", "non-empty backend", "liteparse"),
+            ("'custom-pdf'", "non-empty backend", "ocr-server"),
             id="empty-backend",
         ),
         pytest.param(
             _UNKNOWN_SETTING_CATALOG,
-            ("'custom-pdf'", "liteparse", "do_ocr"),
+            ("'custom-pdf'", "ocr-server", "do_ocr"),
             id="unknown-engine-setting",
         ),
     ],

@@ -134,13 +134,13 @@ def test_each_combination_of_parser_overrides_builds_one_registry() -> None:
 
     capped = tools.parser_for(RunSettings("rev_1", max_pdf_pages=5))
     capped_again = tools.parser_for(RunSettings("rev_2", max_pdf_pages=5))
-    without_ocr = tools.parser_for(RunSettings("rev_3", max_pdf_pages=5, ocr_enabled=False))
+    without_images = tools.parser_for(RunSettings("rev_3", max_pdf_pages=5, ocr_enabled=False))
 
     assert capped is capped_again
-    assert capped is not without_ocr
+    assert capped is not without_images
     assert [call.kwargs for call in catalog.build_registry.call_args_list] == [
-        {"max_pages": 5, "ocr_enabled": None, "ocr_languages": None},
-        {"max_pages": 5, "ocr_enabled": False, "ocr_languages": None},
+        {"max_pages": 5, "ocr_enabled": None},
+        {"max_pages": 5, "ocr_enabled": False},
     ]
 
 
@@ -150,7 +150,6 @@ def test_parser_overrides_reach_the_pdf_and_image_families() -> None:
     registry = _run_tools().parser_for(run)
 
     assert registry.create("pdf").config.max_pages == 5
-    assert registry.create("pdf").engine.options.ocr_enabled is False
     assert registry.create("image").config.enabled is False
 
 

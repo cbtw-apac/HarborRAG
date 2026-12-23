@@ -16,7 +16,7 @@ from harborrag_runtime.ingestion.profiles import build_processing_profile
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-GOLDEN_PARSER_PROFILE = "parser-47b123d3ff8c6924"
+GOLDEN_PARSER_PROFILE = "parser-14aa9a1999c08531"
 GOLDEN_CHUNK_STRATEGY = (
     "chunking-v3-c8b988021028d46534f990f2445e1f3925b7fe79992f592567aa2af0eaddbb31"
 )
@@ -69,57 +69,42 @@ def test_overlap_override_changes_chunk_strategy(shipped_settings: RuntimeSettin
     assert pinned.parser_profile == GOLDEN_PARSER_PROFILE
 
 
-@pytest.mark.parametrize(
-    ("overrides", "suffix"),
-    [
-        ({"ocr_enabled": False}, "+ocr-off"),
-        ({"ocr_languages": ("en", "vi")}, "+ocr-en.vi"),
-        ({"ocr_enabled": False, "ocr_languages": ("vi",)}, "+ocr-off-vi"),
-        ({"ocr_enabled": True, "ocr_languages": ("en",)}, ""),
-    ],
-)
-def test_ocr_override_suffixes_parser_profile_only_when_it_changes_a_parser(
-    shipped_settings: RuntimeSettings, overrides: dict[str, object], suffix: str
+@pytest.mark.parametrize(("reads_images", "suffix"), [(False, "+ocr-off"), (True, "")])
+def test_switch_for_images_suffixes_parser_profile_only_when_it_changes_a_parser(
+    shipped_settings: RuntimeSettings, reads_images: bool, suffix: str
 ) -> None:
     profile = build_processing_profile(
-        shipped_settings, run_settings=RunSettings("rev_1", **overrides)
+        shipped_settings, run_settings=RunSettings("rev_1", ocr_enabled=reads_images)
     )
 
     assert profile.parser_profile == f"{GOLDEN_PARSER_PROFILE}{suffix}"
     assert profile.chunk_strategy == GOLDEN_CHUNK_STRATEGY
 
 
-def test_ocr_comparison_reads_a_missing_switch_as_on(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("image_settings", "reads_images"),
+    [("{}", True), ("{enabled: true}", True), ("{enabled: false}", False)],
+)
+def test_catalog_reads_images_unless_its_image_definition_is_switched_off(
+    tmp_path: Path, image_settings: str, reads_images: bool
 ) -> None:
     path = tmp_path / "parsers.yaml"
     path.write_text(
         dedent(
-            """
+            f"""
             version: 1
             parsers:
-              pdf:
-                parser: pdf
-                engines:
-                  - backend: liteparse
-                    settings:
-                      ocr_language: en
               image:
                 parser: image
+                settings: {image_settings}
                 engines:
-                  - backend: liteparse
-                    settings:
-                      ocr_language: en+vi
+                  - backend: ocr-server
             """
         ),
         encoding="utf-8",
     )
 
-    catalog = load_parser_catalog(path)
-
-    assert not catalog.ocr_overrides_change_parsing(ocr_enabled=True, ocr_languages=("en", "vi"))
-    assert catalog.ocr_overrides_change_parsing(ocr_enabled=None, ocr_languages=("en",))
-    assert catalog.ocr_overrides_change_parsing(ocr_enabled=False, ocr_languages=None)
+    assert load_parser_catalog(path).reads_images() is reads_images
 
 
 def test_run_settings_json_round_trip() -> None:
@@ -131,7 +116,11 @@ def test_run_settings_json_round_trip() -> None:
 
 
 def test_run_settings_stored_by_an_earlier_release_still_load() -> None:
-    stored = {**RunSettings("rev_3", 256).to_json(), "pdf_parser": "docling"}
+    stored = {
+        **RunSettings("rev_3", 256).to_json(),
+        "pdf_parser": "docling",
+        "ocr_languages": ["en"],
+    }
 
     assert RunSettings.from_json(stored) == RunSettings("rev_3", 256)
 
@@ -161,13 +150,12 @@ def test_run_settings_json_round_trip_with_capture_overrides() -> None:
     assert rebuilt.file_types == (".pdf", ".docx")
 
 
-def test_run_settings_json_round_trip_with_ocr_overrides() -> None:
-    settings = RunSettings("rev_3", ocr_enabled=False, ocr_languages=("vi", "en"))
+def test_run_settings_json_round_trip_with_the_switch_for_images() -> None:
+    settings = RunSettings("rev_3", ocr_enabled=False)
 
     rebuilt = RunSettings.from_json(settings.to_json())
 
     assert rebuilt == settings
-    assert rebuilt.ocr_languages == ("vi", "en")
 
 
 def test_run_settings_json_round_trip_with_overlap_and_embedding_batch_size() -> None:
@@ -231,7 +219,7 @@ async def test_resolver_reports_capture_overrides() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolver_reports_ocr_overrides() -> None:
+async def test_resolver_reports_the_switch_for_images() -> None:
     snapshot = SettingsSnapshot(
         "tenant-a",
         5,
@@ -247,8 +235,7 @@ async def test_resolver_reports_ocr_overrides() -> None:
         tenant_id="tenant-a", project_id="p1", connection_id="c1"
     )
 
-    assert run_settings.ocr_enabled is False
-    assert run_settings.ocr_languages == ("vi", "en")
+    assert run_settings == RunSettings("rev_5", ocr_enabled=False)
 
 
 @pytest.mark.asyncio

@@ -137,7 +137,7 @@ the same as in 2.0.0a2, except `memory`, which is gone: conversation memory ship
 | Install | Adds | Use it when |
 | --- | --- | --- |
 | `harborrag` | the `harborrag` command, the runtime and the public facade | you supply the provider clients yourself |
-| `harborrag[local]` | Qdrant, FalkorDB, S3, model client, chunking and code grammars, control plane, parsers, LiteParse PDF and tables | you use the SDK against the local stack |
+| `harborrag[local]` | Qdrant, FalkorDB, S3, model client, chunking and code grammars, control plane, parsers and tables | you use the SDK against the local stack |
 | `harborrag[chat]` | model client | chat completion, embeddings and reranking |
 | `harborrag[cli]` | `harborrag-app`, already part of the bare install | pinning the CLI explicitly |
 | `harborrag[server]` | `harborrag-app[api]` and the reader providers | running the HTTP API |

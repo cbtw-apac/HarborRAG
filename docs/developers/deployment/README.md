@@ -144,8 +144,9 @@ health check succeeds:
 scripts/deployment/dev.sh up
 ```
 
-Each command owns one part: `temporal` never starts a worker, `worker` starts only the worker,
-and `api` starts the API with `--no-deps`. `dev.sh up --no-worker` omits the worker, and
+Each command owns one part: `temporal` never starts a worker, `worker` starts only the worker
+and the [page reader](../../users/configuration/parser-config.md#page-reader) it sends PDFs and
+images to, and `api` starts the API with `--no-deps`. `dev.sh up --no-worker` omits the worker, and
 `dev.sh down` stops the topology in reverse order.
 
 `up` and `worker` take `--device cpu|gpu` to choose the CPU or the GPU worker image, and
@@ -155,8 +156,8 @@ connection with `auth_mode: device_code` and keeps the token in the
 `harborrag-sharepoint-tokens` volume; see
 [Delegated sign-in](../../users/configuration/connector-config.md#delegated-sign-in).
 
-The API and worker commands reuse Compose's existing local `harborrag-api-api` and
-`harborrag-temporal-temporal-worker` images by default. A missing image is built on the first
+The API and worker commands reuse Compose's existing local `harborrag-api-api`,
+`harborrag-temporal-temporal-worker` and `harborrag-page-reader` images by default. A missing image is built on the first
 start. Use `api --build`, `worker --build` or `up --build` after changing application source,
 dependency metadata or worker configuration. Docker then reuses the dependency-install layer
 while `uv.lock` and the package metadata are unchanged, so source-only rebuilds do not

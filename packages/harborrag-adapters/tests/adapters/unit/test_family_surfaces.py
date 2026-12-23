@@ -24,7 +24,6 @@ OPTIONAL_LIBRARIES = frozenset(
         "langchain_text_splitters",
         "langfuse",
         "litellm",
-        "liteparse",
         "opentelemetry",
         "pyarrow",
         "pypdfium2",

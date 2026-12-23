@@ -1,18 +1,21 @@
 # Parser Configuration
 
-[`config/ingestion/parsers.yaml`](../../../config/ingestion/parsers.yaml) (path:
-`HARBORRAG_PARSER_CONFIG_PATH`) chooses the engine that turns PDFs and images into text.
-Other formats use built-in parsers with no configuration. The shipped file uses LiteParse
-for both, with optional OCR (reading text from scanned pages and pictures) through an
-external OCR server. The alternative is a [page reader](#page-reader), which keeps headings
-and tables.
+Choose which service turns PDFs and images into text, and look up which formats HarborRAG
+reads and where their limits are.
+
+PDFs and images go to a [page reader](#page-reader), a web service that must run beside the
+ingestion worker. [`config/ingestion/parsers.yaml`](../../../config/ingestion/parsers.yaml)
+(path: `HARBORRAG_PARSER_CONFIG_PATH`) names it. In a checkout, `scripts/deployment/dev.sh`
+starts one with the worker. Every other format is read on the worker and needs no
+configuration.
 
 > **Warning:** the file's bytes are part of every document's processing identity. Any
 > edit to `config/ingestion/parsers.yaml` reprocesses every connection's documents on
 > its next sync; see
 > [What reprocesses on the next sync](runtime-settings.md#what-reprocesses-on-the-next-sync).
-> To change OCR per tenant, project or connection, use the `parsing.*`
-> [runtime settings](runtime-settings.md#settings-and-their-levels) instead.
+> To stop reading images for one tenant, project or connection, use the
+> `parsing.ocr.enabled` [runtime setting](runtime-settings.md#settings-and-their-levels)
+> instead.
 
 ## When the file is checked
 
@@ -23,10 +26,11 @@ API starts with a warning but cannot start an ingestion until the file exists.
 Loading rejects a field, parser type or backend HarborRAG does not have; a setting the
 parser or its engine does not have, or a value it does not accept; a `pdf` or `image`
 definition without exactly one engine; and two enabled definitions for the same parser
-family. Errors name the definition, engine, setting, accepted values and value given:
+family. Errors name the definition, engine, setting and accepted values, and the value given unless it
+may hold a credential, as a URL can:
 
 ```text
-parser 'pdf' engine (liteparse) has an invalid setting: LiteParse num_workers must be an integer of at least 1 or null, got 0
+parser 'pdf' engine (ocr-server) has an invalid setting: ocr-server url must be an http:// or https:// address or null, got str
 ```
 
 ## Formats HarborRAG reads
@@ -76,67 +80,15 @@ Each file is read in a process of its own that may use 2 GB of memory and two mi
 that needs more is refused, and the worker carries on. The other limits are in
 [Document limits](../connections.md#document-limits).
 
-## PDFs
-
-`engines` holds exactly one engine: `liteparse`, or `ocr-server` for a
-[page reader](#page-reader). The shipped definition, excerpted (the file sets a few more
-options):
-
-```yaml
-parsers:
-  pdf:
-    parser: pdf
-    enabled: true
-    settings:
-      min_content_chars: 20
-      max_pages: 200
-    engines:
-      - backend: liteparse
-        settings:
-          output_format: markdown
-          ocr_enabled: true
-          ocr_language: en
-          ocr_server_url: ${HARBORRAG_OCR_SERVER_URL:-}
-          dpi: 150
-          num_workers: 3
-          strip_code_fences: true
-```
-
-| Setting | Meaning |
-| --- | --- |
-| `min_content_chars` | Fails a PDF when the engine reads fewer characters than this. Default 20. |
-| `max_pages` | Refuses a longer PDF before the engine reads it. Default 200; `null` turns it off. |
-| `strip_code_fences` | Drops the Markdown code-fence lines LiteParse adds around blocks it reads as preformatted (often ordinary prose on forms and scans). No text is lost; `false` keeps them. |
-| `output_format` | `markdown`, `text` or `json`. |
-| `image_mode` | `placeholder`, `embed` or `off` (`none` means `off`). |
-| `dpi`, `num_workers` | At least 1. |
-| `extra_options` | Passed to LiteParse unchecked; LiteParse rejects unknown ones at its first PDF. Cannot repeat a setting that has its own key. |
-
-HarborRAG checks `output_format` and `image_mode` itself, because LiteParse silently
-replaces unknown values with its default. YAML reads unquoted `yes`, `no`, `on`, `off`
-as booleans: `image_mode: off` still works, but quote others, such as language `'no'`.
-
-### OCR server
-
-`ocr_server_url` points at a self-hosted OCR service that LiteParse calls for scanned
-pages. It comes from `HARBORRAG_OCR_SERVER_URL` (in `env/.env.parser` in a checkout).
-When unset or empty, LiteParse OCRs locally with Tesseract. The repository's Compose
-files do not start an OCR server.
-
-- Worker in a container: use a Docker DNS name and container port, not `localhost` (the
-  worker itself). With the server on the external `harborrag-data-network` as
-  `ppocr-server`: `HARBORRAG_OCR_SERVER_URL=http://ppocr-server:8888/ocr`
-- Parser on the host: `HARBORRAG_OCR_SERVER_URL=http://localhost:8888/ocr`
-
-A PDF that needs a password is refused.
-
 ## Page reader
 
-The `ocr-server` engine sends the whole PDF or image to a page reader, a web service that
-answers in Markdown. Headings, lists and tables stay apart, so search results name the right
-section. The repository has one, built on [Myna-OCR](https://huggingface.co/greasebird/myna-ocr):
-it runs on the CPU and reads text and scans. To use it, replace the one entry of `engines`, in
-the `pdf` definition, the `image` definition or both:
+The page reader takes a whole PDF or image and answers in Markdown. Headings, lists and tables
+stay apart, so search results name the right section. The repository has one, built on
+[Myna-OCR](https://huggingface.co/greasebird/myna-ocr): it runs on the CPU, reads digital and
+scanned pages, and sends nothing over the network.
+
+The `pdf` and `image` definitions each name it as their one engine, and both should name the
+same one:
 
 ```yaml
 engines:
@@ -148,7 +100,7 @@ engines:
 
 | Setting | Meaning |
 | --- | --- |
-| `url` | Where files are sent. Use `https://` for a reader on another host. Empty means no reader is set up, and each PDF or image fails with `parser_unavailable`. |
+| `url` | Where files are sent. Set `HARBORRAG_PAGE_READER_URL` instead of editing the file, and use `https://` for a reader on another host. Empty means no reader is set up, and each PDF or image fails with `parser_unavailable`. |
 | `reader` | The name and version the service must report. Another one is refused, because two versions read the same file differently. Change it when you upgrade the reader; the edit reads every document again. |
 
 Files go to `url` and nowhere else: a redirect and the proxy variables of the environment are
@@ -159,7 +111,18 @@ page whose attachment meets a reader that is down is fetched again as a whole.
 
 ### Run the page reader
 
-From the repository root, without Docker:
+`scripts/deployment/dev.sh up` and `worker` build and start the reader as the `page-reader`
+Compose service. The worker reaches it at `http://page-reader:8080/read`, and programs on the
+host at `http://localhost:8090/read`. Set these variables in the shell to change it; the
+first two also work in `env/.env.temporal`:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HARBORRAG_PAGE_READER_PROCESSES` | `2` | Files read at once, each with about 0.6 GB of memory |
+| `HARBORRAG_PAGE_READER_PORT` | `8090` | Port on the host's loopback address |
+| `HARBORRAG_PAGE_READER_IMAGE` | `harborrag-page-reader` | Image to run, such as one from your registry |
+
+To run it without Docker, from the repository root:
 
 ```bash
 uv run --no-project --with-requirements deploy/page-reader/requirements.txt \
@@ -172,9 +135,8 @@ The first start downloads about 70 MB of models. Send it a file to try it:
 curl --data-binary @report.pdf http://127.0.0.1:8090/read
 ```
 
-`--processes` sets how many files it reads at once, 2 by default, each with about 0.6 GB of
-memory. One process read a 29-page paper in 7 seconds, and a poor scan of it in 37. The service
-has no login, so keep it on a private network.
+One process read a 29-page paper in 7 seconds, and a poor scan of it in 37; `--processes` sets
+how many files are read at once. The service has no login, so keep it on a private network.
 
 ### Use another reader
 
@@ -183,9 +145,26 @@ Any service works that takes the file as the body of a `POST` and answers with
 or 422 for a file it refuses, and 429 or 5xx when HarborRAG should try again later. Tables may
 be Markdown or HTML.
 
-## Images
+## PDFs
 
-The shipped `image` definition runs the same engine on a picture:
+```yaml
+pdf:                   # under parsers:
+  parser: pdf
+  enabled: true
+  settings:
+    min_content_chars: 20
+    max_pages: 200
+  engines: [...]       # the page reader
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `min_content_chars` | Fails a PDF in which the reader finds fewer characters than this. Default 20. |
+| `max_pages` | Refuses a longer PDF before it is sent. Default 200; `null` turns the check off. |
+
+A PDF that needs a password is refused.
+
+## Images
 
 ```yaml
 image:                 # under parsers:
@@ -193,15 +172,11 @@ image:                 # under parsers:
   enabled: true
   settings:
     max_pixels: 25000000
-  engines:
-    - backend: liteparse
-      settings:
-        ocr_language: en
-        ocr_server_url: ${HARBORRAG_OCR_SERVER_URL:-}
+  engines: [...]       # the page reader
 ```
 
 HarborRAG reads each image's header first, so `max_pixels` and Pillow's own limit on
-oversized images apply before anything is uploaded. An image without text becomes an empty
+oversized images apply before anything is sent. An image without text becomes an empty
 document. `enabled: false` in the parser's `settings` turns every image into one.
 
 ## Document limits
@@ -210,15 +185,17 @@ document. `enabled: false` in the parser's `settings` turns every image into one
 | --- | --- | --- |
 | PDF | 200 pages | `max_pages` on the `pdf` parser |
 | Image | 25 megapixels | `max_pixels` on the `image` parser |
-| Spreadsheet (`xlsx`, `xls`, `csv`) | 50,000 rows or 200,000 cells per file | Fixed |
+| Spreadsheet, CSV included | 50,000 rows or 200,000 cells per file | Fixed |
 | Office and EPUB archives | 256 MiB unzipped, 5,000 members, 100:1 per member | Fixed |
+| Any Office file | 2 GB of memory and two minutes to read | Fixed |
 
 A document over a limit fails with a parser error and is not retried.
 
 ## Environment variables
 
 Any setting may use `${VARIABLE}` or `${VARIABLE:-default}`; an unset bare `${VARIABLE}`
-fails the load. The loader does not read `.env` files: in a checkout the CLI loads
+fails the load. YAML reads an unquoted `yes`, `no`, `on` or `off` as a boolean, so quote it where
+a setting takes text. The loader does not read `.env` files: in a checkout the CLI loads
 `env/.env.parser`, and Compose passes it to the worker
 (`env-example/.env.parser.example` lists the values).
 The API also loads the file but does not receive `env/.env.parser` under Compose, so set
@@ -236,5 +213,5 @@ parser_registry = catalog.build_registry()
 
 `load_parser_catalog()` allows one enabled definition per family (`docx` and `epub`
 share `document`, `csv` and `excel` share `spreadsheet`, `html` and `markdown` share
-markup). Loading validates the file; building applies code overrides over YAML. An engine
+markup). Loading validates the file; building applies code overrides over YAML. A parser
 whose library is missing fails when it parses.

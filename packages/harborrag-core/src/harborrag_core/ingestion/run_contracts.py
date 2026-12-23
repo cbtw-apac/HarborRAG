@@ -89,8 +89,7 @@ class RunSettings:
         max_document_mb: Largest document size in megabytes a capture will fetch.
         file_types: File extensions a capture will fetch.
         max_pdf_pages: Largest PDF page count a capture will accept.
-        ocr_enabled: Whether OCR runs on scanned PDFs and image documents.
-        ocr_languages: Languages the OCR engine recognizes.
+        ocr_enabled: Whether the text in image documents is read.
         chunk_overlap_tokens: Tokens repeated between consecutive chunks.
         embedding_batch_size: Chunks embedded per encoding API call.
     """
@@ -105,7 +104,6 @@ class RunSettings:
     file_types: tuple[str, ...] | None = None
     max_pdf_pages: int | None = None
     ocr_enabled: bool | None = None
-    ocr_languages: tuple[str, ...] | None = None
     chunk_overlap_tokens: int | None = None
     embedding_batch_size: int | None = None
 
@@ -122,7 +120,6 @@ class RunSettings:
             "file_types": list(self.file_types) if self.file_types is not None else None,
             "max_pdf_pages": self.max_pdf_pages,
             "ocr_enabled": self.ocr_enabled,
-            "ocr_languages": (list(self.ocr_languages) if self.ocr_languages is not None else None),
             "chunk_overlap_tokens": self.chunk_overlap_tokens,
             "embedding_batch_size": self.embedding_batch_size,
         }
@@ -146,7 +143,6 @@ class RunSettings:
         file_types = value.get("file_types")
         max_pdf_pages = value.get("max_pdf_pages")
         ocr_enabled = value.get("ocr_enabled")
-        ocr_languages = value.get("ocr_languages")
         chunk_overlap_tokens = value.get("chunk_overlap_tokens")
         embedding_batch_size = value.get("embedding_batch_size")
         if (
@@ -160,7 +156,6 @@ class RunSettings:
             or not (file_types is None or _is_string_list(file_types))
             or not _is_optional_count(max_pdf_pages)
             or not (ocr_enabled is None or isinstance(ocr_enabled, bool))
-            or not (ocr_languages is None or _is_string_list(ocr_languages))
             or not _is_optional_count(chunk_overlap_tokens)
             or not _is_optional_count(embedding_batch_size)
         ):
@@ -176,7 +171,6 @@ class RunSettings:
             tuple(file_types) if file_types is not None else None,
             max_pdf_pages,
             ocr_enabled,
-            tuple(ocr_languages) if ocr_languages is not None else None,
             chunk_overlap_tokens,
             embedding_batch_size,
         )

@@ -141,12 +141,7 @@ class OcrSettings(StrictModel):
 
     enabled: bool = Field(
         default=True,
-        description="Run OCR on scanned PDFs and image documents",
-        json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
-    )
-    languages: list[str] = Field(
-        ["en"],
-        description="Languages the OCR engine recognizes",
+        description="Read the text in image documents",
         json_schema_extra=_extra(["tenant", "project", "connection"], "next_ingestion"),
     )
 
@@ -154,7 +149,7 @@ class OcrSettings(StrictModel):
 class ParsingGroup(StrictModel):
     """Parsing settings."""
 
-    ocr: OcrSettings = Field(default_factory=lambda: OcrSettings(enabled=True, languages=["en"]))
+    ocr: OcrSettings = Field(default_factory=lambda: OcrSettings(enabled=True))
 
 
 class ChunkingGroup(StrictModel):

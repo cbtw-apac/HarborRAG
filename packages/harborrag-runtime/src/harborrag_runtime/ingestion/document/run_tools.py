@@ -36,9 +36,7 @@ class RunTools:
         self._build_chunker = build_chunker
         self._representations = representations
         self._build_representations = build_representations
-        self._parsers_by_override: dict[
-            tuple[int | None, bool | None, tuple[str, ...] | None], DocumentParserPort
-        ] = {}
+        self._parsers_by_override: dict[tuple[int | None, bool | None], DocumentParserPort] = {}
         self._chunkers: dict[tuple[int | None, int | None], BaseChunker] = {}
         self._representation_encoders: dict[int, RepresentationReuseService] = {}
 
@@ -50,19 +48,18 @@ class RunTools:
 
         Returns:
             The boot parser, or a registry built with the run's
-            ``capture.max_pdf_pages`` and ``parsing.ocr.*`` values.
+            ``capture.max_pdf_pages`` and ``parsing.ocr.enabled`` values.
         """
         if run is None:
             return self._parser
-        overrides = (run.max_pdf_pages, run.ocr_enabled, run.ocr_languages)
-        if overrides == (None, None, None):
+        overrides = (run.max_pdf_pages, run.ocr_enabled)
+        if overrides == (None, None):
             return self._parser
         cached = self._parsers_by_override.get(overrides)
         if cached is None:
             cached = self._parsers.build_registry(
                 max_pages=run.max_pdf_pages,
                 ocr_enabled=run.ocr_enabled,
-                ocr_languages=run.ocr_languages,
             )
             self._parsers_by_override[overrides] = cached
         return cached

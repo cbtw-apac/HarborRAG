@@ -6,6 +6,8 @@ import re
 import tomllib
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 DEV_SCRIPT = ROOT / "scripts/deployment/dev.sh"
 TEMPORAL_COMPOSE = ROOT / "deploy/compose/docker-compose.temporal.yml"
@@ -111,6 +113,24 @@ def test_temporal_and_worker_subcommands_have_separate_ownership() -> None:
     assert "--profile worker" in worker_function
     assert "--no-deps" in worker_function
     assert "temporal-worker" in worker_function
+    assert worker_function.index("start_page_reader") < worker_function.index(
+        "temporal_compose --profile worker up"
+    )
+
+
+def test_starting_the_worker_starts_the_page_reader_it_sends_pdfs_to() -> None:
+    compose = yaml.safe_load(TEMPORAL_COMPOSE.read_text(encoding="utf-8"))
+    parsers = yaml.safe_load((ROOT / "config/ingestion/parsers.yaml").read_text(encoding="utf-8"))
+    script = DEV_SCRIPT.read_text(encoding="utf-8")
+    page_reader = script.split("start_page_reader() {", 1)[1].split("\n}", 1)[0]
+
+    reader = compose["services"]["page-reader"]
+    engine = parsers["parsers"]["pdf"]["engines"][0]["settings"]
+
+    assert "http://page-reader:8080/read" in engine["url"]
+    assert reader["profiles"] == compose["services"]["temporal-worker"]["profiles"] == ["worker"]
+    assert reader["ports"] == ["127.0.0.1:${HARBORRAG_PAGE_READER_PORT:-8090}:8080"]
+    assert "--no-deps page-reader" in page_reader
 
 
 def test_server_only_temporal_does_not_interpolate_worker_encryption_secret() -> None:

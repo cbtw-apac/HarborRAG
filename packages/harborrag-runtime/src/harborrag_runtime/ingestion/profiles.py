@@ -78,25 +78,13 @@ def build_processing_profile(
 
 
 def _run_parser_profile(base: str, settings: RuntimeSettings, run_settings: RunSettings) -> str:
-    """Append the run's OCR choice to ``base`` when it changes parsing."""
-    if run_settings.ocr_enabled is None and run_settings.ocr_languages is None:
+    """Append the run's switch for reading images to ``base`` when it changes parsing."""
+    if run_settings.ocr_enabled is None:
         return base
     catalog = load_parser_catalog(settings.parser_config_path)
-    if catalog.ocr_overrides_change_parsing(
-        ocr_enabled=run_settings.ocr_enabled, ocr_languages=run_settings.ocr_languages
-    ):
-        return f"{base}+ocr-{_ocr_label(run_settings)}"
-    return base
-
-
-def _ocr_label(run_settings: RunSettings) -> str:
-    """Return ``on`` or ``off`` and the languages, such as ``off`` or ``on-en.vi``."""
-    parts: list[str] = []
-    if run_settings.ocr_enabled is not None:
-        parts.append("on" if run_settings.ocr_enabled else "off")
-    if run_settings.ocr_languages:
-        parts.append(".".join(run_settings.ocr_languages))
-    return "-".join(parts)
+    if run_settings.ocr_enabled == catalog.reads_images():
+        return base
+    return f"{base}+ocr-{'on' if run_settings.ocr_enabled else 'off'}"
 
 
 def configuration_file_digest(prefix: str, path: Path) -> str:
