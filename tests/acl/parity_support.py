@@ -55,6 +55,10 @@ NARROWED_QUERY = "CANARY"
 """The query of every scenario that names a project, a source or a tenant."""
 RANDOM_PROJECT = "prj_random"
 RANDOM_SOURCE = "src_random"
+ACCESS_CODES: Mapping[int, str] = MappingProxyType(
+    {403: "forbidden", 503: "dependency_unavailable"}
+)
+"""The error code of an access refusal, for each status other refusals share."""
 type ClientOpener = Callable[
     [str | None], AbstractAsyncContextManager[Client[StreamableHttpTransport]]
 ]
@@ -218,7 +222,8 @@ def http_outcome(response: httpx.Response) -> Outcome:
 
     Returns:
         ``ALLOWED`` for 200, the refusal of 401, 403, 404, 503 and a ``tenant_required``
-        400, and ``INVALID`` for any other 400 or 422.
+        400, and ``INVALID`` for any other 400 or 422. A 403 or 503 whose error code is not
+        the one in ``ACCESS_CODES`` fails the check.
     """
     statuses: Mapping[int, Outcome] = {
         200: AccessOutcome.ALLOWED,
@@ -236,6 +241,10 @@ def http_outcome(response: httpx.Response) -> Outcome:
             else ArgumentsOutcome.INVALID
         )
     assert response.status_code in statuses, response.status_code
+    access_code = ACCESS_CODES.get(response.status_code)
+    if access_code is not None:
+        code = response.json()["error"]["code"]
+        assert code == access_code, f"{response.status_code} {code}"
     return statuses[response.status_code]
 
 

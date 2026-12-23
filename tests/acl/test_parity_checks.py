@@ -115,6 +115,46 @@ def test_parity_check_reads_the_whole_answer(
     ]
 
 
+def _refused(status: int, code: str) -> httpx.Response:
+    """Return an API refusal with ``status`` whose error envelope holds ``code``."""
+    return httpx.Response(status, json={"error": {"code": code}})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status", "code", "outcome"),
+    [
+        (403, "forbidden", AccessOutcome.FORBIDDEN),
+        (503, "dependency_unavailable", AccessOutcome.UNAVAILABLE),
+    ],
+)
+def test_http_outcome_reads_an_access_refusal_from_its_status_and_code(
+    status: int, code: str, outcome: AccessOutcome
+) -> None:
+    """A role refusal is forbidden and an unreadable permission store is unavailable."""
+    assert http_outcome(_refused(status, code)) is outcome
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (403, "closed_under_acl"),
+        (403, "graph_search_closed"),
+        (503, "llm_unavailable"),
+        (503, "not_ready"),
+    ],
+)
+def test_http_outcome_rejects_a_refusal_that_no_access_check_made(status: int, code: str) -> None:
+    """A closed feature, a lost model or a starting API is not taken for an access refusal.
+
+    Kills the mutant that reads the status alone: a search that failed on its model would
+    then pass for the permission outage a test expects.
+    """
+    with pytest.raises(AssertionError, match=code):
+        http_outcome(_refused(status, code))
+
+
 @pytest.mark.asyncio
 async def test_hr_grant_is_given_back_when_its_revocation_loses_the_answer(
     surfaces: Surfaces, world: InProcessWorld

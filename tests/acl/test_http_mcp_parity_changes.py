@@ -166,8 +166,9 @@ async def test_store_down_reports_unavailable_on_mcp_for_every_key(
     Every cached context has expired, so no key passes on what it read before. Neither
     surface returns a passage: HTTP has no ``items`` and MCP no structured result.
 
-    Kills: an outage answered as an empty result or as not found on either surface, and
-    an MCP session that answers from the key check's last good context.
+    Kills an outage answered as an empty result or as not found on either surface. The
+    caches are emptied first, so this does not show what a key checked a moment before the
+    outage would get.
     """
     answers: dict[str, tuple[Outcome, Outcome, bool, object]] = {}
 
@@ -285,10 +286,12 @@ async def test_all_tenants_key_must_name_a_tenant_on_both_surfaces(
 ) -> None:
     """A key over every tenant that names none is told a tenant is required, on both surfaces.
 
-    Naming CANARY-TENANT-A then finds the same documents on both.
+    Naming CANARY-TENANT-A or CANARY-TENANT-B then finds the same documents on both, with
+    the named tenant's canaries and none of the other's.
 
     Kills: a surface that picks a tenant for a caller over every tenant, such as its own,
-    which searches that tenant whole while the other surface refuses.
+    which searches that tenant whole while the other surface refuses; and one that answers
+    a named tenant from the key's own tenant, or from every tenant at once.
     """
     async with surfaces.serve() as served:
         admin = TenantAdmin(served, surfaces.admin_key)
@@ -296,12 +299,19 @@ async def test_all_tenants_key_must_name_a_tenant_on_both_surfaces(
         issued = await admin.issue_service_key(group_id, f"{ALL_TENANTS_GROUP}-key")
         await world.grant_every_tenant(GroupId(group_id))
         unnamed = await _both(served, bearer(issued.secret), _search("CANARY"))
-        named = await _both(served, bearer(issued.secret), _search("CANARY", TENANT_A))
+        named = {
+            tenant: await _both(served, bearer(issued.secret), _search("CANARY", tenant))
+            for tenant in (TENANT_A, TENANT_B)
+        }
 
     assert (http_outcome(unnamed[0]), mcp_outcome(unnamed[1])) == (
         AccessOutcome.TENANT_REQUIRED,
     ) * 2
-    assert (http_outcome(named[0]), mcp_outcome(named[1])) == (AccessOutcome.ALLOWED,) * 2
-    http_documents, mcp_documents = _documents(*named)
-    assert http_documents == mcp_documents
-    assert http_documents
+    canaries = {TENANT_A: TENANT_A_CANARIES, TENANT_B: frozenset({TENANT_B_CANARY})}
+    for tenant, answers in named.items():
+        assert _outcomes(*answers) == (AccessOutcome.ALLOWED,) * 2, tenant
+        http_documents, mcp_documents = _documents(*answers)
+        assert http_documents == mcp_documents, tenant
+        for whole in (answers[0].text, answers[1].serialized()):
+            found = {canary for canary in frozenset().union(*canaries.values()) if canary in whole}
+            assert found == canaries[tenant], tenant
