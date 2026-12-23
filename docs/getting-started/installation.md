@@ -112,10 +112,11 @@ repository checkout, as in the [Quick Start](quick-start.md).
 These instructions describe 2.0.0. If your installed version is 2.0.0a2, review the
 [upgrade checklist](../users/upgrading/2.0.0.md) before changing versions.
 
-For the SDK with the clients of the local stack, install the `local` extra:
+For the SDK with the clients of the local stack, install the `local` and `postgres` extras.
+Add `temporal` to submit ingestions to the stack's worker:
 
 ```bash
-pip install "harborrag[local]"
+pip install "harborrag[local,postgres,temporal]"
 ```
 
 HarborRAG ships seven packages. `harborrag` is the facade that pulls in the rest:
@@ -137,7 +138,7 @@ the same as in 2.0.0a2, except `memory`, which is gone: conversation memory ship
 | Install | Adds | Use it when |
 | --- | --- | --- |
 | `harborrag` | the `harborrag` command, the runtime and the public facade | you supply the provider clients yourself |
-| `harborrag[local]` | Qdrant, FalkorDB, S3, model client, chunking and code grammars, control plane, parsers, LiteParse PDF and tables | you use the SDK against the local stack |
+| `harborrag[local]` | Qdrant, FalkorDB, S3, model client, chunking and code grammars, control plane, parsers, LiteParse PDF and tables | you use the SDK against the local stack, together with `postgres` |
 | `harborrag[chat]` | model client | chat completion, embeddings and reranking |
 | `harborrag[cli]` | `harborrag-app`, already part of the bare install | pinning the CLI explicitly |
 | `harborrag[server]` | `harborrag-app[api]` and the reader providers | running the HTTP API |
@@ -197,7 +198,8 @@ section of the documentation.
 | `harborrag-mcp-ui` | `harborrag-mcp-server` | `harborrag-mcp-server[ui]` |
 
 A PyPI install puts these on your `PATH`. `harborrag --help` works anywhere, but the other
-`harborrag` commands run only inside a repository checkout. Elsewhere they exit 1, and in a
+`harborrag` commands, except `doctor`, run only inside a repository checkout or a directory
+with a `harborrag.yaml`, which `--project DIR` can also name. Elsewhere they exit 1, and in a
 terminal, or with `-o table`, they print
 `harborrag: no project found. Run it inside a HarborRAG repository checkout, ...`; in a pipe
 or a script they print the same message in a JSON error envelope.
@@ -277,8 +279,9 @@ It prints the names the public facade exports, such as `HarborRAG` and `Retrieva
 - Model configuration fails with `environment variable <NAME> is not set`: every `${NAME}` in
   `config/models/models.yaml` is expanded when the file loads, so each one must be set. A set
   but blank value is refused too: a blank model name when the catalog loads, and a blank key
-  when the model's client is built. `harborrag doctor` names each blank `${NAME}` reference,
-  and `python -m harborrag_adapters.models validate` does too for the family it checks.
+  when the model's client is built. `harborrag doctor` names each blank key variable, and
+  `python -m harborrag_adapters.models validate` does too for the family it checks. Both name
+  a blank model by its catalog field, such as `models.primary.deployments.0.model`.
 - uv uses an unwritable global cache in a restricted environment: set `UV_CACHE_DIR` to a
   writable project or temporary directory.
 
