@@ -138,8 +138,8 @@ jobs:
       # CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9 - pillow ImageMath integer divide or
       #   modulo of INT32_MIN by -1 raises a hardware exception and crashes the
       #   process. Affects `<= 13.0.0`; 13.0.0 is the newest release on PyPI and the
-      #   fix (python-pillow/Pillow#10641) is not released yet. The image parser and
-      #   python-pptx require Pillow. Reached only through ImageMath with a -1 operand;
+      #   fix (python-pillow/Pillow#10641) is not released yet. The image parser
+      #   requires Pillow. Reached only through ImageMath with a -1 operand;
       #   neither HarborRAG nor its installed dependencies call ImageMath.
       #   REMOVE when Pillow ships a fixed release and uv.lock picks it up.
       - name: Audit locked Python dependencies

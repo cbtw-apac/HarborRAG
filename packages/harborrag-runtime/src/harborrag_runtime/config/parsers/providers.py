@@ -11,10 +11,11 @@ from dataclasses import dataclass, fields
 from typing import Any
 
 from harborrag_adapters.parsers import (
+    AnyDocDocumentEngine,
+    AnyDocPresentationEngine,
+    AnyDocSpreadsheetEngine,
     CsvSpreadsheetEngine,
-    DocxDocumentEngine,
     EpubDocumentEngine,
-    ExcelSpreadsheetEngine,
     HarborDocumentParser,
     HarborImageParser,
     HarborMarkupParser,
@@ -37,7 +38,6 @@ from harborrag_adapters.parsers import (
     OcrServerEngine,
     PDFParserConfig,
     PlainTextEngine,
-    PythonPptxPresentationEngine,
 )
 
 type ParserFactory = Callable[..., HarborParser]
@@ -73,7 +73,7 @@ def _csv_factory(**settings: Any) -> HarborSpreadsheetParser:
 
 
 def _docx_factory(**settings: Any) -> HarborDocumentParser:
-    return _document_parser(DocxDocumentEngine(**settings))
+    return _document_parser(AnyDocDocumentEngine(**settings))
 
 
 def _epub_factory(**settings: Any) -> HarborDocumentParser:
@@ -81,7 +81,7 @@ def _epub_factory(**settings: Any) -> HarborDocumentParser:
 
 
 def _excel_factory(**settings: Any) -> HarborSpreadsheetParser:
-    return _spreadsheet_parser(ExcelSpreadsheetEngine(**settings))
+    return _spreadsheet_parser(AnyDocSpreadsheetEngine(**settings))
 
 
 def _html_factory(**settings: Any) -> HarborMarkupParser:
@@ -93,7 +93,7 @@ def _markdown_factory(**settings: Any) -> HarborMarkupParser:
 
 
 def _pptx_factory(**settings: Any) -> HarborPresentationParser:
-    return _presentation_parser(PythonPptxPresentationEngine(**settings))
+    return _presentation_parser(AnyDocPresentationEngine(**settings))
 
 
 def _json_factory(**settings: Any) -> HarborStructuredParser:

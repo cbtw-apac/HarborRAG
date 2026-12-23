@@ -20,7 +20,7 @@ from itertools import compress
 
 from harborrag_adapters._shared.text.html_markdown import html_to_markdown
 from harborrag_adapters._shared.text.languages import guess_language
-from harborrag_adapters._shared.text.markdown_tables import TableCell, markdown_table
+from harborrag_adapters._shared.text.markdown_tables import escape_table_cell
 from harborrag_core.domain.element import DocumentElement, ElementType
 
 _FENCE = re.compile(r"^(`{3,}(?=[^`]*$)|~{3,})")
@@ -130,13 +130,17 @@ def _element_text(element: DocumentElement) -> str:
     if element.type == "heading" and isinstance(level, int):
         return f"{'#' * level} {content}"
     if element.type == "table":
-        return markdown_table(
-            [
-                [TableCell(cell, header=index == 0) for cell in line.split("\t")]
-                for index, line in enumerate(content.splitlines())
-            ]
-        )
+        return _pipe_table_text(content, has_header=element.metadata.get("header_rows") != 0)
     return content
+
+
+def _pipe_table_text(content: str, *, has_header: bool) -> str:
+    """Write a table element as a pipe table, whose header is empty when it has none."""
+    rows = [line.split("\t") for line in content.splitlines()]
+    if not has_header:
+        rows.insert(0, [""] * len(rows[0]))
+    rows.insert(1, ["---"] * len(rows[0]))
+    return "\n".join(f"| {' | '.join(map(escape_table_cell, row))} |" for row in rows)
 
 
 def plain_text(markdown: str) -> str:

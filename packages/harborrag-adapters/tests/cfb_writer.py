@@ -1,7 +1,7 @@
 """Minimal Compound File Binary (OLE2) writer for parser test fixtures.
 
-olefile can read but not create compound files, so the legacy Office parser
-tests build them here. The writer emits a version-3 file (512-byte sectors)
+No installed library creates compound files, so the Office tests build them
+here. The writer emits a version-3 file (512-byte sectors)
 with one FAT, a balanced directory tree and no mini stream: every stream is
 zero-padded to the 4096-byte mini-stream cutoff so it lives in regular
 sectors. Trailing zero padding is harmless for the Word, PowerPoint and BIFF

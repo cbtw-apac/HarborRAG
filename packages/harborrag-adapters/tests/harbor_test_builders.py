@@ -22,28 +22,37 @@ def build_docx_bytes(text: str = "Hello Harbor") -> bytes:
     return buffer.getvalue()
 
 
+_ODF_URN = "urn:oasis:names:tc:opendocument:xmlns"
+_ODT_TYPE = "application/vnd.oasis.opendocument.text"
+
+
 def build_odt_bytes(paragraphs: list[str] | None = None, *, heading: str | None = None) -> bytes:
-    import pytest
-
-    pytest.importorskip("odf", reason="ODT parser test requires the parsers extra")
-    from odf.opendocument import OpenDocumentText
-    from odf.text import H, P
-
+    """Build an OpenDocument text file from its three required parts."""
     paragraphs = ["Hello Harbor"] if paragraphs is None else paragraphs
-    document = OpenDocumentText()
-    if heading:
-        document.text.addElement(H(outlinelevel=1, text=heading))
-    for text in paragraphs:
-        document.text.addElement(P(text=text))
+    title = f'<text:h text:outline-level="1">{escape(heading)}</text:h>' if heading else ""
+    body = title + "".join(f"<text:p>{escape(text)}</text:p>" for text in paragraphs)
+    parts = {
+        "content.xml": (
+            f'<office:document-content xmlns:office="{_ODF_URN}:office:1.0" '
+            f'xmlns:text="{_ODF_URN}:text:1.0" office:version="1.2">'
+            f"<office:body><office:text>{body}</office:text></office:body>"
+            "</office:document-content>"
+        ),
+        "META-INF/manifest.xml": (
+            f'<manifest:manifest xmlns:manifest="{_ODF_URN}:manifest:1.0">'
+            f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{_ODT_TYPE}"/>'
+            "</manifest:manifest>"
+        ),
+    }
     buffer = io.BytesIO()
-    document.save(buffer)
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("mimetype", _ODT_TYPE, compress_type=zipfile.ZIP_STORED)
+        for name, xml in parts.items():
+            archive.writestr(name, xml)
     return buffer.getvalue()
 
 
 def build_pptx_bytes(text: str = "Slide text") -> bytes:
-    import pytest
-
-    pytest.importorskip("pptx", reason="PowerPoint parser test requires the parsers extra")
     from pptx import Presentation
     from pptx.util import Inches
 

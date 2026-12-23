@@ -8,15 +8,15 @@ import pytest
 
 from harborrag_adapters.parsers.common.base import HarborParserEngine
 from harborrag_adapters.parsers.common.mime import normalize_suffix
-from harborrag_adapters.parsers.document.engines.docx.engine import DocxDocumentEngine
+from harborrag_adapters.parsers.document.engines.anydoc.engine import AnyDocDocumentEngine
 from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
 from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
 from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownMarkupEngine
-from harborrag_adapters.parsers.presentation.engines.python_pptx.engine import (
-    PythonPptxPresentationEngine,
+from harborrag_adapters.parsers.presentation.engines.anydoc.engine import (
+    AnyDocPresentationEngine,
 )
+from harborrag_adapters.parsers.spreadsheet.engines.anydoc.engine import AnyDocSpreadsheetEngine
 from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvSpreadsheetEngine
-from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelSpreadsheetEngine
 from harborrag_adapters.parsers.structured.engines.json.engine import JsonStructuredEngine
 from harborrag_adapters.parsers.text.engines.plain_text.engine import PlainTextEngine
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
@@ -38,9 +38,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
         (CsvSpreadsheetEngine(), None, "text/csv"),
         (JsonStructuredEngine(), "data.json", None),
         (JsonStructuredEngine(), None, "application/json"),
-        (DocxDocumentEngine(), "report.docx", None),
-        (PythonPptxPresentationEngine(), "deck.pptx", None),
-        (ExcelSpreadsheetEngine(), "sheet.xlsx", None),
+        (AnyDocDocumentEngine(), "report.docx", None),
+        (AnyDocPresentationEngine(), "deck.pptx", None),
+        (AnyDocSpreadsheetEngine(), "sheet.xlsx", None),
         (EpubDocumentEngine(), "book.epub", None),
     ],
 )
@@ -54,7 +54,7 @@ def test_can_parse_matches_advertised_routes(parser, filename, content_type):
         MarkdownMarkupEngine(),
         CsvSpreadsheetEngine(),
         JsonStructuredEngine(),
-        DocxDocumentEngine(),
+        AnyDocDocumentEngine(),
     ],
 )
 def test_can_parse_rejects_unrelated_input(parser):

@@ -11,7 +11,7 @@ from harborrag_adapters.parsers.common.family import HarborSingleEngineFamilyPar
 from harborrag_adapters.parsers.common.models import ParseRequest, ParseResult
 from harborrag_adapters.parsers.common.ocr_server import OcrServerConfig, OcrServerEngine
 from harborrag_adapters.parsers.common.pages import HarborPageEngine
-from harborrag_adapters.parsers.document.engines.docx.engine import DocxDocumentEngine
+from harborrag_adapters.parsers.document.engines.anydoc.engine import AnyDocDocumentEngine
 from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
 from harborrag_adapters.parsers.document.parser import HarborDocumentParser
 from harborrag_adapters.parsers.errors import PageReaderDownError, ParserUnavailableError
@@ -27,13 +27,13 @@ from harborrag_adapters.parsers.pdf.config import PDFParserConfig
 from harborrag_adapters.parsers.pdf.engines.liteparse.config import LiteParsePDFConfig
 from harborrag_adapters.parsers.pdf.engines.liteparse.engine import LiteParsePDFEngine
 from harborrag_adapters.parsers.pdf.parser import HarborPDFParser
-from harborrag_adapters.parsers.presentation.engines.python_pptx.engine import (
-    PythonPptxPresentationEngine,
+from harborrag_adapters.parsers.presentation.engines.anydoc.engine import (
+    AnyDocPresentationEngine,
 )
 from harborrag_adapters.parsers.presentation.parser import HarborPresentationParser
 from harborrag_adapters.parsers.registry import HarborParserRegistry
+from harborrag_adapters.parsers.spreadsheet.engines.anydoc.engine import AnyDocSpreadsheetEngine
 from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvSpreadsheetEngine
-from harborrag_adapters.parsers.spreadsheet.engines.openpyxl.engine import ExcelSpreadsheetEngine
 from harborrag_adapters.parsers.spreadsheet.parser import HarborSpreadsheetParser
 from harborrag_adapters.parsers.structured.engines.json.engine import JsonStructuredEngine
 from harborrag_adapters.parsers.structured.parser import HarborStructuredParser
@@ -41,10 +41,11 @@ from harborrag_adapters.parsers.text.engines.plain_text.engine import PlainTextE
 from harborrag_adapters.parsers.text.parser import HarborTextParser
 
 __all__ = [
+    "AnyDocDocumentEngine",
+    "AnyDocPresentationEngine",
+    "AnyDocSpreadsheetEngine",
     "CsvSpreadsheetEngine",
-    "DocxDocumentEngine",
     "EpubDocumentEngine",
-    "ExcelSpreadsheetEngine",
     "HarborDocumentParser",
     "HarborImageParser",
     "HarborMarkupParser",
@@ -75,5 +76,4 @@ __all__ = [
     "ParseResult",
     "ParserUnavailableError",
     "PlainTextEngine",
-    "PythonPptxPresentationEngine",
 ]

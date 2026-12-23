@@ -96,13 +96,9 @@ class HarborParserEngine[ParserInput, ParserOutput](ABC):
     ) -> ParsedDocument:
         """Canonical empty output for a 0-byte source, shared across engines.
 
-        Text-oriented engines (CSV, Markdown, HTML, plain text, Excel) already
-        produce this naturally by running zero bytes through their normal
-        decode path. Format-sniffing engines (docx, odt, pptx, epub, image,
-        JSON) instead raise trying to open/parse an empty stream as their
-        format ("File is not a zip file", "cannot identify image file", ...).
-        Call this instead of attempting the format parse when input is empty,
-        so a 0-byte source behaves the same regardless of engine.
+        Engines that decode text produce this on their own from zero bytes. One
+        that opens a container (AnyDoc, EPUB, JSON) would fail on them instead, so
+        it returns this before it tries.
         """
         return ParsedDocument(
             content="",
