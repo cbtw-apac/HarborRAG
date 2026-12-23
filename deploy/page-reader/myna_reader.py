@@ -2,6 +2,8 @@
 
 It runs Myna-OCR on the CPU. Files stay in the process that reads them and are
 deleted right after; logs hold sizes and times, never text.
+ONNX Runtime, which runs the models, reports its use to Microsoft unless told not to
+before it loads, so ``main`` turns that off first.
 
     POST /read    the file's bytes in, {"reader": ..., "pages": [{"page": 1, "markdown": ...}]} out
     GET  /health  200 once every process has loaded the models
@@ -241,6 +243,7 @@ def main() -> int:
     parser.add_argument("--prepare", action="store_true", help="download the models and stop")
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     models = prepare()
     if arguments.prepare:
         return 0
