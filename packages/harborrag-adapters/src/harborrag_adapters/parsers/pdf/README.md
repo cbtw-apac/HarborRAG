@@ -120,10 +120,9 @@ and uses that engine.
 | PaddleOCR | `engines/paddleocr/` | OCR-heavy documents | `pdf-ocr` |
 
 Each engine keeps its settings in its own `config.py`. An engine's config rejects values
-it would misread, using `parsers/common/option_rules.py`; LiteParse and MinerU do so
-today. Optional imports and model
-loading stay inside the engine, so importing the PDF family needs none of these
-dependencies.
+it would misread. LiteParse does so with `parsers/common/option_rules.py`, and MinerU with
+its own checks. Optional imports and model loading stay inside the engine, so importing
+the PDF family needs none of these dependencies.
 
 ## Add an engine
 
