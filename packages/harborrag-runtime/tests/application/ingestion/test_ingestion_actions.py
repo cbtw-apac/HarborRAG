@@ -706,6 +706,33 @@ async def test_a_retry_run_whose_workflow_was_terminated_is_settled(
 
 
 @pytest.mark.asyncio
+async def test_refused_resume_does_not_settle_terminated_retry_before_cancel_audit(
+    service_resources: _Resources,
+) -> None:
+    _, control, temporal = service_resources
+    retry_id = await _retry_run(service_resources)
+    temporal.retry_statuses[retry_id] = "terminated"
+    operations = _operations(service_resources, _Clock())
+
+    with pytest.raises(IngestionActionStateError, match="retry runs cannot be resumed"):
+        await operations.act(
+            tenant_id=_TENANT, ingestion_id=retry_id, action="resume", actor="u_alex"
+        )
+
+    stored = await control.tasks.get(retry_id)
+    assert stored is not None and stored.status is IngestionTaskState.RUNNING
+
+    view = await operations.act(
+        tenant_id=_TENANT, ingestion_id=retry_id, action="cancel", actor="u_alex"
+    )
+
+    assert view["status"] == "cancelled"
+    events = await control.task_events.list_events(retry_id)
+    control_events = [event for event in events if event.name == f"task.{retry_id}.control"]
+    assert [event.payload for event in control_events] == [{"action": "cancel", "actor": "u_alex"}]
+
+
+@pytest.mark.asyncio
 async def test_a_connection_whose_only_active_run_is_a_terminated_retry_run_starts_again(
     service_resources: _Resources, tmp_path: Path
 ) -> None:
