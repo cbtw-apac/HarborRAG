@@ -66,8 +66,8 @@ failed for a caller or deployment reason do not count: `invalid_request`, `query
 `harborrag:threshold:mcp_p95_seconds` (2 seconds until a baseline exists) for 15 minutes.
 
 1. Open MCP and retrieval. The *p95* column of *Per-tool summary* names the slow tool.
-2. *Mean time per retrieval step* shows whether dense embedding, the vector query, graph
-   expansion or evidence loading grew.
+2. *Mean time per retrieval step* shows whether dense embedding, the vector query or evidence
+   loading grew.
 3. Open Online overview's *Host memory and CPU*. A shaded ingestion run under a CPU peak means
    a sync is starving MCP on the shared host.
 
