@@ -225,6 +225,37 @@ def test_a_tenant_the_credential_does_not_hold_is_refused(
     assert response.json()["error"]["code"] == "tenant_forbidden"
 
 
+@pytest.mark.parametrize("path", ["/v1/me", "/v1/admin/projects"])
+@pytest.mark.parametrize("tenant", ["*", "../acme", "acme/eu", "a b", "-acme", ".", "acme:eu"])
+def test_a_malformed_tenant_is_refused_for_a_wildcard_credential(
+    client: TestClient, path: str, tenant: str
+) -> None:
+    response = client.get(path, headers={**_bearer(_token(tenants=("*",))), "X-Tenant-Id": tenant})
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    issue = (
+        "X-Tenant-Id must be 1 to 128 letters, digits, '.', '_' or '-', "
+        "beginning with a letter or digit"
+    )
+    assert error["code"] == "validation_error"
+    assert error["details"] == [{"field": "X-Tenant-Id", "issue": issue}]
+
+
+def test_a_wildcard_credential_acts_in_any_well_formed_tenant(client: TestClient) -> None:
+    headers = {**_bearer(_token(tenants=("*",))), "X-Tenant-Id": "Acme_eu-1.test"}
+
+    assert client.get("/v1/me", headers=headers).json()["tenant_id"] == "Acme_eu-1.test"
+
+
+def test_a_malformed_tenant_the_credential_does_not_hold_stays_forbidden(
+    client: TestClient,
+) -> None:
+    response = client.get("/v1/me", headers={**_bearer(_token()), "X-Tenant-Id": "../globex"})
+
+    assert response.status_code == 403
+
+
 def test_several_tenants_need_the_header(client: TestClient) -> None:
     token = _token(tenants=("acme", "globex"))
 

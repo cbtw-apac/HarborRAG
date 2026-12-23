@@ -74,6 +74,10 @@ server, and give each deployment its own Temporal namespace.
 
 ### Security
 
+#### harborrag-app
+
+- The API answers `422 validation_error` to an `X-Tenant-Id` that no store accepts as a tenant ID, such as `*` or one with a slash or a space. Before, a credential that holds every tenant could send one.
+
 #### harborrag-mcp-server
 
 - `--local-stack-root` and `--env-file` no longer put the Postgres owner and MinIO root credentials or `HARBORRAG_SECRETS_ENCRYPTION_KEY` in the server's environment. The server never used them. A value exported in the shell that starts it is kept.
