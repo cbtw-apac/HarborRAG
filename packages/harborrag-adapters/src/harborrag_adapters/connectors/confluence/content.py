@@ -213,7 +213,7 @@ class ConfluenceContentAPI:
                 mapper=_v1_attachment_from_v2,
                 limit=self.config.max_attachments,
             )
-        attachments = []
+        attachments: list[dict[str, Any]] = []
         start = 0
         while True:
             response = self.client.get_json(
