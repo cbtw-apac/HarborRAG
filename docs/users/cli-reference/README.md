@@ -601,16 +601,18 @@ What to expect from a checkout:
   `doctor`.
 - A `removed settings` line appears, as a warning, while `env/.env.api`, `env/.env.mcp`
   or `env/.env.temporal` still gives a value to a shared-tenant setting that 2.1.0
-  removed, or `env/.env.api` to `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET`. It
-  names the file and the setting, never the value, and it also names a file it could not
-  read. Delete the lines before you start the stack, because the service that reads them
-  can refuse to start; see
+  removed, `env/.env.api` to `HARBORRAG_AUTH_MODE` or `HARBORRAG_AUTH_SECRET`, or
+  `env/.env.mcp` to `HARBORRAG_MCP_READER_TENANT_ID` or to a `HARBORRAG_MCP_KEY_STORE`
+  other than `postgres`. It names the file and the setting, never the value, and it also
+  names a file it could not read. Delete the lines before you start the stack, because the
+  service that reads them can refuse to start; see
   [Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
 - A `wildcard tenant` line appears, as a warning, while the control database holds a
   project, a connection, a settings revision or an ingestion in tenant `*`, which 2.1.0
-  gives to no tenant; see
-  [Remove rows in the wildcard tenant](../upgrading/2.1.0.md#10-remove-rows-in-the-wildcard-tenant). The line also says when that
-  could not be checked.
+  gives to no tenant, or when that could not be checked; see
+  [Remove rows in the wildcard tenant](../upgrading/2.1.0.md#10-remove-rows-in-the-wildcard-tenant).
+- `doctor` opens the control database as the API does, so it applies any pending
+  migration. Do not point it at the database of an older release before you upgrade.
 
 ## Read and change runtime settings
 

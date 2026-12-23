@@ -78,9 +78,6 @@ class _TerminalStream(Protocol):
 logger = logging.getLogger("harborrag.mcp.server.preflight")
 
 _PACKAGED_CONFIG_PATH = Path(__file__).parent / "defaults" / "mcp.yaml"
-_KEY_STORE_VARIABLE = "HARBORRAG_MCP_KEY_STORE"
-_READER_TENANT_VARIABLE = "HARBORRAG_MCP_READER_TENANT_ID"
-_KEY_STORE = "postgres"
 
 
 def _default_config_path() -> str:
@@ -149,19 +146,22 @@ def _refuse_removed_settings(parser: argparse.ArgumentParser) -> None:
         parser: Reports the refusal and exits with status 2.
     """
     from harborrag_runtime.config.settings import (
+        MCP_KEY_STORE,
+        MCP_KEY_STORE_VARIABLE,
+        MCP_READER_TENANT_VARIABLE,
         reject_removed_access_variables,
-        variables_with_a_value,
+        removed_mcp_variables,
     )
 
-    refused = {name: value for name, value in os.environ.items() if value.strip() != _KEY_STORE}
-    if variables_with_a_value((_KEY_STORE_VARIABLE,), refused):
+    removed = removed_mcp_variables(os.environ)
+    if MCP_KEY_STORE_VARIABLE in removed:
         parser.error(
-            f"{_KEY_STORE_VARIABLE} accepts only {_KEY_STORE}: the key file was removed, and "
+            f"{MCP_KEY_STORE_VARIABLE} accepts only {MCP_KEY_STORE}: the key file was removed, and "
             "every caller presents a HarborRAG key; remove the setting"
         )
-    if variables_with_a_value((_READER_TENANT_VARIABLE,), os.environ):
+    if MCP_READER_TENANT_VARIABLE in removed:
         parser.error(
-            f"{_READER_TENANT_VARIABLE} was removed: the owner token reads no data, and a "
+            f"{MCP_READER_TENANT_VARIABLE} was removed: the owner token reads no data, and a "
             "HarborRAG key's grants decide which tenants it reads; remove the setting"
         )
     try:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -25,6 +26,7 @@ from harborrag_runtime.config.models import has_rerank_model, require_set_model_
 from harborrag_runtime.config.settings import (
     REMOVED_ACCESS_VARIABLES,
     REMOVED_AUTH_VARIABLES,
+    removed_mcp_variables,
     variables_with_a_value,
 )
 
@@ -88,12 +90,30 @@ def packages_check() -> Check:
     return Check("python packages", "environment", "ok", "local stack clients importable")
 
 
-_STACK_ENV_FILES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("API_ENV_FILE", "env/.env.api", (*REMOVED_ACCESS_VARIABLES, *REMOVED_AUTH_VARIABLES)),
-    ("MCP_ENV_FILE", "env/.env.mcp", REMOVED_ACCESS_VARIABLES),
-    ("TEMPORAL_ENV_FILE", "env/.env.temporal", REMOVED_ACCESS_VARIABLES),
+def _removed_api_settings(values: Mapping[str, str]) -> list[str]:
+    """Return the removed settings that stop the API."""
+    return variables_with_a_value((*REMOVED_ACCESS_VARIABLES, *REMOVED_AUTH_VARIABLES), values)
+
+
+def _removed_mcp_settings(values: Mapping[str, str]) -> list[str]:
+    """Return the removed settings that stop the MCP server."""
+    return [
+        *variables_with_a_value(REMOVED_ACCESS_VARIABLES, values),
+        *removed_mcp_variables(values),
+    ]
+
+
+def _removed_worker_settings(values: Mapping[str, str]) -> list[str]:
+    """Return the removed settings that can stop a worker."""
+    return variables_with_a_value(REMOVED_ACCESS_VARIABLES, values)
+
+
+_STACK_ENV_FILES: tuple[tuple[str, str, Callable[[Mapping[str, str]], list[str]]], ...] = (
+    ("API_ENV_FILE", "env/.env.api", _removed_api_settings),
+    ("MCP_ENV_FILE", "env/.env.mcp", _removed_mcp_settings),
+    ("TEMPORAL_ENV_FILE", "env/.env.temporal", _removed_worker_settings),
 )
-"""Each stack file the CLI does not load whole: its override, its path, its removed variables."""
+"""Each stack file the CLI does not load whole: its override, its path, its removed settings."""
 
 
 def removed_settings_check() -> Check | None:
@@ -108,14 +128,14 @@ def removed_settings_check() -> Check | None:
         A warning, or ``None`` when no file holds such a line.
     """
     problems: list[str] = []
-    for override, relative, names in _STACK_ENV_FILES:
+    for override, relative, removed_settings in _STACK_ENV_FILES:
         path = checkout_env_file(Path.cwd(), override, relative)
         if path is None:
             continue
         try:
             if not path.is_file():
                 continue
-            found = variables_with_a_value(names, read_compose_env_file(path))
+            found = removed_settings(read_compose_env_file(path))
         except (ValueError, OSError):
             logger.debug("Stack environment file %s could not be read", path)
             problems.append(f"{path} could not be read")

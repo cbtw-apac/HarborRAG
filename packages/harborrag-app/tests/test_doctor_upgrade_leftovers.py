@@ -23,6 +23,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.acl]
 LEAKED_VALUE = "leak-7f3a"
 ACCESS_MODE = "HARBORRAG_CORPUS_ACCESS_MODE"
 SHARED_TENANT = "HARBORRAG_CORPUS_SHARED_TENANT_ID"
+KEY_STORE = "HARBORRAG_MCP_KEY_STORE"
+READER_TENANT = "HARBORRAG_MCP_READER_TENANT_ID"
 GUIDE = "2.1.0 upgrade guide"
 WILDCARD_SECTION = "Remove rows in the wildcard tenant"
 STACK_FILES = ("API_ENV_FILE", "MCP_ENV_FILE", "TEMPORAL_ENV_FILE")
@@ -55,6 +57,8 @@ def _doctor(capsys: pytest.CaptureFixture[str]) -> tuple[int, dict[str, dict], s
         ("env/.env.api", SHARED_TENANT.lower(), SHARED_TENANT),
         ("env/.env.api", "HARBORRAG_AUTH_SECRET", "HARBORRAG_AUTH_SECRET"),
         ("env/.env.mcp", SHARED_TENANT, SHARED_TENANT),
+        ("env/.env.mcp", KEY_STORE, KEY_STORE),
+        ("env/.env.mcp", READER_TENANT.lower(), READER_TENANT),
         ("env/.env.temporal", ACCESS_MODE, ACCESS_MODE),
     ],
 )
@@ -175,12 +179,15 @@ def test_doctor_finds_a_relative_override_from_below_the_checkout_root(
 def test_doctor_has_no_removed_settings_row_for_clean_env_files(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A blank line, the MCP server's own auth mode and missing files give no row.
+    """A blank line, the MCP settings that still work and missing files give no row.
 
-    Kills: a blank value, as Compose passes on, counted as set; a match on a longer name.
+    Kills: a blank value, as Compose passes on, counted as set; a match on a longer name; a
+    warning about the one key store the MCP server still accepts.
     """
     (tmp_path / "env/.env.api").write_text(f"{ACCESS_MODE}=\n{SHARED_TENANT}=  \n")
-    (tmp_path / "env/.env.mcp").write_text("HARBORRAG_MCP_AUTH_MODE=api_key\n")
+    (tmp_path / "env/.env.mcp").write_text(
+        f"HARBORRAG_MCP_AUTH_MODE=api_key\n{KEY_STORE}=postgres\n"
+    )
 
     _, checks, _ = _doctor(capsys)
 

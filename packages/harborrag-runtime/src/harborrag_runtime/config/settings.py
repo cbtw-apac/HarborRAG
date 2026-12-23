@@ -60,6 +60,12 @@ REMOVED_ACCESS_VARIABLES: tuple[str, ...] = (
 """Variables of the removed shared-tenant corpus access. A value in either refuses the start."""
 REMOVED_AUTH_VARIABLES: tuple[str, ...] = ("HARBORRAG_AUTH_MODE", "HARBORRAG_AUTH_SECRET")
 """Variables of the API's removed JWT and unauthenticated modes. A value stops the API's start."""
+MCP_KEY_STORE_VARIABLE = "HARBORRAG_MCP_KEY_STORE"
+"""Variable that chose the MCP server's removed key file. Only ``MCP_KEY_STORE`` is accepted."""
+MCP_KEY_STORE = "postgres"
+"""The one key store left, which a 2.0 deployment may still name."""
+MCP_READER_TENANT_VARIABLE = "HARBORRAG_MCP_READER_TENANT_ID"
+"""Variable that bound the MCP owner token to a tenant. A value stops the MCP server's start."""
 
 _REDIS_TRANSPORT = RemoteTransportPolicy(
     service="Redis",
@@ -105,6 +111,25 @@ def variables_with_a_value(names: Iterable[str], environ: Mapping[str, str]) -> 
     """
     present = {name.upper() for name, value in environ.items() if value.strip()}
     return [name for name in names if name in present]
+
+
+def removed_mcp_variables(environ: Mapping[str, str]) -> list[str]:
+    """Return the removed MCP server settings that ``environ`` gives a refused value.
+
+    Args:
+        environ: A process environment or the values of an env file.
+
+    Returns:
+        ``MCP_KEY_STORE_VARIABLE`` when any spelling of it names another store than
+        ``MCP_KEY_STORE``, then ``MCP_READER_TENANT_VARIABLE`` when it has any value.
+    """
+    other_stores = {
+        name: value for name, value in environ.items() if value.strip() != MCP_KEY_STORE
+    }
+    return [
+        *variables_with_a_value((MCP_KEY_STORE_VARIABLE,), other_stores),
+        *variables_with_a_value((MCP_READER_TENANT_VARIABLE,), environ),
+    ]
 
 
 def reject_removed_access_variables(environ: Mapping[str, str]) -> None:
