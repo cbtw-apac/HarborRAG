@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 from harborrag_adapters.parsers import HarborParserFactory
-from harborrag_adapters.parsers.common.resources import read_parse_input_bytes
-from harborrag_adapters.parsers.common.utils import PARSER_LOGGER_NAME
+from harborrag_adapters.parsers.common.inputs import read_parse_input_bytes
+from harborrag_adapters.parsers.common.logs import PARSER_LOGGER_NAME
 from harborrag_adapters.parsers.common.validation import (
     open_guarded_zip,
     parse_input_is_empty,

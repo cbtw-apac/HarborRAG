@@ -15,14 +15,14 @@ from harbor_test_builders import build_zip_bomb_bytes
 
 from harborrag_adapters.parsers import HarborParserFactory
 from harborrag_adapters.parsers.common.validation import open_guarded_zip
-from harborrag_adapters.parsers.document.engines.anydoc.engine import AnyDocDocumentEngine
-from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
-from harborrag_adapters.parsers.errors import ParseError, UnsupportedFormatError
-from harborrag_adapters.parsers.presentation.engines.anydoc.engine import (
+from harborrag_adapters.parsers.engines.anydoc import (
+    AnyDocDocumentEngine,
     AnyDocPresentationEngine,
+    AnyDocSpreadsheetEngine,
 )
-from harborrag_adapters.parsers.spreadsheet.engines.anydoc.engine import AnyDocSpreadsheetEngine
-from harborrag_adapters.parsers.structured.engines.json.engine import JsonStructuredEngine
+from harborrag_adapters.parsers.engines.epub import EpubDocumentEngine
+from harborrag_adapters.parsers.engines.json import JsonStructuredEngine
+from harborrag_adapters.parsers.errors import ParseError, UnsupportedFormatError
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.blackbox]
@@ -83,7 +83,7 @@ def test_invalid_ndjson_line_raises_parse_error():
 
 
 def test_csv_oversized_field_raises_parse_error():
-    from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvSpreadsheetEngine
+    from harborrag_adapters.parsers.engines.csv import CsvSpreadsheetEngine
 
     original_limit = csv.field_size_limit()
     try:

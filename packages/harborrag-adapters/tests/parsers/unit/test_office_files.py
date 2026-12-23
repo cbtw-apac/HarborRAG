@@ -20,8 +20,8 @@ from harbor_test_builders import (
 from legacy_office_builders import PptSlide, build_doc_bytes, build_ppt_bytes
 
 from harborrag_adapters.parsers import AnyDocSpreadsheetEngine, HarborParserFactory
-from harborrag_adapters.parsers.common import anydoc as anydoc_engine
 from harborrag_adapters.parsers.common.validation import ParseResourceBudget
+from harborrag_adapters.parsers.engines import anydoc as anydoc_engine
 from harborrag_adapters.parsers.errors import (
     ParseError,
     ParserUnavailableError,

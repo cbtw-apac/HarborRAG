@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 
 from harborrag_adapters.parsers.common.validation import ParseResourceBudget
+from harborrag_adapters.parsers.engines import csv as csv_engine
+from harborrag_adapters.parsers.engines.json import JsonStructuredEngine
 from harborrag_adapters.parsers.errors import ParseError
-from harborrag_adapters.parsers.spreadsheet.engines.csv import engine as csv_engine
-from harborrag_adapters.parsers.structured.engines.json.engine import JsonStructuredEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]

@@ -9,32 +9,32 @@ Start from: HarborParserFactory, HarborParserRegistry.
 from harborrag_adapters.parsers.common.base import HarborParser, HarborParserEngine
 from harborrag_adapters.parsers.common.family import HarborSingleEngineFamilyParser
 from harborrag_adapters.parsers.common.models import ParseRequest, ParseResult
-from harborrag_adapters.parsers.common.ocr_server import OcrServerConfig, OcrServerEngine
 from harborrag_adapters.parsers.common.pages import HarborPageEngine
-from harborrag_adapters.parsers.document.engines.anydoc.engine import AnyDocDocumentEngine
-from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
-from harborrag_adapters.parsers.document.parser import HarborDocumentParser
+from harborrag_adapters.parsers.engines.anydoc import (
+    AnyDocDocumentEngine,
+    AnyDocPresentationEngine,
+    AnyDocSpreadsheetEngine,
+)
+from harborrag_adapters.parsers.engines.csv import CsvSpreadsheetEngine
+from harborrag_adapters.parsers.engines.epub import EpubDocumentEngine
+from harborrag_adapters.parsers.engines.html import HtmlMarkupEngine
+from harborrag_adapters.parsers.engines.json import JsonStructuredEngine
+from harborrag_adapters.parsers.engines.markdown import MarkdownMarkupEngine
+from harborrag_adapters.parsers.engines.ocr_server import OcrServerConfig, OcrServerEngine
+from harborrag_adapters.parsers.engines.plain_text import PlainTextEngine
 from harborrag_adapters.parsers.errors import PageReaderDownError, ParserUnavailableError
 from harborrag_adapters.parsers.factory import HarborParserFactory
-from harborrag_adapters.parsers.image.config import ImageParserConfig
-from harborrag_adapters.parsers.image.parser import HarborImageParser
-from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
-from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownMarkupEngine
-from harborrag_adapters.parsers.markup.parser import HarborMarkupParser
-from harborrag_adapters.parsers.pdf.config import PDFParserConfig
-from harborrag_adapters.parsers.pdf.parser import HarborPDFParser
-from harborrag_adapters.parsers.presentation.engines.anydoc.engine import (
-    AnyDocPresentationEngine,
+from harborrag_adapters.parsers.families import (
+    HarborDocumentParser,
+    HarborMarkupParser,
+    HarborPresentationParser,
+    HarborSpreadsheetParser,
+    HarborStructuredParser,
+    HarborTextParser,
 )
-from harborrag_adapters.parsers.presentation.parser import HarborPresentationParser
+from harborrag_adapters.parsers.image import HarborImageParser, ImageParserConfig
+from harborrag_adapters.parsers.pdf import HarborPDFParser, PDFParserConfig
 from harborrag_adapters.parsers.registry import HarborParserRegistry
-from harborrag_adapters.parsers.spreadsheet.engines.anydoc.engine import AnyDocSpreadsheetEngine
-from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvSpreadsheetEngine
-from harborrag_adapters.parsers.spreadsheet.parser import HarborSpreadsheetParser
-from harborrag_adapters.parsers.structured.engines.json.engine import JsonStructuredEngine
-from harborrag_adapters.parsers.structured.parser import HarborStructuredParser
-from harborrag_adapters.parsers.text.engines.plain_text.engine import PlainTextEngine
-from harborrag_adapters.parsers.text.parser import HarborTextParser
 
 __all__ = [
     "AnyDocDocumentEngine",
