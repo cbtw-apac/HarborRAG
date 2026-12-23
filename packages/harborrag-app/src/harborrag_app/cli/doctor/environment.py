@@ -11,7 +11,6 @@ from typing import Literal
 import yaml
 from pydantic import ValidationError
 
-from harborrag_app.api.settings import REMOVED_AUTH_VARIABLES
 from harborrag_app.cli.environment import checkout_env_file
 from harborrag_app.cli.project import active_project
 from harborrag_core.contracts.errors import HarborConfigurationError
@@ -23,7 +22,11 @@ from harborrag_runtime.config.connectors.models.local_file import (
     local_source_root,
 )
 from harborrag_runtime.config.models import has_rerank_model, require_set_model_variables
-from harborrag_runtime.config.settings import REMOVED_ACCESS_VARIABLES, variables_with_a_value
+from harborrag_runtime.config.settings import (
+    REMOVED_ACCESS_VARIABLES,
+    REMOVED_AUTH_VARIABLES,
+    variables_with_a_value,
+)
 
 from .checks import Check
 

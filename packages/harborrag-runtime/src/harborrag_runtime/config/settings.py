@@ -58,6 +58,8 @@ REMOVED_ACCESS_VARIABLES: tuple[str, ...] = (
     "HARBORRAG_CORPUS_SHARED_TENANT_ID",
 )
 """Variables of the removed shared-tenant corpus access. A value in either refuses the start."""
+REMOVED_AUTH_VARIABLES: tuple[str, ...] = ("HARBORRAG_AUTH_MODE", "HARBORRAG_AUTH_SECRET")
+"""Variables of the API's removed JWT and unauthenticated modes. A value stops the API's start."""
 
 _REDIS_TRANSPORT = RemoteTransportPolicy(
     service="Redis",

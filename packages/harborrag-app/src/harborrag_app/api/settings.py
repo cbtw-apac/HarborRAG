@@ -15,12 +15,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.security import RemoteTransportPolicy
-from harborrag_runtime.config.settings import variables_with_a_value
+from harborrag_runtime.config.settings import REMOVED_AUTH_VARIABLES, variables_with_a_value
 
 from .capacity_scope import CapacityLimits, CapacityTierLimits
 
-REMOVED_AUTH_VARIABLES: tuple[str, ...] = ("HARBORRAG_AUTH_MODE", "HARBORRAG_AUTH_SECRET")
-"""Variables of the removed JWT and unauthenticated modes; a value refuses the start."""
 _CAPACITY_REDIS_TRANSPORT = RemoteTransportPolicy(
     service="API capacity Redis",
     allowed_schemes=frozenset({"redis", "rediss"}),

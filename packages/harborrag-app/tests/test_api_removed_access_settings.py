@@ -8,14 +8,10 @@ import pytest
 from pydantic import ValidationError
 
 from harborrag_app.api.app import create_fastapi_app
-from harborrag_app.api.settings import (
-    REMOVED_AUTH_VARIABLES,
-    ApiSettings,
-    reject_removed_auth_settings,
-)
+from harborrag_app.api.settings import ApiSettings, reject_removed_auth_settings
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_runtime.application.composition import selection
-from harborrag_runtime.config.settings import RuntimeSettings
+from harborrag_runtime.config.settings import REMOVED_AUTH_VARIABLES, RuntimeSettings
 
 pytestmark = [pytest.mark.unit, pytest.mark.acl]
 
