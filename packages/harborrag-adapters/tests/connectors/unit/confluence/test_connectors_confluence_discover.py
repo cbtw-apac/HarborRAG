@@ -6,6 +6,7 @@ import json
 
 import pytest
 from confluence_test_helpers import (
+    CloudPageOptions,
     FakeConfluenceClient,
     add_cloud_page,
     cloud_config,
@@ -120,7 +121,7 @@ def test_discover_carries_exact_attachment_selection_to_admission() -> None:
 
 def test_discover_rejects_direct_content_ids_outside_configured_space():
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Direct", space_id="other-space-id")
+    add_cloud_page(client, "1", "Direct", CloudPageOptions(space_id="other-space-id"))
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     with pytest.raises(DocumentProcessingError, match="outside configured space"):
@@ -136,7 +137,7 @@ def test_discover_rejects_query_space_override():
 
 def test_discover_can_expand_child_pages_for_direct_ids():
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Parent", children=["2"])
+    add_cloud_page(client, "1", "Parent", CloudPageOptions(children=["2"]))
     add_cloud_page(client, "2", "Child")
     connector = ConfluenceConnector(cloud_config(), client=client)
 
@@ -154,7 +155,7 @@ def test_discover_includes_every_child_page_of_direct_ids():
     filter; the configured space bounds the walk.
     """
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Parent", children=["2", "3"])
+    add_cloud_page(client, "1", "Parent", CloudPageOptions(children=["2", "3"]))
     add_cloud_page(client, "2", "First child")
     add_cloud_page(client, "3", "Second child")
     connector = ConfluenceConnector(cloud_config(page_size=10), client=client)
@@ -228,7 +229,7 @@ def test_discover_excludes_live_doc_reached_by_direct_id_on_cloud_when_v2_report
     # carries it through verbatim if present, so this at least proves
     # explicit-ID discovery enforces the same rejection once it's there.
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Live Doc", subtype="live")
+    add_cloud_page(client, "1", "Live Doc", CloudPageOptions(subtype="live"))
     connector = ConfluenceConnector(cloud_config(content_types=["page"]), client=client)
 
     records = list(connector.discover(ConnectorQuery(filters={"content_ids": ["1"]})))

@@ -7,6 +7,7 @@ import logging
 import pytest
 from confluence_test_helpers import (
     CLOUD_BASE,
+    CloudPageOptions,
     FakeAttachmentParser,
     FakeConfluenceClient,
     add_cloud_blogpost,
@@ -30,12 +31,14 @@ def test_load_builds_raw_document_metadata_comments_and_attachments(caplog):
         client,
         "1",
         "Page One",
-        ancestors=["0"],
-        ancestor_titles={"0": "Root"},
-        children=["9"],
-        child_titles={"9": "Child Page"},
-        body="<p>Hello <b>World</b></p>",
-        author_id="author-1",
+        CloudPageOptions(
+            ancestors=["0"],
+            ancestor_titles={"0": "Root"},
+            children=["9"],
+            child_titles={"9": "Child Page"},
+            body="<p>Hello <b>World</b></p>",
+            author_id="author-1",
+        ),
     )
     client.add(
         "v2:pages/1/footer-comments",
@@ -177,8 +180,10 @@ def test_load_keeps_every_child_in_children_metadata():
         client,
         "1",
         "Page One",
-        children=["9", "10"],
-        child_titles={"9": "Child Nine", "10": "Child Ten"},
+        CloudPageOptions(
+            children=["9", "10"],
+            child_titles={"9": "Child Nine", "10": "Child Ten"},
+        ),
     )
     connector = ConfluenceConnector(cloud_config(), client=client)
 
@@ -274,7 +279,7 @@ def test_load_raises_on_missing_required_fields():
 
 def test_load_raises_when_content_filtered_out_by_labels():
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Page One", labels=["archived"])
+    add_cloud_page(client, "1", "Page One", CloudPageOptions(labels=["archived"]))
     connector = ConfluenceConnector(cloud_config(exclude_labels=["archived"]), client=client)
 
     with pytest.raises(DocumentProcessingError, match="does not match content filters"):
@@ -342,7 +347,7 @@ def test_load_raises_for_live_doc_content_on_cloud_when_v2_reports_subtype():
     # the shim carries it through verbatim if present, so this at least
     # proves the connector enforces the same rejection once it's there.
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Live Doc", subtype="live")
+    add_cloud_page(client, "1", "Live Doc", CloudPageOptions(subtype="live"))
     connector = ConfluenceConnector(cloud_config(content_types=["page"]), client=client)
 
     with pytest.raises(DocumentProcessingError, match="does not match content filters"):

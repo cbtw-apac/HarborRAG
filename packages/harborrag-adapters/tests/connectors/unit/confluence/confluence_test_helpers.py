@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from harborrag_adapters.connectors.confluence import ConfluenceSpaceConfig
@@ -144,30 +145,47 @@ def register_cloud_space(
     client.add("v2:spaces", {"results": [{"id": space_id, "key": space_key}], "_links": {}})
 
 
-def _cloud_item(
-    content_id: str,
-    title: str | None,
-    *,
-    space_id: str,
-    version_number: int,
-    body: str,
-    subtype: str | None = None,
-    author_id: str | None = None,
-) -> dict[str, Any]:
+@dataclass
+class CloudItemOptions:
+    """Optional knobs shared by a v2 page or blog post fixture."""
+
+    labels: list[str] | None = None
+    space_id: str = CLOUD_SPACE_ID
+    space_key: str = "ENG"
+    version_number: int = 1
+    body: str = ""
+    subtype: str | None = None
+    author_id: str | None = None
+
+
+@dataclass
+class CloudPageOptions(CloudItemOptions):
+    """Adds the hierarchy knobs only pages -- not blog posts -- have."""
+
+    children: list[str] | None = None
+    child_titles: dict[str, str] | None = None
+    ancestors: list[str] | None = None
+    ancestor_titles: dict[str, str] | None = None
+
+
+def _cloud_item(content_id: str, title: str | None, options: CloudItemOptions) -> dict[str, Any]:
     """Build the common id/status/spaceId/version/body shape a v2 page or blog post shares."""
     item: dict[str, Any] = {
         "id": content_id,
         "status": "current",
-        "spaceId": space_id,
-        "version": {"number": version_number, "createdAt": "2024-05-24T20:57:56.130Z"},
-        "body": {"storage": {"value": body}},
+        "spaceId": options.space_id,
+        "version": {
+            "number": options.version_number,
+            "createdAt": "2024-05-24T20:57:56.130Z",
+        },
+        "body": {"storage": {"value": options.body}},
     }
     if title is not None:
         item["title"] = title
-    if subtype is not None:
-        item["subtype"] = subtype
-    if author_id is not None:
-        item["authorId"] = author_id
+    if options.subtype is not None:
+        item["subtype"] = options.subtype
+    if options.author_id is not None:
+        item["authorId"] = options.author_id
     return item
 
 
@@ -175,45 +193,28 @@ def add_cloud_page(
     client: FakeConfluenceClient,
     content_id: str,
     title: str | None,
-    *,
-    labels: list[str] | None = None,
-    children: list[str] | None = None,
-    child_titles: dict[str, str] | None = None,
-    ancestors: list[str] | None = None,
-    ancestor_titles: dict[str, str] | None = None,
-    space_id: str = CLOUD_SPACE_ID,
-    space_key: str = "ENG",
-    version_number: int = 1,
-    body: str = "",
-    subtype: str | None = None,
-    author_id: str | None = None,
+    options: CloudPageOptions | None = None,
 ) -> None:
     """Register the v2 ``pages/{id}`` bundle ``_get_content_v2`` fetches for one page."""
-    register_cloud_space(client, space_key=space_key)
-    page = _cloud_item(
-        content_id,
-        title,
-        space_id=space_id,
-        version_number=version_number,
-        body=body,
-        subtype=subtype,
-        author_id=author_id,
-    )
+    opts = options or CloudPageOptions()
+    register_cloud_space(client, space_key=opts.space_key)
+    page = _cloud_item(content_id, title, opts)
     client.add(f"v2:pages/{content_id}", page)
     client.add(
         f"v2:pages/{content_id}/ancestors",
-        {"results": [{"id": aid, "type": "page"} for aid in ancestors or []], "_links": {}},
+        {"results": [{"id": aid, "type": "page"} for aid in opts.ancestors or []], "_links": {}},
     )
-    for aid in ancestors or []:
+    for aid in opts.ancestors or []:
         # The hydration fetch _fetch_cloud_ancestors makes per ancestor.
-        client.add(f"v2:pages/{aid}", {"id": aid, "title": (ancestor_titles or {}).get(aid, "")})
-    titles = child_titles or {}
+        title_for = (opts.ancestor_titles or {}).get(aid, "")
+        client.add(f"v2:pages/{aid}", {"id": aid, "title": title_for})
+    titles = opts.child_titles or {}
     children_response = {
         "results": [
             {"id": cid, "title": titles[cid], "type": "page"}
             if cid in titles
             else {"id": cid, "type": "page"}
-            for cid in children or []
+            for cid in opts.children or []
         ],
         "_links": {},
     }
@@ -223,7 +224,7 @@ def add_cloud_page(
     client.add(f"v2:pages/{content_id}/children", children_response, dict(children_response))
     client.add(
         f"v2:pages/{content_id}/labels",
-        {"results": [{"name": name} for name in labels or []], "_links": {}},
+        {"results": [{"name": name} for name in opts.labels or []], "_links": {}},
     )
 
 
@@ -245,27 +246,21 @@ def add_cloud_blogpost(
     client: FakeConfluenceClient,
     content_id: str,
     title: str | None,
-    *,
-    labels: list[str] | None = None,
-    space_id: str = CLOUD_SPACE_ID,
-    space_key: str = "ENG",
-    version_number: int = 1,
-    body: str = "",
+    options: CloudItemOptions | None = None,
 ) -> None:
     """Register the v2 ``blogposts/{id}`` bundle ``_get_content_v2`` fetches for one blog post.
 
     Also registers a 404 on ``pages/{id}`` -- the kind resolver tries that
     first (the common case) and falls back to ``blogposts/{id}`` on 404.
     """
-    register_cloud_space(client, space_key=space_key)
+    opts = options or CloudItemOptions()
+    register_cloud_space(client, space_key=opts.space_key)
     client.add_not_found_v2(f"pages/{content_id}")
-    post = _cloud_item(
-        content_id, title, space_id=space_id, version_number=version_number, body=body
-    )
+    post = _cloud_item(content_id, title, opts)
     client.add(f"v2:blogposts/{content_id}", post)
     client.add(
         f"v2:blogposts/{content_id}/labels",
-        {"results": [{"name": name} for name in labels or []], "_links": {}},
+        {"results": [{"name": name} for name in opts.labels or []], "_links": {}},
     )
 
 

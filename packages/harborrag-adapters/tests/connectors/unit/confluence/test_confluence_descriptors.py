@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from confluence_test_helpers import (
     CLOUD_BASE,
+    CloudPageOptions,
     FakeConfluenceClient,
     add_cloud_page,
     cloud_config,
@@ -19,7 +20,7 @@ from harborrag_core.domain.source import SourceRecord
 def test_describe_dispatches_attachment_without_downloading_it() -> None:
     client = FakeConfluenceClient()
     attachment_url = f"{CLOUD_BASE}/download/attachments/1/runbook.md"
-    add_cloud_page(client, "1", "Page One", ancestors=["0"])
+    add_cloud_page(client, "1", "Page One", CloudPageOptions(ancestors=["0"]))
     client.add(
         "v2:pages/1/footer-comments",
         {"results": [{"id": "c1", "version": {"number": 2}}], "_links": {}},
@@ -86,7 +87,7 @@ def test_describe_reuses_descriptor_fields_returned_by_search() -> None:
 
 def test_describe_rejects_content_outside_configured_space() -> None:
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Page One", space_id="other-space-id")
+    add_cloud_page(client, "1", "Page One", CloudPageOptions(space_id="other-space-id"))
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     with pytest.raises(DocumentProcessingError, match="outside configured space"):

@@ -13,6 +13,7 @@ import logging
 import pytest
 from confluence_test_helpers import (
     CLOUD_SPACE_ID,
+    CloudPageOptions,
     FakeConfluenceClient,
     add_cloud_page,
     cloud_config,
@@ -345,7 +346,9 @@ def test_cloud_ancestors_are_hydrated_with_titles():
     # _titled_ancestors drops every ancestor for having a blank title, even
     # though real ancestor IDs were returned.
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Page", ancestors=["0"], ancestor_titles={"0": "Root"})
+    add_cloud_page(
+        client, "1", "Page", CloudPageOptions(ancestors=["0"], ancestor_titles={"0": "Root"})
+    )
     api = ConfluenceContentAPI(client, cloud_config())
 
     content = api.get_content_descriptor("1")
@@ -355,7 +358,7 @@ def test_cloud_ancestors_are_hydrated_with_titles():
 
 def test_cloud_ancestors_keep_blank_title_when_hydration_404s():
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Page", ancestors=["0"])
+    add_cloud_page(client, "1", "Page", CloudPageOptions(ancestors=["0"]))
     client.not_found_v2.add("pages/0")
     api = ConfluenceContentAPI(client, cloud_config())
 
@@ -387,7 +390,9 @@ def test_cloud_descriptor_skips_paginating_children():
 
 def test_cloud_load_still_fetches_children():
     client = FakeConfluenceClient()
-    add_cloud_page(client, "1", "Page", children=["9"], child_titles={"9": "Child"})
+    add_cloud_page(
+        client, "1", "Page", CloudPageOptions(children=["9"], child_titles={"9": "Child"})
+    )
     api = ConfluenceContentAPI(client, cloud_config())
 
     content = api.get_content("1")
