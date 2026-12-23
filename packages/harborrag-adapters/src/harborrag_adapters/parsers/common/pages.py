@@ -11,17 +11,17 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from harborrag_adapters.parsers.common.base import HarborParser
-from harborrag_adapters.parsers.common.metadata import parse_metadata
-from harborrag_adapters.parsers.common.models import ParseRequest, ParseResult
-from harborrag_adapters.parsers.common.resources import (
+from harborrag_adapters.parsers.common.inputs import (
+    parse_metadata,
     read_parse_input_bytes,
     request_to_parse_input,
 )
-from harborrag_adapters.parsers.common.utils import (
+from harborrag_adapters.parsers.common.logs import (
     get_parser_logger,
     input_label,
     parser_log_extra,
 )
+from harborrag_adapters.parsers.common.models import ParseRequest, ParseResult
 from harborrag_adapters.parsers.common.validation import guard_input_size, wrap_parse_errors
 from harborrag_adapters.parsers.errors import UnsupportedParserEngineError
 from harborrag_core.domain.element import DocumentElement

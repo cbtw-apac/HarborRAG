@@ -58,7 +58,7 @@ uv run make deps-check
 | Goal | Location |
 | --- | --- |
 | Add a connector | `packages/harborrag-adapters/src/harborrag_adapters/connectors/<provider>/` |
-| Add a PDF parser backend | `packages/harborrag-adapters/src/harborrag_adapters/parsers/pdf/engines/<backend>/` |
+| Add a parser engine | `packages/harborrag-adapters/src/harborrag_adapters/parsers/engines/<engine>.py` |
 | Change Confluence canonical normalization | `packages/harborrag-adapters/src/harborrag_adapters/connectors/confluence/normalization/` |
 | Add a vector repository | `packages/harborrag-adapters/src/harborrag_adapters/repositories/vector/<backend>/` |
 | Add a chat or model provider | `packages/harborrag-adapters/src/harborrag_adapters/models/<family>/` |

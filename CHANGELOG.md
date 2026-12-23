@@ -185,6 +185,7 @@ server, and give each deployment its own Temporal namespace.
 - **Breaking.** Adapter code that no HarborRAG service used is gone: the generic graph and object-store clients, the cloud secret resolvers and the old parser aliases. The upgrade guide lists what replaces each name.
 - **Breaking.** LiteParse, Docling, MinerU, PaddleOCR, PyMuPDF, RapidOCR and pytesseract are gone, with the PDF profiles, the engine lists and `HARBORRAG_OCR_SERVER_URL`. Installing the parsers no longer downloads PyTorch.
 - **Breaking.** The engines built on openpyxl, xlrd, python-pptx, odfpy and olefile are gone, with their classes; the `parsers` extra installs `firecrawl-anydoc` instead.
+- **Breaking.** The parser packages below `harborrag_adapters.parsers` are gone; import parsers, engines and their settings from `harborrag_adapters.parsers` itself.
 
 #### harborrag-runtime
 

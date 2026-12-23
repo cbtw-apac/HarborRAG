@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
-from harborrag_adapters.parsers.common.limits import SPREADSHEET_MAX_CELLS, SPREADSHEET_MAX_ROWS
 from harborrag_adapters.parsers.errors import ParseError, PasswordProtectedError
 from harborrag_core.domain.parser import ParseInput
 
@@ -17,6 +16,8 @@ DEFAULT_MAX_INPUT_BYTES = 128 * 1024 * 1024  # 128 MiB raw input
 MAX_ARCHIVE_MEMBERS = 5_000
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MiB total
 MAX_ARCHIVE_COMPRESSION_RATIO = 100  # per-member uncompressed / compressed
+SPREADSHEET_MAX_ROWS = 50_000
+SPREADSHEET_MAX_CELLS = 200_000
 MAX_TABLE_ROWS = 100_000
 MAX_TABLE_CELLS = 1_000_000
 MAX_OUTPUT_CHARACTERS = 16 * 1024 * 1024

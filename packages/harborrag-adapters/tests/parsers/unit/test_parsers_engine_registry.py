@@ -10,15 +10,15 @@ import pytest
 from harborrag_adapters.parsers import HarborParserFactory, HarborParserRegistry
 from harborrag_adapters.parsers.common.base import HarborParserEngine
 from harborrag_adapters.parsers.common.family import HarborSingleEngineFamilyParser
-from harborrag_adapters.parsers.common.resources import read_parse_input_text
-from harborrag_adapters.parsers.common.utils import (
+from harborrag_adapters.parsers.common.inputs import read_parse_input_text
+from harborrag_adapters.parsers.common.logs import (
     PARSER_LOGGER_NAME,
     get_parser_logger,
     parser_log_extra,
 )
+from harborrag_adapters.parsers.engines.html import HtmlMarkupEngine
 from harborrag_adapters.parsers.errors import UnsupportedFormatError
-from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
-from harborrag_adapters.parsers.markup.parser import HarborMarkupParser
+from harborrag_adapters.parsers.families import HarborMarkupParser
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.parser import ParsedDocument, ParseInput
 

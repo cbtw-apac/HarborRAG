@@ -62,9 +62,10 @@ Add an opt-in smoke script only when a check against the real system adds value.
 ## Parsers
 
 A parser family turns one group of formats, such as PDF or spreadsheets, into a
-`ParsedDocument`. Add a complete `HarborParser` family under `parsers/<family>/`. Add an
-individual provider below that family's `engines/<provider>/` folder and implement the
-engine contract: `HarborPageEngine` for PDFs and images, `HarborParserEngine` for the rest.
+`ParsedDocument`. An engine reads one format: add it as `parsers/engines/<engine>.py` and
+implement the engine contract, `HarborPageEngine` for PDFs and images and `HarborParserEngine`
+for the rest. Families are in `parsers/families.py`. The steps are in the
+[parsers README](../../../packages/harborrag-adapters/src/harborrag_adapters/parsers/README.md#add-an-engine).
 
 Parsers:
 

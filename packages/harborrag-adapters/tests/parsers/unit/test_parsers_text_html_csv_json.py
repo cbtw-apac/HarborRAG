@@ -6,12 +6,12 @@ import logging
 
 import pytest
 
+from harborrag_adapters.parsers.engines.csv import CsvSpreadsheetEngine
+from harborrag_adapters.parsers.engines.html import HtmlMarkupEngine
+from harborrag_adapters.parsers.engines.json import JsonStructuredEngine
+from harborrag_adapters.parsers.engines.markdown import MarkdownMarkupEngine
+from harborrag_adapters.parsers.engines.plain_text import PlainTextEngine
 from harborrag_adapters.parsers.errors import ParseError, TextDecodingError
-from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
-from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownMarkupEngine
-from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import CsvSpreadsheetEngine
-from harborrag_adapters.parsers.structured.engines.json.engine import JsonStructuredEngine
-from harborrag_adapters.parsers.text.engines.plain_text.engine import PlainTextEngine
 from harborrag_core.domain.parser import ParseInput
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
@@ -390,7 +390,7 @@ def test_csv_parser_records_rows_rejected_by_the_csv_reader_for_quarantine():
 
 
 def test_csv_header_fallback_ignores_delimiters_inside_quoted_fields():
-    from harborrag_adapters.parsers.spreadsheet.engines.csv.engine import _header_dialect
+    from harborrag_adapters.parsers.engines.csv import _header_dialect
 
     dialect = _header_dialect(['"First, Name";Amount\n', "An;1\n"], tsv=False)
 

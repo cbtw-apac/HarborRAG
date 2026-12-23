@@ -4,20 +4,19 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
-from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from harborrag_adapters.parsers.common.base import HarborParser
-from harborrag_adapters.parsers.common.models import ParseRequest, ParseResult
-from harborrag_adapters.parsers.common.resources import (
+from harborrag_adapters.parsers.common.inputs import (
     coerce_parse_input,
     filename_suffix,
     parse_input_suffix,
 )
-from harborrag_adapters.parsers.common.utils import (
+from harborrag_adapters.parsers.common.logs import (
     get_parser_logger,
     input_label,
 )
+from harborrag_adapters.parsers.common.models import ParseRequest, ParseResult
 from harborrag_adapters.parsers.errors import (
     ParseError,
     UnsupportedFormatError,
@@ -66,10 +65,6 @@ class HarborParserRegistry:
         self._extensions: dict[str, ParserBuilder] = {}
         self._families: dict[str, ParserBuilder] = {}
         self._family_routes: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
-        # Preserve read-only views used by the former combined registry.
-        self._by_suffix = MappingProxyType(self._extensions)
-        self._by_content_type = MappingProxyType(self._mime_types)
-        self._by_name = MappingProxyType(self._families)
 
     def register_mime_type(
         self,
