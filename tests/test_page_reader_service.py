@@ -2,6 +2,9 @@
 
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from concurrent.futures.process import BrokenProcessPool
@@ -166,3 +169,25 @@ def test_only_the_first_page_keeps_its_header_and_footer() -> None:
 
     assert kept(first, first_page=True) == first
     assert [block.label for block in kept(second, first_page=False)] == ["heading", "text"]
+
+
+def test_onnx_runtime_loads_with_its_telemetry_off(tmp_path: Path) -> None:
+    package = tmp_path / "myna_ocr"
+    (package / "native").mkdir(parents=True)
+    (package / "native" / "helpers.so").touch()
+    (package / "__init__.py").write_text(
+        "import os\nprint('telemetry off:', os.environ.get('ORT_DISABLE_TELEMETRY'))\n"
+    )
+    (tmp_path / "huggingface_hub.py").write_text("def snapshot_download(*a, **k): return ''\n")
+    environment = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+
+    result = subprocess.run(
+        [sys.executable, str(SERVICE), "--prepare"],
+        env={**environment, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+
+    assert result.stdout == "telemetry off: 1\n"
