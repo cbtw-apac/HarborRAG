@@ -399,7 +399,9 @@ class IngestionOperations:
                 ``action`` pauses or resumes a retry run, which can only be cancelled,
                 or it resumes a running run that holds no pause.
         """
-        current = await self._get(tenant_id=tenant_id, ingestion_id=ingestion_id, settle=True)
+        current = await self._get(
+            tenant_id=tenant_id, ingestion_id=ingestion_id, settle=action == "resume"
+        )
         _require_allowed(action, current)
         await getattr(self._actions, action)(ingestion_id, actor=actor)
         await self._wait_for(ingestion_id, _TARGET_STATES[action], ACTION_WAIT_SECONDS[action])
