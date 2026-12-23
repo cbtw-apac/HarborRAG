@@ -644,7 +644,7 @@ async def hr_employees_kept(
     except BaseException as failure:
         try:
             await restore()
-        except Exception as lost:
+        except Exception as lost:  # noqa: BLE001 - the block's own failure is raised, this is its note
             failure.add_note(
                 f"HR's grant on EMPLOYEES did not come back either ({type(lost).__name__}: "
                 f"{lost}); {RESET_ADVICE}"
