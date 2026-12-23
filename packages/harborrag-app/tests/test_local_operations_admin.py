@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 from app_test_fixtures import MockAppService
 
@@ -29,7 +27,6 @@ from harborrag_core.contracts.errors import (
 )
 from harborrag_core.domain.member import Role
 from harborrag_core.domain.project import Project
-from harborrag_core.testing.api_key_fakes import FakeKnownTenants
 from harborrag_runtime.application.control_plane.projects import ProjectService
 from harborrag_runtime.testing.connection_fakes import connection_world
 
@@ -221,24 +218,9 @@ async def test_tenants_with_data_lists_each_tenant_once_in_code_point_order() ->
 
 @pytest.mark.acl
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("known", "found"), [({"*", "acme"}, True), ({"acme"}, False)])
-async def test_wildcard_rows_are_looked_up_by_the_stored_tenant_id(
-    known: set[str], *, found: bool
-) -> None:
-    """Rows in tenant ``*`` are found by the stored ID, which no listing returns."""
-    from harborrag_runtime.application.control_plane.tenants import wildcard_tenant_has_rows
-
-    world = connection_world([])
-    control_plane = replace(world.control_plane, known_tenants=FakeKnownTenants(known=known))
-
-    assert await wildcard_tenant_has_rows(control_plane) is found
-
-
-@pytest.mark.acl
-@pytest.mark.asyncio
-async def test_wildcard_rows_without_a_tenant_lookup_are_an_error() -> None:
-    """A control plane without the lookup raises, as a "no" would read as a clean database."""
-    from harborrag_runtime.application.control_plane.tenants import wildcard_tenant_has_rows
+async def test_hidden_rows_that_cannot_be_counted_are_an_error() -> None:
+    """A control plane that cannot count raises, as no rows would read as a clean database."""
+    from harborrag_runtime.application.control_plane.tenants import hidden_rows
 
     with pytest.raises(HarborUnavailableError):
-        await wildcard_tenant_has_rows(connection_world([]).control_plane)
+        await hidden_rows(connection_world([]).control_plane)

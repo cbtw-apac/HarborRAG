@@ -51,8 +51,8 @@ def _in_process_environment(
     """Point every endpoint at the world's services or a closed port, for each test only.
 
     The variables apply while the session's app is built and during each test that uses the
-    target, never to tests of other folders, so ``/readyz`` and the app's lazily read
-    settings never reach a development stack.
+    target, never to tests of other folders, so the settings the app reads late never
+    reach a development stack.
     """
     if "target" not in request.fixturenames:
         return

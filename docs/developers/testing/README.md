@@ -378,7 +378,9 @@ The other tests carry the `e2e` and `acl` markers. `make acl-e2e` runs them seri
 `acl-gates` job keeps them on one worker through their `acl_postgres` group. Leave
 `HARBORRAG_E2E_API_URL` unset. Use disposable PostgreSQL and Qdrant
 instances. The tests create databases and change login roles on the PostgreSQL server.
-They use a private Qdrant namespace and simulate outages by cutting local proxies.
+They use a private Qdrant namespace and simulate outages by cutting local proxies. While
+only the search login is cut, the admin and chat session routes still answer a cached key
+for one cache window, so the outage tests wait that long before they expect `503` there.
 
 ```bash
 export HARBORRAG_ACL_TEST_POSTGRES_URL='postgresql+asyncpg://<user>:<password>@127.0.0.1:5432/harborrag_acl'

@@ -24,10 +24,16 @@ class BrokenService(BaseAppService):
     def health(self):
         return super().health()
 
+    @property
+    def runtime_settings(self):
+        return super().runtime_settings
+
 
 def test_app_service_abstract_methods_raise() -> None:
     with pytest.raises(NotImplementedError):
         BrokenService().health()
+    with pytest.raises(NotImplementedError):
+        _ = BrokenService().runtime_settings
 
 
 def _offline(monkeypatch, tmp_path) -> None:

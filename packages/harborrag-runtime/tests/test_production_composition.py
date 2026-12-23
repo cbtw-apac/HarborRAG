@@ -10,13 +10,11 @@ from typing import Literal
 import pytest
 
 from harborrag_core.contracts.errors import HarborConfigurationError
+from harborrag_core.domain.hidden_rows import HiddenRows
 from harborrag_core.domain.project import Project
 from harborrag_core.ports.usage import ModelUsageRecord
 from harborrag_core.schemas.ids import ProjectId, TenantId
-from harborrag_runtime.application.control_plane.tenants import (
-    tenants_with_data,
-    wildcard_tenant_has_rows,
-)
+from harborrag_runtime.application.control_plane.tenants import hidden_rows, tenants_with_data
 from harborrag_runtime.composition import CompositionRoot
 from harborrag_runtime.composition.control_plane import secrets_encryption_key
 from harborrag_runtime.config.settings import DEFAULT_CONTROL_DB_URL, RuntimeSettings
@@ -88,7 +86,7 @@ async def test_production_wires_the_grants_lookup_over_the_migrated_database(
 async def test_production_finds_a_project_stored_in_the_wildcard_tenant(tmp_path: Path) -> None:
     """A project row in tenant ``*``, which the listing leaves out, is found in the database.
 
-    Kills: ``known_tenants`` left unset in production; a lookup built on the listings.
+    Kills: ``hidden_rows`` left unset in production; a lookup built on the listings.
     """
     composition = _production(tmp_path)
     try:
@@ -97,14 +95,14 @@ async def test_production_finds_a_project_stored_in_the_wildcard_tenant(tmp_path
         await control_plane.projects.create(
             Project(id="p1", tenant_id="acme", name="Docs", collection="docs_main")
         )
-        assert not await wildcard_tenant_has_rows(control_plane)
+        assert await hidden_rows(control_plane) == ()
 
         with sqlite3.connect(tmp_path / "control.db") as database:
             database.execute("UPDATE projects SET tenant_id = '*'")
         database.close()
 
         assert await tenants_with_data(control_plane) == []
-        assert await wildcard_tenant_has_rows(control_plane)
+        assert await hidden_rows(control_plane) == (HiddenRows("projects", wildcard=1),)
     finally:
         await composition.aclose()
 

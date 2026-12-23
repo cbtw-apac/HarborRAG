@@ -609,8 +609,14 @@ What to expect from a checkout:
   [Remove the shared-tenant settings](../upgrading/2.1.0.md#9-remove-the-shared-tenant-settings).
 - A `wildcard tenant` line appears, as a warning, while the control database holds a
   project, a connection, a settings revision or an ingestion in tenant `*`, which 2.1.0
-  gives to no tenant, or when that could not be checked; see
+  gives to no tenant. It counts the rows in each table; see
   [Remove rows in the wildcard tenant](../upgrading/2.1.0.md#10-remove-rows-in-the-wildcard-tenant).
+- An `unreadable rows` line appears, as a warning, while a project or a connection of any
+  other tenant fails validation. Listings leave such a row out, so its own tenant does not
+  see it. The line counts the rows in each table. To find the row ID, list the projects
+  and connections, then look for `fails validation` in the API log.
+- A `hidden rows` line appears instead of these two, as a warning, when the rows could not
+  be counted.
 - `doctor` opens the control database as the API does, so it applies any pending
   migration. Do not point it at the database of an older release before you upgrade.
 

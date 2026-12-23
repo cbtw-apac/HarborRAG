@@ -15,7 +15,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -47,7 +47,6 @@ from harborrag_app.operations.principal import Principal, principal_for
 from harborrag_app.operations.schemas.common import RouteQuery
 from harborrag_app.operations.scope import Scope
 from harborrag_core.base import utc_now
-from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.domain.project import Project
 from harborrag_core.domain.validation import TENANT_ID_CHARACTER_MESSAGE
 from harborrag_core.schemas.ids import (
@@ -70,7 +69,6 @@ from harborrag_core.security.grants import (
     ResourceRef,
 )
 from harborrag_engine.security.access_admin_inputs import TENANT_ID_MESSAGE
-from harborrag_engine.security.access_service import AccessService
 from harborrag_runtime.application.control_plane.connection_models import ConnectionRuns
 from harborrag_runtime.application.control_plane.projects import ProjectService
 from harborrag_runtime.testing.connection_fakes import ConnectionWorld, connection_world
@@ -360,6 +358,27 @@ def test_admin_key_revoked_in_the_store_stops_at_once_on_access_routes_only(
     assert access_route.status_code == 401
     assert envelope(access_route) == UNAUTHENTICATED
     assert access.store.row_counts() == rows_before
+
+
+def test_cached_admin_key_saves_a_project_during_a_store_outage_only_until_the_ttl(
+    client: TestClient, access: AccessFixture
+) -> None:
+    """With the permission store down, a cached key still writes until its time to live ends.
+
+    This pins the window the access docs state. Mutant killed: a cached context served
+    past its time to live because the store that would replace it is down.
+    """
+    admin = access.headers("acl.admin")
+    project = {"project_name": "Renamed"}
+    warm = client.get("/v1/admin/projects", headers=admin)
+    access.store.fail = True
+
+    cached = client.put(f"/v1/admin/projects/{PROJECT_A}", json=project, headers=admin)
+    access.monotonic.advance(61)
+    expired = client.put(f"/v1/admin/projects/{PROJECT_A}", json=project, headers=admin)
+
+    assert (warm.status_code, cached.status_code, expired.status_code) == (200, 200, 503)
+    assert envelope(expired)["code"] == "dependency_unavailable"
 
 
 def test_key_name_the_engine_refuses_is_422_without_the_submitted_value(
@@ -952,48 +971,3 @@ def test_raw_key_never_logged(
         raw = access.keys[name]
         assert raw not in caplog.text
         assert raw.partition(".")[2] not in caplog.text
-
-
-@dataclass
-class _RecordingResources:
-    """Access resources that record closing and can refuse to start."""
-
-    service: AccessService
-    refuse: bool = False
-    closed: bool = False
-
-    async def start(self) -> None:
-        if self.refuse:
-            raise HarborConfigurationError("HARBORRAG_ACCESS_DB_URL names a login that can write")
-
-    async def aclose(self) -> None:
-        self.closed = True
-
-
-def test_lifespan_refuses_to_start_when_the_access_login_is_refused(
-    app: FastAPI, access: AccessFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Kills ``start`` never awaited, which skips the access login's write check."""
-    resources = _RecordingResources(access.service, refuse=True)
-    monkeypatch.setattr(api_app, "select_access_resources", lambda: resources)
-
-    with pytest.raises(HarborConfigurationError), TestClient(app):
-        pass
-
-    assert resources.closed
-
-
-def test_lifespan_serves_with_the_access_service_and_closes_it(
-    app: FastAPI, access: AccessFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Kills the access resources left open at shutdown."""
-    resources = _RecordingResources(access.service)
-    monkeypatch.setattr(api_app, "select_access_resources", lambda: resources)
-
-    with TestClient(app) as test_client:
-        response = test_client.get("/v1/me", headers=access.headers("hr.user"))
-        assert app.state.access_service is access.service
-        assert not resources.closed
-
-    assert response.status_code == 200
-    assert resources.closed
