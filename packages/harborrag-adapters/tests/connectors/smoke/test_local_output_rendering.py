@@ -49,23 +49,21 @@ def test_rendered_markdown_omits_links_section_when_no_anchors_present() -> None
     assert "## Links" not in output
 
 
-def test_rendered_markdown_names_the_engine_that_read_a_pdf_and_its_settings() -> None:
+def test_rendered_markdown_names_the_page_reader_that_read_a_pdf() -> None:
     parsed = ParsedDocument(
         content="Scanned page text",
         parser_name="pdf",
         parser_version="1.0.0",
         elements=[],
         metadata={
-            "page_engine": "liteparse",
-            "liteparse_ocr_enabled": True,
-            "liteparse_output_format": "markdown",
+            "page_engine": "ocr-server",
+            "page_reader": "myna-ocr-1.0.0",
             "page_count": 3,
         },
     )
 
     output = local._render_local_output(Path("scan.pdf"), parsed, markdown=True)
 
-    assert "- **Page engine**: liteparse" in output
+    assert "- **Page engine**: ocr-server" in output
     assert "- **Page count**: 3" in output
-    assert "- **OCR enabled**: True" in output
-    assert "- **Output format**: markdown" in output
+    assert "- **Page reader**: myna-ocr-1.0.0" in output

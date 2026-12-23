@@ -398,7 +398,7 @@ def test_a_request_span_continues_the_callers_trace() -> None:
 
 class _FixedParser:
     def parse(self, source: object, /) -> ParsedDocument:
-        return ParsedDocument(content="body", parser_name="pdf-liteparse")
+        return ParsedDocument(content="body", parser_name="pdf")
 
 
 @pytest.fixture
@@ -505,9 +505,7 @@ def test_parse_time_connector_status_and_retrieval_steps_are_recorded(
         pass
 
     exposition = generate_latest(registry).decode()
-    assert (
-        'harborrag_ingestion_parse_duration_seconds_count{parser="pdf-liteparse"} 1.0' in exposition
-    )
+    assert 'harborrag_ingestion_parse_duration_seconds_count{parser="pdf"} 1.0' in exposition
     for status, count in (("2xx", 2), ("429", 1), ("5xx", 1), ("error", 1)):
         assert (
             f'harborrag_ingestion_connector_requests_total{{connector_type="jira",status="{status}"}} '

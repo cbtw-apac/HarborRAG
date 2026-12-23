@@ -154,7 +154,7 @@ To bring things up one at a time, use these commands:
 | --- | --- |
 | `dev.sh data` | data services only; creates the shared network, so it goes first |
 | `dev.sh temporal` | Temporal server, schema, namespace and UI; never a worker |
-| `dev.sh worker` | the ingestion worker only |
+| `dev.sh worker` | the ingestion worker and its page reader |
 | `dev.sh api` | the API only |
 | `dev.sh up --no-worker` | everything except the worker |
 | `dev.sh down` | stops everything; `--volumes` also discards the data |
@@ -165,8 +165,9 @@ mounted into the containers, so a configuration change needs only a restart. Add
 `--device gpu` to `up` or `worker` to build the CUDA worker image, which needs the NVIDIA
 Container Toolkit on the host.
 
-The first worker build installs the selected parser and model dependencies and can take
-several minutes. Downloaded Hugging Face assets persist in the shared `harborrag-model-cache`
+The first worker build installs the parser and model dependencies, and builds the
+[page reader](../users/configuration/parser-config.md#page-reader) that reads PDFs and images.
+It can take several minutes. Downloaded Hugging Face assets persist in the shared `harborrag-model-cache`
 volume and are reused after the container is replaced.
 
 **If `up` fails with `HARBORRAG_SECRETS_ENCRYPTION_KEY is blank in env/.env.database, but …
@@ -327,8 +328,7 @@ uv run pytest
 
 - [Troubleshooting](../users/troubleshooting/README.md) - setup, configuration, provider and
   quality-gate failures.
-- [Installation](../getting-started/installation.md) - uv and pip workflows, extras, PDF and
-  OCR backends.
+- [Installation](../getting-started/installation.md) - uv and pip workflows and extras.
 
 ## Read next
 

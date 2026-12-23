@@ -5,15 +5,14 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from harborrag_adapters.parsers.common.base import HarborParser
+from harborrag_adapters.parsers.common.ocr_server import OcrServerEngine
 from harborrag_adapters.parsers.document.engines.anydoc.engine import AnyDocDocumentEngine
 from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
 from harborrag_adapters.parsers.document.parser import HarborDocumentParser
-from harborrag_adapters.parsers.image.engines.liteparse.engine import LiteParseImageEngine
 from harborrag_adapters.parsers.image.parser import HarborImageParser
 from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
 from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownMarkupEngine
 from harborrag_adapters.parsers.markup.parser import HarborMarkupParser
-from harborrag_adapters.parsers.pdf.engines.liteparse.engine import LiteParsePDFEngine
 from harborrag_adapters.parsers.pdf.parser import HarborPDFParser
 from harborrag_adapters.parsers.presentation.engines.anydoc.engine import (
     AnyDocPresentationEngine,
@@ -38,7 +37,8 @@ class HarborParserFactory:
         """Build a registry.
 
         Args:
-            families: Families to register; the default ones when None.
+            families: Families to register. None registers the default ones, which
+                have no page reader set up and so read no PDF or image.
 
         Returns:
             A new registry.
@@ -54,8 +54,8 @@ class HarborParserFactory:
             HarborPresentationParser((AnyDocPresentationEngine(),)),
             HarborDocumentParser((AnyDocDocumentEngine(), EpubDocumentEngine())),
             HarborSpreadsheetParser((AnyDocSpreadsheetEngine(), CsvSpreadsheetEngine())),
-            HarborPDFParser(LiteParsePDFEngine()),
-            HarborImageParser(LiteParseImageEngine()),
+            HarborPDFParser(OcrServerEngine()),
+            HarborImageParser(OcrServerEngine()),
             HarborMarkupParser((HtmlMarkupEngine(), MarkdownMarkupEngine())),
             HarborStructuredParser((JsonStructuredEngine(),)),
             HarborTextParser((PlainTextEngine(),)),

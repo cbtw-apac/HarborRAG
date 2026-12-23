@@ -76,8 +76,8 @@ A passing local run prints the parser engines it resolved and one block per pars
 ```text
 [local] discovered 1 record(s)
   - installation.md (text/markdown)
-[parsers] pdf engines=liteparse
-[parsers] image engines=liteparse
+[parsers] pdf engine=ocr-server
+[parsers] image engine=ocr-server
 
 [local] parsed document
 [local] source='/path/to/HarborRAG/docs/getting-started/installation.md'
@@ -122,8 +122,8 @@ pass, Confluence and Jira fail when an attempted attachment ends as `failed` or
 `unsupported`. A source without attachments can still pass.
 
 Local fails on a parse error, or when the parser returns no text for a file that has
-content. An empty or whitespace-only file passes, and so does an image in which OCR
-finds no text.
+content. An empty or whitespace-only file passes, and so does an image in which
+the page reader finds no text.
 
 ## Save the parsed output
 
@@ -149,30 +149,19 @@ uv run python packages/harborrag-adapters/tests/connectors/smoke/run.py --connec
   `<output-file-stem>.assets/` folder beside the file and embedded from there. A local
   image file is embedded with a `file://` link to the original.
 
-## Parser engines and the OCR server
+## Read PDFs and images
 
-The scripts parse with the engines `config/ingestion/parsers.yaml` enables, PDFs and
-images included, and print which engines they resolved. The file's settings,
-including the OCR server, are described in
-[Parser configuration](../../../../../docs/users/configuration/parser-config.md).
-
-LiteParse sends scanned pages and images to the OCR server in
-`HARBORRAG_OCR_SERVER_URL`, or OCRs them locally with Tesseract when it is empty. A
-worker in a container reaches the server by a Docker name such as `ppocr-server`, which
-does not resolve on the host. When the configured host name does not resolve, the
-scripts keep the scheme, port and path, switch the host to `localhost`, and say so:
-
-```text
-[parsers] liteparse ocr_server_url='http://ppocr-server:8888/ocr' is not reachable from this host; using 'http://localhost:8888/ocr'
-```
-
-This works when the OCR server publishes the same port on the host. To point only the
-smoke run at another OCR server, set `HARBOR_SMOKE_OCR_SERVER_URL`:
+The scripts parse with `config/ingestion/parsers.yaml`, as the worker does, so PDFs and images
+go to the page reader. Its default address, `http://page-reader:8080/read`, resolves only in the
+worker's container. On the host, name the port `scripts/deployment/dev.sh` publishes:
 
 ```bash
-HARBOR_SMOKE_OCR_SERVER_URL=http://ocr.example.com:8888/ocr \
+HARBORRAG_PAGE_READER_URL=http://localhost:8090/read \
   uv run python packages/harborrag-adapters/tests/connectors/smoke/run.py --connector jira-main
 ```
+
+[Page reader](../../../../../docs/users/configuration/parser-config.md#page-reader) says how to
+run one without Docker.
 
 ## Troubleshooting
 
@@ -187,6 +176,5 @@ them off again.
 - Authentication errors: check the Cloud email, token scopes, Microsoft tenant and
   client IDs, VPN, proxy and provider URL.
 - Attachment or parse failures: check the attachment's type and size,
-  `config/ingestion/parsers.yaml` and that the engine it enables is installed.
-- `OCR failed: ... error sending request`: LiteParse cannot reach its OCR server. Start
-  the server, or set `HARBOR_SMOKE_OCR_SERVER_URL`.
+  `config/ingestion/parsers.yaml` and that the page reader runs.
+- `The page reader did not answer`: start it, or set `HARBORRAG_PAGE_READER_URL` as above.

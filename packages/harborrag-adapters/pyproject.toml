@@ -53,11 +53,10 @@ parsers = [
     "beautifulsoup4>=4.12.0",
     "defusedxml>=0.7.1",
     "firecrawl-anydoc>=0.2.5,<0.3",
-    "liteparse>=2.5.0",
     "Pillow>=10.0.0",
     "pypdfium2>=4.30",
 ]
-pdf = ["liteparse>=2.5.0", "pypdfium2>=4.30"]
+pdf = ["pypdfium2>=4.30"]
 document = ["defusedxml>=0.7.1", "firecrawl-anydoc>=0.2.5,<0.3"]
 spreadsheet = ["firecrawl-anydoc>=0.2.5,<0.3"]
 presentation = ["firecrawl-anydoc>=0.2.5,<0.3"]
@@ -65,7 +64,7 @@ markup = [
     "beautifulsoup4>=4.12.0",
     "defusedxml>=0.7.1",
 ]
-image = ["liteparse>=2.5.0", "Pillow>=10.0.0"]
+image = ["Pillow>=10.0.0"]
 llm = [
     "litellm>=1.110.0,<1.111",
     "pydantic>=2.13,<3",

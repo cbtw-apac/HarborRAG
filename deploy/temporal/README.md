@@ -51,9 +51,8 @@ secret manager, never in the YAML file.
   near one document per second and extra slots add only queueing and memory. A value of 12
   (72 slots and threads per process, 216 across three replicas) drove that host into memory
   thrash on 2026-10-01 at about 32 s per document. The shipped 4 gives 24 slots per process
-  and 8 parser slots across two replicas, which keeps LiteParse OCR fan-out (`num_workers: 3`
-  in `config/ingestion/parsers.yaml`) at 24 requests, under the OCR server's in-flight ceiling
-  of 32.
+  and 8 parser slots across two replicas, so the page reader gets at most 8 files at once. It
+  reads `HARBORRAG_PAGE_READER_PROCESSES` of them and the rest wait their turn.
 - `timeouts.discovery_seconds` and `timeouts.finalization_seconds` are per-attempt budgets
   (60 s to 7 days) of the source-level activities whose work grows with the source. Discovery
   resumes each retry from its last persisted page, so the budget bounds one attempt, not the
@@ -64,7 +63,7 @@ secret manager, never in the YAML file.
   retries.
 - `retries.document` gives about 23 minutes of retries (2 s doubling to a five-minute cap).
   Storage, database and network errors are retried in every stage, so this rides out a RustFS,
-  Postgres or OCR outage; at 5 attempts any outage over about 30 s failed the document for
+  Postgres or page reader outage; at 5 attempts any outage over about 30 s failed the document for
   good. A longer outage trips the batch circuit breaker instead.
 - `ingestion.batch_size` is the number of documents per `SourceBatchWorkflow` child, and
   `ingestion.document_concurrency` the number of documents, each a `DocumentIngestionWorkflow`

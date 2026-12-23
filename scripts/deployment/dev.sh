@@ -15,6 +15,7 @@ MCP_ENV_FILE="${MCP_ENV_FILE:-env/.env.mcp}"
 API_STARTUP_TIMEOUT="${HARBORRAG_API_STARTUP_TIMEOUT:-120}"
 API_IMAGE="${HARBORRAG_API_IMAGE:-harborrag-api-api}"
 TEMPORAL_WORKER_IMAGE="${HARBORRAG_TEMPORAL_WORKER_IMAGE:-harborrag-temporal-temporal-worker}"
+PAGE_READER_IMAGE="${HARBORRAG_PAGE_READER_IMAGE:-harborrag-page-reader}"
 WORKER_DEVICE="cpu"
 DATABASE_VOLUME="${HARBORRAG_DATABASE_VOLUME:-compose_pg_data}"
 
@@ -41,7 +42,8 @@ Commands:
   data               Start only PostgreSQL, Qdrant, FalkorDB, Redis, and RustFS
   temporal           Start only Temporal server services; never starts a worker
   worker [--build] [--device cpu|gpu]
-                     Start only the ingestion worker; reuse its image by default
+                     Start only the ingestion worker and the page reader that reads
+                     PDFs and images for it; reuse their images by default
   api [--build]      Start only the API, then refresh the MCP server's read-only
                      accounts; reuse its image and never start a worker
   mcp-access         Set the passwords of the MCP server's read-only PostgreSQL logins
@@ -57,7 +59,7 @@ TEMPORAL_ENV_FILE, CONNECTOR_ENV_FILE, PARSER_ENV_FILE, MODEL_ENV_FILE,
 API_ENV_FILE, and MCP_ENV_FILE.
 Use --build after source, dependency, or baked worker configuration changes.
 For up, worker, and api, --build may appear before or after the command.
-If a local API or worker image is missing, the first start builds it automatically.
+If a local API, worker or page reader image is missing, the first start builds it.
 
 --device selects the ingestion worker's Dockerfile and compose overlay:
 cpu (default) uses Dockerfile.temporal-worker; gpu uses the CUDA-enabled
@@ -383,14 +385,30 @@ start_worker() {
     else
         echo "Reusing local worker image ${worker_image}."
     fi
-    echo "Starting Temporal ingestion worker (${replicas} replica(s))..."
     temporal_compose --profile worker config --quiet
+    start_page_reader "${rebuild}"
+    echo "Starting Temporal ingestion worker (${replicas} replica(s))..."
     temporal_compose --profile worker up \
         "${build_args[@]}" \
         --detach \
         --no-deps \
         --scale "temporal-worker=${replicas}" \
         temporal-worker
+}
+
+# Reads PDFs and images for the worker, so it starts first.
+start_page_reader() {
+    local rebuild="${1:-0}"
+    export HARBORRAG_PAGE_READER_IMAGE="${PAGE_READER_IMAGE}"
+    local -a build_args=(--no-build)
+    if ((rebuild)) || ! docker image inspect "${PAGE_READER_IMAGE}" >/dev/null 2>&1; then
+        build_args=(--build)
+        echo "Building page reader image..."
+    else
+        echo "Reusing local page reader image ${PAGE_READER_IMAGE}."
+    fi
+    echo "Starting page reader..."
+    temporal_compose --profile worker up "${build_args[@]}" --detach --no-deps page-reader
 }
 
 start_api() {
