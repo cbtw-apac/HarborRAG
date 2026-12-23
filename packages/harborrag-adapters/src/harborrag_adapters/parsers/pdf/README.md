@@ -31,6 +31,7 @@ The limits, such as 200 pages per PDF, are listed in
 | `normalization.py`, `utils.py` | Helpers of the LiteParse engine |
 | `resources.py` | `materialized_pdf_path()`, which gives a path-based engine a file on disk |
 | `engines/<engine>/` | One external integration each |
+| `../common/ocr_server.py` | The `ocr-server` engine, which PDFs and images share |
 
 ## Engine contract
 
@@ -44,8 +45,11 @@ class ExamplePDFEngine(HarborPageEngine):
 ```
 
 It raises `ParserUnavailableError` when its library or service is not set up on the
-worker, and `ParseError` when it cannot read this file. Neither message may quote the
-file: name the error's class only.
+worker, `PageReaderDownError` when a service does not answer, and `ParseError` when it cannot
+read this file. No message may quote the file: name the error's class only.
+
+An engine whose reader answers in Markdown passes it to `markdown_elements()` in
+`parsers/common/markdown.py`, which keeps headings, lists, tables and code apart.
 
 ## Add an engine
 

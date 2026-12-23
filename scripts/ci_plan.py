@@ -80,7 +80,7 @@ def tooling(path: str) -> bool:
 
 def build_images(paths: list[str]) -> list[str]:
     """Select Dockerfile changes individually and rebuild all images for shared inputs."""
-    all_images = ["api", "cli", "mcp", "temporal-worker"]
+    all_images = ["api", "cli", "mcp", "page-reader", "temporal-worker"]
     if not paths:
         return all_images
     selected: set[str] = set()
@@ -98,6 +98,7 @@ def build_images(paths: list[str]) -> list[str]:
                 selected.add("mcp")
                 continue
         image = path.removeprefix("deploy/docker/Dockerfile.")
+        image = re.sub(r"deploy/page-reader/.+", "page-reader", image)
         if path == "deploy/docker/Dockerfile.mcp-ui":
             selected.add("mcp")
         elif image != path and image in all_images:

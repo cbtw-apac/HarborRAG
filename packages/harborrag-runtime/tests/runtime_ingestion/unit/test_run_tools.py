@@ -10,13 +10,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from temporalio.exceptions import ApplicationError
 
-from harborrag_adapters.parsers import ParserUnavailableError
+from harborrag_adapters.parsers import PageReaderDownError, ParserUnavailableError
 from harborrag_core.chunking.tokenization import ApproximateTokenCounter
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.domain.document import Document
 from harborrag_core.domain.element import DocumentElement
 from harborrag_core.domain.provenance import DocumentProvenance
-from harborrag_core.ingestion import SparseEncoderProfile
+from harborrag_core.ingestion import FailureCategory, SparseEncoderProfile
 from harborrag_core.ingestion.run_contracts import RunSettings
 from harborrag_engine.ingestion import (
     BM25SparseEncoder,
@@ -28,6 +28,7 @@ from harborrag_engine.ingestion.chunking import ChunkingRequest
 from harborrag_engine.ingestion.release.materialization import DocumentMaterializationStages
 from harborrag_runtime.config.chunking import default_chunking_settings
 from harborrag_runtime.ingestion.document.run_tools import RunTools
+from harborrag_runtime.ingestion.failure_classification import ingestion_failure_classifier
 from harborrag_runtime.ingestion.runtime_builder import build_default_chunker
 from harborrag_runtime.temporal import ingestion_activities as activity_module
 from harborrag_runtime.temporal.ingestion_activities import IngestionActivities
@@ -223,6 +224,23 @@ async def test_parse_activity_maps_parser_unavailable_to_non_retryable(
 
     assert raised.value.type == "parser_unavailable"
     assert raised.value.non_retryable is True
+
+
+@pytest.mark.asyncio
+async def test_parse_activity_leaves_a_reader_that_is_down_to_the_retry_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = PageReaderDownError("The page reader did not answer: ConnectionError")
+
+    with pytest.raises(PageReaderDownError):
+        await _parse_that_raises(error, monkeypatch)
+
+    failure = ingestion_failure_classifier().classify("ParseAndNormalize", error)
+    assert (failure.category, failure.retryable, failure.code) == (
+        FailureCategory.TRANSIENT,
+        True,
+        "page_reader_down",
+    )
 
 
 async def _parse_that_raises(error: Exception, monkeypatch: pytest.MonkeyPatch) -> None:

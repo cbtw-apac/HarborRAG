@@ -66,6 +66,7 @@ class HarborPageEngine(ABC):
 
         Raises:
             ParseError: The engine rejects the file.
+            PageReaderDownError: The service that reads the file does not answer.
             ParserUnavailableError: The engine is not set up on this worker.
         """
         raise NotImplementedError
@@ -99,6 +100,7 @@ class HarborPageFamilyParser(HarborParser):
         Raises:
             UnsupportedParserEngineError: The request names another engine.
             ParseError: The file is rejected.
+            PageReaderDownError: The service that reads the file does not answer.
             ParserUnavailableError: The parser is not set up on this worker.
         """
         if request.engine and request.engine != self.engine.name:
@@ -117,6 +119,7 @@ class HarborPageFamilyParser(HarborParser):
 
         Raises:
             ParseError: The file breaks a limit or cannot be read.
+            PageReaderDownError: The service that reads the file does not answer.
             ParserUnavailableError: The parser is not set up on this worker.
         """
         with wrap_parse_errors(self.parser_name):

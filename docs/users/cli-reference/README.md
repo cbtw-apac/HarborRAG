@@ -633,7 +633,7 @@ uv run harborrag settings get --effective
 ```
 
 `settings set KEY=VALUE …` reads a value as JSON when it parses, such as `8`, `true`,
-`null` or `"liteparse"`, and as a string otherwise. `KEY=null` removes the override at
+`null` or `["en"]`, and as a string otherwise. `KEY=null` removes the override at
 that level, `--dry-run` shows the change without saving it, and `-f FILE` takes the
 changes as a JSON or YAML object:
 
