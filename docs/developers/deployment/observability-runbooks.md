@@ -78,12 +78,11 @@ than the service, change the recording rule, not the alert.
 
 **Severity:** warning, online. In the last hour, successful retrieval calls returned no result
 at least twice as often as over the last 7 days, and more than 10% of the time. Retrieval calls
-are `vector_search` and the graph tools; a subgraph with no relations counts as empty.
+are `vector_search` calls, because the MCP server serves no graph tool in this release.
 
 1. Open MCP and retrieval. *Empty-result rate by tool* shows which tool returns nothing.
 2. Check Ingestion and schedules for a failed or partial run: a source that lost its index
-   returns nothing for its queries. If the empty tool is a graph tool, MCP and retrieval's
-   *Stale or unpublished candidates dropped* shows whether the graph projection lags behind.
+   returns nothing for its queries.
 3. A spike after a deploy points at the deploy; the dashboards mark each deploy.
 
 **Verify:** *Empty-result rate, 1 h* returns to its usual level.
@@ -170,8 +169,8 @@ The caller never saw these candidates. As with drift, a single drop fires the al
 monitoring can fire it again for older drops, and reads by ID never count.
 
 1. Open MCP and retrieval, which the alert names. *Final-check drops by reason*, in its
-   *Access* row at the bottom, counts the MCP server's drops; the same panel on Online
-   overview counts every service.
+   *Access* row at the bottom, counts the drops of the MCP server and the MCP Explorer; the
+   same panel on Online overview counts every service.
 2. Find the requests in Loki as in step 2 of
    [Access drift out of grant](#access-drift-out-of-grant), with the alert's reason in place
    of `out_of_scope`.
@@ -201,7 +200,9 @@ for the API and the MCP server.
 
 Each protected HTTP request that reaches its key check writes one decision record, and so
 does each call of a served MCP tool. A record holds IDs, counts and durations only. A request
-that runs several searches still writes one record, whose counts add up all of them. A
+that runs several searches still writes one record, whose counts add up all of them. An
+HTTP request refused with `429` for its key's rate limit writes one record too, with the
+decision `allowed`: the limit is charged after the key check passed. A
 request with a valid key whose `X-Tenant-Id` header and `tenant_id` query parameter name
 different tenants is recorded with its key and no tenant. A key's request for the MCP
 server's tool catalog, `GET /api/tools`, writes one record named `list_tools`. An MCP
@@ -241,7 +242,7 @@ A record's Loki line has these fields:
 | `key_id` | The public ID of the verified key, never the key; absent when no key was verified |
 | `caller_kind`, `caller_id` | Whether the key acts for a person or a service group, and which one |
 | `tenant_id` | The tenant the access check let the request reach, else absent |
-| `project_id` | The one project the request named, if any |
+| `project_id` | The one project the request named, if the access check let it through, else absent |
 | `transport_kind`, `operation` | `http` or `mcp`, and the route or tool name |
 | `decision_code` | `allowed`, `unauthenticated`, `not_found`, `forbidden`, `tenant_required`, `unavailable` or `invalid_request` |
 | `grants_count` | The number of grants the caller holds |

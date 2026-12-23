@@ -421,8 +421,11 @@ async def test_a_passage_read_by_id_is_served_or_hidden_alike_on_both_surfaces(
     eng.user has no grant on that source: HTTP answers the 404 envelope and MCP an item that
     holds its ID and ``unavailable`` alone, each exactly as for an ID that does not exist.
 
-    Kills: a read by ID that skips the final check on either surface, which hands eng.user the
-    passage; and an answer that tells a hidden passage from a missing one on either surface.
+    Both surfaces read through one engine reader, which checks the caller before it loads a
+    passage and again after.
+
+    Kills: a reader that makes neither check, which hands eng.user the passage; and a hidden
+    passage answered with anything a missing one lacks, such as its connector type.
     """
     keys = shared_surfaces.keys
     async with shared_surfaces.serve() as served:

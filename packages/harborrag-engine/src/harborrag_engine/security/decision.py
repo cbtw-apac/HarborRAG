@@ -88,7 +88,7 @@ class DecisionRecord:
         caller_kind: Whether the key acts for a person or a service group.
         caller_id: The user, or the service group, the key acts for.
         tenant_id: The tenant an access check let the request reach, else ``None``.
-        project_id: The one project the request named, else ``None``.
+        project_id: The one project an access check let the request narrow to, else ``None``.
         grants_count: Number of grants the caller holds.
         candidates_before_count: Search candidates given to the final check.
         candidates_after_count: Search candidates the final check kept.
