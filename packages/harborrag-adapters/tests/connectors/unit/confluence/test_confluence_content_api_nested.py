@@ -1,4 +1,10 @@
-"""Whitebox unit tests for ConfluenceContentAPI comments/attachments/child-page pagination."""
+"""Whitebox unit tests for ConfluenceContentAPI comments/attachments/child-page pagination.
+
+Data Center still answers through v1 ``content/{id}/child/*``, tested here with the
+original start-offset pagination. Cloud's v1 equivalents answer 410 Gone, so Cloud
+goes through the v2 ``pages/{id}/*`` endpoints with cursor pagination instead; those
+get their own set of tests further down.
+"""
 
 from __future__ import annotations
 
@@ -6,32 +12,19 @@ import pytest
 from confluence_test_helpers import FakeConfluenceClient, cloud_config, dc_config
 
 from harborrag_adapters.connectors.confluence.content import ConfluenceContentAPI
-from harborrag_adapters.connectors.confluence.query import (
-    CLOUD_CONTENT_EXPAND,
-    CONTENT_EXPAND,
-)
+from harborrag_adapters.connectors.confluence.query import CONTENT_EXPAND
 from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 
 pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
 
 
-@pytest.mark.parametrize(
-    ("config", "expected_expand"),
-    [
-        (cloud_config(), CLOUD_CONTENT_EXPAND),
-        (dc_config(), CONTENT_EXPAND),
-    ],
-)
-def test_get_content_requests_adf_only_when_the_deployment_supports_it(
-    config,
-    expected_expand,
-):
+def test_get_content_requests_v1_expand_on_data_center():
     client = FakeConfluenceClient()
     client.add("content/1", {"id": "1"})
 
-    ConfluenceContentAPI(client, config).get_content("1")
+    ConfluenceContentAPI(client, dc_config()).get_content("1")
 
-    assert client.calls == [("content/1", {"expand": expected_expand})]
+    assert client.calls == [("content/1", {"expand": CONTENT_EXPAND})]
 
 
 def test_fetch_comments_stops_on_short_final_page():
@@ -40,7 +33,7 @@ def test_fetch_comments_stops_on_short_final_page():
         "content/1/child/comment",
         {"results": [{"id": "c1"}]},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=2))
+    api = ConfluenceContentAPI(client, dc_config(page_size=2))
 
     comments = api.fetch_comments("1")
 
@@ -54,7 +47,7 @@ def test_fetch_comments_paginates_across_multiple_pages():
         {"results": [{"id": "c1"}, {"id": "c2"}]},
         {"results": [{"id": "c3"}]},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=2))
+    api = ConfluenceContentAPI(client, dc_config(page_size=2))
 
     comments = api.fetch_comments("1")
 
@@ -73,7 +66,7 @@ def test_fetch_comments_honors_server_clamped_page_limit():
         },
         {"results": [{"id": "c3"}], "size": 1, "limit": 2, "_links": {}},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=100))
+    api = ConfluenceContentAPI(client, dc_config(page_size=100))
 
     comments = api.fetch_comments("1")
 
@@ -87,7 +80,7 @@ def test_list_attachments_stops_on_short_final_page():
         "content/1/child/attachment",
         {"results": [{"id": "a1"}]},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=2))
+    api = ConfluenceContentAPI(client, dc_config(page_size=2))
 
     attachments = api.list_attachments("1")
 
@@ -101,7 +94,7 @@ def test_list_attachments_paginates_across_multiple_pages():
         {"results": [{"id": "a1"}, {"id": "a2"}]},
         {"results": [{"id": "a3"}]},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=2))
+    api = ConfluenceContentAPI(client, dc_config(page_size=2))
 
     attachments = api.list_attachments("1")
 
@@ -120,7 +113,7 @@ def test_list_attachments_honors_server_clamped_page_limit():
         },
         {"results": [{"id": "a3"}], "size": 1, "limit": 2, "_links": {}},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=100))
+    api = ConfluenceContentAPI(client, dc_config(page_size=100))
 
     attachments = api.list_attachments("1")
 
@@ -134,7 +127,7 @@ def test_fetch_comments_truncates_at_max_comments_without_fetching_next_page():
         "content/1/child/comment",
         {"results": [{"id": "c1"}, {"id": "c2"}]},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=2, max_comments=1))
+    api = ConfluenceContentAPI(client, dc_config(page_size=2, max_comments=1))
 
     comments = api.fetch_comments("1")
 
@@ -148,7 +141,7 @@ def test_list_attachments_truncates_at_max_attachments_without_fetching_next_pag
         "content/1/child/attachment",
         {"results": [{"id": "a1"}, {"id": "a2"}]},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=2, max_attachments=1))
+    api = ConfluenceContentAPI(client, dc_config(page_size=2, max_attachments=1))
 
     attachments = api.list_attachments("1")
 
@@ -157,7 +150,7 @@ def test_list_attachments_truncates_at_max_attachments_without_fetching_next_pag
 
 
 def test_with_children_skips_duplicate_ids():
-    api = ConfluenceContentAPI(FakeConfluenceClient(), cloud_config())
+    api = ConfluenceContentAPI(FakeConfluenceClient(), dc_config())
 
     ids = list(
         api.with_children(["1", "1", "2"], ConnectorQuery(filters={"include_children": False}))
@@ -172,7 +165,7 @@ def test_child_page_ids_skips_already_seen_and_missing_ids():
         "content/1/child/page",
         {"results": [{"id": "2"}, {}, {"id": "2"}]},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=10))
+    api = ConfluenceContentAPI(client, dc_config(page_size=10))
 
     ids = list(api.child_page_ids("1", recursive=False, seen={"1"}))
 
@@ -185,7 +178,7 @@ def test_child_page_ids_non_recursive_does_not_descend():
         "content/1/child/page",
         {"results": [{"id": "2"}]},
     )
-    api = ConfluenceContentAPI(client, cloud_config())
+    api = ConfluenceContentAPI(client, dc_config())
 
     ids = list(api.child_page_ids("1", recursive=False, seen=set()))
 
@@ -202,7 +195,7 @@ def test_child_page_ids_paginates_across_multiple_pages():
         {"results": [{"id": "2"}, {"id": "3"}]},
         {"results": [{"id": "4"}]},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=2))
+    api = ConfluenceContentAPI(client, dc_config(page_size=2))
 
     ids = list(api.child_page_ids("1", recursive=False, seen=set()))
 
@@ -213,7 +206,7 @@ def test_with_children_walks_every_child_of_each_root():
     client = FakeConfluenceClient()
     client.add("content/1/child/page", {"results": [{"id": "2"}, {"id": "3"}]})
     client.add("content/10/child/page", {"results": [{"id": "11"}, {"id": "12"}]})
-    api = ConfluenceContentAPI(client, cloud_config(page_size=10))
+    api = ConfluenceContentAPI(client, dc_config(page_size=10))
 
     ids = list(
         api.with_children(
@@ -242,9 +235,153 @@ def test_child_page_ids_honors_server_clamped_page_limit():
         },
         {"results": [{"id": "4"}], "size": 1, "limit": 2, "_links": {}},
     )
-    api = ConfluenceContentAPI(client, cloud_config(page_size=100))
+    api = ConfluenceContentAPI(client, dc_config(page_size=100))
 
     ids = list(api.child_page_ids("1", recursive=False, seen=set()))
 
     assert ids == ["2", "3", "4"]
     assert client.calls[1][1]["start"] == 2
+
+
+# --- Cloud: v2 ``pages/{id}/*`` with cursor pagination ---------------------
+
+
+def test_cloud_get_content_carries_real_space_id_and_created_date():
+    """Regression guard: a page fetched by ID (not from search's cache) must
+    still key its space node on the same numeric ``space.id`` a search-discovered
+    page would carry, or the two split one real space into two graph nodes."""
+    client = FakeConfluenceClient()
+    client.add(
+        "v2:spaces",
+        {"results": [{"id": "999000", "key": "ENG"}], "_links": {}},
+    )
+    client.add(
+        "v2:pages/1",
+        {
+            "id": "1",
+            "title": "Page",
+            "spaceId": "999000",
+            "createdAt": "2024-01-01T00:00:00.000Z",
+            "version": {"number": 1, "createdAt": "2024-05-24T20:57:56.130Z"},
+            "body": {},
+        },
+    )
+    client.add("v2:pages/1/ancestors", {"results": [], "_links": {}})
+    client.add("v2:pages/1/children", {"results": [], "_links": {}})
+    client.add("v2:pages/1/labels", {"results": [], "_links": {}})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    content = api.get_content_descriptor("1")
+
+    assert content["space"] == {"id": "999000", "key": "ENG"}
+    assert content["history"]["createdDate"] == "2024-01-01T00:00:00.000Z"
+
+
+def test_cloud_list_attachments_carries_version_timestamp():
+    client = FakeConfluenceClient()
+    client.add(
+        "v2:pages/1/attachments",
+        {
+            "results": [
+                {
+                    "id": "a1",
+                    "title": "notes.md",
+                    "version": {"number": 2, "createdAt": "2024-06-01T00:00:00.000Z"},
+                }
+            ],
+            "_links": {},
+        },
+    )
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    attachments = api.list_attachments("1")
+
+    assert attachments[0]["version"] == {"number": 2, "when": "2024-06-01T00:00:00.000Z"}
+
+
+def test_cloud_fetch_comments_merges_footer_and_inline_pages():
+    client = FakeConfluenceClient()
+    client.add("v2:pages/1/footer-comments", {"results": [{"id": "c1"}], "_links": {}})
+    client.add("v2:pages/1/inline-comments", {"results": [{"id": "c2"}], "_links": {}})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    comments = api.fetch_comments("1")
+
+    assert [c["id"] for c in comments] == ["c1", "c2"]
+
+
+def test_cloud_fetch_comments_follows_cursor_across_pages():
+    client = FakeConfluenceClient()
+    client.add(
+        "v2:pages/1/footer-comments",
+        {
+            "results": [{"id": "c1"}],
+            "_links": {"next": "/wiki/api/v2/pages/1/footer-comments?cursor=tok"},
+        },
+        {"results": [{"id": "c2"}], "_links": {}},
+    )
+    client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    comments = api.fetch_comments("1")
+
+    assert [c["id"] for c in comments] == ["c1", "c2"]
+
+
+def test_cloud_fetch_comments_truncates_at_max_comments():
+    client = FakeConfluenceClient()
+    client.add(
+        "v2:pages/1/footer-comments",
+        {"results": [{"id": "c1"}, {"id": "c2"}], "_links": {}},
+    )
+    api = ConfluenceContentAPI(client, cloud_config(max_comments=1))
+
+    comments = api.fetch_comments("1")
+
+    assert [c["id"] for c in comments] == ["c1"]
+    assert all("inline-comments" not in call[0] for call in client.calls)
+
+
+def test_cloud_list_attachments_follows_cursor_across_pages():
+    client = FakeConfluenceClient()
+    client.add(
+        "v2:pages/1/attachments",
+        {
+            "results": [{"id": "a1", "title": "one.txt"}],
+            "_links": {"next": "/wiki/api/v2/pages/1/attachments?cursor=tok"},
+        },
+        {"results": [{"id": "a2", "title": "two.txt"}], "_links": {}},
+    )
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    attachments = api.list_attachments("1")
+
+    assert [a["id"] for a in attachments] == ["a1", "a2"]
+    assert attachments[0]["title"] == "one.txt"
+
+
+def test_cloud_list_attachments_truncates_at_max_attachments():
+    client = FakeConfluenceClient()
+    client.add(
+        "v2:pages/1/attachments",
+        {"results": [{"id": "a1"}, {"id": "a2"}], "_links": {}},
+    )
+    api = ConfluenceContentAPI(client, cloud_config(max_attachments=1))
+
+    attachments = api.list_attachments("1")
+
+    assert [a["id"] for a in attachments] == ["a1"]
+
+
+def test_cloud_child_page_ids_follows_cursor_across_pages():
+    client = FakeConfluenceClient()
+    client.add(
+        "v2:pages/1/children",
+        {"results": [{"id": "2"}], "_links": {"next": "/wiki/api/v2/pages/1/children?cursor=tok"}},
+        {"results": [{"id": "3"}], "_links": {}},
+    )
+    api = ConfluenceContentAPI(client, cloud_config())
+
+    ids = list(api.child_page_ids("1", recursive=False, seen=set()))
+
+    assert ids == ["2", "3"]

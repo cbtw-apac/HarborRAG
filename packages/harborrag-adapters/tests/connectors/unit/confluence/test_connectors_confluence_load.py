@@ -9,7 +9,9 @@ from confluence_test_helpers import (
     CLOUD_BASE,
     FakeAttachmentParser,
     FakeConfluenceClient,
+    add_cloud_page,
     cloud_config,
+    dc_config,
     full_content,
 )
 
@@ -22,31 +24,27 @@ pytestmark = [pytest.mark.unit, pytest.mark.graybox]
 
 def test_load_builds_raw_document_metadata_comments_and_attachments(caplog):
     client = FakeConfluenceClient()
-    client.add("content/1", full_content())
-    client.add(
-        "content/1/child/comment",
-        {
-            "results": [
-                {
-                    "id": "c1",
-                    "body": {"storage": {"value": "<p>Nice</p>"}},
-                    "history": {"createdBy": {"displayName": "Carol"}},
-                }
-            ]
-        },
+    add_cloud_page(
+        client, "1", "Page One", ancestors=["0"], children=["9"], body="<p>Hello <b>World</b></p>"
     )
     client.add(
-        "content/1/child/attachment",
+        "v2:pages/1/footer-comments",
+        {"results": [{"id": "c1", "body": {"storage": {"value": "<p>Nice</p>"}}}], "_links": {}},
+    )
+    client.add("v2:pages/1/inline-comments", {"results": [], "_links": {}})
+    client.add(
+        "v2:pages/1/attachments",
         {
             "results": [
                 {
                     "id": "a1",
                     "title": "notes.md",
-                    "metadata": {"mediaType": "text/markdown"},
-                    "extensions": {"fileSize": 12},
-                    "_links": {"download": "/download/a1"},
+                    "mediaType": "text/markdown",
+                    "fileSize": 12,
+                    "downloadLink": "/download/a1",
                 }
-            ]
+            ],
+            "_links": {},
         },
     )
     client.downloads[f"{CLOUD_BASE}/download/a1"] = b"# Notes"
@@ -67,10 +65,13 @@ def test_load_builds_raw_document_metadata_comments_and_attachments(caplog):
     assert document.metadata["metadata_schema_version"] == 1
     assert document.metadata["record_id"] == "1"
     assert document.metadata["title"] == "Page One"
-    assert document.metadata["author"] == "Alice"
-    assert document.metadata["breadcrumb"] == ["Root"]
-    assert document.metadata["children"] == [{"id": "9", "title": "Child", "type": "page"}]
-    assert document.metadata["comments"][0]["author"] == "Carol"
+    # Cloud's v2 page endpoints carry no author display name or ancestor/child
+    # titles (only account IDs and bare IDs) -- v1's history/ancestors/children
+    # expansions are gone, so these degrade to unset/untitled rather than erroring.
+    assert document.metadata["author"] is None
+    assert document.metadata["breadcrumb"] == []
+    assert document.metadata["children"] == [{"id": "9", "title": "", "type": "page"}]
+    assert document.metadata["comments"][0]["id"] == "c1"
     processed_attachments = [
         attachment
         for attachment in document.metadata["attachments"]
@@ -87,19 +88,20 @@ def test_load_builds_raw_document_metadata_comments_and_attachments(caplog):
 
 def test_load_skips_cross_origin_attachment_download_urls():
     client = FakeConfluenceClient()
-    client.add("content/1", full_content())
+    add_cloud_page(client, "1", "Page One")
     client.add(
-        "content/1/child/attachment",
+        "v2:pages/1/attachments",
         {
             "results": [
                 {
                     "id": "a1",
                     "title": "notes.md",
-                    "metadata": {"mediaType": "text/markdown"},
-                    "extensions": {"fileSize": 12},
-                    "_links": {"download": "https://evil.example/notes.md"},
+                    "mediaType": "text/markdown",
+                    "fileSize": 12,
+                    "downloadLink": "https://evil.example/notes.md",
                 }
-            ]
+            ],
+            "_links": {},
         },
     )
     connector = ConfluenceConnector(
@@ -121,15 +123,10 @@ def test_load_skips_cross_origin_attachment_download_urls():
 
 def test_load_truncates_comments_over_configured_limit():
     client = FakeConfluenceClient()
-    client.add("content/1", full_content())
+    add_cloud_page(client, "1", "Page One")
     client.add(
-        "content/1/child/comment",
-        {
-            "results": [
-                {"id": "c1", "body": {"storage": {"value": "one"}}},
-                {"id": "c2", "body": {"storage": {"value": "two"}}},
-            ]
-        },
+        "v2:pages/1/footer-comments",
+        {"results": [{"id": "c1"}, {"id": "c2"}], "_links": {}},
     )
     connector = ConfluenceConnector(
         cloud_config(include_comments=True, max_comments=1),
@@ -143,14 +140,12 @@ def test_load_truncates_comments_over_configured_limit():
 
 def test_load_truncates_attachments_over_configured_limit():
     client = FakeConfluenceClient()
-    client.add("content/1", full_content())
+    add_cloud_page(client, "1", "Page One")
     client.add(
-        "content/1/child/attachment",
+        "v2:pages/1/attachments",
         {
-            "results": [
-                {"id": "a1", "title": "one.md"},
-                {"id": "a2", "title": "two.md"},
-            ]
+            "results": [{"id": "a1", "title": "one.md"}, {"id": "a2", "title": "two.md"}],
+            "_links": {},
         },
     )
     connector = ConfluenceConnector(
@@ -166,57 +161,44 @@ def test_load_truncates_attachments_over_configured_limit():
 
 def test_load_keeps_every_child_in_children_metadata():
     client = FakeConfluenceClient()
-    content = full_content()
-    content["children"] = {
-        "page": {"results": [{"id": "9", "title": "Child"}, {"id": "10", "title": "Child 2"}]}
-    }
-    client.add("content/1", content)
+    add_cloud_page(client, "1", "Page One", children=["9", "10"])
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     document = connector.load(SourceRecord("confluence://ENG/1", "text/html", "1"))
 
     assert document.metadata["children"] == [
-        {"id": "9", "title": "Child", "type": "page"},
-        {"id": "10", "title": "Child 2", "type": "page"},
+        {"id": "9", "title": "", "type": "page"},
+        {"id": "10", "title": "", "type": "page"},
     ]
 
 
 def test_load_fetches_every_page_of_children_metadata():
-    # The expanded children list is only the provider's first page; the
-    # rest must be fetched so the children metadata is complete.
+    # v2's children endpoint is already fully paginated by _paginate_v2 before
+    # _get_content_v2 returns, so complete_children (built for v1's
+    # first-page-only expansion) sees a complete list with nothing left to fetch.
     client = FakeConfluenceClient()
-    content = full_content()
-    content["children"] = {
-        "page": {
-            "results": [{"id": "9", "title": "Child"}],
-            "start": 0,
-            "limit": 1,
-            "size": 1,
-            "_links": {"next": "/rest/api/content/1/child/page?start=1"},
-        }
-    }
-    client.add("content/1", content)
     client.add(
-        "content/1/child/page",
-        {"results": [{"id": "10", "title": "Child 2"}], "start": 1, "limit": 25, "size": 1},
+        "v2:pages/1/children",
+        {
+            "results": [{"id": "9", "type": "page"}],
+            "_links": {"next": "/wiki/api/v2/pages/1/children?cursor=tok"},
+        },
+        {"results": [{"id": "10", "type": "page"}], "_links": {}},
     )
+    add_cloud_page(client, "1", "Page One")
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     document = connector.load(SourceRecord("confluence://ENG/1", "text/html", "1"))
 
     assert document.metadata["children"] == [
-        {"id": "9", "title": "Child", "type": "page"},
-        {"id": "10", "title": "Child 2", "type": "page"},
+        {"id": "9", "title": "", "type": "page"},
+        {"id": "10", "title": "", "type": "page"},
     ]
-    child_calls = [
-        params for endpoint, params in client.calls if endpoint == "content/1/child/page"
-    ]
-    assert child_calls == [{"limit": 2, "start": 1}]
 
 
 def test_load_respects_record_comment_and_attachment_flags():
     client = FakeConfluenceClient()
-    client.add("content/1", full_content())
+    add_cloud_page(client, "1", "Page One")
     connector = ConfluenceConnector(
         cloud_config(include_comments=True, include_attachments=True),
         client=client,
@@ -233,7 +215,13 @@ def test_load_respects_record_comment_and_attachment_flags():
 
     assert document.metadata["comments"] == []
     assert document.metadata["attachments"] == []
-    assert [endpoint for endpoint, _ in client.calls] == ["content/1"]
+    assert [endpoint for endpoint, _ in client.calls if endpoint != "user/current"] == [
+        "v2:pages/1",
+        "v2:pages/1/ancestors",
+        "v2:pages/1/children",
+        "v2:pages/1/labels",
+        "v2:spaces",
+    ]
 
 
 def test_load_rejects_stale_attachment_record_when_attachments_disabled():
@@ -254,9 +242,7 @@ def test_load_rejects_stale_attachment_record_when_attachments_disabled():
 
 def test_load_raises_on_missing_required_fields():
     client = FakeConfluenceClient()
-    content = full_content()
-    del content["title"]
-    client.add("content/1", content)
+    add_cloud_page(client, "1", None)
     connector = ConfluenceConnector(cloud_config(), client=client)
 
     with pytest.raises(DocumentProcessingError, match="title"):
@@ -265,9 +251,7 @@ def test_load_raises_on_missing_required_fields():
 
 def test_load_raises_when_content_filtered_out_by_labels():
     client = FakeConfluenceClient()
-    content = full_content()
-    content["metadata"] = {"labels": {"results": [{"name": "archived"}]}}
-    client.add("content/1", content)
+    add_cloud_page(client, "1", "Page One", labels=["archived"])
     connector = ConfluenceConnector(cloud_config(exclude_labels=["archived"]), client=client)
 
     with pytest.raises(DocumentProcessingError, match="does not match content filters"):
@@ -278,11 +262,15 @@ def test_load_raises_for_live_doc_content_even_when_content_types_is_page():
     # Live docs report type: "page" like ordinary pages -- only "subtype:
     # live" distinguishes them, which content_types (a CQL type filter)
     # cannot see. There's no supported way to opt into ingesting them.
+    #
+    # Data Center, not Cloud: Cloud's v2 page endpoint drops "subtype"
+    # entirely, so this guard can only be exercised against Data Center's
+    # unmigrated v1 ``content/{id}`` path.
     client = FakeConfluenceClient()
     content = full_content()
     content["subtype"] = "live"
     client.add("content/1", content)
-    connector = ConfluenceConnector(cloud_config(content_types=["page"]), client=client)
+    connector = ConfluenceConnector(dc_config(content_types=["page"]), client=client)
 
     with pytest.raises(DocumentProcessingError, match="does not match content filters"):
         connector.load(SourceRecord("confluence://ENG/1", "text/html", "1"))

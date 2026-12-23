@@ -13,7 +13,7 @@ from harborrag_core.ingestion.connector_contracts import ConnectorQuery
 from .client import ConfluenceClient
 from .config import ConfluenceSpaceConfig
 from .query import (
-    CLOUD_CONTENT_EXPAND,
+    CLOUD_SEARCH_EXPAND,
     COMMENT_EXPAND,
     CONTENT_EXPAND,
     DESCRIPTOR_EXPAND,
@@ -40,6 +40,7 @@ class ConfluenceContentAPI:
     def __init__(self, client: ConfluenceClient, config: ConfluenceSpaceConfig) -> None:
         self.client = client
         self.config = config
+        self._cloud_space_id: str | None = None
 
     def search(self, cql: str) -> Iterator[dict[str, Any]]:
         """Iterate CQL results across Cloud cursor and Data Center start paging."""
@@ -89,15 +90,24 @@ class ConfluenceContentAPI:
                 start = int(value)
                 if start < 0:
                     raise ValueError("invalid Confluence discovery cursor")
+        is_cloud = self.config.deployment.value == "cloud"
         params = build_search_params(
             cql=cql,
             limit=provider_limit,
             start=start,
             cursor=cursor_token,
-            expand=DESCRIPTOR_EXPAND,
+            expand=CLOUD_SEARCH_EXPAND if is_cloud else DESCRIPTOR_EXPAND,
         )
-        response = self.client.get_json("content/search", params=params)
-        results = list(response.get("results", []))
+        # Cloud's content-scoped ``content/search`` now answers 410 Gone, so
+        # discovery goes through the general ``search`` endpoint instead; its
+        # hits arrive wrapped in a ``content`` envelope that search_page's
+        # caller doesn't expect, so unwrap it back to a plain content dict.
+        # Data Center isn't affected by that Cloud-only retirement and keeps
+        # using ``content/search`` directly.
+        endpoint = "search" if is_cloud else "content/search"
+        response = self.client.get_json(endpoint, params=params)
+        raw_results = list(response.get("results", []))
+        results = [item.get("content") or item for item in raw_results] if is_cloud else raw_results
         logger.debug(
             "Confluence search page fetched cursor_kind=%s start=%d records=%d",
             "cursor" if cursor_token is not None else "offset",
@@ -116,36 +126,29 @@ class ConfluenceContentAPI:
 
     def get_content_summary(self, content_id: str) -> dict[str, Any]:
         """Fetch lightweight content metadata for explicit-ID discovery."""
-        content_id = validate_content_id(content_id)
-        return self.client.get_json(
-            f"content/{content_id}",
-            params={"expand": DESCRIPTOR_EXPAND},
-        )
+        return self._fetch_content(content_id, with_body=False)
 
     def get_content(self, content_id: str) -> dict[str, Any]:
         """Fetch the fully expanded page/blogpost needed for loading."""
-        content_id = validate_content_id(content_id)
-        return self.client.get_json(
-            f"content/{content_id}",
-            params={
-                "expand": (
-                    CLOUD_CONTENT_EXPAND
-                    if self.config.deployment.value == "cloud"
-                    else CONTENT_EXPAND
-                )
-            },
-        )
+        return self._fetch_content(content_id, with_body=True)
 
     def get_content_descriptor(self, content_id: str) -> dict[str, Any]:
         """Fetch source-version, hierarchy, and retrieval metadata without body."""
+        return self._fetch_content(content_id, with_body=False)
+
+    def _fetch_content(self, content_id: str, *, with_body: bool) -> dict[str, Any]:
         content_id = validate_content_id(content_id)
+        if self._is_cloud():
+            return self._get_content_v2(content_id, with_body=with_body)
         return self.client.get_json(
             f"content/{content_id}",
-            params={"expand": DESCRIPTOR_EXPAND},
+            params={"expand": CONTENT_EXPAND if with_body else DESCRIPTOR_EXPAND},
         )
 
     def fetch_comments(self, content_id: str) -> list[dict[str, Any]]:
         """Fetch all comments for one content item, truncated to the configured cap."""
+        if self._is_cloud():
+            return self._fetch_comments_v2(content_id)
         return self._fetch_comments(content_id, expand=COMMENT_EXPAND)
 
     def list_comment_descriptors(
@@ -153,6 +156,8 @@ class ConfluenceContentAPI:
         content_id: str,
     ) -> list[dict[str, Any]]:
         """Fetch comment identities and versions without requesting comment bodies."""
+        if self._is_cloud():
+            return self._fetch_comments_v2(content_id)
         return self._fetch_comments(content_id, expand="history,version")
 
     def _fetch_comments(
@@ -190,7 +195,15 @@ class ConfluenceContentAPI:
     def list_attachments(self, content_id: str) -> list[dict[str, Any]]:
         """Fetch attachment metadata for one content item, truncated to the configured cap."""
         content_id = validate_content_id(content_id)
-        attachments: list[dict[str, Any]] = []
+        if self._is_cloud():
+            attachments: list[dict[str, Any]] = []
+            mapped = (
+                _v1_attachment_from_v2(item)
+                for item in self._paginate_v2(f"pages/{content_id}/attachments")
+            )
+            truncate_with_limit(attachments, mapped, limit=self.config.max_attachments)
+            return attachments
+        attachments = []
         start = 0
         while True:
             response = self.client.get_json(
@@ -208,6 +221,117 @@ class ConfluenceContentAPI:
             if truncated or not _has_next_page(response, results, self.config.page_size):
                 return attachments
             start += len(results)
+
+    def _is_cloud(self) -> bool:
+        return self.config.deployment.value == "cloud"
+
+    def _resolve_space_id(self) -> str:
+        """Resolve and cache the configured space's numeric Cloud space ID.
+
+        v2 content carries only a numeric ``spaceId``; comparing it against
+        the configured ``space_key`` needs this one resolved and cached, since
+        every item this connector touches lives in the same configured space.
+        """
+        if self._cloud_space_id is not None:
+            return self._cloud_space_id
+        response = self.client.get_json_v2("spaces", params={"keys": self.config.space_key})
+        results = response.get("results") or []
+        if not results:
+            raise FetchError(f"Confluence space {self.config.space_key!r} not found")
+        space_id = str(results[0].get("id") or "")
+        self._cloud_space_id = space_id
+        return space_id
+
+    def _space_block(self, space_id: object) -> dict[str, Any]:
+        """Build the ``space`` field ``validate_content`` and ``space_identity`` read.
+
+        ``space_identity`` (the canonical graph's space-node key) prefers ``id``
+        over ``key``, so this always carries the real numeric ID -- content
+        found via search already carries it from Atlassian directly; a page
+        fetched by ID without it would otherwise key its space node on the
+        string ``space_key`` instead, splitting one space into two graph nodes.
+
+        A mismatched space ID deliberately resolves ``key`` to a value that cannot
+        equal the configured ``space_key``, preserving the cross-space guard
+        without an extra lookup on the common (matching) path.
+        """
+        matches = str(space_id or "") == self._resolve_space_id()
+        return {
+            "id": str(space_id or ""),
+            "key": self.config.space_key if matches else f"space-id:{space_id}",
+        }
+
+    def _paginate_v2(
+        self,
+        endpoint: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Yield every result of a v2 list endpoint, following its cursor."""
+        next_params = dict(params or {})
+        next_params.setdefault("limit", self.config.page_size)
+        while True:
+            response = self.client.get_json_v2(endpoint, params=next_params)
+            yield from response.get("results", [])
+            next_url = response.get("_links", {}).get("next")
+            cursor = extract_cursor(next_url)
+            if not cursor:
+                return
+            next_params = {**(params or {}), "cursor": cursor, "limit": self.config.page_size}
+
+    def _get_content_v2(self, content_id: str, *, with_body: bool) -> dict[str, Any]:
+        """Fetch one Cloud page via v2 and shim it into the v1 content shape.
+
+        Cloud's v1 ``content/{id}`` family answers 410 Gone; v2 splits what
+        used to be one expanded response into separate page/ancestors/
+        children/labels calls. ``history.createdDate`` survives (v2's
+        ``createdAt``), but author/owner/contributor display names don't --
+        v2 carries only account IDs, and callers already tolerate a page with
+        no owner or contributors.
+        """
+        params = {"body-format": "storage"} if with_body else None
+        page = self.client.get_json_v2(f"pages/{content_id}", params=params)
+        ancestors = list(self._paginate_v2(f"pages/{content_id}/ancestors"))
+        children = list(self._paginate_v2(f"pages/{content_id}/children"))
+        labels = list(self._paginate_v2(f"pages/{content_id}/labels"))
+        version = page.get("version") or {}
+        body = page.get("body") or {}
+        return {
+            "id": str(page.get("id") or content_id),
+            "type": "page",
+            "status": page.get("status"),
+            "title": page.get("title"),
+            "space": self._space_block(page.get("spaceId")),
+            "version": {
+                "number": version.get("number"),
+                "when": version.get("createdAt"),
+            },
+            "metadata": {"labels": {"results": labels}},
+            "history": {"createdDate": page.get("createdAt")},
+            "ancestors": [_v1_page_ref(item) for item in ancestors],
+            "children": {"page": {"results": [_v1_page_ref(item) for item in children]}},
+            "body": (
+                {"storage": {"value": body.get("storage", {}).get("value", "")}}
+                if with_body
+                else {}
+            ),
+        }
+
+    def _fetch_comments_v2(self, content_id: str) -> list[dict[str, Any]]:
+        """Fetch footer and inline comments via v2 and shim them to the v1 shape."""
+        comments: list[dict[str, Any]] = []
+        for kind, endpoint in (
+            ("PAGE_COMMENT", f"pages/{content_id}/footer-comments"),
+            ("INLINE_COMMENT", f"pages/{content_id}/inline-comments"),
+        ):
+            if self.config.max_comments is not None and len(comments) >= self.config.max_comments:
+                return comments
+            mapped = (
+                _v1_comment_from_v2(item, comment_kind=kind)
+                for item in self._paginate_v2(endpoint, params={"body-format": "storage"})
+            )
+            truncate_with_limit(comments, mapped, limit=self.config.max_comments)
+        return comments
 
     def with_children(
         self,
@@ -286,6 +410,9 @@ class ConfluenceContentAPI:
 
     def _child_pages(self, parent_id: str, *, start: int = 0) -> Iterator[dict[str, Any]]:
         """Yield one parent's direct child pages, following pagination lazily."""
+        if self._is_cloud():
+            yield from self._paginate_v2(f"pages/{parent_id}/children")
+            return
         while True:
             response = self.client.get_json(
                 f"content/{parent_id}/child/page",
@@ -330,6 +457,56 @@ def _has_next_page(
     if page_limit is None:
         page_limit = requested_limit
     return page_limit > 0 and len(results) >= page_limit
+
+
+def _v1_page_ref(item: dict[str, Any]) -> dict[str, Any]:
+    """Shim a v2 ancestor/child entry into the v1 page-reference shape.
+
+    v2 carries no title for either relation (only ``id``/``type``), unlike
+    v1's ancestors/children.page, which always included one.
+    """
+    return {"id": str(item.get("id") or ""), "title": "", "type": item.get("type", "page")}
+
+
+def _v1_attachment_from_v2(attachment: dict[str, Any]) -> dict[str, Any]:
+    """Shim a v2 attachment into the v1 shape ``attachments.sources``/``processing`` read.
+
+    ``version.when`` feeds both the change-detection hash (``_version``) and
+    the reported upload timestamp (``_created_at``) in those modules.
+    """
+    version = attachment.get("version") or {}
+    return {
+        "id": str(attachment.get("id") or ""),
+        "title": attachment.get("title") or "",
+        "metadata": {"mediaType": attachment.get("mediaType") or ""},
+        "extensions": {
+            "fileId": attachment.get("fileId") or "",
+            "fileSize": attachment.get("fileSize") or 0,
+        },
+        "_links": {"download": attachment.get("downloadLink") or ""},
+        "version": {"number": version.get("number"), "when": version.get("createdAt")},
+    }
+
+
+def _v1_comment_from_v2(comment: dict[str, Any], *, comment_kind: str) -> dict[str, Any]:
+    """Shim a v2 comment into the v1 shape ``mappers._comment_metadata`` already reads.
+
+    v2 splits comments by kind across two endpoints instead of v1's single
+    ``extensions.location`` flag, and carries only ``authorId`` (no display
+    name) -- the author field degrades to ``None``, same as a page missing
+    ``history.createdBy``.
+    """
+    version = comment.get("version") or {}
+    body = comment.get("body") or {}
+    return {
+        "id": str(comment.get("id") or ""),
+        "status": comment.get("status"),
+        "body": {"storage": {"value": body.get("storage", {}).get("value", "")}},
+        "history": {"createdBy": {}, "createdDate": version.get("createdAt")},
+        "version": {"number": version.get("number"), "when": version.get("createdAt")},
+        "extensions": {"location": "inline" if comment_kind == "INLINE_COMMENT" else "page"},
+        "parentId": comment.get("parentCommentId"),
+    }
 
 
 def _integer(value: object, *, default: int | None) -> int | None:

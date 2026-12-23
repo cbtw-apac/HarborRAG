@@ -33,6 +33,18 @@ class FakeConfluenceClient:
             raise AssertionError(f"Unexpected Confluence endpoint: {endpoint}")
         return values.pop(0)
 
+    def get_json_v2(
+        self,
+        endpoint: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append((f"v2:{endpoint}", params))
+        values = self.responses.get(f"v2:{endpoint}")
+        if not values:
+            raise AssertionError(f"Unexpected Confluence v2 endpoint: {endpoint}")
+        return values.pop(0)
+
     def download_bytes(self, url: str, *, max_bytes: int | None = None) -> bytes | None:
         del max_bytes
         return self.downloads.get(url)
@@ -86,6 +98,69 @@ def light_content(
         "metadata": {"labels": {"results": [{"name": name} for name in labels or []]}},
         "version": {"when": "2024-05-24T20:57:56.130Z"},
     }
+
+
+def cloud_hit(content: dict) -> dict:
+    """Wrap a content dict the way Cloud's general ``search`` endpoint does."""
+    return {"content": content}
+
+
+CLOUD_SPACE_ID = "999000"
+
+
+def register_cloud_space(
+    client: FakeConfluenceClient,
+    *,
+    space_key: str = "ENG",
+    space_id: str = CLOUD_SPACE_ID,
+) -> None:
+    """Register the v2 space lookup ``_resolve_space_id`` makes, once per client."""
+    if "v2:spaces" in client.responses:
+        return
+    client.add("v2:spaces", {"results": [{"id": space_id, "key": space_key}], "_links": {}})
+
+
+def add_cloud_page(
+    client: FakeConfluenceClient,
+    content_id: str,
+    title: str | None,
+    *,
+    labels: list[str] | None = None,
+    children: list[str] | None = None,
+    ancestors: list[str] | None = None,
+    space_id: str = CLOUD_SPACE_ID,
+    space_key: str = "ENG",
+    version_number: int = 1,
+    body: str = "",
+) -> None:
+    """Register the v2 ``pages/{id}`` bundle ``_get_content_v2`` fetches for one page."""
+    register_cloud_space(client, space_key=space_key)
+    page: dict[str, Any] = {
+        "id": content_id,
+        "status": "current",
+        "spaceId": space_id,
+        "version": {"number": version_number, "createdAt": "2024-05-24T20:57:56.130Z"},
+        "body": {"storage": {"value": body}},
+    }
+    if title is not None:
+        page["title"] = title
+    client.add(f"v2:pages/{content_id}", page)
+    client.add(
+        f"v2:pages/{content_id}/ancestors",
+        {"results": [{"id": aid, "type": "page"} for aid in ancestors or []], "_links": {}},
+    )
+    children_response = {
+        "results": [{"id": cid, "type": "page"} for cid in children or []],
+        "_links": {},
+    }
+    # Registered twice: ``_get_content_v2`` reads it once building the page
+    # descriptor, and child traversal (``with_children``/``child_page_ids``)
+    # reads it again as a separate, idempotent GET of the same real endpoint.
+    client.add(f"v2:pages/{content_id}/children", children_response, dict(children_response))
+    client.add(
+        f"v2:pages/{content_id}/labels",
+        {"results": [{"name": name} for name in labels or []], "_links": {}},
+    )
 
 
 def full_content(content_id: str = "1") -> dict:

@@ -5,7 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from confluence_test_helpers import CLOUD_BASE, FakeConfluenceClient, cloud_config, dc_config
+from confluence_test_helpers import (
+    CLOUD_BASE,
+    FakeConfluenceClient,
+    add_cloud_page,
+    cloud_config,
+    dc_config,
+)
 
 from harborrag_adapters.connectors.confluence.content import ConfluenceContentAPI
 from harborrag_adapters.connectors.confluence.normalization import (
@@ -83,17 +89,28 @@ def test_normalized_document_provenance_carries_owner_and_contributors() -> None
     assert document.provenance.extra["page_contributors"] == ["Grace Hopper"]
 
 
-@pytest.mark.parametrize("cloud", [True, False])
-def test_content_expansions_and_missing_ownership(cloud: bool) -> None:
-    """Request ownership on Cloud and never infer ownership from authorship."""
+def test_dc_requests_contributor_expansion_and_never_infers_ownership() -> None:
+    """Data Center still goes through v1 expand and never infers ownership from authorship."""
     client = FakeConfluenceClient()
     client.add("content/1", _payload({"createdBy": {"displayName": "Original Author"}}))
-    api = ConfluenceContentAPI(client, cloud_config() if cloud else dc_config())
+    api = ConfluenceContentAPI(client, dc_config())
     page = ConfluencePageInput.from_api_payload(api.get_content("1"), source_url=SOURCE_URL)
 
     params = client.calls[0][1]
     assert params is not None
     expansions = params["expand"].split(",")
-    assert ("history.ownedBy" in expansions) == cloud
+    assert "history.ownedBy" not in expansions
     assert "history.contributors.publishers.users" in expansions
     assert page.owner is None
+
+
+def test_cloud_v2_page_has_no_ownership_or_contributor_data() -> None:
+    """Cloud's v2 page endpoint carries no history at all, so ownership/contributors
+    degrade to unset rather than being inferred from authorship."""
+    client = FakeConfluenceClient()
+    add_cloud_page(client, "1", "Runbook")
+    api = ConfluenceContentAPI(client, cloud_config())
+    page = ConfluencePageInput.from_api_payload(api.get_content("1"), source_url=SOURCE_URL)
+
+    assert page.owner is None
+    assert page.contributors == ()
