@@ -29,7 +29,6 @@ _BLANK_IS_UNSET = ("ocr_language", "ocr_server_url", "target_pages", "tessdata_p
 _FLAGS = (
     "extract_links",
     "ocr_enabled",
-    "include_raw",
     "strip_code_fences",
     "preserve_very_small_text",
     "quiet",
@@ -74,11 +73,9 @@ class LiteParsePDFConfig:
         target_pages: Page selection, such as ``1-3``.
         dpi: Rendering resolution for OCR, at least ``MIN_DPI``.
         preserve_very_small_text: Keep text LiteParse would drop as too small.
-        password: Password for an encrypted PDF.
         quiet: Silence LiteParse's progress output.
         num_workers: Concurrent OCR workers, at least ``MIN_NUM_WORKERS``.
         input_mode: Hand LiteParse a file ``path`` or raw ``bytes``.
-        include_raw: Attach LiteParse's raw result to the parse result.
         strip_code_fences: Remove the fences LiteParse puts around prose it
             reads as preformatted. Applied to its output, not passed to it.
         parser: Ready LiteParse instance to use instead of building one.
@@ -96,11 +93,9 @@ class LiteParsePDFConfig:
     target_pages: str | None = None
     dpi: int | float | None = None
     preserve_very_small_text: bool | None = None
-    password: str | None = None
     quiet: bool | None = None
     num_workers: int | None = None
     input_mode: str = "path"
-    include_raw: bool = False
     strip_code_fences: bool = True
     parser: Any | None = None
     extra_options: dict[str, Any] = field(default_factory=dict)

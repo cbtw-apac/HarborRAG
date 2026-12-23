@@ -9,6 +9,7 @@ from temporalio import activity
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 
+from harborrag_adapters.parsers import ParserUnavailableError
 from harborrag_core.contracts.errors import (
     HarborConflictError,
     HarborValidationError,
@@ -248,12 +249,17 @@ class IngestionActivities(RetryActivitiesMixin, SourceActivitiesMixin):
                 "resumed": prior is not None,
                 "prior_attempt_count": prior_attempt_count,
             }
-            prepared_stage = await self._run_stage(
-                request.document,
-                self._runtime.stages.preparation.parse_and_normalize,
-                to_capture_stage(request),
-                detail=heartbeat_detail,
-            )
+            try:
+                prepared_stage = await self._run_stage(
+                    request.document,
+                    self._runtime.stages.preparation.parse_and_normalize,
+                    to_capture_stage(request),
+                    detail=heartbeat_detail,
+                )
+            except ParserUnavailableError as error:
+                raise ApplicationError(
+                    str(error), type="parser_unavailable", non_retryable=True
+                ) from error
             self._observability.record_prepared(prepared_stage)
             return to_prepared_document(request.document, prepared_stage)
 

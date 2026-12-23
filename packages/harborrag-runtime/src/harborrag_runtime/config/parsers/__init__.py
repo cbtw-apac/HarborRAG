@@ -4,16 +4,16 @@ from harborrag_runtime.config.parsers.loader import (
     load_parser_catalog,
 )
 from harborrag_runtime.config.parsers.schemas import (
+    PageEngineDefinition,
     ParserCatalog,
     ParserDefinition,
-    PdfBackendDefinition,
 )
 
 __all__ = [
     "PARSER_CONFIG_VERSION",
+    "PageEngineDefinition",
     "ParserCatalog",
     "ParserConfigurationError",
     "ParserDefinition",
-    "PdfBackendDefinition",
     "load_parser_catalog",
 ]

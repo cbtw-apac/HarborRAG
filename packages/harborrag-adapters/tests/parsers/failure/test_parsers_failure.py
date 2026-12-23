@@ -23,7 +23,6 @@ from harborrag_adapters.parsers.errors import (
     PasswordProtectedError,
     UnsupportedFormatError,
 )
-from harborrag_adapters.parsers.image.engines.ocr.engine import OcrImageEngine
 from harborrag_adapters.parsers.presentation.engines.python_pptx.engine import (
     PythonPptxPresentationEngine,
 )
@@ -188,29 +187,6 @@ def test_epub_missing_opf_member_raises_parse_error():
 def test_epub_parse_of_zip_bomb_raises_parse_error(zip_bomb_bytes):
     with pytest.raises(ParseError):
         EpubDocumentEngine().parse(ParseInput(content=zip_bomb_bytes, filename="bomb.epub"))
-
-
-def test_corrupt_image_bytes_raise_parse_error():
-    with pytest.raises(ParseError):
-        OcrImageEngine().parse(
-            ParseInput(content=b"this is not a valid image", filename="broken.png")
-        )
-
-
-def test_image_oversized_pixel_count_raises_parse_error_before_decoding():
-    import io
-
-    from PIL import Image
-
-    buffer = io.BytesIO()
-    Image.new("RGB", (10, 10), color="white").save(buffer, format="PNG")
-
-    # max_pixels=50 rejects the 10x10=100 pixel image before OCR ever runs,
-    # so this doesn't depend on a tesseract binary being installed.
-    with pytest.raises(ParseError, match="max_pixels"):
-        OcrImageEngine(max_pixels=50).parse(
-            ParseInput(content=buffer.getvalue(), filename="big.png")
-        )
 
 
 def test_unknown_suffix_and_content_type_raise_unsupported_format():

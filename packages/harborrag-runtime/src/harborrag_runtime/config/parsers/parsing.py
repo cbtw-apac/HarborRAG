@@ -7,30 +7,27 @@ from typing import Any
 
 from harborrag_runtime.config.errors import ParserConfigurationError
 from harborrag_runtime.config.loading import (
-    parse_environment_references,
     reject_unknown_keys,
     require_boolean,
     require_string_mapping,
 )
 from harborrag_runtime.config.parsers.providers import (
-    PDF_BACKEND_PYTHON_ONLY_FIELDS,
-    PDF_BACKEND_SECRET_FIELDS,
-    PdfBackendSpec,
     check_parser_settings,
+    page_engine_spec,
     parser_factory,
     parser_family,
     parser_setting_names,
-    pdf_backend_spec,
+    reads_pages,
+    supported_page_engine_names,
     supported_parser_names,
-    supported_pdf_backend_names,
 )
 from harborrag_runtime.config.parsers.schemas import (
+    PageEngineDefinition,
     ParserDefinition,
-    PdfBackendDefinition,
 )
 
 _PARSER_KEYS = frozenset({"enabled", "engines", "parser", "settings"})
-_ENGINE_KEYS = frozenset({"backend", "environment", "secrets", "settings"})
+_ENGINE_KEYS = frozenset({"backend", "settings"})
 
 
 def parse_parser_definitions(
@@ -102,18 +99,12 @@ def _parse_definition(name: str, raw: object) -> ParserDefinition:
         )
     )
     _validate_parser_settings(name, parser, settings)
-    pdf_backends = _parse_pdf_backends(name, parser, definition)
-    if pdf_backends and "profile" in settings:
-        raise ParserConfigurationError(
-            f"Parser {name!r} cannot combine an explicit engines chain with profile"
-        )
-
     return ParserDefinition(
         name=name,
         parser=parser,
         enabled=enabled,
         settings=settings,
-        pdf_backends=pdf_backends,
+        engine=_parse_engine(name, parser, definition),
     )
 
 
@@ -158,128 +149,62 @@ def _validate_parser_settings(
         ) from error
 
 
-def _parse_pdf_backends(
+def _parse_engine(
     name: str,
     parser: str,
     definition: Mapping[str, Any],
-) -> tuple[PdfBackendDefinition, ...]:
-    """Parse an optional ordered PDF backend chain."""
-    if "engines" not in definition:
-        return ()
-    if parser != "pdf":
+) -> PageEngineDefinition | None:
+    """Parse the one engine a ``pdf`` or ``image`` definition must name."""
+    if not reads_pages(parser):
+        if "engines" in definition:
+            raise ParserConfigurationError(
+                f"Parser {name!r} can define engines only when parser is 'pdf' or 'image'"
+            )
+        return None
+
+    raw_engines = definition.get("engines")
+    if not isinstance(raw_engines, list) or len(raw_engines) != 1:
         raise ParserConfigurationError(
-            f"Parser {name!r} can define engines only when parser is 'pdf'"
+            f"Parser {name!r} engines must be a list of exactly one engine; "
+            f"expected one of: {', '.join(supported_page_engine_names(parser))}"
         )
-
-    raw_engines = definition["engines"]
-    if not isinstance(raw_engines, list) or not raw_engines:
-        raise ParserConfigurationError(f"Parser {name!r} engines must be a non-empty list")
-
-    backends = tuple(
-        _parse_pdf_backend(name, index, raw_backend)
-        for index, raw_backend in enumerate(raw_engines)
-    )
-    names = [backend.backend for backend in backends]
-    if len(names) != len(set(names)):
-        raise ParserConfigurationError(f"Parser {name!r} engines must not repeat a PDF backend")
-    return backends
+    return _parse_page_engine(name, parser, raw_engines[0])
 
 
-def _parse_pdf_backend(
-    parser_name: str,
-    index: int,
-    raw: object,
-) -> PdfBackendDefinition:
-    """Validate one PDF backend entry and its backend-specific options."""
-    label = f"parser {parser_name!r} engine {index}"
-    engine = require_string_mapping(
-        raw,
-        label=label,
-        error_type=ParserConfigurationError,
-    )
-    reject_unknown_keys(
-        engine,
-        _ENGINE_KEYS,
-        label=label,
-        error_type=ParserConfigurationError,
-    )
+def _parse_page_engine(name: str, parser: str, raw: object) -> PageEngineDefinition:
+    """Validate an engine entry and the settings its engine accepts."""
+    label = f"parser {name!r} engine"
+    engine = require_string_mapping(raw, label=label, error_type=ParserConfigurationError)
+    reject_unknown_keys(engine, _ENGINE_KEYS, label=label, error_type=ParserConfigurationError)
 
     raw_backend = engine.get("backend")
-    supported = ", ".join(supported_pdf_backend_names())
+    supported = ", ".join(supported_page_engine_names(parser))
     if not isinstance(raw_backend, str) or not raw_backend.strip():
         raise ParserConfigurationError(
             f"{label} must define a non-empty backend; expected one of: {supported}"
         )
     backend = raw_backend.strip().lower()
-    spec = pdf_backend_spec(backend)
+    spec = page_engine_spec(parser, backend)
     if spec is None:
         raise ParserConfigurationError(
-            f"{label} uses unsupported PDF backend {raw_backend!r}; expected one of: {supported}"
+            f"{label} uses unsupported {parser} backend {raw_backend!r}; "
+            f"expected one of: {supported}"
         )
 
-    settings = dict(
-        require_string_mapping(
-            engine.get("settings", {}),
-            label=f"{label} settings",
-            error_type=ParserConfigurationError,
-        )
-    )
-    secret_environment = parse_environment_references(
-        engine.get("secrets", {}),
-        label=f"{label} secrets",
-        key_suffix="_env",
+    settings = require_string_mapping(
+        engine.get("settings", {}),
+        label=f"{label} settings",
         error_type=ParserConfigurationError,
     )
-    process_environment = parse_environment_references(
-        engine.get("environment", {}),
-        label=f"{label} environment",
-        error_type=ParserConfigurationError,
-    )
-
-    unknown = sorted((set(settings) | set(secret_environment)) - spec.setting_names())
+    unknown = sorted(set(settings) - spec.setting_names())
     if unknown:
         raise ParserConfigurationError(
             f"{label} has unknown {backend} setting(s): {', '.join(unknown)}"
         )
-    protected = sorted(set(settings) & PDF_BACKEND_SECRET_FIELDS)
-    if protected:
-        raise ParserConfigurationError(
-            f"{label} cannot store secret setting(s) in YAML: {', '.join(protected)}"
-        )
-    overlap = sorted(set(settings) & set(secret_environment))
-    if overlap:
-        raise ParserConfigurationError(
-            f"{label} defines setting(s) in both settings and secrets: {', '.join(overlap)}"
-        )
-    python_only = sorted(set(settings) & PDF_BACKEND_PYTHON_ONLY_FIELDS)
-    if python_only:
-        raise ParserConfigurationError(
-            f"{label} setting(s) require Python objects and cannot be loaded from "
-            f"YAML: {', '.join(python_only)}"
-        )
-    if process_environment and backend != "mineru":
-        raise ParserConfigurationError(
-            f"{label} environment is supported only for the MinerU subprocess backend"
-        )
-    _check_setting_values(label, backend, spec, settings)
-    return PdfBackendDefinition(
-        backend=backend,
-        settings=settings,
-        secret_environment=secret_environment,
-        process_environment=process_environment,
-    )
-
-
-def _check_setting_values(
-    label: str,
-    backend: str,
-    spec: PdfBackendSpec,
-    settings: Mapping[str, Any],
-) -> None:
-    """Reject setting values the backend refuses, when the catalog loads."""
     try:
         spec.check_settings(settings)
     except (TypeError, ValueError) as error:
         raise ParserConfigurationError(
             f"{label} ({backend}) has an invalid setting: {error}"
         ) from error
+    return PageEngineDefinition(backend=backend, settings=settings)

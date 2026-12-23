@@ -15,6 +15,7 @@ Upgrade to 2.1.0 first, then follow the [upgrade guide](docs/users/upgrading/2.2
 
 - Each adapter family package now exports every name HarborRAG's own services use, so import from `harborrag_adapters.repositories` and its siblings. The text, file and lifecycle helpers became private; the upgrade guide lists the moved names.
 - Startup warns that model budget windows are counted per process when budgets run beside Redis-backed services.
+- **Breaking.** `config/ingestion/parsers.yaml` names one engine for PDFs and one for images, and the next sync of every connection reads all of its documents again. [Parser changes](docs/users/upgrading/2.2.0.md#parser-changes)
 
 ### Removed
 
@@ -23,6 +24,7 @@ Upgrade to 2.1.0 first, then follow the [upgrade guide](docs/users/upgrading/2.2
 - **Breaking.** `python -m harborrag_adapters.models` is gone; check a model catalog with `harborrag doctor`.
 - **Breaking.** The `chunking-tokens` extra is gone, with the Markdown chunker and the token counter it served.
 - **Breaking.** Adapter code that no HarborRAG service used is gone: the generic graph and object-store clients, the cloud secret resolvers and the old parser aliases. The upgrade guide lists what replaces each name.
+- **Breaking.** Docling, MinerU, PaddleOCR, PyMuPDF, RapidOCR and pytesseract are gone, with the PDF profiles and engine lists: one engine reads PDFs and one reads images. Installing the parsers no longer downloads PyTorch.
 
 #### harborrag-runtime
 

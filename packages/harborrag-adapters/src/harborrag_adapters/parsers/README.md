@@ -10,23 +10,21 @@ the parsers is described for users in
 ## Families and engines
 
 Parsers are grouped by document family. The root registry decides which family owns an
-input; the family owns its engines, its routing between them, quality checks, fallback
-and normalization.
+input; the family owns its engines, its routing between them and normalization.
 
 ```text
 parsers/
 ├── registry.py              # MIME type and extension -> parser family
 ├── factory.py               # builds the registry and its families
-├── compat.py                # older class names, kept for migrations
 ├── common/                  # contracts and mechanics shared by families
-├── pdf/                     # PDF workflow and its engines
+├── pdf/                     # PDFs
 ├── document/                # DOCX, DOC, ODT and EPUB
 ├── spreadsheet/             # Excel and delimited data
 ├── presentation/            # PowerPoint, including legacy PPT
 ├── markup/                  # HTML and Markdown
 ├── structured/              # JSON, JSONL and NDJSON
 ├── text/                    # plain text, source code and config files
-└── image/                   # image OCR
+└── image/                   # images, read with OCR
 ```
 
 For PDFs the layers look like this:
@@ -34,12 +32,7 @@ For PDFs the layers look like this:
 ```text
 HarborParserRegistry
     -> HarborPDFParser
-        -> PDFEngineRouter
-            -> LiteParsePDFEngine
-            -> PyMuPDFEngine
-            -> DoclingPDFEngine
-            -> MinerUPDFEngine
-            -> PaddleOCRPDFEngine
+        -> LiteParsePDFEngine
 ```
 
 Engines are never MIME or extension routes in the root registry. They stay inside their
@@ -48,10 +41,8 @@ family and never import one another. The PDF family is described in
 
 ## Parse a file
 
-`HarborParser` in `common/base.py` is the contract every family implements. It is
-deliberately not exported from `harborrag_adapters.parsers`, which exports only
-`HarborParserFactory`, `HarborParserRegistry`, `ParseRequest` and `ParseResult`. A
-caller submits a `ParseRequest` and gets the same `ParseResult` shape from every family:
+`HarborParser` in `common/base.py` is the contract every family implements. A caller
+submits a `ParseRequest` and gets the same `ParseResult` shape from every family:
 
 ```python
 import asyncio
@@ -77,7 +68,7 @@ asyncio.run(main())
 
 Run in the repository's workspace environment from a folder that holds a one-page
 `technical-report.pdf`, it printed `pdf liteparse ['liteparse']`: the `pdf` family
-accepted LiteParse's output on the first attempt.
+read it with LiteParse.
 
 `ParseResult` holds the normalized `elements` and `text`, the `parser_name` (family)
 and `engine_name`, `warnings`, `metadata`, and `attempts`, the ordered history of
@@ -101,16 +92,16 @@ The registry indexes only complete family parsers.
   parse fails instead of guessing.
 - `register_extension()` and `register_mime_type()` accept builders for an application
   that needs its own construction.
-- `HarborParserFactory` registers the default families from `ParserConfig`.
+- `HarborParserFactory.create_registry(families=...)` registers the families it is given,
+  or the default ones.
 
-Inside a family, a second routing layer picks the engine. Most families pick one engine
-by format. The PDF family follows a named profile from its configuration and can try
-several engines until its quality policy accepts a result.
+Inside a family, a second routing layer picks the engine by format. The PDF and image
+families hold exactly one engine each, chosen in `config/ingestion/parsers.yaml`.
 
 ## Optional dependencies
 
 The text, Markdown and JSON parsers need no extra. The other families need the
-`parsers` extra, one of the narrower family extras, or a PDF extra; the list is in
+`parsers` extra or one of the narrower family extras; the list is in
 [Installation: add parser and PDF extras](../../../../../docs/getting-started/installation.md#add-parser-and-pdf-extras).
 Engine imports stay lazy, so a family can be built while an engine it does not use is
 missing its dependency.
@@ -122,18 +113,15 @@ The checklist for a new parser is in
 Inside this folder:
 
 - A new family implements `HarborParser` in `<family>/parser.py`, declares its MIME
-  types and extensions, and defines its engine contract in `<family>/base.py`. The
-  factory then registers it.
+  types and extensions. The factory then registers it.
 - A new engine goes under `<family>/engines/<engine>/`: `config.py` holds its settings,
-  and `engine.py` integrates only that engine and converts its output. A larger engine
-  keeps helper modules beside them, such as `pdf/engines/docling/utils.py`. The family's
-  router receives the engine through dependency injection.
-- An engine's `config.py` should check its option values with the rules in
+  and `engine.py` integrates only that engine and converts its output. The family
+  receives the engine as a constructor argument.
+- An engine's `config.py` checks its option values with the rules in
   `common/option_rules.py`, so the YAML catalog loader can run the checks without
   importing the engine's library.
-- Move behaviour into `common/` only once at least two families use it. PDF page
-  analysis, OCR policy, spreadsheet cells, presentation notes and DOM cleanup stay in
-  their family.
+- Move behaviour into `common/` only once at least two families use it. The PDF page
+  check, spreadsheet cells, presentation notes and DOM cleanup stay in their family.
 
 ## Logging and tests
 
@@ -148,5 +136,5 @@ same way:
 printf '%s' 'technical-report.pdf' | sha256sum | cut -c1-12
 ```
 
-Tests live in `packages/harborrag-adapters/tests/parsers/`, in `unit/` (which includes
-the family architecture tests), `failure/`, `security/`, `performance/` and `smoke/`.
+Tests live in `packages/harborrag-adapters/tests/parsers/`, in `unit/`, `failure/`,
+`security/`, `performance/` and `smoke/`.

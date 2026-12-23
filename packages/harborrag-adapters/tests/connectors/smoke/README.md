@@ -16,17 +16,11 @@ real credentials or content.
 - Run every command from the repository root.
 - Use the workspace environment from
   [CONTRIBUTING](../../../../../CONTRIBUTING.md#development-setup). The root `dev`
-  dependency group adds `harborrag-adapters[parsers,pdf-liteparse]`, the engines the
-  shipped `config/ingestion/parsers.yaml` enables, so `uv run` already has them.
+  dependency group adds `harborrag-adapters[parsers]`, so `uv run` already has the
+  engines `config/ingestion/parsers.yaml` names.
 - Do not narrow the sync to one package, such as `uv sync --package harborrag-adapters`.
   `uv sync` removes every package the narrowed selection does not need, including the
   `harborrag-runtime` dependencies these scripts import from source.
-- To try an engine that `parsers.yaml` leaves commented out, add the adapters extra that
-  installs it, for example `pdf` (Docling, MinerU, PaddleOCR, PyMuPDF and RapidOCR):
-
-  ```bash
-  uv sync --all-packages --extra dev --extra production --extra pdf
-  ```
 
 - Pick a source with at least one readable, non-sensitive document, and give the
   credentials access only to that repository, space, project, site or drive.
@@ -154,14 +148,11 @@ uv run python packages/harborrag-adapters/tests/connectors/smoke/run.py --connec
 - In `md` output, Confluence and Jira image attachments are saved in a
   `<output-file-stem>.assets/` folder beside the file and embedded from there. A local
   image file is embedded with a `file://` link to the original.
-- Figures inside a local PDF appear under `## Figures` only when Docling parses it with
-  its `image_output_dir` setting. The shipped LiteParse engine reports no figures.
 
 ## Parser engines and the OCR server
 
 The scripts parse with the engines `config/ingestion/parsers.yaml` enables, PDFs and
-images included, and print which engines they resolved. To try another engine, change
-the enabled definition in that file; no variable overrides it. The file's settings,
+images included, and print which engines they resolved. The file's settings,
 including the OCR server, are described in
 [Parser configuration](../../../../../docs/users/configuration/parser-config.md).
 

@@ -174,9 +174,7 @@ class _Deployment:
 @pytest_asyncio.fixture
 async def deployment(tmp_path: Path) -> AsyncIterator[_Deployment]:
     parsers = tmp_path / "parsers.yaml"
-    parsers.write_text(
-        "version: 1\nparsers: {pdf: {parser: pdf, settings: {profile: fast}}}\n", encoding="utf-8"
-    )
+    parsers.write_text("version: 1\nparsers: {csv: {parser: csv}}\n", encoding="utf-8")
     connection_settings = _ConnectionSettings()
     plane = replace(
         fake_control_plane([project_row(tenant_id=_TENANT, project_id="demo")], FakeSecrets()),

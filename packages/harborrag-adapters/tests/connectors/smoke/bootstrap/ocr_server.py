@@ -1,11 +1,9 @@
 """Retarget the configured PDF OCR server at a URL this machine can reach.
 
-`config/ingestion/parsers.yaml` is written for the containerized ingestion worker: the
-enabled `pdf-liteparse` definition points `ocr_server_url` at the
-`ppocr-server` Docker DNS alias, which only resolves inside
-`harborrag-data-network`. These smoke scripts run on the host, where that name
-does not resolve and LiteParse fails every scanned page with
-`OCR failed: ... error sending request`.
+`HARBORRAG_OCR_SERVER_URL` is usually written for the containerized ingestion worker
+and names a Docker DNS alias, which only resolves inside `harborrag-data-network`.
+These smoke scripts run on the host, where that name does not resolve and LiteParse
+fails every scanned page with `OCR failed: ... error sending request`.
 
 So the configured hostname is swapped for the loopback interface (keeping the
 scheme, port, and path) whenever this machine cannot resolve it, which leaves a
@@ -75,26 +73,19 @@ def host_ocr_server_url(configured: str | None) -> str | None:
 
 
 def apply_host_ocr_server_url(harbor_parser: HarborParserRegistry) -> None:
-    """Rewrite every configured engine's OCR server URL for this host.
+    """Rewrite the PDF and image engines' OCR server URL for this host.
 
-    Only engines that expose an `ocr_server_url` are touched, and a rewrite is
-    announced so a smoke run never silently parses against a different OCR
-    service than `config/ingestion/parsers.yaml` names. The setting lives on an
-    `options` object for PDF backends but directly on the engine for the
-    image family, so both shapes are checked.
+    A rewrite is announced, so a smoke run never silently parses against another
+    OCR service than the configured one.
     """
-    for family in harbor_parser.families():
-        for engine in getattr(family, "engines", ()):
-            options = getattr(engine, "options", None)
-            holder = engine if getattr(engine, "ocr_server_url", None) else options
-            configured = getattr(holder, "ocr_server_url", None)
-            if not configured:
-                continue
-            resolved = host_ocr_server_url(configured)
-            if resolved == configured:
-                continue
-            holder.ocr_server_url = resolved
-            print(
-                f"[parsers] {engine.name} ocr_server_url={configured!r} is not reachable "
-                f"from this host; using {resolved!r}"
-            )
+    for family in ("pdf", "image"):
+        options = harbor_parser.create(family).engine.options
+        configured = options.ocr_server_url
+        resolved = host_ocr_server_url(configured)
+        if resolved == configured:
+            continue
+        options.ocr_server_url = resolved
+        print(
+            f"[parsers] {family} ocr_server_url={configured!r} is not reachable "
+            f"from this host; using {resolved!r}"
+        )

@@ -13,7 +13,6 @@ from harborrag_runtime.config import ConnectorConfigurationError
 from .catalogs import build_connector, connector_catalog, connector_definition, parser_catalog
 from .environment import env, load_env
 from .metadata_rendering import format_metadata_value, render_metadata_section
-from .ocr_parser import RapidOcrImageParser, attachment_custom_parsers, build_harbor_parser
 from .output import (
     SUPPORTED_OUTPUT_FORMATS,
     output_path_for,
@@ -21,6 +20,7 @@ from .output import (
     save_attachment_asset,
     save_output,
 )
+from .parsers import build_harbor_parser
 from .paths import CONFIG_DIR, DEFAULT_OUTPUT_DIR, REPO_ROOT
 from .previews import (
     attachments_passed,
@@ -36,8 +36,6 @@ __all__ = [
     "REPO_ROOT",
     "SUPPORTED_OUTPUT_FORMATS",
     "ConnectorConfigurationError",
-    "RapidOcrImageParser",
-    "attachment_custom_parsers",
     "attachments_passed",
     "build_connector",
     "build_harbor_parser",

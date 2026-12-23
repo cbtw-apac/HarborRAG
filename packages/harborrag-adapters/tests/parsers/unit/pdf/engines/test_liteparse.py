@@ -10,7 +10,6 @@ import pytest
 
 from harborrag_adapters.parsers.pdf.engines.liteparse.config import LiteParsePDFConfig
 from harborrag_adapters.parsers.pdf.engines.liteparse.engine import LiteParsePDFEngine
-from harborrag_core.domain.parser import ParseInput
 
 pytestmark = pytest.mark.unit
 
@@ -45,7 +44,7 @@ def test_liteparse_backend_uses_llamaindex_liteparse_api_shape():
         )
     )
 
-    document = backend.parse_input(ParseInput(content=b"%PDF", filename="report.pdf"))
+    document = backend.read(b"%PDF")
 
     assert Path(str(fake_parser.input)).name == "document.pdf"
     assert document.content == "Hello\nWorld"
@@ -68,7 +67,7 @@ def test_liteparse_backend_treats_empty_text_as_empty_not_missing():
 
     backend = LiteParsePDFEngine(LiteParsePDFConfig(parser=_FakeEmptyLiteParse()))
 
-    document = backend.parse_input(ParseInput(content=b"%PDF", filename="empty.pdf"))
+    document = backend.read(b"%PDF")
 
     assert document.content == ""
 
@@ -114,7 +113,7 @@ class _FencedLiteParse:
 def test_liteparse_strips_spurious_code_fences_by_default() -> None:
     backend = LiteParsePDFEngine(parser=_FencedLiteParse())
 
-    result = backend.parse_input(ParseInput(content=b"%PDF-1.4", filename="runbook.pdf"))
+    result = backend.read(b"%PDF-1.4")
 
     assert "```" not in result.content
     # Only the delimiters go; the fenced prose is the document's actual text.
@@ -126,7 +125,7 @@ def test_liteparse_strips_spurious_code_fences_by_default() -> None:
 def test_liteparse_strips_fences_from_page_elements_too() -> None:
     backend = LiteParsePDFEngine(parser=_FencedLiteParse())
 
-    result = backend.parse_input(ParseInput(content=b"%PDF-1.4", filename="runbook.pdf"))
+    result = backend.read(b"%PDF-1.4")
 
     assert result.elements
     assert all("```" not in element.content for element in result.elements)
@@ -136,7 +135,7 @@ def test_liteparse_strips_fences_from_page_elements_too() -> None:
 def test_liteparse_keeps_code_fences_when_disabled() -> None:
     backend = LiteParsePDFEngine(parser=_FencedLiteParse(), strip_code_fences=False)
 
-    result = backend.parse_input(ParseInput(content=b"%PDF-1.4", filename="runbook.pdf"))
+    result = backend.read(b"%PDF-1.4")
 
     assert "```python" in result.content
 
@@ -240,7 +239,6 @@ def test_liteparse_options_choice_is_kept_lowercase_and_trimmed(
         "extract_links",
         "ocr_enabled",
         "ocr_language",
-        "include_raw",
         "strip_code_fences",
     ],
 )
@@ -288,7 +286,7 @@ def test_liteparse_options_extra_option_with_its_own_setting_is_rejected() -> No
 
 def test_liteparse_options_extra_options_error_names_keys_without_values() -> None:
     with pytest.raises(ValueError) as error:
-        LiteParsePDFConfig(extra_options={"password": "synthetic-secret-value"})
+        LiteParsePDFConfig(extra_options={"ocr_server_url": "synthetic-secret-value"})
 
-    assert "password" in str(error.value)
+    assert "ocr_server_url" in str(error.value)
     assert "synthetic-secret-value" not in str(error.value)

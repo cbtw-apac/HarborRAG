@@ -10,7 +10,6 @@ from harborrag_adapters.parsers.common.base import HarborParserEngine
 from harborrag_adapters.parsers.common.mime import normalize_suffix
 from harborrag_adapters.parsers.document.engines.docx.engine import DocxDocumentEngine
 from harborrag_adapters.parsers.document.engines.epub.engine import EpubDocumentEngine
-from harborrag_adapters.parsers.image.engines.ocr.engine import OcrImageEngine
 from harborrag_adapters.parsers.markup.engines.html.engine import HtmlMarkupEngine
 from harborrag_adapters.parsers.markup.engines.markdown.engine import MarkdownMarkupEngine
 from harborrag_adapters.parsers.presentation.engines.python_pptx.engine import (
@@ -42,8 +41,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.whitebox]
         (DocxDocumentEngine(), "report.docx", None),
         (PythonPptxPresentationEngine(), "deck.pptx", None),
         (ExcelSpreadsheetEngine(), "sheet.xlsx", None),
-        (OcrImageEngine(), "pic.png", None),
-        (OcrImageEngine(), None, "image/png"),
         (EpubDocumentEngine(), "book.epub", None),
     ],
 )
@@ -58,7 +55,6 @@ def test_can_parse_matches_advertised_routes(parser, filename, content_type):
         CsvSpreadsheetEngine(),
         JsonStructuredEngine(),
         DocxDocumentEngine(),
-        OcrImageEngine(),
     ],
 )
 def test_can_parse_rejects_unrelated_input(parser):

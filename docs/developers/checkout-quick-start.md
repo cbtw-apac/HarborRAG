@@ -101,7 +101,7 @@ print('enabled parsers:', c.names(enabled_only=True))
 Four connections are enabled: `harborrag-workspace` (local files, no credentials),
 `confluence-main`, `jira-main` and `sharepoint-main`. Only the first works without
 credentials, and it is the one the rest of this page uses. The enabled parsers are
-`image-liteparse` and `pdf-liteparse`.
+`image` and `pdf`.
 
 Continue below for the full stack, or see [Configuration](../users/configuration/README.md)
 to point HarborRAG at your own sources.

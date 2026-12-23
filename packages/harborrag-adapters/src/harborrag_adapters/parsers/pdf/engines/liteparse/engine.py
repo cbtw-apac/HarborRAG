@@ -3,13 +3,11 @@ from __future__ import annotations
 from typing import Any, ClassVar
 
 from harborrag_adapters._shared.text.normalization import compact_text, strip_code_fences
-from harborrag_adapters.parsers.common.resources import read_parse_input_bytes
-from harborrag_adapters.parsers.errors import ParseError
-from harborrag_adapters.parsers.pdf.base import HarborPDFEngine
+from harborrag_adapters.parsers.common.pages import HarborPageEngine, PageReading
+from harborrag_adapters.parsers.errors import ParseError, ParserUnavailableError
 from harborrag_adapters.parsers.pdf.engines.liteparse.config import (
     LiteParsePDFConfig,
 )
-from harborrag_adapters.parsers.pdf.models import PDFParseResult
 from harborrag_adapters.parsers.pdf.normalization import (
     content_element,
     content_from_any,
@@ -17,10 +15,9 @@ from harborrag_adapters.parsers.pdf.normalization import (
 from harborrag_adapters.parsers.pdf.resources import materialized_pdf_path
 from harborrag_adapters.parsers.pdf.utils import merge_dataclass_options
 from harborrag_core.domain.element import DocumentElement
-from harborrag_core.domain.parser import ParseInput
 
 
-class LiteParsePDFEngine(HarborPDFEngine):
+class LiteParsePDFEngine(HarborPageEngine):
     """Adapter for LlamaIndex LiteParse.
 
     LiteParse is the local-first document parser from LlamaIndex. Its Python
@@ -45,36 +42,35 @@ class LiteParsePDFEngine(HarborPDFEngine):
         )
         self._cached_parser: Any = None
 
-    @property
-    def supports_ocr(self) -> bool:
-        return self.options.ocr_enabled
+    def read(self, data: bytes) -> PageReading:
+        """Run LiteParse on one PDF.
 
-    @property
-    def supports_layout(self) -> bool:
-        return True
+        Args:
+            data: The PDF file.
 
-    def parse_input(self, input: ParseInput) -> PDFParseResult:
-        """Run LiteParse and normalize its result into the PDF backend contract."""
+        Returns:
+            One element per page.
 
+        Raises:
+            ParseError: LiteParse cannot read the PDF.
+            ParserUnavailableError: LiteParse is not installed.
+        """
         parser = self._parser()
         try:
-            result = self._parse_with_liteparse(parser, input)
+            result = self._parse_with_liteparse(parser, data)
         except Exception as exc:  # noqa: BLE001 - external parser boundary
             raise ParseError(f"LiteParse could not parse PDF: {type(exc).__name__}") from exc
 
         content = self._content_from_result(result)
-        return PDFParseResult(
+        return PageReading(
             content=content,
-            engine=self.name,
             elements=self._elements_from_result(result, content),
             metadata={
-                "source_engine": self.name,
                 "liteparse_output_format": self.options.output_format,
                 "liteparse_ocr_enabled": self.options.ocr_enabled,
                 "liteparse_target_pages": self.options.target_pages,
                 "page_count": self._page_count(result),
             },
-            raw=self._raw(result),
         )
 
     def _parser(self) -> Any:
@@ -88,9 +84,9 @@ class LiteParsePDFEngine(HarborPDFEngine):
         try:
             from liteparse import LiteParse
         except ImportError as exc:
-            raise ImportError(
+            raise ParserUnavailableError(
                 "PDF parsing with LiteParse requires the LlamaIndex `liteparse` "
-                "package; install `harborrag-adapters[pdf-liteparse]` or "
+                "package; install `harborrag-adapters[pdf]` or "
                 "`pip install liteparse`."
             ) from exc
 
@@ -116,7 +112,6 @@ class LiteParsePDFEngine(HarborPDFEngine):
             "target_pages": self.options.target_pages,
             "dpi": self.options.dpi,
             "preserve_very_small_text": self.options.preserve_very_small_text,
-            "password": self.options.password,
             "quiet": self.options.quiet,
             "num_workers": self.options.num_workers,
         }
@@ -126,7 +121,7 @@ class LiteParsePDFEngine(HarborPDFEngine):
             if value is not None
         }
 
-    def _parse_with_liteparse(self, parser: Any, input: ParseInput) -> Any:
+    def _parse_with_liteparse(self, parser: Any, data: bytes) -> Any:
         """Call LiteParse with either a materialized path or raw bytes."""
 
         parse = getattr(parser, "parse", None)
@@ -135,11 +130,11 @@ class LiteParsePDFEngine(HarborPDFEngine):
 
         input_mode = self.options.input_mode.lower().strip()
         if input_mode == "bytes":
-            return parse(read_parse_input_bytes(input))
+            return parse(data)
         if input_mode != "path":
             raise ValueError("LiteParse input_mode must be `path` or `bytes`.")
 
-        with materialized_pdf_path(input) as path:
+        with materialized_pdf_path(data) as path:
             return parse(str(path))
 
     def _content_from_result(self, result: Any) -> str:
@@ -182,18 +177,6 @@ class LiteParsePDFEngine(HarborPDFEngine):
                 )
             )
         return elements or content_element(self.name, content)
-
-    def _raw(self, result: Any) -> dict[str, Any] | None:
-        """Expose the raw LiteParse result only when requested."""
-
-        if not self.options.include_raw:
-            return None
-
-        for method_name in ("model_dump", "dict"):
-            method = getattr(result, method_name, None)
-            if callable(method):
-                return {"liteparse_result": method()}
-        return {"liteparse_result": content_from_any(result)}
 
     @staticmethod
     def _page_count(result: Any) -> int | None:

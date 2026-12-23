@@ -20,10 +20,9 @@ from harborrag_core.domain.parser import ParsedDocument, ParseInput
 class HarborParser(ABC):
     """Complete parser-family contract exposed through the root registry.
 
-    Family parsers own routing among their engines, quality policy,
-    normalization, and fallback. The synchronous ``parse_input`` method is a
-    compatibility boundary for current ingestion callers; new integrations use
-    the asynchronous ``ParseRequest`` contract.
+    A family routes a file to one of its engines and stores what the engine read.
+    Ingestion calls the synchronous ``parse_input``; ``parse`` takes a
+    ``ParseRequest`` instead.
     """
 
     parser_name: ClassVar[str]
@@ -38,9 +37,10 @@ class HarborParser(ABC):
     async def parse(self, request: ParseRequest) -> ParseResult:
         raise NotImplementedError
 
-    @abstractmethod
     def supports(self, source: Path, mime_type: str | None = None) -> bool:
-        raise NotImplementedError
+        """Return whether the family reads this file suffix or media type."""
+        normalized_mime = (mime_type or "").partition(";")[0].strip().lower()
+        return source.suffix.lower() in self.extensions or normalized_mime in self.mime_types
 
     @abstractmethod
     def parse_input(self, input: ParseInput) -> ParsedDocument:

@@ -94,9 +94,9 @@ def test_base_install_declares_only_first_party_runtime_packages() -> None:
     assert project["optional-dependencies"]["chat"] == [f"harborrag-adapters[llm]=={version}"]
     assert project["optional-dependencies"]["local"] == [
         "harborrag-adapters[chunking,chunking-code,control-plane,falkordb,llm,parsers,"
-        f"pdf-liteparse,qdrant,s3,tables]=={version}"
+        f"qdrant,s3,tables]=={version}"
     ]
-    assert f"harborrag-adapters[parsers-all]=={version}" in project["optional-dependencies"]["all"]
+    assert f"harborrag-adapters[parsers]=={version}" in project["optional-dependencies"]["all"]
 
 
 def test_base_facade_import_does_not_load_optional_providers() -> None:

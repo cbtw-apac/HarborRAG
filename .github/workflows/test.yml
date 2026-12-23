@@ -129,7 +129,7 @@ jobs:
 
       - uses: ./.github/actions/setup-uv
         with:
-          sync: ${{ matrix.package == 'harborrag-adapters' && 'full' || 'standard' }}
+          sync: workspace
 
       # On full runs every ACL case runs once in an isolated strict job. Other
       # scopes keep local ACL cases in the package suite without live services.
@@ -203,7 +203,7 @@ jobs:
 
       - uses: ./.github/actions/setup-uv
         with:
-          sync: standard
+          sync: workspace
 
       # The first run collects only the integration directories: each of the eight
       # xdist workers collects what it is given, and the whole tree is ~10,000 tests.
@@ -316,7 +316,7 @@ jobs:
 
       - uses: ./.github/actions/setup-uv
         with:
-          sync: standard
+          sync: workspace
 
       - name: Run website and release tooling tests with coverage
         env:
@@ -406,7 +406,7 @@ jobs:
 
       - uses: ./.github/actions/setup-uv
         with:
-          sync: standard
+          sync: workspace
 
       # One shard checks the whole group, so no shard has to name its own layers.
       - name: Check that the ACL group holds every test layer
