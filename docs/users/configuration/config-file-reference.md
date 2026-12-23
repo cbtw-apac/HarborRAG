@@ -41,7 +41,7 @@ the variables that locate them. Settings an administrator changes at runtime are
 | `HARBORRAG_QDRANT_ALLOW_INSECURE_REMOTE` | `false` | Development-only acknowledgement for plain-HTTP Qdrant that is not on loopback; ignored outside `dev` |
 | `HARBORRAG_FALKORDB_HOST` | `localhost` | FalkorDB, the graph store |
 | `HARBORRAG_FALKORDB_PORT` | `6379` | FalkorDB port |
-| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph name |
+| `HARBORRAG_FALKORDB_GRAPH` | `harborrag` | Graph the connection check uses; each tenant's graph is named `{HARBORRAG_STORAGE_NAMESPACE_PREFIX}_{tenant_id}` |
 | `HARBORRAG_FALKORDB_MAX_CONNECTIONS` | `32` | FalkorDB connection pool size |
 | `HARBORRAG_FALKORDB_ALLOW_INSECURE_REMOTE` | `false` | Development-only acknowledgement for FalkorDB without SSL that is not on loopback; ignored outside `dev` |
 | `HARBORRAG_GRAPH_RELATION_REPAIR_CONCURRENCY` | `8` | Concurrent graph relation repairs |
@@ -122,7 +122,7 @@ The MCP server keeps transport and tool policy separate from model policy.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `HARBORRAG_MCP_CONFIG_PATH` | `config/mcp/server.yaml` | Versioned tool defaults, limits, enablement and tenant overrides |
-| `HARBORRAG_MCP_AUDIT_PATH` | `.harborrag/mcp-audit.jsonl` | Owner-only audit output of the `harborrag-mcp` launch; a relative path is under the home directory. The launch creates a missing directory with mode `0700`, and refuses to start when the directory grants access to other users or belongs to another user. A server built in Python passes `audit=McpAuditLog(path=...)` |
+| `HARBORRAG_MCP_AUDIT_PATH` | `.harborrag/mcp-audit.jsonl` | Owner-only audit output of the `harborrag-mcp` launch; a relative path is under the home directory, or under the checkout with `--local-stack-root`. The launch creates a missing directory with mode `0700`, and refuses to start when the directory grants access to other users or belongs to another user. A server built in Python passes `audit=McpAuditLog(path=...)` |
 | `HARBORRAG_MCP_BEARER_TOKEN` | None | Local HTTP owner token; at least 32 bytes |
 | `HARBORRAG_MCP_HOST` | `127.0.0.1` | HTTP bind address. One that is not loopback is refused outside a development container; see `HARBORRAG_MCP_ALLOW_INSECURE_BIND` |
 | `HARBORRAG_MCP_ALLOWED_HOSTS` | None | Comma-separated host names the HTTP server answers besides `127.0.0.1`, `localhost` and `::1`, such as a reverse proxy's |
@@ -154,7 +154,6 @@ environment variables:
 | `EngineConfig` (`harborrag_engine.config`) | `tenant` | `default` | Label in diagnostics |
 | | `environment` | `local` | Label in diagnostics |
 | `EnginePolicy` (`harborrag_engine.policy`) | `max_concurrency` | `4` | At least one |
-| | `retrieval_top_k` | `10` | Default retrieval result count |
+| | `retrieval_top_k` | `10` | Not used in this release |
 
-`CompositionRoot.diagnostics()` reports these settings, and
-`CompositionRoot.production()` assembles them with the control-plane repositories.
+`CompositionRoot.diagnostics()` reports the other three settings.

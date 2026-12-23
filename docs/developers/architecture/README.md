@@ -158,7 +158,8 @@ active version + RetrievalResult
   session identity of a conversation. `domain/__init__.py` still re-exports
   `ChunkRecord` from `chunking/` as a compatibility path.
 - `chunking/`: immutable chunk, hierarchy, security, relation, source-attribute and table
-  schemas. Deterministic chunk identity and chunk planning stay in engine.
+  schemas, and the derivation of deterministic chunk IDs. Assigning them and planning chunks
+  stay in engine.
 - `models/`: chat, embedding, reranking, capability, usage, request metadata and safe error
   contracts.
 - `ports/`: every boundary-facing `Protocol`, including repository and infrastructure ports
@@ -166,7 +167,8 @@ active version + RetrievalResult
   such as `HarborChatClientProtocol` and its embedding, reranking and async counterparts.
 - `indexing/` and `storage/`: public facades for vector and graph projection records,
   capabilities, `StorageOperationContext` and the per-tenant storage namespace. Modules under
-  `schemas/` are internal organization, not cross-package import paths.
+  `schemas/` are internal organization, not cross-package import paths, except `schemas.ids`,
+  which holds the ID types.
 - `ingestion/`: artifact, projection, lifecycle and source-catalog contracts; the
   connector contracts (`ConnectorQuery`, `ConnectorSkip`, `ConnectorMetadata`,
   `ConnectorCapabilities`); run contracts, the source query, limits and policies; and the

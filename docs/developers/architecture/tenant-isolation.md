@@ -32,19 +32,21 @@ request must still use tenant-scoped repository operations.
 | Tenant in object keys and in ingestion documents, versions, sources and runs | Implemented |
 | Tenant-owned projects, connections, members, activity, jobs and settings | Implemented |
 | Read access inside a tenant (`source_acl` or `tenant_shared`) | Implemented |
+| [Per-tenant chat models](../../users/chat/models.md#per-tenant-models), opt-in with `HARBORRAG_CHAT_TENANT_CATALOGS_ENABLED` | Implemented |
 | OIDC/JWKS authentication (`oidc` is reserved; the API fails closed if it is selected) | Not provided |
 | Workspace profiles, such as a `.harbor` or `.harborrag` directory searched from the current directory, or `harborrag workspace use engineering` | Not provided |
 | Automatic merging of user, repository, environment and tenant configuration files | Not provided |
-| Per-tenant parser or model catalogs, process environment variables or secret-manager sessions | Not provided |
+| Per-tenant parser, embedding or rerank catalogs, process environment variables or secret-manager sessions | Not provided |
 | Automatic databases, buckets, Redis databases or Temporal namespaces per tenant; one runtime stack per tenant | Not provided |
 | Tenant registry, provisioning, invitation flow, suspension, retention workflow, atomic rename or cascading deletion | Not provided |
 | Automatic synchronization of source-system permissions into permission snapshots | Not provided |
 
-Connections, with their stored credentials, are per tenant; parser and model catalogs and
-process credentials are shared unless the embedding application composes separate
-runtimes. Stronger isolation comes from running separate process stacks, credentials,
-databases, buckets, graphs and Temporal namespaces per tenant or group of tenants. That is
-deployment composition done by the host platform; the tenant ID alone does not create it.
+Connections, with their stored credentials, are per tenant, and chat models can be. The
+parser, embedding and rerank catalogs and process credentials are shared unless the
+embedding application composes separate runtimes. Stronger isolation comes from running
+separate process stacks, credentials, databases, buckets, graphs and Temporal namespaces
+per tenant or group of tenants. That is deployment composition done by the host platform;
+the tenant ID alone does not create it.
 
 ## How tenant context propagates
 
@@ -91,7 +93,7 @@ and adds durable operation metadata:
 | `document_version_id` | Optional immutable-version correlation identity. |
 
 ```python
-from harborrag_core.schemas.storage import StorageOperationContext
+from harborrag_core.storage import StorageOperationContext
 
 storage_context = StorageOperationContext.for_access(
     access,
