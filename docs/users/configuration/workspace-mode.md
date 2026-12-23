@@ -207,8 +207,9 @@ creating projects, and the MCP configuration editor and management API require `
 
 Missing, expired, malformed or wrongly signed credentials return `401`. An insufficient
 role or an ungranted tenant returns `403`. An ingestion run outside the principal's
-tenants returns `404`, hiding whether it exists. A tenant ID longer than 128 characters
-returns `422`; other malformed IDs are not refused up front.
+tenants returns `404`, hiding whether it exists. A malformed `X-Tenant-Id` returns `422`,
+also for a credential that holds `"*"`: a tenant ID is 1 to 128 letters, digits, `.`, `_` or
+`-`, beginning with a letter or digit.
 
 ### MCP tools
 

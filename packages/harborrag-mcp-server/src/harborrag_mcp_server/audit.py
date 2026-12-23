@@ -87,6 +87,24 @@ class McpAuditLog:
             event["error_type"] = _bounded(error_type)
         self._record(event)
 
+    def refuse(self, tool: str, arguments: dict[str, object], *, principal_id: str) -> None:
+        """Record a call refused before it reached the tool, under the tenant it asked for.
+
+        A token probing another tenant or holding the wrong role is refused by the
+        transport, and the trail exists to show exactly that event.
+        """
+        requested = arguments.get("tenant_id")
+        tenant_id = requested.strip() if isinstance(requested, str) else None
+        invocation_id = self.start(tool, arguments, principal_id=principal_id, tenant_id=tenant_id)
+        self.finish(
+            invocation_id,
+            tool,
+            principal_id=principal_id,
+            outcome="error",
+            error_type=PermissionError.__name__,
+            tenant_id=tenant_id,
+        )
+
     def configuration_change(
         self,
         *,
