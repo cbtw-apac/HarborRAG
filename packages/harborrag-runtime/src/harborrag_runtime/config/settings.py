@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal, LiteralString
@@ -87,13 +87,30 @@ def is_blank_secret(value: SecretStr | None) -> bool:
     return value is None or not value.get_secret_value().strip()
 
 
+def variables_with_a_value(names: Iterable[str], environ: Mapping[str, str]) -> list[str]:
+    """Return the variables that ``environ`` gives a value, whatever case it spells them in.
+
+    The settings read their variables in any case, so a guard that looks one up by its exact
+    name misses a lowercase line. A blank value, such as Compose's empty default, counts as
+    unset.
+
+    Args:
+        names: Variables to look for, in upper case.
+        environ: A process environment or the values of an env file.
+
+    Returns:
+        The names found, in the order of ``names``.
+    """
+    present = {name.upper() for name, value in environ.items() if value.strip()}
+    return [name for name in names if name in present]
+
+
 def reject_removed_access_variables(environ: Mapping[str, str]) -> None:
     """Refuse to start while a removed shared-tenant access variable has a value.
 
-    A name matches in any case, as the settings read it. A blank value, such as Compose's
-    empty default, counts as unset. The message names every variable that is set by its
-    canonical name, in sorted order, and the upgrade guide section to follow. It never
-    holds a value.
+    A name matches in any case and a blank value counts as unset, as ``variables_with_a_value``
+    reads them. The message names every variable that is set by its canonical name, in
+    sorted order, and the upgrade guide section to follow. It never holds a value.
 
     Args:
         environ: The process environment.
@@ -101,8 +118,7 @@ def reject_removed_access_variables(environ: Mapping[str, str]) -> None:
     Raises:
         ValueError: A variable in ``REMOVED_ACCESS_VARIABLES`` has a non-blank value.
     """
-    present = {name.upper() for name, value in environ.items() if value.strip()}
-    names = sorted(name for name in REMOVED_ACCESS_VARIABLES if name in present)
+    names = sorted(variables_with_a_value(REMOVED_ACCESS_VARIABLES, environ))
     if not names:
         return
     verb, pronoun = ("was", "it") if len(names) == 1 else ("were", "them")
@@ -117,12 +133,16 @@ def reject_removed_access_values(values: Mapping[object, object]) -> None:
     """Refuse a removed access setting passed by code or set in the environment.
 
     Each key stands for its variable, ``HARBORRAG_`` plus the key in any case, so a settings
-    argument or an SDK ``runtime:`` key is refused like the variable. A blank or ``None``
-    value counts as unset and never hides a variable that holds a value. One message names
-    every removed setting found in ``values`` or in the process environment.
+    argument or an SDK ``runtime:`` key is refused like the variable. A key that already has
+    the prefix, such as a line of the file ``_env_file`` names, stands for itself. A blank
+    or ``None`` value counts as unset and never hides a variable that holds a value. One
+    message names every removed setting found in ``values`` or in the process environment.
+
+    A file in the directory ``_secrets_dir`` names is not checked. The settings read only
+    the files named for their fields there, so ``values`` never holds a removed one.
 
     Args:
-        values: Settings passed by code, keyed by settings field name.
+        values: Settings passed by code, keyed by settings field name or variable name.
 
     Raises:
         ValueError: A removed access setting has a non-blank value.
@@ -130,12 +150,17 @@ def reject_removed_access_values(values: Mapping[object, object]) -> None:
     passed = {
         name: text
         for name, text in (
-            (f"{_ENVIRONMENT_PREFIX}{key}".upper(), "" if value is None else str(value))
+            (_variable_name(key), "" if value is None else str(value))
             for key, value in values.items()
         )
         if name in REMOVED_ACCESS_VARIABLES and text.strip()
     }
     reject_removed_access_variables({**os.environ, **passed})
+
+
+def _variable_name(key: object) -> str:
+    """Return the variable a settings key stands for, whether or not it has the prefix."""
+    return _ENVIRONMENT_PREFIX + str(key).upper().removeprefix(_ENVIRONMENT_PREFIX)
 
 
 class RuntimeSettings(BaseSettings):
@@ -412,18 +437,23 @@ class RuntimeSettings(BaseSettings):
     @model_validator(mode="after")
     def _warn_removed_environment(self) -> RuntimeSettings:
         """Warn once per process about each removed variable the environment still sets."""
-        for name, hint in _REMOVED_ENVIRONMENT.items():
-            if name not in os.environ or name in _warned_removed_environment:
+        for name in variables_with_a_value(_REMOVED_ENVIRONMENT, os.environ):
+            if name in _warned_removed_environment:
                 continue
             _warned_removed_environment.add(name)
-            log_event(logger, "config.removed_setting_ignored", level=logging.WARNING, hint=hint)
+            log_event(
+                logger,
+                "config.removed_setting_ignored",
+                level=logging.WARNING,
+                hint=_REMOVED_ENVIRONMENT[name],
+            )
         return self
 
     @model_validator(mode="before")
     @classmethod
     def reject_renamed_tenant_variable(cls, data: object) -> object:
         """Refuse a process that still sets the removed HARBORRAG_INGESTION_TENANT_ID."""
-        if os.environ.get("HARBORRAG_INGESTION_TENANT_ID"):
+        if variables_with_a_value(("HARBORRAG_INGESTION_TENANT_ID",), os.environ):
             raise ValueError("HARBORRAG_INGESTION_TENANT_ID was renamed to HARBORRAG_TENANT_ID")
         return data
 

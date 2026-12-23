@@ -142,21 +142,24 @@ def _refuse_removed_settings(parser: argparse.ArgumentParser) -> None:
 
     The key file, the owner token's tenant binding and the shared-tenant corpus access were
     removed, and an operator may believe their settings still apply. The refusal runs first,
-    so ``--check``, which builds no settings, and ``--preflight`` refuse too.
-    ``HARBORRAG_MCP_KEY_STORE`` may still say ``postgres``.
+    so ``--check``, which builds no settings, and ``--preflight`` refuse too. A name matches
+    in any case. ``HARBORRAG_MCP_KEY_STORE`` may still say ``postgres``.
 
     Args:
         parser: Reports the refusal and exits with status 2.
     """
-    from harborrag_runtime.config.settings import reject_removed_access_variables
+    from harborrag_runtime.config.settings import (
+        reject_removed_access_variables,
+        variables_with_a_value,
+    )
 
-    store = os.environ.get(_KEY_STORE_VARIABLE, "").strip()
-    if store and store != _KEY_STORE:
+    refused = {name: value for name, value in os.environ.items() if value.strip() != _KEY_STORE}
+    if variables_with_a_value((_KEY_STORE_VARIABLE,), refused):
         parser.error(
             f"{_KEY_STORE_VARIABLE} accepts only {_KEY_STORE}: the key file was removed, and "
             "every caller presents a HarborRAG key; remove the setting"
         )
-    if os.environ.get(_READER_TENANT_VARIABLE, "").strip():
+    if variables_with_a_value((_READER_TENANT_VARIABLE,), os.environ):
         parser.error(
             f"{_READER_TENANT_VARIABLE} was removed: the owner token reads no data, and a "
             "HarborRAG key's grants decide which tenants it reads; remove the setting"

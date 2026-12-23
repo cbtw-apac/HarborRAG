@@ -72,9 +72,25 @@ def test_the_old_tenant_variable_stops_startup(monkeypatch: pytest.MonkeyPatch) 
         RuntimeSettings()
 
 
-def test_a_blank_old_tenant_variable_counts_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "exported", ["harborrag_ingestion_tenant_id", "Harborrag_Ingestion_Tenant_Id"]
+)
+def test_the_old_tenant_variable_in_any_case_stops_startup(
+    monkeypatch: pytest.MonkeyPatch, exported: str
+) -> None:
+    """The renamed variable stops startup in any case, as settings read the new one."""
+    monkeypatch.setenv(exported, "acme")
+
+    with pytest.raises(ValidationError, match="HARBORRAG_INGESTION_TENANT_ID was renamed"):
+        RuntimeSettings()
+
+
+@pytest.mark.parametrize("blank", ["", "   "], ids=["empty", "spaces"])
+def test_a_blank_old_tenant_variable_counts_as_unset(
+    monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
     """A blank HARBORRAG_INGESTION_TENANT_ID is ignored."""
-    monkeypatch.setenv("HARBORRAG_INGESTION_TENANT_ID", "")
+    monkeypatch.setenv("HARBORRAG_INGESTION_TENANT_ID", blank)
 
     assert RuntimeSettings().tenant_id == "DEFAULT"
 

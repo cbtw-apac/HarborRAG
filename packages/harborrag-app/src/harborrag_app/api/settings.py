@@ -15,6 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from harborrag_core.contracts.errors import HarborConfigurationError
 from harborrag_core.security import RemoteTransportPolicy
+from harborrag_runtime.config.settings import variables_with_a_value
 
 from .capacity_scope import CapacityLimits, CapacityTierLimits
 
@@ -207,8 +208,9 @@ def reject_removed_auth_settings(environ: Mapping[str, str]) -> None:
     """Refuse to start while a variable of a removed sign-in mode is still set.
 
     The settings model ignores unknown variables, so without this check a deployment
-    that still sets one would start and silently drop it. The message names the
-    variable and never its value, which can be a signing secret.
+    that still sets one would start and silently drop it. A name matches in any case,
+    and a blank value counts as unset. The message names the variable and never its
+    value, which can be a signing secret.
 
     Args:
         environ: The process environment.
@@ -216,13 +218,13 @@ def reject_removed_auth_settings(environ: Mapping[str, str]) -> None:
     Raises:
         HarborConfigurationError: A variable in ``REMOVED_AUTH_VARIABLES`` has a value.
     """
-    for name in REMOVED_AUTH_VARIABLES:
-        if environ.get(name):
-            raise HarborConfigurationError(
-                f"{name} is no longer supported: HarborRAG API keys are the only "
-                "credential. Unset it, and issue the first key with "
-                "`harborrag auth bootstrap-admin`"
-            )
+    names = variables_with_a_value(REMOVED_AUTH_VARIABLES, environ)
+    if names:
+        raise HarborConfigurationError(
+            f"{names[0]} is no longer supported: HarborRAG API keys are the only "
+            "credential. Unset it, and issue the first key with "
+            "`harborrag auth bootstrap-admin`"
+        )
 
 
 def _apply_override(

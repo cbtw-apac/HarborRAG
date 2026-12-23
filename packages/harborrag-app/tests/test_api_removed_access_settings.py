@@ -69,6 +69,20 @@ def test_removed_auth_settings_refuse_start(name: str) -> None:
     reject_removed_auth_settings({name: ""})
 
 
+@pytest.mark.parametrize("exported", ["harborrag_auth_secret", "Harborrag_Auth_Secret"])
+def test_removed_auth_setting_in_any_case_refuses_start(exported: str) -> None:
+    """The refusal names the variable as the documentation spells it, not its value.
+
+    Kills: an exact-case match. 2.0 read the lowercase spelling, so an operator who used it
+    would believe signed sessions still work.
+    """
+    with pytest.raises(HarborConfigurationError, match="HARBORRAG_AUTH_SECRET") as raised:
+        reject_removed_auth_settings({exported: LEAKED_VALUE})
+
+    assert LEAKED_VALUE not in str(raised.value)
+    reject_removed_auth_settings({exported: "  "})
+
+
 def test_removed_auth_setting_message_never_holds_its_value() -> None:
     """Kills a refusal that echoes the old signing secret."""
     secret = "sentinel-signing-secret-0123456789abcdef"
