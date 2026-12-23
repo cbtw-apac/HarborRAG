@@ -25,8 +25,8 @@ unless `HARBORRAG_URL` names another, such as a LiteLLM proxy gateway.
    `HARBORRAG_EMBED_MODEL` and `HARBORRAG_EMBED_API_KEY`. Optionally set
    `HARBORRAG_URL`, `HARBORRAG_EMBED_PROVIDER`, `HARBORRAG_RERANKER_MODEL` and
    `HARBORRAG_RERANKER_API_KEY`.
-3. [Check the catalog](#check-a-catalog-before-you-use-it), then restart the API,
-   worker and MCP server.
+3. [Check the catalog](#check-a-catalog-before-you-use-it), then recreate the API,
+   worker and MCP server containers.
 
 [Model endpoint environment](config-file-reference.md#model-endpoint-environment)
 describes each variable. References expand eagerly, so a missing embedding model name
@@ -186,11 +186,11 @@ the same within its family (`--family rerank` for the reranker key), prints
 
 ## How the application uses the catalog
 
-The runtime loads the `chat` family once and serves the API, the CLI and the MCP server
-through `HarborRAG.chat`. Callers may pick a logical model
-([Chat models](../chat/models.md)), never a deployment, credential, base URL, header,
-tool definition or provider-specific parameter. Prompt templates (`default`,
-`concise`) are separate; see [Chat](../chat/README.md).
+The runtime loads the `chat` family once and serves the API and the CLI through
+`HarborRAG.chat`. Callers may pick a logical model ([Chat models](../chat/models.md)),
+never a deployment, credential, base URL, header, tool definition or provider-specific
+parameter. Prompt templates (`default`, `concise`) are separate; see
+[Chat](../chat/README.md).
 
 ## Reliability and safety controls
 

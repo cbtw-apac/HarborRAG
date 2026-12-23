@@ -9,7 +9,8 @@ copies everything in this directory except Python files into `site/assets/`.
 - `icons/`: the existing scalable marks and documentation icons; `icons/library/` holds
   the small UI icons.
 - `favicons/`: browser, Apple touch and Android favicon variants.
-- `site.webmanifest`: the web app manifest that points at the favicons.
+- `site.webmanifest`: the web app manifest that points at the favicons. The build replaces it
+  with the one `website/builder/site.py` generates.
 - `css/docs.css`: documentation content and code-block styling.
 - `js/search.js`: client-side documentation search.
 - `js/codeux.js`: code-block interaction helpers.

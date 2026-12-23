@@ -19,7 +19,8 @@ chat/
 The process-wide client is built from `config/models/models.yaml`. When the composition
 calls `HarborRAG.configure_tenant_models`, a tenant that stored its own chat models gets
 its own client instead, chosen per request from `request.metadata.tenant_id`. Any failure
-to resolve a tenant's client falls back to the process-wide one. Without that call, every
+to resolve a tenant's client falls back to the process-wide one, except that a tenant whose
+client was already built keeps it while a rebuild fails transiently. Without that call, every
 tenant uses the process-wide client.
 
 ## Prompts
